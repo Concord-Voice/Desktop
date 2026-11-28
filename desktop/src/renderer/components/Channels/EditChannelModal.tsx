@@ -21,6 +21,7 @@ import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
+import { useChannelManagement } from '../../utils/policy/channelManagement';
 import './CreateChannelModal.css';
 
 interface EditChannelModalProps {
@@ -44,6 +45,8 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
   const [name, setName] = useState(channel.name);
   const [emoji, setEmoji] = useState(channel.emoji || '');
   const [groupId, setGroupId] = useState<string>(channel.group_id || '');
+  // Moving a channel to another category is server-scoped (#326 spec §6).
+  const { delegated } = useChannelManagement(channel.server_id, channel.id);
   const [audioQualityTier, setAudioQualityTier] = useState<string | null>(
     channel.audio_quality_tier ?? null
   );
@@ -296,10 +299,14 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
               ]}
               value={groupId}
               onChange={(v) => setGroupId(v)}
-              disabled={isSubmitting}
+              disabled={isSubmitting || delegated}
               className="channel-form-input"
             />
-            <span className="channel-form-hint">Move this channel to a different group</span>
+            <span className="channel-form-hint">
+              {delegated
+                ? 'Only a server manager can move this channel to another category.'
+                : 'Move this channel to a different group'}
+            </span>
           </div>
         )}
 

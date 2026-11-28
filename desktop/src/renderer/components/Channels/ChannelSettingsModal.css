@@ -27,6 +27,13 @@
   color: var(--text-secondary);
 }
 
+/* A delegated manager sees the sync state as text (#326 spec §6). */
+.sync-state {
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 .sync-toggle {
   position: relative;
   width: 40px;

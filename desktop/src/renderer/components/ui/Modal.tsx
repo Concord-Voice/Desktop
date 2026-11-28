@@ -8,7 +8,7 @@ export interface ModalProps {
   onClose: () => void;
   title: string;
   children: React.ReactNode;
-  width?: 'small' | 'medium' | 'large' | 'xlarge';
+  width?: 'small' | 'medium' | 'large' | 'xlarge' | 'wide';
   dismissable?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   /** F17: id of an element (typically the body's explanatory text) to set as

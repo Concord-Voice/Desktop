@@ -47,6 +47,9 @@ export const MENTION_USERS = 1n << 27n;
 // Integration permissions
 export const MANAGE_DEV_RESOURCES = 1n << 25n;
 
+// Channel and category permission overrides, per channel or server-wide (SH#452)
+export const MANAGE_CHANNEL_PERMISSIONS = 1n << 30n;
+
 // Administrator (superuser) - grants all permissions
 export const ADMINISTRATOR = 1n << 62n;
 
@@ -116,6 +119,7 @@ export const Permissions = {
   MENTION_ROLES,
   MENTION_USERS,
   MANAGE_DEV_RESOURCES,
+  MANAGE_CHANNEL_PERMISSIONS,
   VIDEO,
   TIMEOUT_MEMBERS,
   ADMINISTRATOR,
@@ -277,6 +281,8 @@ export interface PermissionInfo {
 
 export interface PermissionCategory {
   name: string;
+  /** A line under the group header, such as which channel types the group reaches. */
+  note?: string;
   permissions: PermissionInfo[];
 }
 
@@ -301,6 +307,13 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         bit: MANAGE_CHANNELS,
         label: 'Manage Channels',
         description: 'Create, edit, and delete channels',
+      },
+      {
+        key: 'MANAGE_CHANNEL_PERMISSIONS',
+        bit: MANAGE_CHANNEL_PERMISSIONS,
+        label: 'Manage Permissions',
+        description: 'Change channel and category permission overrides',
+        dangerous: true,
       },
       {
         key: 'MANAGE_SERVER',
@@ -496,3 +509,152 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
     ],
   },
 ];
+
+// ─── Channel and category override catalog (#326) ──────────────────────────
+//
+// The bits an override may hold, per channel type. Must equal the control
+// plane's TextChannelOverridablePermissions and VoiceChannelOverridablePermissions
+// (SH#452 §6); a pin test compares them with a fixture of those literals. The
+// server advertises its own set on the list GETs, which wins; these are the
+// fallback for a server that does not.
+
+/** Text and bulletin channels: bits 3, 10-15, 22, 24, 26, 27, 30. */
+export const TEXT_CHANNEL_OVERRIDABLE = 1296104456n;
+/** Voice channels, and every category: the text set plus 9, 16-21, 28. */
+export const VOICE_CHANNEL_OVERRIDABLE = 1568669192n;
+
+export type OverrideScope = 'text' | 'bulletin' | 'voice' | 'category';
+
+/**
+ * The bits an override in `scope` may hold. `advertised` is the server's
+ * `overridable_permissions`. Without it the server predates SH#452 PR 2, which
+ * either refuses bit 30 or gives it no meaning, so the fallback leaves it out.
+ */
+export function overridableMask(scope: OverrideScope, advertised?: bigint): bigint {
+  if (advertised !== undefined) return advertised;
+  const pinned =
+    scope === 'text' || scope === 'bulletin' ? TEXT_CHANNEL_OVERRIDABLE : VOICE_CHANNEL_OVERRIDABLE;
+  return pinned & ~MANAGE_CHANNEL_PERMISSIONS;
+}
+
+const ROLE_ROWS = PERMISSION_CATEGORIES.flatMap((c) => c.permissions);
+
+/** A role row reused with channel copy. Throws at load if the bit has no role row. */
+function inChannel(bit: bigint, copy: Partial<PermissionInfo>): PermissionInfo {
+  const base = ROLE_ROWS.find((p) => p.bit === bit);
+  if (!base) throw new Error(`No permission row for bit ${bit}`);
+  return { ...base, ...copy };
+}
+
+const VIEW_REVOKES_KEYS = 'Taking this away also revokes their encryption keys.';
+
+const CHANNEL_GENERAL_TAIL = [
+  inChannel(MANAGE_CHANNELS, {
+    label: 'Manage Channel',
+    description: "Edit this channel's name, topic and settings, and delete it.",
+    dangerous: true,
+  }),
+  inChannel(MANAGE_CHANNEL_PERMISSIONS, {
+    description: 'Change who can do what in this channel.',
+  }),
+];
+
+const CHANNEL_TEXT_ROWS = [
+  inChannel(SEND_MESSAGES, { description: 'Send messages in this channel.' }),
+  inChannel(READ_MESSAGE_HISTORY, { description: 'Read past messages in this channel.' }),
+  inChannel(ATTACH_FILES, { description: 'Upload files and images in this channel.' }),
+  inChannel(PIN_MESSAGES, { description: 'Pin or unpin messages in this channel.' }),
+  inChannel(MANAGE_OWN_MESSAGES, { description: 'Edit and delete their own messages.' }),
+  inChannel(MANAGE_ALL_MESSAGES, {
+    description: 'Delete any message in this channel.',
+    dangerous: true,
+  }),
+  inChannel(MENTION_EVERYONE, { description: 'Use @all and @here in this channel.' }),
+  inChannel(MENTION_ROLES, { description: 'Mention mentionable roles in this channel.' }),
+  inChannel(MENTION_USERS, { description: 'Mention individual members in this channel.' }),
+];
+
+const CHANNEL_VOICE_ROWS = [
+  inChannel(JOIN_VOICE, { description: 'Connect to this channel.' }),
+  inChannel(SPEAK, { description: 'Transmit audio in this channel.' }),
+  inChannel(VIDEO, { description: 'Turn on their camera in this channel.' }),
+  inChannel(SCREEN_SHARE, { description: 'Share their screen in this channel.' }),
+  inChannel(MUTE_MEMBERS, {
+    description:
+      'Mute members in this channel. This is a session mute only, not the server-wide one.',
+  }),
+  inChannel(DEAFEN_MEMBERS, {
+    description:
+      'Deafen members in this channel. This is a session deafen only, not the server-wide one.',
+  }),
+  inChannel(MOVE_MEMBERS, { description: 'Move members into and out of this channel.' }),
+];
+
+/** Drop the rows `mask` does not hold, then any group left empty. */
+function limitTo(groups: PermissionCategory[], mask: bigint): PermissionCategory[] {
+  return groups
+    .map((g) => ({ ...g, permissions: g.permissions.filter((p) => (p.bit & mask) !== 0n) }))
+    .filter((g) => g.permissions.length > 0);
+}
+
+/** The override editor's groups for one channel (#326 spec §5). */
+export function channelCatalog(
+  type: 'text' | 'voice' | 'bulletin',
+  advertised?: bigint
+): PermissionCategory[] {
+  const view = inChannel(type === 'voice' ? VIEW_VOICE_CHANNELS : VIEW_TEXT_CHANNELS, {
+    label: 'View Channel',
+    description: `See this channel. ${VIEW_REVOKES_KEYS}`,
+  });
+  const general = { name: 'General', permissions: [view, ...CHANNEL_GENERAL_TAIL] };
+  const groups =
+    type === 'voice'
+      ? [
+          general,
+          { name: 'Voice', permissions: CHANNEL_VOICE_ROWS },
+          {
+            name: 'Voice Chat',
+            note: 'Voice channels include a text chat, so these apply here too.',
+            permissions: CHANNEL_TEXT_ROWS,
+          },
+        ]
+      : [general, { name: 'Text', permissions: CHANNEL_TEXT_ROWS }];
+  return limitTo(groups, overridableMask(type, advertised));
+}
+
+/** The override editor's groups for a category. Voice Chat rows are the Text rows. */
+export function categoryCatalog(advertised?: bigint): PermissionCategory[] {
+  const groups = [
+    {
+      name: 'General',
+      permissions: [
+        inChannel(VIEW_TEXT_CHANNELS, {
+          description: `See the text and bulletin channels in this category. ${VIEW_REVOKES_KEYS}`,
+        }),
+        inChannel(VIEW_VOICE_CHANNELS, {
+          description: `See the voice channels in this category. ${VIEW_REVOKES_KEYS}`,
+        }),
+        ...CHANNEL_GENERAL_TAIL,
+      ],
+    },
+    {
+      name: 'Text',
+      note: 'Also applies to the chat in voice channels.',
+      permissions: CHANNEL_TEXT_ROWS,
+    },
+    { name: 'Voice', permissions: CHANNEL_VOICE_ROWS },
+  ];
+  return limitTo(groups, overridableMask('category', advertised));
+}
+
+/** Names for a set of bits, for refusals. A bit with no row reads as unknown. */
+export function permissionNames(bits: bigint): string[] {
+  const names: string[] = [];
+  // `bits > 0n` keeps a negative from looping forever: -1n >> i never reaches 0n.
+  for (let i = 0n; bits > 0n && bits >> i !== 0n; i++) {
+    const bit = 1n << i;
+    if ((bits & bit) === 0n) continue;
+    names.push(ROLE_ROWS.find((p) => p.bit === bit)?.label ?? `Unknown permission (bit ${i})`);
+  }
+  return names;
+}

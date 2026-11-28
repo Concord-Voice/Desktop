@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Hash, Volume2, Pin, Eraser } from 'lucide-react';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
@@ -9,6 +9,7 @@ import {
   hasPermission,
 } from '../../utils/policy/permissions';
 import { apiFetch } from '../../services/system/apiClient';
+import { useChannelManagement } from '../../utils/policy/channelManagement';
 import { useRotateKey } from '../../hooks/voice/useRotateKey';
 import { Channel } from '../../types/chat';
 import ContextMenu from '../ui/ContextMenu';
@@ -43,8 +44,13 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
-  const canEdit = hasServerPerm(serverId, Permissions.MANAGE_CHANNELS);
-  const canDelete = hasServerPerm(serverId, Permissions.MANAGE_CHANNELS);
+  // A channel-scope grant counts only on a server that advertises it (#326).
+  const { canManageChannel: canEdit, canManagePermissions } = useChannelManagement(
+    serverId,
+    channel.id
+  );
+  const canDelete = canEdit;
+  const opensManageGroup = canEdit || canManagePermissions;
   const canRotateKey = hasServerPerm(serverId, Permissions.MANAGE_CRYPTO_ROTATION);
   // Per-channel effective permissions when they have already been fetched for
   // this channel (MessageInput fetches them for the open channel), server-level
@@ -54,6 +60,16 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
   // is UX-only — every purge is re-authorized server-side.
   const channelPerms = usePermissionStore((s) => s.channelPermissions[channel.id]);
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
+  const fetchChannelPermissions = usePermissionStore((s) => s.fetchChannelPermissions);
+  // The right-clicked channel may not be the open one. Its permissions GET also
+  // records whether the server offers channel-scoped management (spec D9).
+  const channelPermsKnown = channelPerms !== undefined;
+  useEffect(() => {
+    if (channelPermsKnown) return;
+    fetchChannelPermissions(channel.id).catch(() => {
+      /* swallowed: the store action already handles/logs failures */
+    });
+  }, [channelPermsKnown, channel.id, fetchChannelPermissions]);
   const purgePerms = channelPerms ?? serverPerms ?? 0n;
   const canPurge =
     hasPermission(purgePerms, MANAGE_OWN_MESSAGES) ||
@@ -151,47 +167,48 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
           until they enrol finds the way to fix that where those controls would be. */}
       <MfaRestrictedMenuItem serverId={serverId} onClose={onClose} />
 
-      {/* Edit Channel — admin/owner only */}
+      {/* Edit Channel and Channel Permissions — a server-scope manager, or a
+          channel-scope one where the server offers it */}
+      {opensManageGroup && <ContextMenu.Separator />}
       {canEdit && (
-        <>
-          <ContextMenu.Separator />
-          <ContextMenu.Item
-            icon={
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M11.5 1.5l3 3L5 14H2v-3L11.5 1.5z"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            }
-            label="Edit Channel"
-            onClick={() => {
-              onEditChannel(channel);
-              onClose();
-            }}
-          />
-          <ContextMenu.Item
-            icon={
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            }
-            label="Channel Permissions"
-            onClick={() => {
-              onClose();
-              onChannelPermissions?.(channel);
-            }}
-          />
-        </>
+        <ContextMenu.Item
+          icon={
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M11.5 1.5l3 3L5 14H2v-3L11.5 1.5z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          }
+          label="Edit Channel"
+          onClick={() => {
+            onEditChannel(channel);
+            onClose();
+          }}
+        />
+      )}
+      {canManagePermissions && (
+        <ContextMenu.Item
+          icon={
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          }
+          label="Channel Permissions"
+          onClick={() => {
+            onClose();
+            onChannelPermissions?.(channel);
+          }}
+        />
       )}
 
       {/* Rotate Encryption Key — encrypted channels + MANAGE_CRYPTO_ROTATION */}
@@ -226,10 +243,10 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
 
       {/* Purge Messages — above Delete Channel so the destructive cluster
           reads in ascending severity. The separator is only needed when the
-          Edit Channel block above did not already open the cluster. */}
+          manage group above did not already open the cluster. */}
       {canPurge && onPurgeMessages && (
         <>
-          {!canEdit && <ContextMenu.Separator />}
+          {!opensManageGroup && <ContextMenu.Separator />}
           <ContextMenu.Item
             icon={<Eraser size={16} />}
             label="Purge Messages"
@@ -242,7 +259,7 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
         </>
       )}
 
-      {/* Delete Channel — admin/owner only */}
+      {/* Delete Channel — same grant as Edit Channel */}
       {canDelete && (
         <ContextMenu.Item
           icon={

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
@@ -13,8 +13,11 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import {
   MANAGE_ALL_MESSAGES,
   MANAGE_OWN_MESSAGES,
+  channelCatalog,
   hasPermission,
+  overridableMask,
 } from '../../utils/policy/permissions';
+import { useChannelManagement } from '../../utils/policy/channelManagement';
 import { Channel } from '../../types/chat';
 import './ChannelSettingsModal.css';
 
@@ -78,6 +81,17 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
 
   const overrides: ChannelOverride[] = channelOverrides[channel.id] ?? [];
   const roles = serverRoles[serverId] ?? [];
+  // The server's advertised catalog, else the pinned fallback (#326 spec D2).
+  const advertised = usePermissionStore((s) => s.overrideCatalog[channel.id]);
+  const catalog = useMemo(
+    () => channelCatalog(channel.type, advertised),
+    [channel.type, advertised]
+  );
+  // A delegated manager cannot change sync (server-scoped) and cannot edit a
+  // role ranked at or above their own (spec D12).
+  const { delegated } = useChannelManagement(serverId, channel.id);
+  const viewer = usePermissionStore((s) => s.roleViewer[serverId]);
+  const rankCeiling = delegated && viewer?.kind === 'bounded' ? viewer.maxRolePosition : undefined;
 
   useEffect(() => {
     if (isOpen) {
@@ -116,7 +130,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={`Channel Permissions — #${channel.name}`}
-      width="large"
+      width="wide"
     >
       {/* Category Sync Toggle */}
       {channel.group_id && (
@@ -128,21 +142,28 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
                 Channel permissions will be replaced with category permissions and kept in sync.
               </span>
             )}
+            {delegated && (
+              <span className="sync-label-hint">Only a server manager can change this.</span>
+            )}
           </div>
-          <div
-            className={`sync-toggle${synced ? ' active' : ''}`}
-            onClick={handleSyncToggle}
-            role="switch"
-            aria-checked={synced}
-            aria-disabled={isSyncLocked}
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleSyncToggle();
-              }
-            }}
-          />
+          {delegated ? (
+            <span className="sync-state">{synced ? 'On' : 'Off'}</span>
+          ) : (
+            <div
+              className={`sync-toggle${synced ? ' active' : ''}`}
+              onClick={handleSyncToggle}
+              role="switch"
+              aria-checked={synced}
+              aria-disabled={isSyncLocked}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSyncToggle();
+                }
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -157,6 +178,9 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         overrides={overrides}
         roles={roles}
         members={members}
+        catalog={catalog}
+        acceptedMask={overridableMask(channel.type, advertised)}
+        rankCeiling={rankCeiling}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
         disabled={synced}
@@ -164,7 +188,6 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         onWritePendingChange={setIsOverrideWritePending}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.channel_upsert"
-        emptyMessage="No permission overrides configured for this channel."
       />
 
       {/* Destructive cluster. The purge dialog nests inside this one — ui/Modal

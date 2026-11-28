@@ -1,6 +1,15 @@
-import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
-import { AlertCircle } from 'lucide-react';
+import React, {
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+  useId,
+  useSyncExternalStore,
+} from 'react';
+import { AlertCircle, Lock, Trash2 } from 'lucide-react';
 import PermissionGrid from './PermissionGrid';
+import { describeOverrideRefusal, type OverrideRefusal } from './overrideRefusal';
 import DangerousActionStepUpDialog from '../Auth/DangerousActionStepUpDialog';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import { focusTargetIn } from '../ui/focusTarget';
@@ -21,7 +30,14 @@ import {
   type PermissionWriteStepUpSeed,
 } from '../../services/system/permissionWriteStepUp';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
-import { parsePermissions, parseExactPermissions, countBits } from '../../utils/policy/permissions';
+import {
+  ADMINISTRATOR,
+  countBits,
+  parseExactPermissions,
+  parsePermissions,
+  permissionNames,
+  type PermissionCategory,
+} from '../../utils/policy/permissions';
 import './OverridePanel.css';
 
 /** The two D1 gates an override upsert can meet: one per route (#3456 §3.4). */
@@ -42,8 +58,13 @@ interface OverridePanelProps {
   overrides: ChannelOverride[];
   roles: Role[];
   members: ServerMember[];
+  /** The groups this scope may override (#326 spec §5). */
+  catalog: PermissionCategory[];
+  /** The bits a save may carry; anything else is stale (spec D7). */
+  acceptedMask: bigint;
   onUpsert: (...args: OverrideUpsertArgs) => Promise<PermissionWriteOutcome>;
-  onDelete: (overrideId: string) => Promise<boolean>;
+  onDelete: (overrideId: string) => Promise<PermissionWriteOutcome>;
+  /** Read-only: the channel follows its category. */
   disabled?: boolean;
   emptyMessage?: string;
   /** A write the parent owns is in flight (the channel modal's category
@@ -59,25 +80,82 @@ interface OverridePanelProps {
   writesInFlight?: readonly number[];
   /** The gate the host's route sits behind: a security-key token is accepted only there. */
   stepUpPurpose: OverrideStepUpPurpose;
+  /**
+   * A delegated manager's `max_role_position` (spec D12): a role at or above it
+   * is locked. Undefined for a server-scope manager, who has no such limit.
+   */
+  rankCeiling?: number;
 }
 
-/** Which write attempt a rejected promise belongs to — decides which of the
- * three alert slots renders (D5). Edit and add share copy but not placement. */
-type WriteErrorSite = 'edit' | 'add' | 'delete';
+type TargetType = 'role' | 'user';
 
-const SAVE_ERROR_MESSAGE =
-  'Failed to save permission override. Your changes are still here — try again.';
-const DELETE_ERROR_MESSAGE = 'Failed to remove permission override. Try again.';
-// A refused Save whose row has left the list: there is no editor holding the
-// changes and no row to retry, so the edit slot's "still here" would be false.
-const VANISHED_SAVE_ERROR_MESSAGE =
-  'Failed to save permission override. It is no longer in this list.';
+interface TargetRef {
+  type: TargetType;
+  id: string;
+}
+
+/** One entry in the rail: a role or member with an override, or an unsaved draft. */
+interface Target extends TargetRef {
+  key: string;
+  name: string;
+  color?: string;
+  /** Role position, highest first; -1 for members and unknown roles. */
+  position: number;
+  override: ChannelOverride | null;
+  locked: boolean;
+}
+
+/** The one target's unsaved masks (spec D11: one editable target at a time). */
+interface Edit extends TargetRef {
+  key: string;
+  allow: bigint;
+  deny: bigint;
+}
+
+interface WriteError {
+  site: 'save' | 'delete';
+  refusal: OverrideRefusal;
+}
+
+/**
+ * An upsert the server refused for verification, held while the dialog is up
+ * (#3456 §3.4). `request` is the body as first sent: the re-send adds
+ * `mfa_code` to exactly this and never re-reads the editor.
+ */
+interface PendingStepUp extends PermissionWriteStepUpSeed {
+  request: UpsertOverrideRequest;
+  key: string;
+}
+
+const keyOf = (ref: TargetRef): string => `${ref.type}:${ref.id}`;
+
+const DEFAULT_EMPTY_MESSAGE =
+  'No overrides yet. Add a role or member to change what they can do here.';
 
 // Shown in place of the grid for a mask the desktop cannot read exactly: an
 // older control plane sends masks as JSON numbers, and one above 2^53 may have
 // lost its low bits (#3406 review, round seven).
 const UNREADABLE_MASK_MESSAGE =
-  "This override's permissions can't be shown exactly until the server is updated, so it can't be edited here. You can still delete it.";
+  "This override's permissions can't be shown exactly until the server is updated, so it can't be edited here. You can still remove it.";
+
+const LOCKED_MESSAGE =
+  "This role is ranked at or above yours, so you can't change its overrides here.";
+
+const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
+const describeUpsertFailure = describeFailureWith("Couldn't save this override.");
+
+/** Below this width the rail gives way to a top switcher (spec §6). */
+const NARROW_QUERY = '(max-width: 720px)';
+
+function subscribeNarrow(onChange: () => void): () => void {
+  const query = globalThis.matchMedia?.(NARROW_QUERY);
+  query?.addEventListener('change', onChange);
+  return () => query?.removeEventListener('change', onChange);
+}
+
+function isNarrowWindow(): boolean {
+  return globalThis.matchMedia?.(NARROW_QUERY).matches ?? false;
+}
 
 /** Whether both of an override's masks decode exactly, so it is safe to edit. */
 function isReadableOverride(override: ChannelOverride): boolean {
@@ -86,7 +164,7 @@ function isReadableOverride(override: ChannelOverride): boolean {
   );
 }
 
-/** Inline `role="alert"` for one of the three write-failure slots (D5). */
+/** Inline `role="alert"` for a write that did not land. */
 const WriteErrorAlert: React.FC<{ message: string }> = ({ message }) => (
   <div className="override-error" role="alert">
     <AlertCircle size={16} aria-hidden="true" />
@@ -94,327 +172,300 @@ const WriteErrorAlert: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
-const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
-const describeUpsertFailure = describeFailureWith('Failed to save permission override.');
-
 /**
- * An upsert the server refused for verification, held while the dialog is up
- * (#3456 §3.4). `request` is the body as first sent: the re-send adds
- * `mfa_code` to exactly this and never re-reads the editor or the add form.
- * `context` is the account and server it was first sent as, the dialog's capture.
+ * The rail's entries: saved overrides, then unsaved drafts, then the target of
+ * an edit whose override has since gone (so the edit is not lost). Roles by
+ * position, highest first; members after.
  */
-interface PendingStepUp extends PermissionWriteStepUpSeed {
-  site: 'edit' | 'add';
-  request: UpsertOverrideRequest;
-  /** The override the editor held when Save was pressed; null for an add. */
-  overrideId: string | null;
+function buildTargets(
+  overrides: ChannelOverride[],
+  drafts: TargetRef[],
+  edit: Edit | null,
+  roles: Role[],
+  members: ServerMember[],
+  rankCeiling: number | undefined
+): Target[] {
+  const seen = new Set<string>();
+  const targets: Target[] = [];
+  const add = (ref: TargetRef, override: ChannelOverride | null) => {
+    const key = keyOf(ref);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (ref.type === 'role') {
+      const role = roles.find((r) => r.id === ref.id);
+      const position = role?.position ?? -1;
+      targets.push({
+        ...ref,
+        key,
+        name: role?.name ?? 'Unknown Role',
+        color: role?.color,
+        position,
+        override,
+        locked: rankCeiling !== undefined && position >= rankCeiling,
+      });
+      return;
+    }
+    const member = members.find((m) => m.user_id === ref.id);
+    targets.push({
+      ...ref,
+      key,
+      name: member?.display_name ?? member?.username ?? 'Unknown User',
+      position: -1,
+      override,
+      locked: false,
+    });
+  };
+  for (const o of overrides) add({ type: o.target_type, id: o.target_id }, o);
+  for (const d of drafts) add(d, null);
+  if (edit) add(edit, null);
+  return [
+    ...targets.filter((t) => t.type === 'role').sort((a, b) => b.position - a.position),
+    ...targets.filter((t) => t.type === 'user'),
+  ];
 }
 
 const OverridePanel: React.FC<OverridePanelProps> = ({
   overrides,
   roles,
   members,
+  catalog,
+  acceptedMask,
   onUpsert,
   onDelete,
   disabled = false,
-  emptyMessage = 'No permission overrides configured.',
+  emptyMessage = DEFAULT_EMPTY_MESSAGE,
   locked = false,
   onWritePendingChange,
   writesInFlight = NO_PERMISSION_WRITES,
   stepUpPurpose,
+  rankCeiling,
 }) => {
-  const [selectedOverrideId, setSelectedOverrideId] = useState<string | null>(null);
-  const [editAllow, setEditAllow] = useState<bigint>(0n);
-  const [editDeny, setEditDeny] = useState<bigint>(0n);
-  // The override the draft was loaded from. A mask that could not be read loads
-  // as 0n, so a draft from an unreadable override must never be saved, even
-  // after a refresh makes that override readable (#3406 review, round 8).
-  const [draftSource, setDraftSource] = useState<ChannelOverride | null>(null);
-
-  // Add override form state
-  const [addTargetType, setAddTargetType] = useState<'role' | 'user'>('role');
-  const [addTargetId, setAddTargetId] = useState('');
-  const [addAllow, setAddAllow] = useState<bigint>(0n);
-  const [addDeny, setAddDeny] = useState<bigint>(0n);
-
-  // Which write last failed, if any (D5). Cleared at the start of every write
-  // attempt, on Cancel, on selecting an override, on any grid edit, and on any
-  // add-target change — never left to go stale across an unrelated action.
-  const [writeError, setWriteError] = useState<{ site: WriteErrorSite } | null>(null);
-
-  // The refused upsert the step-up dialog is open for. Its Save or Add stays
-  // in flight until the dialog ends, so every lock below holds meanwhile and
-  // the parent's `onWritePendingChange` sees the write as still pending.
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [drafts, setDrafts] = useState<TargetRef[]>([]);
+  // A switch away from unsaved changes waits on the discard bar.
+  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [writeError, setWriteError] = useState<WriteError | null>(null);
   const [stepUp, setStepUp] = useState<PendingStepUp | null>(null);
 
-  // Busy state per write button (#3406 finding 2): disables the button that
-  // triggered a write while that write is in flight, so a double-click can't
-  // send two. Delete is tracked per-row since more than one row's delete can
-  // be in flight at once; Save and Add each have exactly one live instance.
-  const [isSavingOverride, setIsSavingOverride] = useState(false);
-  // Saves whose request has not settled, including one a Cancel abandoned
-  // (#3406 review, round 5). Cancel closes the editor and clears
-  // isSavingOverride, but it cannot recall the PUT, which may still commit;
-  // only settlement lowers this count, so the write lock holds until then.
+  // Busy state (#3406). Save in flight: the button that triggered it stays
+  // disabled. `savesInFlight` counts saves whose request has not settled,
+  // including one that Discard abandoned: Discard frees the editor but cannot
+  // recall the PUT, which may still commit, so the write lock holds until then.
+  const [isSaving, setIsSaving] = useState(false);
   const [savesInFlight, setSavesInFlight] = useState(0);
-  const [isAddingOverride, setIsAddingOverride] = useState(false);
-  const [deletingOverrideIds, setDeletingOverrideIds] = useState<Set<string>>(() => new Set());
-  // One write at a time (#3406 review): while a Save or Add is in flight, the
-  // surfaces it would read or hide are read-only, so an edit cannot be made
-  // and then discarded by that write's success, and a failure cannot land in
-  // a slot the user has navigated away from. Cancel stays live and closes the
-  // editor, so a hung request never traps it, but the lock itself holds until
-  // every Save settles (savesInFlight): a cancelled PUT can still commit, and
-  // a Delete, re-save or sync started meanwhile would race it. Any two writes that can
-  // touch the same override also exclude each other: a pending Save or Add
-  // disables every Delete, and a pending Delete disables Save, Add and
-  // selection. Deletes of different rows may still overlap. `locked` extends
-  // the same exclusion to a write the parent owns.
-  //
-  // Closing the modal unmounts this panel and loses all of the above, while the
-  // request can still commit (#3406 review, round 6). So the writes already in
-  // flight when this instance mounted are inherited from the one that closed.
-  // Their kind is not known here, so each counts as an upsert in flight until
-  // it settles, which is the widest lock: every Delete, selection and the add
-  // form. Save needs a selection, so it cannot start either.
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  // Closing the modal unmounts this panel and loses all of the above, while a
+  // request can still commit (#3406 review, round 6). Writes already in flight
+  // when this instance mounted are inherited: each counts as an upsert in
+  // flight until it settles, which is the widest lock.
   const [inheritedWrites] = useState(() => new Set(writesInFlight));
   const isInheritedWritePending = writesInFlight.some((id) => inheritedWrites.has(id));
-  const isUpsertPending = savesInFlight > 0 || isAddingOverride || isInheritedWritePending;
-  const isDeletePending = deletingOverrideIds.size > 0;
+  const isUpsertPending = savesInFlight > 0 || isInheritedWritePending;
+  const isDeletePending = deletingIds.size > 0;
   const isWritePending = isUpsertPending || isDeletePending;
+  const selectionLocked = locked || isWritePending;
 
   useEffect(() => {
     onWritePendingChange?.(isWritePending);
   }, [isWritePending, onWritePendingChange]);
 
-  // Currency tokens for the stale-write race (#3406 finding 1): a write's
-  // result is applied only if nothing newer has superseded it by the time
-  // its promise settles. `operationRef` covers Save/Delete/Cancel/Select —
-  // any of which can supersede a Save or Delete in flight. Add gets its own
-  // counter plus a live snapshot of its own fields, since only a *new* add
-  // attempt or a change to the fields it was about to write should drop it.
+  // Currency token for the stale-write race (#3406 finding 1): a save's result
+  // applies only if no switch, discard or newer save superseded it meanwhile.
   const operationRef = useRef(0);
-  const addOperationRef = useRef(0);
   const mountedRef = useRef(true);
-  const selectedOverrideIdRef = useRef(selectedOverrideId);
-  selectedOverrideIdRef.current = selectedOverrideId;
-  const addFieldsRef = useRef({ addTargetType, addTargetId, addAllow, addDeny });
-  addFieldsRef.current = { addTargetType, addTargetId, addAllow, addDeny };
-  // Where focus goes when the dialog closes and the control that opened it has
-  // left or is disabled: the add form, else the editor's buttons (never <body>).
-  const addSectionRef = useRef<HTMLDivElement>(null);
-  const editActionsRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement>(null);
+  const paneRef = useRef<HTMLElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const addSelectRef = useRef<HTMLSelectElement>(null);
+  const switcherId = useId();
+  const narrow = useSyncExternalStore(subscribeNarrow, isNarrowWindow);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       operationRef.current += 1;
-      addOperationRef.current += 1;
     };
   }, []);
 
-  const roleOverrides = useMemo(
-    () => overrides.filter((o) => o.target_type === 'role'),
-    [overrides]
+  const targets = useMemo(
+    () => buildTargets(overrides, drafts, edit, roles, members, rankCeiling),
+    [overrides, drafts, edit, roles, members, rankCeiling]
   );
-  const userOverrides = useMemo(
-    () => overrides.filter((o) => o.target_type === 'user'),
-    [overrides]
-  );
+  const selected = targets.find((t) => t.key === selectedKey) ?? targets[0] ?? null;
 
-  const getTargetName = useCallback(
-    (override: ChannelOverride): string => {
-      if (override.target_type === 'role') {
-        const role = roles.find((r) => r.id === override.target_id);
-        return role?.name ?? 'Unknown Role';
-      }
-      const member = members.find((m) => m.user_id === override.target_id);
-      return member?.display_name ?? member?.username ?? 'Unknown User';
-    },
-    [roles, members]
-  );
+  const source = selected?.override ?? null;
+  const readable = source === null || isReadableOverride(source);
+  const sourceAllow = source ? parsePermissions(source.allow) : 0n;
+  const sourceDeny = source ? parsePermissions(source.deny) : 0n;
+  const ownEdit = edit !== null && edit.key === selected?.key ? edit : null;
+  const draftAllow = ownEdit?.allow ?? sourceAllow;
+  const draftDeny = ownEdit?.deny ?? sourceDeny;
+  const dirty = ownEdit !== null && (ownEdit.allow !== sourceAllow || ownEdit.deny !== sourceDeny);
+  // Spec D7: bits outside the catalog are removed on save, except an
+  // Administrator deny. Removing that one could free a bit-62 allow elsewhere
+  // on an older server and make the member a channel superuser (SH#452 D-P1).
+  const sentAllow = draftAllow & acceptedMask;
+  const sentDeny = (draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR);
+  const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask;
+  const keepsAdministratorDeny = (sourceDeny & ADMINISTRATOR & ~acceptedMask) !== 0n;
+  const willStrip = sentAllow !== draftAllow || sentDeny !== draftDeny;
+  const isNew = selected !== null && source === null;
+  const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
 
-  const handleSelectOverride = useCallback((override: ChannelOverride) => {
-    // A newer operation (#3406): supersedes any Save/Delete already in flight.
+  // A refusal that named bits marks their rows; focus the first (spec §7).
+  useEffect(() => {
+    if (!writeError?.refusal.invalidBits) return;
+    paneRef.current
+      ?.querySelector<HTMLElement>('[aria-invalid="true"] [role="radio"][tabindex="0"]')
+      ?.focus();
+  }, [writeError]);
+
+  useEffect(() => {
+    if (addOpen) addSelectRef.current?.focus();
+  }, [addOpen]);
+
+  const switchTo = (key: string) => {
+    // A newer operation (#3406): supersedes any save already in flight.
     operationRef.current += 1;
-    setSelectedOverrideId(override.id);
-    setDraftSource(override);
-    setEditAllow(parsePermissions(override.allow));
-    setEditDeny(parsePermissions(override.deny));
+    const leaving = selected;
+    if (leaving !== null && leaving.override === null) {
+      setDrafts((prev) => prev.filter((d) => keyOf(d) !== leaving.key));
+    }
+    setEdit(null);
+    setSelectedKey(key);
+    setPendingSwitch(null);
     setWriteError(null);
-  }, []);
+    setIsSaving(false);
+  };
 
-  const handleCancelEdit = useCallback(() => {
+  const requestSwitch = (key: string) => {
+    if (key === selected?.key) return;
+    if (dirty) {
+      setPendingSwitch(key);
+      return;
+    }
+    switchTo(key);
+  };
+
+  const addTarget = (ref: TargetRef) => {
+    setAddOpen(false);
+    setDrafts((prev) => (prev.some((d) => keyOf(d) === keyOf(ref)) ? prev : [...prev, ref]));
+    requestSwitch(keyOf(ref));
+  };
+
+  const updateDraft = (patch: { allow?: bigint; deny?: bigint }) => {
+    if (selected === null) return;
+    const { key, type, id } = selected;
+    const base = { allow: sourceAllow, deny: sourceDeny };
+    setEdit((prev) => ({
+      key,
+      type,
+      id,
+      ...(prev?.key === key ? { allow: prev.allow, deny: prev.deny } : base),
+      ...patch,
+    }));
+    setWriteError(null);
+  };
+
+  const discardChanges = () => {
+    // A save in flight no longer owns the editor (#3406); its lock still holds.
     operationRef.current += 1;
-    setIsSavingOverride(false);
-    setSelectedOverrideId(null);
+    setIsSaving(false);
+    setEdit(null);
     setWriteError(null);
-  }, []);
+    setPendingSwitch(null);
+    if (isNew && selected !== null) {
+      const key = selected.key;
+      setDrafts((prev) => prev.filter((d) => keyOf(d) !== key));
+      setSelectedKey(null);
+    }
+  };
 
-  const handleEditAllowChange = useCallback((v: bigint) => {
-    setEditAllow(v);
-    setWriteError(null);
-  }, []);
-
-  const handleEditDenyChange = useCallback((v: bigint) => {
-    setEditDeny(v);
-    setWriteError(null);
-  }, []);
-
-  const handleAddAllowChange = useCallback((v: bigint) => {
-    setAddAllow(v);
-    setWriteError(null);
-  }, []);
-
-  const handleAddDenyChange = useCallback((v: bigint) => {
-    setAddDeny(v);
-    setWriteError(null);
-  }, []);
-
-  // A prop a host hands in might reject; the store's own upserts never do.
+  // A prop a host hands in might reject; the store's own writes never do.
   const attemptUpsert = useCallback(
     (...args: OverrideUpsertArgs) => onUpsert(...args).catch(() => WRITE_UNKNOWN),
     [onUpsert]
   );
 
-  const resetAddForm = useCallback(() => {
-    setAddTargetId('');
-    setAddAllow(0n);
-    setAddDeny(0n);
-  }, []);
+  const clearEditFor = (key: string) => setEdit((prev) => (prev?.key === key ? null : prev));
 
-  const handleSaveOverride = useCallback(
-    async (override: ChannelOverride) => {
-      const operation = ++operationRef.current;
-      setWriteError(null);
-      setIsSavingOverride(true);
-      setSavesInFlight((n) => n + 1);
-      // Fail closed (D4): the editor closes only on a write the caller confirmed.
-      // A refusal, or a caller that rejects instead of settling, keeps it open
-      // with the alert.
-      const request: UpsertOverrideRequest = {
-        target_type: override.target_type,
-        target_id: override.target_id,
-        allow: editAllow.toString(),
-        deny: editDeny.toString(),
-      };
-      const outcome = await attemptUpsert(request);
-      // Stale write (#3406): a Cancel, a re-select, or another write started
-      // while this one was in flight — drop the result silently. Only the
-      // current save owns the busy flag: a Cancel already released it, and a
-      // newer save may hold it now.
-      const current = mountedRef.current && operation === operationRef.current;
-      const seed = stepUpSeedOf(outcome);
-      if (current && seed !== null) {
-        // Not over: the dialog re-sends this request, and the lock holds until it ends.
-        setStepUp({ site: 'edit', request, ...seed, overrideId: override.id });
-        return;
-      }
-      // Settled, current or not: this request can no longer commit, so it
-      // stops holding the write lock.
-      if (mountedRef.current) setSavesInFlight((n) => n - 1);
-      if (!current) return;
-      setIsSavingOverride(false);
-      if (selectedOverrideIdRef.current !== override.id) return;
-      if (!outcome.ok) {
-        setWriteError({ site: 'edit' });
-        return;
-      }
-      setSelectedOverrideId(null);
-    },
-    [editAllow, editDeny, attemptUpsert]
-  );
-
-  const handleDeleteOverride = useCallback(
-    async (overrideId: string) => {
-      setWriteError(null);
-      setDeletingOverrideIds((prev) => new Set(prev).add(overrideId));
-      const ok = await onDelete(overrideId).catch(() => false);
-      if (mountedRef.current) {
-        setDeletingOverrideIds((prev) => {
-          if (!prev.has(overrideId)) return prev;
-          const next = new Set(prev);
-          next.delete(overrideId);
-          return next;
-        });
-      }
-      // A delete answers for its own row, which the list-level slot still shows,
-      // so no other write supersedes it: deletes on different rows may overlap
-      // (each button blocks only its own row), and a failure must still surface
-      // after another row's delete started (#3406 review).
-      if (!mountedRef.current) return;
-      if (!ok) {
-        setWriteError({ site: 'delete' });
-        return;
-      }
-      if (selectedOverrideIdRef.current === overrideId) {
-        setSelectedOverrideId(null);
-      }
-    },
-    [onDelete]
-  );
-
-  const handleAddOverride = useCallback(async () => {
-    if (!addTargetId) return;
-    const operation = ++addOperationRef.current;
-    const snapshot = { addTargetType, addTargetId, addAllow, addDeny };
+  const handleSave = async () => {
+    if (selected === null || !canSave) return;
+    const target = selected;
+    const operation = ++operationRef.current;
     setWriteError(null);
-    setIsAddingOverride(true);
+    setIsSaving(true);
+    setSavesInFlight((n) => n + 1);
     const request: UpsertOverrideRequest = {
-      target_type: addTargetType,
-      target_id: addTargetId,
-      allow: addAllow.toString(),
-      deny: addDeny.toString(),
+      target_type: target.type,
+      target_id: target.id,
+      allow: sentAllow.toString(),
+      deny: sentDeny.toString(),
     };
     const outcome = await attemptUpsert(request);
-    // Stale write (#3406): a newer add attempt, or a target/type/bits change
-    // since this one started — drop the result silently.
-    const stillCurrent =
-      mountedRef.current &&
-      operation === addOperationRef.current &&
-      addFieldsRef.current.addTargetType === snapshot.addTargetType &&
-      addFieldsRef.current.addTargetId === snapshot.addTargetId &&
-      addFieldsRef.current.addAllow === snapshot.addAllow &&
-      addFieldsRef.current.addDeny === snapshot.addDeny;
+    // Stale write (#3406): a switch, discard or newer save since it started.
+    const current = mountedRef.current && operation === operationRef.current;
     const seed = stepUpSeedOf(outcome);
-    if (stillCurrent && seed !== null) {
+    if (current && seed !== null) {
       // Not over: the dialog re-sends this request, and the lock holds until it ends.
-      setStepUp({ site: 'add', request, ...seed, overrideId: null });
+      setStepUp({ request, ...seed, key: target.key });
       return;
     }
-    if (mountedRef.current) setIsAddingOverride(false);
-    if (!stillCurrent) return;
+    // Settled, current or not: this request can no longer commit.
+    if (mountedRef.current) setSavesInFlight((n) => n - 1);
+    if (!current) return;
+    setIsSaving(false);
+    if (outcome.ok) {
+      // ponytail: the draft entry stays and is deduped by the saved override;
+      // if the store's refetch failed, the target shows as an unsaved draft
+      // until the editor reopens.
+      clearEditFor(target.key);
+      return;
+    }
+    setWriteError({ site: 'save', refusal: describeOverrideRefusal(outcome, 'save') });
+  };
+
+  const handleDelete = async (target: Target) => {
+    const override = target.override;
+    if (override === null) return;
+    setWriteError(null);
+    setDeletingIds((prev) => new Set(prev).add(override.id));
+    const outcome = await onDelete(override.id).catch(() => WRITE_UNKNOWN);
+    if (!mountedRef.current) return;
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.delete(override.id);
+      return next;
+    });
+    // A delete answers for its own row, so no other write supersedes it.
     if (!outcome.ok) {
-      setWriteError({ site: 'add' });
+      setWriteError({ site: 'delete', refusal: describeOverrideRefusal(outcome, 'delete') });
       return;
     }
-    resetAddForm();
-  }, [addTargetType, addTargetId, addAllow, addDeny, attemptUpsert, resetAddForm]);
+    clearEditFor(target.key);
+    setDrafts((prev) => prev.filter((d) => keyOf(d) !== target.key));
+    setSelectedKey((prev) => (prev === target.key ? null : prev));
+  };
 
   // The dialog ended without a write landing (Cancel, Escape, or "Set up
   // verification", which abandons the request): the attempt is over and its
-  // lock goes. Nothing failed, so no alert, and the editor or form is as it was.
+  // lock goes. Nothing failed, so no alert, and the editor is as it was.
   const endStepUp = useCallback(() => {
     if (stepUp === null) return;
     setStepUp(null);
-    if (stepUp.site === 'add') {
-      setIsAddingOverride(false);
-      return;
-    }
     setSavesInFlight((n) => n - 1);
-    setIsSavingOverride(false);
+    setIsSaving(false);
   }, [stepUp]);
 
   const handleStepUpSuccess = useCallback(() => {
     if (stepUp === null) return;
+    const { key } = stepUp;
     endStepUp();
-    if (stepUp.site === 'add') {
-      resetAddForm();
-    } else if (selectedOverrideIdRef.current === stepUp.overrideId) {
-      setSelectedOverrideId(null);
-    }
-  }, [stepUp, endStepUp, resetAddForm]);
+    setEdit((prev) => (prev?.key === key ? null : prev));
+  }, [stepUp, endStepUp]);
 
   const resendUpsert = async (
     mfaCode: string | undefined,
@@ -424,239 +475,339 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     return sendResultOf(await attemptUpsert(stepUp.request, { mfaCode, context }));
   };
 
-  const focusFallback = () =>
-    focusTargetIn(addSectionRef.current) ?? focusTargetIn(editActionsRef.current);
-  const isAddStepUp = stepUp?.site === 'add';
+  const focusFallback = () => focusTargetIn(actionsRef.current) ?? focusTargetIn(railRef.current);
 
-  const selectedOverride = useMemo(
-    () => overrides.find((o) => o.id === selectedOverrideId) ?? null,
-    [overrides, selectedOverrideId]
+  const targetKeys = new Set(targets.map((t) => t.key));
+  const addableRoles = roles.filter(
+    (r) =>
+      !targetKeys.has(keyOf({ type: 'role', id: r.id })) &&
+      !(rankCeiling !== undefined && r.position >= rankCeiling)
   );
+  const addableMembers = members.filter(
+    (m) => !targetKeys.has(keyOf({ type: 'user', id: m.user_id }))
+  );
+  const pendingSwitchName = targets.find((t) => t.key === pendingSwitch)?.name;
 
-  // Editable only when both the override and the draft's source read exactly.
-  // Until the effect below reloads a stale draft, the notice stays up and Save
-  // stays disabled, so no render can offer the 0n draft for saving.
-  const isSelectedEditable =
-    selectedOverride !== null &&
-    isReadableOverride(selectedOverride) &&
-    draftSource !== null &&
-    isReadableOverride(draftSource);
-
-  // A refresh that makes the selected override readable reloads the draft from
-  // it. A draft from a readable source is left alone, so the moderator's edits
-  // survive an ordinary refresh.
-  useEffect(() => {
-    if (!selectedOverride || !draftSource || isReadableOverride(draftSource)) return;
-    if (!isReadableOverride(selectedOverride)) return;
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reloads the draft once when a refresh makes the selected override readable; the reload makes draftSource readable, so it cannot loop
-    setDraftSource(selectedOverride);
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- same reload as above
-    setEditAllow(parsePermissions(selectedOverride.allow));
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- same reload as above
-    setEditDeny(parsePermissions(selectedOverride.deny));
-  }, [selectedOverride, draftSource]);
-
-  const renderOverrideItem = (override: ChannelOverride) => {
-    const isSelected = selectedOverrideId === override.id;
-    const readable = isReadableOverride(override);
-    const allowCount = countBits(override.allow);
-    const denyCount = countBits(override.deny);
-
-    return (
-      <div key={override.id} className={`override-item${isSelected ? ' selected' : ''}`}>
+  const addPicker = disabled ? null : (
+    <div className="override-add">
+      {addOpen ? (
+        <>
+          <select
+            ref={addSelectRef}
+            className="add-override-select"
+            aria-label="Add a role or member"
+            value=""
+            onChange={(e) => {
+              const [type, ...rest] = e.target.value.split(':');
+              if (type === 'role' || type === 'user') addTarget({ type, id: rest.join(':') });
+            }}
+          >
+            <option value="">Choose a role or member…</option>
+            {addableRoles.length > 0 && (
+              <optgroup label="Roles">
+                {addableRoles.map((r) => (
+                  <option key={r.id} value={keyOf({ type: 'role', id: r.id })}>
+                    {r.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {addableMembers.length > 0 && (
+              <optgroup label="Members">
+                {addableMembers.map((m) => (
+                  <option key={m.user_id} value={keyOf({ type: 'user', id: m.user_id })}>
+                    {m.display_name ?? m.username}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          <button type="button" className="override-cancel-btn" onClick={() => setAddOpen(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
         <button
           type="button"
-          className="override-item-select"
-          onClick={() => handleSelectOverride(override)}
-          disabled={locked || isWritePending}
+          className="override-add-btn"
+          onClick={() => setAddOpen(true)}
+          disabled={selectionLocked}
         >
-          <div className="override-target">
-            <div>
-              <div className="override-target-name">{getTargetName(override)}</div>
-              <div className="override-target-type">{override.target_type}</div>
-            </div>
-          </div>
-          <div className="override-summary">
-            {/* Counting only the mask that did decode would present an unknown
-                deny as none, so an unreadable override gets a marker instead. */}
-            {readable ? (
-              <>
-                {allowCount > 0 && (
-                  <span className="override-allow-count">{allowCount} allowed</span>
-                )}
-                {denyCount > 0 && <span className="override-deny-count">{denyCount} denied</span>}
-              </>
-            ) : (
-              <span className="override-target-type">Can&apos;t be shown</span>
-            )}
-          </div>
+          + Add role or member
         </button>
-        {/* D6a: a disabled panel (e.g. a synced channel) renders no delete button at
-            all — the editor and add form already hide under sync, but deletion used
-            to stay live, so a synced channel's override could be deleted and drift
-            silently. */}
-        {!disabled && (
-          <button
-            type="button"
-            className="override-delete-btn"
-            onClick={() => handleDeleteOverride(override.id)}
-            aria-label="Delete override"
-            disabled={locked || isUpsertPending || deletingOverrideIds.has(override.id)}
-          >
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path
-                d="M2 4h12M5.33 4V2.67a1.33 1.33 0 011.34-1.34h2.66a1.33 1.33 0 011.34 1.34V4M12.67 4v9.33a1.33 1.33 0 01-1.34 1.34H4.67a1.33 1.33 0 01-1.34-1.34V4"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-        )}
-      </div>
+      )}
+    </div>
+  );
+
+  const renderRailItem = (t: Target) => {
+    const isSelected = t.key === selected?.key;
+    const readableCounts = t.override !== null && isReadableOverride(t.override);
+    const allowCount = readableCounts && t.override ? countBits(t.override.allow) : 0;
+    const denyCount = readableCounts && t.override ? countBits(t.override.deny) : 0;
+    const unsaved = t.override === null || (isSelected && dirty);
+    return (
+      <li key={t.key}>
+        <button
+          type="button"
+          className={`override-rail-item${isSelected ? ' selected' : ''}`}
+          aria-pressed={isSelected}
+          onClick={() => requestSwitch(t.key)}
+          disabled={selectionLocked}
+        >
+          {t.type === 'role' ? (
+            <span
+              className="override-rail-dot"
+              style={t.color ? { backgroundColor: t.color } : undefined}
+              aria-hidden="true"
+            />
+          ) : (
+            <span className="override-rail-avatar" aria-hidden="true">
+              {t.name.charAt(0).toUpperCase()}
+            </span>
+          )}
+          <span className="override-rail-name">{t.name}</span>
+          {t.override !== null && (
+            <span className="override-rail-chip">
+              {readableCounts ? (
+                <>
+                  <span aria-hidden="true">
+                    {allowCount > 0 && `✓${allowCount}`}
+                    {allowCount > 0 && denyCount > 0 && ' '}
+                    {denyCount > 0 && `✕${denyCount}`}
+                  </span>
+                  <span className="sr-only">{`${allowCount} allowed, ${denyCount} denied`}</span>
+                </>
+              ) : (
+                "Can't be shown"
+              )}
+            </span>
+          )}
+          {unsaved && (
+            <span className="override-rail-unsaved">
+              <span aria-hidden="true">•</span>
+              <span className="sr-only">Unsaved</span>
+            </span>
+          )}
+          {t.locked && (
+            <span className="override-rail-lock">
+              <Lock size={12} aria-hidden="true" />
+              <span className="sr-only">Ranked above you</span>
+            </span>
+          )}
+        </button>
+      </li>
     );
   };
 
-  return (
+  const roleTargets = targets.filter((t) => t.type === 'role');
+  const memberTargets = targets.filter((t) => t.type === 'user');
+  const lastLockedIndex = roleTargets.map((t) => t.locked).lastIndexOf(true);
+
+  const rail = (
+    <nav className="override-rail" aria-label="Who this applies to" ref={railRef}>
+      <div className="override-rail-heading">Who this applies to</div>
+      {roleTargets.length > 0 && (
+        <>
+          <div className="override-rail-subheading">Roles</div>
+          <ul className="override-rail-list">
+            {roleTargets.map((t, i) => (
+              <React.Fragment key={t.key}>
+                {renderRailItem(t)}
+                {i === lastLockedIndex && i < roleTargets.length - 1 && (
+                  <li className="override-rail-ceiling" aria-hidden="true">
+                    Above your rank
+                  </li>
+                )}
+              </React.Fragment>
+            ))}
+          </ul>
+        </>
+      )}
+      {memberTargets.length > 0 && (
+        <>
+          <div className="override-rail-subheading">Members</div>
+          <ul className="override-rail-list">{memberTargets.map(renderRailItem)}</ul>
+        </>
+      )}
+      {addPicker}
+    </nav>
+  );
+
+  const switcher = (
+    <div
+      className="override-switcher"
+      ref={(el) => {
+        railRef.current = el;
+      }}
+    >
+      <label htmlFor={switcherId} className="override-switcher-label">
+        Editing permissions for
+      </label>
+      <select
+        id={switcherId}
+        className="add-override-select"
+        value={selected?.key ?? ''}
+        onChange={(e) => requestSwitch(e.target.value)}
+        disabled={selectionLocked || targets.length === 0}
+      >
+        {targets.length === 0 && <option value="">No overrides yet</option>}
+        {targets.map((t) => (
+          <option key={t.key} value={t.key}>
+            {t.name}
+            {t.locked ? ' (ranked above you)' : ''}
+            {t.override === null ? ' (unsaved)' : ''}
+          </option>
+        ))}
+      </select>
+      {addPicker}
+    </div>
+  );
+
+  const renderPane = (target: Target) => (
     <>
-      {/* Override List */}
-      {roleOverrides.length > 0 && (
-        <>
-          <div className="section-header">Role Overrides</div>
-          <div className="override-list">{roleOverrides.map(renderOverrideItem)}</div>
-        </>
-      )}
-
-      {userOverrides.length > 0 && (
-        <>
-          <div className="section-header">User Overrides</div>
-          <div className="override-list">{userOverrides.map(renderOverrideItem)}</div>
-        </>
-      )}
-
-      {overrides.length === 0 && <div className="no-overrides">{emptyMessage}</div>}
-
-      {/* Delete alert: after the override lists, so it stays visible whether or
-          not the editor is open (D5 placement). */}
-      {writeError?.site === 'delete' && <WriteErrorAlert message={DELETE_ERROR_MESSAGE} />}
-
-      {/* A refused Save whose row has since left the list (another moderator
-          deleted it, and the store refreshed) has no edit slot to land in, so
-          its alert shows here rather than nowhere (#3406 review, round 5). */}
-      {writeError?.site === 'edit' && !selectedOverride && !disabled && (
-        <WriteErrorAlert message={VANISHED_SAVE_ERROR_MESSAGE} />
-      )}
-
-      {/* Edit Selected Override */}
-      {selectedOverride && !disabled && (
-        <>
-          <div className="section-header">Editing: {getTargetName(selectedOverride)}</div>
-          {/* A mask that cannot be read exactly is not editable: the grid would
-              show it as empty, and a Save would erase every bit it held. */}
-          {isSelectedEditable ? (
-            <PermissionGrid
-              value={editAllow}
-              onChange={handleEditAllowChange}
-              deny={editDeny}
-              onDenyChange={handleEditDenyChange}
-              mode="override"
-              disabled={isSavingOverride}
-            />
-          ) : (
-            <output className="override-error">
-              <AlertCircle size={16} aria-hidden="true" />
-              <span>{UNREADABLE_MASK_MESSAGE}</span>
-            </output>
-          )}
-          {writeError?.site === 'edit' && <WriteErrorAlert message={SAVE_ERROR_MESSAGE} />}
-          <div ref={editActionsRef} style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-            <button
-              className="add-override-btn"
-              onClick={() => handleSaveOverride(selectedOverride)}
-              disabled={locked || isSavingOverride || isDeletePending || !isSelectedEditable}
-            >
-              Save Override
-            </button>
-            <button className="override-cancel-btn" onClick={handleCancelEdit}>
-              Cancel
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* Add Override Section */}
-      {!disabled && !selectedOverride && (
-        <div ref={addSectionRef} className="add-override-section">
-          <div className="section-header">Add Override</div>
-          <div className="add-override-row">
-            <select
-              className="add-override-select"
-              aria-label="Override target type"
-              value={addTargetType}
-              disabled={isUpsertPending}
-              onChange={(e) => {
-                setAddTargetType(e.target.value as 'role' | 'user');
-                setAddTargetId('');
-                setWriteError(null);
-              }}
-            >
-              <option value="role">Role</option>
-              <option value="user">User</option>
-            </select>
-            <select
-              className="add-override-select"
-              aria-label="Override target"
-              value={addTargetId}
-              disabled={isUpsertPending}
-              onChange={(e) => {
-                setAddTargetId(e.target.value);
-                setWriteError(null);
-              }}
-            >
-              <option value="">Select {addTargetType === 'role' ? 'a role' : 'a user'}...</option>
-              {addTargetType === 'role'
-                ? roles.map((role) => (
-                    <option key={role.id} value={role.id}>
-                      {role.name}
-                    </option>
-                  ))
-                : members.map((member) => (
-                    <option key={member.user_id} value={member.user_id}>
-                      {member.display_name ?? member.username}
-                    </option>
-                  ))}
-            </select>
-          </div>
-          <PermissionGrid
-            value={addAllow}
-            onChange={handleAddAllowChange}
-            deny={addDeny}
-            onDenyChange={handleAddDenyChange}
-            mode="override"
-            disabled={isUpsertPending}
+      <div className="override-pane-header">
+        {target.type === 'role' ? (
+          <span
+            className="override-rail-dot override-rail-dot--large"
+            style={target.color ? { backgroundColor: target.color } : undefined}
+            aria-hidden="true"
           />
-          {writeError?.site === 'add' && <WriteErrorAlert message={SAVE_ERROR_MESSAGE} />}
-          <button
-            className="add-override-btn"
-            disabled={!addTargetId || locked || isUpsertPending || isDeletePending}
-            onClick={handleAddOverride}
-          >
-            Add Override
-          </button>
+        ) : (
+          <span className="override-rail-avatar" aria-hidden="true">
+            {target.name.charAt(0).toUpperCase()}
+          </span>
+        )}
+        <div>
+          <h3 className="override-pane-name">{target.name}</h3>
+          <div className="override-pane-kind">{target.type === 'role' ? 'Role' : 'Member'}</div>
+        </div>
+      </div>
+
+      {pendingSwitch !== null && (
+        <div className="override-discard-bar">
+          <span>{`Discard unsaved changes for ${target.name}?`}</span>
+          <div className="override-discard-actions">
+            <button
+              type="button"
+              className="override-cancel-btn"
+              onClick={() => setPendingSwitch(null)}
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              className="add-override-btn"
+              onClick={() => switchTo(pendingSwitch)}
+              aria-label={
+                pendingSwitchName ? `Discard and edit ${pendingSwitchName}` : 'Discard changes'
+              }
+            >
+              Discard
+            </button>
+          </div>
         </div>
       )}
 
-      {/* The step-up dialog stands over the panel, beside the write alerts above
-          and never inside one. */}
+      {target.locked && <p className="override-locked-note">{LOCKED_MESSAGE}</p>}
+
+      {readable ? (
+        <PermissionGrid
+          value={draftAllow}
+          onChange={(allow) => updateDraft({ allow })}
+          deny={draftDeny}
+          onDenyChange={(deny) => updateDraft({ deny })}
+          mode="override"
+          categories={catalog}
+          disabled={disabled || target.locked || isUpsertPending}
+          invalidBits={writeError?.refusal.invalidBits}
+        />
+      ) : (
+        <output className="override-error">
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>{UNREADABLE_MASK_MESSAGE}</span>
+        </output>
+      )}
+
+      {readable && staleBits !== 0n && (
+        <details className="override-stale">
+          <summary>{`Settings that no longer apply here (${countBits(staleBits)})`}</summary>
+          <p>These settings don&apos;t apply to channels. They&apos;ll be removed when you save.</p>
+          <ul>
+            {permissionNames(staleBits).map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ul>
+          {keepsAdministratorDeny && (
+            <p>
+              An Administrator deny is kept, because removing it could give someone more access.
+            </p>
+          )}
+        </details>
+      )}
+
+      {writeError && <WriteErrorAlert message={writeError.refusal.message} />}
+
+      {!disabled && !target.locked && (
+        <div className="override-pane-footer" ref={actionsRef}>
+          {target.override !== null ? (
+            <button
+              type="button"
+              className="override-remove-btn"
+              onClick={() => handleDelete(target)}
+              disabled={locked || isUpsertPending || deletingIds.has(target.override.id)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              {`Remove overrides for ${target.name}`}
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="override-pane-actions">
+            {dirty && <span className="override-unsaved">Unsaved changes</span>}
+            {(dirty || isNew) && (
+              <button type="button" className="override-cancel-btn" onClick={discardChanges}>
+                Discard changes
+              </button>
+            )}
+            <button
+              type="button"
+              className="add-override-btn"
+              onClick={handleSave}
+              disabled={locked || isSaving || isUpsertPending || isDeletePending || !canSave}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div className={`override-editor${narrow ? ' override-editor--narrow' : ''}`}>
+      {narrow ? switcher : rail}
+      <section
+        className="override-pane"
+        ref={paneRef}
+        aria-label={selected ? `Permissions for ${selected.name}` : 'Permissions'}
+      >
+        {selected === null ? (
+          <div className="no-overrides">{emptyMessage}</div>
+        ) : (
+          renderPane(selected)
+        )}
+      </section>
+
+      {/* The step-up dialog stands over the editor, beside the write alert and
+          never inside it. */}
       <DangerousActionStepUpDialog
         isOpen={stepUp !== null}
         purpose={stepUpPurpose}
         seed={stepUp?.refusal}
         capture={stepUp?.context}
         intro={STEP_UP_INTRO}
-        primaryLabel={isAddStepUp ? 'Add Override' : 'Save Override'}
-        busyLabel={isAddStepUp ? 'Adding...' : 'Saving...'}
+        primaryLabel="Save"
+        busyLabel="Saving..."
         send={resendUpsert}
         describeFailure={describeUpsertFailure}
         onSuccess={handleStepUpSuccess}
@@ -666,7 +817,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         }}
         focusFallback={focusFallback}
       />
-    </>
+    </div>
   );
 };
 

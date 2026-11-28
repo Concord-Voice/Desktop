@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { ChannelGroup } from '../../types/chat';
+import { categoryCatalog, overridableMask } from '../../utils/policy/permissions';
 import './CategorySettingsModal.css';
 
 interface CategorySettingsModalProps {
@@ -39,6 +40,9 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
     (s) => s.permissionWritesInFlight[storeKey] ?? NO_PERMISSION_WRITES
   );
   const roles = serverRoles[serverId] ?? [];
+  // The server's advertised catalog, else the pinned fallback (#326 spec D2).
+  const advertised = usePermissionStore((s) => s.overrideCatalog[storeKey]);
+  const catalog = useMemo(() => categoryCatalog(advertised), [advertised]);
 
   useEffect(() => {
     if (isOpen) {
@@ -57,17 +61,18 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={`Category Permissions — ${category.name}`}
-      width="large"
+      width="wide"
     >
       <OverridePanel
         overrides={overrides}
         roles={roles}
         members={members}
+        catalog={catalog}
+        acceptedMask={overridableMask('category', advertised)}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.category_upsert"
-        emptyMessage="No permission overrides configured for this category."
       />
     </Modal>
   );

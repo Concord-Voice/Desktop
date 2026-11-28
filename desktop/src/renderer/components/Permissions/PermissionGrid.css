@@ -123,30 +123,74 @@
   background: #fff;
 }
 
-/* Override mode: tri-state buttons */
+/* A group note, such as which channel types the group reaches (#326). */
+.permission-category-note {
+  padding: 8px 16px 0;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+/* A row a refusal named (#326 spec §7): a left rule, not a colour fill. */
+.permission-row.invalid {
+  box-shadow: inset 3px 0 0 var(--error-color);
+}
+
+/* Override mode: a three-option radio group (#326 spec §8). Every option shows
+   an icon and a word; the checked one adds a 2px border and bold text, so the
+   state never rests on colour alone. */
 .permission-tristate {
   display: flex;
-  gap: 4px;
   flex-shrink: 0;
 }
 
 .permission-tristate-btn {
-  width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px solid var(--border-color);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   transition-property: background, color, border-color;
   transition-duration: 0.2s;
   transition-timing-function: ease;
-  padding: 0;
-  font-size: calc(14px * var(--font-scale, 1));
+  padding: 0 8px;
+  font-family: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1;
+  white-space: nowrap;
+}
+
+.permission-tristate-btn + .permission-tristate-btn {
+  margin-left: -1px;
+}
+
+.permission-tristate-btn:first-child {
+  border-radius: 5px 0 0 5px;
+}
+
+.permission-tristate-btn:last-child {
+  border-radius: 0 5px 5px 0;
+}
+
+.permission-tristate-btn[aria-checked='true'] {
+  position: relative;
+  border-width: 2px;
+  font-weight: 700;
+}
+
+.permission-tristate-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
+}
+
+.permission-tristate-btn:disabled {
+  cursor: default;
 }
 
 .permission-tristate-btn:hover {
