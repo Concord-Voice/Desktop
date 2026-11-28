@@ -201,7 +201,8 @@ function buildTargets(
         color: role?.color,
         position,
         override,
-        locked: rankCeiling !== undefined && position >= rankCeiling,
+        // A role this view cannot place is locked too; the server decides (R7).
+        locked: rankCeiling !== undefined && (role === undefined || position >= rankCeiling),
       });
       return;
     }

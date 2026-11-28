@@ -173,7 +173,9 @@ type WireBitfield = string | number | undefined;
  * rounded. parseEffectivePermissions below relaxes this for one case only.
  */
 function decodeBitfield(value: unknown): bigint | null {
-  if (typeof value === 'string') return /^\d+$/.test(value) ? BigInt(value) : null;
+  // The server's masks are int64 (at most 19 digits). The cap keeps a hostile
+  // or broken server from handing the renderer a megabyte bigint (#326 review).
+  if (typeof value === 'string') return /^\d{1,20}$/.test(value) ? BigInt(value) : null;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
   return null;
 }

@@ -55,7 +55,7 @@ Security#71 §7.4 places only its sub-toggle "from editor option A". It does not
 ## 4. API contract consumed (SH#452 §7.2, PR 2)
 
 - `GET /channels/{id}/permissions` adds `capabilities.channel_scoped_management` (D-P7 as amended).
-- `GET /channels/{id}/overrides` and `GET /categories/{id}/overrides` add `overridable_permissions` (decimal string) and `capabilities.channel_scoped_management` (boolean). The category GET also adds `overridable_permissions_by_type` (`{text, bulletin, voice}`, decimal strings). This PR reads the map only to validate it; the group notes already say which types a group reaches.
+- `GET /channels/{id}/overrides` and `GET /categories/{id}/overrides` add `overridable_permissions` (decimal string) and `capabilities.channel_scoped_management` (boolean). The category GET also adds `overridable_permissions_by_type` (`{text, bulletin, voice}`, decimal strings). This PR ignores the map: the group notes already say which types a group reaches.
 - `PUT …/overrides` may answer:
   - 400 `{"invalid_override_bits": true, "invalid_bits": "<decimal>"}`;
   - 403 `{"error": "Cannot grant permissions you do not have"}` (escalation);
@@ -124,6 +124,8 @@ Role-editor copy for Manage Permissions: "Change channel and category permission
 | Response | Message |
 |---|---|
 | 400 `invalid_override_bits` | "These permissions can't be set here: {names}. Remove them, then save again." |
+| 400 `invalid_override_bits` naming only bit 62 (the kept Administrator deny, D7) | "The server is still removing an old Administrator setting from this override. Try again in a minute." Bit 62 is left out of {names} above, because it has no row. |
+| Verification refusal on a delete, same session | "This server asks for MFA to remove overrides, and that isn't available here yet." Deletes have no step-up dialog. |
 | 403 "Cannot grant permissions you do not have" | "You can't grant a permission you don't have." |
 | 403, any other body | "You don't have permission to change this override." |
 | 409 `permissions_synced` | "This channel follows its category's permissions. A server manager must turn off sync before it can be changed here." |
