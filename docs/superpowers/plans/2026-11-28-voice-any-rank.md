@@ -65,8 +65,8 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 
 ## T7 — `voiceActionReach` (`R/utils/policy/voiceActionReach.ts`)
 
-1. Pure function per spec §3.4. Inputs: viewer server and channel permissions (either may be unknown), viewer rank (`owner | bounded | unknown`), the viewer's and target's IDs, the target's max position (or unknown), the Owner ID, the capability.
-2. Tests: the rank matrix (Owner, Administrator, self, Owner target, equal, lower, higher) × with and without each sub-bit; channel-only grants; unknown inputs show; no capability returns today's gating; all-of semantics (a sub-bit without its parent does nothing).
+1. Pure function per spec §3.4. Inputs: viewer server and channel permissions (either may be unknown), viewer rank (`owner | bounded | unknown`), the viewer's and target's IDs, the target's max position (or unknown), the Owner ID. No capability input: callers use it only with the capability and keep today's gating otherwise (tested in T8).
+2. Tests: the rank matrix (Owner, Administrator, self, Owner target, equal, lower, higher) × with and without each sub-bit; channel-only grants; unknown inputs show; all-of semantics (a sub-bit without its parent does nothing).
 
 ## T8 — Rank-aware menus
 
