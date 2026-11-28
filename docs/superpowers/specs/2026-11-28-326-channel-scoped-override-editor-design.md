@@ -45,8 +45,8 @@ Security#71 §7.4 places only its sub-toggle "from editor option A". It does not
 | D5 | A category shows General, Text and Voice. The Text group says it also applies to the chat in voice channels. There is no separate Voice Chat group in a category. | The issue lists "Text, Voice and Voice Chat" for categories. Voice Chat rows are the same bits as Text rows, so two groups would put two controls on one bit. |
 | D6 | Mute and Deafen stay in the voice catalog (SH#452 D-M10). Their channel copy says the grant is a session mute or deafen only (Security#71 L10). | The issue's "drop" row was superseded on 2026-11-28. |
 | D7 | Bits outside the catalog show in a collapsed, read-only "Settings that no longer apply here (N)" section. Save removes them, **except an Administrator (bit 62) deny**, which is kept. | Removing a stale allow only narrows access. Removing a stale deny is inert for every non-catalog bit except bit 62: a role override's bit-62 allow can survive beside a user override's bit-62 deny, and removing the deny makes that member a channel superuser on an older server (SH#452 D-P1). On a PR 1 server the kept deny is refused with `invalid_bits`, but only until the server's own cleanup removes it, about 30 s after boot. |
-| D8 | The capability `capabilities.channel_scoped_management === true` is recorded per server from either list GET. Per-channel gating applies only when it is recorded. | Without the flag, gating stays server-scoped (dossier security note; issue AC). |
-| D9 | A member without server-scope Manage Channels learns the capability by a probe: when their channel permissions carry bit 30 and the server's capability is unknown, opening the channel menu fetches that channel's overrides once. A bit-3-only holder cannot run the probe (the GET needs bit 30 or server scope), so they keep server-scope gating. | D-P7 puts the flag on the list GETs only. A contract question asking for the flag on `GET /channels/{id}/permissions` is open with the SH#452 owner; if it is added, the gate reads it there and the gap closes. |
+| D8 | The capability `capabilities.channel_scoped_management === true` is recorded per server from `GET /channels/{id}/permissions` and from either list GET. Per-channel gating applies only when it is recorded. | Without the flag, gating stays server-scoped (dossier security note; issue AC). |
+| D9 | The channel menu learns the capability from the channel-permissions GET it already makes for the right-clicked channel. There is no probe. | SH#452 amended D-P7 on 2026-11-28 (`a5169e33`) at this session's request: the permissions GET serves every member, so a bit-3-only holder learns the flag there too. |
 | D10 | Delete returns `PermissionWriteOutcome` like the upserts, so its refusals are typed too. | A 409 (synced) or 403 is permanent; "Try again" is wrong for both. |
 | D11 | One editable target at a time. Adding a target creates an unsaved draft in the rail; Save upserts it. | Layout A. It removes the separate add form and the add-path write races. |
 | D12 | Rail locks ("Above your rank") show only for a delegated manager (capability on, no server-scope Manage Channels) with a bounded `viewer` block from `GET /roles`. A role at or above `max_role_position` is locked. Members are never locked client-side. | R7 binds only the delegated path (SH#452 §7.2). The server decides R6 for members, and the typed 403 explains a refusal. |
@@ -54,6 +54,7 @@ Security#71 §7.4 places only its sub-toggle "from editor option A". It does not
 
 ## 4. API contract consumed (SH#452 §7.2, PR 2)
 
+- `GET /channels/{id}/permissions` adds `capabilities.channel_scoped_management` (D-P7 as amended).
 - `GET /channels/{id}/overrides` and `GET /categories/{id}/overrides` add `overridable_permissions` (decimal string) and `capabilities.channel_scoped_management` (boolean). The category GET also adds `overridable_permissions_by_type` (`{text, bulletin, voice}`, decimal strings). This PR reads the map only to validate it; the group notes already say which types a group reaches.
 - `PUT …/overrides` may answer:
   - 400 `{"invalid_override_bits": true, "invalid_bits": "<decimal>"}`;
@@ -102,7 +103,7 @@ Role-editor copy for Manage Permissions: "Change channel and category permission
 ## 6. Component design
 
 - **`utils/policy/permissions.ts`.** `MANAGE_CHANNEL_PERMISSIONS = 1n << 30n`. The two constants above. `channelCatalog(type, advertised?)` and `categoryCatalog(advertised?)` return `PermissionCategory[]` (with an optional group `note`). `overridableMask(scope, advertised?)` returns the accepted mask. `permissionNames(bits)` names bits for refusals, and an unknown bit reads "Unknown permission (bit N)".
-- **`stores/chat/permissionStore.ts`.** The list GETs store `overrideCatalog[scopeKey]` (the decoded mask, or absent) and `channelScopedManagement[serverId] = true`. The server id comes from the channel or category in `channelStore`. Deletes return `PermissionWriteOutcome` through `sendWrite`.
+- **`stores/chat/permissionStore.ts`.** The list GETs store `overrideCatalog[scopeKey]` (the decoded mask, or absent). The list GETs and the channel-permissions GET set `channelScopedManagement[serverId] = true`. The server id comes from the channel or category in `channelStore`. Deletes return `PermissionWriteOutcome` through `sendWrite`.
 - **`utils/policy/channelManagement.ts`.** `canManageChannel(…)` and `canManageChannelPermissions(…)` are pure functions: server-scope bit 3, or (capability and channel-scope bit 3 or bit 30). A hook `useChannelManagement(serverId, channelId)` reads the store.
 - **`components/Permissions/PermissionGrid.tsx`.** `categories` prop. Override mode renders each row as a `radiogroup` (§8). Group notes render under the group header.
 - **`components/Permissions/OverridePanel.tsx`.** Layout A:
@@ -116,7 +117,7 @@ Role-editor copy for Manage Permissions: "Change channel and category permission
 - **`components/Permissions/overrideRefusal.ts`.** Maps a `PermissionWriteFailure` to copy (§7).
 - **`components/ui/Modal.tsx`.** A new `width="wide"`: `min(880px, 92vw)`.
 - **Modals.** Both settings modals pass their catalog and use `wide`. In the channel modal, the sync switch renders only for server-scope managers, because the sync toggle is server-scoped. A delegated manager sees the sync state as text.
-- **Entry points.** `ChannelContextMenu` fetches the right-clicked channel's permissions when they are not cached, runs the D9 probe, and gates Edit and Delete on `canManageChannel` and Channel Permissions on `canManageChannelPermissions`. `MessageInput`'s override warm-up uses `canManageChannelPermissions`. `EditChannelModal` disables its category select for a delegated manager, because a category move is server-scoped. `CategoryContextMenu` and `CategorySettingsModal` do not change.
+- **Entry points.** `ChannelContextMenu` fetches the right-clicked channel's permissions when they are not cached (which also records the capability), and gates Edit and Delete on `canManageChannel` and Channel Permissions on `canManageChannelPermissions`. `MessageInput`'s override warm-up uses `canManageChannelPermissions`. `EditChannelModal` disables its category select for a delegated manager, because a category move is server-scoped. `CategoryContextMenu` and `CategorySettingsModal` do not change.
 
 ## 7. Refusal copy
 
@@ -142,7 +143,7 @@ Permanent refusals never say "try again".
 
 ## 9. Security considerations
 
-- **OWASP A01:** client gating is convenience only, and the server decides every write. Gating never widens: without the capability it is today's server-scope check (D8). The probe in D9 can only reveal a capability the server itself sends.
+- **OWASP A01:** client gating is convenience only, and the server decides every write. Gating never widens: without the capability it is today's server-scope check (D8).
 - **Stale-bit strip:** D7 never removes a bit-62 deny.
 - **Wire form:** every bitfield crosses as a decimal string. `invalid_bits` and the catalog decode with `parseExactPermissions`, and an undecodable value counts as absent (fallback catalog, no names).
 - **E2EE:** D13 copy. Saving through the existing store path keeps the server's revocation path.
@@ -163,6 +164,5 @@ Permanent refusals never say "try again".
 
 ## 11. Known gaps and follow-ups
 
-- **D9 gap:** a bit-3-only channel manager keeps server-scope gating unless the SH#452 owner adds the flag to `GET /channels/{id}/permissions`. The question is open.
 - **E2E:** the delegated-manager flow needs a PR 2 server, which does not exist yet. Component tests mock the API instead.
 - **Merge:** wait until SH#452 PR 1 and PR 2 are on Self-Hosted `main`.

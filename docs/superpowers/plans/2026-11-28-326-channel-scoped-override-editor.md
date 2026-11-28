@@ -33,10 +33,10 @@ Tests: rows per surface (exact keys and order), the role catalog equals today's 
 ## T2 — Store (`src/renderer/stores/chat/permissionStore.ts`)
 
 1. State `overrideCatalog: Record<scopeKey, bigint>` and `channelScopedManagement: Record<serverId, true>`. Both reset in `reset()`.
-2. In `fetchChannelOverrides` and `fetchCategoryOverrides`, on commit, decode `overridable_permissions` with `parseExactPermissions`. Store it if it decodes; otherwise delete the key. Set the capability when `capabilities.channel_scoped_management === true`. The server id comes from `useChannelStore` (the channel's `server_id`, or the group's `server_id`). If neither is known, record nothing.
+2. In `fetchChannelOverrides` and `fetchCategoryOverrides`, on commit, decode `overridable_permissions` with `parseExactPermissions`. Store it if it decodes; otherwise delete the key. In those two and in `fetchChannelPermissions`, set the capability when `capabilities.channel_scoped_management === true`. The server id comes from `useChannelStore` (the channel's `server_id`, or the group's `server_id`). If neither is known, record nothing.
 3. Deletes go through `sendWrite` and return `PermissionWriteOutcome`. Update the call sites (`OverridePanel`, both modals).
 
-Tests: a GET with the fields records both, a GET without them records neither (and clears an earlier catalog), a malformed catalog counts as absent, `reset()` clears both, and the delete outcome kinds.
+Tests: a GET with the fields records both (and the permissions GET records the capability), a GET without them records neither (and clears an earlier catalog), a malformed catalog counts as absent, `reset()` clears both, and the delete outcome kinds.
 
 ## T3 — `PermissionGrid` (`src/renderer/components/Permissions/PermissionGrid.tsx`, `.css`)
 
@@ -75,15 +75,15 @@ Tests: update both suites and `SettingsModalReopenWriteLock.test.tsx` for the ne
 ## T7 — Gating
 
 1. `src/renderer/utils/policy/channelManagement.ts`: pure `canManageChannel` and `canManageChannelPermissions`, plus `useChannelManagement(serverId, channelId)`.
-2. `ChannelContextMenu`: fetch channel permissions on mount when they are not cached. Run the D9 probe: no server-scope bit 3, the channel permissions carry bit 30, and the capability is unknown → `fetchChannelOverrides(channel.id)` once. Gate Edit and Delete on `canManageChannel` and Channel Permissions on `canManageChannelPermissions`.
+2. `ChannelContextMenu`: fetch channel permissions on mount when they are not cached; that read also records the capability (spec D9). Gate Edit and Delete on `canManageChannel` and Channel Permissions on `canManageChannelPermissions`.
 3. `MessageInput`: `canViewChannelOverrides = canManageChannelPermissions(…)`.
 4. `EditChannelModal`: disable the category select for a delegated manager, with a hint: "Only a server manager can move this channel to another category."
 
-Tests: the gating matrix (server manager; delegated with the capability, both bits, one bit; no capability; another channel; Administrator), the probe fires once and only when its conditions hold, the MessageInput warm-up, and the disabled category select.
+Tests: the gating matrix (server manager; delegated with the capability, both bits, one bit; no capability; another channel; Administrator), the capability recorded from the permissions GET, the MessageInput warm-up, and the disabled category select.
 
 ## T9 — Docs
 
-Add a short `frontend.md` section, "Channel override editor (#326)": the catalog prop and fallback rule, the stale-bit strip and its bit-62 exception, capability gating and the probe, the radio-group pattern, and the Security#71 stacking note.
+Add a short `frontend.md` section, "Channel override editor (#326)": the catalog prop and fallback rule, the stale-bit strip and its bit-62 exception, capability gating (read from the permissions GET), the radio-group pattern, and the Security#71 stacking note.
 
 ## T10 — Visual captures
 
