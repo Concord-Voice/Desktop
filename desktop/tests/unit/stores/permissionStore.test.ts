@@ -1068,13 +1068,13 @@ describe('permissionStore', () => {
       });
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       const overrides = usePermissionStore.getState().channelOverrides['ch-1'];
       expect(overrides).toHaveLength(1);
       expect(overrides[0].id).toBe('ov-2');
     });
 
-    it('returns false on API error', async () => {
+    it('returns a refused outcome with status and body on API error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
           return HttpResponse.json({ error: 'Not found' }, { status: 404 });
@@ -1082,10 +1082,58 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 404,
+        body: { error: 'Not found' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns the synced 409 body so the editor can explain it', async () => {
+      server.use(
+        http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
+          return HttpResponse.json({ permissions_synced: true }, { status: 409 });
+        })
+      );
+
+      const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 409,
+        body: { permissions_synced: true },
+      });
+    });
+
+    it('keeps the override in state when the delete is refused', async () => {
+      server.use(
+        http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
+          return HttpResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
+        })
+      );
+      usePermissionStore.setState({
+        channelOverrides: {
+          'ch-1': [
+            {
+              id: 'ov-1',
+              channel_id: 'ch-1',
+              target_type: 'role',
+              target_id: 'role-1',
+              allow: '0',
+              deny: '2048',
+              created_at: '2025-01-01T00:00:00Z',
+              updated_at: '2025-01-01T00:00:00Z',
+            },
+          ],
+        },
+      });
+
+      await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
+      expect(usePermissionStore.getState().channelOverrides['ch-1']).toHaveLength(1);
+    });
+
+    it('returns a network outcome on network error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
           return HttpResponse.error();
@@ -1093,7 +1141,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
@@ -1251,22 +1299,27 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .deleteCategoryOverride('cat-1', 'ov-cat-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(usePermissionStore.getState().channelOverrides['category:cat-1']).toHaveLength(0);
     });
 
-    it('returns false on API error', async () => {
+    it('returns a refused outcome with status and body on API error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/categories/:id/overrides/:ovId`, () => {
-          return HttpResponse.json({ error: 'Not found' }, { status: 404 });
+          return HttpResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
         })
       );
 
       const result = await usePermissionStore.getState().deleteCategoryOverride('cat-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: 'Insufficient permissions' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network outcome on network error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/categories/:id/overrides/:ovId`, () => {
           return HttpResponse.error();
@@ -1274,7 +1327,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteCategoryOverride('cat-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 

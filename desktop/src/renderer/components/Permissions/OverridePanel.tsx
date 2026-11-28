@@ -758,7 +758,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       )}
 
       {!disabled && !target.locked && (
-        <div className="override-pane-footer" ref={actionsRef}>
+        <div className="override-pane-footer">
           {/* In the sticky footer, so it stays in view under a long grid. */}
           {writeError && <WriteErrorAlert message={writeError.refusal.message} />}
           {target.override !== null ? (
@@ -774,7 +774,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           ) : (
             <span />
           )}
-          <div className="override-pane-actions">
+          {/* The step-up focus fallback: never the destructive Remove beside it. */}
+          <div className="override-pane-actions" ref={actionsRef}>
             {dirty && <span className="override-unsaved">Unsaved changes</span>}
             {(dirty || isNew) && (
               <button type="button" className="override-cancel-btn" onClick={discardChanges}>

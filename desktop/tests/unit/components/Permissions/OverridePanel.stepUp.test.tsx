@@ -47,13 +47,15 @@ const role: Role = {
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
+const otherRole: Role = { ...role, id: 'role-2', name: 'Admin', position: 2 };
+// Send Messages allowed and Read Message History denied: both are catalog rows.
 const existing: ChannelOverride = {
   id: 'override-1',
   channel_id: 'cat-1',
   target_type: 'role',
   target_id: 'role-1',
-  allow: '1',
-  deny: '2',
+  allow: '2048',
+  deny: '4096',
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -81,7 +83,7 @@ describe('override upsert step-up through the category editor', () => {
     usePermissionStore.setState({
       fetchCategoryOverrides: vi.fn().mockResolvedValue(undefined),
       fetchRoles: vi.fn().mockResolvedValue(true),
-      serverRoles: { 'server-1': [role] },
+      serverRoles: { 'server-1': [role, otherRole] },
       channelOverrides: { 'category:cat-1': [existing] },
     });
     stubStepUpRead();
@@ -91,13 +93,32 @@ describe('override upsert step-up through the category editor', () => {
     render(
       <CategorySettingsModal isOpen category={category} serverId="server-1" onClose={vi.fn()} />
     );
-  const saveEdit = async () => {
-    await userEvent.click(document.querySelector('.override-item-select')!);
-    await userEvent.click(screen.getByRole('button', { name: 'Save Override' }));
+  /** Allow Pin Messages on the open target, so Save has something to send. */
+  const allowPin = async () => {
+    await userEvent.click(
+      within(screen.getByRole('radiogroup', { name: 'Pin Messages' })).getByRole('radio', {
+        name: 'Allow',
+      })
+    );
   };
+  const pageSave = () => {
+    const dialog = screen.queryByRole('dialog', { name: DIALOG_TITLE });
+    return screen
+      .getAllByRole('button', { name: 'Save' })
+      .find((b) => dialog === null || !dialog.contains(b)) as HTMLElement;
+  };
+  const saveEdit = async () => {
+    await allowPin();
+    await userEvent.click(pageSave());
+  };
+  const dialogSave = () =>
+    within(screen.getByRole('dialog', { name: DIALOG_TITLE })).getByRole('button', {
+      name: 'Save',
+    });
+  const FIRST_BODY = { target_type: 'role', target_id: 'role-1', allow: '34816', deny: '4096' };
 
-  // Mutation: dropping `setSelectedOverrideId(null)` from handleStepUpSuccess in OverridePanel.tsx leaves the editor open (red).
-  it('edit: refusal opens the dialog, resends same body plus code, closes editor', async () => {
+  // Mutation: dropping the edit reset from handleStepUpSuccess in OverridePanel.tsx leaves the edit dirty (red).
+  it('edit: refusal opens the dialog, resends same body plus code, closes the edit', async () => {
     const bodies = stubPut(MFA_REQUIRED);
     renderModal();
     await saveEdit();
@@ -105,22 +126,27 @@ describe('override upsert step-up through the category editor', () => {
     expect(screen.getByRole('dialog', { name: DIALOG_TITLE })).toBeInTheDocument();
     expect(document.querySelector('.override-error[role="alert"]')).toBeNull();
     await userEvent.type(input, FIXTURE_OTP);
-    await userEvent.click(
-      within(screen.getByRole('dialog', { name: DIALOG_TITLE })).getByRole('button', {
-        name: 'Save Override',
-      })
-    );
+    await userEvent.click(dialogSave());
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
-    expect(bodies).toEqual([
-      { target_type: 'role', target_id: 'role-1', allow: '1', deny: '2' },
-      { target_type: 'role', target_id: 'role-1', allow: '1', deny: '2', mfa_code: FIXTURE_OTP },
-    ]);
-    expect(screen.queryByText(/Editing:/)).toBeNull();
+    expect(bodies).toEqual([FIRST_BODY, { ...FIRST_BODY, mfa_code: FIXTURE_OTP }]);
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  // Mutation: dropping `setIsSavingOverride(false)` from endStepUp in OverridePanel.tsx leaves Save disabled after Cancel (red).
-  it('edit: cancel leaves the editor, no alert, controls usable', async () => {
+  // Mutation: the re-send reads the editor again instead of the frozen request (red).
+  it('edit: the re-send is the request as first sent, not what the editor holds now', async () => {
+    const bodies = stubPut(MFA_REQUIRED);
+    renderModal();
+    await saveEdit();
+    await userEvent.type(await screen.findByLabelText(CODE_LABEL), FIXTURE_OTP);
+    await userEvent.click(dialogSave());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
+    const { mfa_code: _code, ...resent } = bodies[1];
+    expect(resent).toEqual(bodies[0]);
+  });
+
+  // Mutation: dropping the attempt end from endStepUp in OverridePanel.tsx leaves Save disabled after Cancel (red).
+  it('edit: cancel leaves the edit, no alert, controls usable', async () => {
     stubPut(MFA_REQUIRED);
     renderModal();
     await saveEdit();
@@ -131,11 +157,28 @@ describe('override upsert step-up through the category editor', () => {
       })
     );
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
-    expect(screen.getByText(/Editing:/)).toBeInTheDocument();
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Save Override' })).not.toBeDisabled();
+    expect(pageSave()).not.toBeDisabled();
     expect(document.activeElement).not.toBe(document.body);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save Override' }));
+    // Focus returns to the Save that opened the dialog, or to the focus fallback
+    // when the dialog closes before that button re-enables. The fallback is the
+    // Discard/Save group, never the destructive Remove beside it.
+    expect(document.activeElement?.closest('.override-pane-actions')).not.toBeNull();
+    expect(document.activeElement).not.toBe(
+      screen.queryByRole('button', { name: /^Remove overrides for/ })
+    );
+  });
+
+  // Mutation: the write lock is released while the dialog is up (red).
+  it('edit: the write lock holds while the dialog stands over the editor', async () => {
+    stubPut(MFA_REQUIRED);
+    renderModal();
+    await saveEdit();
+    await screen.findByLabelText(CODE_LABEL);
+    expect(pageSave()).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Remove overrides for / })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Moderator/ })).toBeDisabled();
   });
 
   // Mutation: replacing `closeHost: endStepUp` with a no-op in OverridePanel.tsx leaves the dialog standing over settings (red).
@@ -147,7 +190,7 @@ describe('override upsert step-up through the category editor', () => {
     await userEvent.click(screen.getByRole('button', { name: SETUP_LINK }));
     expect(useSettingsOverlayStore.getState().verificationReturn).toEqual({ kind: 'chat' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
-    expect(screen.getByRole('button', { name: 'Save Override' })).not.toBeDisabled();
+    expect(pageSave()).not.toBeDisabled();
   });
 
   // Mutation: widening the edit-site gate `current && refusal !== null` to `current` in OverridePanel.tsx opens the dialog for a plain 403 (red).
@@ -156,40 +199,50 @@ describe('override upsert step-up through the category editor', () => {
     renderModal();
     await saveEdit();
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Failed to save permission override'
+      "You don't have permission to change this override."
     );
     expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull();
   });
 
-  // Mutation: dropping `resetAddForm()` from handleStepUpSuccess in OverridePanel.tsx leaves the chosen target in place (red).
-  it('add: refusal opens dialog; success resets the form', async () => {
+  // Mutation: dropping the draft's edit reset from handleStepUpSuccess leaves the chosen bits in place (red).
+  it('add: refusal opens dialog; success resets the edit', async () => {
     const bodies = stubPut(MFA_REQUIRED);
     renderModal();
-    const target = screen.getByLabelText('Override target') as HTMLSelectElement;
-    fireEvent.change(target, { target: { value: 'role-1' } });
-    await userEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ Add role or member' }));
+    fireEvent.change(screen.getByLabelText('Add a role or member'), {
+      target: { value: 'role:role-2' },
+    });
+    await allowPin();
+    await userEvent.click(pageSave());
     const input = await screen.findByLabelText(CODE_LABEL);
     await userEvent.type(input, FIXTURE_OTP);
-    const dialog = screen.getByRole('dialog', { name: DIALOG_TITLE });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Override' }));
+    await userEvent.click(dialogSave());
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
     expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toMatchObject({ target_id: 'role-1', mfa_code: FIXTURE_OTP });
-    expect((screen.getByLabelText('Override target') as HTMLSelectElement).value).toBe('');
+    expect(bodies[1]).toMatchObject({ target_id: 'role-2', mfa_code: FIXTURE_OTP });
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(
+      within(screen.getByRole('radiogroup', { name: 'Pin Messages' })).getByRole('radio', {
+        name: 'Inherit',
+      })
+    ).toHaveAttribute('aria-checked', 'true');
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  // Mutation: dropping `capture={stepUp?.context}` from the dialog in OverridePanel.tsx re-sends against the dialog's own capture, not the refused add's (red).
-  it('add: the code re-sends against the capture the refused add went out with', async () => {
+  // Mutation: dropping `capture={stepUp?.context}` from the dialog in OverridePanel.tsx re-sends against the dialog's own capture, not the refused save's (red).
+  it('add: the code re-sends against the capture the refused save went out with', async () => {
     stubPut(MFA_REQUIRED);
     const upsert = vi.fn(usePermissionStore.getState().upsertCategoryOverride);
     usePermissionStore.setState({ upsertCategoryOverride: upsert });
     renderModal();
-    fireEvent.change(screen.getByLabelText('Override target'), { target: { value: 'role-1' } });
-    await userEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ Add role or member' }));
+    fireEvent.change(screen.getByLabelText('Add a role or member'), {
+      target: { value: 'role:role-2' },
+    });
+    await allowPin();
+    await userEvent.click(pageSave());
     await userEvent.type(await screen.findByLabelText(CODE_LABEL), FIXTURE_OTP);
-    const dialog = screen.getByRole('dialog', { name: DIALOG_TITLE });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Override' }));
+    await userEvent.click(dialogSave());
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
 
     expect(upsert).toHaveBeenCalledTimes(2);
@@ -212,7 +265,7 @@ describe('override upsert step-up through the category editor', () => {
     renderModal();
     await saveEdit();
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Failed to save permission override'
+      'Your session has expired. Sign in again to continue.'
     );
     expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull();
     expect(bodies).toHaveLength(1);
