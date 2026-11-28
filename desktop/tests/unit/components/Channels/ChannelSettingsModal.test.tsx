@@ -177,6 +177,8 @@ describe('ChannelSettingsModal', () => {
       setCategorySync: mockSetCategorySync,
       serverRoles: { 'server-1': [mockRole, mockRole2] },
       channelOverrides: {},
+      // A server-scope manager unless a test says otherwise (see `delegate`).
+      serverPermissions: { 'server-1': MANAGE_CHANNELS },
     });
 
     useMemberStore.setState({
@@ -568,7 +570,10 @@ describe('ChannelSettingsModal', () => {
 
     it('still edits overrides', async () => {
       delegate();
-      usePermissionStore.setState({ channelOverrides: { 'channel-1': [mockRoleOverride] } });
+      usePermissionStore.setState({
+        roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } },
+        channelOverrides: { 'channel-1': [mockRoleOverride] },
+      });
       renderModal();
       fireEvent.click(screen.getByTestId('set-allow'));
       await act(async () => {
@@ -599,14 +604,29 @@ describe('ChannelSettingsModal', () => {
       expect(within(select).queryByRole('option', { name: 'Admin' })).not.toBeInTheDocument();
     });
 
-    it('applies no ceiling when the role viewer is not bounded', () => {
+    it('locks every role while the role viewer is not bounded', () => {
       delegate();
       usePermissionStore.setState({
         roleViewer: { 'server-1': { kind: 'unknown' } },
+        channelOverrides: { 'channel-1': [mockRole2Override, mockRoleOverride] },
+      });
+      renderModal();
+      expect(within(railItem('Admin')).getByText('Ranked above you')).toBeInTheDocument();
+      expect(within(railItem('Moderator')).getByText('Ranked above you')).toBeInTheDocument();
+    });
+
+    it('stays delegated when the channel permissions are evicted while open', () => {
+      delegate(MANAGE_CHANNEL_PERMISSIONS);
+      usePermissionStore.setState({
+        roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 2 } },
         channelOverrides: { 'channel-1': [mockRole2Override] },
       });
       renderModal();
-      expect(within(railItem('Admin')).queryByText('Ranked above you')).not.toBeInTheDocument();
+      // permissionRefresh evicts every channel but the active one on a role change.
+      act(() => usePermissionStore.setState({ channelPermissions: {} }));
+      expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+      expect(screen.getByText('Only a server manager can change this.')).toBeInTheDocument();
+      expect(within(railItem('Admin')).getByText('Ranked above you')).toBeInTheDocument();
     });
   });
 
@@ -635,7 +655,7 @@ describe('ChannelSettingsModal', () => {
       expect(within(openAdd()).getByRole('option', { name: 'Moderator' })).toBeInTheDocument();
     });
 
-    it('keeps the switch when the server does not offer channel-scoped management', () => {
+    it('keeps server-scoped controls closed without server-scope Manage Channels, even without the capability', () => {
       usePermissionStore.setState({
         serverPermissions: { 'server-1': 0n },
         channelPermissions: { 'channel-1': MANAGE_CHANNELS },
@@ -644,9 +664,8 @@ describe('ChannelSettingsModal', () => {
         channelOverrides: { 'channel-1': [mockRole2Override] },
       });
       renderModal();
-      expect(screen.getByRole('switch')).toBeInTheDocument();
-      expect(screen.queryByText('Only a server manager can change this.')).not.toBeInTheDocument();
-      expect(within(railItem('Admin')).queryByText('Ranked above you')).not.toBeInTheDocument();
+      expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+      expect(screen.getByText('Only a server manager can change this.')).toBeInTheDocument();
     });
   });
 });
@@ -670,6 +689,7 @@ describe('ChannelSettingsModal — V6-V7 regression (#3406)', () => {
     usePermissionStore.setState({
       fetchRoles: vi.fn(),
       serverRoles: { 'server-1': [mockRole, mockRole2] },
+      serverPermissions: { 'server-1': MANAGE_CHANNELS },
     });
     useMemberStore.setState({
       members: [
@@ -793,6 +813,7 @@ describe('ChannelSettingsModal — sync and override writes exclude each other (
     resetAllStores();
     vi.clearAllMocks();
     useMemberStore.setState({ members: [] });
+    usePermissionStore.setState({ serverPermissions: { 'server-1': MANAGE_CHANNELS } });
   });
 
   it('keeps the sync switch inert while an override save is in flight', async () => {

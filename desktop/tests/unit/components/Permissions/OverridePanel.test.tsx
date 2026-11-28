@@ -171,11 +171,6 @@ describe('OverridePanel', () => {
     expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
   });
 
-  it('renders a custom empty message', () => {
-    render(<OverridePanel {...defaultProps} emptyMessage="Nothing here" />);
-    expect(screen.getByText('Nothing here')).toBeInTheDocument();
-  });
-
   it('puts the rail in a labelled nav and offers the add picker', () => {
     render(<OverridePanel {...defaultProps} />);
     expect(rail()).toBeInTheDocument();
@@ -383,10 +378,21 @@ describe('OverridePanel', () => {
       expect(screen.getByText(/They'll be removed when you save/)).toBeInTheDocument();
     });
 
-    it('says an Administrator deny is kept', () => {
+    it('says an Administrator deny is kept, and never that a save removes it', () => {
       render(<OverridePanel {...defaultProps} overrides={[staleOverride(0n, ADMINISTRATOR)]} />);
-      expect(screen.getByText('Administrator')).toBeInTheDocument();
       expect(screen.getByText(/An Administrator deny is kept/)).toBeInTheDocument();
+      expect(screen.queryByText(/removed when you save/)).not.toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it('lists only the bits a save removes beside a kept Administrator deny', () => {
+      render(<OverridePanel {...defaultProps} overrides={[staleOverride(STALE, ADMINISTRATOR)]} />);
+      const stale = screen.getByText(/no longer apply here/).closest('details') as HTMLElement;
+      const listed = within(stale)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent);
+      expect(listed).toEqual(['Unknown permission (bit 40)']);
+      expect(within(stale).getByText(/An Administrator deny is kept/)).toBeInTheDocument();
     });
 
     it('does not mention the kept deny for an ordinary stale bit', () => {
@@ -1771,5 +1777,104 @@ describe('OverridePanel — narrow switcher (#326)', () => {
     globalThis.matchMedia = undefined;
     render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
     expect(screen.getByRole('navigation', { name: 'Who this applies to' })).toBeInTheDocument();
+  });
+});
+
+describe('OverridePanel — Phase 8 review fixes (#326)', () => {
+  const adminOverride: ChannelOverride = {
+    ...mockRoleOverride,
+    id: 'override-3',
+    target_id: 'role-2',
+  };
+  const pane = () => screen.getByRole('region', { name: /^Permissions for / });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('keeps editing the target it opened on when a higher role joins the rail', () => {
+    const { rerender } = render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    dirty();
+    rerender(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, adminOverride]} />);
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(railItem('Admin')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('locks the open add picker while a save is in flight', async () => {
+    const save = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} onUpsert={onUpsert} />);
+    const select = openAdd();
+    dirty();
+    await clickSave();
+    expect(select).toBeDisabled();
+    fireEvent.change(select, { target: { value: 'role:role-2' } });
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    await act(async () => save.resolve(WRITE_OK));
+  });
+
+  it("locks the discard prompt's Discard while a save is in flight", async () => {
+    const save = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[mockRoleOverride, adminOverride]}
+        onUpsert={onUpsert}
+      />
+    );
+    fireEvent.click(railItem('Moderator'));
+    dirty();
+    fireEvent.click(railItem('Admin'));
+    await clickSave();
+    expect(screen.getByRole('button', { name: 'Discard and edit Admin' })).toBeDisabled();
+    await act(async () => save.resolve(WRITE_OK));
+  });
+
+  it('moves focus to Keep editing when the discard prompt appears', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, adminOverride]} />);
+    fireEvent.click(railItem('Moderator'));
+    dirty();
+    fireEvent.click(railItem('Admin'));
+    const keep = screen.getByRole('button', { name: 'Keep editing' });
+    expect(keep).toHaveFocus();
+    expect(keep).toHaveAccessibleDescription('Discard unsaved changes for Moderator?');
+  });
+
+  it('drops the draft an add made when the user keeps editing', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    dirty();
+    addTarget('role:role-2');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(within(rail()).queryByRole('button', { name: /^Admin/ })).not.toBeInTheDocument();
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+  });
+
+  it('puts focus in the new pane after an add', () => {
+    render(<OverridePanel {...defaultProps} />);
+    addTarget('role:role-2');
+    expect(pane()).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('returns focus to the add button when the picker is cancelled', () => {
+    render(<OverridePanel {...defaultProps} />);
+    openAdd();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toHaveFocus();
+  });
+
+  it('returns focus to the add button when a new draft is discarded', () => {
+    render(<OverridePanel {...defaultProps} />);
+    addTarget('role:role-2');
+    fireEvent.click(discardChangesButton());
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toHaveFocus();
+  });
+
+  it('puts focus in the rail after a remove', async () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    await clickRemove();
+    expect(rail()).toContainElement(document.activeElement as HTMLElement);
   });
 });

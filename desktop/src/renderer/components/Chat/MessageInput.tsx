@@ -32,7 +32,7 @@ import { useMessageCharLimit } from '../../hooks/messaging/useMessageCharLimit';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useInviteStore } from '../../stores/chat/inviteStore';
-import { useChannelManagement } from '../../utils/policy/channelManagement';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { buildInviteUrl } from '../../utils/messaging/inviteUrl';
 import AttachmentUploadPreview from './AttachmentUploadPreview';
 import ReplyPreviewBar from './ReplyPreviewBar';

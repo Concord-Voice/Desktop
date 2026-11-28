@@ -14,6 +14,7 @@
 import { render, screen, fireEvent, act, waitFor, within } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore, type ChannelOverride } from '@/renderer/stores/chat/permissionStore';
+import { MANAGE_CHANNELS } from '@/renderer/utils/policy/permissions';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
@@ -150,6 +151,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     usePermissionStore.setState({
       fetchRoles: vi.fn().mockResolvedValue(true),
       serverRoles: { 'server-1': [role] },
+      serverPermissions: { 'server-1': MANAGE_CHANNELS },
       channelOverrides: {
         'channel-1': [override('channel-1')],
         'category:cat-1': [override('cat-1')],

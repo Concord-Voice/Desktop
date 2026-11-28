@@ -30,6 +30,10 @@ describe('EditChannelModal', () => {
     resetAllStores();
     vi.clearAllMocks();
     useChannelStore.getState().addChannel(mockChannel);
+    // A server-scope manager; the delegated cases set their own permissions.
+    usePermissionStore.setState({
+      serverPermissions: { [mockChannel.server_id]: Permissions.MANAGE_CHANNELS },
+    });
   });
 
   it('renders nothing when closed', () => {
@@ -362,14 +366,14 @@ describe('EditChannelModal — category select for a delegated manager (#326)', 
     expect(screen.queryByText(DELEGATED_HINT)).not.toBeInTheDocument();
   });
 
-  it('leaves the select enabled when the server does not offer channel-scoped management', () => {
+  it('disables the select without server-scope Manage Channels, even without the capability', () => {
     usePermissionStore.setState({
       serverPermissions: { 'server-1': 0n },
       channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
       channelScopedManagement: {},
     });
     renderModal();
-    expect(categorySelect()).not.toBeDisabled();
-    expect(screen.queryByText(DELEGATED_HINT)).not.toBeInTheDocument();
+    expect(categorySelect()).toBeDisabled();
+    expect(screen.getByText(DELEGATED_HINT)).toBeInTheDocument();
   });
 });

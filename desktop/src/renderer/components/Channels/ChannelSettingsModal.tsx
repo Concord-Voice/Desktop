@@ -17,7 +17,7 @@ import {
   hasPermission,
   overridableMask,
 } from '../../utils/policy/permissions';
-import { useChannelManagement } from '../../utils/policy/channelManagement';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { Channel } from '../../types/chat';
 import './ChannelSettingsModal.css';
 
@@ -88,10 +88,14 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     [channel.type, advertised]
   );
   // A delegated manager cannot change sync (server-scoped) and cannot edit a
-  // role ranked at or above their own (spec D12).
+  // role ranked at or above their own (spec D12). Until the viewer's rank is
+  // known, every role stays locked; the server decides either way.
   const { delegated } = useChannelManagement(serverId, channel.id);
   const viewer = usePermissionStore((s) => s.roleViewer[serverId]);
-  const rankCeiling = delegated && viewer?.kind === 'bounded' ? viewer.maxRolePosition : undefined;
+  let rankCeiling: number | undefined;
+  if (delegated && viewer?.kind !== 'owner') {
+    rankCeiling = viewer?.kind === 'bounded' ? viewer.maxRolePosition : Number.NEGATIVE_INFINITY;
+  }
 
   useEffect(() => {
     if (isOpen) {

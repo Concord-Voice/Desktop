@@ -66,7 +66,6 @@ interface OverridePanelProps {
   onDelete: (overrideId: string) => Promise<PermissionWriteOutcome>;
   /** Read-only: the channel follows its category. */
   disabled?: boolean;
-  emptyMessage?: string;
   /** A write the parent owns is in flight (the channel modal's category
    *  sync): every override write stays locked until it settles (#3406). */
   locked?: boolean;
@@ -129,8 +128,7 @@ interface PendingStepUp extends PermissionWriteStepUpSeed {
 
 const keyOf = (ref: TargetRef): string => `${ref.type}:${ref.id}`;
 
-const DEFAULT_EMPTY_MESSAGE =
-  'No overrides yet. Add a role or member to change what they can do here.';
+const EMPTY_MESSAGE = 'No overrides yet. Add a role or member to change what they can do here.';
 
 // Shown in place of the grid for a mask the desktop cannot read exactly: an
 // older control plane sends masks as JSON numbers, and one above 2^53 may have
@@ -163,6 +161,20 @@ function isReadableOverride(override: ChannelOverride): boolean {
     parseExactPermissions(override.allow) !== null && parseExactPermissions(override.deny) !== null
   );
 }
+
+/** A role's colour dot or a member's initial, in the rail and the pane header. */
+const TargetGlyph: React.FC<{ target: Target; large?: boolean }> = ({ target, large }) =>
+  target.type === 'role' ? (
+    <span
+      className={`override-rail-dot${large ? ' override-rail-dot--large' : ''}`}
+      style={target.color ? { backgroundColor: target.color } : undefined}
+      aria-hidden="true"
+    />
+  ) : (
+    <span className="override-rail-avatar" aria-hidden="true">
+      {target.name.charAt(0).toUpperCase()}
+    </span>
+  );
 
 /** Inline `role="alert"` for a write that did not land. */
 const WriteErrorAlert: React.FC<{ message: string }> = ({ message }) => (
@@ -234,7 +246,6 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   onUpsert,
   onDelete,
   disabled = false,
-  emptyMessage = DEFAULT_EMPTY_MESSAGE,
   locked = false,
   onWritePendingChange,
   writesInFlight = NO_PERMISSION_WRITES,
@@ -280,7 +291,17 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const paneRef = useRef<HTMLElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const addSelectRef = useRef<HTMLSelectElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
+  // Where focus goes once the control that had it unmounts, so it never drops
+  // to <body> inside the modal's Tab trap. Every caller also changes state, so
+  // the next commit's effect reads it.
+  const focusAfterRef = useRef<'pane' | 'add' | 'rail' | null>(null);
+  const setFocusAfter = (where: 'pane' | 'add' | 'rail') => {
+    focusAfterRef.current = where;
+  };
   const switcherId = useId();
+  const discardPromptId = useId();
   const narrow = useSyncExternalStore(subscribeNarrow, isNarrowWindow);
 
   useEffect(() => {
@@ -316,7 +337,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const sentAllow = draftAllow & acceptedMask;
   const sentDeny = (draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR);
   const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask;
-  const keepsAdministratorDeny = (sourceDeny & ADMINISTRATOR & ~acceptedMask) !== 0n;
+  const keptAdministratorDeny = sourceDeny & ADMINISTRATOR & ~acceptedMask;
+  const keepsAdministratorDeny = keptAdministratorDeny !== 0n;
+  // A kept Administrator deny is stale too, but a save does not remove it.
+  const removedBits = staleBits & ~keptAdministratorDeny;
   const willStrip = sentAllow !== draftAllow || sentDeny !== draftDeny;
   const isNew = selected !== null && source === null;
   const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
@@ -333,6 +357,23 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     if (addOpen) addSelectRef.current?.focus();
   }, [addOpen]);
 
+  // The discard prompt takes focus so it is not silent (keyboard and screen reader).
+  useEffect(() => {
+    if (pendingSwitch !== null) keepEditingRef.current?.focus();
+  }, [pendingSwitch]);
+
+  // No dependency list: it runs after every commit and acts only on a request.
+  useEffect(() => {
+    const where = focusAfterRef.current;
+    if (where === null) return;
+    focusAfterRef.current = null;
+    const target =
+      (where === 'pane' ? focusTargetIn(paneRef.current) : null) ??
+      (where === 'add' ? focusTargetIn(addButtonRef.current) : null) ??
+      focusTargetIn(railRef.current);
+    target?.focus();
+  });
+
   const switchTo = (key: string) => {
     // A newer operation (#3406): supersedes any save already in flight.
     operationRef.current += 1;
@@ -348,7 +389,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   };
 
   const requestSwitch = (key: string) => {
-    if (key === selected?.key) return;
+    // A write in flight holds the selection (#3406), whichever control asks.
+    if (selectionLocked || key === selected?.key) return;
     if (dirty) {
       setPendingSwitch(key);
       return;
@@ -357,14 +399,42 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   };
 
   const addTarget = (ref: TargetRef) => {
+    if (selectionLocked) return;
     setAddOpen(false);
     setDrafts((prev) => (prev.some((d) => keyOf(d) === keyOf(ref)) ? prev : [...prev, ref]));
     requestSwitch(keyOf(ref));
+    // With unsaved changes the discard prompt takes focus instead.
+    if (!dirty) setFocusAfter('pane');
+  };
+
+  const cancelAdd = () => {
+    setAddOpen(false);
+    setFocusAfter('add');
+  };
+
+  // "Keep editing" drops a draft the add picker made for the switch it declined.
+  const keepEditing = () => {
+    const key = pendingSwitch;
+    setPendingSwitch(null);
+    const declined = targets.find((t) => t.key === key);
+    if (declined?.override === null) {
+      setDrafts((prev) => prev.filter((d) => keyOf(d) !== key));
+    }
+    setFocusAfter('pane');
+  };
+
+  const confirmSwitch = (key: string) => {
+    if (selectionLocked) return;
+    switchTo(key);
+    setFocusAfter('pane');
   };
 
   const updateDraft = (patch: { allow?: bigint; deny?: bigint }) => {
     if (selected === null) return;
     const { key, type, id } = selected;
+    // Pin the target being edited: a reordered rail must not move the editor
+    // off it, which would drop these changes without the discard prompt.
+    setSelectedKey(key);
     const base = { allow: sourceAllow, deny: sourceDeny };
     setEdit((prev) => ({
       key,
@@ -387,6 +457,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       const key = selected.key;
       setDrafts((prev) => prev.filter((d) => keyOf(d) !== key));
       setSelectedKey(null);
+      setFocusAfter('add');
     }
   };
 
@@ -454,6 +525,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     clearEditFor(target.key);
     setDrafts((prev) => prev.filter((d) => keyOf(d) !== target.key));
     setSelectedKey((prev) => (prev === target.key ? null : prev));
+    setFocusAfter('rail');
   };
 
   // The dialog ended without a write landing (Cancel, Escape, or "Set up
@@ -503,6 +575,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
             className="add-override-select"
             aria-label="Add a role or member"
             value=""
+            disabled={selectionLocked}
             onChange={(e) => {
               const [type, ...rest] = e.target.value.split(':');
               if (type === 'role' || type === 'user') addTarget({ type, id: rest.join(':') });
@@ -528,12 +601,13 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
               </optgroup>
             )}
           </select>
-          <button type="button" className="override-cancel-btn" onClick={() => setAddOpen(false)}>
+          <button type="button" className="override-cancel-btn" onClick={cancelAdd}>
             Cancel
           </button>
         </>
       ) : (
         <button
+          ref={addButtonRef}
           type="button"
           className="override-add-btn"
           onClick={() => setAddOpen(true)}
@@ -560,17 +634,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           onClick={() => requestSwitch(t.key)}
           disabled={selectionLocked}
         >
-          {t.type === 'role' ? (
-            <span
-              className="override-rail-dot"
-              style={t.color ? { backgroundColor: t.color } : undefined}
-              aria-hidden="true"
-            />
-          ) : (
-            <span className="override-rail-avatar" aria-hidden="true">
-              {t.name.charAt(0).toUpperCase()}
-            </span>
-          )}
+          <TargetGlyph target={t} />
           <span className="override-rail-name">{t.name}</span>
           {t.override !== null && (
             <span className="override-rail-chip">
@@ -678,17 +742,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const renderPane = (target: Target) => (
     <>
       <div className="override-pane-header">
-        {target.type === 'role' ? (
-          <span
-            className="override-rail-dot override-rail-dot--large"
-            style={target.color ? { backgroundColor: target.color } : undefined}
-            aria-hidden="true"
-          />
-        ) : (
-          <span className="override-rail-avatar" aria-hidden="true">
-            {target.name.charAt(0).toUpperCase()}
-          </span>
-        )}
+        <TargetGlyph target={target} large />
         <div>
           <h3 className="override-pane-name">{target.name}</h3>
           <div className="override-pane-kind">{target.type === 'role' ? 'Role' : 'Member'}</div>
@@ -697,19 +751,22 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
       {pendingSwitch !== null && (
         <div className="override-discard-bar">
-          <span>{`Discard unsaved changes for ${target.name}?`}</span>
+          <span id={discardPromptId}>{`Discard unsaved changes for ${target.name}?`}</span>
           <div className="override-discard-actions">
             <button
+              ref={keepEditingRef}
               type="button"
               className="override-cancel-btn"
-              onClick={() => setPendingSwitch(null)}
+              onClick={keepEditing}
+              aria-describedby={discardPromptId}
             >
               Keep editing
             </button>
             <button
               type="button"
               className="add-override-btn"
-              onClick={() => switchTo(pendingSwitch)}
+              onClick={() => confirmSwitch(pendingSwitch)}
+              disabled={selectionLocked}
               aria-label={
                 pendingSwitchName ? `Discard and edit ${pendingSwitchName}` : 'Discard changes'
               }
@@ -743,12 +800,16 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       {readable && staleBits !== 0n && (
         <details className="override-stale">
           <summary>{`Settings that no longer apply here (${countBits(staleBits)})`}</summary>
-          <p>These settings don&apos;t apply to channels. They&apos;ll be removed when you save.</p>
-          <ul>
-            {permissionNames(staleBits).map((name) => (
-              <li key={name}>{name}</li>
-            ))}
-          </ul>
+          {removedBits !== 0n && (
+            <>
+              <p>These settings can&apos;t be set here. They&apos;ll be removed when you save.</p>
+              <ul>
+                {permissionNames(removedBits).map((name) => (
+                  <li key={name}>{name}</li>
+                ))}
+              </ul>
+            </>
+          )}
           {keepsAdministratorDeny && (
             <p>
               An Administrator deny is kept, because removing it could give someone more access.
@@ -805,7 +866,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         aria-label={selected ? `Permissions for ${selected.name}` : 'Permissions'}
       >
         {selected === null ? (
-          <div className="no-overrides">{emptyMessage}</div>
+          <div className="no-overrides">{EMPTY_MESSAGE}</div>
         ) : (
           renderPane(selected)
         )}

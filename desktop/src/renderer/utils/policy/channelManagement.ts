@@ -8,7 +8,6 @@
  * what older servers enforce. The server decides every write; this only picks
  * which entry points to show.
  */
-import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { MANAGE_CHANNELS, MANAGE_CHANNEL_PERMISSIONS, hasPermission } from './permissions';
 
 export interface ChannelManagementInputs {
@@ -36,35 +35,4 @@ export function canManageChannelPermissions(inputs: ChannelManagementInputs): bo
     channelPerms !== undefined &&
     hasPermission(channelPerms, MANAGE_CHANNEL_PERMISSIONS)
   );
-}
-
-export interface ChannelManagement {
-  canManageChannel: boolean;
-  canManagePermissions: boolean;
-  /** Manages through a channel-scope grant only: server-scoped controls stay hidden. */
-  delegated: boolean;
-}
-
-export function useChannelManagement(
-  serverId: string | null | undefined,
-  channelId: string | null | undefined
-): ChannelManagement {
-  const serverPerms = usePermissionStore((s) =>
-    serverId ? (s.serverPermissions[serverId] ?? 0n) : 0n
-  );
-  const channelPerms = usePermissionStore((s) =>
-    channelId ? s.channelPermissions[channelId] : undefined
-  );
-  const capability = usePermissionStore((s) =>
-    serverId ? s.channelScopedManagement[serverId] === true : false
-  );
-  const inputs = { serverPerms, channelPerms, capability };
-  const serverScope = hasPermission(serverPerms, MANAGE_CHANNELS);
-  const manageChannel = canManageChannel(inputs);
-  const managePermissions = canManageChannelPermissions(inputs);
-  return {
-    canManageChannel: manageChannel,
-    canManagePermissions: managePermissions,
-    delegated: !serverScope && managePermissions,
-  };
 }

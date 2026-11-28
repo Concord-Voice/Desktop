@@ -29,13 +29,6 @@ const OVERRIDE_OPTIONS: readonly { state: OverrideState; icon: string; label: st
   { state: 'deny', icon: '✕', label: 'Deny' },
 ];
 
-/** The existing state classes, kept because the contrast ratchet pins them. */
-const ACTIVE_CLASS: Record<OverrideState, string> = {
-  allow: 'allow-active',
-  neutral: 'neutral-active',
-  deny: 'deny-active',
-};
-
 /** The id of a `dangerous` row's note, which the control that turns the bit on points at. */
 function noteIdFor(base: string, perm: PermissionInfo): string | undefined {
   return perm.dangerous ? `${base}-${perm.key}` : undefined;
@@ -110,8 +103,10 @@ const OverrideControl: React.FC<OverrideControlProps> = ({
     >
       {OVERRIDE_OPTIONS.map((option, index) => {
         const checked = option.state === state;
+        // `allow-active`, `neutral-active`, `deny-active`: the contrast ratchet
+        // pins these names, so they must not change.
         const className = checked
-          ? `permission-tristate-btn ${ACTIVE_CLASS[option.state]}`
+          ? `permission-tristate-btn ${option.state}-active`
           : 'permission-tristate-btn';
         return (
           <button

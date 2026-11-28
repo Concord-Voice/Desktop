@@ -21,7 +21,7 @@ import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
-import { useChannelManagement } from '../../utils/policy/channelManagement';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import './CreateChannelModal.css';
 
 interface EditChannelModalProps {

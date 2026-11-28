@@ -9,7 +9,7 @@ import {
   hasPermission,
 } from '../../utils/policy/permissions';
 import { apiFetch } from '../../services/system/apiClient';
-import { useChannelManagement } from '../../utils/policy/channelManagement';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { useRotateKey } from '../../hooks/voice/useRotateKey';
 import { Channel } from '../../types/chat';
 import ContextMenu from '../ui/ContextMenu';
@@ -49,7 +49,6 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
     serverId,
     channel.id
   );
-  const canDelete = canEdit;
   const opensManageGroup = canEdit || canManagePermissions;
   const canRotateKey = hasServerPerm(serverId, Permissions.MANAGE_CRYPTO_ROTATION);
   // Per-channel effective permissions when they have already been fetched for
@@ -260,7 +259,7 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
       )}
 
       {/* Delete Channel — same grant as Edit Channel */}
-      {canDelete && (
+      {canEdit && (
         <ContextMenu.Item
           icon={
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
