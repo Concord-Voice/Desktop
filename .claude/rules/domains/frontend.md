@@ -5,7 +5,7 @@ paths:
   - "desktop/src/**/*.tsx"
 ---
 
-> **Imported from Concord-Voice-Alpha (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. References to `services/control-plane/**`, `services/media-plane/**`, `docs/superpowers/**`, `docs/runbooks/**`, `docs/ci/quality-gate-definition.md`, the public-mirror overlay and its workflows, Alpha's org rulesets, and ADRs not under `docs/adr/` in this repo point at Alpha or the private ops repos. Use them for context; they are not files or CI in this repo.
+> **Imported from Concord-Voice-Alpha (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. References to `services/control-plane/**`, `services/media-plane/**`, `docs/superpowers/**`, `docs/runbooks/**`, `docs/ci/quality-gate-definition.md`, the public-mirror overlay and its workflows, Alpha's org rulesets, and ADRs not under `docs/adr/` in this repo point at Alpha or the private ops repos. Use them for context; they are not files or CI in this repo. The exception is this repo's own `docs/superpowers/specs/` and `docs/superpowers/plans/`, which hold work done here, such as #326.
 
 # Frontend Rules
 
@@ -145,23 +145,38 @@ mask does not reach. Do not reintroduce one; refetch instead (`fetchChannelPermi
 Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-design.md`.
 
 - **The server owns the catalog.** The override list GETs send `overridable_permissions`
-  (per channel type; per type again on the category GET), stored decoded in
-  `permissionStore.overrideCatalog`. Without it, `overridableMask` falls back to the pinned
-  `TEXT_`/`VOICE_CHANNEL_OVERRIDABLE` **minus bit 30**: a server that does not advertise the field
-  refuses or ignores Manage Permissions, so its row stays hidden. The constants still carry bit 30
-  so `tests/fixtures/sh452-channel-catalog.json` can pin them to the server literals.
+  (per channel type), stored decoded in `permissionStore.overrideCatalog`. Without it,
+  `overridableMask` falls back to the pinned `TEXT_`/`VOICE_CHANNEL_OVERRIDABLE` **minus bit 30**:
+  a server that does not advertise the field refuses or ignores Manage Permissions, so its row
+  stays hidden. The constants still carry bit 30 so
+  `desktop/tests/fixtures/sh452-channel-catalog.json` can pin them to the server literals. The
+  category GET's per-type map (`overridable_permissions_by_type`) is ignored.
 - **Stale bits go on save, except an Administrator deny.** A bit outside the accepted mask is shown
   read-only and dropped from the next PUT. A bit-62 deny is kept: removing it can free a bit-62
   allow elsewhere and make the member a channel superuser on an older server (SH#452 D-P1).
 - **`channelScopedManagement[serverId]` is the capability, and it is UX only.** It is recorded from
   `GET /channels/{id}/permissions` and both override list GETs, so a manager who holds only a
-  channel-scope bit 3 learns it without a probe. `utils/policy/channelManagement.ts` is the only
-  place that combines it with server- and channel-scope bits 3 and 30. The server re-authorizes
-  every write. A delegated manager (channel-scope only) never sees the sync switch or the category
-  select, because both are server-scoped.
+  channel-scope bit 3 learns it without a probe. The pure functions in
+  `utils/policy/channelManagement.ts` are the only place that combines it with the permission
+  bits. `canManageChannel` is server-scope bit 3, or the capability and channel-scope bit 3.
+  `canManageChannelPermissions` also allows the capability and channel-scope bit 30. Server-scope
+  bit 30 is never checked. The hook that reads the store is `hooks/messaging/useChannelManagement.ts`.
+  The server re-authorizes every write.
+- **A delegated manager lacks server-scope Manage Channels (bit 3).** It does not depend on the
+  channel's cached permissions. They see the sync state as text ("On" or "Off", with "Only a server
+  manager can change this.") and a disabled category select in Edit Channel ("Only a server
+  manager can move this channel to another category."), because both are server-scoped. Roles at
+  or above their `max_role_position` are locked; if the role viewer is not bounded (not loaded yet,
+  or unknown), every role is locked. Members are never locked client-side, because the server
+  checks rank on member-target writes too.
 - **Deletes return `PermissionWriteOutcome`**, like upserts, so a 409 (synced) or 403 shows its
-  permanent copy instead of "Try again". All refusal copy lives in
-  `components/Permissions/overrideRefusal.ts`.
+  permanent copy instead of "Try again". Refusal copy is chosen in
+  `components/Permissions/overrideRefusal.ts` (`describeOverrideRefusal`). The session-changed
+  string comes from `services/system/dangerousActionRequest` (`FIRST_SEND_SESSION_CHANGED`).
+- **Each override row is a WAI-ARIA radio group.** `role="radiogroup"` holds three `role="radio"`
+  buttons (Allow / Inherit / Deny). A roving `tabIndex` makes the checked option the only Tab stop.
+  Arrow keys move and select with wraparound; Home and End go to the first and last option. Each
+  radio has its own `onKeyDown`.
 - **One editable target at a time.** The pane's draft is derived from the saved override unless the
   `edit` state belongs to the selected key, so a refetch can never overwrite unsaved changes for
   another target. The #3406 locks and the #3456 step-up are unchanged.
@@ -3125,8 +3140,9 @@ and the fact-first system row deliberately differ from the issue's examples (a s
   `updateServer` and `ImageCropEditor`'s upload do the same, and so do the role and override
   writes: `permissionStore`'s `sendWrite` captures before a code-less first send and returns the
   capture on every `refused` outcome, `stepUpSeedOf` (`services/system/permissionWriteStepUp.ts`)
-  hands back `{ refusal, context }` only while that capture is current, and `failureTextOf` words
-  a stale verification refusal as `FIRST_SEND_SESSION_CHANGED`. `RoleEditorPanel`,
+  hands back `{ refusal, context }` only while that capture is current, and a stale verification
+  refusal is worded as `FIRST_SEND_SESSION_CHANGED`: by `failureTextOf` for the role hosts, and by
+  `describeOverrideRefusal` (`components/Permissions/overrideRefusal.ts`) for `OverridePanel`. `RoleEditorPanel`,
   `RoleDeleteFlow` and `OverridePanel` keep the context in their pending state and pass it as
   `capture`. `PurgeMessagesModal` does the same for the stages a purge challenge opens: the
   `'mfa'` and `'softlock'` stages, and the DM `'stepup'` stage when a refusal opened it, keep

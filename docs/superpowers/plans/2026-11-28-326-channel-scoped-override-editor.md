@@ -2,7 +2,7 @@
 
 - **Spec:** `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-design.md`
 - **Approach:** dynamic. **Mode:** on-the-loop (gates at plan, final review, merge).
-- **Branch:** `feature/326-channel-scoped-override-editor`. The Security#71 Desktop PR stacks on it.
+- **Branch:** `feature/326-channel-scoped-override-editor`. The Security#71 Desktop PR (https://github.com/Concord-Voice/Security/issues/71) stacks on it.
 - **Paths:** relative to `desktop/`.
 
 Every task ends with `npm run typecheck`, `npx eslint <changed files>` and the touched suites under `npx vitest run`.
@@ -48,7 +48,7 @@ Tests: default categories, a custom `categories`, the group note, one Tab stop p
 
 ## T4 — Refusal copy (`src/renderer/components/Permissions/overrideRefusal.ts`)
 
-`describeOverrideRefusal(failure, op: 'save' | 'delete') → { message, invalidBits?: bigint } | null`. It returns null for a refusal the step-up seed handles. It implements the spec §7 table.
+`describeOverrideRefusal(failure, op: 'save' | 'delete') → OverrideRefusal` (`{ message, invalidBits?: bigint }`). It always returns a refusal. The step-up case never reaches it, because `stepUpSeedOf` screens it out first. It implements the spec §7 table.
 
 Tests: one case per row, plus a non-JSON body and an undecodable `invalid_bits`.
 
@@ -68,13 +68,13 @@ Tests: port the behaviour cases of `OverridePanel.test.tsx` and `OverridePanel.s
 
 ## T6 — Settings modals
 
-`ChannelSettingsModal` passes `channelCatalog(channel.type, overrideCatalog[channel.id])` and `overridableMask('channel:'+type, …)`. `CategorySettingsModal` does the same with the category builders. Both use `width="wide"`. The channel modal renders the sync switch only for a server-scope manager. A delegated manager sees "Synced with {category}" or "Not synced" as text.
+`ChannelSettingsModal` passes `channelCatalog(channel.type, overrideCatalog[channel.id])` and `overridableMask(channel.type, …)`. `CategorySettingsModal` does the same with the category builders and `overridableMask('category', …)`. Both use `width="wide"`. The channel modal renders the sync switch only for a server-scope manager. A delegated manager sees "On" or "Off" as text, with the hint "Only a server manager can change this."
 
 Tests: update both suites and `SettingsModalReopenWriteLock.test.tsx` for the new structure. Add: the catalog per type, and the delegated sync text.
 
 ## T7 — Gating
 
-1. `src/renderer/utils/policy/channelManagement.ts`: pure `canManageChannel` and `canManageChannelPermissions`, plus `useChannelManagement(serverId, channelId)`.
+1. `src/renderer/utils/policy/channelManagement.ts`: pure `canManageChannel` and `canManageChannelPermissions`. `src/renderer/hooks/messaging/useChannelManagement.ts`: `useChannelManagement(serverId, channelId)`.
 2. `ChannelContextMenu`: fetch channel permissions on mount when they are not cached; that read also records the capability (spec D9). Gate Edit and Delete on `canManageChannel` and Channel Permissions on `canManageChannelPermissions`.
 3. `MessageInput`: `canViewChannelOverrides = canManageChannelPermissions(…)`.
 4. `EditChannelModal`: disable the category select for a delegated manager, with a hint: "Only a server manager can move this channel to another category."
@@ -83,7 +83,7 @@ Tests: the gating matrix (server manager; delegated with the capability, both bi
 
 ## T9 — Docs
 
-Add a short `frontend.md` section, "Channel override editor (#326)": the catalog prop and fallback rule, the stale-bit strip and its bit-62 exception, capability gating (read from the permissions GET), the radio-group pattern, and the Security#71 stacking note.
+Add a short `frontend.md` section, "Channel override editor (#326)": the catalog prop and fallback rule, the stale-bit strip and its bit-62 exception, capability gating (read from the permissions GET), and the radio-group pattern.
 
 ## T10 — Visual captures
 

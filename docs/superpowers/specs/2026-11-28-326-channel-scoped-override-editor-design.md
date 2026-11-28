@@ -1,6 +1,6 @@
 # Channel-scoped override editor — Final Spec (Issue #326)
 
-- **Status:** Phase 2 spec, ready for the maintainer's plan gate.
+- **Status:** Implemented in PR #327.
 - **Base:** `origin/main` @ `5f8f3fb76`, branch `feature/326-channel-scoped-override-editor`.
 - **Server half:** https://github.com/Concord-Voice/Self-Hosted/issues/452. Its final spec (2026-11-28) defines every contract below. None of it is merged yet, so every server-facing feature here is gated on a field the current server does not send.
 - **Stacked follow-up:** the Desktop PR for https://github.com/Concord-Voice/Security/issues/71 ("any rank" sub-permissions) stacks on this branch.
@@ -22,34 +22,34 @@ If the maintainer wants a fresh panel run, say so at the gate. The spec changes 
 
 ## 2. Split with the Security#71 Desktop PR
 
-Security#71 §7.4 places only its sub-toggle "from editor option A". It does not place the layout restructure, so **layout A lands here**, because this PR already reworks the editor.
+The Security#71 work does not place the layout restructure, so **layout A lands here**, because this PR already reworks the editor.
 
 | This PR (#326) | Security#71 Desktop PR |
 |---|---|
-| Per-type catalog from the list GET, with a pinned fallback | Bits 33-35 as `bigint` constants, `ANY_RANK_PARENT` |
-| Layout A: rail, pane, widened modal, narrow switcher | In-row sub-toggles in both editors |
-| Accessible three-way control (radio group) | "Without this override" line (`effective_permissions`) |
-| Manage Permissions (bit 30) row in both editors | Rank-aware voice menus (`voice_any_rank`) |
-| Per-channel entry-point gating (`channel_scoped_management`) | Its typed errors (`sub_permission_*`, grant-gate MFA) |
+| Per-type catalog from the list GET, with a pinned fallback | The "any rank" sub-permission work (see the stacked follow-up link above) |
+| Layout A: rail, pane, widened modal, narrow switcher | |
+| Accessible three-way control (radio group) | |
+| Manage Permissions (bit 30) row in both editors | |
+| Per-channel entry-point gating (`channel_scoped_management`) | |
 | Typed refusals for #452's contract | |
-| Channel copy for Mute and Deafen ("session mute only", L10) | |
+| Channel copy for Mute and Deafen ("session mute only") | |
 
 ## 3. Decisions
 
 | ID | Decision | Why |
 |---|---|---|
-| D1 | Layout A lands in #326 (see §2). | §7.4 is silent on it; #326 owns the editor rework. |
+| D1 | Layout A lands in #326 (see §2). | The Security#71 work does not place it; #326 owns the editor rework. |
 | D2 | The catalog comes from `overridable_permissions` on the list GET (decimal string, decoded with `parseExactPermissions`). Without it, the client uses a hand-synced constant **minus bit 30**. | A server that does not send the field cannot honour bit 30: PR 1 refuses it with a 400 and older servers ignore it. So the Manage Permissions row stays hidden until the server advertises it. The constant still carries bit 30 so the pin test can compare it to the server literal. |
 | D3 | `PermissionGrid` takes a `categories` prop that defaults to `PERMISSION_CATEGORIES`. Role mode is unchanged apart from the bit-30 row. | Dossier UI seat: pass the catalog in, do not filter inside the grid. |
 | D4 | Channel rows are their own `PermissionInfo` objects, spread from the role ones with channel copy. Only the channel copies of Manage Channel, Manage Permissions and Manage All Messages carry `dangerous`. | The role editor must render as before plus one row (issue AC). The server's dangerous set includes bits 3, 14 and 30 (SH#452 §6), so the channel editor shows the MFA note there. |
 | D5 | A category shows General, Text and Voice. The Text group says it also applies to the chat in voice channels. There is no separate Voice Chat group in a category. | The issue lists "Text, Voice and Voice Chat" for categories. Voice Chat rows are the same bits as Text rows, so two groups would put two controls on one bit. |
-| D6 | Mute and Deafen stay in the voice catalog (SH#452 D-M10). Their channel copy says the grant is a session mute or deafen only (Security#71 L10). | The issue's "drop" row was superseded on 2026-11-28. |
+| D6 | Mute and Deafen stay in the voice catalog (SH#452 D-M10). Their channel copy says the grant is a session mute or deafen only. | The issue's "drop" row was superseded on 2026-11-28. |
 | D7 | Bits outside the catalog show in a collapsed, read-only "Settings that no longer apply here (N)" section. Save removes them, **except an Administrator (bit 62) deny**, which is kept. | Removing a stale allow only narrows access. Removing a stale deny is inert for every non-catalog bit except bit 62: a role override's bit-62 allow can survive beside a user override's bit-62 deny, and removing the deny makes that member a channel superuser on an older server (SH#452 D-P1). On a PR 1 server the kept deny is refused with `invalid_bits`, but only until the server's own cleanup removes it, about 30 s after boot. |
 | D8 | The capability `capabilities.channel_scoped_management === true` is recorded per server from `GET /channels/{id}/permissions` and from either list GET. Per-channel gating applies only when it is recorded. | Without the flag, gating stays server-scoped (dossier security note; issue AC). |
 | D9 | The channel menu learns the capability from the channel-permissions GET it already makes for the right-clicked channel. There is no probe. | SH#452 amended D-P7 on 2026-11-28 (`a5169e33`) at this session's request: the permissions GET serves every member, so a bit-3-only holder learns the flag there too. |
 | D10 | Delete returns `PermissionWriteOutcome` like the upserts, so its refusals are typed too. | A 409 (synced) or 403 is permanent; "Try again" is wrong for both. |
 | D11 | One editable target at a time. Adding a target creates an unsaved draft in the rail; Save upserts it. | Layout A. It removes the separate add form and the add-path write races. |
-| D12 | Rail locks ("Above your rank") show only for a delegated manager (capability on, no server-scope Manage Channels) with a bounded `viewer` block from `GET /roles`. A role at or above `max_role_position` is locked. Members are never locked client-side. | R7 binds only the delegated path (SH#452 §7.2). The server decides R6 for members, and the typed 403 explains a refusal. |
+| D12 | Rail locks ("Above your rank") show only for a delegated manager (no server-scope Manage Channels). With a bounded `viewer` block from `GET /roles`, a role at or above `max_role_position` is locked; until the viewer is bounded, every role is locked. Members are never locked client-side. | R7 binds only the delegated path (SH#452 §7.2). The server decides R6 for members, and the typed 403 explains a refusal. |
 | D13 | View Channel rows say that taking the permission away also revokes the member's encryption keys for the channel. | Dossier E2EE note: saving can change the channel's audience. |
 
 ## 4. API contract consumed (SH#452 §7.2, PR 2)
@@ -88,7 +88,7 @@ Channel copy:
 
 | Row | Description |
 |---|---|
-| View Channel | See this channel. Taking this away also revokes their encryption keys for it. |
+| View Channel | See this channel. Taking this away also revokes their encryption keys. |
 | Manage Channel | Edit this channel's name, topic and settings, and delete it. |
 | Manage Permissions | Change who can do what in this channel. |
 | Manage Own Messages | Edit and delete their own messages. |
@@ -104,7 +104,7 @@ Role-editor copy for Manage Permissions: "Change channel and category permission
 
 - **`utils/policy/permissions.ts`.** `MANAGE_CHANNEL_PERMISSIONS = 1n << 30n`. The two constants above. `channelCatalog(type, advertised?)` and `categoryCatalog(advertised?)` return `PermissionCategory[]` (with an optional group `note`). `overridableMask(scope, advertised?)` returns the accepted mask. `permissionNames(bits)` names bits for refusals, and an unknown bit reads "Unknown permission (bit N)".
 - **`stores/chat/permissionStore.ts`.** The list GETs store `overrideCatalog[scopeKey]` (the decoded mask, or absent). The list GETs and the channel-permissions GET set `channelScopedManagement[serverId] = true`. The server id comes from the channel or category in `channelStore`. Deletes return `PermissionWriteOutcome` through `sendWrite`.
-- **`utils/policy/channelManagement.ts`.** `canManageChannel(…)` and `canManageChannelPermissions(…)` are pure functions: server-scope bit 3, or (capability and channel-scope bit 3 or bit 30). A hook `useChannelManagement(serverId, channelId)` reads the store.
+- **`utils/policy/channelManagement.ts`.** `canManageChannel(…)` and `canManageChannelPermissions(…)` are pure functions: server-scope bit 3, or (capability and channel-scope bit 3 or bit 30). The hook `useChannelManagement(serverId, channelId)` in `hooks/messaging/useChannelManagement.ts` reads the store. Its `delegated` flag means no server-scope Manage Channels, so it holds when the channel's cached permissions are evicted.
 - **`components/Permissions/PermissionGrid.tsx`.** `categories` prop. Override mode renders each row as a `radiogroup` (§8). Group notes render under the group header.
 - **`components/Permissions/OverridePanel.tsx`.** Layout A:
   - **Rail** ("Who this applies to"): Roles by position, highest first, then Members. Each entry is a target with an override or an unsaved draft. It shows a colour dot, the name, a "✓N ✕M" chip and an unsaved marker. With D12, a ceiling line "Above your rank" and a lock icon appear.
@@ -125,6 +125,8 @@ Role-editor copy for Manage Permissions: "Change channel and category permission
 |---|---|
 | 400 `invalid_override_bits` | "These permissions can't be set here: {names}. Remove them, then save again." |
 | 400 `invalid_override_bits` naming only bit 62 (the kept Administrator deny, D7) | "The server is still removing an old Administrator setting from this override. Try again in a minute." Bit 62 is left out of {names} above, because it has no row. |
+| 400 `invalid_override_bits` with an undecodable or zero `invalid_bits` | "Some of these permissions can't be set here. Reopen the editor, then save again." |
+| Verification refusal whose session has changed (save or delete) | The existing session-changed message, `FIRST_SEND_SESSION_CHANGED`: "Your session has expired. Sign in again to continue." No dialog opens. |
 | Verification refusal on a delete, same session | "This server asks for MFA to remove overrides, and that isn't available here yet." Deletes have no step-up dialog. |
 | 403 "Cannot grant permissions you do not have" | "You can't grant a permission you don't have." |
 | 403, any other body | "You don't have permission to change this override." |
