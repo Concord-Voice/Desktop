@@ -7,6 +7,7 @@ import {
   usePermissionStore,
   ChannelOverride,
   NO_PERMISSION_WRITES,
+  overrideScopeKey,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -73,7 +74,10 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   // effective permissions when known, server-level grant otherwise.
   const channelPerms = usePermissionStore((s) => s.channelPermissions[channel.id]);
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
-  const purgePerms = channelPerms ?? serverPerms ?? 0n;
+  // Undefined when neither is cached. The override editor reads it too, to
+  // infer which rows an escalation refusal was about (voice-any-rank spec D8).
+  const viewerPerms = channelPerms ?? serverPerms;
+  const purgePerms = viewerPerms ?? 0n;
   const canPurge =
     hasPermission(purgePerms, MANAGE_OWN_MESSAGES) ||
     hasPermission(purgePerms, MANAGE_ALL_MESSAGES);
@@ -87,6 +91,13 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     () => channelCatalog(channel.type, advertised),
     [channel.type, advertised]
   );
+  // The "any rank" sub-toggles: a voice channel whose list GET advertised them.
+  // Text and bulletin channels never offer them, whatever the server says.
+  const scopeKey = overrideScopeKey({ kind: 'channel', id: channel.id });
+  const advertisesAnyRank = usePermissionStore(
+    (s) => s.overrideCapabilities[scopeKey]?.voiceAnyRank === true
+  );
+  const anyRankEnabled = channel.type === 'voice' && advertisesAnyRank;
   // A delegated manager cannot change sync (server-scoped) and cannot edit a
   // role ranked at or above their own (spec D12). Until the viewer's rank is
   // known, every role stays locked; the server decides either way.
@@ -192,6 +203,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         onWritePendingChange={setIsOverrideWritePending}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.channel_upsert"
+        anyRankEnabled={anyRankEnabled}
+        viewerPermissions={viewerPerms}
       />
 
       {/* Destructive cluster. The purge dialog nests inside this one — ui/Modal

@@ -15,20 +15,33 @@ import {
   parseExactPermissions,
   permissionNames,
 } from '../../utils/policy/permissions';
+import { ESCALATION_ERROR, describeEscalation, describeWithoutParent } from './anyRankRefusal';
 
 export interface OverrideRefusal {
   message: string;
-  /** The bits a 400 named, so the editor can mark their rows. */
+  /** The bits a 400 named, or an escalation 403 inferred, so the editor can mark their rows. */
   invalidBits?: bigint;
 }
 
-/** The control plane's `errMsgCannotGrantPerms`, sent on an escalation 403. */
-const ESCALATION_ERROR = 'Cannot grant permissions you do not have';
+/**
+ * What a save asked for, so a refusal that names no bits can still mark the
+ * rows it was about (voice-any-rank spec D8). Deletes have none.
+ */
+export interface OverrideSaveContext {
+  /** The bits this save newly grants: its allow minus the stored override's. */
+  readonly newlyGranted: bigint;
+  /**
+   * The viewer's own permissions here: the channel's when cached, else the
+   * server's. Undefined when neither is known, which infers nothing.
+   */
+  readonly viewerPermissions: bigint | undefined;
+}
 
 export const OVERRIDE_REFUSAL_COPY = {
   saveRetry: "Couldn't save this override. Your changes are still here. Try again.",
   deleteRetry: "Couldn't remove this override. Try again.",
   escalation: "You can't grant a permission you don't have.",
+  subPermissionDeny: "Any rank can't be denied. Turn it off instead.",
   forbidden: "You don't have permission to change this override.",
   synced:
     "This channel follows its category's permissions. A server manager must turn off sync before it can be changed here.",
@@ -46,7 +59,7 @@ export const OVERRIDE_REFUSAL_COPY = {
 
 /** A 400 that named the bits the server would not take (#326 spec §7). */
 function describeInvalidBits(raw: unknown): OverrideRefusal {
-  const bits = typeof raw === 'string' ? parseExactPermissions(raw) : null;
+  const bits = invalidBitsOf(raw);
   if (bits === null || bits === 0n) return { message: OVERRIDE_REFUSAL_COPY.invalidUnnamed };
   // The kept Administrator deny has no row, so it is not the user's to remove.
   const removable = bits & ~ADMINISTRATOR;
@@ -55,6 +68,11 @@ function describeInvalidBits(raw: unknown): OverrideRefusal {
     message: `These permissions can't be set here: ${permissionNames(removable).join(', ')}. Remove them, then save again.`,
     invalidBits: removable,
   };
+}
+
+/** A wire `invalid_bits`: a decimal string only, never a number (#326 spec §7). */
+function invalidBitsOf(raw: unknown): bigint | null {
+  return typeof raw === 'string' ? parseExactPermissions(raw) : null;
 }
 
 /**
@@ -74,9 +92,14 @@ function describeVerification(
   };
 }
 
+/**
+ * `save` is what a refused save asked for, which lets an escalation 403 mark
+ * rows. Without it (a delete) the escalation copy marks nothing.
+ */
 export function describeOverrideRefusal(
   failure: PermissionWriteFailure,
-  op: 'save' | 'delete'
+  op: 'save' | 'delete',
+  save?: OverrideSaveContext
 ): OverrideRefusal {
   const retry = op === 'save' ? OVERRIDE_REFUSAL_COPY.saveRetry : OVERRIDE_REFUSAL_COPY.deleteRetry;
   if (failure.kind !== 'refused') return { message: retry };
@@ -94,14 +117,27 @@ export function describeOverrideRefusal(
   if (failure.status === 400 && body.invalid_override_bits === true) {
     return describeInvalidBits(body.invalid_bits);
   }
+  if (failure.status === 400 && body.sub_permission_without_parent === true) {
+    // Unreadable bits get #326's unnamed copy and mark nothing.
+    return (
+      describeWithoutParent(body.invalid_bits, 'override') ?? {
+        message: OVERRIDE_REFUSAL_COPY.invalidUnnamed,
+      }
+    );
+  }
+  // This client never denies an any-rank bit, so there is no row to point at.
+  if (failure.status === 400 && body.sub_permission_deny === true) {
+    return { message: OVERRIDE_REFUSAL_COPY.subPermissionDeny };
+  }
   if (failure.status === 409 && body.permissions_synced === true) {
     return { message: OVERRIDE_REFUSAL_COPY.synced };
   }
   if (failure.status === 403) {
-    const escalation = body.error === ESCALATION_ERROR;
-    return {
-      message: escalation ? OVERRIDE_REFUSAL_COPY.escalation : OVERRIDE_REFUSAL_COPY.forbidden,
-    };
+    if (body.error === ESCALATION_ERROR) {
+      const inferred = save && describeEscalation(save.newlyGranted, save.viewerPermissions);
+      return inferred ?? { message: OVERRIDE_REFUSAL_COPY.escalation };
+    }
+    return { message: OVERRIDE_REFUSAL_COPY.forbidden };
   }
   return { message: retry };
 }

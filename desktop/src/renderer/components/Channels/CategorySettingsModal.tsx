@@ -5,6 +5,7 @@ import {
   usePermissionStore,
   ChannelOverride,
   NO_PERMISSION_WRITES,
+  overrideScopeKey,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { ChannelGroup } from '../../types/chat';
@@ -32,7 +33,7 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   const channelOverrides = usePermissionStore((s) => s.channelOverrides);
   const members = useMemberStore((s) => s.members);
 
-  const storeKey = `category:${category.id}`;
+  const storeKey = overrideScopeKey({ kind: 'category', id: category.id });
   const overrides: ChannelOverride[] = channelOverrides[storeKey] ?? [];
   // Survives a close and reopen, unlike the panel's own write lock (#3406
   // review, round 6).
@@ -43,6 +44,14 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   // The server's advertised catalog, else the pinned fallback (#326 spec D2).
   const advertised = usePermissionStore((s) => s.overrideCatalog[storeKey]);
   const catalog = useMemo(() => categoryCatalog(advertised), [advertised]);
+  // A category reaches voice channels, so it offers the "any rank" sub-toggles
+  // when its list GET advertised them.
+  const anyRankEnabled = usePermissionStore(
+    (s) => s.overrideCapabilities[storeKey]?.voiceAnyRank === true
+  );
+  // A category has no cached channel permissions: the escalation inference
+  // reads the viewer's server permissions (spec D8).
+  const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
 
   useEffect(() => {
     if (isOpen) {
@@ -73,6 +82,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         onDelete={handleDelete}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.category_upsert"
+        anyRankEnabled={anyRankEnabled}
+        viewerPermissions={serverPerms}
       />
     </Modal>
   );

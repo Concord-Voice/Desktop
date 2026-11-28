@@ -9,7 +9,12 @@ import React, {
 } from 'react';
 import { AlertCircle, Lock, Trash2 } from 'lucide-react';
 import PermissionGrid from './PermissionGrid';
-import { describeOverrideRefusal, type OverrideRefusal } from './overrideRefusal';
+import {
+  describeOverrideRefusal,
+  type OverrideRefusal,
+  type OverrideSaveContext,
+} from './overrideRefusal';
+import { ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from './anyRankRefusal';
 import DangerousActionStepUpDialog from '../Auth/DangerousActionStepUpDialog';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import { focusTargetIn } from '../ui/focusTarget';
@@ -84,6 +89,18 @@ interface OverridePanelProps {
    * is locked. Undefined for a server-scope manager, who has no such limit.
    */
   rankCeiling?: number;
+  /**
+   * The scope's list GET advertised `voice_any_rank`, and it is a voice channel
+   * or a category: the Mute, Deafen and Move rows offer their "any rank"
+   * sub-toggle (voice-any-rank spec §3.1).
+   */
+  anyRankEnabled?: boolean;
+  /**
+   * The viewer's own permissions here: the channel's when cached, else the
+   * server's. Lets an escalation refusal mark the rows it was about (spec D8);
+   * undefined when unknown.
+   */
+  viewerPermissions?: bigint;
 }
 
 type TargetType = 'role' | 'user';
@@ -124,6 +141,8 @@ interface WriteError {
 interface PendingStepUp extends PermissionWriteStepUpSeed {
   request: UpsertOverrideRequest;
   key: string;
+  /** Chosen from the frozen request, so it names what the re-send grants. */
+  intro: string;
 }
 
 const keyOf = (ref: TargetRef): string => `${ref.type}:${ref.id}`;
@@ -141,6 +160,19 @@ const LOCKED_MESSAGE =
 
 const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
 const describeUpsertFailure = describeFailureWith("Couldn't save this override.");
+
+/**
+ * The step-up intro for a save that newly grants `granted` (spec D6): the
+ * any-rank sentence only when an any-rank bit is all the gate can be asking
+ * about. A broader grant keeps the general sentence.
+ */
+function stepUpIntroFor(granted: bigint): string {
+  return grantsAnyRankOnly(granted) ? ANY_RANK_STEP_UP_INTRO : STEP_UP_INTRO;
+}
+
+/** A refusal that named bits or inferred them marks rows: the first invalid control in the pane. */
+const FIRST_INVALID_CONTROL =
+  '[aria-invalid="true"] [role="radio"][tabindex="0"], [role="switch"][aria-invalid="true"]';
 
 /** Below this width the rail gives way to a top switcher (spec §6). */
 const NARROW_QUERY = '(max-width: 720px)';
@@ -251,6 +283,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   writesInFlight = NO_PERMISSION_WRITES,
   stepUpPurpose,
   rankCeiling,
+  anyRankEnabled = false,
+  viewerPermissions,
 }) => {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -345,12 +379,11 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const isNew = selected !== null && source === null;
   const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
 
-  // A refusal that named bits marks their rows; focus the first (spec §7).
+  // A refusal that named bits marks their rows; focus the first (spec §7), a
+  // parent's radio or a mounted "any rank" switch, in document order (D4).
   useEffect(() => {
     if (!writeError?.refusal.invalidBits) return;
-    paneRef.current
-      ?.querySelector<HTMLElement>('[aria-invalid="true"] [role="radio"][tabindex="0"]')
-      ?.focus();
+    paneRef.current?.querySelector<HTMLElement>(FIRST_INVALID_CONTROL)?.focus();
   }, [writeError]);
 
   useEffect(() => {
@@ -476,11 +509,18 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     setWriteError(null);
     setIsSaving(true);
     setSavesInFlight((n) => n + 1);
+    // Exact decimal strings, never numbers (#3406): bit 62 is past 2^53.
     const request: UpsertOverrideRequest = {
       target_type: target.type,
       target_id: target.id,
       allow: sentAllow.toString(),
       deny: sentDeny.toString(),
+    };
+    // What this save newly grants, against the stored override; a new one
+    // grants its whole allow. Frozen with the request it describes.
+    const saveContext: OverrideSaveContext = {
+      newlyGranted: sentAllow & ~sourceAllow,
+      viewerPermissions,
     };
     const outcome = await attemptUpsert(request);
     // Stale write (#3406): a switch, discard or newer save since it started.
@@ -488,7 +528,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     const seed = stepUpSeedOf(outcome);
     if (current && seed !== null) {
       // Not over: the dialog re-sends this request, and the lock holds until it ends.
-      setStepUp({ request, ...seed, key: target.key });
+      setStepUp({
+        request,
+        ...seed,
+        key: target.key,
+        intro: stepUpIntroFor(saveContext.newlyGranted),
+      });
       return;
     }
     // Settled, current or not: this request can no longer commit.
@@ -502,7 +547,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       clearEditFor(target.key);
       return;
     }
-    setWriteError({ site: 'save', refusal: describeOverrideRefusal(outcome, 'save') });
+    setWriteError({
+      site: 'save',
+      refusal: describeOverrideRefusal(outcome, 'save', saveContext),
+    });
   };
 
   const handleDelete = async (target: Target) => {
@@ -789,6 +837,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           categories={catalog}
           disabled={disabled || target.locked || isUpsertPending}
           invalidBits={writeError?.refusal.invalidBits}
+          anyRankEnabled={anyRankEnabled}
         />
       ) : (
         <output className="override-error">
@@ -879,7 +928,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         purpose={stepUpPurpose}
         seed={stepUp?.refusal}
         capture={stepUp?.context}
-        intro={STEP_UP_INTRO}
+        intro={stepUp?.intro ?? STEP_UP_INTRO}
         primaryLabel="Save"
         busyLabel="Saving..."
         send={resendUpsert}
