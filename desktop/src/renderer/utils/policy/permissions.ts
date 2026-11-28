@@ -515,17 +515,28 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
 // ─── Channel and category override catalog (#326) ──────────────────────────
 //
 // The bits an override may hold, per channel type. Must equal the control
-// plane's TextChannelOverridablePermissions and VoiceChannelOverridablePermissions
-// (SH#452 §6); a pin test compares them with a fixture of those literals. The
-// server advertises its own set on the list GETs, which wins; these are the
-// fallback for a server that does not.
+// plane's per-type sets and their union (SH#452 §6); a pin test compares them
+// with a fixture of those literals. The server advertises its own set on the
+// list GETs, which wins; these are the fallback for a server that does not.
 
 /** Text and bulletin channels: bits 3, 10-15, 22, 24, 26, 27, 30. */
 export const TEXT_CHANNEL_OVERRIDABLE = 1296104456n;
-/** Voice channels, and every category: the text set plus 9, 16-21, 28. */
-export const VOICE_CHANNEL_OVERRIDABLE = 1568669192n;
+/**
+ * Voice channels: bits 3, 9, 11-22, 24, 26-28, 30. No bit 10: every voice view
+ * check uses bit 9 (SH#452 D-M12).
+ */
+export const VOICE_CHANNEL_OVERRIDABLE = 1568668168n;
+/** Categories reach both channel types, so they take the union. */
+export const CATEGORY_OVERRIDABLE = TEXT_CHANNEL_OVERRIDABLE | VOICE_CHANNEL_OVERRIDABLE;
 
 export type OverrideScope = 'text' | 'bulletin' | 'voice' | 'category';
+
+const PINNED_OVERRIDABLE: Record<OverrideScope, bigint> = {
+  text: TEXT_CHANNEL_OVERRIDABLE,
+  bulletin: TEXT_CHANNEL_OVERRIDABLE,
+  voice: VOICE_CHANNEL_OVERRIDABLE,
+  category: CATEGORY_OVERRIDABLE,
+};
 
 /**
  * The bits an override in `scope` may hold. `advertised` is the server's
@@ -534,9 +545,7 @@ export type OverrideScope = 'text' | 'bulletin' | 'voice' | 'category';
  */
 export function overridableMask(scope: OverrideScope, advertised?: bigint): bigint {
   if (advertised !== undefined) return advertised;
-  const pinned =
-    scope === 'text' || scope === 'bulletin' ? TEXT_CHANNEL_OVERRIDABLE : VOICE_CHANNEL_OVERRIDABLE;
-  return pinned & ~MANAGE_CHANNEL_PERMISSIONS;
+  return PINNED_OVERRIDABLE[scope] & ~MANAGE_CHANNEL_PERMISSIONS;
 }
 
 const ROLE_ROWS = PERMISSION_CATEGORIES.flatMap((c) => c.permissions);

@@ -73,7 +73,8 @@ Fallback constants (pinned to SH#452 §6 by a fixture test):
 | Constant | Value |
 |---|---|
 | `TEXT_CHANNEL_OVERRIDABLE` (text, bulletin) | `1296104456n` (bits 3, 10-15, 22, 24, 26, 27, 30) |
-| `VOICE_CHANNEL_OVERRIDABLE` (voice; also the category set) | `1568669192n` (adds 9, 16-21, 28) |
+| `VOICE_CHANNEL_OVERRIDABLE` (voice) | `1568668168n` (bits 3, 9, 11-22, 24, 26-28, 30; no bit 10, because every voice view check uses bit 9, SH#452 D-M12) |
+| `CATEGORY_OVERRIDABLE` (category) | `1568669192n`, the union of the two |
 
 Rows a catalog does not hold are left out. Rows are listed in display order.
 

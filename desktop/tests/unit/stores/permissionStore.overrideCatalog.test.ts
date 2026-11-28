@@ -190,7 +190,7 @@ describe('fetchCategoryOverrides records the catalog and capability', () => {
           overridable_permissions_by_type: {
             text: '1296104456',
             bulletin: '1296104456',
-            voice: '1568669192',
+            voice: '1568668168',
           },
           capabilities: { channel_scoped_management: true },
         })

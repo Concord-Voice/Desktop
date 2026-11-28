@@ -23,7 +23,7 @@ Every task ends with `npm run typecheck`, `npx eslint <changed files>` and the t
 ## T1 — Catalog (`src/renderer/utils/policy/permissions.ts`)
 
 1. Add `MANAGE_CHANNEL_PERMISSIONS = 1n << 30n` to the constants and to `Permissions`. Add the role row after Manage Channels in General: "Manage Permissions", "Change channel and category permission overrides", `dangerous: true`. Leave the presets alone (SH#452 D-P14: only the Admin and Owner presets on the server get it).
-2. Add `TEXT_CHANNEL_OVERRIDABLE = 1296104456n` and `VOICE_CHANNEL_OVERRIDABLE = 1568669192n`.
+2. Add `TEXT_CHANNEL_OVERRIDABLE = 1296104456n`, `VOICE_CHANNEL_OVERRIDABLE = 1568668168n` (no bit 10, SH#452 D-M12) and `CATEGORY_OVERRIDABLE`, their union (`1568669192n`).
 3. Build the channel rows from the role rows with spread copy (spec §5). Export `channelCatalog(type, advertised?)`, `categoryCatalog(advertised?)` and `overridableMask(scope, advertised?)`. Without `advertised`, the mask is the constant `& ~MANAGE_CHANNEL_PERMISSIONS` (spec D2). Rows outside the mask are dropped, and so are empty groups.
 4. Add `PermissionCategory.note?: string`.
 5. Export `permissionNames(bits)`.

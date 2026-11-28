@@ -4,9 +4,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  CATEGORY_OVERRIDABLE,
   MANAGE_CHANNEL_PERMISSIONS,
   PERMISSION_CATEGORIES,
   TEXT_CHANNEL_OVERRIDABLE,
+  VIEW_TEXT_CHANNELS,
   VOICE_CHANNEL_OVERRIDABLE,
   categoryCatalog,
   channelCatalog,
@@ -19,7 +21,7 @@ import {
 
 const pin = JSON.parse(
   readFileSync(new URL('../../fixtures/sh452-channel-catalog.json', import.meta.url), 'utf8')
-) as { text: string; voice: string };
+) as { text: string; voice: string; category: string };
 
 const TEXT_ROWS = [
   'SEND_MESSAGES',
@@ -56,13 +58,18 @@ describe('catalog pin (SH#452 section 6)', () => {
     expect(VOICE_CHANNEL_OVERRIDABLE).toBe(BigInt(pin.voice));
   });
 
-  it('the fixture holds decimal strings', () => {
-    expect(pin).toEqual({ text: '1296104456', voice: '1568669192' });
+  it('the category constant equals the fixture literal', () => {
+    expect(CATEGORY_OVERRIDABLE).toBe(BigInt(pin.category));
   });
 
-  it('carries bit 30 in both constants, which only the fallback mask removes', () => {
-    expect(TEXT_CHANNEL_OVERRIDABLE & MANAGE_CHANNEL_PERMISSIONS).toBe(MANAGE_CHANNEL_PERMISSIONS);
-    expect(VOICE_CHANNEL_OVERRIDABLE & MANAGE_CHANNEL_PERMISSIONS).toBe(MANAGE_CHANNEL_PERMISSIONS);
+  it('the fixture holds decimal strings', () => {
+    expect(pin).toEqual({ text: '1296104456', voice: '1568668168', category: '1568669192' });
+  });
+
+  it('carries bit 30 in every constant, which only the fallback mask removes', () => {
+    for (const set of [TEXT_CHANNEL_OVERRIDABLE, VOICE_CHANNEL_OVERRIDABLE, CATEGORY_OVERRIDABLE]) {
+      expect(set & MANAGE_CHANNEL_PERMISSIONS).toBe(MANAGE_CHANNEL_PERMISSIONS);
+    }
   });
 
   it('every row of every catalog sits inside the constant it is built from', () => {
@@ -74,13 +81,16 @@ describe('catalog pin (SH#452 section 6)', () => {
     expect(
       allBits(channelCatalog('voice', VOICE_CHANNEL_OVERRIDABLE)) & ~VOICE_CHANNEL_OVERRIDABLE
     ).toBe(0n);
-    expect(allBits(categoryCatalog(VOICE_CHANNEL_OVERRIDABLE)) & ~VOICE_CHANNEL_OVERRIDABLE).toBe(
-      0n
-    );
+    expect(allBits(categoryCatalog(CATEGORY_OVERRIDABLE)) & ~CATEGORY_OVERRIDABLE).toBe(0n);
   });
 
-  it('the text constant is a subset of the voice constant', () => {
-    expect(TEXT_CHANNEL_OVERRIDABLE & ~VOICE_CHANNEL_OVERRIDABLE).toBe(0n);
+  it('the voice set leaves out View Text Channels (SH#452 D-M12)', () => {
+    expect(VOICE_CHANNEL_OVERRIDABLE & VIEW_TEXT_CHANNELS).toBe(0n);
+    expect(overridableMask('voice') & VIEW_TEXT_CHANNELS).toBe(0n);
+  });
+
+  it('the category set is the union of the text and voice sets', () => {
+    expect(CATEGORY_OVERRIDABLE).toBe(TEXT_CHANNEL_OVERRIDABLE | VOICE_CHANNEL_OVERRIDABLE);
   });
 });
 
@@ -94,12 +104,13 @@ describe('overridableMask', () => {
     expect(overridableMask(s)).toBe(TEXT_CHANNEL_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
   });
 
-  it.each(['voice', 'category'] as const)(
-    'falls back to the voice set minus bit 30 for %s',
-    (s) => {
-      expect(overridableMask(s)).toBe(VOICE_CHANNEL_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
-    }
-  );
+  it('falls back to the voice set minus bit 30 for voice', () => {
+    expect(overridableMask('voice')).toBe(VOICE_CHANNEL_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
+  });
+
+  it('falls back to the category set minus bit 30 for category', () => {
+    expect(overridableMask('category')).toBe(CATEGORY_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
+  });
 });
 
 describe('channelCatalog', () => {
@@ -175,7 +186,7 @@ describe('channelCatalog', () => {
 
 describe('categoryCatalog', () => {
   it('rows from an advertised mask, with bit 30', () => {
-    const groups = categoryCatalog(VOICE_CHANNEL_OVERRIDABLE);
+    const groups = categoryCatalog(CATEGORY_OVERRIDABLE);
     expect(shape(groups)).toEqual([
       {
         name: 'General',
@@ -200,7 +211,7 @@ describe('categoryCatalog', () => {
   });
 
   it('says what each group reaches', () => {
-    const [general, text, voice] = categoryCatalog(VOICE_CHANNEL_OVERRIDABLE);
+    const [general, text, voice] = categoryCatalog(CATEGORY_OVERRIDABLE);
     expect(general.note).toBe(
       'Applies to every channel in this category unless a channel overrides it.'
     );
@@ -209,15 +220,13 @@ describe('categoryCatalog', () => {
   });
 
   it('describes the view rows by the channels they reach', () => {
-    const rows = categoryCatalog(VOICE_CHANNEL_OVERRIDABLE)[0].permissions;
+    const rows = categoryCatalog(CATEGORY_OVERRIDABLE)[0].permissions;
     expect(rows[0].description).toMatch(/text and bulletin channels in this category/);
     expect(rows[1].description).toMatch(/voice channels in this category/);
   });
 
   it('has no separate Voice Chat group', () => {
-    expect(categoryCatalog(VOICE_CHANNEL_OVERRIDABLE).map((g) => g.name)).not.toContain(
-      'Voice Chat'
-    );
+    expect(categoryCatalog(CATEGORY_OVERRIDABLE).map((g) => g.name)).not.toContain('Voice Chat');
   });
 });
 

@@ -146,9 +146,12 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
 
 - **The server owns the catalog.** The override list GETs send `overridable_permissions`
   (per channel type), stored decoded in `permissionStore.overrideCatalog`. Without it,
-  `overridableMask` falls back to the pinned `TEXT_`/`VOICE_CHANNEL_OVERRIDABLE` **minus bit 30**:
+  `overridableMask` falls back to the pinned `TEXT_CHANNEL_OVERRIDABLE`,
+  `VOICE_CHANNEL_OVERRIDABLE` or `CATEGORY_OVERRIDABLE` (their union) **minus bit 30**:
   a server that does not advertise the field refuses or ignores Manage Permissions, so its row
-  stays hidden. The constants still carry bit 30 so
+  stays hidden. The voice set has no bit 10 (View Text Channels): every voice view check uses
+  bit 9, so a saved voice bit 10 shows as stale and goes on the next save (SH#452 D-M12). Do not
+  reuse the voice set for categories. The constants still carry bit 30 so
   `desktop/tests/fixtures/sh452-channel-catalog.json` can pin them to the server literals. The
   category GET's per-type map (`overridable_permissions_by_type`) is ignored.
 - **Stale bits go on save, except an Administrator deny.** A bit outside the accepted mask is shown
