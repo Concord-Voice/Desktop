@@ -255,7 +255,10 @@
   gap: 8px;
 }
 
-.override-locked-note {
+/* The locked note, and the inherited line's pane note when overrides do not
+   apply to the target (voice-any-rank spec §3.2). */
+.override-locked-note,
+.override-inherited-note {
   margin: 0;
   font-size: calc(13px * var(--font-scale, 1));
   color: var(--text-primary);

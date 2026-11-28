@@ -27,7 +27,21 @@ interface PermissionGridProps {
    * then does a row with `anyRank` show its sub-toggle (voice-any-rank spec §3.1).
    */
   anyRankEnabled?: boolean;
+  /**
+   * Override mode: the selected target's value without its override, for the
+   * line under each row (voice-any-rank spec §3.2). The host reads it from the
+   * server; absent, the rows carry no line.
+   */
+  inherited?: InheritedState;
 }
+
+/**
+ * What the server said a target holds without its override: `known` carries the
+ * bits, and `unavailable` is anything it has not answered (loading, an error, a
+ * server without the read). Never a guess or a client-side fold.
+ */
+export type InheritedState =
+  { readonly status: 'unavailable' } | { readonly status: 'known'; readonly without: bigint };
 
 type OverrideState = 'allow' | 'neutral' | 'deny';
 
@@ -54,11 +68,37 @@ const MFA_NOTE = 'Turning this on needs MFA confirmation on servers that enforce
 /** The override editor's addition to an "any rank" helper: off is not a deny. */
 const ANY_RANK_OVERRIDE_NOTE = 'Off follows the role; it never denies.';
 
+const INHERITED_UNAVAILABLE = 'Inherited value unavailable';
+
 function getOverrideState(allow: bigint, deny: bigint, bit: bigint): OverrideState {
   // Deny takes precedence over allow if both bits are set (matches SBAC semantics)
   if ((deny & bit) !== 0n) return 'deny';
   if ((allow & bit) !== 0n) return 'allow';
   return 'neutral';
+}
+
+/**
+ * A row's inherited line (spec §3.2). Inherit shows the value the row resolves
+ * to, behind a glyph a screen reader skips; Allow or Deny shows what removing
+ * the row's choice would leave. The "any rank" suffix needs both bits.
+ */
+function inheritedLineOf(
+  inherited: InheritedState,
+  state: OverrideState,
+  bit: bigint,
+  anyRank: AnyRankInfo | undefined
+): React.ReactNode {
+  if (inherited.status === 'unavailable') return INHERITED_UNAVAILABLE;
+  const allowed = (inherited.without & bit) !== 0n;
+  const word = allowed ? 'Allowed' : 'Denied';
+  if (state !== 'neutral') return `Without this override: ${word}`;
+  const anyRankToo = allowed && anyRank !== undefined && (inherited.without & anyRank.bit) !== 0n;
+  return (
+    <>
+      <span aria-hidden="true">{allowed ? '✓' : '✕'}</span> {word}
+      {anyRankToo && ', any rank'}
+    </>
+  );
 }
 
 interface OverrideControlProps {
@@ -205,6 +245,7 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
   categories = PERMISSION_CATEGORIES,
   invalidBits = 0n,
   anyRankEnabled = false,
+  inherited,
 }) => {
   const noteBaseId = useId();
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
@@ -336,6 +377,7 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
             const labelId = `${noteBaseId}-${perm.key}-label`;
             const descId = `${noteBaseId}-${perm.key}-desc`;
             const noteId = noteIdFor(noteBaseId, perm);
+            const inheritedId = `${noteBaseId}-${perm.key}-inherited`;
             const overrideState = getOverrideState(value, deny, perm.bit);
             const parentOn =
               mode === 'override' ? overrideState === 'allow' : (value & perm.bit) !== 0n;
@@ -348,6 +390,10 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
             const controlInvalid =
               (invalidBits & perm.bit) !== 0n || (anyRankInvalid && !anyRankMounted);
             const invalid = controlInvalid || anyRankInvalid;
+            const inheritedLine =
+              mode === 'override' && inherited
+                ? inheritedLineOf(inherited, overrideState, perm.bit, anyRank)
+                : null;
             return (
               <div
                 className={`permission-row${disabled ? ' disabled' : ''}${invalid ? ' invalid' : ''}`}
@@ -366,12 +412,20 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
                       <span>{MFA_NOTE}</span>
                     </span>
                   )}
+                  {/* Read when the user reaches the row: no live region. */}
+                  {inheritedLine !== null && (
+                    <span className="permission-inherited" id={inheritedId}>
+                      {inheritedLine}
+                    </span>
+                  )}
                 </div>
                 {mode === 'override' ? (
                   <OverrideControl
                     state={overrideState}
                     labelId={labelId}
-                    describedBy={noteId ? `${descId} ${noteId}` : descId}
+                    describedBy={[descId, noteId, inheritedLine === null ? undefined : inheritedId]
+                      .filter(Boolean)
+                      .join(' ')}
                     disabled={disabled}
                     invalid={controlInvalid}
                     onSelect={(state) => handleOverride(perm, state)}

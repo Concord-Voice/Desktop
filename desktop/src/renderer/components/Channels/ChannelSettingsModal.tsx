@@ -8,6 +8,7 @@ import {
   ChannelOverride,
   NO_PERMISSION_WRITES,
   overrideScopeKey,
+  type OverrideScope,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -93,7 +94,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   );
   // The "any rank" sub-toggles: a voice channel whose list GET advertised them.
   // Text and bulletin channels never offer them, whatever the server says.
-  const scopeKey = overrideScopeKey({ kind: 'channel', id: channel.id });
+  const scope: OverrideScope = { kind: 'channel', id: channel.id };
+  const scopeKey = overrideScopeKey(scope);
   const advertisesAnyRank = usePermissionStore(
     (s) => s.overrideCapabilities[scopeKey]?.voiceAnyRank === true
   );
@@ -205,6 +207,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         stepUpPurpose="overrides.channel_upsert"
         anyRankEnabled={anyRankEnabled}
         viewerPermissions={viewerPerms}
+        scope={scope}
       />
 
       {/* Destructive cluster. The purge dialog nests inside this one — ui/Modal

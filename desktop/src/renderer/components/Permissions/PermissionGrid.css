@@ -87,6 +87,19 @@
   color: var(--text-secondary);
 }
 
+/* An override row's inherited line (voice-any-rank spec §3.2): quiet by size and
+   weight, not by colour. --text-primary, like the MFA note, because
+   --text-secondary on the --bg-tertiary hover fill measures 4.31:1 in Midnight
+   Sky; --text-primary clears 4.5:1 on --bg-secondary and --bg-tertiary in every
+   theme block (pinned in contrast-pairs.test.ts). */
+.permission-inherited {
+  margin-top: 2px;
+  font-family: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
 /* Role mode: pill toggle switch */
 .permission-toggle {
   position: relative;

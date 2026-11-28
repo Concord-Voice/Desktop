@@ -8,7 +8,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { AlertCircle, Lock, Trash2 } from 'lucide-react';
-import PermissionGrid from './PermissionGrid';
+import PermissionGrid, { type InheritedState } from './PermissionGrid';
 import {
   describeOverrideRefusal,
   type OverrideRefusal,
@@ -23,6 +23,11 @@ import {
   UpsertOverrideRequest,
   NO_PERMISSION_WRITES,
   WRITE_UNKNOWN,
+  effectivePermissionsKey,
+  overrideScopeKey,
+  usePermissionStore,
+  type EffectivePermissions,
+  type OverrideScope,
   type PermissionWriteOutcome,
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
@@ -101,6 +106,13 @@ interface OverridePanelProps {
    * undefined when unknown.
    */
   viewerPermissions?: bigint;
+  /**
+   * The channel or category these overrides belong to. With its list GET's
+   * `effective_permissions`, each row's inherited line reads the selected
+   * target's value from the server (voice-any-rank spec §3.2); absent, every
+   * row says the value is unavailable.
+   */
+  scope?: OverrideScope;
 }
 
 type TargetType = 'role' | 'user';
@@ -157,6 +169,22 @@ const UNREADABLE_MASK_MESSAGE =
 
 const LOCKED_MESSAGE =
   "This role is ranked at or above yours, so you can't change its overrides here.";
+
+const OVERRIDES_IGNORED_MESSAGE =
+  'Owners and Administrators are not affected by channel overrides.';
+
+const INHERITED_UNAVAILABLE: InheritedState = { status: 'unavailable' };
+
+/**
+ * The grid's inherited input from the server's answer (spec §3.2), never from a
+ * client-side fold of roles and overrides. Undefined when overrides do not
+ * apply to the target: the pane says so once instead of on every row.
+ */
+function inheritedFrom(effective: EffectivePermissions | undefined): InheritedState | undefined {
+  if (effective?.status !== 'ok') return INHERITED_UNAVAILABLE;
+  if (effective.overridesIgnored) return undefined;
+  return { status: 'known', without: effective.without };
+}
 
 const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
 const describeUpsertFailure = describeFailureWith("Couldn't save this override.");
@@ -285,6 +313,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   rankCeiling,
   anyRankEnabled = false,
   viewerPermissions,
+  scope,
 }) => {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -378,6 +407,43 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const willStrip = sentAllow !== draftAllow || sentDeny !== draftDeny;
   const isNew = selected !== null && source === null;
   const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
+
+  // The inherited line (spec §3.2): the selected target's value without its
+  // override, read from the server when the scope's list GET advertised the read.
+  // Keyed on the scope's fields rather than its identity, so a host may build it
+  // inline.
+  const scopeKind = scope?.kind;
+  const scopeId = scope?.id;
+  const readsEffective = usePermissionStore(
+    (s) =>
+      scope !== undefined &&
+      s.overrideCapabilities[overrideScopeKey(scope)]?.effectivePermissions === true
+  );
+  const effective = usePermissionStore((s) =>
+    readsEffective && scope !== undefined && selected !== null
+      ? s.effectivePermissions[effectivePermissionsKey(scope, selected)]
+      : undefined
+  );
+  const fetchEffectivePermissions = usePermissionStore((s) => s.fetchEffectivePermissions);
+  const inherited = inheritedFrom(effective);
+  const overridesIgnored = effective?.status === 'ok' && effective.overridesIgnored;
+
+  const refreshInherited = useCallback(
+    (target: TargetRef) => {
+      if (!readsEffective || scopeKind === undefined || scopeId === undefined) return;
+      void fetchEffectivePermissions({ kind: scopeKind, id: scopeId }, target);
+    },
+    [readsEffective, scopeKind, scopeId, fetchEffectivePermissions]
+  );
+
+  // On select and switch, an unsaved target included, and once the capability
+  // is known. A re-read keeps the previous answer until it settles.
+  const selectedType = selected?.type;
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (selectedType === undefined || selectedId === undefined) return;
+    refreshInherited({ type: selectedType, id: selectedId });
+  }, [selectedType, selectedId, refreshInherited]);
 
   // A refusal that named bits marks their rows; focus the first (spec §7), a
   // parent's radio or a mounted "any rank" switch, in document order (D4).
@@ -538,6 +604,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     }
     // Settled, current or not: this request can no longer commit.
     if (mountedRef.current) setSavesInFlight((n) => n - 1);
+    // A landed write refreshes its target's line, even if the editor moved on.
+    if (mountedRef.current && outcome.ok) refreshInherited(target);
     if (!current) return;
     setIsSaving(false);
     if (outcome.ok) {
@@ -588,10 +656,11 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
   const handleStepUpSuccess = useCallback(() => {
     if (stepUp === null) return;
-    const { key } = stepUp;
+    const { key, request } = stepUp;
     endStepUp();
     setEdit((prev) => (prev?.key === key ? null : prev));
-  }, [stepUp, endStepUp]);
+    refreshInherited({ type: request.target_type, id: request.target_id });
+  }, [stepUp, endStepUp, refreshInherited]);
 
   const resendUpsert = async (
     mfaCode: string | undefined,
@@ -827,6 +896,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
       {target.locked && <p className="override-locked-note">{LOCKED_MESSAGE}</p>}
 
+      {readable && overridesIgnored && (
+        <p className="override-inherited-note">{OVERRIDES_IGNORED_MESSAGE}</p>
+      )}
+
       {readable ? (
         <PermissionGrid
           value={draftAllow}
@@ -838,6 +911,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           disabled={disabled || target.locked || isUpsertPending}
           invalidBits={writeError?.refusal.invalidBits}
           anyRankEnabled={anyRankEnabled}
+          inherited={inherited}
         />
       ) : (
         <output className="override-error">

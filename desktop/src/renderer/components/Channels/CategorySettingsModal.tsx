@@ -6,6 +6,7 @@ import {
   ChannelOverride,
   NO_PERMISSION_WRITES,
   overrideScopeKey,
+  type OverrideScope,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { ChannelGroup } from '../../types/chat';
@@ -33,7 +34,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   const channelOverrides = usePermissionStore((s) => s.channelOverrides);
   const members = useMemberStore((s) => s.members);
 
-  const storeKey = overrideScopeKey({ kind: 'category', id: category.id });
+  const scope: OverrideScope = { kind: 'category', id: category.id };
+  const storeKey = overrideScopeKey(scope);
   const overrides: ChannelOverride[] = channelOverrides[storeKey] ?? [];
   // Survives a close and reopen, unlike the panel's own write lock (#3406
   // review, round 6).
@@ -84,6 +86,7 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         stepUpPurpose="overrides.category_upsert"
         anyRankEnabled={anyRankEnabled}
         viewerPermissions={serverPerms}
+        scope={scope}
       />
     </Modal>
   );
