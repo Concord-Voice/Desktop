@@ -154,6 +154,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const deleteRole = usePermissionStore((s) => s.deleteRole);
   const assignRole = usePermissionStore((s) => s.assignRole);
   const unassignRole = usePermissionStore((s) => s.unassignRole);
+  // From `GET /roles` only (voice-any-rank spec D1); the role editor offers the sub-toggles.
+  const roleAnyRankEnabled = usePermissionStore((s) => s.roleVoiceAnyRank[serverId] === true);
+  // What the viewer holds, so the role editor can infer an escalation's bits (spec D8).
+  const viewerPermissions = usePermissionStore((s) => s.serverPermissions[serverId]);
 
   // Member store
   const members = useMemberStore((s) => s.members);
@@ -609,6 +613,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         onSaveRole={handleSaveRole}
         onDeleteRole={handleDeleteRole}
         pageIsDirty={pageIsDirty}
+        anyRankEnabled={roleAnyRankEnabled}
+        viewerPermissions={viewerPermissions}
       />
     </div>
   );
