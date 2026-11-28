@@ -107,10 +107,12 @@ const OverrideControl: React.FC<OverrideControlProps> = ({
       aria-describedby={describedBy}
       aria-disabled={disabled || undefined}
       aria-invalid={invalid || undefined}
-      onKeyDown={handleKeyDown}
     >
       {OVERRIDE_OPTIONS.map((option, index) => {
         const checked = option.state === state;
+        const className = checked
+          ? `permission-tristate-btn ${ACTIVE_CLASS[option.state]}`
+          : 'permission-tristate-btn';
         return (
           <button
             key={option.state}
@@ -122,8 +124,9 @@ const OverrideControl: React.FC<OverrideControlProps> = ({
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
             disabled={disabled}
-            className={`permission-tristate-btn${checked ? ` ${ACTIVE_CLASS[option.state]}` : ''}`}
+            className={className}
             onClick={() => select(index)}
+            onKeyDown={handleKeyDown}
           >
             <span aria-hidden="true">{option.icon}</span>
             {option.label}

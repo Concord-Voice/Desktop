@@ -44,6 +44,36 @@ export const OVERRIDE_REFUSAL_COPY = {
     "This server asks for MFA to remove overrides, and that isn't available here yet.",
 } as const;
 
+/** A 400 that named the bits the server would not take (#326 spec §7). */
+function describeInvalidBits(raw: unknown): OverrideRefusal {
+  const bits = typeof raw === 'string' ? parseExactPermissions(raw) : null;
+  if (bits === null || bits === 0n) return { message: OVERRIDE_REFUSAL_COPY.invalidUnnamed };
+  // The kept Administrator deny has no row, so it is not the user's to remove.
+  const removable = bits & ~ADMINISTRATOR;
+  if (removable === 0n) return { message: OVERRIDE_REFUSAL_COPY.administratorPending };
+  return {
+    message: `These permissions can't be set here: ${permissionNames(removable).join(', ')}. Remove them, then save again.`,
+    invalidBits: removable,
+  };
+}
+
+/**
+ * Reaching here with a verification refusal means the step-up dialog did not
+ * take it: its session ended, or it was a delete, which has no dialog.
+ */
+function describeVerification(
+  failure: Extract<PermissionWriteFailure, { kind: 'refused' }>,
+  op: 'save' | 'delete'
+): OverrideRefusal {
+  const current = apiRequestContextIsCurrent(failure.context);
+  return {
+    message:
+      op === 'delete' && current
+        ? OVERRIDE_REFUSAL_COPY.deleteVerification
+        : FIRST_SEND_SESSION_CHANGED,
+  };
+}
+
 export function describeOverrideRefusal(
   failure: PermissionWriteFailure,
   op: 'save' | 'delete'
@@ -51,16 +81,9 @@ export function describeOverrideRefusal(
   const retry = op === 'save' ? OVERRIDE_REFUSAL_COPY.saveRetry : OVERRIDE_REFUSAL_COPY.deleteRetry;
   if (failure.kind !== 'refused') return { message: retry };
 
-  // Reaching here with a verification refusal means its session already ended.
   const verification = adaptDangerousActionRefusal(failure.status, failure.body)?.kind;
   if (verification === 'mfaRequired' || verification === 'enrollmentRequired') {
-    const stale = !apiRequestContextIsCurrent(failure.context);
-    return {
-      message:
-        op === 'delete' && !stale
-          ? OVERRIDE_REFUSAL_COPY.deleteVerification
-          : FIRST_SEND_SESSION_CHANGED,
-    };
+    return describeVerification(failure, op);
   }
 
   const body =
@@ -69,26 +92,15 @@ export function describeOverrideRefusal(
       : {};
 
   if (failure.status === 400 && body.invalid_override_bits === true) {
-    const bits =
-      typeof body.invalid_bits === 'string' ? parseExactPermissions(body.invalid_bits) : null;
-    if (bits === null || bits === 0n) return { message: OVERRIDE_REFUSAL_COPY.invalidUnnamed };
-    // The kept Administrator deny has no row, so it is not the user's to remove.
-    const removable = bits & ~ADMINISTRATOR;
-    if (removable === 0n) return { message: OVERRIDE_REFUSAL_COPY.administratorPending };
-    return {
-      message: `These permissions can't be set here: ${permissionNames(removable).join(', ')}. Remove them, then save again.`,
-      invalidBits: removable,
-    };
+    return describeInvalidBits(body.invalid_bits);
   }
   if (failure.status === 409 && body.permissions_synced === true) {
     return { message: OVERRIDE_REFUSAL_COPY.synced };
   }
   if (failure.status === 403) {
+    const escalation = body.error === ESCALATION_ERROR;
     return {
-      message:
-        body.error === ESCALATION_ERROR
-          ? OVERRIDE_REFUSAL_COPY.escalation
-          : OVERRIDE_REFUSAL_COPY.forbidden,
+      message: escalation ? OVERRIDE_REFUSAL_COPY.escalation : OVERRIDE_REFUSAL_COPY.forbidden,
     };
   }
   return { message: retry };
