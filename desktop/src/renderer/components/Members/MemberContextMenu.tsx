@@ -14,9 +14,14 @@ import {
 } from '../../utils/policy/permissions';
 import ContextMenu from '../ui/ContextMenu';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { EnforcementMenuItems } from '../ui/EnforcementMenuItems';
+import {
+  EnforcementMenuItems,
+  VoiceRankAlert,
+  type VoiceRankRefusal,
+} from '../ui/EnforcementMenuItems';
 import MfaRestrictedMenuItem from '../Servers/MfaRestrictedMenuItem';
 import { useFriendRequestState } from '../../hooks/messaging/useFriendRequestState';
+import { useVoiceMenuReach } from '../../hooks/voice/useVoiceMenuReach';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
 
 const TIMEOUT_DURATIONS = [
@@ -72,6 +77,12 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const friendReq = useFriendRequestState(member.user_id, { freezeAtOpen: true });
   const { isFriend, hasPendingRequest } = friendReq;
 
+  // Security#71: rank-aware voice items, frozen at open; null keeps today's gating.
+  // The target's voice channel on this server is looked up at open.
+  const reach = useVoiceMenuReach({ serverId, targetId: member.user_id });
+  // Spec D9: which target the server last refused on rank, and how often.
+  const [rankRefusal, setRankRefusal] = useState<VoiceRankRefusal | null>(null);
+
   const isSelf = member.user_id === currentUserId;
   const targetIsOwner = member.user_id === ownerUserId;
 
@@ -82,6 +93,9 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const canKick = hasServerPerm(serverId, Permissions.KICK) && !targetIsOwner && !isSelf;
   const canMute = hasServerPerm(serverId, MUTE_MEMBERS) && !targetIsOwner && !isSelf;
   const canDeafen = hasServerPerm(serverId, DEAFEN_MEMBERS) && !targetIsOwner && !isSelf;
+  // With the reach, EnforcementMenuItems decides each of its items itself, and an
+  // Owner target is ranked there rather than always hidden (spec D13).
+  const showEnforcement = reach !== null || canMute || canDeafen;
   const canTimeout = hasServerPerm(serverId, TIMEOUT_MEMBERS) && !targetIsOwner && !isSelf;
   const isTimedOut = Boolean(
     member.timed_out_until && new Date(member.timed_out_until).getTime() > renderedAtMs
@@ -141,6 +155,10 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
       onClose();
     }
   };
+
+  const targetId = member.user_id;
+  const noteRankRefusal = () =>
+    setRankRefusal((prev) => ({ targetId, count: (prev?.count ?? 0) + 1 }));
 
   const handleSendFriendRequest = () => {
     // Fire-and-forget; the hook records the error internally. The context menu
@@ -383,7 +401,7 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
       )}
 
       {/* Voice enforcement — mute/deafen controls */}
-      {(canMute || canDeafen) && (
+      {showEnforcement && (
         <EnforcementMenuItems
           targetUserId={member.user_id}
           targetServerMuted={member.server_muted || false}
@@ -397,9 +415,12 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
             canDeafen,
             canModerate: !targetIsOwner,
           }}
+          reach={reach}
+          onRankRefused={noteRankRefusal}
           onClose={onClose}
         />
       )}
+      {rankRefusal?.targetId === member.user_id && <VoiceRankAlert key={rankRefusal.count} />}
 
       {/* Timeout controls require TIMEOUT_MEMBERS and are hidden for owner/self */}
       {canTimeout && (
