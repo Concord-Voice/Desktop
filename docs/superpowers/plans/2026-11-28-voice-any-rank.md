@@ -29,7 +29,7 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 
 ## T2 — Capabilities and the effective read (`R/stores/chat/permissionStore.ts`)
 
-1. `fetchRoles` records `capabilities.voice_any_rank` in `roleCapabilities[serverId]` (cleared when absent).
+1. `fetchRoles` records `capabilities.voice_any_rank` in `roleVoiceAnyRank[serverId]` (stored as `true`; cleared when absent).
 2. Both override list GETs record `voice_any_rank` and `effective_permissions` in `overrideCapabilities[scopeKey]`, beside `withCatalog`. `GET /channels/{id}/permissions` does not touch them (spec D1).
 3. New `fetchEffectivePermissions(scope, target)` for both endpoints, with the lifecycle fence and read sequencing the other reads use; results keyed by scope and target; decoded with `parseExactPermissions`, unreadable values recorded as an error.
 4. Initial state and `reset()` include the new fields.
@@ -45,7 +45,7 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 
 ## T4 — Role editor (`R/components/Servers/RoleEditorPanel.tsx`, `ServerSettingsPage.tsx`)
 
-1. Read `roleCapabilities[serverId]` and pass `anyRankEnabled` to the grid.
+1. Read `roleVoiceAnyRank[serverId] === true` and pass `anyRankEnabled` to the grid.
 2. Step-up intro per spec D6 from the frozen payload against the stored role.
 3. Typed refusals (`sub_permission_without_parent`, escalation per D8) in a small `R/components/Servers/roleRefusal.ts`; mark and focus rows; other refusals keep `failureTextOf`.
 4. Tests: the request body carries `"34360786944"` for Move plus Move any rank (exact string at the MSW seam); no toggle without the capability; step-up re-send carries the frozen payload; each typed refusal's copy and marking.
