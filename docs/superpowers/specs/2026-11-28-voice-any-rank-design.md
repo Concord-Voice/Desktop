@@ -48,7 +48,7 @@ Three new bits, each the "any rank" reach of a voice control:
 
 - Control: a small switch (`role="switch"`, 28x16, a size variant of `.permission-toggle`). Label "Mute any rank" (and so on). Helper "Also act on members ranked above them, including the Owner." In the override editor the helper adds "Off follows the role; it never denies." Then the existing `MFA_NOTE` line.
 - Off clears the sub-bit from `allow`. It never sets `deny`.
-- When the parent leaves Allow, or its switch turns off, the draft sub-bit is cleared, so the client never sends a lone sub-bit. A polite live region says "Mute any rank turned off" if it was on, and "Mute any rank option available" when the toggle appears. Focus does not move.
+- When the parent leaves Allow, or its switch turns off, the draft sub-bit is cleared, so the client never sends a lone sub-bit. Only while the capability is present; without it, the bit is left as loaded (D16). A polite live region says "Mute any rank turned off" if it was on, and "Mute any rank option available" when the toggle appears. Focus does not move.
 - Expand is 150 ms on `grid-template-rows`; none under `prefers-reduced-motion`.
 - Unknown bits from a newer server are still preserved on save.
 
@@ -88,7 +88,7 @@ One sentence on what happened, one on what to do.
 | D1 | `voice_any_rank` from `GET /roles` is stored per server; `voice_any_rank` and `effective_permissions` from the override list GETs are stored per scope key, beside `overrideCatalog`. Neither is read from `GET /channels/{id}/permissions`. | The #326 `withCapability` helper clears a flag when a response omits it, and that read does not carry these flags, so sharing it would wipe them. |
 | D2 | The fallback mask (a server that advertises no catalog) leaves out bits 33-35 as well as bit 30. | Such a server predates both changes and gives the bits no meaning. A stray stored value shows as stale and goes on save. |
 | D3 | The catalog pin fixture is updated in place to the widened literals. | It pins the client to the server's literals, whichever change set them last. |
-| D4 | The row becomes two blocks inside `.permission-info`; the editor's focus-first-invalid selector also finds `role="switch"`. The `allow-active`, `neutral-active` and `deny-active` class names stay. | The radio group stays one Tab stop; the switch is its own stop only while it is mounted. |
+| D4 | The sub-toggle is the row's last block, after the parent control in the DOM, and wraps onto its own line under the label. The editor's focus-first-invalid selector also finds `role="switch"`. The `allow-active`, `neutral-active` and `deny-active` class names stay. | Tab and reading order reach the switch right after its parent (WCAG 2.4.3), and the parent control does not move as the row expands. The radio group stays one Tab stop; the switch is its own stop only while it is mounted. |
 | D5 | No second "session mute only" sentence on the channel Mute and Deafen rows. | #326 already says it on those rows. |
 | D6 | The any-rank step-up intro is used when the save newly grants a sub-bit and nothing else the grant gate covers (bits 4, 25, 62). Otherwise the existing intro stays. | One intro per dialog; the broader grant keeps its own words. |
 | D7 | `mfa_enrollment_required` keeps today's route: the step-up dialog's enrollment path, which already hands off to verification setup. | It already does what an inline message with a setup link would do, in the place users already see it. |
