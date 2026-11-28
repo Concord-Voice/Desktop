@@ -314,3 +314,62 @@ describe('EditChannelModal', () => {
     expect(screen.queryByRole('button', { name: /Each user uses their own quality/i })).toBeNull();
   });
 });
+
+describe('EditChannelModal — category select for a delegated manager (#326)', () => {
+  const DELEGATED_HINT = 'Only a server manager can move this channel to another category.';
+  const group = {
+    id: 'group-1',
+    server_id: 'server-1',
+    name: 'Text Channels',
+    position: 0,
+    created_at: '2025-01-01T00:00:00Z',
+    updated_at: '2025-01-01T00:00:00Z',
+  };
+
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+    useChannelStore.getState().addChannel(mockChannel);
+    useChannelStore.setState({ channelGroups: [group] });
+  });
+
+  const renderModal = () =>
+    render(<EditChannelModal isOpen channel={mockChannel} onClose={vi.fn()} onSuccess={vi.fn()} />);
+
+  const categorySelect = () => screen.getByDisplayValue('Uncategorized');
+
+  it('disables the category select and explains why for a delegated manager', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': 0n },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: { 'server-1': true },
+    });
+    renderModal();
+    expect(categorySelect()).toBeDisabled();
+    expect(screen.getByText(DELEGATED_HINT)).toBeInTheDocument();
+    expect(screen.queryByText('Move this channel to a different group')).not.toBeInTheDocument();
+  });
+
+  it('leaves the category select enabled for a server-scope manager', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': Permissions.MANAGE_CHANNELS },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: { 'server-1': true },
+    });
+    renderModal();
+    expect(categorySelect()).not.toBeDisabled();
+    expect(screen.getByText('Move this channel to a different group')).toBeInTheDocument();
+    expect(screen.queryByText(DELEGATED_HINT)).not.toBeInTheDocument();
+  });
+
+  it('leaves the select enabled when the server does not offer channel-scoped management', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': 0n },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: {},
+    });
+    renderModal();
+    expect(categorySelect()).not.toBeDisabled();
+    expect(screen.queryByText(DELEGATED_HINT)).not.toBeInTheDocument();
+  });
+});
