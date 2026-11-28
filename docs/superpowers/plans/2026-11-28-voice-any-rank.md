@@ -24,7 +24,7 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 3. Widen `VOICE_CHANNEL_OVERRIDABLE` to `61698210312n`; `CATEGORY_OVERRIDABLE` follows as the union (`61698211336n`).
 4. `overridableMask` fallback leaves out bits 30 and 33-35 (spec D2).
 5. `permissionNames` names bits 33-35.
-6. Add `hasAllPermissions(p, need)` (all-of, no bit-62 shortcut) and `newlyGranted(next, stored)`.
+6. Add `hasAllPermissions(p, need)`: all-of, and bit 62 passes as in `hasPermission`, because the client's permission values may carry bit 62 unexpanded. "Newly granted" is `next & ~stored` inline; no helper.
 7. Tests: update the fixture (`T/fixtures/sh452-channel-catalog.json`) and `T/unit/utils/channelCatalog.test.ts`; add bit-33-35 cases to `T/unit/renderer/utils/parsePermissions.test.ts`; unit tests for the two helpers and the fallback mask.
 
 ## T2 — Capabilities and the effective read (`R/stores/chat/permissionStore.ts`)
