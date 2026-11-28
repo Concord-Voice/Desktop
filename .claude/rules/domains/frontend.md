@@ -140,6 +140,34 @@ fold) is deleted. Every consumer reads the server-computed `channelPermissions`
 enforces it (`mfa_restricted`). A client-side fold would be a second copy of that logic that the
 mask does not reach. Do not reintroduce one; refetch instead (`fetchChannelPermissions`).
 
+### Channel override editor (#326)
+
+Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-design.md`.
+
+- **The server owns the catalog.** The override list GETs send `overridable_permissions`
+  (per channel type; per type again on the category GET), stored decoded in
+  `permissionStore.overrideCatalog`. Without it, `overridableMask` falls back to the pinned
+  `TEXT_`/`VOICE_CHANNEL_OVERRIDABLE` **minus bit 30**: a server that does not advertise the field
+  refuses or ignores Manage Permissions, so its row stays hidden. The constants still carry bit 30
+  so `tests/fixtures/sh452-channel-catalog.json` can pin them to the server literals.
+- **Stale bits go on save, except an Administrator deny.** A bit outside the accepted mask is shown
+  read-only and dropped from the next PUT. A bit-62 deny is kept: removing it can free a bit-62
+  allow elsewhere and make the member a channel superuser on an older server (SH#452 D-P1).
+- **`channelScopedManagement[serverId]` is the capability, and it is UX only.** It is recorded from
+  `GET /channels/{id}/permissions` and both override list GETs, so a manager who holds only a
+  channel-scope bit 3 learns it without a probe. `utils/policy/channelManagement.ts` is the only
+  place that combines it with server- and channel-scope bits 3 and 30. The server re-authorizes
+  every write. A delegated manager (channel-scope only) never sees the sync switch or the category
+  select, because both are server-scoped.
+- **Deletes return `PermissionWriteOutcome`**, like upserts, so a 409 (synced) or 403 shows its
+  permanent copy instead of "Try again". All refusal copy lives in
+  `components/Permissions/overrideRefusal.ts`.
+- **One editable target at a time.** The pane's draft is derived from the saved override unless the
+  `edit` state belongs to the selected key, so a refetch can never overwrite unsaved changes for
+  another target. The #3406 locks and the #3456 step-up are unchanged.
+- **The tristate keeps `allow-active` / `neutral-active` / `deny-active`.** The contrast ratchet pins
+  those selectors; renaming them drops their measured pairs without a diagnostic.
+
 ### A per-user probe degrades OPEN, and says so in its type
 
 `services/system/friendEligibility.ts` and `services/system/mutualServers.ts` are the two probes of

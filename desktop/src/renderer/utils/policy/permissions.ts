@@ -627,6 +627,7 @@ export function categoryCatalog(advertised?: bigint): PermissionCategory[] {
   const groups = [
     {
       name: 'General',
+      note: 'Applies to every channel in this category unless a channel overrides it.',
       permissions: [
         inChannel(VIEW_TEXT_CHANNELS, {
           description: `See the text and bulletin channels in this category. ${VIEW_REVOKES_KEYS}`,

@@ -143,12 +143,15 @@
   font-weight: 400;
 }
 
-.override-rail-ceiling {
-  margin: 4px 0;
-  padding-top: 4px;
-  border-top: 1px dashed var(--border-color);
+.override-rail-ceiling-label {
+  padding: 2px 8px;
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
+}
+
+.override-rail-ceiling {
+  margin: 4px 0;
+  border-top: 1px dashed var(--border-color);
 }
 
 .override-add {
@@ -405,6 +408,10 @@
   border: 1px solid var(--danger);
   border-radius: 6px;
   font-size: calc(13px * var(--font-scale, 1));
+}
+
+.override-pane-footer .override-error {
+  flex-basis: 100%;
 }
 
 .override-error svg {

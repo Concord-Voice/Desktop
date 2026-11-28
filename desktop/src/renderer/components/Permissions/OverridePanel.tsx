@@ -294,7 +294,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     () => buildTargets(overrides, drafts, edit, roles, members, rankCeiling),
     [overrides, drafts, edit, roles, members, rankCeiling]
   );
-  const selected = targets.find((t) => t.key === selectedKey) ?? targets[0] ?? null;
+  // With nothing chosen, open on the first target this viewer can edit (D12).
+  const selected =
+    targets.find((t) => t.key === selectedKey) ??
+    targets.find((t) => !t.locked) ??
+    targets[0] ??
+    null;
 
   const source = selected?.override ?? null;
   const readable = source === null || isReadableOverride(source);
@@ -610,13 +615,19 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         <>
           <div className="override-rail-subheading">Roles</div>
           <ul className="override-rail-list">
+            {/* Locked roles sort first (highest position): label them, then
+                rule them off from the roles this viewer can edit. Each locked
+                item also says so to a screen reader. */}
+            {lastLockedIndex >= 0 && (
+              <li className="override-rail-ceiling-label" aria-hidden="true">
+                Above your rank
+              </li>
+            )}
             {roleTargets.map((t, i) => (
               <React.Fragment key={t.key}>
                 {renderRailItem(t)}
                 {i === lastLockedIndex && i < roleTargets.length - 1 && (
-                  <li className="override-rail-ceiling" aria-hidden="true">
-                    Above your rank
-                  </li>
+                  <li className="override-rail-ceiling" aria-hidden="true" />
                 )}
               </React.Fragment>
             ))}
@@ -745,10 +756,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         </details>
       )}
 
-      {writeError && <WriteErrorAlert message={writeError.refusal.message} />}
-
       {!disabled && !target.locked && (
         <div className="override-pane-footer" ref={actionsRef}>
+          {/* In the sticky footer, so it stays in view under a long grid. */}
+          {writeError && <WriteErrorAlert message={writeError.refusal.message} />}
           {target.override !== null ? (
             <button
               type="button"
