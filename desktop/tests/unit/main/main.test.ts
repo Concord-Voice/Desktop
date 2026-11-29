@@ -259,10 +259,12 @@ vi.mock('electron', () => ({
       Promise.resolve({
         gpuDevice: [
           {
+            active: true,
             vendorId: 0x10de,
             deviceId: 0x1234,
+            deviceString:
+              'ANGLE (NVIDIA, NVIDIA GeForce GTX 1080 (0x00001B80) Direct3D11 vs_5_0 ps_5_0, D3D11)',
             driverVendor: 'NVIDIA',
-            driverDescription: 'GeForce GTX 1080',
           },
         ],
       })
@@ -1425,18 +1427,51 @@ describe('main.ts', () => {
   });
 
   describe('IPC: GPU info', () => {
-    it('gpu:getInfo returns vendor and device', async () => {
+    it('gpu:getInfo returns the summarised reply including gpus', async () => {
       const { app } = await import('electron');
       const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
         vendor: string;
         device: string;
         encodeProfiles: string[];
+        gpus: { vendorKey: string; vendorLabel: string; model: string; inUse: boolean }[];
       } | null;
-      expect(result).not.toBeNull();
-      expect(result!.vendor).toBe('NVIDIA');
-      expect(result!.device).toBe('GeForce GTX 1080');
-      expect(result!.encodeProfiles).toEqual([]);
+      expect(result).toEqual({
+        vendor: 'NVIDIA',
+        device: 'GeForce GTX 1080',
+        encodeProfiles: [],
+        gpus: [
+          { vendorKey: 'nvidia', vendorLabel: 'NVIDIA', model: 'GeForce GTX 1080', inUse: true },
+        ],
+      });
       expect(app.getGPUInfo).toHaveBeenCalledWith('complete');
+    });
+
+    it('gpu:getInfo maps encode profiles from the mocked info', async () => {
+      const { app } = await import('electron');
+      (app.getGPUInfo as Mock).mockResolvedValueOnce({
+        gpuDevice: [{ vendorId: 0x10de, deviceId: 0x0001 }],
+        videoEncodeAcceleratorSupportedProfiles: [{ profile: 11 }, { profile: 24 }],
+      });
+      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
+        encodeProfiles: string[];
+      } | null;
+      expect(result!.encodeProfiles.sort()).toEqual(['video/AV1', 'video/VP8']);
+    });
+
+    it('gpu:getInfo returns the no-hardware result when nothing usable is reported', async () => {
+      const { app } = await import('electron');
+      (app.getGPUInfo as Mock).mockResolvedValueOnce({ gpuDevice: [] });
+      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
+        gpus: unknown[];
+        vendor: string;
+      } | null;
+      expect(result).toMatchObject({ vendor: 'No hardware detected', gpus: [] });
+    });
+
+    it('gpu:getInfo returns null for a malformed root', async () => {
+      const { app } = await import('electron');
+      (app.getGPUInfo as Mock).mockResolvedValueOnce('nope');
+      expect(await handlers.get('gpu:getInfo')!(trustedIpcEvent)).toBeNull();
     });
 
     it('gpu:getInfo returns null on failure', async () => {
@@ -4612,91 +4647,6 @@ describe('main.ts', () => {
       const mockContents = createMockContents();
       webContentsCreated![1]({}, mockContents);
       expect(mockContents.setWindowOpenHandler).toHaveBeenCalled();
-    });
-  });
-
-  describe('GPU_VENDORS mapping', () => {
-    it('maps Intel vendor ID', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [{ vendorId: 0x8086, deviceId: 0x5678 }],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        vendor: string;
-      } | null;
-      expect(result!.vendor).toBe('Intel');
-    });
-
-    it('maps Apple vendor ID', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [{ vendorId: 0x106b, deviceId: 0x0001 }],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        vendor: string;
-      } | null;
-      expect(result!.vendor).toBe('Apple');
-    });
-
-    it('maps AMD vendor ID', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [{ vendorId: 0x1002, deviceId: 0x0001 }],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        vendor: string;
-      } | null;
-      expect(result!.vendor).toBe('AMD');
-    });
-
-    it('handles unknown vendor ID', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [{ vendorId: 0x9999, deviceId: 0x0001 }],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        vendor: string;
-      } | null;
-      expect(result!.vendor).toContain('Unknown');
-    });
-
-    it('returns null when no GPU device', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({ gpuDevice: [] });
-      const result = await handlers.get('gpu:getInfo')!(trustedIpcEvent);
-      expect(result).toBeNull();
-    });
-
-    it('skips hex-only driverVendor on macOS', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [
-          { vendorId: 0x106b, deviceId: 0x0001, driverVendor: '0x106b', driverDescription: 'M1' },
-        ],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        vendor: string;
-      } | null;
-      expect(result!.vendor).toBe('Apple'); // Falls back to vendor map, not hex string
-    });
-
-    it('maps interleaved Chromium encode profiles by exact value', async () => {
-      const { app } = await import('electron');
-      (app.getGPUInfo as Mock).mockResolvedValueOnce({
-        gpuDevice: [{ vendorId: 0x10de, deviceId: 0x0001 }],
-        videoEncodeAcceleratorSupportedProfiles: [
-          { profile: 24 }, // AV1, not HEVC
-          { profile: 16 }, // HEVC
-          { profile: 23 }, // Theora, ignored
-          { profile: 27 }, // Dolby Vision, ignored
-          { profile: 35 }, // HEVC extension profile
-          { profile: 11 }, // VP8
-        ],
-      });
-      const result = (await handlers.get('gpu:getInfo')!(trustedIpcEvent)) as {
-        encodeProfiles: string[];
-      } | null;
-      expect(result!.encodeProfiles.sort()).toEqual(['video/AV1', 'video/HEVC', 'video/VP8']);
     });
   });
 

@@ -21,6 +21,7 @@ import type {
   SSOSignInResult,
 } from '../shared/sso';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
+import type { GpuInfoResult } from '../shared/gpuInfo';
 
 // The ONLY runtime local imports in this file (the four below and `connectionIdentity`). `scripts/build-preload.mjs`
 // runs esbuild with `bundle: true, external: ['electron']`, so all four are
@@ -232,12 +233,7 @@ contextBridge.exposeInMainWorld('electron', {
   writeClipboard: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
 
   // GPU, display info & hardware acceleration
-  getGPUInfo: () =>
-    ipcRenderer.invoke('gpu:getInfo') as Promise<{
-      vendor: string;
-      device: string;
-      encodeProfiles: string[];
-    } | null>,
+  getGPUInfo: () => ipcRenderer.invoke('gpu:getInfo') as Promise<GpuInfoResult | null>,
   getDisplayInfo: () =>
     ipcRenderer.invoke('screen:getDisplayInfo') as Promise<
       {
@@ -968,7 +964,7 @@ export interface ElectronAPI {
 
   getDesktopSources: () => Promise<DesktopSource[]>;
   writeClipboard: (text: string) => Promise<void>;
-  getGPUInfo: () => Promise<{ vendor: string; device: string; encodeProfiles: string[] } | null>;
+  getGPUInfo: () => Promise<GpuInfoResult | null>;
   getDisplayInfo: () => Promise<
     {
       width: number;
