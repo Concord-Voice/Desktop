@@ -104,3 +104,41 @@ describe('toGpuRows', () => {
     expect(toGpuRows(value)).toBeNull();
   });
 });
+
+describe('toGpuRows: invisible characters and surrogates', () => {
+  const INVISIBLE: Array<[string, string]> = [
+    ['U+200B', '​'],
+    ['U+200C', '‌'],
+    ['U+200D', '‍'],
+    ['U+2060', '⁠'],
+    ['U+2064', '⁤'],
+    ['U+206E', '⁮'],
+    ['U+00AD', '­'],
+    ['U+FE0F', '️'],
+    ['U+E0041', '\u{E0041}'],
+    ['U+180E', '᠎'],
+    ['U+3164', 'ㅤ'],
+    ['U+FFF9', '￹'],
+  ];
+  const loneSurrogate = (text: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+
+  it.each(['model', 'vendorLabel'])(
+    'leaves no lone surrogate in %s after the 1024 slice',
+    (field) => {
+      const rows = toGpuRows({ gpus: [entry({ [field]: ' '.repeat(1023) + '\u{1F600}' })] });
+      const value = field === 'model' ? rows?.[0].model : rows?.[0].vendorLabel;
+      expect(loneSurrogate(value ?? '')).toBe(false);
+    }
+  );
+
+  it.each(INVISIBLE)('removes %s from model and vendorLabel', (_name, ch) => {
+    const rows = toGpuRows({
+      gpus: [entry({ model: `M5${ch}Pro`, vendorLabel: `NV${ch}IDIA` })],
+    });
+    expect(rows?.[0].model).not.toContain(ch);
+    expect(rows?.[0].vendorLabel).not.toContain(ch);
+    expect(rows?.[0].model.replace(/\s/g, '')).toBe('M5Pro');
+    expect(rows?.[0].vendorLabel.replace(/\s/g, '')).toBe('NVIDIA');
+  });
+});

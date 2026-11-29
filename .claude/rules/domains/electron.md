@@ -1463,14 +1463,29 @@ demand. The channel stays `app-global-read` and keeps its low-stakes exception b
 
 - **The vendor comes from the PCI vendor id, never `driverVendor`.** Chromium reports
   `driverVendor` as "ANGLE" on macOS and Windows, which the old handler showed as the vendor. The
-  model comes from `deviceString` with the `ANGLE (vendor, renderer, version)` wrapper, the
-  Direct3D shader suffix, the `(0x…)` id and a leading "Mesa" removed, and the vendor word removed
-  because the badge already shows it. When the ANGLE vendor and the PCI vendor disagree, the model
-  is blank rather than another vendor's name. Chromium 156 sends no `driverDescription`, so the old
-  handler always fell back to "Device 0x…"; that fallback is gone.
+  model comes from `deviceString`. The summariser removes:
+  - the `ANGLE (vendor, renderer, version)` wrapper;
+  - the ANGLE-Vulkan and Mesa Zink `Vulkan <version> (…)` wrapper;
+  - the Direct3D shader suffix (`Direct3D11`, `Direct3D9Ex`, …);
+  - every `(0x…)` PCI id;
+  - Mesa driver tuples such as `(radeonsi, navi31, LLVM …, DRM …)`;
+  - Vulkan driver ids such as `(MESA_RADV)`;
+  - a leading "Mesa";
+  - the vendor word, because the badge already shows it.
+
+  **A model that still contains a PCI id (`0x` and two or more hex digits) or a dotted version
+  number after cleaning is blank.** An unknown string format therefore cannot carry either out of
+  main. When the ANGLE vendor and the PCI vendor disagree, the model is blank rather than another
+  vendor's name. Chromium 156 sends no `driverDescription`, so the old handler always fell back to
+  "Device 0x…"; that fallback is gone. The string formats are fixtures in
+  `tests/unit/main/gpuInfo.test.ts`. Only the macOS Metal string was measured on hardware; the
+  Windows and Linux fixtures are not measured.
 - **Only four fields per adapter cross the boundary:** `vendorKey`, `vendorLabel` (a word mark, or
-  "GPU" for an unknown vendor), `model` (at most 96 code points, control and bidi characters
-  removed) and `inUse`. PCI ids, revision, subsystem id, driver version and raw strings never do.
+  "GPU" for an unknown vendor), `model` (at most 96 code points) and `inUse`. Both main and the
+  renderer replace control, format, invisible (`Default_Ignorable_Code_Point`), unpaired-surrogate
+  and line/paragraph-separator characters with a space. PCI ids, revision, subsystem id, driver
+  version and raw strings never cross. `gpuDevice` is read once, at most 32 raw entries and 256
+  encode profiles are examined, and the reply holds at most 8 adapters.
 - **Software, virtual and non-GPU adapters are dropped** (Microsoft Basic Render Driver, VMware,
   virtio, VirtualBox, Parallels, QEMU, Xen, SwANGLE, AMD's chipset id 0x1022). No real adapter
   replies `{vendor: 'No hardware detected', device: '', gpus: []}`. Windows NPUs are DXCore-only and

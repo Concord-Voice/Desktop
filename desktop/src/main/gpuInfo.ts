@@ -16,6 +16,8 @@ import {
 } from '../shared/gpuInfo';
 
 const MAX_RAW_ENTRIES = 32;
+/** Chromium reports one entry per encodable profile; a few dozen in practice. */
+const MAX_RAW_PROFILES = 256;
 
 const VENDOR_KEYS = new Map<number, GpuVendorKey>([
   [0x106b, 'apple'],
@@ -93,7 +95,7 @@ export function extractEncodeProfiles(info: unknown): string[] {
   }
 
   const mimes = new Set<string>();
-  for (const entry of profiles) {
+  for (const entry of profiles.slice(0, MAX_RAW_PROFILES)) {
     const profile = isRecord(entry) ? entry.profile : entry;
     if (typeof profile !== 'number') continue;
     const mime = VIDEO_CODEC_PROFILE_MIMES.get(profile);
@@ -111,12 +113,15 @@ function vendorKeyForName(name: string): GpuVendorKey | null {
   return null;
 }
 
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/g;
+/** C0/C1, format (bidi, zero-width, tags), lone surrogates, line/paragraph separators. */
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+/** No PCI id or version may leave main, whatever format the driver string has. */
+const ID_OR_VERSION = /0x[0-9a-f]{2,}|\d+\.\d+/i;
 
 /** Cleans a Chromium `deviceString` into a model name without its vendor word. */
 export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendorKey): string {
   if (typeof deviceString !== 'string') return '';
-  let text = deviceString.slice(0, 512).replace(CONTROL_OR_BIDI, ' ').trim();
+  let text = deviceString.slice(0, 512).replace(UNSAFE_TEXT, ' ').trim();
 
   // ANGLE (vendor, renderer, version) — the version may itself contain parentheses.
   const angle = /^ANGLE \((.*)\)$/s.exec(text);
@@ -134,8 +139,15 @@ export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendo
 
   text = text
     .replace(/^ANGLE Metal Renderer:\s*/i, '')
-    .replace(/\s*Direct3D\d+\s+vs_\S+\s+ps_\S+\s*$/i, '')
-    .replace(/\s*\(0x[0-9a-f]+\)\s*$/i, '')
+    // ANGLE's Vulkan backend, "Vulkan 1.3.274 (<device> (0x…))", and Mesa Zink,
+    // "zink Vulkan 1.3(<device> (NVIDIA_PROPRIETARY))".
+    .replace(/^(?:zink\s+)?Vulkan\s+[\d.]+\s*\((.*)\)$/is, '$1')
+    // A Vulkan driver id such as "(MESA_RADV)" or "(NVIDIA_PROPRIETARY)".
+    .replace(/\s*\([A-Z0-9]+(?:_[A-Z0-9]+)+\)/g, '')
+    .replace(/\s*Direct3D\w*\s+vs_\S+\s+ps_\S+\s*$/i, '')
+    .replace(/\s*\(0x[0-9a-f]+\)/gi, '')
+    // Mesa radeonsi: "(radeonsi, navi31, LLVM 17.0.6, DRM 3.57, <kernel release>)".
+    .replace(/\s*\([^()]*\b(?:LLVM|DRM|ACO)\b[^()]*\)/gi, '')
     .replace(/^Mesa\s+/i, '');
 
   for (const word of VENDOR_WORDS[vendorKey]) {
@@ -144,6 +156,8 @@ export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendo
   }
 
   text = text.replace(/\s+/g, ' ').trim();
+  // Fail closed: a format not handled above still cannot carry an id or version out.
+  if (ID_OR_VERSION.test(text)) return '';
   return Array.from(text).slice(0, MAX_GPU_MODEL_LENGTH).join('').trim();
 }
 
@@ -165,7 +179,8 @@ function compareForDisplay(a: Candidate, b: Candidate): number {
 export function summarizeGpuInfo(info: unknown, platform: string): GpuInfoResult | null {
   if (!isRecord(info)) return null;
   const encodeProfiles = extractEncodeProfiles(info);
-  const raw = Array.isArray(info.gpuDevice) ? info.gpuDevice.slice(0, MAX_RAW_ENTRIES) : [];
+  const devices = info.gpuDevice; // read once: a getter must not answer twice
+  const raw = Array.isArray(devices) ? devices.slice(0, MAX_RAW_ENTRIES) : [];
 
   const activeIndex = raw.findIndex((entry) => isRecord(entry) && entry.active === true);
   const candidates: Candidate[] = [];

@@ -406,3 +406,176 @@ describe('extractEncodeProfiles', () => {
     }
   });
 });
+
+const INVISIBLE_CHARS: Array<[string, string]> = [
+  ['U+200B', '​'],
+  ['U+200C', '‌'],
+  ['U+200D', '‍'],
+  ['U+2060', '⁠'],
+  ['U+2064', '⁤'],
+  ['U+206E', '⁮'],
+  ['U+00AD', '­'],
+  ['U+FE0F', '️'],
+  ['U+E0041', '\u{E0041}'],
+  ['U+180E', '᠎'],
+  ['U+3164', 'ㅤ'],
+  ['U+FFF9', '￹'],
+];
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) return true;
+  }
+  return false;
+}
+
+describe('modelFromDeviceString: versions and PCI ids never leak', () => {
+  it('drops the Mesa radeonsi driver tuple from an AMD string', () => {
+    expect(
+      modelFromDeviceString(
+        'Radeon RX 7900 XTX (radeonsi, navi31, LLVM 17.0.6, DRM 3.57, 6.8.0-49-generic)',
+        'amd'
+      )
+    ).toBe('Radeon RX 7900 XTX');
+  });
+
+  it('drops a PCI id that is not at the end of the string', () => {
+    expect(
+      modelFromDeviceString(
+        'AMD Radeon RX 580 (0x000067DF) (radeonsi, polaris10, LLVM 15.0.7, DRM 3.42)',
+        'amd'
+      )
+    ).toBe('Radeon RX 580');
+  });
+
+  it('unwraps the ANGLE Vulkan wrapper and drops the PCI id', () => {
+    expect(
+      modelFromDeviceString('Vulkan 1.3.274 (Intel(R) Graphics (RPL-P) (0x0000A7A0))', 'intel')
+    ).toBe('Graphics (RPL-P)');
+  });
+
+  it('drops a mid-string PCI id and the Direct3D9Ex suffix', () => {
+    expect(
+      modelFromDeviceString('HD Graphics 4600 (0x00000412) Direct3D9Ex vs_3_0 ps_3_0', 'intel')
+    ).toBe('HD Graphics 4600');
+  });
+
+  it('leaks no id or Direct3D text through an ANGLE D3D9Ex wrapper', () => {
+    const out = modelFromDeviceString(
+      'ANGLE (Intel, Intel(R) HD Graphics 4600 (0x00000412) Direct3D9Ex vs_3_0 ps_3_0, D3D9Ex)',
+      'intel'
+    );
+    expect(out).toBe('HD Graphics 4600');
+    expect(out).not.toContain('0x');
+    expect(out).not.toContain('Direct3D');
+  });
+
+  it('drops the Mesa ACO compiler tag', () => {
+    expect(modelFromDeviceString('Radeon RX 6800 (radeonsi, navi21, ACO)', 'amd')).toBe(
+      'Radeon RX 6800'
+    );
+  });
+
+  it.each([
+    ['zink Vulkan 1.3(NVIDIA GeForce RTX 3080 (NVIDIA_PROPRIETARY))', 'nvidia', 'GeForce RTX 3080'],
+    [
+      'zink Vulkan 1.3(AMD Radeon RX 6800 (RADV NAVI21) (MESA_RADV))',
+      'amd',
+      'Radeon RX 6800 (RADV NAVI21)',
+    ],
+    [
+      'ANGLE (Intel, Vulkan 1.3.274 (Intel(R) Graphics (RPL-P) (0x0000A7A0)), Intel open-source Mesa driver-24.0.9)',
+      'intel',
+      'Graphics (RPL-P)',
+    ],
+    [
+      'ANGLE (NVIDIA Corporation, Vulkan 1.3.277 (NVIDIA GeForce RTX 4070 (0x00002786)), NVIDIA-550.120.0.0)',
+      'nvidia',
+      'GeForce RTX 4070',
+    ],
+  ] as const)('strips Zink and Vulkan driver ids from %j', (input, vendor, expected) => {
+    expect(modelFromDeviceString(input, vendor)).toBe(expected);
+  });
+
+  it.each(['Some GPU rev 0x1f', 'Some GPU 2.1'])('fails closed on %j', (input) => {
+    expect(modelFromDeviceString(input, 'other')).toBe('');
+  });
+
+  it('carries no version from the Linux fixture through summarizeGpuInfo', () => {
+    const result = summarizeGpuInfo(
+      {
+        gpuDevice: [
+          {
+            active: true,
+            vendorId: 0x1002,
+            deviceString:
+              'Radeon RX 7900 XTX (radeonsi, navi31, LLVM 17.0.6, DRM 3.57, 6.8.0-49-generic)',
+          },
+        ],
+      },
+      'linux'
+    );
+    expect(result!.gpus[0].model).toBe('Radeon RX 7900 XTX');
+    expect(result!.device).toBe('Radeon RX 7900 XTX');
+    expect(result!.gpus[0].model).not.toMatch(/\d+\.\d+/);
+    expect(result!.device).not.toMatch(/\d+\.\d+/);
+  });
+});
+
+describe('modelFromDeviceString: invisible characters and surrogates', () => {
+  it('does not leave a lone surrogate when the 512 slice splits an emoji', () => {
+    const out = modelFromDeviceString(' '.repeat(511) + '\u{1F600}', 'other');
+    expect(hasLoneSurrogate(out)).toBe(false);
+    for (let i = 0; i < out.length; i++) {
+      const c = out.charCodeAt(i);
+      expect(c >= 0xd800 && c <= 0xdfff).toBe(false);
+    }
+  });
+
+  it.each(INVISIBLE_CHARS)('removes %s from a model', (_name, ch) => {
+    const out = modelFromDeviceString(`M5${ch}Pro`, 'other');
+    expect(out).not.toContain(ch);
+    expect(out.replace(/\s/g, '')).toBe('M5Pro');
+  });
+});
+
+describe('summarizeGpuInfo / extractEncodeProfiles hardening', () => {
+  it('reads gpuDevice exactly once', () => {
+    let reads = 0;
+    const info = {
+      get gpuDevice() {
+        reads++;
+        return [APPLE];
+      },
+    };
+    summarizeGpuInfo(info, 'darwin');
+    expect(reads).toBe(1);
+  });
+
+  it('reads an encode profile at index 255 (positive control for the cap)', () => {
+    const profiles = Array.from({ length: 300 }, (_, i) => ({
+      profile: i === 255 ? 24 : 999,
+    }));
+    expect(extractEncodeProfiles({ videoEncodeAcceleratorSupportedProfiles: profiles })).toContain(
+      'video/AV1'
+    );
+  });
+
+  it('caps encode profiles so entries past index 255 are ignored', () => {
+    const profiles = Array.from({ length: 300 }, (_, i) => ({
+      profile: i >= 256 ? 24 : 999,
+    }));
+    expect(
+      extractEncodeProfiles({ videoEncodeAcceleratorSupportedProfiles: profiles })
+    ).not.toContain('video/AV1');
+  });
+});

@@ -55,8 +55,9 @@ video codecs included with Electron; `NOTICE.md` carries the same text. GIF
 privacy controls remain together under **Privacy Controls**.
 
 **Audio & Video ▸ Advanced ▸ Codec & Hardware** lists each graphics adapter by
-vendor name and model, read from this device only. Concord does not send it to
-any server.
+vendor name and model, read from this device only. Concord does not send this
+list to any server. A bug report you choose to send already includes the name of
+the graphics renderer in use.
 
 ## Friend-request enforcement
 

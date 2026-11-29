@@ -13,7 +13,7 @@ import {
 } from '../../../shared/gpuInfo';
 
 const MAX_LABEL_LENGTH = 32;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/g;
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 const LEGACY_VENDOR_LABELS: Partial<Record<GpuVendorKey, string>> = {
   apple: 'Apple',
@@ -30,7 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function cleanText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
-  const text = value.slice(0, 1024).replace(CONTROL_OR_BIDI, ' ').replace(/\s+/g, ' ').trim();
+  const text = value.slice(0, 1024).replace(UNSAFE_TEXT, ' ').replace(/\s+/g, ' ').trim();
   return Array.from(text).slice(0, max).join('').trim();
 }
 
