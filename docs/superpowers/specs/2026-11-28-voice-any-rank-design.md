@@ -52,7 +52,7 @@ Three new bits, each the "any rank" reach of a voice control:
 - The parent never touches the flag, in either direction and in either mode, and a save never strips bits 33-35 from `allow`, even outside the accepted mask (D18).
 - The switch is operable when the viewer is the Owner or an Administrator, with the parent in any state. Otherwise it is `aria-disabled`, stays focusable, and shows its state. Notes under the helper, linked by `aria-describedby` in this order:
   - Not editable: "Only the Owner or an Administrator can change this."
-  - Parent off (role), flag set: "Move any rank is set. It takes effect when Move Members is on." Flag unset: "Takes effect only while Move Members is on."
+  - Parent off (role), flag set: "Move any rank is set. It takes effect only while Move Members is on." Flag unset: "Takes effect only while Move Members is on."
   - Parent not Allow (override): the same with "is set to Allow".
 - A polite live region speaks only when the flag is set: "Move any rank stays set but has no effect while Move Members is off." (override: "isn't set to Allow") and "Move any rank is in effect." when the parent returns. Focus does not move.
 - Unknown bits from a newer server are still preserved on save.

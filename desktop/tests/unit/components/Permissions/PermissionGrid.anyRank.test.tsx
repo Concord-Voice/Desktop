@@ -306,10 +306,10 @@ describe.each(['role', 'override'] as const)(
 );
 
 describe('PermissionGrid any-rank notes and description', () => {
-  const EFFECT_ROLE_SET = 'Mute any rank is set. It takes effect when Mute Members is on.';
+  const EFFECT_ROLE_SET = 'Mute any rank is set. It takes effect only while Mute Members is on.';
   const EFFECT_ROLE_UNSET = 'Takes effect only while Mute Members is on.';
   const EFFECT_OVERRIDE_SET =
-    'Mute any rank is set. It takes effect when Mute Members is set to Allow.';
+    'Mute any rank is set. It takes effect only while Mute Members is set to Allow.';
   const EFFECT_OVERRIDE_UNSET = 'Takes effect only while Mute Members is set to Allow.';
 
   it('role, parent on, editable: helper then the MFA note only', () => {
@@ -324,7 +324,7 @@ describe('PermissionGrid any-rank notes and description', () => {
     expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${OVERRIDE_NOTE} ${MFA}`);
   });
 
-  it('role, parent off, flag set: states that it takes effect when the parent is on', () => {
+  it('role, parent off, flag set: states that it takes effect only while the parent is on', () => {
     // Mutation: the set and unset copies are swapped.
     renderGrid({ mode: 'role', value: SUB });
     expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${EFFECT_ROLE_SET} ${MFA}`);

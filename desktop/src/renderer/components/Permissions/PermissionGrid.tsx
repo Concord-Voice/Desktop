@@ -89,7 +89,7 @@ function anyRankEffectOf(
 ): string {
   const when = mode === 'override' ? `${perm.label} is set to Allow` : `${perm.label} is on`;
   return set
-    ? `${anyRank.label} is set. It takes effect when ${when}.`
+    ? `${anyRank.label} is set. It takes effect only while ${when}.`
     : `Takes effect only while ${when}.`;
 }
 
