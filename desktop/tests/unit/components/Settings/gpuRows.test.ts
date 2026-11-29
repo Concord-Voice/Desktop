@@ -22,8 +22,8 @@ describe('toGpuRows', () => {
     });
 
     it('strips control and bidi characters from vendorLabel', () => {
-      const rows = toGpuRows({ gpus: [entry({ vendorLabel: 'NV\u0000I‮DIA⁦' })] });
-      expect(rows?.[0].vendorLabel).not.toMatch(/[\u0000-\u001f‮⁦]/);
+      const rows = toGpuRows({ gpus: [entry({ vendorLabel: 'NV\u0000I\u202EDIA\u2066' })] });
+      expect(rows?.[0].vendorLabel).not.toMatch(/[\u0000-\u001f\u202E\u2066]/);
       expect(rows?.[0].vendorLabel.replace(/\s/g, '')).toBe('NVIDIA');
     });
 
@@ -34,7 +34,9 @@ describe('toGpuRows', () => {
 
     it('falls back to GPU for an empty or non-string vendorLabel', () => {
       expect(toGpuRows({ gpus: [entry({ vendorLabel: '' })] })?.[0].vendorLabel).toBe('GPU');
-      expect(toGpuRows({ gpus: [entry({ vendorLabel: '\u0000‮' })] })?.[0].vendorLabel).toBe('GPU');
+      expect(toGpuRows({ gpus: [entry({ vendorLabel: '\u0000\u202E' })] })?.[0].vendorLabel).toBe(
+        'GPU'
+      );
       expect(toGpuRows({ gpus: [entry({ vendorLabel: 7 })] })?.[0].vendorLabel).toBe('GPU');
     });
 
@@ -107,18 +109,18 @@ describe('toGpuRows', () => {
 
 describe('toGpuRows: invisible characters and surrogates', () => {
   const INVISIBLE: Array<[string, string]> = [
-    ['U+200B', '​'],
-    ['U+200C', '‌'],
-    ['U+200D', '‍'],
-    ['U+2060', '⁠'],
-    ['U+2064', '⁤'],
-    ['U+206E', '⁮'],
-    ['U+00AD', '­'],
-    ['U+FE0F', '️'],
+    ['U+200B', '\u200B'],
+    ['U+200C', '\u200C'],
+    ['U+200D', '\u200D'],
+    ['U+2060', '\u2060'],
+    ['U+2064', '\u2064'],
+    ['U+206E', '\u206E'],
+    ['U+00AD', '\u00AD'],
+    ['U+FE0F', '\uFE0F'],
     ['U+E0041', '\u{E0041}'],
-    ['U+180E', '᠎'],
-    ['U+3164', 'ㅤ'],
-    ['U+FFF9', '￹'],
+    ['U+180E', '\u180E'],
+    ['U+3164', '\u3164'],
+    ['U+FFF9', '\uFFF9'],
   ];
   const loneSurrogate = (text: string) =>
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);

@@ -321,9 +321,11 @@ describe('modelFromDeviceString', () => {
   });
 
   it('strips control and bidi characters', () => {
-    const dirty = 'NVIDIA Ge\u0000Fo‮e⁦rce‏؜ RTX\u007f 4090\u0085';
+    const dirty = 'NVIDIA Ge\u0000Fo\u202Ee\u2066rce\u200F\u061C RTX\u007f 4090\u0085';
     const out = modelFromDeviceString(dirty, 'nvidia');
-    expect(out).not.toMatch(/[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/);
+    expect(out).not.toMatch(
+      /[\u0000-\u001f\u007f-\u009f\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/
+    );
     expect(out).toBe('Ge Fo e rce RTX 4090');
   });
 
@@ -331,7 +333,7 @@ describe('modelFromDeviceString', () => {
     const emoji = '\u{1F600}'.repeat(200);
     const out = modelFromDeviceString(emoji, 'other');
     expect(Array.from(out)).toHaveLength(96);
-    expect(out.length).toBe(192);
+    expect(out).toHaveLength(192);
   });
 
   it('strips the vendor word with trademark marks and collapses spaces', () => {
@@ -408,18 +410,18 @@ describe('extractEncodeProfiles', () => {
 });
 
 const INVISIBLE_CHARS: Array<[string, string]> = [
-  ['U+200B', '​'],
-  ['U+200C', '‌'],
-  ['U+200D', '‍'],
-  ['U+2060', '⁠'],
-  ['U+2064', '⁤'],
-  ['U+206E', '⁮'],
-  ['U+00AD', '­'],
-  ['U+FE0F', '️'],
+  ['U+200B', '\u200B'],
+  ['U+200C', '\u200C'],
+  ['U+200D', '\u200D'],
+  ['U+2060', '\u2060'],
+  ['U+2064', '\u2064'],
+  ['U+206E', '\u206E'],
+  ['U+00AD', '\u00AD'],
+  ['U+FE0F', '\uFE0F'],
   ['U+E0041', '\u{E0041}'],
-  ['U+180E', '᠎'],
-  ['U+3164', 'ㅤ'],
-  ['U+FFF9', '￹'],
+  ['U+180E', '\u180E'],
+  ['U+3164', '\u3164'],
+  ['U+FFF9', '\uFFF9'],
 ];
 
 function hasLoneSurrogate(text: string): boolean {

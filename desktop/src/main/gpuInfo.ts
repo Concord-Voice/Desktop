@@ -116,7 +116,8 @@ function vendorKeyForName(name: string): GpuVendorKey | null {
 /** C0/C1, format (bidi, zero-width, tags), lone surrogates, line/paragraph separators. */
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 /** No PCI id or version may leave main, whatever format the driver string has. */
-const ID_OR_VERSION = /0x[0-9a-f]{2,}|\d+\.\d+/i;
+const ID_OR_VERSION = /0x[0-9a-f]{2}|\d\.\d/i;
+const MESA_DRIVER_TUPLE = /\b(?:LLVM|DRM|ACO)\b/i;
 
 /** Cleans a Chromium `deviceString` into a model name without its vendor word. */
 export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendorKey): string {
@@ -143,15 +144,16 @@ export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendo
     // "zink Vulkan 1.3(<device> (NVIDIA_PROPRIETARY))".
     .replace(/^(?:zink\s+)?Vulkan\s+[\d.]+\s*\((.*)\)$/is, '$1')
     // A Vulkan driver id such as "(MESA_RADV)" or "(NVIDIA_PROPRIETARY)".
-    .replace(/\s*\([A-Z0-9]+(?:_[A-Z0-9]+)+\)/g, '')
-    .replace(/\s*Direct3D\w*\s+vs_\S+\s+ps_\S+\s*$/i, '')
-    .replace(/\s*\(0x[0-9a-f]+\)/gi, '')
+    .replace(/\([A-Z0-9]+_[A-Z0-9_]*\)/g, '')
+    .replace(/Direct3D\w*\s+vs_\S+\s+ps_\S+\s*$/i, '')
+    .replace(/\(0x[0-9a-f]+\)/gi, '')
     // Mesa radeonsi: "(radeonsi, navi31, LLVM 17.0.6, DRM 3.57, <kernel release>)".
-    .replace(/\s*\([^()]*\b(?:LLVM|DRM|ACO)\b[^()]*\)/gi, '')
+    .replace(/\([^()]*\)/g, (group) => (MESA_DRIVER_TUPLE.test(group) ? '' : group))
+    .trim()
     .replace(/^Mesa\s+/i, '');
 
   for (const word of VENDOR_WORDS[vendorKey]) {
-    const pattern = new RegExp(`^${word}(?:\\(R\\)|®|\\(TM\\)|™)*(?:\\s+|$)`, 'i');
+    const pattern = new RegExp(String.raw`^${word}(?:\(R\)|®|\(TM\)|™)*(?:\s+|$)`, 'i');
     text = text.replace(pattern, '');
   }
 
