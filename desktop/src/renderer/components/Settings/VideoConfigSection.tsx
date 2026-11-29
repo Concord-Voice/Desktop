@@ -20,7 +20,7 @@ import {
   type SelectedCodecCandidate,
 } from '../../services/voice/voiceCodecSelection';
 import {
-  humanizeProfileLabel,
+  codecChipLabel,
   getCodecMetadata,
   isRouterSupportedCodecProfile,
   codecProfileMenuLabel,
@@ -49,158 +49,10 @@ import ToggleSwitch from './ToggleSwitch';
 import CollapsibleSection from './CollapsibleSection';
 import CustomSelect from '../ui/CustomSelect';
 import CodecProfilesModal from './CodecProfilesModal';
+import GpuHardwareList from './GpuHardwareList';
 import DeviceSelector from '../Voice/DeviceSelector';
 import { useCameraTest } from '../../hooks/device/useCameraTest';
 import { DeviceTestLeaseRow, deviceTestLeaseMessage } from './AudioConfigSection';
-
-// ─── GPU Vendor Icon ────────────────────────────────────────────────────────
-
-const GpuVendorIcon: React.FC<{ vendor: string }> = ({ vendor }) => {
-  const v = vendor.toLowerCase();
-  // Apple
-  if (v.includes('apple'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="13"
-        height="16"
-        viewBox="0 0 256 315"
-        fill="none"
-        style={{ display: 'block', flexShrink: 0 }}
-      >
-        <path
-          d="M213.8 167.1c-.4-39.2 32-58.1 33.5-59.1-18.2-26.7-46.6-30.3-56.7-30.7-24.2-2.4-47.2 14.2-59.5 14.2-12.3 0-31.3-13.9-51.4-13.5-26.5.4-50.9 15.4-64.5 39.1-27.5 47.7-7 118.4 19.8 157.1 13.1 18.9 28.7 40.2 49.2 39.4 19.7-.8 27.2-12.8 51-12.8 23.9 0 30.6 12.8 51.5 12.4 21.2-.4 34.7-19.3 47.7-38.3 15.1-22 21.3-43.2 21.7-44.3-.5-.2-41.6-16-42.1-63.5zM175 64.2C185.8 51.1 193.1 33.4 191 15.8c-15.2.6-33.7 10.2-44.6 23-9.8 11.3-18.4 29.5-16.1 46.9 17 1.3 34.3-8.6 44.7-21.5z"
-          fill="currentColor"
-        />
-      </svg>
-    );
-  // NVIDIA
-  if (v.includes('nvidia'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        style={{ verticalAlign: 'middle' }}
-      >
-        <rect x="1" y="3" width="14" height="10" rx="2" fill="#76B900" />
-        <text
-          x="8"
-          y="10.5"
-          textAnchor="middle"
-          fill="white"
-          fontSize="7"
-          fontWeight="bold"
-          fontFamily="sans-serif"
-        >
-          N
-        </text>
-      </svg>
-    );
-  // Intel
-  if (v.includes('intel'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        style={{ verticalAlign: 'middle' }}
-      >
-        <circle cx="8" cy="8" r="7" fill="#0071C5" />
-        <text
-          x="8"
-          y="11"
-          textAnchor="middle"
-          fill="white"
-          fontSize="8"
-          fontWeight="bold"
-          fontFamily="sans-serif"
-        >
-          i
-        </text>
-      </svg>
-    );
-  // AMD
-  if (v.includes('amd'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        style={{ verticalAlign: 'middle' }}
-      >
-        <rect x="1" y="3" width="14" height="10" rx="2" fill="#ED1C24" />
-        <text
-          x="8"
-          y="10.5"
-          textAnchor="middle"
-          fill="white"
-          fontSize="6"
-          fontWeight="bold"
-          fontFamily="sans-serif"
-        >
-          AMD
-        </text>
-      </svg>
-    );
-  // Qualcomm
-  if (v.includes('qualcomm'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        style={{ verticalAlign: 'middle' }}
-      >
-        <circle cx="8" cy="8" r="7" fill="#3253DC" />
-        <text
-          x="8"
-          y="11"
-          textAnchor="middle"
-          fill="white"
-          fontSize="8"
-          fontWeight="bold"
-          fontFamily="sans-serif"
-        >
-          Q
-        </text>
-      </svg>
-    );
-  // ARM
-  if (v.includes('arm'))
-    return (
-      <svg
-        aria-hidden="true"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        style={{ verticalAlign: 'middle' }}
-      >
-        <rect x="1" y="3" width="14" height="10" rx="2" fill="#0091BD" />
-        <text
-          x="8"
-          y="10.5"
-          textAnchor="middle"
-          fill="white"
-          fontSize="6"
-          fontWeight="bold"
-          fontFamily="sans-serif"
-        >
-          ARM
-        </text>
-      </svg>
-    );
-  return null;
-};
 
 // ─── Pure bitrate / preset helpers (extracted to keep VideoConfigSection's ────
 //     cognitive complexity ≤ 15; behaviour-preserving, unit-testable in isolation)
@@ -796,7 +648,6 @@ const VideoConfigSection: React.FC = () => {
   }, [cameraStream]);
 
   const codecCapabilities = useVideoSettingsStore((s) => s.codecCapabilities);
-  const gpuInfo = useVideoSettingsStore((s) => s.gpuInfo);
   const videoAdvancedMode = useVideoSettingsStore((s) => s.videoAdvancedMode);
   const webrtcHwByMime = useVideoSettingsStore((s) => s.webrtcHwByMime);
   const appliedHardwareAcceleration = useVideoSettingsStore((s) => s.hardwareAcceleration);
@@ -1419,49 +1270,27 @@ const VideoConfigSection: React.FC = () => {
 
           <h3 className="settings-subsection-title">Codec &amp; Hardware</h3>
 
-          {gpuInfo && (
-            <p className="settings-section-description" style={{ marginTop: 0, marginBottom: 6 }}>
-              <span className="settings-gpu-badge">
-                <GpuVendorIcon vendor={gpuInfo.vendor} /> {gpuInfo.vendor}
-                {gpuInfo.device ? ` \u00b7 ${gpuInfo.device}` : ''}
-              </span>
-            </p>
-          )}
+          <GpuHardwareList appliedHardwareAcceleration={appliedHardwareAcceleration} />
 
           {codecCapabilities.length > 0 &&
             (() => {
-              const codecDisplayName: Record<string, string> = {
-                H264: 'AVC (H.264)',
-                H265: 'HEVC (H.265)',
-                HEVC: 'HEVC (H.265)',
-              };
               // These lists are separate backend columns. HDR eligibility decides
               // the order within each column; priority only orders the columns'
               // candidates against one another in Auto selection.
               const sortByPriority = (a: CodecCapability, b: CodecCapability) =>
                 codecPriority(codecKey(a), hdrEncoding) - codecPriority(codecKey(b), hdrEncoding);
-              const humanProfile = (c: CodecCapability) =>
-                humanizeProfileLabel(c.profileId, c.profileLabel);
-              const displayName = (c: CodecCapability) => {
-                const raw = c.mimeType.replace('video/', '');
-                const base = codecDisplayName[raw] ?? raw;
-                const profile = humanProfile(c);
-                return profile ? `${base} (${profile})` : base;
-              };
+              const chipLabel = (c: CodecCapability) => codecChipLabel(c.mimeType, c.profileId);
               const isSupported = (c: CodecCapability) =>
                 isRouterSupportedCodecProfile(c.mimeType, c.profileId);
 
-              // Dedupe entries that resolve to the same (codec, human profile) pair.
-              // Raw profile-level-id hex strings that collapse to the same label
-              // (e.g. "42001f" and an already-labeled "Constrained Baseline 3.1")
-              // must not appear twice.
+              // Dedupe entries that resolve to the same router target, else to the
+              // same chip label. Raw profile-level-id hex strings that collapse to
+              // one label must not appear twice.
               const dedupe = (list: CodecCapability[]): CodecCapability[] => {
                 const seen = new Set<string>();
                 const out: CodecCapability[] = [];
                 for (const c of list) {
-                  const key =
-                    capabilityTargetKey(c) ??
-                    `${c.mimeType.toLowerCase()}|${humanProfile(c) ?? ''}`;
+                  const key = capabilityTargetKey(c) ?? chipLabel(c);
                   if (seen.has(key)) continue;
                   seen.add(key);
                   out.push(c);
@@ -1516,7 +1345,7 @@ const VideoConfigSection: React.FC = () => {
                             webrtcHwByMime={webrtcHwByMime ?? {}}
                             activeCameraCodec={activeCameraCodec}
                             activeScreenCodec={activeScreenCodec}
-                            label={displayName(capability)}
+                            label={chipLabel(capability)}
                           />
                         ))}
                         {hwCodecs.length === 0 && (
@@ -1543,7 +1372,7 @@ const VideoConfigSection: React.FC = () => {
                             webrtcHwByMime={webrtcHwByMime ?? {}}
                             activeCameraCodec={activeCameraCodec}
                             activeScreenCodec={activeScreenCodec}
-                            label={displayName(capability)}
+                            label={chipLabel(capability)}
                           />
                         ))}
                         {swCodecs.length === 0 && (

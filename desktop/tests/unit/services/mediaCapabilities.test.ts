@@ -445,7 +445,7 @@ describe('mediaCapabilities', () => {
         expect.objectContaining({
           mimeType: 'video/AV1',
           profileId: 'hdr',
-          profileLabel: '10-bit HDR target',
+          profileLabel: '10-bit',
           isHdr: true,
           hwAvailable: true,
           swAvailable: false,
@@ -453,7 +453,7 @@ describe('mediaCapabilities', () => {
         expect.objectContaining({
           mimeType: 'video/AV1',
           profileId: 'sdr',
-          profileLabel: '8-bit SDR target',
+          profileLabel: '8-bit',
           isHdr: false,
           hwAvailable: false,
           swAvailable: true,

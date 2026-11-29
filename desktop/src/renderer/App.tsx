@@ -33,7 +33,7 @@ import { useE2EEStore } from './stores/auth/e2eeStore';
 import { useUserStore } from './stores/auth/userStore';
 import { errorMessage } from './utils/runtime/redactError';
 import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
-import { useVideoSettingsStore } from './stores/voice/videoSettingsStore';
+import { useVideoSettingsStore, type GpuInfoStatus } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
@@ -50,7 +50,11 @@ import { usePrivacyStore } from './stores/ui/privacyStore';
 // state even when no GIF picker or embed has ever mounted.
 import './services/messaging/gifProvider';
 import { clientConfigService } from './services/system/clientConfigService';
-import { detectCodecCapabilities, prewarmWebRTC } from './services/voice/mediaCapabilities';
+import {
+  detectCodecCapabilities,
+  prewarmWebRTC,
+  type GpuInfo,
+} from './services/voice/mediaCapabilities';
 import { useNotificationNavigationStore } from './stores/ui/notificationNavigationStore';
 import { useServerStore } from './stores/chat/serverStore';
 import { useChannelStore } from './stores/chat/channelStore';
@@ -276,24 +280,36 @@ function AuthenticatedLayout() {
     usePrivacyStore.getState().fetchPrivacy();
   }, [accessToken]);
 
-  // Pre-cache codec capabilities, GPU info, and detect system HDR
+  // Pre-cache codec capabilities, GPU info, and detect system HDR. Each read settles on
+  // its own, so one failed probe cannot discard the others.
   useEffect(() => {
+    const readGpu = globalThis.electron?.getGPUInfo;
+    const gpuRead: Promise<{ gpu: GpuInfo | null; status: GpuInfoStatus }> =
+      typeof readGpu === 'function'
+        ? readGpu().then(
+            (gpu) =>
+              gpu !== null && typeof gpu === 'object'
+                ? { gpu, status: 'ready' }
+                : { gpu: null, status: 'unavailable' },
+            () => ({ gpu: null, status: 'unavailable' })
+          )
+        : Promise.resolve({ gpu: null, status: 'unsupported' });
     void Promise.all([
-      detectCodecCapabilities(),
-      globalThis.electron?.getGPUInfo?.() ?? Promise.resolve(null),
-      globalThis.electron?.getHardwareAcceleration?.() ?? Promise.resolve(null),
-      globalThis.electron?.getDisplayInfo?.() ?? Promise.resolve(null),
-    ]).then(([caps, gpu, hwAccel, displays]) => {
+      detectCodecCapabilities().catch(() => []),
+      gpuRead,
+      (globalThis.electron?.getHardwareAcceleration?.() ?? Promise.resolve(null)).catch(() => null),
+      (globalThis.electron?.getDisplayInfo?.() ?? Promise.resolve(null)).catch(() => null),
+    ]).then(([caps, { gpu, status: gpuInfoStatus }, hwAccel, displays]) => {
       // Detect HDR: any display with colorDepth > 24 or wide gamut color space
       const systemHdr =
         (displays as { colorDepth?: number; colorSpace?: string }[] | null)?.some(
           (d) => (d.colorDepth ?? 0) > 24 || (d.colorSpace && d.colorSpace !== 'srgb')
         ) ?? false;
 
-      const current = useVideoSettingsStore.getState();
       useVideoSettingsStore.setState({
         codecCapabilities: caps,
-        gpuInfo: gpu ?? current.gpuInfo,
+        gpuInfo: gpu,
+        gpuInfoStatus,
         systemHdr,
         ...(hwAccel == null ? {} : { hardwareAcceleration: hwAccel }),
       });

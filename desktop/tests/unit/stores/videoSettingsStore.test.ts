@@ -142,3 +142,47 @@ describe('screenStreamAudio (ADR-0043 / R5)', () => {
     expect(JSON.parse(raw as string).state.screenStreamAudio).toBe(false);
   });
 });
+
+describe('gpuInfoStatus', () => {
+  it('defaults to pending', () => {
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('pending');
+  });
+
+  it('setGpuInfoStatus updates the status', () => {
+    useVideoSettingsStore.getState().setGpuInfoStatus('ready');
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready');
+    useVideoSettingsStore.getState().setGpuInfoStatus('unavailable');
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable');
+  });
+
+  it('never persists gpuInfo or gpuInfoStatus', () => {
+    useVideoSettingsStore.setState({
+      gpuInfo: { vendor: 'Intel', device: 'x', encodeProfiles: [] },
+      gpuInfoStatus: 'ready',
+    });
+    useVideoSettingsStore.getState().setAutoTuneInScreenShares(true);
+    const state = JSON.parse(localStorage.getItem('concord:video-settings') as string).state;
+    expect(state).not.toHaveProperty('gpuInfo');
+    expect(state).not.toHaveProperty('gpuInfoStatus');
+    expect(state.autoTuneInScreenShares).toBe(true);
+  });
+
+  it('migrate strips gpuInfo and gpuInfoStatus from a persisted blob', async () => {
+    localStorage.setItem(
+      'concord:video-settings',
+      JSON.stringify({
+        state: {
+          gpuInfo: { vendor: 'Intel', device: 'x', encodeProfiles: [] },
+          gpuInfoStatus: 'ready',
+          autoTuneInScreenShares: true,
+        },
+        version: 1,
+      })
+    );
+    await useVideoSettingsStore.persist.rehydrate();
+    const state = useVideoSettingsStore.getState();
+    expect(state.gpuInfo).toBeNull();
+    expect(state.gpuInfoStatus).toBe('pending');
+    expect(state.autoTuneInScreenShares).toBe(true);
+  });
+});

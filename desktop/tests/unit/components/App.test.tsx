@@ -194,6 +194,7 @@ describe('App', () => {
       onAccountErasureConfirmation: undefined,
       accountErasureRendererReady: undefined,
       getDisplayInfo: undefined,
+      getGPUInfo: undefined,
     });
   });
 
@@ -584,6 +585,62 @@ describe('App', () => {
 
     await waitFor(() => expect(useVideoSettingsStore.getState().systemHdr).toBe(true));
     expect(useVideoSettingsStore.getState().hdrEncoding).toBe(false);
+  });
+
+  describe('GPU pre-cache', () => {
+    const gpuReply = { vendor: 'Intel', device: 'Device 0x1', encodeProfiles: [] };
+
+    function startApp(electron: Record<string, unknown>) {
+      useVideoSettingsStore.setState({ gpuInfo: null, gpuInfoStatus: 'pending' });
+      authenticateUser();
+      Object.assign(globalThis.electron ?? {}, { getGPUInfo: undefined, ...electron });
+      render(<App />);
+    }
+
+    it('marks the GPU read unsupported when the bridge is missing', async () => {
+      startApp({});
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unsupported')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+    });
+
+    it('marks the GPU read ready when it resolves an object', async () => {
+      startApp({ getGPUInfo: vi.fn().mockResolvedValue(gpuReply) });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+    });
+
+    it('marks the GPU read unavailable when it resolves null', async () => {
+      startApp({ getGPUInfo: vi.fn().mockResolvedValue(null) });
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+    });
+
+    it('keeps the other probes when the GPU read rejects', async () => {
+      startApp({
+        getGPUInfo: vi.fn().mockRejectedValue(new Error('boom')),
+        getDisplayInfo: vi.fn().mockResolvedValue([{ colorDepth: 30, colorSpace: 'display-p3' }]),
+      });
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+      expect(useVideoSettingsStore.getState().systemHdr).toBe(true);
+      expect(useVideoSettingsStore.getState().codecCapabilities).toBeDefined();
+    });
+
+    it('still lands GPU state when getDisplayInfo rejects', async () => {
+      startApp({
+        getGPUInfo: vi.fn().mockResolvedValue(gpuReply),
+        getDisplayInfo: vi.fn().mockRejectedValue(new Error('no displays')),
+      });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+      expect(useVideoSettingsStore.getState().systemHdr).toBe(false);
+    });
   });
 
   it('navigates to channel on notification click', () => {

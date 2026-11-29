@@ -14,6 +14,7 @@ import {
   captureRevokedEvents,
   CAPTURE_REVOKED_EVENT,
 } from './captureLeaseClient';
+import type { GpuInfoResult } from '../../../shared/gpuInfo';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,11 +38,7 @@ export interface CodecCapability {
   isHdr: boolean; // true for VP9 P2 and the AV1 10-bit application target
 }
 
-export interface GpuInfo {
-  vendor: string;
-  device: string;
-  encodeProfiles: string[];
-}
+export type GpuInfo = GpuInfoResult;
 
 // ---------------------------------------------------------------------------
 // Profile parsing
@@ -397,14 +394,14 @@ export async function detectCodecCapabilities(): Promise<CodecCapability[]> {
         {
           codec,
           id: 'hdr',
-          label: '10-bit HDR target',
+          label: '10-bit',
           isHdr: true,
           codecString: buildWebCodecsCodecString(codec.mimeType, 'hdr', true),
         },
         {
           codec,
           id: 'sdr',
-          label: '8-bit SDR target',
+          label: '8-bit',
           isHdr: false,
           codecString: buildWebCodecsCodecString(codec.mimeType, 'sdr', false),
         },

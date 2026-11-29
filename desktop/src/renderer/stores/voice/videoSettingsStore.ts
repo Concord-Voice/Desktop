@@ -3,6 +3,9 @@ import { persist } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import type { CodecCapability, GpuInfo } from '../../services/voice/mediaCapabilities';
 
+/** `pending` until the first read; `unsupported` when the shell has no GPU bridge. */
+export type GpuInfoStatus = 'pending' | 'ready' | 'unavailable' | 'unsupported';
+
 // ---------------------------------------------------------------------------
 // Video quality presets
 // ---------------------------------------------------------------------------
@@ -137,6 +140,8 @@ export interface VideoSettings {
   // affirm eligibility for an HDR encoder in this session.
   codecCapabilities: CodecCapability[];
   gpuInfo: GpuInfo | null;
+  /** Whether `gpuInfo` has been read this session. Runtime-only, like `gpuInfo`. */
+  gpuInfoStatus: GpuInfoStatus;
   // Runtime-observed WebRTC hardware-encode signal (RTCOutboundRtpStreamStats
   // .powerEfficientEncoder) per codec mimeType, learned from live producers. This is
   // question B ("will the CALL hardware-encode this codec") — distinct from
@@ -168,6 +173,7 @@ interface VideoSettingsState extends VideoSettings {
   setVideoAdvancedMode: (enabled: boolean) => void;
   setCodecCapabilities: (caps: CodecCapability[]) => void;
   setGpuInfo: (info: GpuInfo | null) => void;
+  setGpuInfoStatus: (status: GpuInfoStatus) => void;
   setWebrtcHwForMime: (mime: string, hw: boolean) => void;
 }
 
@@ -194,6 +200,7 @@ const defaults: VideoSettings = {
   systemHdr: false,
   codecCapabilities: [],
   gpuInfo: null,
+  gpuInfoStatus: 'pending',
   webrtcHwByMime: {},
 };
 
@@ -224,6 +231,7 @@ export const useVideoSettingsStore = wrapStore(
         setPrioritizeHdrCodecs: (prioritizeHdrCodecs) => set({ prioritizeHdrCodecs }),
         setCodecCapabilities: (codecCapabilities) => set({ codecCapabilities }),
         setGpuInfo: (gpuInfo) => set({ gpuInfo }),
+        setGpuInfoStatus: (gpuInfoStatus) => set({ gpuInfoStatus }),
         setWebrtcHwForMime: (mime, hw) =>
           set((s) => ({ webrtcHwByMime: { ...s.webrtcHwByMime, [mime.toLowerCase()]: hw } })),
       }),
@@ -238,6 +246,7 @@ export const useVideoSettingsStore = wrapStore(
           const {
             codecCapabilities: _codecCapabilities,
             gpuInfo: _gpuInfo,
+            gpuInfoStatus: _gpuInfoStatus,
             systemHdr: _systemHdr,
             webrtcHwByMime: _webrtcHwByMime,
             ...state
@@ -252,6 +261,7 @@ export const useVideoSettingsStore = wrapStore(
             systemHdr: _,
             codecCapabilities: __,
             gpuInfo: ___,
+            gpuInfoStatus: _____,
             webrtcHwByMime: ____,
             ...rest
           } = state;
