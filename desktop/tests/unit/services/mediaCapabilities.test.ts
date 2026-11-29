@@ -93,10 +93,14 @@ describe('mediaCapabilities', () => {
     it.each(['42e01f', '4d801f'])('returns H.264 Constrained Baseline info for %s', (profile) => {
       const info = getCodecInfo(`video/h264:${profile}`);
       expect(info.hdr).toBe(false);
+      expect(info.notes).toBe('Maximum WebRTC compatibility and low latency. No B-frames.');
     });
 
     it('returns H.264 Baseline info for unknown profile', () => {
       const info = getCodecInfo('video/h264');
+      expect(info.quality).toBe('Baseline');
+      expect(info.hdr).toBe(false);
+      expect(info.notes).toBe('Maximum compatibility, lowest latency. No B-frames.');
     });
 
     it('returns VP8 info', () => {
