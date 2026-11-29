@@ -35,8 +35,14 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 - **Encryption:** Added a dormant reader for ADR-0051 non-media ciphertext contexts, checked against the shared vectors. Nothing uses it yet.
 
+### Changed
+
+- **Settings:** Codec & Hardware lists every graphics adapter with its vendor name and model, marks the one Concord is using, and shows "No hardware detected" when there is none. Vendor badges are plain text; the app shows no vendor logos.
+- **Settings:** Codec names now read "H.264 High 5.2", "H.265 (HEVC)", "VP9 Profile 2" and "AV1 10-bit". "What are codec profiles?" gives each format's standard and the software codec Concord uses, and About & Updates credits the trademarks.
+
 ### Fixed
 
+- **Settings:** The graphics adapter no longer reads "ANGLE" or "Device 0x…" in Codec & Hardware.
 - **Voice:** Video layer requests now retry after the receive transport connects or its consumer becomes available, so a call does not remain stalled during setup ([#302](https://github.com/Concord-Voice/Desktop/pull/302)).
 
 ## [0.4.0] - 2026-11-23

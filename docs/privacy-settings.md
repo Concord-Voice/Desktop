@@ -48,8 +48,15 @@ turn off** deletes the stored history and stops recording. See the
 displays the source `NOTICE.md`. Document content follows the source files,
 with Markdown formatting where applicable. The KLIPY service entry includes
 **Powered by KLIPY** attribution and its
-[privacy policy](https://klipy.com/support/privacy-policy). GIF privacy
-controls remain together under **Privacy Controls**.
+[privacy policy](https://klipy.com/support/privacy-policy). A second entry,
+**Trademarks and video codecs**, credits the graphics-hardware and video-format
+names shown under **Audio & Video ▸ Codec & Hardware** and lists the software
+video codecs included with Electron; `NOTICE.md` carries the same text. GIF
+privacy controls remain together under **Privacy Controls**.
+
+**Audio & Video ▸ Advanced ▸ Codec & Hardware** lists each graphics adapter by
+vendor name and model, read from this device only. Concord does not send it to
+any server.
 
 ## Friend-request enforcement
 

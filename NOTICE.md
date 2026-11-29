@@ -85,6 +85,27 @@ Electron and Chromium teams are gratefully acknowledged.
 
 ---
 
+## Trademarks and Video Codecs
+
+Shown in the app under Settings › About & Updates › Third-Party Services.
+
+Apple is a trademark of Apple Inc. Intel is a trademark of Intel
+Corporation or its subsidiaries. NVIDIA is a trademark of NVIDIA
+Corporation. AMD is a trademark of Advanced Micro Devices, Inc. Qualcomm
+is a trademark of Qualcomm Incorporated. Arm is a trademark of Arm
+Limited or its subsidiaries. AV1 is a trademark of the Alliance for Open
+Media. VP8 is a trademark of Google LLC.
+
+Concord Voice uses these names only to identify graphics hardware and
+video formats, and is not affiliated with or endorsed by these companies
+or organizations.
+
+Software video codecs come from OpenH264 (H.264 encoding), FFmpeg (H.264
+decoding), libvpx (VP8 and VP9), libaom (AV1 encoding) and dav1d (AV1
+decoding), included with Electron.
+
+---
+
 ## Desktop Client Production Dependencies
 
 The following npm packages are included in the desktop client production
