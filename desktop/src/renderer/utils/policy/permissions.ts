@@ -315,7 +315,6 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         bit: MANAGE_CHANNEL_PERMISSIONS,
         label: 'Manage Permissions',
         description: 'Change channel and category permission overrides',
-        dangerous: true,
       },
       {
         key: 'MANAGE_SERVER',
@@ -563,7 +562,6 @@ const CHANNEL_GENERAL_TAIL = [
   inChannel(MANAGE_CHANNELS, {
     label: 'Manage Channel',
     description: "Edit this channel's name, topic and settings, and delete it.",
-    dangerous: true,
   }),
   inChannel(MANAGE_CHANNEL_PERMISSIONS, {
     description: 'Change who can do what in this channel.',
@@ -578,7 +576,6 @@ const CHANNEL_TEXT_ROWS = [
   inChannel(MANAGE_OWN_MESSAGES, { description: 'Edit and delete their own messages.' }),
   inChannel(MANAGE_ALL_MESSAGES, {
     description: 'Delete any message in this channel.',
-    dangerous: true,
   }),
   inChannel(MENTION_EVERYONE, { description: 'Use @all and @here in this channel.' }),
   inChannel(MENTION_ROLES, { description: 'Mention mentionable roles in this channel.' }),
