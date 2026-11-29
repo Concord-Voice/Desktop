@@ -1293,7 +1293,7 @@ describe('useWebSocketMessages — extended handlers', () => {
       renderHook(() => useWebSocketMessages(ws as never));
 
       useChatStore.getState().addMessage('channel-1', {
-        id: 'temporary-matching',
+        id: 'nonce-matching',
         channel_id: 'channel-1',
         user_id: 'user-1',
         content: 'Will be refused',
@@ -1304,7 +1304,7 @@ describe('useWebSocketMessages — extended handlers', () => {
         updated_at: '2025-01-01T00:00:00Z',
       });
       useChatStore.getState().addMessage('channel-1', {
-        id: 'temporary-unrelated',
+        id: 'nonce-unrelated',
         channel_id: 'channel-1',
         user_id: 'user-1',
         content: 'Must remain pending',
@@ -1338,11 +1338,11 @@ describe('useWebSocketMessages — extended handlers', () => {
       });
 
       const messages = useChatStore.getState().messagesByChannel.get('channel-1')!;
-      expect(messages.find(message => message.id === 'temporary-matching')).toMatchObject({
+      expect(messages.find(message => message.id === 'nonce-matching')).toMatchObject({
         status: 'failed',
         error: 'The server has reached its message storage limit.',
       });
-      expect(messages.find(message => message.id === 'temporary-unrelated')).toMatchObject({
+      expect(messages.find(message => message.id === 'nonce-unrelated')).toMatchObject({
         status: 'pending',
       });
       expect(messages.find(message => message.id === 'canonical-server-message')).toMatchObject({

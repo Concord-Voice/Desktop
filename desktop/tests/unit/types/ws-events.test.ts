@@ -989,6 +989,48 @@ describe('ws-events schemas — happy path (one per event)', () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([
+    ['channel', { channel_id: UUID_A }],
+    ['conversation', { conversation_id: UUID_B }],
+  ])('ErrorSchema accepts a correlated capacity refusal for a %s scope', (_scope, scope) => {
+    const result = ErrorSchema.safeParse({
+      type: 'error',
+      data: {
+        code: 'message_storage_capacity',
+        nonce: 'n'.repeat(128),
+        ...scope,
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('ErrorSchema accepts a legacy code-only capacity refusal', () => {
+    expect(
+      ErrorSchema.safeParse({
+        type: 'error',
+        data: { code: 'message_storage_capacity' },
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['nonce only', { nonce: 'nonce' }],
+    ['scope only', { channel_id: UUID_A }],
+    [
+      'both scopes',
+      { nonce: 'nonce', channel_id: UUID_A, conversation_id: UUID_B },
+    ],
+    ['empty nonce', { nonce: '', channel_id: UUID_A }],
+    ['overlong nonce', { nonce: 'n'.repeat(129), channel_id: UUID_A }],
+  ])('ErrorSchema rejects a correlated capacity refusal with %s', (_label, fields) => {
+    expect(
+      ErrorSchema.safeParse({
+        type: 'error',
+        data: { code: 'message_storage_capacity', ...fields },
+      }).success,
+    ).toBe(false);
+  });
+
   it('SessionRevokedSchema accepts a canonical session-revoked envelope', () => {
     const result = SessionRevokedSchema.safeParse({
       type: 'session_revoked',
