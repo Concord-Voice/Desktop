@@ -80,6 +80,7 @@ One sentence on what happened, one on what to do.
 | 403 MFA code required | The step-up dialog, intro "Granting \"any rank\" needs your second factor." (D6) | Re-send the frozen payload, as today. |
 | 403 `mfa_enrollment_required` | The step-up dialog's existing enrollment path (D7) | Unchanged. |
 | 403 escalation | "You can only grant permissions you hold yourself. Remove Mute any rank, then save again." (D8) | Mark the inferred rows. |
+| 403 escalation on a role assign (the server counts the role's any-rank flags, and those on its channel and category rows, whatever the parent's state) | "You can only give someone a role whose permissions you hold yourself, including its "any rank" settings." Any other assign or unassign failure: "Couldn't add the role. Try again." / "Couldn't remove the role. Try again." (D21) | `role="alert"` in the member menu's Assign Role section, or in that member's roles cell in Server Settings. |
 | 403 voice hierarchy | "That member is ranked above you." (D9) | Inline in the menu. |
 
 ### 3.4 `voiceActionReach`
@@ -113,6 +114,7 @@ One sentence on what happened, one on what to do.
 | D18 | Bits 33-35 in `allow` are never stripped on save and never count as stale. In `deny` they are invalid, so they are dropped. | Stripping them from `allow` would be a change to the flag, which only the Owner or an Administrator may make; the server refuses them in `deny`. |
 | D19 | For anyone else, "Remove overrides for …" is disabled on a target whose stored `allow` or `deny` carries bits 33-35, with the delete copy as its note. Role delete stays ungated. | The server refuses that delete. Deleting a role removes its scope rather than clearing a flag. |
 | D20 | A channel drag reorder awaits its response; a refusal or a network error re-reads the list. | Before this, a refused reorder left the optimistic order on screen until the next read. |
+| D21 | `assignRole` and `unassignRole` return a `PermissionWriteOutcome`, and both hosts show `describeAssignRefusal`'s copy. A rank refusal gets the generic copy. | Assign failures were silent, and the any-rank rule makes the escalation reachable for a moderator. The server's assign rank texts differ from the voice one, and no client constant matches them yet. |
 
 ## 5. Docs
 

@@ -219,6 +219,10 @@ Move any rank) extend their parent (18-20) to members ranked above the viewer, t
   anyone else, Remove is disabled on an override row that carries any rank; role delete is not
   gated. The escalation 403 names no bits, so an editor marks what the save newly grants that the
   viewer does not hold; when that is empty it keeps the old copy and marks nothing.
+- **A role assign or unassign is never silent.** `assignRole`/`unassignRole` return a
+  `PermissionWriteOutcome`, and the member menu and Server Settings' member list show
+  `describeAssignRefusal`'s copy in a `role="alert"` (spec D21). The server counts a role's any-rank
+  flags on assign whatever the parent's state, so a moderator can meet the escalation 403 there.
 - **The inherited line reads only `fetchEffectivePermissions`.** Loading, an error or no
   `effective_permissions` capability shows "Inherited value unavailable". It never guesses, never
   names a source role, and never folds roles and overrides on the client (see "There is no client

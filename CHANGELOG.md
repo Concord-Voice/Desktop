@@ -40,7 +40,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 ### Changed
 
 - **Servers:** The channel and category permission editor shows only the permissions that apply there, lists who has overrides beside one editing pane, and says in plain language why a change was refused. Allow, Inherit and Deny now work with the arrow keys ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
-- **Servers:** On servers that support it, the channel and category permission editor shows what each permission would be without the override. A channel move the server refuses now puts the channel back instead of leaving it in the new place ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
+- **Servers:** On servers that support it, the channel and category permission editor shows what each permission would be without the override. A channel move the server refuses now puts the channel back instead of leaving it in the new place, and a role that cannot be added or removed now says why ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
 
 ### Fixed
 
