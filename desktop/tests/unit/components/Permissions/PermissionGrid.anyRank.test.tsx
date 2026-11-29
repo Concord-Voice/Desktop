@@ -589,8 +589,8 @@ describe.each(['role', 'override'] as const)(
 describe.each(['role', 'override'] as const)(
   'PermissionGrid any-rank announcements (%s mode)',
   (mode) => {
-    const OFF_WORD = mode === 'override' ? "isn't set to Allow" : 'is off';
-    const STAYS = `Mute any rank stays set but has no effect while Mute Members ${OFF_WORD}.`;
+    const ON_WORD = mode === 'override' ? 'is set to Allow' : 'is on';
+    const STAYS = `Mute any rank stays set. It takes effect only while Mute Members ${ON_WORD}.`;
 
     it('says it stays set when the parent leaves while the flag is set, politely', async () => {
       // Mutation: the stays-set announcement is dropped or worded for the wrong mode.
@@ -678,7 +678,7 @@ describe('PermissionGrid any-rank override announcements', () => {
     const { container } = renderGrid({ mode: 'override', value: MUTE_MEMBERS | SUB });
     await user.click(within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Deny' }));
     expect(screen.getByRole('status')).toHaveTextContent(
-      "Mute any rank stays set but has no effect while Mute Members isn't set to Allow."
+      'Mute any rank stays set. It takes effect only while Mute Members is set to Allow.'
     );
   });
 });

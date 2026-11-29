@@ -295,11 +295,11 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
     (perm: PermissionInfo, wasOn: boolean, isOn: boolean) => {
       const anyRank = perm.anyRank;
       if (!anyRankEnabled || !anyRank || wasOn === isOn || (value & anyRank.bit) === 0n) return;
-      const off = mode === 'override' ? "isn't set to Allow" : 'is off';
+      const on = mode === 'override' ? 'is set to Allow' : 'is on';
       announce(
         isOn
           ? `${anyRank.label} is in effect.`
-          : `${anyRank.label} stays set but has no effect while ${perm.label} ${off}.`
+          : `${anyRank.label} stays set. It takes effect only while ${perm.label} ${on}.`
       );
     },
     [anyRankEnabled, announce, value, mode]

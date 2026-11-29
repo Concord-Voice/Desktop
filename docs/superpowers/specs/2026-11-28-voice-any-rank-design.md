@@ -54,7 +54,7 @@ Three new bits, each the "any rank" reach of a voice control:
   - Not editable: "Only the Owner or an Administrator can change this."
   - Parent off (role), flag set: "Move any rank is set. It takes effect only while Move Members is on." Flag unset: "Takes effect only while Move Members is on."
   - Parent not Allow (override): the same with "is set to Allow".
-- A polite live region speaks only when the flag is set: "Move any rank stays set but has no effect while Move Members is off." (override: "isn't set to Allow") and "Move any rank is in effect." when the parent returns. Focus does not move.
+- A polite live region speaks only when the flag is set: "Move any rank stays set. It takes effect only while Move Members is on." (override: "is set to Allow") and "Move any rank is in effect." when the parent returns. Focus does not move.
 - Unknown bits from a newer server are still preserved on save.
 
 ### 3.2 Inherited line
