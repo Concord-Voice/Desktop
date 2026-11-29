@@ -7,7 +7,7 @@
 
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
-import type { Channel, ChannelGroup } from '../../types/chat';
+import { MESSAGE_STORAGE_CAPACITY_ERROR, type Channel, type ChannelGroup } from '../../types/chat';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
@@ -2571,6 +2571,31 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
             },
           })
         );
+      } else if (data.code === 'message_storage_capacity') {
+        let scopeId: string | undefined;
+        if (data.channel_id && !data.conversation_id) {
+          scopeId = data.channel_id;
+        } else if (data.conversation_id && !data.channel_id) {
+          scopeId = data.conversation_id;
+        }
+        const optimisticMessage =
+          data.nonce && scopeId
+            ? (useChatStore.getState().messagesByChannel.get(scopeId) ?? []).find(
+                (message) =>
+                  message.id === data.nonce &&
+                  message.clientMessageId === data.nonce &&
+                  (message.status === 'pending' || message.status === 'sent')
+              )
+            : undefined;
+
+        if (optimisticMessage && scopeId && data.nonce) {
+          updateMessage(scopeId, optimisticMessage.id, {
+            status: 'failed',
+            error: MESSAGE_STORAGE_CAPACITY_ERROR,
+          });
+        } else {
+          console.error('WebSocket error:', summarizeWsServerError(data));
+        }
       } else {
         console.error('WebSocket error:', summarizeWsServerError(data));
       }
