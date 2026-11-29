@@ -1,11 +1,11 @@
 /**
- * The "any rank" refusal copy and inferences the role editor and the override
- * editor share (voice-any-rank spec §3.3, D6, D8). Each editor keeps its own
- * fallback for a refusal these cannot explain.
+ * The "any rank" refusal copy and inferences the role editor, the override
+ * editor and the channel moves share (voice-any-rank spec §3.3, D6, D8, and the
+ * Security#71 admin-only 403). Each caller keeps its own fallback for a refusal
+ * these cannot explain.
  */
 import {
   ADMINISTRATOR,
-  ANY_RANK_PARENT,
   ANY_RANK_PERMISSIONS,
   MANAGE_CRYPTO_ROTATION,
   MANAGE_DEV_RESOURCES,
@@ -39,28 +39,30 @@ function joinNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
 }
 
+/** What was refused, which picks the admin refusal's copy. */
+export type AnyRankAdminOp = 'save' | 'delete' | 'sync' | 'move';
+
+/** The copy for a 403 `any_rank_requires_administrator`, by what it refused (Security#71). */
+export const ANY_RANK_ADMIN_COPY: Readonly<Record<AnyRankAdminOp, string>> = {
+  save: 'Only the Owner or an Administrator can change "any rank". Reload and try again.',
+  delete: 'Only the Owner or an Administrator can remove an override that includes any rank.',
+  sync: 'Turning on sync would change "any rank" on this channel. Only the Owner or an Administrator can do that.',
+  move: 'Moving this channel there would change its "any rank" permissions. Only the Owner or an Administrator can do that.',
+};
+
 /**
- * A 400 `sub_permission_without_parent`. `invalid_bits` is a decimal string;
- * only its any-rank bits are explained, and null means it named none.
+ * A 403 `any_rank_requires_administrator`: only the Owner or an Administrator
+ * may change bits 33-35 (Security#71). `invalid_bits` is a decimal string, the
+ * union over the affected rows on a delete or a cascade; unreadable, it marks
+ * nothing. The server's `error` text is never shown. Null for any other body.
  */
-export function describeWithoutParent(
-  raw: unknown,
-  scope: 'role' | 'override'
-): AnyRankRefusal | null {
+export function describeAdminRefusal(body: unknown, op: AnyRankAdminOp): AnyRankRefusal | null {
+  if (typeof body !== 'object' || body === null) return null;
+  const fields = body as Record<string, unknown>;
+  if (fields.any_rank_requires_administrator !== true) return null;
+  const raw = fields.invalid_bits;
   const named = typeof raw === 'string' ? (parseExactPermissions(raw) ?? 0n) : 0n;
-  const bits = named & ANY_RANK_PERMISSIONS;
-  if (bits === 0n) return null;
-  let parents = 0n;
-  for (const [sub, parent] of ANY_RANK_PARENT) {
-    if ((bits & sub) !== 0n) parents |= parent;
-  }
-  const subs = permissionNames(bits);
-  const needed = joinNames(permissionNames(parents));
-  const message =
-    subs.length === 1
-      ? `${subs[0]} needs ${needed} in the same ${scope}. Turn on ${needed}, then save again.`
-      : `${joinNames(subs)} need ${needed} in the same ${scope}. Turn them on, then save again.`;
-  return { message, invalidBits: bits };
+  return { message: ANY_RANK_ADMIN_COPY[op], invalidBits: named & ANY_RANK_PERMISSIONS };
 }
 
 /**

@@ -310,6 +310,42 @@
 }
 
 /* Error State */
+/* A channel move the server refused because it would change "any rank"
+   (Security#71), above the list and outside its tree. */
+.channel-list-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(8px * var(--sp, 1));
+  margin: calc(8px * var(--sp, 1));
+  padding: calc(8px * var(--sp, 1)) calc(10px * var(--sp, 1));
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  font-size: calc(13px * var(--font-scale, 1));
+  line-height: 1.4;
+}
+
+.channel-list-notice span {
+  flex: 1;
+}
+
+.channel-list-notice-dismiss {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.channel-list-notice-dismiss:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
+}
+
 .channel-list-error {
   padding: calc(20px * var(--sp, 1));
   text-align: center;

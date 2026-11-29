@@ -36,8 +36,9 @@ export const VIDEO = 1n << 28n;
 export const TIMEOUT_MEMBERS = 1n << 29n;
 
 // "Any rank" reach for three voice controls (Security#71). Without one, the
-// control reaches members of equal or lower rank only. Voice-only, and stored
-// only beside its parent.
+// control reaches members of equal or lower rank only. Voice-only. Only the
+// Owner or an Administrator sets or clears one, and it has effect only while its
+// parent is set; changing the parent never changes it.
 export const MUTE_MEMBERS_ANY_RANK = 1n << 33n;
 export const DEAFEN_MEMBERS_ANY_RANK = 1n << 34n;
 export const MOVE_MEMBERS_ANY_RANK = 1n << 35n;
@@ -307,7 +308,7 @@ export interface PermissionInfo {
    * is its decision; this only lets the grid say so before a save is refused.
    */
   dangerous?: true;
-  /** The row's in-row "any rank" sub-permission, shown when its parent is on. */
+  /** The row's in-row "any rank" sub-permission, in effect only while its parent is on. */
   anyRank?: AnyRankInfo;
 }
 

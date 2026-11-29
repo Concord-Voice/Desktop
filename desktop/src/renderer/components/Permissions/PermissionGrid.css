@@ -154,6 +154,25 @@
   left: 14px;
 }
 
+/* The "any rank" switch while it cannot be changed (Security#71). It still shows
+   whether the flag is set, so it is never dimmed: off keeps its empty track, and on
+   keeps its knob on the right over a filled track in --text-secondary rather than
+   the accent, with a --bg-secondary knob. The fill clears 3:1 against
+   --bg-secondary and the --bg-tertiary hover fill in every theme block, and the
+   knob against the fill. */
+.permission-toggle.small[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.permission-toggle.small.active[aria-disabled='true'] {
+  background: var(--text-secondary);
+  border-color: var(--text-secondary);
+}
+
+.permission-toggle.small.active[aria-disabled='true'] .permission-toggle-knob {
+  background: var(--bg-secondary);
+}
+
 /* A group note, such as which channel types the group reaches (#326). */
 .permission-category-note {
   padding: 8px 16px 0;
@@ -248,32 +267,12 @@
 }
 
 /* A row's "any rank" sub-toggle (voice-any-rank spec §3.1): the row's last
-   child, after the parent control in Tab order, wrapped onto its own line so the
-   control does not move as it expands. The wrapper stays while the grid offers
-   the option, so its track can grow from 0fr to 1fr when the switch mounts; it
-   holds nothing while collapsed. */
+   child, after the parent control in Tab order, wrapped onto its own line under
+   the label and control. It shows whenever the grid offers the option, so
+   nothing here mounts or animates. */
 .permission-any-rank {
-  display: grid;
-  flex-basis: 100%;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 150ms ease;
-}
-
-.permission-any-rank.expanded {
-  grid-template-rows: 1fr;
-}
-
-/* Clips the content while the track grows. The side bleed leaves room for the
-   switch's focus ring (3px plus a 2px offset in high contrast). */
-.permission-any-rank-body {
-  min-height: 0;
-  overflow: hidden;
-  margin: 0 -6px;
-  padding: 0 6px;
-}
-
-.permission-any-rank-content {
   display: flex;
+  flex-basis: 100%;
   flex-direction: column;
   gap: 2px;
   padding-top: 10px;
@@ -293,8 +292,10 @@
 }
 
 /* --text-primary, like the MFA note: --text-secondary on the --bg-tertiary hover
-   fill measures 4.31:1 in Midnight Sky. */
-.permission-any-rank-helper {
+   fill measures 4.31:1 in Midnight Sky. The notes say who can change the flag
+   and what it does while the parent is off (Security#71). */
+.permission-any-rank-helper,
+.permission-any-rank-note {
   font-family: inherit;
   font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.4;
@@ -312,11 +313,4 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-
-/* Must stay last in the file: the sub-toggle appears without the expand. */
-@media (prefers-reduced-motion: reduce) {
-  .permission-any-rank {
-    transition: none;
-  }
 }

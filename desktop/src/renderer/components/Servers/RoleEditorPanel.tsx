@@ -65,6 +65,12 @@ interface RoleEditorPanelProps {
    */
   anyRankEnabled?: boolean;
   /**
+   * The viewer is the server's Owner or an Administrator, the only ones who may
+   * change the "any rank" bits (Security#71). Otherwise the sub-toggles show
+   * their stored state, disabled.
+   */
+  anyRankEditable?: boolean;
+  /**
    * The viewer's server permissions, when known. An escalation refusal names no
    * bits, so the panel marks the ones this save grants beyond these (spec D8).
    */
@@ -152,6 +158,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   onDeleteRole,
   pageIsDirty,
   anyRankEnabled = false,
+  anyRankEditable = false,
   viewerPermissions,
 }) => {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
@@ -473,6 +480,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
                   mode="role"
                   invalidBits={invalidBits}
                   anyRankEnabled={anyRankEnabled}
+                  anyRankEditable={anyRankEditable}
                 />
               </div>
 

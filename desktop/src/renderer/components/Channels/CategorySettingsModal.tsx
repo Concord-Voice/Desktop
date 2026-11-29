@@ -9,6 +9,7 @@ import {
   type OverrideScope,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
+import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import { ChannelGroup } from '../../types/chat';
 import { categoryCatalog, overridableMask } from '../../utils/policy/permissions';
 import './CategorySettingsModal.css';
@@ -51,6 +52,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   const anyRankEnabled = usePermissionStore(
     (s) => s.overrideCapabilities[storeKey]?.voiceAnyRank === true
   );
+  // Only the Owner or an Administrator may change those bits (Security#71).
+  const anyRankEditable = useAnyRankEditable(serverId);
   // A category has no cached channel permissions: the escalation inference
   // reads the viewer's server permissions (spec D8).
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
@@ -85,6 +88,7 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.category_upsert"
         anyRankEnabled={anyRankEnabled}
+        anyRankEditable={anyRankEditable}
         viewerPermissions={serverPerms}
         scope={scope}
       />

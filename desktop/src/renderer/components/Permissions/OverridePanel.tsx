@@ -14,7 +14,7 @@ import {
   type OverrideRefusal,
   type OverrideSaveContext,
 } from './overrideRefusal';
-import { ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from './anyRankRefusal';
+import { ANY_RANK_ADMIN_COPY, ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from './anyRankRefusal';
 import DangerousActionStepUpDialog from '../Auth/DangerousActionStepUpDialog';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import { focusTargetIn } from '../ui/focusTarget';
@@ -42,6 +42,7 @@ import {
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import {
   ADMINISTRATOR,
+  ANY_RANK_PERMISSIONS,
   countBits,
   parseExactPermissions,
   parsePermissions,
@@ -100,6 +101,13 @@ interface OverridePanelProps {
    * sub-toggle (voice-any-rank spec §3.1).
    */
   anyRankEnabled?: boolean;
+  /**
+   * The viewer is the server's Owner or an Administrator, the only ones who may
+   * change the "any rank" bits (Security#71). Otherwise the sub-toggles show
+   * their stored state, disabled, and an override that carries one of those
+   * bits cannot be removed here.
+   */
+  anyRankEditable?: boolean;
   /**
    * The viewer's own permissions here: the channel's when cached, else the
    * server's. Lets an escalation refusal mark the rows it was about (spec D8);
@@ -312,6 +320,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   stepUpPurpose,
   rankCeiling,
   anyRankEnabled = false,
+  anyRankEditable = false,
   viewerPermissions,
   scope,
 }) => {
@@ -365,6 +374,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   };
   const switcherId = useId();
   const discardPromptId = useId();
+  const removeLockedNoteId = useId();
   const narrow = useSyncExternalStore(subscribeNarrow, isNarrowWindow);
 
   useEffect(() => {
@@ -397,9 +407,13 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // Spec D7: bits outside the catalog are removed on save, except an
   // Administrator deny. Removing that one could free a bit-62 allow elsewhere
   // on an older server and make the member a channel superuser (SH#452 D-P1).
-  const sentAllow = draftAllow & acceptedMask;
-  const sentDeny = (draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR);
-  const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask;
+  // The "any rank" bits are never removed either: they go back exactly as
+  // loaded, because only the Owner or an Administrator may change them
+  // (Security#71). Not removed, they are not stale.
+  const sentAllow = (draftAllow & acceptedMask) | (draftAllow & ANY_RANK_PERMISSIONS);
+  const sentDeny =
+    (draftDeny & acceptedMask) | (draftDeny & (ADMINISTRATOR | ANY_RANK_PERMISSIONS));
+  const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask & ~ANY_RANK_PERMISSIONS;
   const keptAdministratorDeny = sourceDeny & ADMINISTRATOR & ~acceptedMask;
   const keepsAdministratorDeny = keptAdministratorDeny !== 0n;
   // A kept Administrator deny is stale too, but a save does not remove it.
@@ -407,6 +421,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const willStrip = sentAllow !== draftAllow || sentDeny !== draftDeny;
   const isNew = selected !== null && source === null;
   const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
+  // Removing a set "any rank" bit, in effect or not, is the Owner's or an
+  // Administrator's change to make (Security#71).
+  const removeLocked =
+    !anyRankEditable &&
+    source !== null &&
+    ((sourceAllow | sourceDeny) & ANY_RANK_PERMISSIONS) !== 0n;
 
   // The inherited line (spec §3.2): the selected target's value without its
   // override, read from the server when the scope's list GET advertised the read.
@@ -896,6 +916,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
       {target.locked && <p className="override-locked-note">{LOCKED_MESSAGE}</p>}
 
+      {!disabled && !target.locked && removeLocked && (
+        <p className="override-locked-note" id={removeLockedNoteId}>
+          {ANY_RANK_ADMIN_COPY.delete}
+        </p>
+      )}
+
       {readable && overridesIgnored && (
         <p className="override-inherited-note">{OVERRIDES_IGNORED_MESSAGE}</p>
       )}
@@ -911,6 +937,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           disabled={disabled || target.locked || isUpsertPending}
           invalidBits={writeError?.refusal.invalidBits}
           anyRankEnabled={anyRankEnabled}
+          anyRankEditable={anyRankEditable}
           inherited={inherited}
         />
       ) : (
@@ -950,7 +977,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
               type="button"
               className="override-remove-btn"
               onClick={() => handleDelete(target)}
-              disabled={locked || isUpsertPending || deletingIds.has(target.override.id)}
+              disabled={
+                locked || isUpsertPending || removeLocked || deletingIds.has(target.override.id)
+              }
+              aria-describedby={removeLocked ? removeLockedNoteId : undefined}
             >
               <Trash2 size={14} aria-hidden="true" />
               {`Remove overrides for ${target.name}`}

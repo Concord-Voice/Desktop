@@ -8,8 +8,8 @@
 import type { PermissionWriteFailure } from '../../stores/chat/permissionStore';
 import {
   ESCALATION_ERROR,
+  describeAdminRefusal,
   describeEscalation,
-  describeWithoutParent,
   type AnyRankRefusal,
 } from '../Permissions/anyRankRefusal';
 
@@ -30,13 +30,13 @@ export function describeRoleRefusal(
   facts: RoleSaveFacts
 ): AnyRankRefusal | null {
   if (failure.kind !== 'refused') return null;
+  // Only the Owner or an Administrator may change "any rank" (Security#71).
+  const admin = describeAdminRefusal(failure.body, 'save');
+  if (admin !== null) return admin;
   const body =
     typeof failure.body === 'object' && failure.body !== null
       ? (failure.body as Record<string, unknown>)
       : {};
-  if (failure.status === 400 && body.sub_permission_without_parent === true) {
-    return describeWithoutParent(body.invalid_bits, 'role');
-  }
   if (failure.status === 403 && body.error === ESCALATION_ERROR) {
     return describeEscalation(facts.newlyGranted, facts.viewerPermissions);
   }

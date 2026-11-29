@@ -15,6 +15,7 @@ import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStep
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
 import { useSectionObserver } from '../../hooks/ui/useSectionObserver';
+import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import {
   maxServerIconSizeForTier,
   maxServerBannerSizeForTier,
@@ -156,6 +157,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const unassignRole = usePermissionStore((s) => s.unassignRole);
   // From `GET /roles` only (voice-any-rank spec D1); the role editor offers the sub-toggles.
   const roleAnyRankEnabled = usePermissionStore((s) => s.roleVoiceAnyRank[serverId] === true);
+  // Only the Owner or an Administrator may change those bits (Security#71).
+  const anyRankEditable = useAnyRankEditable(serverId);
   // What the viewer holds, so the role editor can infer an escalation's bits (spec D8).
   const viewerPermissions = usePermissionStore((s) => s.serverPermissions[serverId]);
 
@@ -614,6 +617,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         onDeleteRole={handleDeleteRole}
         pageIsDirty={pageIsDirty}
         anyRankEnabled={roleAnyRankEnabled}
+        anyRankEditable={anyRankEditable}
         viewerPermissions={viewerPermissions}
       />
     </div>

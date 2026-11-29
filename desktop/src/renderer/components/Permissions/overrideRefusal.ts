@@ -15,11 +15,11 @@ import {
   parseExactPermissions,
   permissionNames,
 } from '../../utils/policy/permissions';
-import { ESCALATION_ERROR, describeEscalation, describeWithoutParent } from './anyRankRefusal';
+import { ESCALATION_ERROR, describeAdminRefusal, describeEscalation } from './anyRankRefusal';
 
 export interface OverrideRefusal {
   message: string;
-  /** The bits a 400 named, or an escalation 403 inferred, so the editor can mark their rows. */
+  /** The bits a 400 or an any-rank 403 named, or an escalation 403 inferred, so the editor can mark their rows. */
   invalidBits?: bigint;
 }
 
@@ -104,6 +104,10 @@ export function describeOverrideRefusal(
   const retry = op === 'save' ? OVERRIDE_REFUSAL_COPY.saveRetry : OVERRIDE_REFUSAL_COPY.deleteRetry;
   if (failure.kind !== 'refused') return { message: retry };
 
+  // Only the Owner or an Administrator may change "any rank" (Security#71).
+  const admin = describeAdminRefusal(failure.body, op);
+  if (admin !== null) return admin;
+
   const verification = adaptDangerousActionRefusal(failure.status, failure.body)?.kind;
   if (verification === 'mfaRequired' || verification === 'enrollmentRequired') {
     return describeVerification(failure, op);
@@ -116,14 +120,6 @@ export function describeOverrideRefusal(
 
   if (failure.status === 400 && body.invalid_override_bits === true) {
     return describeInvalidBits(body.invalid_bits);
-  }
-  if (failure.status === 400 && body.sub_permission_without_parent === true) {
-    // Unreadable bits get #326's unnamed copy and mark nothing.
-    return (
-      describeWithoutParent(body.invalid_bits, 'override') ?? {
-        message: OVERRIDE_REFUSAL_COPY.invalidUnnamed,
-      }
-    );
   }
   // This client never denies an any-rank bit, so there is no row to point at.
   if (failure.status === 400 && body.sub_permission_deny === true) {

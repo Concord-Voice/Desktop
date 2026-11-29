@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Eraser } from 'lucide-react';
+import { AlertCircle, Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
+import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
 import PurgeMessagesModal from '../Purge/PurgeMessagesModal';
 import {
   usePermissionStore,
@@ -20,6 +21,7 @@ import {
   overridableMask,
 } from '../../utils/policy/permissions';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
+import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import { Channel } from '../../types/chat';
 import './ChannelSettingsModal.css';
 
@@ -53,6 +55,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   );
   const channelSync = storedSync ?? channel.sync_permissions ?? false;
   const [synced, setSynced] = useState(channelSync);
+  // A sync the server refused because it would change "any rank" (Security#71).
+  const [syncRefusal, setSyncRefusal] = useState<string | null>(null);
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   // The category sync and the override panel's writes exclude each other
   // (#3406): a sync that lands while an override write is in flight would hide
@@ -100,6 +104,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     (s) => s.overrideCapabilities[scopeKey]?.voiceAnyRank === true
   );
   const anyRankEnabled = channel.type === 'voice' && advertisesAnyRank;
+  // Only the Owner or an Administrator may change those bits (Security#71).
+  const anyRankEditable = useAnyRankEditable(serverId);
   // A delegated manager cannot change sync (server-scoped) and cannot edit a
   // role ranked at or above their own (spec D12). Until the viewer's rank is
   // known, every role stays locked; the server decides either way.
@@ -122,6 +128,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     if (isOpen) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets synced from the channel's stored flag when the modal opens or the flag changes; not a render loop
       setSynced(channelSync);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: a refusal from an earlier visit does not carry into this one; not a render loop
+      setSyncRefusal(null);
     }
   }, [isOpen, channel.id, channelSync]);
 
@@ -129,10 +137,15 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     if (isSyncLocked) return;
     const newSync = !synced;
     setIsSyncPending(true);
+    setSyncRefusal(null);
     try {
       // The store records the new flag and re-reads replaced overrides itself.
-      const success = await setCategorySync(channel.id, newSync);
-      if (success) setSynced(newSync);
+      const outcome = await setCategorySync(channel.id, newSync);
+      if (outcome.ok) setSynced(newSync);
+      // Any other failure leaves the switch as it was, and says nothing.
+      else if (outcome.kind === 'refused') {
+        setSyncRefusal(describeAdminRefusal(outcome.body, 'sync')?.message ?? null);
+      }
     } finally {
       setIsSyncPending(false);
     }
@@ -184,6 +197,13 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         </div>
       )}
 
+      {channel.group_id && syncRefusal !== null && (
+        <div className="sync-error" role="alert">
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>{syncRefusal}</span>
+        </div>
+      )}
+
       {synced && (
         <div className="synced-notice">
           Permissions are synced with the parent category. Changes to category permissions will
@@ -206,6 +226,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.channel_upsert"
         anyRankEnabled={anyRankEnabled}
+        anyRankEditable={anyRankEditable}
         viewerPermissions={viewerPerms}
         scope={scope}
       />

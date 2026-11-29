@@ -22,6 +22,7 @@ import {
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
+import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
 import './CreateChannelModal.css';
 
 interface EditChannelModalProps {
@@ -192,7 +193,10 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to update channel');
+        // A move into a synced category that would change "any rank" (Security#71):
+        // our copy, never the server's text.
+        const refusal = describeAdminRefusal(data, 'move');
+        throw new Error(refusal?.message ?? (data.error || 'Failed to update channel'));
       }
 
       if (!stillCurrent()) return;

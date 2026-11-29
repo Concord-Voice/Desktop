@@ -634,7 +634,7 @@ interface PermissionState {
   fetchEffectivePermissions: (scope: OverrideScope, target: OverrideTarget) => Promise<void>;
 
   // --- Category sync ---
-  setCategorySync: (channelId: string, sync: boolean) => Promise<boolean>;
+  setCategorySync: (channelId: string, sync: boolean) => Promise<PermissionWriteOutcome>;
 }
 
 export const usePermissionStore = createStore<PermissionState>()((set, get) => ({
@@ -1142,25 +1142,25 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   // have been closed before the request settled, the server sends no channel
   // update for a sync, and a reopened modal starts from a snapshot of the
   // channel (#3406 review, round 8). Turning sync on also replaces the
-  // channel's overrides, so they are re-read in the same write.
+  // channel's overrides, so they are re-read in the same write. A refusal
+  // carries its status and body like the override writes, so the modal can
+  // word an "any rank" 403 (Security#71).
   setCategorySync: (channelId: string, sync: boolean) =>
     trackPermissionWrite(set, channelId, async () => {
       const lifecycle = captureAuthLifecycle();
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channelId}/permission-sync`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sync_permissions: sync }),
-        });
-        if (!res.ok || !isSameAuthLifecycle(lifecycle)) return false;
-        useChannelStore.getState().updateChannel(channelId, { sync_permissions: sync });
-        if (sync) {
-          markWriteConfirmed(channelId);
-          await get().fetchChannelOverrides(channelId);
-        }
-        return true;
-      } catch {
-        return false;
+      const sent = await sendWrite(
+        `/api/v1/channels/${channelId}/permission-sync`,
+        'PUT',
+        { sync_permissions: sync },
+        undefined
+      );
+      if (!sent.ok) return sent;
+      if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+      useChannelStore.getState().updateChannel(channelId, { sync_permissions: sync });
+      if (sync) {
+        markWriteConfirmed(channelId);
+        await get().fetchChannelOverrides(channelId);
       }
+      return { ok: true } as const;
     }),
 }));

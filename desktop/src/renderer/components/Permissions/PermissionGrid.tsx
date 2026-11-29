@@ -28,6 +28,12 @@ interface PermissionGridProps {
    */
   anyRankEnabled?: boolean;
   /**
+   * The viewer is the Owner or an Administrator, the only ones who may change
+   * the "any rank" bits (Security#71). Otherwise each sub-toggle shows its
+   * stored state, disabled, with a note saying why.
+   */
+  anyRankEditable?: boolean;
+  /**
    * Override mode: the selected target's value without its override, for the
    * line under each row (voice-any-rank spec §3.2). The host reads it from the
    * server; absent, the rows carry no line.
@@ -67,6 +73,24 @@ const MFA_NOTE = 'Turning this on needs MFA confirmation on servers that enforce
 
 /** The override editor's addition to an "any rank" helper: off is not a deny. */
 const ANY_RANK_OVERRIDE_NOTE = 'Off follows the role; it never denies.';
+
+const ANY_RANK_NOT_EDITABLE = 'Only the Owner or an Administrator can change this.';
+
+/**
+ * What a row's "any rank" flag does while its parent is off (role) or not Allow
+ * (override): nothing, whether it is set or not (Security#71).
+ */
+function anyRankEffectOf(
+  perm: PermissionInfo,
+  anyRank: AnyRankInfo,
+  mode: 'role' | 'override',
+  set: boolean
+): string {
+  const when = mode === 'override' ? `${perm.label} is set to Allow` : `${perm.label} is on`;
+  return set
+    ? `${anyRank.label} is set. It takes effect when ${when}.`
+    : `Takes effect only while ${when}.`;
+}
 
 const INHERITED_UNAVAILABLE = 'Inherited value unavailable';
 
@@ -196,7 +220,10 @@ interface PermissionSwitchProps {
   disabled: boolean;
 }
 
-/** A pill switch: Space or Enter toggles it, like a click. */
+/**
+ * A pill switch: Space or Enter toggles it, like a click. Disabled, it stays
+ * focusable (`aria-disabled`) and a click or key does nothing.
+ */
 const PermissionSwitch: React.FC<PermissionSwitchProps> = ({
   checked,
   onToggle,
@@ -209,7 +236,9 @@ const PermissionSwitch: React.FC<PermissionSwitchProps> = ({
 }) => (
   <div
     className={`permission-toggle${small ? ' small' : ''}${checked ? ' active' : ''}`}
-    onClick={onToggle}
+    onClick={() => {
+      if (!disabled) onToggle();
+    }}
     role="switch"
     aria-checked={checked}
     aria-label={label}
@@ -221,7 +250,7 @@ const PermissionSwitch: React.FC<PermissionSwitchProps> = ({
     onKeyDown={(e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onToggle();
+        if (!disabled) onToggle();
       }
     }}
   >
@@ -245,6 +274,7 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
   categories = PERMISSION_CATEGORIES,
   invalidBits = 0n,
   anyRankEnabled = false,
+  anyRankEditable = false,
   inherited,
 }) => {
   const noteBaseId = useId();
@@ -255,16 +285,23 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
   }, []);
 
   /**
-   * Says what happened to a row's sub-toggle when its parent changed (spec §3.1).
-   * Only while the grid offers the sub-toggle; focus stays where it was.
+   * Says what a parent change did to its row's "any rank" flag when the flag is
+   * set (Security#71): it has no effect once the parent leaves on or Allow, and
+   * is in effect again when it returns. Only while the grid offers the
+   * sub-toggle; focus stays where it was.
    */
   const announceAnyRank = useCallback(
-    (anyRank: AnyRankInfo | undefined, wasOn: boolean, isOn: boolean) => {
-      if (!anyRankEnabled || !anyRank || wasOn === isOn) return;
-      if (isOn) announce(`${anyRank.label} option available`);
-      else if ((value & anyRank.bit) !== 0n) announce(`${anyRank.label} turned off`);
+    (perm: PermissionInfo, wasOn: boolean, isOn: boolean) => {
+      const anyRank = perm.anyRank;
+      if (!anyRankEnabled || !anyRank || wasOn === isOn || (value & anyRank.bit) === 0n) return;
+      const off = mode === 'override' ? "isn't set to Allow" : 'is off';
+      announce(
+        isOn
+          ? `${anyRank.label} is in effect.`
+          : `${anyRank.label} stays set but has no effect while ${perm.label} ${off}.`
+      );
     },
-    [anyRankEnabled, announce, value]
+    [anyRankEnabled, announce, value, mode]
   );
 
   /** Toggles one bit in `value` (the allow mask in override mode); deny is never touched. */
@@ -277,34 +314,31 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
     [value, onChange, disabled]
   );
 
+  /**
+   * The parent alone: it never changes its "any rank" flag, which only has no
+   * effect while the parent is off (Security#71).
+   */
   const handleRoleToggle = useCallback(
     (perm: PermissionInfo) => {
       if (disabled) return;
       const isSet = (value & perm.bit) !== 0n;
-      // The sub-bit goes either way: turning the parent off never leaves it alone,
-      // and turning the parent on starts it off (spec §3.1). Without the
-      // capability the bit is not ours to change (spec D16).
-      const anyRankBit = anyRankEnabled ? (perm.anyRank?.bit ?? 0n) : 0n;
-      onChange((isSet ? value & ~perm.bit : value | perm.bit) & ~anyRankBit);
-      announceAnyRank(perm.anyRank, isSet, !isSet);
+      onChange(isSet ? value & ~perm.bit : value | perm.bit);
+      announceAnyRank(perm, isSet, !isSet);
     },
-    [value, onChange, disabled, anyRankEnabled, announceAnyRank]
+    [value, onChange, disabled, announceAnyRank]
   );
 
   const handleOverride = useCallback(
     (perm: PermissionInfo, state: OverrideState) => {
       if (disabled) return;
       const wasAllowed = getOverrideState(value, deny, perm.bit) === 'allow';
-      const anyRankBit = anyRankEnabled ? (perm.anyRank?.bit ?? 0n) : 0n;
 
       // Clear the bit from both allow and deny first; every other bit,
-      // including ones this client has no row for, is left as it was. The
-      // sub-bit lives only in allow beside an allowed parent (spec §3.1): it
-      // stays only while Allow stays Allow, so it starts off, is never sent
-      // alone, and is never denied.
-      const keepsAnyRank = wasAllowed && state === 'allow';
-      let newAllow = value & ~perm.bit & ~(keepsAnyRank ? 0n : anyRankBit);
-      let newDeny = deny & ~perm.bit & ~anyRankBit;
+      // including the row's "any rank" flag and ones this client has no row for,
+      // is left as it was. The flag lives only in allow, whatever the parent's
+      // state, and has effect only while the parent is Allow (Security#71).
+      let newAllow = value & ~perm.bit;
+      let newDeny = deny & ~perm.bit;
 
       if (state === 'allow') {
         newAllow = newAllow | perm.bit;
@@ -314,55 +348,65 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
 
       onChange(newAllow);
       onDenyChange?.(newDeny);
-      announceAnyRank(perm.anyRank, wasAllowed, state === 'allow');
+      announceAnyRank(perm, wasAllowed, state === 'allow');
     },
-    [value, deny, onChange, onDenyChange, disabled, anyRankEnabled, announceAnyRank]
+    [value, deny, onChange, onDenyChange, disabled, announceAnyRank]
   );
 
   /**
    * The row's "any rank" sub-toggle: a second block after the parent control, so
-   * it follows the parent in Tab and reading order, laid out under the label. The
-   * wrapper stays while the grid offers the option so its 150 ms expand can run;
-   * the switch mounts only while the parent is on (role) or Allow (override).
+   * it follows the parent in Tab and reading order, laid out under the label. It
+   * shows whenever the grid offers the option and always reflects the flag. Only
+   * the Owner or an Administrator can change it, with the parent in any state
+   * (Security#71); notes under the helper say who can, and what the flag does
+   * while the parent is off (role) or not Allow (override).
    */
   const renderAnyRank = (
     perm: PermissionInfo,
     anyRank: AnyRankInfo,
-    expanded: boolean,
+    parentOn: boolean,
     invalid: boolean
   ) => {
     const baseId = `${noteBaseId}-${perm.key}-any-rank`;
+    const set = (value & anyRank.bit) !== 0n;
+    const whoId = anyRankEditable ? undefined : `${baseId}-who`;
+    const effect = parentOn ? null : anyRankEffectOf(perm, anyRank, mode, set);
+    const effectId = effect === null ? undefined : `${baseId}-effect`;
     return (
-      <div className={`permission-any-rank${expanded ? ' expanded' : ''}`}>
-        {expanded && (
-          <div className="permission-any-rank-body">
-            <div className="permission-any-rank-content">
-              <div className="permission-any-rank-control">
-                <PermissionSwitch
-                  small
-                  checked={(value & anyRank.bit) !== 0n}
-                  onToggle={() => handleToggle(anyRank.bit)}
-                  labelledBy={`${baseId}-label`}
-                  describedBy={`${baseId}-helper ${baseId}-note`}
-                  invalid={invalid}
-                  disabled={disabled}
-                />
-                <span className="permission-any-rank-label" id={`${baseId}-label`}>
-                  {anyRank.label}
-                </span>
-              </div>
-              <span className="permission-any-rank-helper" id={`${baseId}-helper`}>
-                {mode === 'override'
-                  ? `${anyRank.helper} ${ANY_RANK_OVERRIDE_NOTE}`
-                  : anyRank.helper}
-              </span>
-              <span className="permission-mfa-note" id={`${baseId}-note`}>
-                <ShieldAlert size={14} aria-hidden="true" />
-                <span>{MFA_NOTE}</span>
-              </span>
-            </div>
-          </div>
+      <div className="permission-any-rank">
+        <div className="permission-any-rank-control">
+          <PermissionSwitch
+            small
+            checked={set}
+            onToggle={() => handleToggle(anyRank.bit)}
+            labelledBy={`${baseId}-label`}
+            describedBy={[`${baseId}-helper`, whoId, effectId, `${baseId}-note`]
+              .filter(Boolean)
+              .join(' ')}
+            invalid={invalid}
+            disabled={disabled || !anyRankEditable}
+          />
+          <span className="permission-any-rank-label" id={`${baseId}-label`}>
+            {anyRank.label}
+          </span>
+        </div>
+        <span className="permission-any-rank-helper" id={`${baseId}-helper`}>
+          {mode === 'override' ? `${anyRank.helper} ${ANY_RANK_OVERRIDE_NOTE}` : anyRank.helper}
+        </span>
+        {whoId !== undefined && (
+          <span className="permission-any-rank-note" id={whoId}>
+            {ANY_RANK_NOT_EDITABLE}
+          </span>
         )}
+        {effect !== null && (
+          <span className="permission-any-rank-note" id={effectId}>
+            {effect}
+          </span>
+        )}
+        <span className="permission-mfa-note" id={`${baseId}-note`}>
+          <ShieldAlert size={14} aria-hidden="true" />
+          <span>{MFA_NOTE}</span>
+        </span>
       </div>
     );
   };
@@ -382,13 +426,12 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
             const parentOn =
               mode === 'override' ? overrideState === 'allow' : (value & perm.bit) !== 0n;
             const anyRank = anyRankEnabled ? perm.anyRank : undefined;
-            const anyRankMounted = anyRank !== undefined && parentOn;
             const anyRankInvalid =
               perm.anyRank !== undefined && (invalidBits & perm.anyRank.bit) !== 0n;
-            // A named sub-bit whose switch is not mounted marks the parent control,
+            // A named sub-bit whose switch is not shown marks the parent control,
             // so a refusal always leaves something in the row to focus.
             const controlInvalid =
-              (invalidBits & perm.bit) !== 0n || (anyRankInvalid && !anyRankMounted);
+              (invalidBits & perm.bit) !== 0n || (anyRankInvalid && anyRank === undefined);
             const invalid = controlInvalid || anyRankInvalid;
             const inheritedLine =
               mode === 'override' && inherited
