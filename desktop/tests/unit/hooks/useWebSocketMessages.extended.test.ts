@@ -1288,6 +1288,94 @@ describe('useWebSocketMessages — extended handlers', () => {
   });
 
   describe('error handler', () => {
+    it('fails only the exact optimistic message for a correlated capacity refusal', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      useChatStore.getState().addMessage('channel-1', {
+        id: 'temporary-matching',
+        channel_id: 'channel-1',
+        user_id: 'user-1',
+        content: 'Will be refused',
+        username: 'testuser',
+        status: 'sent',
+        clientMessageId: 'nonce-matching',
+        created_at: '2025-01-01T00:00:00Z',
+        updated_at: '2025-01-01T00:00:00Z',
+      });
+      useChatStore.getState().addMessage('channel-1', {
+        id: 'temporary-unrelated',
+        channel_id: 'channel-1',
+        user_id: 'user-1',
+        content: 'Must remain pending',
+        username: 'testuser',
+        status: 'pending',
+        clientMessageId: 'nonce-unrelated',
+        created_at: '2025-01-01T00:00:00Z',
+        updated_at: '2025-01-01T00:00:00Z',
+      });
+      useChatStore.getState().addMessage('channel-1', {
+        id: 'canonical-server-message',
+        channel_id: 'channel-1',
+        user_id: 'user-2',
+        content: 'Already delivered',
+        username: 'peer',
+        status: 'delivered',
+        created_at: '2025-01-01T00:00:00Z',
+        updated_at: '2025-01-01T00:00:00Z',
+      });
+
+      const handler = ws.handlers.get('error')!;
+      act(() => {
+        handler({
+          type: 'error',
+          data: {
+            code: 'message_storage_capacity',
+            channel_id: 'channel-1',
+            nonce: 'nonce-matching',
+          },
+        });
+      });
+
+      const messages = useChatStore.getState().messagesByChannel.get('channel-1')!;
+      expect(messages.find(message => message.id === 'temporary-matching')).toMatchObject({
+        status: 'failed',
+        error: 'The server has reached its message storage limit.',
+      });
+      expect(messages.find(message => message.id === 'temporary-unrelated')).toMatchObject({
+        status: 'pending',
+      });
+      expect(messages.find(message => message.id === 'canonical-server-message')).toMatchObject({
+        status: 'delivered',
+      });
+    });
+
+    it('does not mutate optimistic rows for a legacy code-only capacity refusal', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      useChatStore.getState().addMessage('channel-1', {
+        id: 'temporary-legacy',
+        channel_id: 'channel-1',
+        user_id: 'user-1',
+        content: 'Uncorrelated',
+        username: 'testuser',
+        status: 'sent',
+        clientMessageId: 'nonce-legacy',
+        created_at: '2025-01-01T00:00:00Z',
+        updated_at: '2025-01-01T00:00:00Z',
+      });
+
+      const handler = ws.handlers.get('error')!;
+      act(() => {
+        handler({ type: 'error', data: { code: 'message_storage_capacity' } });
+      });
+
+      expect(
+        useChatStore.getState().messagesByChannel.get('channel-1')![0],
+      ).toMatchObject({ status: 'sent' });
+    });
+
     it('handles epoch_revoked error by invalidating key and dispatching rotation', () => {
       const ws = createMockWsService();
       renderHook(() => useWebSocketMessages(ws as never));
