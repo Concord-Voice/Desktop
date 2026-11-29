@@ -26,8 +26,8 @@
 }
 
 /* Text-only vendor badge (no logos): a generic vendor hue behind the word mark.
-   `text-box` trims the line box to the cap height so the label sits optically
-   centred between the symmetric padding. The base rule is the `other` badge. */
+   The base rule is the `other` badge. Its label is trimmed by
+   `.settings-gpu-badge-text` below. */
 .settings-gpu-badge {
   display: inline-flex;
   align-items: center;
@@ -39,7 +39,6 @@
   font-size: calc(11px * var(--font-scale, 1));
   font-weight: 600;
   line-height: 1;
-  text-box: trim-both cap alphabetic;
   white-space: nowrap;
 }
 
@@ -92,8 +91,16 @@
   font-size: calc(11px * var(--font-scale, 1));
   font-weight: 600;
   line-height: 1;
-  text-box: trim-both cap alphabetic;
   white-space: nowrap;
+}
+
+/* Trims the label's line box to the cap height so it sits optically centred between
+   the pill's symmetric padding. The trim sits on this child, not on the pill:
+   `text-box` applies to block containers and inline boxes, and an inline-flex box is
+   neither, so on the pill it does nothing. This span is a flex item, so it is
+   blockified and the trim applies (measured on Electron 45 / Chromium 156). */
+.settings-gpu-badge-text {
+  text-box: trim-both cap alphabetic;
 }
 
 .settings-gpu-note {

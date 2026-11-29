@@ -17,6 +17,24 @@ export const GPU_VENDOR_KEYS = [
 ] as const;
 export type GpuVendorKey = (typeof GPU_VENDOR_KEYS)[number];
 
+/** Nominative word mark per vendor key; `other` has none, so it reads "GPU". */
+export const VENDOR_LABELS: Record<GpuVendorKey, string> = {
+  apple: 'Apple',
+  intel: 'Intel',
+  nvidia: 'NVIDIA',
+  amd: 'AMD',
+  qualcomm: 'Qualcomm',
+  arm: 'Arm',
+  other: 'GPU',
+};
+
+/**
+ * C0/C1, format (bidi, zero-width, tags), lone surrogates, line/paragraph separators.
+ * A `/gu` regex: use it only with `String.replace`, never `.test`, so `lastIndex`
+ * state cannot carry from one call into the next.
+ */
+export const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
 export interface GpuDeviceSummary {
   vendorKey: GpuVendorKey;
   /** Nominative word mark ("Apple", "NVIDIA"), or "GPU" for `other`. */

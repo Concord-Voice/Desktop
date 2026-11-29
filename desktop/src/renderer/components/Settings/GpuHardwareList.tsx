@@ -13,7 +13,7 @@ import './GpuHardwareList.css';
 export const GPU_HARDWARE_COPY = {
   pending: 'Detecting hardware…',
   accelerationOff: 'Hardware acceleration is off, so Concord encodes video in software.',
-  unavailable: "Couldn't read graphics hardware information. Restart Concord Voice to try again.",
+  unavailable: "Couldn't read graphics hardware information.",
   none: NO_HARDWARE_DETECTED,
   osChoosesMarked:
     'Your operating system chooses which GPU encodes video, so it may not be the one marked In use.',
@@ -76,10 +76,14 @@ const GpuHardwareList: React.FC<GpuHardwareListProps> = ({ appliedHardwareAccele
           {view.rows.map((row, index) => (
             <li className="settings-gpu-item" key={keys[index]}>
               <span className="settings-gpu-badge" data-vendor={row.vendorKey}>
-                {row.vendorLabel}
+                <span className="settings-gpu-badge-text">{row.vendorLabel}</span>
               </span>
               {row.model && <span className="settings-gpu-model">{row.model}</span>}
-              {row.inUse && <span className="settings-gpu-in-use">In use</span>}
+              {row.inUse && (
+                <span className="settings-gpu-in-use">
+                  <span className="settings-gpu-badge-text">In use</span>
+                </span>
+              )}
             </li>
           ))}
         </ul>

@@ -62,27 +62,23 @@ describe('mediaCapabilities', () => {
   describe('getCodecInfo', () => {
     it('returns AV1 info', () => {
       const info = getCodecInfo('video/av1');
-      expect(info.name).toBe('AV1');
       expect(info.quality).toBe('Excellent');
       expect(info.hdr).toBe(true);
     });
 
     it('returns VP9 info', () => {
       const info = getCodecInfo('video/vp9');
-      expect(info.name).toBe('VP9');
       expect(info.quality).toBe('Very Good');
       expect(info.hdr).toBe(false);
     });
 
     it('returns VP9 HDR info for profile 2', () => {
       const info = getCodecInfo('video/vp9:2');
-      expect(info.name).toBe('VP9 (HDR)');
       expect(info.hdr).toBe(true);
     });
 
     it('returns qualitative H.264 High info for a compatible lower client level', () => {
       const info = getCodecInfo('video/h264:64001f');
-      expect(info.name).toBe('H.264 (High)');
       expect(info.quality).toBe('Very Good');
       expect(info.compressionRatio).toBe('Best H.264 efficiency');
       expect(info.compressionRatio).not.toContain('%');
@@ -90,31 +86,26 @@ describe('mediaCapabilities', () => {
 
     it('returns qualitative H.264 Main info for a compatible constraint/level variant', () => {
       const info = getCodecInfo('video/h264:4d401f');
-      expect(info.name).toBe('H.264 (Main)');
       expect(info.compressionRatio).toBe('Balanced H.264 efficiency');
       expect(info.compressionRatio).not.toContain('%');
     });
 
     it.each(['42e01f', '4d801f'])('returns H.264 Constrained Baseline info for %s', (profile) => {
       const info = getCodecInfo(`video/h264:${profile}`);
-      expect(info.name).toBe('H.264 (Constrained Baseline)');
       expect(info.hdr).toBe(false);
     });
 
     it('returns H.264 Baseline info for unknown profile', () => {
       const info = getCodecInfo('video/h264');
-      expect(info.name).toBe('H.264 (Baseline)');
     });
 
     it('returns VP8 info', () => {
       const info = getCodecInfo('video/vp8');
-      expect(info.name).toBe('VP8');
       expect(info.quality).toBe('Basic');
     });
 
     it('returns fallback info for unknown codec', () => {
       const info = getCodecInfo('video/unknown');
-      expect(info.name).toBe('unknown');
       expect(info.quality).toBe('Unknown');
     });
   });

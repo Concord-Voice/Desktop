@@ -87,7 +87,7 @@ Electron and Chromium teams are gratefully acknowledged.
 
 ## Trademarks and Video Codecs
 
-Shown in the app under Settings › About & Updates › Third-Party Services.
+Shown in the app under Settings › About & Updates › Client Info › Third-Party Services.
 
 Apple is a trademark of Apple Inc. Intel is a trademark of Intel
 Corporation or its subsidiaries. NVIDIA is a trademark of NVIDIA

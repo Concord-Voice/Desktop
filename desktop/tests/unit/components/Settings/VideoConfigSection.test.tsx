@@ -112,7 +112,6 @@ vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   ),
   codecKeyMime: vi.fn((key: string) => key.split(':')[0]),
   getCodecInfo: vi.fn(() => ({
-    name: 'VP8',
     quality: 'Good',
     efficiency: 'Moderate',
     compressionRatio: '30:1',
@@ -741,7 +740,6 @@ describe('VideoConfigSection', () => {
     it('shows specific codec name when preferred codec set', () => {
       mockDraftSettings({ preferredVideoCodec: 'video/VP8', hardwareAcceleration: false });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-        name: 'VP8',
         quality: 'Good',
         efficiency: 'Moderate',
         compressionRatio: '30:1',
@@ -777,7 +775,6 @@ describe('VideoConfigSection', () => {
       mockVoiceStore({ codecFloor: ['video/vp8'] });
       mockDraftSettings({ preferredVideoCodec: 'video/h264:640034' });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockImplementation((key: string) => ({
-        name: key.includes('h264') ? 'H.264 (High)' : 'VP8',
         quality: 'Good',
         efficiency: 'Moderate',
         compressionRatio: 'Reference',
@@ -789,11 +786,28 @@ describe('VideoConfigSection', () => {
 
       expect(
         screen.getByText(
-          /Selected H\.264 \(High\) cannot be used with the current room and settings\. Concord will try VP8 instead\./
+          /Selected H\.264 High 5\.2 cannot be used with the current room and settings\. Concord will try VP8 instead\./
         )
       ).toBeInTheDocument();
       expect(document.querySelector('.settings-codec-item.preferred')).toHaveTextContent('VP8');
       expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith('preferredVideoCodec', null);
+    });
+
+    it('names an AV1 10-bit target by its chip label in the room-floor fallback hint', () => {
+      mockVideoSettingsStore({
+        videoAdvancedMode: true,
+        codecCapabilities: [...av1Targets, makeCodec('video/VP8', false)],
+      });
+      mockVoiceStore({ codecFloor: ['video/vp8'] });
+      mockDraftSettings({ preferredVideoCodec: 'video/av1:hdr', hdrEncoding: true });
+
+      renderComponent();
+
+      expect(
+        screen.getByText(
+          /Selected AV1 10-bit cannot be used with the current room and settings\. Concord will try VP8 instead\./
+        )
+      ).toBeInTheDocument();
     });
 
     it('warns when a locally sendable codec falls outside the room floor', () => {
@@ -849,7 +863,6 @@ describe('VideoConfigSection', () => {
 
     it('renders HDR Capable Yes when codec metadata is HDR-capable', () => {
       (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-        name: 'VP9',
         quality: 'Excellent',
         efficiency: 'High',
         compressionRatio: '40:1',
@@ -882,7 +895,6 @@ describe('VideoConfigSection', () => {
         screenFrameRate: 30,
       });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockImplementation((key: string) => ({
-        name: key.toLowerCase().includes('h264') ? 'H.264 (High)' : 'AV1',
         quality: 'Very Good',
         efficiency: 'Good',
         compressionRatio: '~25% better than Baseline',
@@ -898,7 +910,7 @@ describe('VideoConfigSection', () => {
       ).find((item) => item.textContent?.includes('H.264 High 5.2'));
       expect(highlighted).toHaveClass('preferred');
       expect(
-        screen.getByText(/Auto — will try H\.264 \(High\) first using hardware/)
+        screen.getByText(/Auto — will try H\.264 High 5\.2 first using hardware/)
       ).toBeInTheDocument();
       expect(document.querySelector('.settings-codec-info-badge')).toHaveTextContent(
         'Quality:Very Good'
@@ -919,7 +931,6 @@ describe('VideoConfigSection', () => {
         });
         mockDraftSettings({ preferredVideoCodec: `video/H264:${profileId}` });
         (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-          name: `H.264 (${profileId})`,
           quality,
           efficiency,
           compressionRatio,

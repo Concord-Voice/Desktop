@@ -73,26 +73,6 @@ export function isRouterSupportedCodecProfile(
   return canonicalRouterCodecKey(mimeType, profileId) !== null;
 }
 
-/**
- * Return a humanized profile label for a raw profile-level-id hex string.
- * Falls back to the provided existing label when the hex is not in the map,
- * and finally to `null` so callers can drop the parenthetical altogether.
- */
-export function humanizeProfileLabel(
-  profileId: string | null,
-  fallbackLabel: string | null
-): string | null {
-  if (profileId) {
-    const key = profileId.toLowerCase();
-    const mapped = PROFILE_LEVEL_ID_LABELS[key];
-    if (mapped) return mapped;
-    // If the existing label looks like a raw hex profile id (6 hex chars),
-    // suppress it — we never want to show raw hex.
-    if (fallbackLabel && /^[0-9a-f]{6}$/i.test(fallbackLabel)) return null;
-  }
-  return fallbackLabel;
-}
-
 // ---------------------------------------------------------------------------
 // Short chip labels
 // ---------------------------------------------------------------------------

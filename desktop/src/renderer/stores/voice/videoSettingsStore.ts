@@ -6,6 +6,45 @@ import type { CodecCapability, GpuInfo } from '../../services/voice/mediaCapabil
 /** `pending` until the first read; `unsupported` when the shell has no GPU bridge. */
 export type GpuInfoStatus = 'pending' | 'ready' | 'unavailable' | 'unsupported';
 
+/** How the startup `getGPUInfo` read ended. `missing`: the shell has no such bridge. */
+export type GpuReadOutcome =
+  { kind: 'missing' } | { kind: 'rejected' } | { kind: 'resolved'; value: GpuInfo | null };
+
+/** The display fields the HDR check reads from `getDisplayInfo`. */
+export interface DisplayColorInfo {
+  colorDepth?: number;
+  colorSpace?: string;
+}
+
+/** Raw outcomes of the startup probes; each leg has already settled on its own. */
+export interface StartupProbe {
+  codecCapabilities: CodecCapability[];
+  gpu: GpuReadOutcome;
+  /** `null` when the shell could not say; the stored value is then left unchanged. */
+  hardwareAcceleration: boolean | null;
+  displays: readonly DisplayColorInfo[] | null;
+}
+
+function gpuStateFromRead(read: GpuReadOutcome): {
+  gpuInfo: GpuInfo | null;
+  gpuInfoStatus: GpuInfoStatus;
+} {
+  if (read.kind === 'missing') return { gpuInfo: null, gpuInfoStatus: 'unsupported' };
+  if (read.kind === 'resolved' && read.value !== null && typeof read.value === 'object') {
+    return { gpuInfo: read.value, gpuInfoStatus: 'ready' };
+  }
+  return { gpuInfo: null, gpuInfoStatus: 'unavailable' };
+}
+
+/** Any display deeper than 24-bit colour or with a wide-gamut colour space. */
+function displaysSupportHdr(displays: readonly DisplayColorInfo[] | null): boolean {
+  return (
+    displays?.some(
+      (d) => (d.colorDepth ?? 0) > 24 || (Boolean(d.colorSpace) && d.colorSpace !== 'srgb')
+    ) ?? false
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Video quality presets
 // ---------------------------------------------------------------------------
@@ -172,8 +211,8 @@ interface VideoSettingsState extends VideoSettings {
   setPrioritizeHdrCodecs: (enabled: boolean) => void;
   setVideoAdvancedMode: (enabled: boolean) => void;
   setCodecCapabilities: (caps: CodecCapability[]) => void;
-  setGpuInfo: (info: GpuInfo | null) => void;
-  setGpuInfoStatus: (status: GpuInfoStatus) => void;
+  /** Applies the startup codec, GPU, hardware-acceleration and display probes at once. */
+  applyStartupProbe: (probe: StartupProbe) => void;
   setWebrtcHwForMime: (mime: string, hw: boolean) => void;
 }
 
@@ -230,8 +269,13 @@ export const useVideoSettingsStore = wrapStore(
         setHdrEncoding: (hdrEncoding) => set({ hdrEncoding }),
         setPrioritizeHdrCodecs: (prioritizeHdrCodecs) => set({ prioritizeHdrCodecs }),
         setCodecCapabilities: (codecCapabilities) => set({ codecCapabilities }),
-        setGpuInfo: (gpuInfo) => set({ gpuInfo }),
-        setGpuInfoStatus: (gpuInfoStatus) => set({ gpuInfoStatus }),
+        applyStartupProbe: ({ codecCapabilities, gpu, hardwareAcceleration, displays }) =>
+          set({
+            codecCapabilities,
+            ...gpuStateFromRead(gpu),
+            systemHdr: displaysSupportHdr(displays),
+            ...(typeof hardwareAcceleration === 'boolean' ? { hardwareAcceleration } : {}),
+          }),
         setWebrtcHwForMime: (mime, hw) =>
           set((s) => ({ webrtcHwByMime: { ...s.webrtcHwByMime, [mime.toLowerCase()]: hw } })),
       }),

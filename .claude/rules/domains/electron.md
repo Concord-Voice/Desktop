@@ -1473,9 +1473,12 @@ demand. The channel stays `app-global-read` and keeps its low-stakes exception b
   - a leading "Mesa";
   - the vendor word, because the badge already shows it.
 
-  **A model that still contains a PCI id (`0x` and two or more hex digits) or a dotted version
-  number after cleaning is blank.** An unknown string format therefore cannot carry either out of
-  main. When the ANGLE vendor and the PCI vendor disagree, the model is blank rather than another
+  **A model that still contains any of these after cleaning is blank:** a PCI id (`0x` and two or
+  more hex digits), a dotted version number, a libpci-style placeholder ("Device" and exactly four
+  hex digits, such as `Device 2684`) or a revision ("rev" and two hex digits, such as `rev c8`).
+  The match ignores case. `ID_OR_VERSION` in `src/main/gpuInfo.ts` is an alternation of
+  fixed-length branches. An unknown string format therefore cannot carry an id, a revision or a
+  version out of main. When the ANGLE vendor and the PCI vendor disagree, the model is blank rather than another
   vendor's name. Chromium 156 sends no `driverDescription`, so the old handler always fell back to
   "Device 0x…"; that fallback is gone. The string formats are fixtures in
   `tests/unit/main/gpuInfo.test.ts`. Only the macOS Metal string was measured on hardware; the
@@ -1483,7 +1486,11 @@ demand. The channel stays `app-global-read` and keeps its low-stakes exception b
 - **Only four fields per adapter cross the boundary:** `vendorKey`, `vendorLabel` (a word mark, or
   "GPU" for an unknown vendor), `model` (at most 96 code points) and `inUse`. Both main and the
   renderer replace control, format, invisible (`Default_Ignorable_Code_Point`), unpaired-surrogate
-  and line/paragraph-separator characters with a space. PCI ids, revision, subsystem id, driver
+  and line/paragraph-separator characters with a space. The word marks (`VENDOR_LABELS`, where
+  `other` is "GPU") and that character class (`UNSAFE_TEXT`) live once in the import-free
+  `src/shared/gpuInfo.ts`, and `src/main/gpuInfo.ts` and `components/Settings/gpuRows.ts` import
+  both. `UNSAFE_TEXT` carries the `g` flag, so use it only with `String.replace`, never `.test`:
+  `lastIndex` would carry from one call into the next. PCI ids, revision, subsystem id, driver
   version and raw strings never cross. `gpuDevice` is read once, at most 32 raw entries and 256
   encode profiles are examined, and the reply holds at most 8 adapters.
 - **Software, virtual and non-GPU adapters are dropped** (Microsoft Basic Render Driver, VMware,

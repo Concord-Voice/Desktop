@@ -169,7 +169,6 @@ export function codecKeyMime(key: string): string {
 // ---------------------------------------------------------------------------
 
 export interface CodecInfo {
-  name: string;
   quality: string;
   efficiency: string;
   compressionRatio: string;
@@ -183,7 +182,6 @@ export function getCodecInfo(key: string): CodecInfo {
 
   if (m === 'video/av1')
     return {
-      name: 'AV1',
       quality: 'Excellent',
       efficiency: 'Very High',
       compressionRatio: '~50% better than H.264',
@@ -193,7 +191,6 @@ export function getCodecInfo(key: string): CodecInfo {
   if (m === 'video/vp9') {
     if (profileId === '2')
       return {
-        name: 'VP9 (HDR)',
         quality: 'Excellent',
         efficiency: 'High',
         compressionRatio: '~40% better than H.264',
@@ -201,7 +198,6 @@ export function getCodecInfo(key: string): CodecInfo {
         notes: '10-bit color depth. SVC capable. Requires HDR display for full benefit.',
       };
     return {
-      name: 'VP9',
       quality: 'Very Good',
       efficiency: 'High',
       compressionRatio: '~40% better than H.264',
@@ -213,7 +209,6 @@ export function getCodecInfo(key: string): CodecInfo {
     const profileClass = h264ProfileClass(profileId ?? '');
     if (profileClass === 'high')
       return {
-        name: 'H.264 (High)',
         quality: 'Very Good',
         efficiency: 'Good',
         compressionRatio: 'Best H.264 efficiency',
@@ -222,7 +217,6 @@ export function getCodecInfo(key: string): CodecInfo {
       };
     if (profileClass === 'main')
       return {
-        name: 'H.264 (Main)',
         quality: 'Good',
         efficiency: 'Moderate',
         compressionRatio: 'Balanced H.264 efficiency',
@@ -231,7 +225,6 @@ export function getCodecInfo(key: string): CodecInfo {
       };
     if (profileClass === 'constrained-baseline')
       return {
-        name: 'H.264 (Constrained Baseline)',
         quality: 'Baseline',
         efficiency: 'Moderate',
         compressionRatio: 'Reference',
@@ -239,7 +232,6 @@ export function getCodecInfo(key: string): CodecInfo {
         notes: 'Maximum WebRTC compatibility and low latency. No B-frames.',
       };
     return {
-      name: 'H.264 (Baseline)',
       quality: 'Baseline',
       efficiency: 'Moderate',
       compressionRatio: 'Reference',
@@ -249,7 +241,6 @@ export function getCodecInfo(key: string): CodecInfo {
   }
   if (m === 'video/vp8')
     return {
-      name: 'VP8',
       quality: 'Basic',
       efficiency: 'Low',
       compressionRatio: 'Similar to H.264 Baseline',
@@ -258,7 +249,6 @@ export function getCodecInfo(key: string): CodecInfo {
     };
 
   return {
-    name: mime.replace('video/', ''),
     quality: 'Unknown',
     efficiency: 'Unknown',
     compressionRatio: 'Unknown',

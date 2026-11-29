@@ -512,6 +512,33 @@ describe('modelFromDeviceString: versions and PCI ids never leak', () => {
     expect(modelFromDeviceString(input, 'other')).toBe('');
   });
 
+  it.each([
+    ['Device 2684', 'nvidia'],
+    ['NVIDIA Device 2684', 'nvidia'],
+    ['device 26ab', 'nvidia'],
+    ['Radeon RX 580 (rev c8)', 'amd'],
+    ['AD102 (REV C8)', 'nvidia'],
+    ['AMD Device 73bf', 'amd'],
+  ] as const)('blanks the libpci placeholder or revision form %j', (input, vendor) => {
+    expect(modelFromDeviceString(input, vendor)).toBe('');
+  });
+
+  it.each([
+    ['NVIDIA GeForce RTX 4090', 'nvidia', 'GeForce RTX 4090'],
+    ['Intel(R) Arc(TM) A770 Graphics', 'intel', 'Arc(TM) A770 Graphics'],
+    ['Radeon RX 7900 XTX', 'amd', 'Radeon RX 7900 XTX'],
+    ['Apple M5 Pro', 'apple', 'M5 Pro'],
+    // The word "Device" without exactly four hex digits is a real model name.
+    ['Radeon Device Pro W6800', 'amd', 'Radeon Device Pro W6800'],
+    ['Mali Device 12', 'arm', 'Mali Device 12'],
+    ['Device 26845', 'other', 'Device 26845'],
+    // Four hex digits without the word "Device" are kept too.
+    ['Radeon RX 6800 XT 16GB 2684', 'amd', 'Radeon RX 6800 XT 16GB 2684'],
+    ['Quadro P4000 c8', 'nvidia', 'Quadro P4000 c8'],
+  ] as const)('keeps the realistic model %j', (input, vendor, expected) => {
+    expect(modelFromDeviceString(input, vendor)).toBe(expected);
+  });
+
   it('carries no version from the Linux fixture through summarizeGpuInfo', () => {
     const result = summarizeGpuInfo(
       {

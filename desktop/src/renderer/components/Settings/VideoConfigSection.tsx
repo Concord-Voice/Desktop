@@ -241,6 +241,12 @@ function preferredCodecColumn(
   return targetUsesHardware ? 'hw' : 'sw';
 }
 
+/** Short label ("H.264 High 5.2", "AV1 10-bit") for a codec key such as "video/av1:hdr". */
+function codecKeyLabel(key: string): string {
+  const [mime, profileId] = key.toLowerCase().split(':');
+  return codecChipLabel(mime, profileId);
+}
+
 function codecPreferenceHint(args: {
   preferredVideoCodec: string | null;
   selectedIsTarget: boolean;
@@ -1439,14 +1445,13 @@ const VideoConfigSection: React.FC = () => {
             const selectedKey = preferredVideoCodec
               ? canonicalRequestedCodecKey(preferredVideoCodec, codecCapabilities, hdrEncoding)
               : null;
-            const selectedInfo = selectedKey ? getCodecInfo(selectedKey) : null;
             const selectedIsTarget = selectedKey !== null && selectedKey === effectiveKey;
             const hint = codecPreferenceHint({
               preferredVideoCodec,
               selectedIsTarget,
               effectiveKey,
-              selectedName: selectedInfo?.name ?? null,
-              targetName: info?.name ?? null,
+              selectedName: selectedKey ? codecKeyLabel(selectedKey) : null,
+              targetName: effectiveKey ? codecKeyLabel(effectiveKey) : null,
               targetUsesHardware,
               outOfRoomFloor: targetOutsideRoomFloor,
             });

@@ -8,33 +8,37 @@ import {
   codecChipLabel,
   codecFamilyLabel,
   codecProfileMenuLabel,
-  humanizeProfileLabel,
   isRouterSupportedCodecProfile,
   getCodecMetadata,
 } from '@/renderer/components/Settings/codecMetadata';
 
-describe('humanizeProfileLabel', () => {
-  it('maps known H.264 profile-level-id hex to human labels', () => {
-    expect(humanizeProfileLabel('42e01f', null)).toBe('Constrained Baseline 3.1');
-    expect(humanizeProfileLabel('42001f', null)).toBe('Baseline 3.1');
-    expect(humanizeProfileLabel('4d0032', null)).toBe('Main 5.0');
-    expect(humanizeProfileLabel('640034', null)).toBe('High 5.2');
-    expect(humanizeProfileLabel('4d401f', null)).toBe('Main 3.1');
-    expect(humanizeProfileLabel('4d400a', null)).toBe('Main 1.0');
-    expect(humanizeProfileLabel('F4000A', null)).toBe('Predictive High 4:4:4 1.0');
+describe('codecChipLabel H.264 profile-level-id labels', () => {
+  it.each([
+    ['42e01f', 'H.264 Constrained Baseline 3.1'],
+    ['42001f', 'H.264 Baseline 3.1'],
+    ['4d0032', 'H.264 Main 5.0'],
+    ['640034', 'H.264 High 5.2'],
+    ['4d401f', 'H.264 Main 3.1'],
+    ['4d400a', 'H.264 Main 1.0'],
+    ['F4000A', 'H.264 Predictive High 4:4:4 1.0'],
+  ])('maps %s to a human label', (profileId, label) => {
+    expect(codecChipLabel('video/H264', profileId)).toBe(label);
   });
 
-  it('falls back to provided label when profile id is unknown', () => {
-    expect(humanizeProfileLabel('aabbcc', 'Main')).toBe('Main');
+  it('never returns raw hex for an unknown profile id', () => {
+    expect(codecChipLabel('video/H264', 'aabbcc')).not.toMatch(/aabbcc/i);
   });
 
-  it('suppresses raw hex-looking fallback labels', () => {
-    expect(humanizeProfileLabel('aabbcc', 'aabbcc')).toBeNull();
+  it('falls back to the family label without a profile', () => {
+    expect(codecChipLabel('video/H264', null)).toBe('H.264');
+    expect(codecChipLabel('video/H264', undefined)).toBe('H.264');
   });
 
-  it('returns fallback when profile id is null', () => {
-    expect(humanizeProfileLabel(null, 'HDR')).toBe('HDR');
-    expect(humanizeProfileLabel(null, null)).toBeNull();
+  it('labels VP9 and AV1 targets', () => {
+    expect(codecChipLabel('video/VP9', '2')).toBe('VP9 Profile 2');
+    expect(codecChipLabel('video/av1', 'hdr')).toBe('AV1 10-bit');
+    expect(codecChipLabel('video/av1', 'sdr')).toBe('AV1 8-bit');
+    expect(codecChipLabel('video/av1', null)).toBe('AV1');
   });
 
   it('exposes the canonical map for 10 known entries', () => {

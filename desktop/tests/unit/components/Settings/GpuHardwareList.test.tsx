@@ -95,6 +95,24 @@ describe('GpuHardwareList', () => {
     expect(screen.getByText(GPU_HARDWARE_COPY.osChoosesMarked)).toBeInTheDocument();
   });
 
+  it('wraps the vendor label and the In use text in span.settings-gpu-badge-text', () => {
+    setGpu('ready', [gpu({ inUse: true })]);
+    const { container } = render(<GpuHardwareList appliedHardwareAcceleration />);
+    const badge = container.querySelector('.settings-gpu-badge');
+    const inUse = container.querySelector('.settings-gpu-in-use');
+    expect(badge?.querySelector('span.settings-gpu-badge-text')).toHaveTextContent('NVIDIA');
+    expect(inUse?.querySelector('span.settings-gpu-badge-text')).toHaveTextContent('In use');
+    expect(badge?.textContent).toBe('NVIDIA');
+    expect(inUse?.textContent).toBe('In use');
+  });
+
+  it('uses the plain-language unavailable copy', () => {
+    expect(GPU_HARDWARE_COPY.unavailable).toBe("Couldn't read graphics hardware information.");
+    setGpu('unavailable');
+    render(<GpuHardwareList appliedHardwareAcceleration />);
+    expect(screen.getByText("Couldn't read graphics hardware information.")).toBeInTheDocument();
+  });
+
   it('uses the osChooses note when no row is in use', () => {
     setGpu('ready', [gpu()]);
     render(<GpuHardwareList appliedHardwareAcceleration />);

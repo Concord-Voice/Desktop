@@ -10,6 +10,8 @@ import {
   MAX_GPU_ENTRIES,
   MAX_GPU_MODEL_LENGTH,
   NO_HARDWARE_DETECTED,
+  UNSAFE_TEXT,
+  VENDOR_LABELS,
   type GpuDeviceSummary,
   type GpuInfoResult,
   type GpuVendorKey,
@@ -28,16 +30,6 @@ const VENDOR_KEYS = new Map<number, GpuVendorKey>([
   [0x4d4f4351, 'qualcomm'], // ACPI "QCOM", used by Windows on Snapdragon
   [0x13b5, 'arm'],
 ]);
-
-const VENDOR_LABELS: Record<GpuVendorKey, string> = {
-  apple: 'Apple',
-  intel: 'Intel',
-  nvidia: 'NVIDIA',
-  amd: 'AMD',
-  qualcomm: 'Qualcomm',
-  arm: 'Arm',
-  other: 'GPU',
-};
 
 /** Words a model string may start with for each vendor (stripped, since the badge names it). */
 const VENDOR_WORDS: Record<GpuVendorKey, string[]> = {
@@ -106,17 +98,17 @@ export function extractEncodeProfiles(info: unknown): string[] {
 
 function vendorKeyForName(name: string): GpuVendorKey | null {
   const lower = name.trim().toLowerCase();
-  if (lower === 'ati') return 'amd';
   for (const [key, words] of Object.entries(VENDOR_WORDS) as [GpuVendorKey, string[]][]) {
     if (words.some((word) => word.toLowerCase() === lower)) return key;
   }
   return null;
 }
 
-/** C0/C1, format (bidi, zero-width, tags), lone surrogates, line/paragraph separators. */
-const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-/** No PCI id or version may leave main, whatever format the driver string has. */
-const ID_OR_VERSION = /0x[0-9a-f]{2}|\d\.\d/i;
+/**
+ * No PCI id or version may leave main, whatever format the driver string has: a hex
+ * id, a dotted version, a libpci placeholder ("Device 2684") or a revision ("rev c8").
+ */
+const ID_OR_VERSION = /0x[0-9a-f]{2}|\d\.\d|\bdevice [0-9a-f]{4}\b|\brev [0-9a-f]{2}\b/i;
 const MESA_DRIVER_TUPLE = /\b(?:LLVM|DRM|ACO)\b/i;
 
 /** Cleans a Chromium `deviceString` into a model name without its vendor word. */
@@ -163,11 +155,7 @@ export function modelFromDeviceString(deviceString: unknown, vendorKey: GpuVendo
   return Array.from(text).slice(0, MAX_GPU_MODEL_LENGTH).join('').trim();
 }
 
-interface Candidate extends GpuDeviceSummary {
-  rawIndex: number;
-}
-
-function compareForDisplay(a: Candidate, b: Candidate): number {
+function compareForDisplay(a: GpuDeviceSummary, b: GpuDeviceSummary): number {
   if ((a.vendorKey === 'other') !== (b.vendorKey === 'other')) {
     return a.vendorKey === 'other' ? 1 : -1;
   }
@@ -185,7 +173,7 @@ export function summarizeGpuInfo(info: unknown, platform: string): GpuInfoResult
   const raw = Array.isArray(devices) ? devices.slice(0, MAX_RAW_ENTRIES) : [];
 
   const activeIndex = raw.findIndex((entry) => isRecord(entry) && entry.active === true);
-  const candidates: Candidate[] = [];
+  const candidates: GpuDeviceSummary[] = [];
   raw.forEach((entry, rawIndex) => {
     if (!isRecord(entry)) return;
     const vendorId = entry.vendorId;
@@ -198,7 +186,6 @@ export function summarizeGpuInfo(info: unknown, platform: string): GpuInfoResult
       vendorLabel: VENDOR_LABELS[vendorKey],
       model: modelFromDeviceString(entry.deviceString, vendorKey),
       inUse: rawIndex === activeIndex,
-      rawIndex,
     });
   });
 
@@ -210,15 +197,9 @@ export function summarizeGpuInfo(info: unknown, platform: string): GpuInfoResult
   const inUse = ordered.find((entry) => entry.inUse);
   if (inUse && !shown.includes(inUse)) shown[shown.length - 1] = inUse;
 
-  const gpus = shown.map(({ vendorKey, vendorLabel, model, inUse: active }) => ({
-    vendorKey,
-    vendorLabel,
-    model,
-    inUse: active,
-  }));
-  if (gpus.length === 0) {
+  if (shown.length === 0) {
     return { vendor: NO_HARDWARE_DETECTED, device: '', encodeProfiles, gpus: [] };
   }
-  const primary = gpus.find((entry) => entry.inUse) ?? gpus[0];
-  return { vendor: primary.vendorLabel, device: primary.model, encodeProfiles, gpus };
+  const primary = shown.find((entry) => entry.inUse) ?? shown[0];
+  return { vendor: primary.vendorLabel, device: primary.model, encodeProfiles, gpus: shown };
 }
