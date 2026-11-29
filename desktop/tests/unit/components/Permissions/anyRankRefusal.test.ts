@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANY_RANK_ADMIN_COPY,
   ANY_RANK_STEP_UP_INTRO,
   ESCALATION_ERROR,
   describeEscalation,
-  describeWithoutParent,
+  describeAdminRefusal,
   grantsAnyRankOnly,
 } from '@/renderer/components/Permissions/anyRankRefusal';
 import {
@@ -29,66 +30,108 @@ describe('constants', () => {
   });
 });
 
-describe('describeWithoutParent', () => {
-  it('explains one bit, in the same role', () => {
-    expect(describeWithoutParent('8589934592', 'role')).toEqual({
-      message:
-        'Mute any rank needs Mute Members in the same role. Turn on Mute Members, then save again.',
-      invalidBits: MUTE_MEMBERS_ANY_RANK,
+describe('ANY_RANK_ADMIN_COPY', () => {
+  it('words each refusal exactly', () => {
+    expect(ANY_RANK_ADMIN_COPY).toEqual({
+      save: 'Only the Owner or an Administrator can change "any rank". Reload and try again.',
+      delete: 'Only the Owner or an Administrator can remove an override that includes any rank.',
+      sync: 'Turning on sync would change "any rank" on this channel. Only the Owner or an Administrator can do that.',
+      move: 'Moving this channel there would change its "any rank" permissions. Only the Owner or an Administrator can do that.',
     });
   });
+});
 
-  it('explains one bit, in the same override', () => {
-    expect(describeWithoutParent('34359738368', 'override')).toEqual({
-      message:
-        'Move any rank needs Move Members in the same override. Turn on Move Members, then save again.',
+describe('describeAdminRefusal', () => {
+  const ERROR_TEXT = 'Only the server owner or an Administrator can change "any rank" permissions';
+  const body = (invalidBits: unknown, flag: unknown = true) => ({
+    error: ERROR_TEXT,
+    any_rank_requires_administrator: flag,
+    invalid_bits: invalidBits,
+  });
+
+  it('parses the server example body', () => {
+    const wire: unknown = JSON.parse(
+      '{"error":"Only the server owner or an Administrator can change \\"any rank\\" permissions","any_rank_requires_administrator":true,"invalid_bits":"34359738368"}'
+    );
+    expect(describeAdminRefusal(wire, 'save')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
       invalidBits: MOVE_MEMBERS_ANY_RANK,
     });
   });
 
-  it('explains two bits with "and"', () => {
-    expect(describeWithoutParent('25769803776', 'role')).toEqual({
-      message:
-        'Mute any rank and Deafen any rank need Mute Members and Deafen Members in the same role. Turn them on, then save again.',
-      invalidBits: MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK,
+  it.each(['save', 'delete', 'sync', 'move'] as const)('uses the %s copy', (op) => {
+    expect(describeAdminRefusal(body('8589934592'), op)).toEqual({
+      message: ANY_RANK_ADMIN_COPY[op],
+      invalidBits: MUTE_MEMBERS_ANY_RANK,
     });
   });
 
-  it('explains three bits with an Oxford comma, in the same override', () => {
-    expect(describeWithoutParent('60129542144', 'override')).toEqual({
-      message:
-        'Mute any rank, Deafen any rank, and Move any rank need Mute Members, Deafen Members, and Move Members in the same override. Turn them on, then save again.',
-      invalidBits: MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK | MOVE_MEMBERS_ANY_RANK,
-    });
+  it('never uses the body error text', () => {
+    const result = describeAdminRefusal(body('8589934592'), 'save');
+    expect(result?.message).not.toContain('server owner');
+    expect(result?.message).not.toBe(ERROR_TEXT);
   });
 
-  it('names the parent of the sub-permission', () => {
-    expect(describeWithoutParent(String(DEAFEN_MEMBERS_ANY_RANK), 'role')?.message).toContain(
-      'needs Deafen Members'
+  it('marks the union of several bits', () => {
+    expect(describeAdminRefusal(body('25769803776'), 'delete')?.invalidBits).toBe(
+      MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK
     );
+  });
+
+  it('marks only the any-rank bits of a mixed invalid_bits', () => {
+    const mixed = String(MOVE_MEMBERS_ANY_RANK | SEND_MESSAGES | MANAGE_CHANNEL_PERMISSIONS);
+    expect(describeAdminRefusal(body(mixed), 'save')?.invalidBits).toBe(MOVE_MEMBERS_ANY_RANK);
   });
 
   it.each([
     ['a number', 8589934592],
     ['a non-decimal string', '12x'],
     ['a hex string', '0x10'],
-    ['zero', '0'],
-    ['a non-any-rank bit only', String(MOVE_MEMBERS)],
+    ['an empty string', ''],
+    ['a signed string', '-1'],
+    ['a padded string', ' 8589934592'],
     ['undefined', undefined],
     ['null', null],
-    ['an empty string', ''],
-  ])('returns null for invalid_bits as %s', (_name, raw) => {
-    expect(describeWithoutParent(raw, 'role')).toBeNull();
-    expect(describeWithoutParent(raw, 'override')).toBeNull();
+    ['an object', {}],
+    ['zero', '0'],
+    ['a non-any-rank bit only', String(MOVE_MEMBERS)],
+  ])('still refuses and marks nothing for invalid_bits as %s', (_name, raw) => {
+    expect(describeAdminRefusal(body(raw), 'save')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
+      invalidBits: 0n,
+    });
   });
 
-  it('explains only the any-rank bits of a mixed set', () => {
-    const mixed = String(MOVE_MEMBERS_ANY_RANK | SEND_MESSAGES | MANAGE_CHANNEL_PERMISSIONS);
-    expect(describeWithoutParent(mixed, 'role')).toEqual({
-      message:
-        'Move any rank needs Move Members in the same role. Turn on Move Members, then save again.',
-      invalidBits: MOVE_MEMBERS_ANY_RANK,
+  it('reads an absent invalid_bits as nothing marked', () => {
+    expect(describeAdminRefusal({ any_rank_requires_administrator: true }, 'move')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.move,
+      invalidBits: 0n,
     });
+  });
+
+  it.each([
+    ['false', false],
+    ['the string "true"', 'true'],
+    ['1', 1],
+    ['null', null],
+    ['an object', {}],
+  ])('returns null when the flag is %s', (_name, flag) => {
+    expect(describeAdminRefusal(body('8589934592', flag), 'save')).toBeNull();
+  });
+
+  it('returns null when the flag is absent', () => {
+    expect(describeAdminRefusal({ invalid_bits: '8589934592' }, 'save')).toBeNull();
+  });
+
+  it.each([
+    ['null', null],
+    ['a string', 'any_rank_requires_administrator'],
+    ['a number', 403],
+    ['undefined', undefined],
+    ['an empty object', {}],
+    ['an unrelated 403 body', { error: 'Cannot grant permissions you do not have' }],
+  ])('returns null for a body that is %s', (_name, raw) => {
+    expect(describeAdminRefusal(raw, 'save')).toBeNull();
   });
 });
 

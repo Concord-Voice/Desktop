@@ -2,6 +2,7 @@
 // the network seam (voice-any-rank spec §3.1, D4, D6, D8, #327).
 //
 // Each test names, in its first comment line, the production mutation that turns it red.
+import { http, HttpResponse } from 'msw';
 import { render, screen, waitFor, within, userEvent } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
@@ -15,7 +16,8 @@ import {
   ANY_RANK_INTRO,
   GENERAL_INTRO,
   MUTE_ANY_RANK_ALLOW,
-  REFUSAL_BAD_REQUEST_NO_PARENT,
+  ADMIN_SERVER_TEXT,
+  REFUSAL_ADMIN,
   REFUSAL_ESCALATION,
   listBody,
   roleOverride,
@@ -30,6 +32,7 @@ import {
   stubStepUpRead,
 } from '../../../helpers/gatedRoute';
 import {
+  ADMINISTRATOR,
   MANAGE_CHANNELS,
   MUTE_MEMBERS,
   MUTE_MEMBERS_ANY_RANK,
@@ -74,6 +77,18 @@ const CAPS = { voice_any_rank: true, effective_permissions: true };
 const listUrl = (c: Channel) => `${ANY_RANK_API_BASE}/api/v1/channels/${c.id}/overrides`;
 const MASK = overridableMask('voice');
 const SUB_NAME = 'Mute any rank';
+const MUTE_ADMIN_REFUSAL = { ...REFUSAL_ADMIN, invalid_bits: String(MUTE_MEMBERS_ANY_RANK) };
+const ADMIN_SAVE_COPY =
+  'Only the Owner or an Administrator can change "any rank". Reload and try again.';
+const ADMIN_DELETE_COPY =
+  'Only the Owner or an Administrator can remove an override that includes any rank.';
+const NOT_EDITABLE_NOTE = 'Only the Owner or an Administrator can change this.';
+const ANY_RANK_BITS = 7n << 33n;
+const asNonAdmin = () =>
+  usePermissionStore.setState({
+    roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } as never },
+    serverPermissions: { 'server-1': MANAGE_CHANNELS | MUTE_MEMBERS },
+  });
 
 const renderModal = (channel: Channel = voiceChannel) =>
   render(<ChannelSettingsModal isOpen channel={channel} serverId="server-1" onClose={vi.fn()} />);
@@ -100,6 +115,8 @@ describe('ChannelSettingsModal any rank', () => {
       fetchRoles: vi.fn().mockResolvedValue(true),
       serverRoles: { 'server-1': [role, otherRole] },
       serverPermissions: { 'server-1': MANAGE_CHANNELS | MUTE_MEMBERS },
+      // The Owner may change "any rank" without holding bit 62 (Security#71).
+      roleViewer: { 'server-1': { kind: 'owner' } },
     });
     stubStepUpRead();
   });
@@ -181,8 +198,83 @@ describe('ChannelSettingsModal any rank', () => {
       });
     });
 
-    it('never carries bit 33 in deny, and drops it from allow when Mute Members is denied', async () => {
-      // Mutation: denying the parent leaves the sub-bit in allow, or a deny path sets bit 33.
+    it.each(['Deny', 'Inherit'] as const)(
+      'keeps bit 33 in allow and never in deny when Mute Members goes to %s',
+      async (option) => {
+        // Mutation: the grid clears the sub-bit when its parent leaves Allow, or a deny path sets it.
+        stubList(
+          listUrl(voiceChannel),
+          listBody([roleOverride('vc-1', MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+        );
+        const bodies = stubPutRoute(listUrl(voiceChannel));
+        renderModal();
+        await ready();
+        await userEvent.click(muteRadio(option));
+        await userEvent.click(pageSave());
+        await waitFor(() => expect(bodies).toHaveLength(1));
+        expect(bodies[0].allow).toBe(MUTE_MEMBERS_ANY_RANK.toString());
+        expect(BigInt(bodies[0].deny as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
+        expect(bodies[0].deny).toBe(option === 'Deny' ? MUTE_MEMBERS.toString() : '0');
+      }
+    );
+
+    it('shows the stored flag on the sub-switch while the parent is Inherit', async () => {
+      // Mutation: the sub-switch mounts only while the parent is Allow.
+      stubList(
+        listUrl(voiceChannel),
+        listBody([roleOverride('vc-1', MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+      );
+      renderModal();
+      await ready();
+      expect(screen.getByRole('switch', { name: SUB_NAME })).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+    });
+  });
+
+  describe('the editable gate (Security#71)', () => {
+    const speakAllow = () =>
+      within(screen.getByRole('radiogroup', { name: 'Speak' })).getByRole('radio', {
+        name: 'Allow',
+      });
+
+    it('is editable for an Administrator who is not the Owner', async () => {
+      // Mutation: the hook ignores bit 62 in the server permissions.
+      usePermissionStore.setState({
+        roleViewer: {},
+        serverPermissions: { 'server-1': MANAGE_CHANNELS | MUTE_MEMBERS | ADMINISTRATOR },
+      });
+      stubList(listUrl(voiceChannel), listBody([roleOverride('vc-1', MUTE_MEMBERS)], MASK, CAPS));
+      renderModal();
+      await ready();
+      expect(screen.getByRole('switch', { name: SUB_NAME })).not.toHaveAttribute(
+        'aria-disabled',
+        'true'
+      );
+    });
+
+    it('disables the switch for a non-admin and a click changes nothing', async () => {
+      // Mutation: ChannelSettingsModal passes anyRankEditable={true}.
+      asNonAdmin();
+      stubList(listUrl(voiceChannel), listBody([roleOverride('vc-1', MUTE_MEMBERS)], MASK, CAPS));
+      const bodies = stubPutRoute(listUrl(voiceChannel));
+      renderModal();
+      await ready();
+      const sub = screen.getByRole('switch', { name: SUB_NAME });
+      expect(sub).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getAllByText(NOT_EDITABLE_NOTE).length).toBeGreaterThan(0);
+      await userEvent.click(sub);
+      expect(sub).toHaveAttribute('aria-checked', 'false');
+      await userEvent.click(speakAllow());
+      await userEvent.click(pageSave());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(BigInt(bodies[0].allow as string) & ANY_RANK_BITS).toBe(0n);
+    });
+
+    it('keeps a stored flag in the save of a non-admin', async () => {
+      // Mutation: the save strips bits 33-35 the editor could not change.
+      asNonAdmin();
       stubList(
         listUrl(voiceChannel),
         listBody([roleOverride('vc-1', MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
@@ -190,12 +282,32 @@ describe('ChannelSettingsModal any rank', () => {
       const bodies = stubPutRoute(listUrl(voiceChannel));
       renderModal();
       await ready();
-      await userEvent.click(muteRadio('Deny'));
+      await userEvent.click(speakAllow());
       await userEvent.click(pageSave());
       await waitFor(() => expect(bodies).toHaveLength(1));
-      expect(bodies[0].deny).toBe(MUTE_MEMBERS.toString());
-      expect(BigInt(bodies[0].allow as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
-      expect(BigInt(bodies[0].deny as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
+      expect(BigInt(bodies[0].allow as string) & MUTE_MEMBERS_ANY_RANK).toBe(MUTE_MEMBERS_ANY_RANK);
+    });
+
+    it('disables Remove for a non-admin on an override that carries any rank, with the note', async () => {
+      // Mutation: removeLocked is dropped from the Remove button.
+      asNonAdmin();
+      stubList(
+        listUrl(voiceChannel),
+        listBody([roleOverride('vc-1', MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+      );
+      renderModal();
+      await ready();
+      expect(screen.getByRole('button', { name: /^Remove overrides for / })).toBeDisabled();
+      expect(screen.getByText(ADMIN_DELETE_COPY)).toBeInTheDocument();
+    });
+
+    it('leaves Remove enabled for a non-admin on an override without any rank', async () => {
+      // Mutation: removeLocked locks every override.
+      asNonAdmin();
+      stubList(listUrl(voiceChannel), listBody([roleOverride('vc-1', MUTE_MEMBERS)], MASK, CAPS));
+      renderModal();
+      await ready();
+      expect(screen.getByRole('button', { name: /^Remove overrides for / })).toBeEnabled();
     });
   });
 
@@ -206,18 +318,37 @@ describe('ChannelSettingsModal any rank', () => {
       await userEvent.click(pageSave());
     };
 
-    it('marks the sub-switch for a without-parent 400 and moves focus to it', async () => {
+    it('words an admin-only 403 with our copy, marks the sub-switch and moves focus to it', async () => {
       // Mutation: the focus selector drops its `[role="switch"][aria-invalid="true"]` half.
       stubList(listUrl(voiceChannel), listBody([roleOverride('vc-1', MUTE_MEMBERS)], MASK, CAPS));
-      stubPutRoute(listUrl(voiceChannel), { status: 400, body: REFUSAL_BAD_REQUEST_NO_PARENT });
+      stubPutRoute(listUrl(voiceChannel), { status: 403, body: MUTE_ADMIN_REFUSAL });
       renderModal();
       await turnOnSubSwitch();
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        'Mute any rank needs Mute Members in the same override. Turn on Mute Members, then save again.'
-      );
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(ADMIN_SAVE_COPY);
+      expect(alert).not.toHaveTextContent(ADMIN_SERVER_TEXT);
       const sub = screen.getByRole('switch', { name: SUB_NAME });
       expect(sub).toHaveAttribute('aria-invalid', 'true');
       expect(sub).toHaveFocus();
+    });
+
+    it('words an admin-only 403 on an override delete with the delete copy', async () => {
+      // Mutation: the delete path words the refusal as a save.
+      stubList(
+        listUrl(voiceChannel),
+        listBody([roleOverride('vc-1', MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+      );
+      mswServer.use(
+        http.delete(`${listUrl(voiceChannel)}/:overrideId`, () =>
+          HttpResponse.json(MUTE_ADMIN_REFUSAL, { status: 403 })
+        )
+      );
+      renderModal();
+      await ready();
+      await userEvent.click(screen.getByRole('button', { name: /^Remove overrides for / }));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(ADMIN_DELETE_COPY);
+      expect(alert).not.toHaveTextContent(ADMIN_SERVER_TEXT);
     });
 
     it('says any rank cannot be denied for a sub_permission_deny 400 and marks nothing', async () => {
@@ -289,6 +420,22 @@ describe('ChannelSettingsModal any rank', () => {
       expect(bodies).toHaveLength(2);
       expect(bodies[0].allow).toBe(MUTE_ANY_RANK_ALLOW);
       expect(bodies[1]).toEqual({ ...bodies[0], mfa_code: FIXTURE_OTP });
+    });
+
+    it('never prompts for any rank when a parent is re-enabled over a set flag', async () => {
+      // Mutation: newlyGranted ignores the stored override and counts the flag as new.
+      stubList(
+        listUrl(voiceChannel),
+        listBody([roleOverride('vc-1', MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+      );
+      stubPutRoute(listUrl(voiceChannel), MFA_REQUIRED);
+      renderModal();
+      await ready();
+      await userEvent.click(muteRadio('Allow'));
+      await userEvent.click(pageSave());
+      await screen.findByLabelText(CODE_LABEL);
+      const dialog = screen.getByRole('dialog', { name: DIALOG_TITLE });
+      expect(dialog).not.toHaveTextContent(ANY_RANK_INTRO);
     });
 
     it('keeps the general intro when the any-rank bit was already stored', async () => {

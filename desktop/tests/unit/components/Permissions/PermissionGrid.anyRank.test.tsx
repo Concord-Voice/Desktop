@@ -1,4 +1,5 @@
-// Voice "any rank" sub-toggle in the permission grid (voice-any-rank spec §3.1, D4, D16).
+// Voice "any rank" flag in the permission grid (voice-any-rank spec §3.1, Security#71): bits 33-35
+// are a flag only the Owner or an Administrator changes, independent of the parent's state.
 //
 // Each test names, in its first comment line, the production mutation that turns it red.
 import { render, screen, within, userEvent } from '../../../test-utils';
@@ -22,6 +23,7 @@ const SUB_NAME = 'Mute any rank';
 const HELPER = 'Also act on members ranked above them, including the Owner.';
 const OVERRIDE_NOTE = 'Off follows the role; it never denies.';
 const MFA = 'Turning this on needs MFA confirmation on servers that enforce MFA.';
+const NOT_EDITABLE = 'Only the Owner or an Administrator can change this.';
 
 // Bits the grid has no reason to touch: an ordinary bit and unknown high bits.
 const OTHER_ALLOW = (1n << 40n) | (1n << 1n);
@@ -32,6 +34,7 @@ interface GridOptions {
   value?: bigint;
   deny?: bigint;
   anyRankEnabled?: boolean;
+  anyRankEditable?: boolean;
   invalidBits?: bigint;
   disabled?: boolean;
 }
@@ -49,6 +52,7 @@ function gridElement(
       deny={o.deny ?? 0n}
       onDenyChange={onDenyChange}
       anyRankEnabled={o.anyRankEnabled ?? true}
+      anyRankEditable={o.anyRankEditable ?? true}
       invalidBits={o.invalidBits}
       disabled={o.disabled}
     />
@@ -89,6 +93,7 @@ function parentTarget(row: HTMLElement, mode: Mode, on: boolean): HTMLElement {
 }
 
 const querySub = (name = SUB_NAME) => screen.queryByRole('switch', { name });
+const getSub = (name = SUB_NAME) => screen.getByRole('switch', { name });
 
 describe.each(['role', 'override'] as const)(
   'PermissionGrid any-rank mounting and order (%s mode)',
@@ -96,8 +101,7 @@ describe.each(['role', 'override'] as const)(
     it('shows the sub-switch when the capability is on and the parent is on', () => {
       // Mutation: the sub-switch is never rendered.
       renderGrid({ mode, value: MUTE_MEMBERS });
-      expect(querySub()).toBeInTheDocument();
-      expect(querySub()).toHaveAttribute('aria-checked', 'false');
+      expect(getSub()).toHaveAttribute('aria-checked', 'false');
     });
 
     it('does not show it without the capability, even with the bit and parent set', () => {
@@ -111,29 +115,28 @@ describe.each(['role', 'override'] as const)(
       expect(container.querySelector('.permission-any-rank')).toBeNull();
     });
 
-    it('does not show it while the parent is off', () => {
-      // Mutation: anyRankMounted ignores parentOn.
+    it('shows it while the parent is off', () => {
+      // Mutation: the switch only mounts while the parent is on.
       renderGrid({ mode, value: 0n });
-      expect(querySub()).toBeNull();
+      expect(getSub()).toHaveAttribute('aria-checked', 'false');
     });
 
-    it('does not show it with a lone stored sub-bit and the parent off', () => {
-      // Mutation: the switch mounts on the sub-bit instead of the parent.
+    it('shows a lone stored flag as checked with the parent off', () => {
+      // Mutation: checked reads the parent state, or the switch mounts on the parent only.
       renderGrid({ mode, value: SUB });
-      expect(querySub()).toBeNull();
+      expect(getSub()).toHaveAttribute('aria-checked', 'true');
     });
 
-    it('does not show it while the parent is denied (override mode)', () => {
-      // Mutation: override-mode parentOn counts a deny bit as on.
+    it('shows it while the parent is denied (override mode)', () => {
+      // Mutation: override mode hides the switch for a deny.
       if (mode !== 'override') return;
       renderGrid({ mode, value: MUTE_MEMBERS | SUB, deny: MUTE_MEMBERS });
-      expect(querySub()).toBeNull();
+      expect(getSub()).toHaveAttribute('aria-checked', 'true');
     });
 
     it('only the Mute, Deafen and Move rows have one', () => {
       // Mutation: anyRank is set on another row, or the sub-switch renders for every row.
-      const all = MUTE_MEMBERS | DEAFEN_MEMBERS | MOVE_MEMBERS;
-      const { container } = renderGrid({ mode, value: all });
+      const { container } = renderGrid({ mode, value: 0n });
       const names = screen
         .getAllByRole('switch')
         .map((s) => s.getAttribute('aria-labelledby'))
@@ -151,7 +154,7 @@ describe.each(['role', 'override'] as const)(
       const { container } = renderGrid({ mode, value: MUTE_MEMBERS });
       const row = rowOf(container, 'Mute Members');
       const parent = parentControl(row, mode);
-      const sub = querySub() as HTMLElement;
+      const sub = getSub();
       expect(parent.compareDocumentPosition(sub) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(row.lastElementChild?.contains(sub)).toBe(true);
     });
@@ -167,73 +170,126 @@ describe.each(['role', 'override'] as const)(
           : within(row).getByRole('radio', { name: 'Allow' });
       stop.focus();
       await user.tab();
-      expect(querySub()).toHaveFocus();
+      expect(getSub()).toHaveFocus();
     });
   }
 );
 
-describe('PermissionGrid any-rank accessible description', () => {
-  it('role mode: helper, then the MFA note, without the override sentence', () => {
-    // Mutation: the override sentence is appended in both modes, or the MFA id is dropped.
-    renderGrid({ mode: 'role', value: MUTE_MEMBERS });
-    expect(querySub()).toHaveAccessibleDescription(`${HELPER} ${MFA}`);
-  });
-
-  it('override mode: helper, "Off follows the role; it never denies.", then the MFA note', () => {
-    // Mutation: the override sentence is dropped from the helper.
-    renderGrid({ mode: 'override', value: MUTE_MEMBERS });
-    expect(querySub()).toHaveAccessibleDescription(`${HELPER} ${OVERRIDE_NOTE} ${MFA}`);
-  });
-});
-
 describe.each(['role', 'override'] as const)(
-  'PermissionGrid any-rank toggling (%s mode)',
+  'PermissionGrid any-rank editable gate (%s mode)',
   (mode) => {
-    it('click flips bit 33 on and the other bits pass through', async () => {
-      // Mutation: the sub-switch toggles the parent bit, or drops the OR.
+    // Parent on, parent off: the gate never depends on the parent.
+    const parents: [string, bigint][] = [
+      ['on', MUTE_MEMBERS],
+      ['off', 0n],
+    ];
+
+    it.each(parents)(
+      'is operable by click with the parent %s when editable',
+      async (_n, parent) => {
+        // Mutation: the switch is disabled whenever the parent is off, or editable is ignored.
+        const user = userEvent.setup();
+        const { onChange, onDenyChange } = renderGrid({
+          mode,
+          value: parent | OTHER_ALLOW,
+          deny: OTHER_DENY,
+        });
+        expect(getSub()).not.toHaveAttribute('aria-disabled');
+        await user.click(getSub());
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect(onChange).toHaveBeenCalledWith(parent | OTHER_ALLOW | SUB);
+        expect(onDenyChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(parents)('clears a set flag with the parent %s when editable', async (_n, parent) => {
+      // Mutation: the switch only ever sets the bit.
       const user = userEvent.setup();
       const { onChange, onDenyChange } = renderGrid({
         mode,
-        value: MUTE_MEMBERS | OTHER_ALLOW,
+        value: parent | SUB | OTHER_ALLOW,
         deny: OTHER_DENY,
       });
-      await user.click(querySub() as HTMLElement);
-      expect(onChange).toHaveBeenCalledTimes(1);
-      expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | OTHER_ALLOW | SUB);
+      await user.click(getSub());
+      expect(onChange).toHaveBeenCalledWith(parent | OTHER_ALLOW);
       expect(onDenyChange).not.toHaveBeenCalled();
     });
 
-    it('click flips bit 33 off and the other bits pass through', async () => {
-      // Mutation: the sub-switch only ever sets the bit.
+    it('Space and Enter flip the flag like a click', async () => {
+      // Mutation: the switch's keydown handler ignores Space or Enter.
       const user = userEvent.setup();
-      const { onChange, onDenyChange } = renderGrid({
-        mode,
-        value: MUTE_MEMBERS | SUB | OTHER_ALLOW,
-        deny: OTHER_DENY,
-      });
-      await user.click(querySub() as HTMLElement);
-      expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | OTHER_ALLOW);
-      expect(onDenyChange).not.toHaveBeenCalled();
-    });
-
-    it('Space flips bit 33 like a click', async () => {
-      // Mutation: the switch's keydown handler ignores Space.
-      const user = userEvent.setup();
-      const { onChange, onDenyChange } = renderGrid({ mode, value: MUTE_MEMBERS });
-      (querySub() as HTMLElement).focus();
+      const { onChange } = renderGrid({ mode, value: 0n });
+      getSub().focus();
       await user.keyboard(' ');
-      expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | SUB);
-      expect(onDenyChange).not.toHaveBeenCalled();
+      expect(onChange).toHaveBeenLastCalledWith(SUB);
+      await user.keyboard('{Enter}');
+      expect(onChange).toHaveBeenCalledTimes(2);
     });
 
-    it('aria-checked follows value', () => {
+    it.each(parents)(
+      'is aria-disabled, focusable and inert with the parent %s when not editable',
+      async (_n, parent) => {
+        // Mutation: anyRankEditable no longer feeds the switch's disabled state.
+        const user = userEvent.setup();
+        const { onChange, onDenyChange } = renderGrid({
+          mode,
+          value: parent | SUB,
+          anyRankEditable: false,
+        });
+        const sub = getSub();
+        expect(sub).toHaveAttribute('aria-disabled', 'true');
+        expect(sub).toHaveAttribute('aria-checked', 'true');
+        expect(sub).toHaveAttribute('tabindex', '0');
+        sub.focus();
+        expect(sub).toHaveFocus();
+        await user.click(sub);
+        await user.keyboard(' ');
+        await user.keyboard('{Enter}');
+        expect(onChange).not.toHaveBeenCalled();
+        expect(onDenyChange).not.toHaveBeenCalled();
+        expect(sub).toHaveFocus();
+      }
+    );
+
+    it('defaults to not editable when the prop is omitted', async () => {
+      // Mutation: anyRankEditable defaults to true.
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      render(
+        <PermissionGrid
+          value={MUTE_MEMBERS}
+          onChange={onChange}
+          mode={mode}
+          onDenyChange={vi.fn()}
+          anyRankEnabled
+        />
+      );
+      expect(getSub()).toHaveAttribute('aria-disabled', 'true');
+      await user.click(getSub());
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('is inert when the grid is disabled even for an editor', async () => {
+      // Mutation: the switch's disabled drops the grid's `disabled`.
+      const user = userEvent.setup();
+      const { onChange } = renderGrid({ mode, value: MUTE_MEMBERS, disabled: true });
+      expect(getSub()).toHaveAttribute('aria-disabled', 'true');
+      await user.click(getSub());
+      getSub().focus();
+      await user.keyboard(' ');
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('aria-checked follows value, editable or not', () => {
       // Mutation: checked is hard-wired or reads the parent bit.
       const { update } = renderGrid({ mode, value: MUTE_MEMBERS });
-      expect(querySub()).toHaveAttribute('aria-checked', 'false');
+      expect(getSub()).toHaveAttribute('aria-checked', 'false');
       update({ mode, value: MUTE_MEMBERS | SUB });
-      expect(querySub()).toHaveAttribute('aria-checked', 'true');
-      update({ mode, value: MUTE_MEMBERS });
-      expect(querySub()).toHaveAttribute('aria-checked', 'false');
+      expect(getSub()).toHaveAttribute('aria-checked', 'true');
+      update({ mode, value: SUB, anyRankEditable: false });
+      expect(getSub()).toHaveAttribute('aria-checked', 'true');
+      update({ mode, value: 0n, anyRankEditable: false });
+      expect(getSub()).toHaveAttribute('aria-checked', 'false');
     });
 
     it('each row toggles its own bit', async () => {
@@ -241,17 +297,123 @@ describe.each(['role', 'override'] as const)(
       const user = userEvent.setup();
       const all = MUTE_MEMBERS | DEAFEN_MEMBERS | MOVE_MEMBERS;
       const { onChange } = renderGrid({ mode, value: all });
-      await user.click(querySub('Deafen any rank') as HTMLElement);
+      await user.click(getSub('Deafen any rank'));
       expect(onChange).toHaveBeenLastCalledWith(all | DEAFEN_MEMBERS_ANY_RANK);
-      await user.click(querySub('Move any rank') as HTMLElement);
+      await user.click(getSub('Move any rank'));
       expect(onChange).toHaveBeenLastCalledWith(all | MOVE_MEMBERS_ANY_RANK);
     });
   }
 );
 
-describe('PermissionGrid any-rank role-mode clearing', () => {
-  it('turning the parent off clears the sub-bit in the same onChange call', async () => {
-    // Mutation: handleRoleToggle drops `& ~anyRankBit`.
+describe('PermissionGrid any-rank notes and description', () => {
+  const EFFECT_ROLE_SET = 'Mute any rank is set. It takes effect when Mute Members is on.';
+  const EFFECT_ROLE_UNSET = 'Takes effect only while Mute Members is on.';
+  const EFFECT_OVERRIDE_SET =
+    'Mute any rank is set. It takes effect when Mute Members is set to Allow.';
+  const EFFECT_OVERRIDE_UNSET = 'Takes effect only while Mute Members is set to Allow.';
+
+  it('role, parent on, editable: helper then the MFA note only', () => {
+    // Mutation: the MFA id is dropped from aria-describedby, or a state line shows with the parent on.
+    renderGrid({ mode: 'role', value: MUTE_MEMBERS | SUB });
+    expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${MFA}`);
+  });
+
+  it('override, parent Allow, editable: helper, the override sentence, then the MFA note', () => {
+    // Mutation: the override sentence is dropped from the helper.
+    renderGrid({ mode: 'override', value: MUTE_MEMBERS });
+    expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${OVERRIDE_NOTE} ${MFA}`);
+  });
+
+  it('role, parent off, flag set: states that it takes effect when the parent is on', () => {
+    // Mutation: the set and unset copies are swapped.
+    renderGrid({ mode: 'role', value: SUB });
+    expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${EFFECT_ROLE_SET} ${MFA}`);
+  });
+
+  it('role, parent off, flag unset: says it takes effect only while the parent is on', () => {
+    // Mutation: the unset copy is dropped.
+    renderGrid({ mode: 'role', value: 0n });
+    expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${EFFECT_ROLE_UNSET} ${MFA}`);
+  });
+
+  it('override, parent not Allow, flag set', () => {
+    // Mutation: the override copy says "is on".
+    renderGrid({ mode: 'override', value: SUB });
+    expect(getSub()).toHaveAccessibleDescription(
+      `${HELPER} ${OVERRIDE_NOTE} ${EFFECT_OVERRIDE_SET} ${MFA}`
+    );
+  });
+
+  it('override, parent not Allow, flag unset', () => {
+    // Mutation: the override copy says "is on".
+    renderGrid({ mode: 'override', value: 0n });
+    expect(getSub()).toHaveAccessibleDescription(
+      `${HELPER} ${OVERRIDE_NOTE} ${EFFECT_OVERRIDE_UNSET} ${MFA}`
+    );
+  });
+
+  it('override, parent denied: the state line applies', () => {
+    // Mutation: parentOn counts a deny as on.
+    renderGrid({ mode: 'override', value: MUTE_MEMBERS | SUB, deny: MUTE_MEMBERS });
+    expect(getSub()).toHaveAccessibleDescription(
+      `${HELPER} ${OVERRIDE_NOTE} ${EFFECT_OVERRIDE_SET} ${MFA}`
+    );
+  });
+
+  it('not editable, parent on: helper, the not-editable line, then the MFA note', () => {
+    // Mutation: the not-editable line is dropped or linked in the wrong place.
+    renderGrid({ mode: 'role', value: MUTE_MEMBERS, anyRankEditable: false });
+    expect(getSub()).toHaveAccessibleDescription(`${HELPER} ${NOT_EDITABLE} ${MFA}`);
+  });
+
+  it('not editable, parent off: helper, not-editable, state line, MFA note in that order', () => {
+    // Mutation: the describedby order changes.
+    renderGrid({ mode: 'role', value: SUB, anyRankEditable: false });
+    expect(getSub()).toHaveAccessibleDescription(
+      `${HELPER} ${NOT_EDITABLE} ${EFFECT_ROLE_SET} ${MFA}`
+    );
+  });
+
+  it('not editable, override, parent not Allow: the full order', () => {
+    // Mutation: the override helper sentence or the order changes.
+    renderGrid({ mode: 'override', value: 0n, anyRankEditable: false });
+    expect(getSub()).toHaveAccessibleDescription(
+      `${HELPER} ${OVERRIDE_NOTE} ${NOT_EDITABLE} ${EFFECT_OVERRIDE_UNSET} ${MFA}`
+    );
+  });
+
+  it('the not-editable line is absent for an editor', () => {
+    // Mutation: the not-editable line always renders.
+    const { container } = renderGrid({ mode: 'role', value: 0n });
+    expect(container).not.toHaveTextContent(NOT_EDITABLE);
+  });
+
+  it('the notes are visible text under the row', () => {
+    // Mutation: the notes render only in the accessible description.
+    const { container } = renderGrid({ mode: 'role', value: SUB, anyRankEditable: false });
+    const row = rowOf(container, 'Mute Members');
+    expect(within(row).getByText(NOT_EDITABLE)).toBeInTheDocument();
+    expect(within(row).getByText(EFFECT_ROLE_SET)).toBeInTheDocument();
+  });
+
+  it('the state line follows the parent state live', () => {
+    // Mutation: the state line is computed once from the initial value.
+    const { update } = renderGrid({ mode: 'role', value: 0n });
+    expect(screen.getByText(EFFECT_ROLE_UNSET)).toBeInTheDocument();
+    update({ mode: 'role', value: MUTE_MEMBERS });
+    expect(screen.queryByText(EFFECT_ROLE_UNSET)).toBeNull();
+  });
+
+  it('shows no notes for a row without the capability', () => {
+    // Mutation: the notes ignore anyRankEnabled.
+    const { container } = renderGrid({ mode: 'role', value: 0n, anyRankEnabled: false });
+    expect(container).not.toHaveTextContent('Takes effect only while');
+  });
+});
+
+describe('PermissionGrid any-rank never auto-clears: role mode', () => {
+  it('turning the parent off leaves the flag set', async () => {
+    // Mutation: handleRoleToggle drops the flag with `& ~anyRank.bit`.
     const user = userEvent.setup();
     const { container, onChange } = renderGrid({
       mode: 'role',
@@ -259,43 +421,50 @@ describe('PermissionGrid any-rank role-mode clearing', () => {
     });
     await user.click(parentTarget(rowOf(container, 'Mute Members'), 'role', false));
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith(OTHER_ALLOW);
+    expect(onChange).toHaveBeenCalledWith(SUB | OTHER_ALLOW);
   });
 
-  it('turning the parent on sets the parent and leaves the sub-bit clear', async () => {
-    // Mutation: the mask is applied only on the off branch.
+  it('turning the parent on leaves the flag as it was, set or unset', async () => {
+    // Mutation: the on branch masks or sets the flag.
     const user = userEvent.setup();
-    const { container, onChange } = renderGrid({ mode: 'role', value: OTHER_ALLOW });
+    const { container, onChange, update } = renderGrid({ mode: 'role', value: OTHER_ALLOW });
     await user.click(parentTarget(rowOf(container, 'Mute Members'), 'role', true));
-    expect(onChange).toHaveBeenCalledWith(OTHER_ALLOW | MUTE_MEMBERS);
-  });
-
-  it('drops a stale lone sub-bit when the parent turns on', async () => {
-    // Mutation: the mask is applied only when the parent was set.
-    const user = userEvent.setup();
-    const { container, onChange } = renderGrid({ mode: 'role', value: SUB | OTHER_ALLOW });
+    expect(onChange).toHaveBeenLastCalledWith(OTHER_ALLOW | MUTE_MEMBERS);
+    update({ mode: 'role', value: SUB | OTHER_ALLOW });
     await user.click(parentTarget(rowOf(container, 'Mute Members'), 'role', true));
-    expect(onChange).toHaveBeenCalledWith(OTHER_ALLOW | MUTE_MEMBERS);
+    expect(onChange).toHaveBeenLastCalledWith(SUB | OTHER_ALLOW | MUTE_MEMBERS);
   });
 
-  it("clears only its own row's sub-bit", async () => {
-    // Mutation: the mask clears every any-rank bit.
+  it("changes only its own row's bit", async () => {
+    // Mutation: the toggle clears every any-rank bit.
     const user = userEvent.setup();
-    const value = MUTE_MEMBERS | SUB | DEAFEN_MEMBERS | DEAFEN_MEMBERS_ANY_RANK;
-    const { container, onChange } = renderGrid({ mode: 'role', value });
+    const all = MUTE_MEMBERS | SUB | DEAFEN_MEMBERS | DEAFEN_MEMBERS_ANY_RANK;
+    const { container, onChange } = renderGrid({ mode: 'role', value: all });
     await user.click(parentTarget(rowOf(container, 'Mute Members'), 'role', false));
-    expect(onChange).toHaveBeenCalledWith(DEAFEN_MEMBERS | DEAFEN_MEMBERS_ANY_RANK);
+    expect(onChange).toHaveBeenCalledWith(SUB | DEAFEN_MEMBERS | DEAFEN_MEMBERS_ANY_RANK);
+  });
+
+  it('toggles the parent for a non-editor and leaves the flag', async () => {
+    // Mutation: the non-editor's parent toggle is blocked or touches the flag.
+    const user = userEvent.setup();
+    const { container, onChange } = renderGrid({
+      mode: 'role',
+      value: MUTE_MEMBERS | SUB,
+      anyRankEditable: false,
+    });
+    await user.click(parentTarget(rowOf(container, 'Mute Members'), 'role', false));
+    expect(onChange).toHaveBeenCalledWith(SUB);
   });
 });
 
-describe('PermissionGrid any-rank override-mode clearing', () => {
+describe('PermissionGrid any-rank never auto-clears: override mode', () => {
   const start = MUTE_MEMBERS | SUB | OTHER_ALLOW;
 
   it.each([
     ['Inherit', 0n],
     ['Deny', MUTE_MEMBERS],
-  ])('moving Allow to %s clears the sub-bit from allow', async (name, denyAdded) => {
-    // Mutation: handleOverride never clears the sub-bit from allow.
+  ])('moving Allow to %s keeps the flag in allow', async (name, denyAdded) => {
+    // Mutation: handleOverride clears the flag from allow.
     const user = userEvent.setup();
     const { container, onChange, onDenyChange } = renderGrid({
       mode: 'override',
@@ -303,19 +472,19 @@ describe('PermissionGrid any-rank override-mode clearing', () => {
       deny: OTHER_DENY,
     });
     await user.click(within(rowOf(container, 'Mute Members')).getByRole('radio', { name }));
-    expect(onChange).toHaveBeenCalledWith(OTHER_ALLOW);
+    expect(onChange).toHaveBeenCalledWith(SUB | OTHER_ALLOW);
     expect(onDenyChange).toHaveBeenCalledWith(OTHER_DENY | denyAdded);
   });
 
   it.each(['Inherit', 'Deny', 'Allow'])(
-    'the deny sent for %s never carries the sub-bit, even if it started with it',
+    'the deny sent for %s never gains the flag, and keeps a stored one untouched',
     async (name) => {
-      // Mutation: newDeny does not mask the sub-bit.
+      // Mutation: the deny path sets or clears the flag.
       const user = userEvent.setup();
       const { container, onDenyChange } = renderGrid({
         mode: 'override',
         value: name === 'Allow' ? MUTE_MEMBERS : start,
-        deny: OTHER_DENY | SUB,
+        deny: OTHER_DENY,
       });
       await user.click(within(rowOf(container, 'Mute Members')).getByRole('radio', { name }));
       const sent = onDenyChange.mock.calls[0][0] as bigint;
@@ -324,8 +493,8 @@ describe('PermissionGrid any-rank override-mode clearing', () => {
     }
   );
 
-  it('clicking the already-checked Allow keeps the sub-bit', async () => {
-    // Mutation: keepsAnyRank is always false.
+  it('clicking the already-checked Allow changes nothing', async () => {
+    // Mutation: re-selecting Allow rewrites the flag.
     const user = userEvent.setup();
     const { container, onChange, onDenyChange } = renderGrid({
       mode: 'override',
@@ -339,20 +508,20 @@ describe('PermissionGrid any-rank override-mode clearing', () => {
     expect(onDenyChange).toHaveBeenCalledWith(OTHER_DENY);
   });
 
-  it('moving Inherit to Allow starts the sub-bit off, dropping a stale one', async () => {
-    // Mutation: keepsAnyRank ignores wasAllowed.
+  it('moving Inherit to Allow keeps a stored flag', async () => {
+    // Mutation: handleOverride drops the flag when the parent turns on.
     const user = userEvent.setup();
     const { container, onChange } = renderGrid({ mode: 'override', value: SUB | OTHER_ALLOW });
     await user.click(
       within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Allow' })
     );
-    expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | OTHER_ALLOW);
+    expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | SUB | OTHER_ALLOW);
   });
 
-  it('moving Deny to Allow starts the sub-bit off', async () => {
-    // Mutation: keepsAnyRank ignores the previous state being Deny.
+  it('moving Deny to Allow keeps a stored flag', async () => {
+    // Mutation: handleOverride drops the flag when leaving Deny.
     const user = userEvent.setup();
-    const { container, onChange } = renderGrid({
+    const { container, onChange, onDenyChange } = renderGrid({
       mode: 'override',
       value: SUB,
       deny: MUTE_MEMBERS,
@@ -360,15 +529,29 @@ describe('PermissionGrid any-rank override-mode clearing', () => {
     await user.click(
       within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Allow' })
     );
-    expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS);
+    expect(onChange).toHaveBeenCalledWith(MUTE_MEMBERS | SUB);
+    expect(onDenyChange).toHaveBeenCalledWith(0n);
+  });
+
+  it('keeps the flag in allow only: a non-editor choosing Deny leaves it', async () => {
+    // Mutation: the flag moves into deny, or is cleared for a non-editor.
+    const user = userEvent.setup();
+    const { container, onChange, onDenyChange } = renderGrid({
+      mode: 'override',
+      value: MUTE_MEMBERS | SUB,
+      anyRankEditable: false,
+    });
+    await user.click(within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Deny' }));
+    expect(onChange).toHaveBeenCalledWith(SUB);
+    expect(onDenyChange).toHaveBeenCalledWith(MUTE_MEMBERS);
   });
 });
 
 describe.each(['role', 'override'] as const)(
   'PermissionGrid without the capability (%s mode)',
   (mode) => {
-    it('leaves a stored bit 33 as it was when the parent turns off', async () => {
-      // Mutation: the mask ignores anyRankEnabled (spec D16).
+    it('leaves a stored flag as it was when the parent turns off', async () => {
+      // Mutation: the parent toggle touches the flag.
       const user = userEvent.setup();
       const { container, onChange, onDenyChange } = renderGrid({
         mode,
@@ -381,8 +564,8 @@ describe.each(['role', 'override'] as const)(
       if (mode === 'override') expect(onDenyChange).toHaveBeenCalledWith(OTHER_DENY | SUB);
     });
 
-    it('leaves a stored bit 33 as it was when the parent turns on', async () => {
-      // Mutation: the mask ignores anyRankEnabled on the on branch.
+    it('leaves a stored flag as it was when the parent turns on', async () => {
+      // Mutation: the on branch touches the flag.
       const user = userEvent.setup();
       const { container, onChange } = renderGrid({
         mode,
@@ -406,27 +589,38 @@ describe.each(['role', 'override'] as const)(
 describe.each(['role', 'override'] as const)(
   'PermissionGrid any-rank announcements (%s mode)',
   (mode) => {
-    it('announces the option when the parent turns on, politely', async () => {
-      // Mutation: the "option available" announcement is dropped.
+    const OFF_WORD = mode === 'override' ? "isn't set to Allow" : 'is off';
+    const STAYS = `Mute any rank stays set but has no effect while Mute Members ${OFF_WORD}.`;
+
+    it('says it stays set when the parent leaves while the flag is set, politely', async () => {
+      // Mutation: the stays-set announcement is dropped or worded for the wrong mode.
       const user = userEvent.setup();
-      const { container } = renderGrid({ mode, value: 0n });
+      const { container } = renderGrid({ mode, value: MUTE_MEMBERS | SUB });
       const status = screen.getByRole('status');
       expect(status).toHaveAttribute('aria-live', 'polite');
       expect(status).toBeEmptyDOMElement();
-      await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, true));
-      expect(status).toHaveTextContent('Mute any rank option available');
-    });
-
-    it('announces "turned off" when the parent leaves while the sub-bit was set', async () => {
-      // Mutation: the turned-off announcement is dropped.
-      const user = userEvent.setup();
-      const { container } = renderGrid({ mode, value: MUTE_MEMBERS | SUB });
       await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, false));
-      expect(screen.getByRole('status')).toHaveTextContent('Mute any rank turned off');
+      expect(status).toHaveTextContent(STAYS);
     });
 
-    it('says nothing when the parent leaves and the sub-bit was not set', async () => {
-      // Mutation: the turned-off announcement ignores whether the sub-bit was set.
+    it('says it is in effect when the parent returns while the flag is set', async () => {
+      // Mutation: the in-effect announcement is dropped.
+      const user = userEvent.setup();
+      const { container } = renderGrid({ mode, value: SUB });
+      await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, true));
+      expect(screen.getByRole('status')).toHaveTextContent('Mute any rank is in effect.');
+    });
+
+    it('says nothing when the parent returns and the flag is unset', async () => {
+      // Mutation: the announcement ignores whether the flag is set.
+      const user = userEvent.setup();
+      const { container } = renderGrid({ mode, value: 0n });
+      await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, true));
+      expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    });
+
+    it('says nothing when the parent leaves and the flag is unset', async () => {
+      // Mutation: the announcement ignores whether the flag is set.
       const user = userEvent.setup();
       const { container } = renderGrid({ mode, value: MUTE_MEMBERS });
       await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, false));
@@ -436,27 +630,58 @@ describe.each(['role', 'override'] as const)(
     it('re-announces a repeated sentence in a fresh node', async () => {
       // Mutation: the live region child loses its seq key.
       const user = userEvent.setup();
-      const { container } = renderGrid({ mode, value: 0n });
+      const { container, update } = renderGrid({ mode, value: SUB });
       const target = parentTarget(rowOf(container, 'Mute Members'), mode, true);
       await user.click(target);
       const status = screen.getByRole('status');
       const first = status.firstElementChild;
-      await user.click(target);
+      update({ mode, value: SUB });
+      await user.click(parentTarget(rowOf(container, 'Mute Members'), mode, true));
       const second = status.firstElementChild;
-      expect(second).toHaveTextContent('Mute any rank option available');
+      expect(second).toHaveTextContent('Mute any rank is in effect.');
       expect(second).not.toBe(first);
     });
 
     it('keeps focus on the control that was clicked', async () => {
       // Mutation: the announcement moves focus into the sub-switch.
       const user = userEvent.setup();
-      const { container } = renderGrid({ mode, value: 0n });
+      const { container } = renderGrid({ mode, value: SUB });
       const target = parentTarget(rowOf(container, 'Mute Members'), mode, true);
       await user.click(target);
       expect(target).toHaveFocus();
     });
+
+    it('does not announce when the flag itself is toggled', async () => {
+      // Mutation: handleToggle announces.
+      const user = userEvent.setup();
+      renderGrid({ mode, value: MUTE_MEMBERS });
+      await user.click(getSub());
+      expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    });
   }
 );
+
+describe('PermissionGrid any-rank override announcements', () => {
+  it('says nothing moving from Deny to Inherit, where the parent stays not Allow', async () => {
+    // Mutation: the announcement fires on any override change.
+    const user = userEvent.setup();
+    const { container } = renderGrid({ mode: 'override', value: SUB, deny: MUTE_MEMBERS });
+    await user.click(
+      within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Inherit' })
+    );
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('says it stays set moving Allow to Deny', async () => {
+    // Mutation: Deny is not treated as leaving Allow.
+    const user = userEvent.setup();
+    const { container } = renderGrid({ mode: 'override', value: MUTE_MEMBERS | SUB });
+    await user.click(within(rowOf(container, 'Mute Members')).getByRole('radio', { name: 'Deny' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Mute any rank stays set but has no effect while Mute Members isn't set to Allow."
+    );
+  });
+});
 
 describe.each(['role', 'override'] as const)(
   'PermissionGrid any-rank invalid marking (%s mode)',
@@ -464,19 +689,19 @@ describe.each(['role', 'override'] as const)(
     it('marks a mounted sub-switch and the row, and not the parent control', () => {
       // Mutation: anyRankInvalid is not passed to the switch, or the row ignores it.
       const { container } = renderGrid({ mode, value: MUTE_MEMBERS, invalidBits: SUB });
-      expect(querySub()).toHaveAttribute('aria-invalid', 'true');
+      expect(getSub()).toHaveAttribute('aria-invalid', 'true');
       const row = rowOf(container, 'Mute Members');
       expect(row).toHaveClass('invalid');
       expect(parentControl(row, mode)).not.toHaveAttribute('aria-invalid');
     });
 
-    it('marks the parent control when the sub-switch is not mounted', () => {
-      // Mutation: controlInvalid ignores `anyRankInvalid && !anyRankMounted`.
+    it('marks the switch, not the parent, with the parent off (the switch is mounted)', () => {
+      // Mutation: controlInvalid marks the parent whenever the sub-bit is named.
       const { container } = renderGrid({ mode, value: 0n, invalidBits: SUB });
-      expect(querySub()).toBeNull();
+      expect(getSub()).toHaveAttribute('aria-invalid', 'true');
       const row = rowOf(container, 'Mute Members');
       expect(row).toHaveClass('invalid');
-      expect(parentControl(row, mode)).toHaveAttribute('aria-invalid', 'true');
+      expect(parentControl(row, mode)).not.toHaveAttribute('aria-invalid');
     });
 
     it('marks the parent control when the capability is off', () => {
@@ -498,14 +723,20 @@ describe.each(['role', 'override'] as const)(
       const row = rowOf(container, 'Mute Members');
       expect(row).toHaveClass('invalid');
       expect(parentControl(row, mode)).toHaveAttribute('aria-invalid', 'true');
-      expect(querySub()).not.toHaveAttribute('aria-invalid');
+      expect(getSub()).not.toHaveAttribute('aria-invalid');
+    });
+
+    it('marks a non-editor switch too', () => {
+      // Mutation: invalid is dropped when the switch is disabled.
+      renderGrid({ mode, value: SUB, invalidBits: SUB, anyRankEditable: false });
+      expect(getSub()).toHaveAttribute('aria-invalid', 'true');
     });
 
     it('marks no row when nothing is named', () => {
       // Mutation: rows are marked invalid unconditionally.
       const { container } = renderGrid({ mode, value: MUTE_MEMBERS });
       expect(container.querySelector('.permission-row.invalid')).toBeNull();
-      expect(querySub()).not.toHaveAttribute('aria-invalid');
+      expect(getSub()).not.toHaveAttribute('aria-invalid');
     });
   }
 );
@@ -521,7 +752,7 @@ describe.each(['role', 'override'] as const)(
         value: MUTE_MEMBERS,
         disabled: true,
       });
-      const sub = querySub() as HTMLElement;
+      const sub = getSub();
       await user.click(sub);
       sub.focus();
       await user.keyboard(' ');

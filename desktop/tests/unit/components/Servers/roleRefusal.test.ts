@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { describeRoleRefusal } from '@/renderer/components/Servers/roleRefusal';
 import type { PermissionWriteFailure } from '@/renderer/stores/chat/permissionStore';
-import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
+import {
+  ANY_RANK_ADMIN_COPY,
+  ESCALATION_ERROR,
+} from '@/renderer/components/Permissions/anyRankRefusal';
 import {
   MOVE_MEMBERS,
   MOVE_MEMBERS_ANY_RANK,
@@ -24,6 +27,11 @@ const WITHOUT_PARENT = {
   sub_permission_without_parent: true,
   invalid_bits: String(MUTE_MEMBERS_ANY_RANK),
 };
+const ADMIN_ONLY = {
+  error: 'Only the server owner or an Administrator can change "any rank" permissions',
+  any_rank_requires_administrator: true,
+  invalid_bits: String(MUTE_MEMBERS_ANY_RANK),
+};
 const ESCALATION = { error: ESCALATION_ERROR };
 const FACTS = {
   newlyGranted: MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK,
@@ -31,17 +39,24 @@ const FACTS = {
 };
 
 describe('describeRoleRefusal', () => {
-  it('reads a 400 with the flag as a sub-permission without its parent, in the role', () => {
-    expect(describeRoleRefusal(refused(400, WITHOUT_PARENT), FACTS)).toEqual({
-      message:
-        'Mute any rank needs Mute Members in the same role. Turn on Mute Members, then save again.',
+  it('reads a 403 with the admin flag as our copy and marks the named any-rank rows', () => {
+    expect(describeRoleRefusal(refused(403, ADMIN_ONLY), FACTS)).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
       invalidBits: MUTE_MEMBERS_ANY_RANK,
     });
   });
 
-  it('returns null for a flagged 400 whose bits are unreadable', () => {
-    const body = { ...WITHOUT_PARENT, invalid_bits: '12x' };
-    expect(describeRoleRefusal(refused(400, body), FACTS)).toBeNull();
+  it('marks nothing for an admin 403 whose bits are unreadable, but still words it', () => {
+    const body = { ...ADMIN_ONLY, invalid_bits: '12x' };
+    expect(describeRoleRefusal(refused(403, body), FACTS)).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
+      invalidBits: 0n,
+    });
+  });
+
+  it('prefers the admin refusal over the escalation error', () => {
+    const body = { ...ADMIN_ONLY, error: ESCALATION_ERROR };
+    expect(describeRoleRefusal(refused(403, body), FACTS)?.message).toBe(ANY_RANK_ADMIN_COPY.save);
   });
 
   it('infers an escalation 403 from the newly granted bits and the viewer', () => {
@@ -66,7 +81,17 @@ describe('describeRoleRefusal', () => {
 
   it.each([
     ['400 without the flag', 400, { error: 'invalid role' }],
-    ['400 with the flag false', 400, { ...WITHOUT_PARENT, sub_permission_without_parent: false }],
+    ['400 with the removed without-parent body', 400, WITHOUT_PARENT],
+    [
+      '403 with the admin flag false',
+      403,
+      { ...ADMIN_ONLY, any_rank_requires_administrator: false },
+    ],
+    [
+      '403 with the admin flag as a string',
+      403,
+      { ...ADMIN_ONLY, any_rank_requires_administrator: 'true' },
+    ],
     [
       '400 with the flag as a string',
       400,

@@ -11,9 +11,18 @@ import { ANY_RANK_PERMISSIONS } from '@/renderer/utils/policy/permissions';
 export const ANY_RANK_API_BASE = 'http://localhost:8080';
 
 export const MUTE_ANY_RANK_ALLOW = '8590196736';
-export const REFUSAL_BAD_REQUEST_NO_PARENT = {
-  error: 'sub-permission needs its parent',
-  sub_permission_without_parent: true,
+/** The 403 for a non-Owner, non-Administrator changing bits 33-35 (Security#71). */
+export const ADMIN_SERVER_TEXT =
+  'Only the server owner or an Administrator can change "any rank" permissions';
+export const REFUSAL_ADMIN = {
+  error: ADMIN_SERVER_TEXT,
+  any_rank_requires_administrator: true,
+  invalid_bits: '34359738368',
+};
+/** The 403 the control plane sends when a non-administrator changes bits 33-35 (Security#71). */
+export const REFUSAL_ADMIN_ONLY = {
+  error: 'Only the server owner or an Administrator can change "any rank" permissions',
+  any_rank_requires_administrator: true,
   invalid_bits: '8589934592',
 };
 export const REFUSAL_ESCALATION = { error: 'Cannot grant permissions you do not have' };

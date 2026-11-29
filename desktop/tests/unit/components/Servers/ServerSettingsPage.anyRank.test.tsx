@@ -21,10 +21,12 @@ import {
 } from '../../../helpers/gatedRoute';
 import { stubGatedWrite, type RecordedWrite } from '../../../helpers/gatedWriteRoute';
 import {
+  ANY_RANK_ADMIN_COPY,
   ANY_RANK_STEP_UP_INTRO,
   ESCALATION_ERROR,
 } from '@/renderer/components/Permissions/anyRankRefusal';
 import {
+  ADMINISTRATOR,
   MANAGE_ROLES,
   MANAGE_ROLES_ASSIGN,
   MANAGE_SERVER,
@@ -56,6 +58,13 @@ const BIT_33 = '8589934592';
 const BIT_35 = '34359738368';
 /** Move Members (bit 20) plus Move any rank (bit 35). */
 const MOVE_AND_ANY_RANK = '34360786944';
+const ADMIN_SERVER_TEXT =
+  'Only the server owner or an Administrator can change "any rank" permissions';
+const ADMIN_BODY = {
+  error: ADMIN_SERVER_TEXT,
+  any_rank_requires_administrator: true,
+  invalid_bits: BIT_35,
+};
 const OLD_INTRO = 'This server asks you to verify before you save changes to this role.';
 
 const makeRole = (id: string, name: string, position: number, permissions: bigint): Role => ({
@@ -74,11 +83,18 @@ const makeRole = (id: string, name: string, position: number, permissions: bigin
   updated_at: '2025-01-01T00:00:00Z',
 });
 
+/** Whether the next `GET /roles` names the viewer the Owner (it replaces the stored role viewer). */
+let viewerIsOwner = true;
+
 /** What `GET /roles` answers; `capable` adds the `voice_any_rank` capability. */
 function serveRoles(roles: Role[], capable: boolean): void {
   mswServer.use(
     http.get(ROLES_URL, () =>
-      HttpResponse.json({ roles, ...(capable ? { capabilities: { voice_any_rank: true } } : {}) })
+      HttpResponse.json({
+        roles,
+        ...(viewerIsOwner ? { viewer: { kind: 'owner' } } : {}),
+        ...(capable ? { capabilities: { voice_any_rank: true } } : {}),
+      })
     )
   );
 }
@@ -97,7 +113,9 @@ function refusePatch(status: number, body: unknown): Array<Record<string, unknow
 
 const VIEWER_BASE = MANAGE_SERVER | MANAGE_ROLES | MANAGE_ROLES_ASSIGN | SEND_MESSAGES;
 
-function seed(viewer: bigint): void {
+/** `owner` is the Owner or an Administrator by rank; false is a delegated role manager. */
+function seed(viewer: bigint, owner = true): void {
+  viewerIsOwner = owner;
   resetAllStores();
   useAuthStore.getState().setAccessToken('mock-token');
   useServerStore.setState({ servers: [{ ...mockServer, allow_embedded_content: false }] });
@@ -106,7 +124,10 @@ function seed(viewer: bigint): void {
     fetchInvites: vi.fn().mockResolvedValue(undefined),
     createInvite: vi.fn().mockResolvedValue(null),
   });
-  usePermissionStore.setState({ serverPermissions: { 'server-1': viewer } });
+  usePermissionStore.setState({
+    serverPermissions: { 'server-1': viewer },
+    roleViewer: owner ? { 'server-1': { kind: 'owner' } } : {},
+  });
   useMemberStore.setState({ members: [], fetchMembers: vi.fn().mockResolvedValue(undefined) });
   wsHolder.current = createMockWsService();
   useUserStore.setState({ user: { id: 'acct-1' } as never });
@@ -180,6 +201,89 @@ describe('the saved bitfield', () => {
   });
 });
 
+describe('the editable gate (Security#71)', () => {
+  async function savedBodies(): Promise<Array<Record<string, unknown>>> {
+    const bodies: Array<Record<string, unknown>> = [];
+    mswServer.use(
+      http.patch(ROLE_URL, async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ role: makeRole('role-1', 'Moderator', 1, 0n) });
+      })
+    );
+    return bodies;
+  }
+
+  // Mutant: ServerSettingsPage stops passing `anyRankEditable`, or passes true.
+  it('disables the switch for a non-admin and a click changes nothing', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS, false);
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS)], true);
+    const bodies = await savedBodies();
+    await openRole();
+
+    const sub = sw('Move any rank');
+    expect(sub).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(sub);
+    expect(sub).toHaveAttribute('aria-checked', 'false');
+    await toggle('Send Messages');
+    await saveRole();
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(BigInt(bodies[0].permissions as string) & (7n << 33n)).toBe(0n);
+  });
+
+  // Mutant: the hook reads only the role viewer.
+  it('is editable for an Administrator who is not the Owner', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS | ADMINISTRATOR, false);
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS)], true);
+    await openRole();
+
+    expect(sw('Move any rank')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  // Mutant: the hook ignores the server's owner_id.
+  it('is editable for the server owner known only by owner_id', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS, false);
+    useServerStore.setState({
+      servers: [{ ...mockServer, owner_id: 'acct-1', allow_embedded_content: false }],
+    });
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS)], true);
+    await openRole();
+
+    expect(sw('Move any rank')).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  // Mutant: turning the parent off clears its flag again.
+  it('keeps the flag set when its parent is turned off, and a save never strips it', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK);
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK)], true);
+    const bodies = await savedBodies();
+    await openRole();
+
+    await toggle('Move Members');
+
+    expect(sw('Move any rank')).toHaveAttribute('aria-checked', 'true');
+    await saveRole();
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].permissions).toBe(BIT_35);
+  });
+
+  // Mutant: a non-admin's save drops the flag it could not change.
+  it('keeps a stored flag in the save of a non-admin', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK, false);
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK)], true);
+    const bodies = await savedBodies();
+    await openRole();
+
+    await toggle('Send Messages');
+    await saveRole();
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(BigInt(bodies[0].permissions as string) & MOVE_MEMBERS_ANY_RANK).toBe(
+      MOVE_MEMBERS_ANY_RANK
+    );
+  });
+});
+
 describe('the step-up intro (spec D6)', () => {
   const stubGate = (): RecordedWrite[] =>
     stubGatedWrite({ method: 'patch', url: ROLE_URL, first: MFA_REQUIRED });
@@ -238,6 +342,19 @@ describe('the step-up intro (spec D6)', () => {
     expect(within(open).queryByText(ANY_RANK_STEP_UP_INTRO)).not.toBeInTheDocument();
   });
 
+  // Mutant: re-enabling a parent counts the stored flag as newly granted.
+  it('keeps the existing intro when a parent is re-enabled over a set flag', async () => {
+    seed(VIEWER_BASE | MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK);
+    serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS_ANY_RANK)], true);
+    stubGate();
+    await openRole();
+    await toggle('Move Members');
+
+    const open = await saveUntilDialog();
+
+    expect(within(open).queryByText(ANY_RANK_STEP_UP_INTRO)).not.toBeInTheDocument();
+  });
+
   // Mutant: the re-send rebuilds the request from the form instead of re-sending the frozen one.
   it('re-sends the frozen payload with the typed code, and the intro holds for the dialog', async () => {
     seed(VIEWER_BASE | MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK);
@@ -258,13 +375,7 @@ describe('the step-up intro (spec D6)', () => {
 });
 
 describe('a typed refusal of a role save (spec §3.3)', () => {
-  const WITHOUT_PARENT_BODY = {
-    error: 'sub-permission requires its parent',
-    sub_permission_without_parent: true,
-    invalid_bits: BIT_35,
-  };
-  const WITHOUT_PARENT_TEXT =
-    'Move any rank needs Move Members in the same role. Turn on Move Members, then save again.';
+  const ADMIN_TEXT = ANY_RANK_ADMIN_COPY.save;
 
   /** Opens Moderator (Move Members stored) and turns "Move any rank" on. */
   async function openAndGrantAnyRank(viewer: bigint) {
@@ -276,15 +387,16 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
   }
 
   // Mutant: `describeRoleRefusal` ignores the flag, so the sentence, the marking or the focus goes.
-  it('words a without-parent 400, marks its switch and moves focus to it', async () => {
+  it('words an admin-only 403 with our copy, marks its switch and moves focus to it', async () => {
     await openAndGrantAnyRank(VIEWER_BASE | MOVE_MEMBERS);
-    const bodies = refusePatch(400, WITHOUT_PARENT_BODY);
+    const bodies = refusePatch(403, ADMIN_BODY);
     await openRole();
     await toggle('Move any rank');
 
     await saveRole();
 
-    expect(await screen.findByText(WITHOUT_PARENT_TEXT)).toBeInTheDocument();
+    expect(await screen.findByText(ADMIN_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(ADMIN_SERVER_TEXT)).not.toBeInTheDocument();
     expect(bodies).toHaveLength(1);
     expect(sw('Move any rank')).toHaveAttribute('aria-invalid', 'true');
     expect(markedSwitches()).toHaveLength(1);
@@ -349,16 +461,22 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
     ['a 409', 409, { error: 'Role was changed' }, 'Role was changed'],
     ['a 500 with no body', 500, {}, 'Failed to save role'],
     [
-      'a 400 whose error string only looks like the flag',
-      400,
-      { error: 'sub_permission_without_parent', invalid_bits: BIT_35 },
-      'sub_permission_without_parent',
+      'a 403 whose error string only looks like the flag',
+      403,
+      { error: 'any_rank_requires_administrator', invalid_bits: BIT_35 },
+      'any_rank_requires_administrator',
     ],
     [
-      'a flagged 400 whose bits name no any-rank bit',
+      'a 403 whose flag is a string',
+      403,
+      { error: 'Bad flag', any_rank_requires_administrator: 'true', invalid_bits: BIT_35 },
+      'Bad flag',
+    ],
+    [
+      'the removed without-parent 400',
       400,
-      { error: 'Bad bits', sub_permission_without_parent: true, invalid_bits: '12x' },
-      'Bad bits',
+      { error: 'Needs parent', sub_permission_without_parent: true, invalid_bits: BIT_35 },
+      'Needs parent',
     ],
   ])('keeps the existing copy and marks nothing for %s', async (_name, status, body, text) => {
     await openAndGrantAnyRank(VIEWER_BASE | MOVE_MEMBERS);
@@ -375,7 +493,7 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
   // Mutant: `handlePermChange` stops clearing the marking.
   it('clears the marking on the next permission edit', async () => {
     await openAndGrantAnyRank(VIEWER_BASE | MOVE_MEMBERS);
-    refusePatch(400, WITHOUT_PARENT_BODY);
+    refusePatch(403, ADMIN_BODY);
     await openRole();
     await toggle('Move any rank');
     await saveRole();
@@ -389,7 +507,7 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
   // Mutant: `handleSelectRole` stops clearing, or the marking is not scoped to the role it refused.
   it('clears the marking on selecting another role, and it does not return', async () => {
     await openAndGrantAnyRank(VIEWER_BASE | MOVE_MEMBERS);
-    refusePatch(400, WITHOUT_PARENT_BODY);
+    refusePatch(403, ADMIN_BODY);
     await openRole();
     await toggle('Move any rank');
     await saveRole();
@@ -398,7 +516,7 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
     await userEvent.click(screen.getByText('Admin').closest('button')!);
     await waitFor(() => expect(screen.getByLabelText('Role Name')).toHaveValue('Admin'));
     expect(markedSwitches()).toHaveLength(0);
-    expect(screen.queryByText(WITHOUT_PARENT_TEXT)).not.toBeInTheDocument();
+    expect(screen.queryByText(ADMIN_TEXT)).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByText('Moderator').closest('button')!);
     await waitFor(() => expect(screen.getByLabelText('Role Name')).toHaveValue('Moderator'));
@@ -411,19 +529,14 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
     serveRoles([makeRole('role-1', 'Moderator', 1, MOVE_MEMBERS)], true);
     mswServer.use(
       http.post(ROLES_URL, () =>
-        HttpResponse.json(
-          { error: 'x', sub_permission_without_parent: true, invalid_bits: BIT_33 },
-          { status: 400 }
-        )
+        HttpResponse.json({ ...ADMIN_BODY, invalid_bits: BIT_33 }, { status: 403 })
       )
     );
     await openRole();
 
     await userEvent.click(screen.getByText('+ Create Role'));
 
-    await screen.findByText(
-      'Mute any rank needs Mute Members in the same role. Turn on Mute Members, then save again.'
-    );
+    await screen.findByText(ADMIN_TEXT);
     expect(markedSwitches()).toHaveLength(0);
   });
 });

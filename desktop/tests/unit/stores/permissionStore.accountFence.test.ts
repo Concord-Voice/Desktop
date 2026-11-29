@@ -227,7 +227,7 @@ describe('permission store continuations are fenced to the account that started 
     useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
     g.open();
 
-    expect(await pending).toBe(false);
+    expect(await pending).toEqual({ ok: false, kind: 'network' });
     expect(useChannelStore.getState().channels[0].sync_permissions).toBe(false);
     expect(usePermissionStore.getState().channelOverrides['channel-1']).toBeUndefined();
   });

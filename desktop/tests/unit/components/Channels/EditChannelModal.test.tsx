@@ -8,6 +8,7 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { mockChannel, mockServer, mockUser } from '../../../mocks/fixtures';
 import { deferred } from '../../../helpers/deferred';
 import { Permissions } from '@/renderer/utils/policy/permissions';
+import { ANY_RANK_ADMIN_COPY } from '@/renderer/components/Permissions/anyRankRefusal';
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: vi.fn(),
@@ -156,6 +157,41 @@ describe('EditChannelModal', () => {
     await waitFor(() => {
       expect(screen.getByText('Not allowed')).toBeInTheDocument();
     });
+  });
+
+  it('shows the move copy, not the server text, for a PATCH refused over "any rank"', async () => {
+    // Mutation: the PATCH error path throws data.error instead of the admin refusal copy.
+    mockedApiFetch.mockResolvedValue({
+      ok: false,
+      json: async () => ({
+        error: 'Only the server owner or an Administrator can change "any rank" permissions',
+        any_rank_requires_administrator: true,
+        invalid_bits: '8589934592',
+      }),
+    } as Response);
+
+    render(
+      <EditChannelModal
+        isOpen={true}
+        channel={mockChannel}
+        onClose={mockOnClose}
+        onSuccess={mockOnSuccess}
+      />
+    );
+
+    fireEvent.change(screen.getByDisplayValue('general'), {
+      target: { value: 'new-name' },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Changes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(ANY_RANK_ADMIN_COPY.move)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/server owner/)).not.toBeInTheDocument();
+    expect(mockOnSuccess).not.toHaveBeenCalled();
   });
 
   it('ignores a held save after the same channel is closed and reopened', async () => {

@@ -14,7 +14,8 @@ import {
   ANY_RANK_API_BASE,
   ANY_RANK_INTRO,
   MUTE_ANY_RANK_ALLOW,
-  REFUSAL_BAD_REQUEST_NO_PARENT,
+  ADMIN_SERVER_TEXT,
+  REFUSAL_ADMIN,
   REFUSAL_ESCALATION,
   listBody,
   roleOverride,
@@ -93,6 +94,8 @@ describe('CategorySettingsModal any rank', () => {
       fetchRoles: vi.fn().mockResolvedValue(true),
       serverRoles: { 'server-1': [role] },
       serverPermissions: { 'server-1': MANAGE_CHANNELS | MUTE_MEMBERS },
+      // The Owner may change "any rank" without holding bit 62 (Security#71).
+      roleViewer: { 'server-1': { kind: 'owner' } },
     });
     stubStepUpRead();
   });
@@ -138,20 +141,46 @@ describe('CategorySettingsModal any rank', () => {
     });
   });
 
-  it('never carries bit 33 in deny', async () => {
-    // Mutation: a deny path sets or keeps the any-rank bit.
-    stubList(
-      ROUTE,
-      listBody([roleOverride('cat-1', MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
-    );
+  it.each(['Deny', 'Inherit'] as const)(
+    'keeps bit 33 in allow and never in deny when Mute Members goes to %s',
+    async (option) => {
+      // Mutation: the grid clears the sub-bit when its parent leaves Allow, or a deny path sets it.
+      stubList(
+        ROUTE,
+        listBody([roleOverride('cat-1', MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
+      );
+      const bodies = stubPutRoute(ROUTE);
+      renderModal();
+      await ready();
+      await userEvent.click(muteRadio(option));
+      await userEvent.click(pageSave());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0].allow).toBe(MUTE_MEMBERS_ANY_RANK.toString());
+      expect(BigInt(bodies[0].deny as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
+    }
+  );
+
+  it('disables the switch for a non-admin and a click changes nothing', async () => {
+    // Mutation: CategorySettingsModal passes anyRankEditable={true}.
+    usePermissionStore.setState({
+      roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } as never },
+    });
+    stubList(ROUTE, listBody([roleOverride('cat-1', MUTE_MEMBERS)], MASK, CAPS));
     const bodies = stubPutRoute(ROUTE);
     renderModal();
     await ready();
-    await userEvent.click(muteRadio('Deny'));
+    const sub = screen.getByRole('switch', { name: SUB_NAME });
+    expect(sub).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(sub);
+    expect(sub).toHaveAttribute('aria-checked', 'false');
+    await userEvent.click(
+      within(screen.getByRole('radiogroup', { name: 'Speak' })).getByRole('radio', {
+        name: 'Allow',
+      })
+    );
     await userEvent.click(pageSave());
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(BigInt(bodies[0].allow as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
-    expect(BigInt(bodies[0].deny as string) & MUTE_MEMBERS_ANY_RANK).toBe(0n);
+    expect(BigInt(bodies[0].allow as string) & (7n << 33n)).toBe(0n);
   });
 
   describe('typed refusals', () => {
@@ -161,15 +190,20 @@ describe('CategorySettingsModal any rank', () => {
       await userEvent.click(pageSave());
     };
 
-    it('marks the sub-switch for a without-parent 400 and focuses it', async () => {
+    it('words an admin-only 403 with our copy, marks the sub-switch and focuses it', async () => {
       // Mutation: the focus selector drops its `[role="switch"][aria-invalid="true"]` half.
       stubList(ROUTE, listBody([roleOverride('cat-1', MUTE_MEMBERS)], MASK, CAPS));
-      stubPutRoute(ROUTE, { status: 400, body: REFUSAL_BAD_REQUEST_NO_PARENT });
+      stubPutRoute(ROUTE, {
+        status: 403,
+        body: { ...REFUSAL_ADMIN, invalid_bits: String(MUTE_MEMBERS_ANY_RANK) },
+      });
       renderModal();
       await turnOnSubSwitch();
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        'Mute any rank needs Mute Members in the same override.'
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        'Only the Owner or an Administrator can change "any rank". Reload and try again.'
       );
+      expect(alert).not.toHaveTextContent(ADMIN_SERVER_TEXT);
       const sub = screen.getByRole('switch', { name: SUB_NAME });
       expect(sub).toHaveAttribute('aria-invalid', 'true');
       expect(sub).toHaveFocus();

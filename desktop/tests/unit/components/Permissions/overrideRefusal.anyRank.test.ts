@@ -1,5 +1,6 @@
 // Voice "any rank" refusals in the override editor (voice-any-rank spec §3.3, D8).
 import { describe, expect, it } from 'vitest';
+import { ANY_RANK_ADMIN_COPY } from '@/renderer/components/Permissions/anyRankRefusal';
 import {
   OVERRIDE_REFUSAL_COPY,
   describeOverrideRefusal,
@@ -30,34 +31,37 @@ const save = (
   viewerPermissions: bigint | undefined
 ): OverrideSaveContext => ({ newlyGranted, viewerPermissions });
 
-describe('describeOverrideRefusal: sub_permission_without_parent', () => {
-  const withoutParent = (bits: unknown) =>
-    refused(400, {
-      error: 'sub-permission needs its parent',
-      sub_permission_without_parent: true,
+describe('describeOverrideRefusal: any_rank_requires_administrator', () => {
+  const adminOnly = (bits: unknown, status = 403) =>
+    refused(status, {
+      error: 'Only the server owner or an Administrator can change "any rank" permissions',
+      any_rank_requires_administrator: true,
       invalid_bits: bits,
     });
 
-  it('explains the missing parent and marks the any-rank bit', () => {
-    const result = describeOverrideRefusal(withoutParent(MUTE_MEMBERS_ANY_RANK.toString()), 'save');
-    expect(result.message).toBe(
-      'Mute any rank needs Mute Members in the same override. Turn on Mute Members, then save again.'
-    );
-    expect(result.invalidBits).toBe(MUTE_MEMBERS_ANY_RANK);
+  it('shows the save copy and marks the named any-rank bit', () => {
+    expect(describeOverrideRefusal(adminOnly(MUTE_MEMBERS_ANY_RANK.toString()), 'save')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
+      invalidBits: MUTE_MEMBERS_ANY_RANK,
+    });
   });
 
-  it('names several bits together', () => {
+  it('shows the delete copy and marks the union of the rows', () => {
     const bits = MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK;
-    const result = describeOverrideRefusal(withoutParent(bits.toString()), 'save');
-    expect(result.message).toBe(
-      'Mute any rank and Deafen any rank need Mute Members and Deafen Members in the same override. Turn them on, then save again.'
-    );
-    expect(result.invalidBits).toBe(bits);
+    expect(describeOverrideRefusal(adminOnly(bits.toString()), 'delete')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.delete,
+      invalidBits: bits,
+    });
+  });
+
+  it('never shows the body error text', () => {
+    const result = describeOverrideRefusal(adminOnly('34359738368'), 'save');
+    expect(result.message).not.toContain('server owner');
   });
 
   it('marks only the any-rank bits of a mixed invalid_bits', () => {
     const result = describeOverrideRefusal(
-      withoutParent((MUTE_MEMBERS_ANY_RANK | SEND_MESSAGES).toString()),
+      adminOnly((MUTE_MEMBERS_ANY_RANK | SEND_MESSAGES).toString()),
       'save'
     );
     expect(result.invalidBits).toBe(MUTE_MEMBERS_ANY_RANK);
@@ -69,9 +73,45 @@ describe('describeOverrideRefusal: sub_permission_without_parent', () => {
     ['numeric', 8589934592],
     ['zero', '0'],
     ['no any-rank bit', SEND_MESSAGES.toString()],
-  ])('falls back to the unnamed copy and marks nothing for %s invalid_bits', (_l, bits) => {
-    expect(describeOverrideRefusal(withoutParent(bits), 'save')).toEqual({
-      message: OVERRIDE_REFUSAL_COPY.invalidUnnamed,
+  ])('still shows the copy and marks nothing for %s invalid_bits', (_l, bits) => {
+    expect(describeOverrideRefusal(adminOnly(bits), 'save')).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
+      invalidBits: 0n,
+    });
+  });
+
+  it('is checked before the escalation, forbidden and invalid-bits branches', () => {
+    const both = refused(400, {
+      any_rank_requires_administrator: true,
+      invalid_override_bits: true,
+      invalid_bits: SEND_MESSAGES.toString(),
+    });
+    expect(describeOverrideRefusal(both, 'save').message).toBe(ANY_RANK_ADMIN_COPY.save);
+  });
+
+  it('needs the flag to be exactly true', () => {
+    const result = describeOverrideRefusal(
+      refused(403, { any_rank_requires_administrator: 'true', error: 'nope' }),
+      'save'
+    );
+    expect(result).toEqual({ message: OVERRIDE_REFUSAL_COPY.forbidden });
+  });
+
+  it('no longer explains a sub_permission_without_parent 400', () => {
+    const result = describeOverrideRefusal(
+      refused(400, {
+        error: 'sub-permission needs its parent',
+        sub_permission_without_parent: true,
+        invalid_bits: MUTE_MEMBERS_ANY_RANK.toString(),
+      }),
+      'save'
+    );
+    expect(result).toEqual({ message: OVERRIDE_REFUSAL_COPY.saveRetry });
+  });
+
+  it('keeps the retry copy for a transport failure', () => {
+    expect(describeOverrideRefusal({ ok: false, kind: 'network' }, 'delete')).toEqual({
+      message: OVERRIDE_REFUSAL_COPY.deleteRetry,
     });
   });
 });

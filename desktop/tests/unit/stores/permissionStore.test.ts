@@ -749,7 +749,7 @@ describe('permissionStore', () => {
       expect(result).toBe(false);
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network failure on a network error', async () => {
       server.use(
         http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
           return HttpResponse.error();
@@ -788,7 +788,7 @@ describe('permissionStore', () => {
       expect(result).toBe(false);
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network failure on a network error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
           return HttpResponse.error();
@@ -1334,7 +1334,7 @@ describe('permissionStore', () => {
   // ── setCategorySync ───────────────────────────────────────────────────
 
   describe('setCategorySync', () => {
-    it('sends sync request and returns true', async () => {
+    it('sends sync request and returns ok', async () => {
       let capturedBody: Record<string, unknown> | null = null;
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, async ({ request }) => {
@@ -1344,7 +1344,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(capturedBody).toEqual({ sync_permissions: true });
     });
 
@@ -1358,19 +1358,24 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', false);
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(capturedBody).toEqual({ sync_permissions: false });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
+      const refusal = {
+        error: 'Only the server owner or an Administrator can change "any rank" permissions',
+        any_rank_requires_administrator: true,
+        invalid_bits: '34359738368',
+      };
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, () => {
-          return HttpResponse.json({ error: 'Forbidden' }, { status: 403 });
+          return HttpResponse.json(refusal, { status: 403 });
         })
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(false);
+      expect(result).toMatchObject({ ok: false, kind: 'refused', status: 403, body: refusal });
     });
 
     // #3406 review, round 8: the result is recorded by the store, because the
@@ -1438,7 +1443,7 @@ describe('permissionStore', () => {
       });
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network failure on a network error', async () => {
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, () => {
           return HttpResponse.error();
@@ -1446,7 +1451,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
