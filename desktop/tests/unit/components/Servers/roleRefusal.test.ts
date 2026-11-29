@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ASSIGN_RANK_ERROR,
   ASSIGN_REFUSAL_COPY,
+  UNASSIGN_RANK_ERROR,
   describeAssignRefusal,
   describeRoleRefusal,
 } from '@/renderer/components/Servers/roleRefusal';
@@ -132,14 +134,47 @@ describe('describeAssignRefusal', () => {
     'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.';
   const ADD_COPY = "Couldn't add the role. Try again.";
   const REMOVE_COPY = "Couldn't remove the role. Try again.";
+  const ASSIGN_RANK_COPY = 'You can only give someone a role ranked below your own highest role.';
+  const UNASSIGN_RANK_COPY = 'You can only remove a role ranked below your own highest role.';
   const SERVER_TEXT = 'Server-side secret wording';
+  // The control plane's exact texts (rbac/handlers.go), pinned here so a drift in either is caught.
+  const ASSIGN_RANK = { error: 'Cannot assign a role with equal or higher position than your own' };
+  const UNASSIGN_RANK = {
+    error: 'Cannot unassign a role with equal or higher position than your own',
+  };
 
-  it('pins the copy', () => {
+  it('pins the copy and the server rank texts', () => {
     expect(ASSIGN_REFUSAL_COPY).toEqual({
       escalation: ESCALATION_COPY,
+      assignRank: ASSIGN_RANK_COPY,
+      unassignRank: UNASSIGN_RANK_COPY,
       assign: ADD_COPY,
       unassign: REMOVE_COPY,
     });
+    expect(ASSIGN_RANK_ERROR).toBe(ASSIGN_RANK.error);
+    expect(UNASSIGN_RANK_ERROR).toBe(UNASSIGN_RANK.error);
+  });
+
+  // Mutant: a rank branch removed, its op check dropped, or the two texts swapped.
+  it.each<[string, PermissionWriteFailure, 'assign' | 'unassign', string]>([
+    ['the assign rank refusal on assign', refused(403, ASSIGN_RANK), 'assign', ASSIGN_RANK_COPY],
+    [
+      'the unassign rank refusal on unassign',
+      refused(403, UNASSIGN_RANK),
+      'unassign',
+      UNASSIGN_RANK_COPY,
+    ],
+    ['the assign rank text on unassign', refused(403, ASSIGN_RANK), 'unassign', REMOVE_COPY],
+    ['the unassign rank text on assign', refused(403, UNASSIGN_RANK), 'assign', ADD_COPY],
+    ['the assign rank text on a 404', refused(404, ASSIGN_RANK), 'assign', ADD_COPY],
+    [
+      'a near miss of the rank text',
+      refused(403, { error: `${ASSIGN_RANK.error}.` }),
+      'assign',
+      ADD_COPY,
+    ],
+  ])('words %s', (_name, failure, op, expected) => {
+    expect(describeAssignRefusal(failure, op)).toBe(expected);
   });
 
   // Mutant: the escalation branch removed, or the op check dropped.
