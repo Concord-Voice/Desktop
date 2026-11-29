@@ -166,12 +166,11 @@ describe('channelCatalog', () => {
     expect(byKey('DEAFEN_MEMBERS')?.description).toContain('session deafen only');
   });
 
-  it('marks Manage Channel, Manage Permissions and Manage All Messages dangerous, and no other row', () => {
+  // Bits 3, 14 and 30 are masked at use but never step up when granted (SH#452 D-P13).
+  it('marks no channel row dangerous', () => {
     const rows = channelCatalog('voice', VOICE_CHANNEL_OVERRIDABLE).flatMap((g) => g.permissions);
     const marked = new Set(rows.filter((p) => p.dangerous).map((p) => p.key));
-    expect(marked).toEqual(
-      new Set(['MANAGE_CHANNELS', 'MANAGE_CHANNEL_PERMISSIONS', 'MANAGE_ALL_MESSAGES'])
-    );
+    expect(marked).toEqual(new Set());
   });
 
   it('drops a group whose rows the advertised mask all removes', () => {
@@ -236,14 +235,14 @@ describe('categoryCatalog', () => {
 });
 
 describe('role catalog', () => {
-  it('carries Manage Permissions right after Manage Channels, marked dangerous', () => {
+  it('carries Manage Permissions right after Manage Channels, with no MFA note', () => {
     const general = PERMISSION_CATEGORIES[0].permissions.map((p) => p.key);
     const at = general.indexOf('MANAGE_CHANNELS');
     expect(general[at + 1]).toBe('MANAGE_CHANNEL_PERMISSIONS');
     const row = PERMISSION_CATEGORIES[0].permissions[at + 1];
     expect(row.label).toBe('Manage Permissions');
     expect(row.description).toBe('Change channel and category permission overrides');
-    expect(row.dangerous).toBe(true);
+    expect(row.dangerous).toBeUndefined();
   });
 });
 

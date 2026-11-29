@@ -12,7 +12,6 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid.css', () => ({}));
 import PermissionGrid from '@/renderer/components/Permissions/PermissionGrid';
 import {
   ADMINISTRATOR,
-  MANAGE_CHANNEL_PERMISSIONS,
   MANAGE_CRYPTO_ROTATION,
   MANAGE_DEV_RESOURCES,
   PERMISSION_CATEGORIES,
@@ -20,11 +19,10 @@ import {
 
 const SENTENCE = 'Turning this on needs MFA confirmation on servers that enforce MFA.';
 
-// The X9 set plus Manage Permissions (#326), written out rather than read from
-// the flag under test.
+// The X9 set, written out rather than read from the flag under test. Manage
+// Permissions (#326) is not in it: the server never steps up a bit-30 grant.
 const DANGEROUS = [
   { label: 'Administrator', bit: ADMINISTRATOR },
-  { label: 'Manage Permissions', bit: MANAGE_CHANNEL_PERMISSIONS },
   { label: 'Manage Developer Resources', bit: MANAGE_DEV_RESOURCES },
   { label: 'Manage E2EE Keys', bit: MANAGE_CRYPTO_ROTATION },
 ];
@@ -65,14 +63,14 @@ function renderGrid(mode: 'role' | 'override', extra: { value?: bigint; disabled
 describe.each(['role', 'override'] as const)(
   'PermissionGrid dangerous marking (%s mode)',
   (mode) => {
-    it('the marked set is exactly the four dangerous bits', () => {
+    it('the marked set is exactly the three dangerous bits', () => {
       // Mutation: drop `dangerous: true` from, or add it to, any PERMISSION_CATEGORIES entry.
       const { container } = renderGrid(mode);
       const marked = Array.from(container.querySelectorAll('.permission-row'))
         .filter((r) => r.querySelector('.permission-mfa-note') !== null)
         .map((r) => r.querySelector('.permission-label')?.textContent);
       expect(marked.sort()).toEqual([...DANGEROUS_LABELS].sort());
-      expect(screen.getAllByText(SENTENCE)).toHaveLength(4);
+      expect(screen.getAllByText(SENTENCE)).toHaveLength(3);
     });
 
     it.each(DANGEROUS)('$label says the sentence next to a decorative glyph', ({ label }) => {
@@ -149,10 +147,10 @@ describe.each(['role', 'override'] as const)(
     it('says it whether or not the bit is on, and while the grid is disabled', () => {
       // Mutation: the note is rendered only for an unset bit, or only for an enabled grid.
       const on = renderGrid(mode, { value: ADMINISTRATOR });
-      expect(screen.getAllByText(SENTENCE)).toHaveLength(4);
+      expect(screen.getAllByText(SENTENCE)).toHaveLength(3);
       on.unmount();
       renderGrid(mode, { disabled: true });
-      expect(screen.getAllByText(SENTENCE)).toHaveLength(4);
+      expect(screen.getAllByText(SENTENCE)).toHaveLength(3);
     });
   }
 );
@@ -167,8 +165,8 @@ describe('PermissionGrid dangerous marking ids', () => {
       </>
     );
     const ids = Array.from(container.querySelectorAll('.permission-mfa-note')).map((n) => n.id);
-    expect(ids).toHaveLength(8);
-    expect(new Set(ids).size).toBe(8);
+    expect(ids).toHaveLength(6);
+    expect(new Set(ids).size).toBe(6);
     // Each switch resolves to the note inside its own grid.
     const grids = container.querySelectorAll('.permission-grid');
     for (const grid of Array.from(grids)) {
