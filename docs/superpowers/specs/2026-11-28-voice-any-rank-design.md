@@ -1,6 +1,6 @@
 # Voice "any rank" sub-permissions — Desktop Spec (voice-any-rank)
 
-- **Status:** Phase 2 spec, awaiting the plan gate.
+- **Status:** Approved; amended 2026-11-28 for the Security#71 contract change (plan T10).
 - **Tracker:** https://github.com/Concord-Voice/Security/issues/71. Its final spec defines every server contract below.
 - **Base:** branch `feature/voice-any-rank`, stacked on `feature/326-channel-scoped-override-editor` at `57e916e` (PR #327). Rebase if #327 changes before it merges.
 - **Server half:** three Self-Hosted PRs, stacked on https://github.com/Concord-Voice/Self-Hosted/issues/452. None exists yet, so every feature here is gated on a capability the current server does not send, and the tests mock the API.
@@ -31,7 +31,7 @@ Three new bits, each the "any rank" reach of a voice control:
 - Without the sub-bit, Mute, Deafen, Move and Disconnect reach members of equal or lower rank. With it, they reach anyone, the Owner included. Kick, ban and timeout do not change.
 - The bits are voice-only. The voice set becomes `61698210312` and the category set `61698211336`. The text set (`1296104456`) does not change.
 - **The flag model (amended 2026-11-28, Security#71 contract change).** A sub-bit is a flag, set or not set, and only the Owner or an Administrator (bit 62) changes it, on or off, on any role or override. The parent is a separate switch, held by whoever may edit the role or override; it only decides whether a set flag has any effect. Turning the parent off or on never changes the flag. Deleting a role, channel or category deletes its flags with it, and a channel type change across the voice boundary strips them, both without the gate. An override `deny` of a sub-bit gets a typed 400 (`sub_permission_deny`). The `sub_permission_without_parent` 400 no longer exists.
-- Anyone else gets 403 `{"error": "...", "any_rank_requires_administrator": true, "invalid_bits": "<decimal>"}` when they change a flag in a role or override save (a stale re-send included), delete an override row that carries one, or enable sync or move a channel into a synced category where that would change a flag. On a delete or a cascade, `invalid_bits` is the union over the affected rows.
+- Anyone else gets 403 `{"error": "...", "any_rank_requires_administrator": true, "invalid_bits": "<decimal>"}` when they change a flag in a role or override save (a stale re-send included), delete an override row that carries one, or enable sync (directly, or by an Edit Channel move or drag reorder) where that would delete an unsynced channel's own rows that carry a flag. On a delete or a cascade, `invalid_bits` is the union over the affected rows. A synced channel follows its category: copying a category's rows onto synced channels is not a flag change, so category saves and deletes never get this 403 because of their children, moving an already synced channel never does, and copies never prompt for MFA. Turning sync off keeps the copied rows, flags included, as the channel's own.
 - Newly setting a flag asks for an MFA step-up on servers that enforce MFA, through the existing grant gate, whether its parent is on or off. Turning a parent on or off never does, and neither does using one.
 - Capabilities: `capabilities.voice_any_rank` on both override list GETs and on `GET /servers/{id}/roles`; `capabilities.effective_permissions` on both override list GETs.
 - Effective values: `GET /channels/{id}/overrides/effective` and `GET /categories/{id}/overrides/effective`, with `target_type` and `target_id` query parameters. The response carries `without_override`, `with_override` (decimal strings) and `overrides_ignored`. They are authorized like the matching list GET.
@@ -49,7 +49,7 @@ Three new bits, each the "any rank" reach of a voice control:
 
 - Control: a small switch (`role="switch"`, 28x16, a size variant of `.permission-toggle`). Label "Mute any rank" (and so on). Helper "Also act on members ranked above them, including the Owner." In the override editor the helper adds "Off follows the role; it never denies." Then the existing `MFA_NOTE` line.
 - Off clears the sub-bit from `allow`. It never sets `deny`. In override mode the flag lives only in `allow`, whatever the parent's state.
-- The parent never touches the flag, in either direction and in either mode, and a save never strips bits 33-35, even outside the accepted mask (D18).
+- The parent never touches the flag, in either direction and in either mode, and a save never strips bits 33-35 from `allow`, even outside the accepted mask (D18).
 - The switch is operable when the viewer is the Owner or an Administrator, with the parent in any state. Otherwise it is `aria-disabled`, stays focusable, and shows its state. Notes under the helper, linked by `aria-describedby` in this order:
   - Not editable: "Only the Owner or an Administrator can change this."
   - Parent off (role), flag set: "Move any rank is set. It takes effect when Move Members is on." Flag unset: "Takes effect only while Move Members is on."
@@ -110,7 +110,7 @@ One sentence on what happened, one on what to do.
 | D15 | No Revoke Temporary Access output. | Desktop has no revoke UI. Add the field with one. |
 | D16 | The role editor keeps its current load path. | It already preserves unknown bits on re-save (the payload is the loaded value with only clicked bits changed). |
 | D17 | `hooks/messaging/useAnyRankEditable.ts` decides who may operate the switch: `roleViewer` kind `owner`, the server's `owner_id` equal to the signed-in user, or bit 62 in `serverPermissions`. Every editor passes its answer to the grid as `anyRankEditable`. | One rule for three hosts. It is UX only; the server re-authorizes every write. |
-| D18 | Bits 33-35 are never stripped on save and never count as stale. | Stripping them would be a change to the flag, which only the Owner or an Administrator may make. |
+| D18 | Bits 33-35 in `allow` are never stripped on save and never count as stale. In `deny` they are invalid, so they are dropped. | Stripping them from `allow` would be a change to the flag, which only the Owner or an Administrator may make; the server refuses them in `deny`. |
 | D19 | For anyone else, "Remove overrides for …" is disabled on a target whose stored `allow` or `deny` carries bits 33-35, with the delete copy as its note. Role delete stays ungated. | The server refuses that delete. Deleting a role removes its scope rather than clearing a flag. |
 | D20 | A channel drag reorder awaits its response; a refusal or a network error re-reads the list. | Before this, a refused reorder left the optimistic order on screen until the next read. |
 

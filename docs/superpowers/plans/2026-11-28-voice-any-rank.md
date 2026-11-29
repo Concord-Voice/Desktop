@@ -83,7 +83,7 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 
 ## T10 — Security#71 contract change (2026-11-28, after the PR opened)
 
-The server changed the model before shipping: any rank is a flag only the Owner or an Administrator sets or clears, and the parent only decides whether a set flag takes effect. Spec §2, §3.1, §3.3, D4, D6 and D17-D20 carry the new rules; T3's clearing and expand steps (items 3 and 4) are superseded.
+The server changed the model before shipping: any rank is a flag only the Owner or an Administrator sets or clears, and the parent only decides whether a set flag takes effect. Spec §2, §3.1, §3.3, D4, D6 and D17-D20 carry the new rules; T3's mount rule, clearing, expand and their tests (items 2-5), and the `sub_permission_without_parent` refusals in T4 item 3 and T5 item 2, are superseded.
 
 1. `PermissionGrid`: remove the auto-clear in both modes; always show the switch with the capability; `anyRankEditable` gates it; the new notes and live-region copy.
 2. `useAnyRankEditable` for the three hosts (D17); never strip bits 33-35 on save (D18); the Remove lock (D19).

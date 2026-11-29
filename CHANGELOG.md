@@ -35,7 +35,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 - **Encryption:** Added a dormant reader for ADR-0051 non-media ciphertext contexts, checked against the shared vectors. Nothing uses it yet.
 - **Servers:** Roles have a new Manage Permissions permission. On servers that support it, a member can then change one channel's permission overrides without managing the whole server ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
-- **Voice:** On servers that support it, roles and voice channel overrides can grant Mute, Deafen and Move "any rank", which also reaches members ranked above the holder, including the Owner. Only the Owner or an Administrator can set it, and it takes effect only while its Mute, Deafen or Move permission is on. The voice menus then show only the actions that can work on each member, and say so when a member is ranked above you ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
+- **Voice:** On servers that support it, roles and voice channel overrides can grant Mute, Deafen and Move "any rank", which also reaches members ranked above the holder, including the Owner. Only the Owner or an Administrator can turn it on or off, and it takes effect only while its Mute, Deafen or Move permission is on. The voice menus then show only the actions that can work on each member, and say so when a member is ranked above you ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
 
 ### Changed
 

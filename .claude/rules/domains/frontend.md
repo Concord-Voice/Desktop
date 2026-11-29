@@ -155,9 +155,12 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
   constants still carry bits 30 and 33-35 so `desktop/tests/fixtures/sh452-channel-catalog.json`
   can pin them to the server literals. The category GET's per-type map
   (`overridable_permissions_by_type`) is ignored.
-- **Stale bits go on save, except an Administrator deny.** A bit outside the accepted mask is shown
-  read-only and dropped from the next PUT. A bit-62 deny is kept: removing it can free a bit-62
-  allow elsewhere and make the member a channel superuser on an older server (SH#452 D-P1).
+- **Stale bits go on save, except an Administrator deny and an any-rank allow.** A bit outside the
+  accepted mask is shown read-only and dropped from the next PUT. A bit-62 deny is kept: removing it
+  can free a bit-62 allow elsewhere and make the member a channel superuser on an older server
+  (SH#452 D-P1). Bits 33-35 in `allow` are never stale and always go back as loaded (voice-any-rank
+  spec D18), because only the Owner or an Administrator may change them; in `deny` they are invalid
+  and dropped.
 - **`channelScopedManagement[serverId]` is the capability, and it is UX only.** It is recorded from
   `GET /channels/{id}/permissions` and both override list GETs, so a manager who holds only a
   channel-scope bit 3 learns it without a probe. The pure functions in
@@ -199,7 +202,7 @@ Move any rank) extend their parent (18-20) to members ranked above the viewer, t
   #326 `withCapability` pattern clears a flag a response omits.
 - **Any rank is a flag only the Owner or an Administrator changes.** The parent (18-20) is a
   separate switch that only decides whether a set flag takes effect. It never clears or sets the
-  flag, in either mode, and a save never strips bits 33-35 (spec D18). With `anyRankEnabled` the
+  flag, in either mode, and a save never strips bits 33-35 from `allow` (spec D18). With `anyRankEnabled` the
   sub-switch always shows on Mute, Deafen and Move, after the parent control, so Tab reaches it
   next. `anyRankEditable` (from `hooks/messaging/useAnyRankEditable.ts`: `roleViewer` kind `owner`,
   the server's `owner_id`, or bit 62) is the only thing that makes it operable; otherwise it is
@@ -211,7 +214,8 @@ Move any rank) extend their parent (18-20) to members ranked above the viewer, t
   parent back on never prompts. A 403 `any_rank_requires_administrator` is mapped by
   `describeAdminRefusal(body, op)` for role and override saves, override deletes, sync enable
   (`setCategorySync` returns a `PermissionWriteOutcome`) and channel moves (Edit Channel, and the
-  drag reorder, which re-reads the list on any refusal). Its `error` text is never shown. For
+  drag reorder, which re-reads the list on any refusal or network error; only the latest drop
+  acts). Its `error` text is never shown. For
   anyone else, Remove is disabled on an override row that carries any rank; role delete is not
   gated. The escalation 403 names no bits, so an editor marks what the save newly grants that the
   viewer does not hold; when that is empty it keeps the old copy and marks nothing.
