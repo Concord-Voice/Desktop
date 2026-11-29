@@ -3,7 +3,7 @@
 // gets. The modals' own suites cover the capability and viewer wiring.
 //
 // Each test names, in its first comment line, the production mutation that turns it red.
-import { render, screen, within, userEvent, waitFor } from '../../../test-utils';
+import { render, screen, within, userEvent, waitFor, act } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 vi.mock('@/renderer/components/Permissions/OverridePanel.css', () => ({}));
@@ -23,7 +23,7 @@ import {
   ANY_RANK_API_BASE,
   ANY_RANK_INTRO,
   GENERAL_INTRO,
-  REFUSAL_ADMIN_ONLY,
+  REFUSAL_ADMIN,
   roleOverride,
   stubPutRoute,
 } from '../../../helpers/anyRankOverride';
@@ -81,7 +81,12 @@ const pageSave = () => {
 };
 
 describe('OverridePanel any rank: an administrator refusal on save', () => {
-  const refusal = { ok: false, kind: 'refused', status: 403, body: REFUSAL_ADMIN_ONLY };
+  const refusal = {
+    ok: false,
+    kind: 'refused',
+    status: 403,
+    body: { ...REFUSAL_ADMIN, invalid_bits: MUTE_MEMBERS_ANY_RANK.toString() },
+  };
   const base = {
     roles: [role],
     members: [],
@@ -186,8 +191,12 @@ describe('OverridePanel any rank: remove and its admin refusal', () => {
     // Mutation: removeLocked drops the allow half, the deny half, or the editable check.
     const onDelete = renderRemove([override], false);
     const remove = screen.getByRole('button', { name: REMOVE });
-    expect(remove).toBeDisabled();
+    // Locked by any rank, Remove stays focusable (aria-disabled) so its note is reachable.
+    expect(remove).toHaveAttribute('aria-disabled', 'true');
+    expect(remove).not.toBeDisabled();
     expect(remove).toHaveAccessibleDescription(ANY_RANK_ADMIN_COPY.delete);
+    act(() => remove.focus());
+    expect(remove).toHaveFocus();
     await userEvent.click(remove);
     expect(onDelete).not.toHaveBeenCalled();
   });
@@ -222,7 +231,7 @@ describe('OverridePanel any rank: remove and its admin refusal', () => {
       ok: false,
       kind: 'refused',
       status: 403,
-      body: { ...REFUSAL_ADMIN_ONLY, invalid_bits: MOVE_MEMBERS_ANY_RANK.toString() },
+      body: { ...REFUSAL_ADMIN, invalid_bits: MOVE_MEMBERS_ANY_RANK.toString() },
     };
     renderRemove(
       [roleOverride('ch-p', MUTE_MEMBERS | MOVE_MEMBERS_ANY_RANK)],
@@ -275,14 +284,34 @@ describe('OverridePanel any rank: a save never strips bits 33-35', () => {
     expect(body.deny).toBe('0');
   });
 
-  it('sends a stored deny flag back exactly, even outside the accepted mask', async () => {
-    // Mutation: sentDeny keeps only the Administrator bit beyond the mask.
+  it('drops a stored deny flag on save and counts it as stale, while allow keeps its flag', async () => {
+    // Mutation: sentDeny keeps the any-rank bits again, or staleBits skips the deny flag.
     const body = await sentBy(
-      roleOverride('ch-p', MUTE_MEMBERS, DEAFEN_MEMBERS_ANY_RANK),
+      roleOverride('ch-p', MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK, DEAFEN_MEMBERS_ANY_RANK),
       NO_ANY_RANK_MASK
     );
-    expect(body.allow).toBe((MUTE_MEMBERS | SPEAK).toString());
-    expect(body.deny).toBe(DEAFEN_MEMBERS_ANY_RANK.toString());
+    expect(body.allow).toBe((MUTE_MEMBERS | SPEAK | MUTE_MEMBERS_ANY_RANK).toString());
+    expect(body.deny).toBe('0');
+  });
+
+  it('lists a stored deny flag as a setting that no longer applies, and lets it be saved away', () => {
+    // Mutation: staleBits ignores the any-rank bits in the stored deny.
+    render(
+      <OverridePanel
+        roles={[role]}
+        members={[]}
+        catalog={channelCatalog('voice', NO_ANY_RANK_MASK)}
+        acceptedMask={NO_ANY_RANK_MASK}
+        overrides={[roleOverride('ch-p', MUTE_MEMBERS, DEAFEN_MEMBERS_ANY_RANK)]}
+        onUpsert={vi.fn().mockResolvedValue({ ok: true })}
+        onDelete={vi.fn().mockResolvedValue({ ok: true })}
+        stepUpPurpose="overrides.channel_upsert"
+        anyRankEnabled
+        anyRankEditable
+      />
+    );
+    expect(screen.getByText(/Settings that no longer apply here/)).toBeInTheDocument();
+    expect(pageSave()).toBeEnabled();
   });
 
   it('does not list the flag as a setting that no longer applies', async () => {

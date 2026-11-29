@@ -3,18 +3,23 @@ import { renderHook, act } from '@testing-library/react';
 import { useAnyRankEditable } from '@/renderer/hooks/messaging/useAnyRankEditable';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
-import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useUserStore, type UserProfile } from '@/renderer/stores/auth/userStore';
+import type { ServerWithRole } from '@/renderer/types/server';
 import { ADMINISTRATOR, MOVE_MEMBERS } from '@/renderer/utils/policy/permissions';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { mockServer, mockUser } from '../../../mocks/fixtures';
 
 // Only the Owner or an Administrator may change the "any rank" bits (Security#71).
 const SERVER = 'server-1';
 
-const server = (ownerId: string | undefined, id = SERVER) => ({ id, name: 'S', owner_id: ownerId });
+type PermissionState = ReturnType<typeof usePermissionStore.getState>;
+
+// owner_id is a required string on the real type; undefined models a stale or partial row.
+const server = (ownerId: string | undefined, id = SERVER, permissions?: string): ServerWithRole =>
+  ({ ...mockServer, id, owner_id: ownerId, permissions }) as ServerWithRole;
 const setUser = (id: string | undefined) =>
-  useUserStore.setState({ user: id === undefined ? null : { id } } as never);
-const setServers = (...servers: ReturnType<typeof server>[]) =>
-  useServerStore.setState({ servers } as never);
+  useUserStore.setState({ user: id === undefined ? null : { ...mockUser, id } });
+const setServers = (...servers: ServerWithRole[]) => useServerStore.setState({ servers });
 
 const render = (serverId = SERVER) => renderHook(() => useAnyRankEditable(serverId));
 
@@ -43,7 +48,7 @@ describe('useAnyRankEditable', () => {
     expect(render().result.current).toBe(true);
   });
 
-  it.each([
+  it.each<[string, Partial<PermissionState>]>([
     [
       'a bounded role viewer',
       { roleViewer: { [SERVER]: { kind: 'bounded', maxRolePosition: 3 } } },
@@ -53,7 +58,7 @@ describe('useAnyRankEditable', () => {
     ['another server owner viewer', { roleViewer: { other: { kind: 'owner' } } }],
     ['another server administrator', { serverPermissions: { other: ADMINISTRATOR } }],
   ])('is false for %s', (_name, state) => {
-    usePermissionStore.setState(state as never);
+    usePermissionStore.setState(state);
     expect(render().result.current).toBe(false);
   });
 
@@ -82,9 +87,55 @@ describe('useAnyRankEditable', () => {
   });
 
   it('is false for an undefined user id when owner_id is undefined', () => {
-    useUserStore.setState({ user: {} } as never);
+    useUserStore.setState({ user: {} as UserProfile });
     setServers(server(undefined));
     expect(render().result.current).toBe(false);
+  });
+
+  describe('with no permissionStore entry for the server', () => {
+    const ADMIN_STRING = ADMINISTRATOR.toString();
+
+    it('is true when the server list carries Administrator (bit 62) as a decimal string', () => {
+      // Mutation: the server-list fallback is dropped, or the bit is not read.
+      setServers(server('someone-else', SERVER, ADMIN_STRING));
+      expect(render().result.current).toBe(true);
+    });
+
+    it('is false when the server list permissions lack Administrator', () => {
+      // Mutation: the fallback treats any permissions string as administrator.
+      setServers(server('someone-else', SERVER, MOVE_MEMBERS.toString()));
+      expect(render().result.current).toBe(false);
+    });
+
+    it.each(['not-a-number', '', '-1', '1.5', '0x10'])(
+      'is false for the unreadable value %j',
+      (raw) => {
+        // Mutation: an unparsable value is read as granted.
+        setServers(server('someone-else', SERVER, raw));
+        expect(render().result.current).toBe(false);
+      }
+    );
+
+    it('is false when the list row has no permissions at all', () => {
+      setServers(server('someone-else'));
+      expect(render().result.current).toBe(false);
+    });
+
+    it('lets a permissionStore entry win over the server list, both ways', () => {
+      // Mutation: the list is OR-ed in rather than used only when the store has no entry.
+      setServers(server('someone-else', SERVER, ADMIN_STRING));
+      usePermissionStore.setState({ serverPermissions: { [SERVER]: MOVE_MEMBERS } });
+      expect(render().result.current).toBe(false);
+      resetAllStores();
+      setServers(server('someone-else', SERVER, '0'));
+      usePermissionStore.setState({ serverPermissions: { [SERVER]: ADMINISTRATOR } });
+      expect(render().result.current).toBe(true);
+    });
+
+    it('reads the row for its own server only', () => {
+      setServers(server('someone-else', 'other', ADMIN_STRING));
+      expect(render().result.current).toBe(false);
+    });
   });
 
   it('re-renders when the role viewer changes', () => {

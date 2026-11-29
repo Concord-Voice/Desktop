@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act, within, waitFor } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { deferred } from '../../../helpers/deferred';
 import {
   usePermissionStore,
   type ChannelOverride,
@@ -584,6 +585,44 @@ describe('ChannelSettingsModal', () => {
       view.rerender(modal(false));
       view.rerender(modal(true));
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    describe('a sync that settles after the modal moved to another channel', () => {
+      const channelB: Channel = { ...mockChannel, id: 'channel-2', name: 'random' };
+      const modal = (channel: Channel) => (
+        <ChannelSettingsModal isOpen channel={channel} serverId="server-1" onClose={vi.fn()} />
+      );
+
+      it('shows no alert on the new channel for the old channel refusal', async () => {
+        // Mutation: handleSyncToggle applies its outcome without checking the channel in view.
+        const pending = deferred<unknown>();
+        mockSetCategorySync.mockReturnValue(pending.promise);
+        const view = renderModal();
+        await click();
+        view.rerender(modal(channelB));
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+        await act(async () => {
+          pending.resolve(adminRefusal);
+        });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+      });
+
+      it('leaves the new channel switch off when the old channel sync succeeds', async () => {
+        // Mutation: handleSyncToggle sets synced for whichever channel is now in view.
+        const pending = deferred<unknown>();
+        mockSetCategorySync.mockReturnValue(pending.promise);
+        const view = renderModal();
+        await click();
+        view.rerender(modal(channelB));
+        await act(async () => {
+          pending.resolve({ ok: true });
+        });
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+        expect(
+          screen.queryByText(/Permissions are synced with the parent category/)
+        ).not.toBeInTheDocument();
+      });
     });
 
     it.each([

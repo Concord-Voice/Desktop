@@ -50,9 +50,10 @@ function seedList(serverId = 'server-1') {
   });
 }
 
-function renderList() {
+function renderList(compact = false) {
   return render(
     <ChannelList
+      compact={compact}
       onContextMenu={vi.fn()}
       onEmptyContextMenu={vi.fn()}
       onCategoryContextMenu={vi.fn()}
@@ -73,11 +74,12 @@ function dropAlphaOnBeta() {
     effectAllowed: 'all',
     dropEffect: 'none',
   };
+  const list = screen.getByLabelText('Server channels');
   const draggable = (name: string) =>
-    within(screen.getByRole('tree')).getByText(name).closest('[draggable="true"]') as HTMLElement;
+    within(list).getByText(name).closest('[draggable="true"]') as HTMLElement;
   fireEvent.dragStart(draggable('alpha'), { dataTransfer });
   fireEvent.dragOver(draggable('beta'), { dataTransfer });
-  fireEvent.drop(screen.getByRole('tree'), { dataTransfer });
+  fireEvent.drop(list, { dataTransfer });
 }
 
 describe('ChannelList reorder refusals', () => {
@@ -218,8 +220,8 @@ describe('ChannelList reorder refusals', () => {
     }
   });
 
-  it('shows the notice only for the server it was made on', async () => {
-    // Mutation: the notice renders without comparing its serverId to the active server.
+  it('drops the notice on a server switch, so it does not return with the server', async () => {
+    // Mutation: the notice is kept (not cleared) when activeServerId changes.
     mockApiFetch.mockResolvedValue(reply(false, ADMIN_BODY));
     renderList();
     dropAlphaOnBeta();
@@ -231,6 +233,87 @@ describe('ChannelList reorder refusals', () => {
     act(() => {
       useServerStore.setState({ activeServerId: 'server-1' });
     });
-    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('moves focus to the list container in compact mode when no item can take focus', async () => {
+    // Mutation: dismissMoveRefusal drops the `?? listRef.current` fallback, so focus falls to <body>.
+    mockApiFetch.mockResolvedValue(reply(false, ADMIN_BODY));
+    renderList(true);
+    dropAlphaOnBeta();
+    await screen.findByRole('alert');
+    const list = screen.getByLabelText('Server channels');
+    expect(list).toHaveAttribute('tabindex', '-1');
+    // Nothing inside the list can take focus.
+    Array.from(list.children).forEach((child) => child.setAttribute('inert', ''));
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(list);
+  });
+
+  describe('overlapping drops', () => {
+    type Reply = ReturnType<typeof reply>;
+    /** Every reorder PUT waits on its own deferred, in drop order. */
+    function holdSaves() {
+      const saves: ReturnType<typeof deferred<Reply>>[] = [];
+      mockApiFetch.mockImplementation(() => {
+        const d = deferred<Reply>();
+        saves.push(d);
+        return d.promise;
+      });
+      return saves;
+    }
+    const twoDrops = async (saves: unknown[]) => {
+      renderList();
+      fetchChannels.mockClear();
+      dropAlphaOnBeta();
+      await waitFor(() => expect(saves).toHaveLength(1));
+      dropAlphaOnBeta();
+      await waitFor(() => expect(saves).toHaveLength(2));
+    };
+    const settle = (d: { resolve: (r: Reply) => void }, r: Reply) =>
+      act(async () => {
+        d.resolve(r);
+      });
+
+    it('an older refusal says nothing and leaves one re-read to the last save to settle', async () => {
+      // Mutation: a superseded refusal shows its notice or re-reads on its own, or the
+      // pending re-read is lost (no savesInFlight / rereadPending bookkeeping).
+      const saves = holdSaves();
+      await twoDrops(saves);
+      await settle(saves[0], reply(false, ADMIN_BODY));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(fetchChannels).not.toHaveBeenCalled();
+      await settle(saves[1], reply(true));
+      expect(fetchChannels).toHaveBeenCalledTimes(1);
+      expect(fetchChannels).toHaveBeenCalledWith('server-1');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('re-reads once when the latest succeeds first and the older one is refused after', async () => {
+      // Mutation: a success clears the pending re-read, or the older refusal's re-read is skipped.
+      const saves = holdSaves();
+      await twoDrops(saves);
+      await settle(saves[1], reply(true));
+      expect(fetchChannels).not.toHaveBeenCalled();
+      await settle(saves[0], reply(false, ADMIN_BODY));
+      expect(fetchChannels).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('shows the latest refusal at once and re-reads when the last save settles', async () => {
+      // Mutation: the notice waits for the older save, or the re-read runs before it settles.
+      const saves = holdSaves();
+      await twoDrops(saves);
+      await settle(saves[1], reply(false, ADMIN_BODY));
+      expect(screen.getByRole('alert')).toHaveTextContent(ANY_RANK_ADMIN_COPY.move);
+      expect(fetchChannels).not.toHaveBeenCalled();
+      await settle(saves[0], reply(true));
+      expect(fetchChannels).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
   });
 });

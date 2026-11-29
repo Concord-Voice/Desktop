@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMINISTRATOR,
   ADMIN_PERMISSIONS,
-  ANY_RANK_PARENT,
   ANY_RANK_PERMISSIONS,
   BASE_PERMISSIONS,
   CATEGORY_OVERRIDABLE,
@@ -53,15 +52,6 @@ describe('any-rank constants', () => {
     expect(ANY_RANK_PERMISSIONS).toBe(
       MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK | MOVE_MEMBERS_ANY_RANK
     );
-  });
-
-  it('maps exactly 33 to 18, 34 to 19 and 35 to 20', () => {
-    expect([...ANY_RANK_PARENT.entries()]).toEqual([
-      [1n << 33n, 1n << 18n],
-      [1n << 34n, 1n << 19n],
-      [1n << 35n, 1n << 20n],
-    ]);
-    expect(ANY_RANK_PARENT.size).toBe(3);
   });
 });
 

@@ -194,6 +194,42 @@ describe('EditChannelModal', () => {
     expect(mockOnSuccess).not.toHaveBeenCalled();
   });
 
+  describe('an error response whose body is not usable', () => {
+    const failWith = async (response: Partial<Response>) => {
+      mockedApiFetch.mockResolvedValue({ ok: false, status: 500, ...response } as Response);
+      render(
+        <EditChannelModal
+          isOpen={true}
+          channel={mockChannel}
+          onClose={mockOnClose}
+          onSuccess={mockOnSuccess}
+        />
+      );
+      fireEvent.change(screen.getByDisplayValue('general'), { target: { value: 'new-name' } });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Save Changes'));
+      });
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalled());
+    };
+
+    it.each([
+      ['a non-JSON body', () => Promise.reject(new SyntaxError('Unexpected token < in JSON'))],
+      ['a null body', () => Promise.resolve(null)],
+    ])('shows the generic copy for %s, never a parse or type error', async (_n, json) => {
+      // Mutation: the body is read with a bare response.json() (or `data.error` on null).
+      await failWith({ json });
+      expect(await screen.findByText('Failed to update channel')).toBeInTheDocument();
+      expect(screen.queryByText(/SyntaxError|TypeError|Unexpected token|Cannot read/)).toBeNull();
+      expect(mockOnSuccess).not.toHaveBeenCalled();
+    });
+
+    it('still shows the server error string when the body carries one', async () => {
+      // Mutation: the server text is dropped for the generic copy.
+      await failWith({ json: () => Promise.resolve({ error: 'Name already taken' }) });
+      expect(await screen.findByText('Name already taken')).toBeInTheDocument();
+    });
+  });
+
   it('ignores a held save after the same channel is closed and reopened', async () => {
     const oldSave = deferred<Response>();
     mockedApiFetch.mockReturnValueOnce(oldSave.promise);

@@ -19,12 +19,6 @@ export const REFUSAL_ADMIN = {
   any_rank_requires_administrator: true,
   invalid_bits: '34359738368',
 };
-/** The 403 the control plane sends when a non-administrator changes bits 33-35 (Security#71). */
-export const REFUSAL_ADMIN_ONLY = {
-  error: 'Only the server owner or an Administrator can change "any rank" permissions',
-  any_rank_requires_administrator: true,
-  invalid_bits: '8589934592',
-};
 export const REFUSAL_ESCALATION = { error: 'Cannot grant permissions you do not have' };
 export const ANY_RANK_INTRO = 'Granting "any rank" needs your second factor.';
 export const GENERAL_INTRO =

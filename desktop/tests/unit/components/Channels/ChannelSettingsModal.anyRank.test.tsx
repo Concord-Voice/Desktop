@@ -3,7 +3,7 @@
 //
 // Each test names, in its first comment line, the production mutation that turns it red.
 import { http, HttpResponse } from 'msw';
-import { render, screen, waitFor, within, userEvent } from '../../../test-utils';
+import { render, screen, waitFor, within, userEvent, act } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
@@ -86,7 +86,7 @@ const NOT_EDITABLE_NOTE = 'Only the Owner or an Administrator can change this.';
 const ANY_RANK_BITS = 7n << 33n;
 const asNonAdmin = () =>
   usePermissionStore.setState({
-    roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } as never },
+    roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } },
     serverPermissions: { 'server-1': MANAGE_CHANNELS | MUTE_MEMBERS },
   });
 
@@ -295,10 +295,24 @@ describe('ChannelSettingsModal any rank', () => {
         listUrl(voiceChannel),
         listBody([roleOverride('vc-1', MUTE_MEMBERS_ANY_RANK)], MASK, CAPS)
       );
+      const deletes: string[] = [];
+      mswServer.use(
+        http.delete(`${listUrl(voiceChannel)}/:overrideId`, ({ params }) => {
+          deletes.push(String(params.overrideId));
+          return new HttpResponse(null, { status: 204 });
+        })
+      );
       renderModal();
       await ready();
-      expect(screen.getByRole('button', { name: /^Remove overrides for / })).toBeDisabled();
+      const remove = screen.getByRole('button', { name: /^Remove overrides for / });
+      // Locked by any rank, Remove stays focusable (aria-disabled) so its note is reachable.
+      expect(remove).toHaveAttribute('aria-disabled', 'true');
+      expect(remove).not.toBeDisabled();
+      act(() => remove.focus());
+      expect(remove).toHaveFocus();
+      await userEvent.click(remove);
       expect(screen.getByText(ADMIN_DELETE_COPY)).toBeInTheDocument();
+      expect(deletes, 'a click on the locked Remove sends nothing').toEqual([]);
     });
 
     it('leaves Remove enabled for a non-admin on an override without any rank', async () => {

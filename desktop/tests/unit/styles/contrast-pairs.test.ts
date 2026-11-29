@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 /**
  * Foreground/background contrast across every theme block.
@@ -180,6 +181,63 @@ describe('capture lease surfaces (#87)', () => {
       return ratio < floor ? [`${block.selector}: ${ratio.toFixed(2)}:1`] : [];
     });
     expect(failing).toEqual([]);
+  });
+});
+
+/**
+ * A permission switch that cannot be changed (the "any rank" switch, or any switch in a
+ * disabled row) is never dimmed with opacity, which the scan above cannot see. Its filled
+ * track is --text-secondary, so the track and its knob are held explicitly as WCAG 1.4.11
+ * non-text pairs in every theme block, against both fills the row can sit on.
+ */
+describe('disabled permission switch (Security#71)', () => {
+  const NON_TEXT_FLOOR = 3;
+  const blocks = parseThemeBlocks();
+
+  it.each([
+    ['--text-secondary', '--bg-secondary', NON_TEXT_FLOOR],
+    ['--text-secondary', '--bg-tertiary', NON_TEXT_FLOOR],
+    // The knob (--bg-secondary) on the filled track (--text-secondary).
+    ['--bg-secondary', '--text-secondary', NON_TEXT_FLOOR],
+  ])('%s on %s holds 3:1 in every theme block', (fg, bg, floor) => {
+    const failing = blocks.flatMap((block) => {
+      const f = toRgb(expandVars(block.tokens, `var(${fg})`));
+      const b = toRgb(expandVars(block.tokens, `var(${bg})`));
+      if (!f || !b) return [`${block.selector}: unresolved`];
+      const ratio = contrastRatio(f, b);
+      return ratio < floor ? [`${block.selector}: ${ratio.toFixed(2)}:1`] : [];
+    });
+    expect(failing).toEqual([]);
+  });
+
+  describe('PermissionGrid.css', () => {
+    const css = readFileSync(
+      resolve(__dirname, '../../../src/renderer/components/Permissions/PermissionGrid.css'),
+      'utf-8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const bodyOf = (selector: string): string | null => {
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (m[1].split(',').some((s) => s.trim() === selector)) return m[2];
+      }
+      return null;
+    };
+
+    it('does not dim a disabled row with opacity', () => {
+      // Mutation: `.permission-row.disabled` regains `opacity`.
+      const body = bodyOf('.permission-row.disabled');
+      expect(body).not.toBeNull();
+      expect(body).not.toMatch(/opacity\s*:/);
+    });
+
+    it('fills every aria-disabled active switch, not only the small one', () => {
+      // Mutation: the disabled-switch rules are scoped to `.small` again.
+      expect(bodyOf(".permission-toggle.active[aria-disabled='true']")).toMatch(
+        /background\s*:\s*var\(--text-secondary\)/
+      );
+      expect(
+        bodyOf(".permission-toggle.active[aria-disabled='true'] .permission-toggle-knob")
+      ).toMatch(/background\s*:\s*var\(--bg-secondary\)/);
+    });
   });
 });
 

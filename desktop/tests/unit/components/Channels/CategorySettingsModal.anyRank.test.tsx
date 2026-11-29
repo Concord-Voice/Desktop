@@ -163,7 +163,7 @@ describe('CategorySettingsModal any rank', () => {
   it('disables the switch for a non-admin and a click changes nothing', async () => {
     // Mutation: CategorySettingsModal passes anyRankEditable={true}.
     usePermissionStore.setState({
-      roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } as never },
+      roleViewer: { 'server-1': { kind: 'bounded', maxRolePosition: 5 } },
     });
     stubList(ROUTE, listBody([roleOverride('cat-1', MUTE_MEMBERS)], MASK, CAPS));
     const bodies = stubPutRoute(ROUTE);
