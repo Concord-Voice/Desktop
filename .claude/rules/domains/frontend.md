@@ -223,6 +223,8 @@ Move any rank) extend their parent (18-20) to members ranked above the viewer, t
   `PermissionWriteOutcome`, and the member menu and Server Settings' member list show
   `describeAssignRefusal`'s copy in a `role="alert"` (spec D21). The server counts a role's any-rank
   flags on assign whatever the parent's state, so a moderator can meet the escalation 403 there.
+  A rank 403 is matched by its exact text (`ASSIGN_RANK_ERROR`, `UNASSIGN_RANK_ERROR`) and gets
+  its own plain copy; anything else gets "Couldn't add/remove the role. Try again."
 - **The inherited line reads only `fetchEffectivePermissions`.** Loading, an error or no
   `effective_permissions` capability shows "Inherited value unavailable". It never guesses, never
   names a source role, and never folds roles and overrides on the client (see "There is no client
