@@ -80,3 +80,12 @@ Every task ships its tests with its source. MSW fixtures carry bitfields as deci
 1. `.claude/rules/domains/frontend.md` (spec §5) and the changelog lines.
 2. Captures: the harness renders the role row and the override row with the sub-toggle on and the inherited line, in all 15 schemes × dark and light, composed into contact sheets under `docs/ci/evidence/`.
 3. Typecheck, lint, format, full suite with coverage, Semgrep on changed files; then the draft PR.
+
+## T10 — Security#71 contract change (2026-11-28, after the PR opened)
+
+The server changed the model before shipping: any rank is a flag only the Owner or an Administrator sets or clears, and the parent only decides whether a set flag takes effect. Spec §2, §3.1, §3.3, D4, D6 and D17-D20 carry the new rules; T3's clearing and expand steps (items 3 and 4) are superseded.
+
+1. `PermissionGrid`: remove the auto-clear in both modes; always show the switch with the capability; `anyRankEditable` gates it; the new notes and live-region copy.
+2. `useAnyRankEditable` for the three hosts (D17); never strip bits 33-35 on save (D18); the Remove lock (D19).
+3. `anyRankRefusal.ts`: delete `describeWithoutParent`; add `describeAdminRefusal` and `ANY_RANK_ADMIN_COPY` for save, delete, sync and move. `setCategorySync` returns a `PermissionWriteOutcome`; the sync alert; `EditChannelModal`'s move copy; the drag reorder awaits its response and re-reads on failure (D20).
+4. Tests replaced for the removed behaviour, with mutation checks; docs, changelog and captures refreshed.

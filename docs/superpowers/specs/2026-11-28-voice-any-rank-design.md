@@ -30,8 +30,9 @@ Three new bits, each the "any rank" reach of a voice control:
 
 - Without the sub-bit, Mute, Deafen, Move and Disconnect reach members of equal or lower rank. With it, they reach anyone, the Owner included. Kick, ban and timeout do not change.
 - The bits are voice-only. The voice set becomes `61698210312` and the category set `61698211336`. The text set (`1296104456`) does not change.
-- A sub-bit is stored only beside its parent. A write that newly sets a lone sub-bit gets a typed 400 (`sub_permission_without_parent`, `invalid_bits`). A write that removes a parent while the row still stores its sub-bit clears the sub-bit and saves. An override `deny` of a sub-bit gets a typed 400 (`sub_permission_deny`).
-- Newly granting a sub-bit asks for an MFA step-up on servers that enforce MFA, through the existing grant gate. Using one never does.
+- **The flag model (amended 2026-11-28, Security#71 contract change).** A sub-bit is a flag, set or not set, and only the Owner or an Administrator (bit 62) changes it, on or off, on any role or override. The parent is a separate switch, held by whoever may edit the role or override; it only decides whether a set flag has any effect. Turning the parent off or on never changes the flag. Deleting a role, channel or category deletes its flags with it, and a channel type change across the voice boundary strips them, both without the gate. An override `deny` of a sub-bit gets a typed 400 (`sub_permission_deny`). The `sub_permission_without_parent` 400 no longer exists.
+- Anyone else gets 403 `{"error": "...", "any_rank_requires_administrator": true, "invalid_bits": "<decimal>"}` when they change a flag in a role or override save (a stale re-send included), delete an override row that carries one, or enable sync or move a channel into a synced category where that would change a flag. On a delete or a cascade, `invalid_bits` is the union over the affected rows.
+- Newly setting a flag asks for an MFA step-up on servers that enforce MFA, through the existing grant gate, whether its parent is on or off. Turning a parent on or off never does, and neither does using one.
 - Capabilities: `capabilities.voice_any_rank` on both override list GETs and on `GET /servers/{id}/roles`; `capabilities.effective_permissions` on both override list GETs.
 - Effective values: `GET /channels/{id}/overrides/effective` and `GET /categories/{id}/overrides/effective`, with `target_type` and `target_id` query parameters. The response carries `without_override`, `with_override` (decimal strings) and `overrides_ignored`. They are authorized like the matching list GET.
 - A voice action on a member out of reach answers 403 `{"error":"Cannot moderate a member with equal or higher role position"}`, byte-identical to today's hierarchy refusal. A missing parent answers the existing insufficient-permissions 403.
@@ -39,7 +40,7 @@ Three new bits, each the "any rank" reach of a voice control:
 ## 3. Client scope
 
 1. **Constants.** The three bits, a parent map, labels, and the widened voice set in `utils/policy/permissions.ts`. All arithmetic in `BigInt`; no `Number` bitwise operator ever sees these values. No preset gains them.
-2. **Sub-toggle.** Inside the Mute, Deafen and Move rows of the role editor and the override editor (voice channels and categories only), under the description. It mounts only when the parent is on (role) or Allow (override) and the capability is present. It starts off when the parent is turned on.
+2. **Sub-toggle.** Inside the Mute, Deafen and Move rows of the role editor and the override editor (voice channels and categories only), after the parent control. It shows whenever the capability is present, and only the Owner or an Administrator can operate it (D17).
 3. **Inherited line.** Per row in the override editor, from the effective endpoint, when the capability is present.
 4. **Typed errors** for the new refusals.
 5. **Rank-aware voice menus** through a new pure `voiceActionReach` in `utils/policy/`.
@@ -47,9 +48,13 @@ Three new bits, each the "any rank" reach of a voice control:
 ### 3.1 Sub-toggle
 
 - Control: a small switch (`role="switch"`, 28x16, a size variant of `.permission-toggle`). Label "Mute any rank" (and so on). Helper "Also act on members ranked above them, including the Owner." In the override editor the helper adds "Off follows the role; it never denies." Then the existing `MFA_NOTE` line.
-- Off clears the sub-bit from `allow`. It never sets `deny`.
-- When the parent leaves Allow, or its switch turns off, the draft sub-bit is cleared, so the client never sends a lone sub-bit. Only while the capability is present; without it, the bit is left as loaded (D16). A polite live region says "Mute any rank turned off" if it was on, and "Mute any rank option available" when the toggle appears. Focus does not move.
-- Expand is 150 ms on `grid-template-rows`; none under `prefers-reduced-motion`.
+- Off clears the sub-bit from `allow`. It never sets `deny`. In override mode the flag lives only in `allow`, whatever the parent's state.
+- The parent never touches the flag, in either direction and in either mode, and a save never strips bits 33-35, even outside the accepted mask (D18).
+- The switch is operable when the viewer is the Owner or an Administrator, with the parent in any state. Otherwise it is `aria-disabled`, stays focusable, and shows its state. Notes under the helper, linked by `aria-describedby` in this order:
+  - Not editable: "Only the Owner or an Administrator can change this."
+  - Parent off (role), flag set: "Move any rank is set. It takes effect when Move Members is on." Flag unset: "Takes effect only while Move Members is on."
+  - Parent not Allow (override): the same with "is set to Allow".
+- A polite live region speaks only when the flag is set: "Move any rank stays set but has no effect while Move Members is off." (override: "isn't set to Allow") and "Move any rank is in effect." when the parent returns. Focus does not move.
 - Unknown bits from a newer server are still preserved on save.
 
 ### 3.2 Inherited line
@@ -66,7 +71,10 @@ One sentence on what happened, one on what to do.
 
 | Response | Message | UI |
 |---|---|---|
-| 400 `sub_permission_without_parent` | "Mute any rank needs Mute Members in the same role. Turn on Mute Members, then save again." The override editor says "in the same override". Names come from `invalid_bits`. | Mark the rows; focus the first. |
+| 403 `any_rank_requires_administrator`, role or override save | "Only the Owner or an Administrator can change "any rank". Reload and try again." | Mark the `invalid_bits` rows; focus the first. |
+| 403 `any_rank_requires_administrator`, override delete | "Only the Owner or an Administrator can remove an override that includes any rank." | The delete's error slot. |
+| 403 `any_rank_requires_administrator`, sync enable | "Turning on sync would change "any rank" on this channel. Only the Owner or an Administrator can do that." | `role="alert"` under the sync row. |
+| 403 `any_rank_requires_administrator`, channel move or reorder | "Moving this channel there would change its "any rank" permissions. Only the Owner or an Administrator can do that." | Edit Channel's error slot; a drag reorder re-reads the list and shows a dismissible `role="alert"` above it. |
 | 400 `sub_permission_deny` | "Any rank can't be denied. Turn it off instead." | Generic slot; this client never sends it. |
 | 400 `invalid_override_bits` | #326 copy | Unchanged. |
 | 403 MFA code required | The step-up dialog, intro "Granting \"any rank\" needs your second factor." (D6) | Re-send the frozen payload, as today. |
@@ -86,11 +94,11 @@ One sentence on what happened, one on what to do.
 | ID | Decision | Why |
 |---|---|---|
 | D1 | `voice_any_rank` from `GET /roles` is stored per server; `voice_any_rank` and `effective_permissions` from the override list GETs are stored per scope key, beside `overrideCatalog`. Neither is read from `GET /channels/{id}/permissions`. | The #326 `withCapability` helper clears a flag when a response omits it, and that read does not carry these flags, so sharing it would wipe them. |
-| D2 | The fallback mask (a server that advertises no catalog) leaves out bits 33-35 as well as bit 30. | Such a server predates both changes and gives the bits no meaning. A stray stored value shows as stale and goes on save. |
+| D2 | The fallback mask (a server that advertises no catalog) leaves out bits 33-35 as well as bit 30. | Such a server predates both changes and gives the bits no meaning, so their rows stay hidden. A stored value is still kept on save (D18). |
 | D3 | The catalog pin fixture is updated in place to the widened literals. | It pins the client to the server's literals, whichever change set them last. |
-| D4 | The sub-toggle is the row's last block, after the parent control in the DOM, and wraps onto its own line under the label. The editor's focus-first-invalid selector also finds `role="switch"`. The `allow-active`, `neutral-active` and `deny-active` class names stay. | Tab and reading order reach the switch right after its parent (WCAG 2.4.3), and the parent control does not move as the row expands. The radio group stays one Tab stop; the switch is its own stop only while it is mounted. |
+| D4 | The sub-toggle is the row's last block, after the parent control in the DOM, and wraps onto its own line under the label. The editor's focus-first-invalid selector also finds `role="switch"`. The `allow-active`, `neutral-active` and `deny-active` class names stay. | Tab and reading order reach the switch right after its parent (WCAG 2.4.3). The radio group stays one Tab stop; the switch is always its own stop, disabled or not, because its state must stay readable. |
 | D5 | No second "session mute only" sentence on the channel Mute and Deafen rows. | #326 already says it on those rows. |
-| D6 | The any-rank step-up intro is used when the save newly grants a sub-bit and nothing else the grant gate covers (bits 4, 25, 62). Otherwise the existing intro stays. | One intro per dialog; the broader grant keeps its own words. |
+| D6 | The any-rank step-up intro is used when the save newly sets a flag (`next & ~stored`, bit-level) and nothing else the grant gate covers (bits 4, 25, 62). Otherwise the existing intro stays. Turning a parent back on over a set flag is not a grant and never prompts. | One intro per dialog; the broader grant keeps its own words. The step-up belongs to the explicit choice of setting the flag. |
 | D7 | `mfa_enrollment_required` keeps today's route: the step-up dialog's enrollment path, which already hands off to verification setup. | It already does what an inline message with a setup link would do, in the place users already see it. |
 | D8 | The escalation 403 names no bits, so the client marks the bits this save newly grants that the viewer does not hold (channel permissions for a channel when known, else server permissions). If none can be inferred, it shows the existing escalation copy and marks nothing. | "Mark the row" needs the client to infer the row; an empty inference must not mark a wrong one. |
 | D9 | Voice-action responses are read. A 403 whose `error` equals the hierarchy text keeps the menu open and shows "That member is ranked above you." in a `role="alert"` line. Every other result keeps today's behaviour. | Today the menus ignore the response, so there is no message to keep; this adds the one message the change creates. |
@@ -101,6 +109,10 @@ One sentence on what happened, one on what to do.
 | D14 | The Move submenu still lists every voice channel; the destination check stays on the server. | Checking each destination would need every channel's permissions at open. |
 | D15 | No Revoke Temporary Access output. | Desktop has no revoke UI. Add the field with one. |
 | D16 | The role editor keeps its current load path. | It already preserves unknown bits on re-save (the payload is the loaded value with only clicked bits changed). |
+| D17 | `hooks/messaging/useAnyRankEditable.ts` decides who may operate the switch: `roleViewer` kind `owner`, the server's `owner_id` equal to the signed-in user, or bit 62 in `serverPermissions`. Every editor passes its answer to the grid as `anyRankEditable`. | One rule for three hosts. It is UX only; the server re-authorizes every write. |
+| D18 | Bits 33-35 are never stripped on save and never count as stale. | Stripping them would be a change to the flag, which only the Owner or an Administrator may make. |
+| D19 | For anyone else, "Remove overrides for …" is disabled on a target whose stored `allow` or `deny` carries bits 33-35, with the delete copy as its note. Role delete stays ungated. | The server refuses that delete. Deleting a role removes its scope rather than clearing a flag. |
+| D20 | A channel drag reorder awaits its response; a refusal or a network error re-reads the list. | Before this, a refused reorder left the optimistic order on screen until the next read. |
 
 ## 5. Docs
 
@@ -109,7 +121,8 @@ One sentence on what happened, one on what to do.
 
 ## 6. Acceptance criteria
 
-- [ ] The sub-toggle mounts only when the parent is Allow (override) or on (role); hiding it clears the draft bit and announces it; off never writes `deny`.
+- [ ] Only the Owner or an Administrator can operate the sub-toggle, with the parent in any state; the parent never changes the flag; a save never strips it; off never writes `deny`.
+- [ ] Each `any_rank_requires_administrator` 403 in §3.3 shows its copy; a non-admin's Remove is disabled on a row that carries any rank.
 - [ ] No sub-toggle without `voice_any_rank`, or on text and bulletin channels.
 - [ ] A save request carries bits above 31 as exact decimal strings (asserted on the request body at the MSW seam).
 - [ ] Each typed error in §3.3 renders its message and marks the right rows.

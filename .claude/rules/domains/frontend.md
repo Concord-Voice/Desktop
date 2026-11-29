@@ -197,14 +197,24 @@ Move any rank) extend their parent (18-20) to members ranked above the viewer, t
   `effectivePermissions`) only by the two override list GETs, and each read replaces it.
   `GET /channels/{id}/permissions` never touches them: it does not carry these flags, and the
   #326 `withCapability` pattern clears a flag a response omits.
-- **The sub-toggle is `PermissionGrid`'s `anyRankEnabled`.** It mounts under Mute, Deafen and Move
-  only while the parent is on (role) or Allow (override), as the row's last block, after the
-  parent control, so Tab reaches it next. Leaving the parent clears the sub-bit in the same change,
-  so no lone sub-bit is sent; without the capability the bit is left as loaded (D16). A sub-bit is
-  never put in `deny`. Text and bulletin channels never offer it, whatever the server says.
+- **Any rank is a flag only the Owner or an Administrator changes.** The parent (18-20) is a
+  separate switch that only decides whether a set flag takes effect. It never clears or sets the
+  flag, in either mode, and a save never strips bits 33-35 (spec D18). With `anyRankEnabled` the
+  sub-switch always shows on Mute, Deafen and Move, after the parent control, so Tab reaches it
+  next. `anyRankEditable` (from `hooks/messaging/useAnyRankEditable.ts`: `roleViewer` kind `owner`,
+  the server's `owner_id`, or bit 62) is the only thing that makes it operable; otherwise it is
+  `aria-disabled`, focusable, and shows its state with a note. A flag never goes in `deny`. Text
+  and bulletin channels never offer it, whatever the server says. Do not reintroduce a
+  clear-on-parent rule: the server keeps the flag while the parent is off.
 - **Both editors share `components/Permissions/anyRankRefusal.ts`** for the typed refusals and the
-  D6 step-up intro. The escalation 403 names no bits, so an editor marks what the save newly grants
-  that the viewer does not hold; when that is empty it keeps the old copy and marks nothing.
+  D6 step-up intro, which fires only when a save newly sets a flag (`next & ~stored`); turning a
+  parent back on never prompts. A 403 `any_rank_requires_administrator` is mapped by
+  `describeAdminRefusal(body, op)` for role and override saves, override deletes, sync enable
+  (`setCategorySync` returns a `PermissionWriteOutcome`) and channel moves (Edit Channel, and the
+  drag reorder, which re-reads the list on any refusal). Its `error` text is never shown. For
+  anyone else, Remove is disabled on an override row that carries any rank; role delete is not
+  gated. The escalation 403 names no bits, so an editor marks what the save newly grants that the
+  viewer does not hold; when that is empty it keeps the old copy and marks nothing.
 - **The inherited line reads only `fetchEffectivePermissions`.** Loading, an error or no
   `effective_permissions` capability shows "Inherited value unavailable". It never guesses, never
   names a source role, and never folds roles and overrides on the client (see "There is no client
