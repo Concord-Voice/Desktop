@@ -40,19 +40,29 @@ export function describeRoleRefusal(
   return null;
 }
 
-/** The server's escalation 403: the write grants a bit the sender does not hold. */
-function isEscalation(failure: PermissionWriteFailure): boolean {
+/** Whether the server refused with this exact 403 `error` text. */
+function refusedWith(failure: PermissionWriteFailure, text: string): boolean {
   if (failure.kind !== 'refused' || failure.status !== 403) return false;
   const body = failure.body;
-  return (
-    typeof body === 'object' && body !== null && 'error' in body && body.error === ESCALATION_ERROR
-  );
+  return typeof body === 'object' && body !== null && 'error' in body && body.error === text;
 }
+
+/** The server's escalation 403: the write grants a bit the sender does not hold. */
+function isEscalation(failure: PermissionWriteFailure): boolean {
+  return refusedWith(failure, ESCALATION_ERROR);
+}
+
+/** The control plane's role-hierarchy 403s on assign and unassign (`rbac/handlers.go`). */
+export const ASSIGN_RANK_ERROR = 'Cannot assign a role with equal or higher position than your own';
+export const UNASSIGN_RANK_ERROR =
+  'Cannot unassign a role with equal or higher position than your own';
 
 /** What a member's role toggle says when the server does not apply it. */
 export const ASSIGN_REFUSAL_COPY = {
   escalation:
     'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.',
+  assignRank: 'You can only give someone a role ranked below your own highest role.',
+  unassignRank: 'You can only remove a role ranked below your own highest role.',
   assign: "Couldn't add the role. Try again.",
   unassign: "Couldn't remove the role. Try again.",
 } as const;
@@ -68,5 +78,11 @@ export function describeAssignRefusal(
   op: 'assign' | 'unassign'
 ): string {
   if (op === 'assign' && isEscalation(failure)) return ASSIGN_REFUSAL_COPY.escalation;
+  if (op === 'assign' && refusedWith(failure, ASSIGN_RANK_ERROR)) {
+    return ASSIGN_REFUSAL_COPY.assignRank;
+  }
+  if (op === 'unassign' && refusedWith(failure, UNASSIGN_RANK_ERROR)) {
+    return ASSIGN_REFUSAL_COPY.unassignRank;
+  }
   return ASSIGN_REFUSAL_COPY[op];
 }
