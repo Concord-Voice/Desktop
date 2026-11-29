@@ -1338,14 +1338,14 @@ describe('useWebSocketMessages — extended handlers', () => {
       });
 
       const messages = useChatStore.getState().messagesByChannel.get('channel-1')!;
-      expect(messages.find(message => message.id === 'nonce-matching')).toMatchObject({
+      expect(messages.find((message) => message.id === 'nonce-matching')).toMatchObject({
         status: 'failed',
         error: 'The server has reached its message storage limit.',
       });
-      expect(messages.find(message => message.id === 'nonce-unrelated')).toMatchObject({
+      expect(messages.find((message) => message.id === 'nonce-unrelated')).toMatchObject({
         status: 'pending',
       });
-      expect(messages.find(message => message.id === 'canonical-server-message')).toMatchObject({
+      expect(messages.find((message) => message.id === 'canonical-server-message')).toMatchObject({
         status: 'delivered',
       });
     });
@@ -1371,9 +1371,9 @@ describe('useWebSocketMessages — extended handlers', () => {
         handler({ type: 'error', data: { code: 'message_storage_capacity' } });
       });
 
-      expect(
-        useChatStore.getState().messagesByChannel.get('channel-1')![0],
-      ).toMatchObject({ status: 'sent' });
+      expect(useChatStore.getState().messagesByChannel.get('channel-1')![0]).toMatchObject({
+        status: 'sent',
+      });
     });
 
     it('handles epoch_revoked error by invalidating key and dispatching rotation', () => {

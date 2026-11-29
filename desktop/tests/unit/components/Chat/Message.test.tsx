@@ -126,7 +126,7 @@ describe('Message', () => {
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'The server has reached its message storage limit.',
+      'The server has reached its message storage limit.'
     );
   });
 

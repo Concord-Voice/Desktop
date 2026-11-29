@@ -1009,17 +1009,14 @@ describe('ws-events schemas — happy path (one per event)', () => {
       ErrorSchema.safeParse({
         type: 'error',
         data: { code: 'message_storage_capacity' },
-      }).success,
+      }).success
     ).toBe(true);
   });
 
   it.each([
     ['nonce only', { nonce: 'nonce' }],
     ['scope only', { channel_id: UUID_A }],
-    [
-      'both scopes',
-      { nonce: 'nonce', channel_id: UUID_A, conversation_id: UUID_B },
-    ],
+    ['both scopes', { nonce: 'nonce', channel_id: UUID_A, conversation_id: UUID_B }],
     ['empty nonce', { nonce: '', channel_id: UUID_A }],
     ['overlong nonce', { nonce: 'n'.repeat(129), channel_id: UUID_A }],
   ])('ErrorSchema rejects a correlated capacity refusal with %s', (_label, fields) => {
@@ -1027,7 +1024,7 @@ describe('ws-events schemas — happy path (one per event)', () => {
       ErrorSchema.safeParse({
         type: 'error',
         data: { code: 'message_storage_capacity', ...fields },
-      }).success,
+      }).success
     ).toBe(false);
   });
 
