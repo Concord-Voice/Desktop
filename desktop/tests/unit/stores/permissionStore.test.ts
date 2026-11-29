@@ -7,6 +7,7 @@ import { resetAllStores } from '../../helpers/store-helpers';
 import { server } from '../../mocks/server';
 import { http, HttpResponse } from 'msw';
 import type { Role, RoleHierarchy } from '@/renderer/types/server';
+import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import { buildReorderPayload } from '@/renderer/utils/policy/roleHierarchy';
 import { ADMINISTRATOR, MANAGE_SERVER, SEND_MESSAGES } from '@/renderer/utils/policy/permissions';
 
@@ -727,44 +728,74 @@ describe('permissionStore', () => {
   // ── assignRole / unassignRole ─────────────────────────────────────────
 
   describe('assignRole', () => {
-    it('assigns a role and returns true', async () => {
+    const ASSIGN_URL = `${API_BASE}/api/v1/servers/:id/members/:userId/roles`;
+
+    it('assigns a role and returns ok, posting the role id', async () => {
+      let body: unknown;
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, async ({ request }) => {
+          body = await request.json();
           return HttpResponse.json({ message: 'Assigned' });
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
+      expect(body).toEqual({ role_id: 'role-1' });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, () => {
           return HttpResponse.json({ error: 'Not found' }, { status: 404 });
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 404,
+        body: { error: 'Not found' },
+      });
+    });
+
+    it('returns the escalation 403 body so a host can word it', async () => {
+      server.use(
+        http.post(ASSIGN_URL, () => {
+          return HttpResponse.json({ error: ESCALATION_ERROR }, { status: 403 });
+        })
+      );
+
+      const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: ESCALATION_ERROR },
+      });
     });
 
     it('returns a network failure on a network error', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, () => {
           return HttpResponse.error();
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
   describe('unassignRole', () => {
-    it('unassigns a role and returns true', async () => {
+    const UNASSIGN_URL = `${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`;
+
+    it('unassigns a role and returns ok, using DELETE on the role path', async () => {
+      let params: unknown;
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, ({ params: p }) => {
+          params = p;
           return HttpResponse.json({ message: 'Unassigned' });
         })
       );
@@ -772,12 +803,13 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
+      expect(params).toEqual({ id: 'server-1', userId: 'user-1', roleId: 'role-1' });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, () => {
           return HttpResponse.json({ error: 'Forbidden' }, { status: 403 });
         })
       );
@@ -785,12 +817,17 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: 'Forbidden' },
+      });
     });
 
     it('returns a network failure on a network error', async () => {
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, () => {
           return HttpResponse.error();
         })
       );
@@ -798,7 +835,7 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 

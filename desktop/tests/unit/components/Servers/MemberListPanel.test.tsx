@@ -570,3 +570,37 @@ describe('MemberListPanel — warms the eligibility cache on every open path (#1
     expect(mockPrefetch).toHaveBeenCalledWith('u1');
   });
 });
+
+describe('MemberListPanel role refusal', () => {
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+  });
+
+  const rowOf = (name: string) => screen.getByText(name).closest('.member-row') as HTMLElement;
+
+  // Mutant: the userId match dropped, so every row shows the line.
+  it('renders the alert in the matching member row only', () => {
+    render(
+      <MemberListPanel {...defaultProps} roleRefusal={{ userId: 'u2', message: 'No luck' }} />
+    );
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent('No luck');
+    expect(alerts[0]).toHaveClass('member-role-alert');
+    expect(rowOf('bob')).toContainElement(alerts[0]);
+    expect(rowOf('Alice')).not.toContainElement(alerts[0]);
+  });
+
+  it('renders no alert without a refusal or for an unknown member', () => {
+    const { rerender } = render(<MemberListPanel {...defaultProps} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    rerender(<MemberListPanel {...defaultProps} roleRefusal={null} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    rerender(<MemberListPanel {...defaultProps} roleRefusal={{ userId: 'ghost', message: 'x' }} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

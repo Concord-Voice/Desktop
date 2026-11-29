@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { describeRoleRefusal } from '@/renderer/components/Servers/roleRefusal';
+import {
+  ASSIGN_REFUSAL_COPY,
+  describeAssignRefusal,
+  describeRoleRefusal,
+} from '@/renderer/components/Servers/roleRefusal';
 import type { PermissionWriteFailure } from '@/renderer/stores/chat/permissionStore';
 import {
   ANY_RANK_ADMIN_COPY,
@@ -119,5 +123,89 @@ describe('describeRoleRefusal', () => {
     ['aborted', { ok: false, kind: 'aborted' }],
   ])('returns null for a non-refused %s failure', (_name, failure) => {
     expect(describeRoleRefusal(failure, FACTS)).toBeNull();
+  });
+});
+
+// What a member's role toggle says when the server does not apply it (Security#71).
+describe('describeAssignRefusal', () => {
+  const ESCALATION_COPY =
+    'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.';
+  const ADD_COPY = "Couldn't add the role. Try again.";
+  const REMOVE_COPY = "Couldn't remove the role. Try again.";
+  const SERVER_TEXT = 'Server-side secret wording';
+
+  it('pins the copy', () => {
+    expect(ASSIGN_REFUSAL_COPY).toEqual({
+      escalation: ESCALATION_COPY,
+      assign: ADD_COPY,
+      unassign: REMOVE_COPY,
+    });
+  });
+
+  // Mutant: the escalation branch removed, or the op check dropped.
+  it.each<[string, PermissionWriteFailure, 'assign' | 'unassign', string]>([
+    ['the escalation on assign', refused(403, ESCALATION), 'assign', ESCALATION_COPY],
+    ['the escalation on unassign', refused(403, ESCALATION), 'unassign', REMOVE_COPY],
+    ['a 403 with another error on assign', refused(403, { error: 'Missing' }), 'assign', ADD_COPY],
+    [
+      'a 403 with another error on unassign',
+      refused(403, { error: 'Missing' }),
+      'unassign',
+      REMOVE_COPY,
+    ],
+    ['a 404 on assign', refused(404, { error: 'Not found' }), 'assign', ADD_COPY],
+    ['a 404 on unassign', refused(404, { error: 'Not found' }), 'unassign', REMOVE_COPY],
+    ['the escalation error on a 400', refused(400, ESCALATION), 'assign', ADD_COPY],
+    ['the escalation error on a 500', refused(500, ESCALATION), 'assign', ADD_COPY],
+    ['a network failure on assign', { ok: false, kind: 'network' }, 'assign', ADD_COPY],
+    ['a network failure on unassign', { ok: false, kind: 'network' }, 'unassign', REMOVE_COPY],
+    ['an aborted write on assign', { ok: false, kind: 'aborted' }, 'assign', ADD_COPY],
+    [
+      'a string body holding the escalation text',
+      refused(403, ESCALATION.error),
+      'assign',
+      ADD_COPY,
+    ],
+    ['a null body', refused(403, null), 'assign', ADD_COPY],
+    ['no body', refused(403, undefined), 'assign', ADD_COPY],
+    [
+      'an error that is only a near miss',
+      refused(403, { error: `${ESCALATION.error}.` }),
+      'assign',
+      ADD_COPY,
+    ],
+    [
+      'an error in another case',
+      refused(403, { error: ESCALATION.error.toUpperCase() }),
+      'assign',
+      ADD_COPY,
+    ],
+    [
+      'a flag-like boolean instead of the error text',
+      refused(403, { escalation: true }),
+      'assign',
+      ADD_COPY,
+    ],
+    [
+      'the error text under another key',
+      refused(403, { message: ESCALATION.error }),
+      'assign',
+      ADD_COPY,
+    ],
+    ['a non-string error', refused(403, { error: { text: ESCALATION.error } }), 'assign', ADD_COPY],
+  ])('words %s', (_name, failure, op, expected) => {
+    expect(describeAssignRefusal(failure, op)).toBe(expected);
+  });
+
+  it('never shows the server error text', () => {
+    for (const op of ['assign', 'unassign'] as const) {
+      for (const status of [400, 403, 404, 500]) {
+        const text = describeAssignRefusal(refused(status, { error: SERVER_TEXT }), op);
+        expect(text).not.toContain(SERVER_TEXT);
+      }
+    }
+    expect(describeAssignRefusal(refused(403, ESCALATION), 'assign')).not.toContain(
+      ESCALATION.error
+    );
   });
 });
