@@ -42,6 +42,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 ### Fixed
 
+- **Chat:** A message refused because the server storage limit is full now remains in the conversation and explains the refusal.
 - **Settings:** The graphics adapter no longer reads "ANGLE" or "Device 0x…" in Codec & Hardware.
 - **Voice:** Video layer requests now retry after the receive transport connects or its consumer becomes available, so a call does not remain stalled during setup ([#302](https://github.com/Concord-Voice/Desktop/pull/302)).
 
