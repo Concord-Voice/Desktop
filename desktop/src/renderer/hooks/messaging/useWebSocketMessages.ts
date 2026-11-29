@@ -79,6 +79,8 @@ import {
 
 type ChannelMessagePayload = Extract<WebSocketEvent, { type: 'message' }>['data'];
 type DMMessagePayload = Extract<WebSocketEvent, { type: 'dm_message' }>['data'];
+type ErrorPayload = Extract<WebSocketEvent, { type: 'error' }>['data'];
+type UpdateMessage = ReturnType<typeof useChatStore.getState>['updateMessage'];
 
 // Debounce timers for re-fetching voice participants after join/leave events.
 // Coalesces rapid bursts (e.g. 10 users joining) into a single API call.
@@ -932,6 +934,50 @@ function refreshDMConversationPreviews(): void {
     .getState()
     .fetchConversations()
     .catch(() => console.error('[DM] Unexpected conversation-preview refresh failure'));
+}
+
+function capacityRefusalScope(data: ErrorPayload): string | undefined {
+  if (data.code !== 'message_storage_capacity' || !data.nonce) return undefined;
+  if (data.channel_id === undefined) return data.conversation_id;
+  return data.conversation_id === undefined ? data.channel_id : undefined;
+}
+
+function reconcileRejectedDMPreview(conversationId: string, nonce: string): void {
+  const dmStore = useDMStore.getState();
+  const preview = dmStore.conversations.find(
+    (conversation) => conversation.id === conversationId
+  )?.lastMessage;
+  if (preview?.clientMessageId !== nonce) return;
+
+  dmStore.bumpConversation(conversationId, null);
+  refreshDMConversationPreviews();
+}
+
+function handleMessageStorageCapacityRefusal(
+  data: ErrorPayload,
+  updateMessage: UpdateMessage
+): boolean {
+  const scopeId = capacityRefusalScope(data);
+  const nonce = data.nonce;
+  if (!scopeId || !nonce) return false;
+
+  const optimisticMessage = useChatStore
+    .getState()
+    .messagesByChannel.get(scopeId)
+    ?.find(
+      (message) =>
+        message.id === nonce &&
+        message.clientMessageId === nonce &&
+        (message.status === 'pending' || message.status === 'sent')
+    );
+  if (!optimisticMessage) return false;
+
+  updateMessage(scopeId, optimisticMessage.id, {
+    status: 'failed',
+    error: MESSAGE_STORAGE_CAPACITY_ERROR,
+  });
+  if (data.conversation_id) reconcileRejectedDMPreview(scopeId, nonce);
+  return true;
 }
 
 export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketService>) {
@@ -2571,32 +2617,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
             },
           })
         );
-      } else if (data.code === 'message_storage_capacity') {
-        let scopeId: string | undefined;
-        if (data.channel_id && !data.conversation_id) {
-          scopeId = data.channel_id;
-        } else if (data.conversation_id && !data.channel_id) {
-          scopeId = data.conversation_id;
-        }
-        const optimisticMessage =
-          data.nonce && scopeId
-            ? (useChatStore.getState().messagesByChannel.get(scopeId) ?? []).find(
-                (message) =>
-                  message.id === data.nonce &&
-                  message.clientMessageId === data.nonce &&
-                  (message.status === 'pending' || message.status === 'sent')
-              )
-            : undefined;
-
-        if (optimisticMessage && scopeId && data.nonce) {
-          updateMessage(scopeId, optimisticMessage.id, {
-            status: 'failed',
-            error: MESSAGE_STORAGE_CAPACITY_ERROR,
-          });
-        } else {
-          console.error('WebSocket error:', summarizeWsServerError(data));
-        }
-      } else {
+      } else if (!handleMessageStorageCapacityRefusal(data, updateMessage)) {
         console.error('WebSocket error:', summarizeWsServerError(data));
       }
     });
