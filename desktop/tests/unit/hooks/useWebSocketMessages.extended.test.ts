@@ -1388,6 +1388,7 @@ describe('useWebSocketMessages — extended handlers', () => {
           userId: 'user-1',
           username: 'testuser',
           createdAt: '2025-01-02T00:00:00Z',
+          clientMessageId: 'nonce-latest',
         },
       });
       useChatStore.getState().addMessage(conversationId, {
@@ -1442,6 +1443,7 @@ describe('useWebSocketMessages — extended handlers', () => {
           userId: 'user-1',
           username: 'testuser',
           createdAt: '2025-01-03T00:00:00Z',
+          clientMessageId: 'nonce-newer',
         },
       });
       for (const [nonce, content, createdAt] of [
