@@ -1,6 +1,7 @@
 import React, { useCallback, useId, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import {
+  ANY_RANK_PERMISSIONS,
   PERMISSION_CATEGORIES,
   type AnyRankInfo,
   type PermissionCategory,
@@ -19,7 +20,7 @@ interface PermissionGridProps {
   categories?: PermissionCategory[];
   /**
    * Bits a refusal named: their rows are marked invalid in both modes (#326 spec §7),
-   * and so is a mounted "any rank" switch whose bit is named.
+   * and so is a shown "any rank" switch whose bit is named.
    */
   invalidBits?: bigint;
   /**
@@ -304,14 +305,19 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
     [anyRankEnabled, announce, value, mode]
   );
 
-  /** Toggles one bit in `value` (the allow mask in override mode); deny is never touched. */
+  /**
+   * Toggles one bit in `value` (the allow mask in override mode); deny is never
+   * touched. An "any rank" bit changes only for the Owner or an Administrator,
+   * whatever the switch's own state (Security#71).
+   */
   const handleToggle = useCallback(
     (bit: bigint) => {
       if (disabled) return;
+      if ((bit & ANY_RANK_PERMISSIONS) !== 0n && !anyRankEditable) return;
       const isSet = (value & bit) !== 0n;
       onChange(isSet ? value & ~bit : value | bit);
     },
-    [value, onChange, disabled]
+    [value, onChange, disabled, anyRankEditable]
   );
 
   /**

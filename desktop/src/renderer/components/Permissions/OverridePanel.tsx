@@ -407,13 +407,16 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // Spec D7: bits outside the catalog are removed on save, except an
   // Administrator deny. Removing that one could free a bit-62 allow elsewhere
   // on an older server and make the member a channel superuser (SH#452 D-P1).
-  // The "any rank" bits are never removed either: they go back exactly as
-  // loaded, because only the Owner or an Administrator may change them
-  // (Security#71). Not removed, they are not stale.
+  // An "any rank" allow is never removed either: it goes back exactly as
+  // loaded, because only the Owner or an Administrator may change it
+  // (Security#71, D18). Not removed, it is not stale. The flag never goes in
+  // deny, so an "any rank" deny is stale whatever the catalog says.
   const sentAllow = (draftAllow & acceptedMask) | (draftAllow & ANY_RANK_PERMISSIONS);
   const sentDeny =
-    (draftDeny & acceptedMask) | (draftDeny & (ADMINISTRATOR | ANY_RANK_PERMISSIONS));
-  const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask & ~ANY_RANK_PERMISSIONS;
+    ((draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR)) & ~ANY_RANK_PERMISSIONS;
+  const staleBits =
+    (sourceAllow & ~acceptedMask & ~ANY_RANK_PERMISSIONS) |
+    (sourceDeny & (~acceptedMask | ANY_RANK_PERMISSIONS));
   const keptAdministratorDeny = sourceDeny & ADMINISTRATOR & ~acceptedMask;
   const keepsAdministratorDeny = keptAdministratorDeny !== 0n;
   // A kept Administrator deny is stale too, but a save does not remove it.
@@ -466,7 +469,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   }, [selectedType, selectedId, refreshInherited]);
 
   // A refusal that named bits marks their rows; focus the first (spec §7), a
-  // parent's radio or a mounted "any rank" switch, in document order (D4).
+  // parent's radio or a shown "any rank" switch, in document order (D4).
   useEffect(() => {
     if (!writeError?.refusal.invalidBits) return;
     paneRef.current?.querySelector<HTMLElement>(FIRST_INVALID_CONTROL)?.focus();
@@ -976,10 +979,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
             <button
               type="button"
               className="override-remove-btn"
-              onClick={() => handleDelete(target)}
-              disabled={
-                locked || isUpsertPending || removeLocked || deletingIds.has(target.override.id)
-              }
+              // Locked by "any rank", it stays focusable and names why (Security#71).
+              onClick={() => {
+                if (!removeLocked) void handleDelete(target);
+              }}
+              disabled={locked || isUpsertPending || deletingIds.has(target.override.id)}
+              aria-disabled={removeLocked || undefined}
               aria-describedby={removeLocked ? removeLockedNoteId : undefined}
             >
               <Trash2 size={14} aria-hidden="true" />

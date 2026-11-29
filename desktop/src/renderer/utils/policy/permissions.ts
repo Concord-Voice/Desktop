@@ -44,12 +44,6 @@ export const DEAFEN_MEMBERS_ANY_RANK = 1n << 34n;
 export const MOVE_MEMBERS_ANY_RANK = 1n << 35n;
 export const ANY_RANK_PERMISSIONS =
   MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK | MOVE_MEMBERS_ANY_RANK;
-/** Each any-rank bit and the parent it needs in the same value. */
-export const ANY_RANK_PARENT: ReadonlyMap<bigint, bigint> = new Map([
-  [MUTE_MEMBERS_ANY_RANK, MUTE_MEMBERS],
-  [DEAFEN_MEMBERS_ANY_RANK, DEAFEN_MEMBERS],
-  [MOVE_MEMBERS_ANY_RANK, MOVE_MEMBERS],
-]);
 
 // Content permissions
 export const ATTACH_FILES = 1n << 22n;

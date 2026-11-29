@@ -39,9 +39,16 @@
   background: var(--bg-tertiary);
 }
 
+/* A row the grid cannot change. Never dimmed with opacity, which the contrast
+   ratchet cannot see: the label drops to --text-secondary, like the description
+   (at least 5.37:1 on --bg-secondary and the --bg-tertiary hover fill in every
+   theme block), and each control shows its own disabled state. */
 .permission-row.disabled {
-  opacity: 0.5;
   pointer-events: none;
+}
+
+.permission-row.disabled .permission-label {
+  color: var(--text-secondary);
 }
 
 .permission-info {
@@ -154,22 +161,23 @@
   left: 14px;
 }
 
-/* The "any rank" switch while it cannot be changed (Security#71). It still shows
-   whether the flag is set, so it is never dimmed: off keeps its empty track, and on
-   keeps its knob on the right over a filled track in --text-secondary rather than
-   the accent, with a --bg-secondary knob. The fill clears 3:1 against
+/* A switch that cannot be changed (the "any rank" switch, Security#71, or any
+   switch in a disabled row). It still shows whether it is on, so it is never
+   dimmed: off keeps its empty track, and on keeps its knob on the right over a
+   filled track in --text-secondary rather than the accent, with a --bg-secondary
+   knob. The fill clears 3:1 against
    --bg-secondary and the --bg-tertiary hover fill in every theme block, and the
    knob against the fill. */
-.permission-toggle.small[aria-disabled='true'] {
+.permission-toggle[aria-disabled='true'] {
   cursor: not-allowed;
 }
 
-.permission-toggle.small.active[aria-disabled='true'] {
+.permission-toggle.active[aria-disabled='true'] {
   background: var(--text-secondary);
   border-color: var(--text-secondary);
 }
 
-.permission-toggle.small.active[aria-disabled='true'] .permission-toggle-knob {
+.permission-toggle.active[aria-disabled='true'] .permission-toggle-knob {
   background: var(--bg-secondary);
 }
 

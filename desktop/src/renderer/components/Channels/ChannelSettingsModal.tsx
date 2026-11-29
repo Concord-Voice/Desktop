@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AlertCircle, Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
@@ -133,14 +133,23 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     }
   }, [isOpen, channel.id, channelSync]);
 
+  // The channel in view, so a sync that settles after a switch to another
+  // channel leaves that channel's switch and notice alone.
+  const channelIdRef = useRef(channel.id);
+  useEffect(() => {
+    channelIdRef.current = channel.id;
+  }, [channel.id]);
+
   const handleSyncToggle = useCallback(async () => {
     if (isSyncLocked) return;
     const newSync = !synced;
+    const channelId = channel.id;
     setIsSyncPending(true);
     setSyncRefusal(null);
     try {
       // The store records the new flag and re-reads replaced overrides itself.
-      const outcome = await setCategorySync(channel.id, newSync);
+      const outcome = await setCategorySync(channelId, newSync);
+      if (channelIdRef.current !== channelId) return;
       if (outcome.ok) setSynced(newSync);
       // Any other failure leaves the switch as it was, and says nothing.
       else if (outcome.kind === 'refused') {

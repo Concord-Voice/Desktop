@@ -40,7 +40,7 @@ function joinNames(names: readonly string[]): string {
 }
 
 /** What was refused, which picks the admin refusal's copy. */
-export type AnyRankAdminOp = 'save' | 'delete' | 'sync' | 'move';
+type AnyRankAdminOp = 'save' | 'delete' | 'sync' | 'move';
 
 /** The copy for a 403 `any_rank_requires_administrator`, by what it refused (Security#71). */
 export const ANY_RANK_ADMIN_COPY: Readonly<Record<AnyRankAdminOp, string>> = {

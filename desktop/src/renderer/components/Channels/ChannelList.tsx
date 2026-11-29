@@ -22,7 +22,7 @@ import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
-import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
+import { describeAdminRefusal, type AnyRankRefusal } from '../Permissions/anyRankRefusal';
 import { focusTargetIn } from '../ui/focusTarget';
 import { moveVoiceParticipant } from '../../services/voice/voiceParticipantApi';
 import { Channel, ChannelGroup } from '../../types/chat';
@@ -359,6 +359,14 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const [moveRefusal, setMoveRefusal] = useState<{ serverId: string; message: string } | null>(
     null
   );
+  // Switching server drops the notice, so it does not return with the server.
+  // Reset during render, keyed on the server the refusal carries, not in an effect.
+  if (moveRefusal !== null && moveRefusal.serverId !== activeServerId) setMoveRefusal(null);
+  // Overlapping drops: only the latest save may show the notice or re-read. A
+  // superseded save that failed leaves its re-read to the latest one.
+  const dropSeqRef = useRef(0);
+  const rereadPendingRef = useRef(false);
+  const savesInFlightRef = useRef(0);
   const listRef = useRef<HTMLElement | null>(null);
   // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- stable ref; rename to the *Ref-suffix convention deferred to avoid churning untested handler lines in this low-coverage component (new-code coverage gate). Cosmetic rule suppressed per internal-reference conventions.
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -715,37 +723,54 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
   /**
    * Saves a drop's order. A refusal re-reads the list, which undoes the
-   * optimistic order; an "any rank" 403 also says why (Security#71). Nothing
-   * lands once the account changed or another server is in view.
+   * optimistic order; an "any rank" 403 also says why (Security#71). Only the
+   * latest drop's save acts: a superseded one that failed marks a re-read, which
+   * the latest does once when it settles. Nothing lands once the account changed
+   * or another server is in view.
    */
   const saveChannelOrder = useCallback(
     async (serverId: string, updates: ChannelUpdate[]) => {
+      const seq = ++dropSeqRef.current;
+      savesInFlightRef.current += 1;
       const lifecycle = captureAuthLifecycle();
       const stillHere = () =>
         isSameAuthLifecycle(lifecycle) && useServerStore.getState().activeServerId === serverId;
+      let failed = false;
+      let refusal: AnyRankRefusal | null = null;
       try {
         const res = await apiFetch(`/api/v1/servers/${serverId}/channels/reorder`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ channels: updates }),
         });
-        if (res.ok) return;
-        const body: unknown = await res.json().catch(() => null);
-        if (!stillHere()) return;
-        const refusal = describeAdminRefusal(body, 'move');
-        if (refusal !== null) setMoveRefusal({ serverId, message: refusal.message });
-        fetchChannels(serverId);
+        if (!res.ok) {
+          failed = true;
+          const body: unknown = await res.json().catch(() => null);
+          refusal = describeAdminRefusal(body, 'move');
+        }
       } catch {
-        if (stillHere()) fetchChannels(serverId);
+        failed = true;
       }
+      savesInFlightRef.current -= 1;
+      if (failed) rereadPendingRef.current = true;
+      if (!stillHere()) return;
+      // Only the latest drop explains itself; an older refusal must not undo its notice.
+      if (refusal !== null && seq === dropSeqRef.current) {
+        setMoveRefusal({ serverId, message: refusal.message });
+      }
+      // Whichever save settles last re-reads once, so no failure waits for the next drop.
+      if (savesInFlightRef.current > 0 || !rereadPendingRef.current) return;
+      rereadPendingRef.current = false;
+      fetchChannels(serverId);
     },
     [fetchChannels]
   );
 
-  // Focus goes to the list, never <body>, when the notice's button leaves.
+  // Focus goes to the list, never <body>, when the notice's button leaves: its
+  // first focusable item, else the list itself (focusable in both modes).
   const dismissMoveRefusal = useCallback(() => {
     setMoveRefusal(null);
-    focusTargetIn(listRef.current)?.focus();
+    (focusTargetIn(listRef.current) ?? listRef.current)?.focus();
   }, []);
 
   /** Handle a channel being dropped — resolves target group and builds position updates. */
@@ -1101,7 +1126,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
         className={`channel-list${compact ? ' channel-list--compact' : ''}`}
         role={compact ? undefined : 'tree'}
         aria-label="Server channels"
-        tabIndex={compact ? undefined : 0}
+        tabIndex={compact ? -1 : 0}
         onContextMenu={handleEmptyContextMenu}
         onDragOver={canReorder ? (e) => e.preventDefault() : undefined}
         onDrop={canReorder ? handleDrop : undefined}
