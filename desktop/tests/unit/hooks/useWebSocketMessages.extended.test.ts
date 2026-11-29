@@ -1376,6 +1376,110 @@ describe('useWebSocketMessages — extended handlers', () => {
       });
     });
 
+    it('refreshes a latest refused DM preview back to the persisted preview', async () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const conversationId = 'conv-capacity-latest';
+      addDMConversation(conversationId);
+      useDMStore.getState().updateConversation(conversationId, {
+        lastMessage: {
+          content: 'Refused newest draft',
+          plaintextPreview: 'Refused newest draft',
+          userId: 'user-1',
+          username: 'testuser',
+          createdAt: '2025-01-02T00:00:00Z',
+        },
+      });
+      useChatStore.getState().addMessage(conversationId, {
+        id: 'nonce-latest',
+        clientMessageId: 'nonce-latest',
+        channel_id: conversationId,
+        user_id: 'user-1',
+        username: 'testuser',
+        content: 'Refused newest draft',
+        status: 'sent',
+        created_at: '2025-01-02T00:00:00Z',
+        updated_at: '2025-01-02T00:00:00Z',
+      });
+      const refreshPreview = vi.fn(async () => {
+        useDMStore.getState().updateConversation(conversationId, {
+          lastMessage: {
+            content: 'Last persisted message',
+            userId: 'user-2',
+            username: 'peer',
+            createdAt: '2025-01-01T00:00:00Z',
+          },
+        });
+      });
+      useDMStore.setState({ fetchConversations: refreshPreview });
+
+      act(() => {
+        ws.handlers.get('error')!({
+          type: 'error',
+          data: {
+            code: 'message_storage_capacity',
+            conversation_id: conversationId,
+            nonce: 'nonce-latest',
+          },
+        });
+      });
+
+      await vi.waitFor(() => expect(refreshPreview).toHaveBeenCalledOnce());
+      expect(
+        useDMStore.getState().conversations.find((c) => c.id === conversationId)?.lastMessage
+      ).toMatchObject({ content: 'Last persisted message' });
+    });
+
+    it('keeps a newer optimistic DM preview when an older message is refused', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const conversationId = 'conv-capacity-newer';
+      addDMConversation(conversationId);
+      useDMStore.getState().updateConversation(conversationId, {
+        lastMessage: {
+          content: 'Newer optimistic draft',
+          plaintextPreview: 'Newer optimistic draft',
+          userId: 'user-1',
+          username: 'testuser',
+          createdAt: '2025-01-03T00:00:00Z',
+        },
+      });
+      for (const [nonce, content, createdAt] of [
+        ['nonce-older', 'Older refused draft', '2025-01-02T00:00:00Z'],
+        ['nonce-newer', 'Newer optimistic draft', '2025-01-03T00:00:00Z'],
+      ]) {
+        useChatStore.getState().addMessage(conversationId, {
+          id: nonce,
+          clientMessageId: nonce,
+          channel_id: conversationId,
+          user_id: 'user-1',
+          username: 'testuser',
+          content,
+          status: 'sent',
+          created_at: createdAt,
+          updated_at: createdAt,
+        });
+      }
+      const refreshPreview = vi.fn();
+      useDMStore.setState({ fetchConversations: refreshPreview });
+
+      act(() => {
+        ws.handlers.get('error')!({
+          type: 'error',
+          data: {
+            code: 'message_storage_capacity',
+            conversation_id: conversationId,
+            nonce: 'nonce-older',
+          },
+        });
+      });
+
+      expect(refreshPreview).not.toHaveBeenCalled();
+      expect(
+        useDMStore.getState().conversations.find((c) => c.id === conversationId)?.lastMessage
+      ).toMatchObject({ content: 'Newer optimistic draft' });
+    });
+
     it('handles epoch_revoked error by invalidating key and dispatching rotation', () => {
       const ws = createMockWsService();
       renderHook(() => useWebSocketMessages(ws as never));
