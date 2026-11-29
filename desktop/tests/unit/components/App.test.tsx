@@ -10,6 +10,7 @@ import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStore';
+import { detectCodecCapabilities } from '@/renderer/services/voice/mediaCapabilities';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
@@ -194,6 +195,7 @@ describe('App', () => {
       onAccountErasureConfirmation: undefined,
       accountErasureRendererReady: undefined,
       getDisplayInfo: undefined,
+      getGPUInfo: undefined,
     });
   });
 
@@ -584,6 +586,111 @@ describe('App', () => {
 
     await waitFor(() => expect(useVideoSettingsStore.getState().systemHdr).toBe(true));
     expect(useVideoSettingsStore.getState().hdrEncoding).toBe(false);
+  });
+
+  describe('GPU pre-cache', () => {
+    const gpuReply = { vendor: 'Intel', device: 'Device 0x1', encodeProfiles: [] };
+
+    function startApp(electron: Record<string, unknown>) {
+      useVideoSettingsStore.setState({ gpuInfo: null, gpuInfoStatus: 'pending' });
+      authenticateUser();
+      Object.assign(globalThis.electron ?? {}, { getGPUInfo: undefined, ...electron });
+      render(<App />);
+    }
+
+    it('marks the GPU read unsupported when the bridge is missing', async () => {
+      startApp({});
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unsupported')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+    });
+
+    it('marks the GPU read ready when it resolves an object', async () => {
+      startApp({ getGPUInfo: vi.fn().mockResolvedValue(gpuReply) });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+    });
+
+    it('marks the GPU read unavailable when it resolves null', async () => {
+      startApp({ getGPUInfo: vi.fn().mockResolvedValue(null) });
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+    });
+
+    it('keeps the other probes when the GPU read rejects', async () => {
+      const caps = [{ mimeType: 'video/VP8', hardware: false }] as never;
+      vi.mocked(detectCodecCapabilities).mockResolvedValue(caps);
+      startApp({
+        getGPUInfo: vi.fn().mockRejectedValue(new Error('boom')),
+        getDisplayInfo: vi.fn().mockResolvedValue([{ colorDepth: 30, colorSpace: 'display-p3' }]),
+      });
+      await waitFor(() =>
+        expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable')
+      );
+      expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+      expect(useVideoSettingsStore.getState().systemHdr).toBe(true);
+      expect(useVideoSettingsStore.getState().codecCapabilities).toEqual(caps);
+      vi.mocked(detectCodecCapabilities).mockResolvedValue({} as never);
+    });
+
+    it('lands the probed codec capabilities exactly when every leg resolves', async () => {
+      const caps = [{ mimeType: 'video/VP8', hardware: false }] as never;
+      vi.mocked(detectCodecCapabilities).mockResolvedValue(caps);
+      try {
+        startApp({ getGPUInfo: vi.fn().mockResolvedValue(gpuReply) });
+        await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+        expect(useVideoSettingsStore.getState().codecCapabilities).toEqual(caps);
+      } finally {
+        vi.mocked(detectCodecCapabilities).mockResolvedValue({} as never);
+      }
+    });
+
+    it('still lands GPU state with empty capabilities when codec detection rejects', async () => {
+      vi.mocked(detectCodecCapabilities).mockRejectedValue(new Error('no codecs'));
+      try {
+        useVideoSettingsStore.setState({ codecCapabilities: [{ mimeType: 'stale' }] as never });
+        startApp({ getGPUInfo: vi.fn().mockResolvedValue(gpuReply) });
+        await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+        expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+        expect(useVideoSettingsStore.getState().codecCapabilities).toEqual([]);
+      } finally {
+        vi.mocked(detectCodecCapabilities).mockResolvedValue({} as never);
+      }
+    });
+
+    it('keeps the previous hardwareAcceleration when its read rejects but lands GPU state', async () => {
+      useVideoSettingsStore.setState({ hardwareAcceleration: false });
+      startApp({
+        getGPUInfo: vi.fn().mockResolvedValue(gpuReply),
+        getHardwareAcceleration: vi.fn().mockRejectedValue(new Error('no pref')),
+      });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+      expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(false);
+    });
+
+    it('applies the persisted hardwareAcceleration value when its read resolves', async () => {
+      useVideoSettingsStore.setState({ hardwareAcceleration: true });
+      startApp({
+        getGPUInfo: vi.fn().mockResolvedValue(gpuReply),
+        getHardwareAcceleration: vi.fn().mockResolvedValue(false),
+      });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(false);
+    });
+
+    it('still lands GPU state when getDisplayInfo rejects', async () => {
+      startApp({
+        getGPUInfo: vi.fn().mockResolvedValue(gpuReply),
+        getDisplayInfo: vi.fn().mockRejectedValue(new Error('no displays')),
+      });
+      await waitFor(() => expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready'));
+      expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+      expect(useVideoSettingsStore.getState().systemHdr).toBe(false);
+    });
   });
 
   it('navigates to channel on notification click', () => {

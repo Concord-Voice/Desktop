@@ -187,6 +187,23 @@ describe('AboutUpdateSection', () => {
     expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
   });
 
+  it('lists trademark and video codec credits next to the KLIPY item', async () => {
+    render(<AboutUpdateSection />);
+    await userEvent.setup().click(screen.getByText('Client Info'));
+    expect(screen.getByText('Trademarks and video codecs')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Concord Voice uses these names only to identify graphics hardware and video formats, and is not affiliated with or endorsed by these companies or organizations\./
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Software video codecs come from OpenH264 \(H\.264 encoding\), FFmpeg \(H\.264 decoding\), libvpx \(VP8 and VP9\), libaom \(AV1 encoding\) and dav1d \(AV1 decoding\), included with Electron\./
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
+  });
+
   it('shows owning-source privacy Markdown as headings rather than raw preformatted text', async () => {
     render(<AboutUpdateSection />);
     const user = userEvent.setup();

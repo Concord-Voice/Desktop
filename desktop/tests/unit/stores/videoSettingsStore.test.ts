@@ -1,6 +1,8 @@
 import {
   useVideoSettingsStore,
   VIDEO_QUALITY_PRESETS,
+  type GpuReadOutcome,
+  type StartupProbe,
 } from '@/renderer/stores/voice/videoSettingsStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -60,17 +62,6 @@ describe('videoSettingsStore', () => {
     ];
     useVideoSettingsStore.getState().setCodecCapabilities(caps);
     expect(useVideoSettingsStore.getState().codecCapabilities).toEqual(caps);
-  });
-
-  it('sets GPU info', () => {
-    useVideoSettingsStore
-      .getState()
-      .setGpuInfo({ vendor: 'NVIDIA', device: 'RTX 4090', encodeProfiles: ['video/H264'] });
-    expect(useVideoSettingsStore.getState().gpuInfo).toEqual({
-      vendor: 'NVIDIA',
-      device: 'RTX 4090',
-      encodeProfiles: ['video/H264'],
-    });
   });
 
   it('learns and merges the runtime WebRTC hardware signal per codec (case-insensitive)', () => {
@@ -140,5 +131,116 @@ describe('screenStreamAudio (ADR-0043 / R5)', () => {
     const raw = localStorage.getItem('concord:video-settings');
     expect(raw).not.toBeNull();
     expect(JSON.parse(raw as string).state.screenStreamAudio).toBe(false);
+  });
+});
+
+describe('gpuInfoStatus', () => {
+  it('defaults to pending', () => {
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('pending');
+  });
+
+  const gpuReply = { vendor: 'NVIDIA', device: 'RTX 4090', encodeProfiles: ['video/H264'] };
+  const probe = (over: Partial<StartupProbe> = {}): StartupProbe => ({
+    codecCapabilities: [],
+    gpu: { kind: 'missing' },
+    hardwareAcceleration: null,
+    displays: null,
+    ...over,
+  });
+  const apply = (over: Partial<StartupProbe> = {}) =>
+    useVideoSettingsStore.getState().applyStartupProbe(probe(over));
+
+  it('applyStartupProbe: a missing bridge is unsupported', () => {
+    apply({ gpu: { kind: 'missing' } });
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unsupported');
+    expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+  });
+
+  it('applyStartupProbe: a resolved object is ready and stored', () => {
+    apply({ gpu: { kind: 'resolved', value: gpuReply } });
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('ready');
+    expect(useVideoSettingsStore.getState().gpuInfo).toEqual(gpuReply);
+  });
+
+  it.each([
+    ['rejected', { kind: 'rejected' }],
+    ['resolved null', { kind: 'resolved', value: null }],
+    ['resolved non-object', { kind: 'resolved', value: 'nope' }],
+  ])('applyStartupProbe: %s is unavailable and clears stale info', (_label, gpu) => {
+    useVideoSettingsStore.setState({ gpuInfo: gpuReply, gpuInfoStatus: 'ready' });
+    apply({ gpu: gpu as GpuReadOutcome });
+    expect(useVideoSettingsStore.getState().gpuInfoStatus).toBe('unavailable');
+    expect(useVideoSettingsStore.getState().gpuInfo).toBeNull();
+  });
+
+  it('applyStartupProbe: stores the codec capabilities exactly', () => {
+    const caps = [{ mimeType: 'video/VP8' }] as never;
+    apply({ codecCapabilities: caps });
+    expect(useVideoSettingsStore.getState().codecCapabilities).toEqual(caps);
+  });
+
+  it.each([
+    ['a deep display', [{ colorDepth: 30, colorSpace: 'srgb' }], true],
+    ['a wide-gamut display', [{ colorDepth: 24, colorSpace: 'display-p3' }], true],
+    ['a plain sRGB display', [{ colorDepth: 24, colorSpace: 'srgb' }], false],
+    ['a display with no color fields', [{}], false],
+    ['an empty color space', [{ colorDepth: 24, colorSpace: '' }], false],
+    ['no displays', [], false],
+    ['an unreadable display list', null, false],
+  ])('applyStartupProbe: systemHdr for %s', (_label, displays, expected) => {
+    useVideoSettingsStore.setState({ systemHdr: !expected });
+    apply({ displays });
+    expect(useVideoSettingsStore.getState().systemHdr).toBe(expected);
+  });
+
+  it('applyStartupProbe: writes a boolean hardwareAcceleration and leaves it alone on null', () => {
+    apply({ hardwareAcceleration: false });
+    expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(false);
+    apply({ hardwareAcceleration: null });
+    expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(false);
+    apply({ hardwareAcceleration: true });
+    expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(true);
+    apply({ hardwareAcceleration: null });
+    expect(useVideoSettingsStore.getState().hardwareAcceleration).toBe(true);
+  });
+
+  it('applyStartupProbe never persists the probed fields', () => {
+    apply({ gpu: { kind: 'resolved', value: gpuReply }, displays: [{ colorDepth: 30 }] });
+    useVideoSettingsStore.getState().setAutoTuneInScreenShares(true);
+    const state = JSON.parse(localStorage.getItem('concord:video-settings') as string).state;
+    for (const key of ['gpuInfo', 'gpuInfoStatus', 'systemHdr', 'codecCapabilities']) {
+      expect(state).not.toHaveProperty(key);
+    }
+  });
+
+  it('never persists gpuInfo or gpuInfoStatus', () => {
+    useVideoSettingsStore.setState({
+      gpuInfo: { vendor: 'Intel', device: 'x', encodeProfiles: [] },
+      gpuInfoStatus: 'ready',
+    });
+    useVideoSettingsStore.getState().setAutoTuneInScreenShares(true);
+    const state = JSON.parse(localStorage.getItem('concord:video-settings') as string).state;
+    expect(state).not.toHaveProperty('gpuInfo');
+    expect(state).not.toHaveProperty('gpuInfoStatus');
+    expect(state.autoTuneInScreenShares).toBe(true);
+  });
+
+  it('migrate strips gpuInfo and gpuInfoStatus from a persisted blob', async () => {
+    localStorage.setItem(
+      'concord:video-settings',
+      JSON.stringify({
+        state: {
+          gpuInfo: { vendor: 'Intel', device: 'x', encodeProfiles: [] },
+          gpuInfoStatus: 'ready',
+          autoTuneInScreenShares: true,
+        },
+        version: 1,
+      })
+    );
+    await useVideoSettingsStore.persist.rehydrate();
+    const state = useVideoSettingsStore.getState();
+    expect(state.gpuInfo).toBeNull();
+    expect(state.gpuInfoStatus).toBe('pending');
+    expect(state.autoTuneInScreenShares).toBe(true);
   });
 });

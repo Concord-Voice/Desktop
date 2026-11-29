@@ -376,8 +376,16 @@ import type {
  *        `deeplink:account-erasure-ready` readiness signal. The payload carries
  *        only `{ requestId, token }`, is sender/session fenced in main, and never
  *        passes through invite/friend routing or persistent storage.
+ * - v38: `gpu:getInfo` reply gains an optional `gpus: GpuDeviceSummary[]`
+ *        (`shared/gpuInfo.ts`): every real adapter as `{ vendorKey, vendorLabel,
+ *        model, inUse }`, at most 8, software and virtual adapters dropped.
+ *        `vendor`/`device` now come from the PCI vendor id and the in-use entry,
+ *        and read "No hardware detected" when no real GPU is present. No PCI id,
+ *        driver string or version crosses the boundary. Additive: an older SPA
+ *        reads only `vendor`/`device`, and the renderer normalises a pre-38 reply.
+ *        The SERVER's spaIpcContract stays 19.
  */
-export const IPC_CONTRACT_VERSION = 37;
+export const IPC_CONTRACT_VERSION = 38;
 
 export type {
   CaptureAcquireResult,

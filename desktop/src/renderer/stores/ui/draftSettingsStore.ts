@@ -22,7 +22,12 @@ import { AUDIO_QUALITY_TIERS, type AudioQualityTier } from '../voice/voiceStore'
 export type DraftableAudioSettings = Omit<AudioSettings, 'advancedMode'>;
 export type DraftableVideoSettings = Omit<
   VideoSettings,
-  'videoAdvancedMode' | 'codecCapabilities' | 'gpuInfo' | 'systemHdr' | 'webrtcHwByMime'
+  | 'videoAdvancedMode'
+  | 'codecCapabilities'
+  | 'gpuInfo'
+  | 'gpuInfoStatus'
+  | 'systemHdr'
+  | 'webrtcHwByMime'
 >;
 export type DraftableTTSSettings = TTSSettings;
 export type DraftableAppearanceSettings = AppearanceSettings;
