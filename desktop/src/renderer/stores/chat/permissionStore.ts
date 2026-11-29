@@ -589,8 +589,12 @@ interface PermissionState {
     confirmation?: WriteConfirmation
   ) => Promise<PermissionWriteOutcome>;
   reorderRoles: (serverId: string, payload: RoleReorderPayload) => Promise<ReorderOutcome>;
-  assignRole: (serverId: string, userId: string, roleId: string) => Promise<boolean>;
-  unassignRole: (serverId: string, userId: string, roleId: string) => Promise<boolean>;
+  assignRole: (serverId: string, userId: string, roleId: string) => Promise<PermissionWriteOutcome>;
+  unassignRole: (
+    serverId: string,
+    userId: string,
+    roleId: string
+  ) => Promise<PermissionWriteOutcome>;
 
   // --- Server permissions ---
   fetchServerPermissions: (serverId: string) => Promise<void>;
@@ -847,28 +851,33 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     }
   },
 
-  assignRole: async (serverId: string, userId: string, roleId: string) => {
-    try {
-      const res = await apiFetch(`/api/v1/servers/${serverId}/members/${userId}/roles`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role_id: roleId }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+  // A refusal carries its status and body like the role writes, so a host can
+  // word the escalation 403 an unheld "any rank" flag draws (Security#71).
+  // Nothing is written here: the host re-reads the member list itself.
+  assignRole: async (serverId, userId, roleId) => {
+    const lifecycle = captureAuthLifecycle();
+    const sent = await sendWrite(
+      `/api/v1/servers/${serverId}/members/${userId}/roles`,
+      'POST',
+      { role_id: roleId },
+      undefined
+    );
+    if (!sent.ok) return sent;
+    if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+    return { ok: true };
   },
 
-  unassignRole: async (serverId: string, userId: string, roleId: string) => {
-    try {
-      const res = await apiFetch(`/api/v1/servers/${serverId}/members/${userId}/roles/${roleId}`, {
-        method: 'DELETE',
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+  unassignRole: async (serverId, userId, roleId) => {
+    const lifecycle = captureAuthLifecycle();
+    const sent = await sendWrite(
+      `/api/v1/servers/${serverId}/members/${userId}/roles/${roleId}`,
+      'DELETE',
+      undefined,
+      undefined
+    );
+    if (!sent.ok) return sent;
+    if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+    return { ok: true };
   },
 
   // ─── Server Permissions ────────────────────────────────────────────

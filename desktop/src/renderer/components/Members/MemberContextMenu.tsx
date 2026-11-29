@@ -20,6 +20,7 @@ import {
   type VoiceRankRefusal,
 } from '../ui/EnforcementMenuItems';
 import MfaRestrictedMenuItem from '../Servers/MfaRestrictedMenuItem';
+import { describeAssignRefusal } from '../Servers/roleRefusal';
 import { useFriendRequestState } from '../../hooks/messaging/useFriendRequestState';
 import { useVoiceMenuReach } from '../../hooks/voice/useVoiceMenuReach';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
@@ -59,6 +60,10 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const [showTimeoutPicker, setShowTimeoutPicker] = useState(false);
   const [timeoutPickerClosing, setTimeoutPickerClosing] = useState(false);
   const [togglingRoleId, setTogglingRoleId] = useState<string | null>(null);
+  // The member whose last role toggle the server did not apply, and what to say.
+  const [roleRefusal, setRoleRefusal] = useState<{ targetId: string; message: string } | null>(
+    null
+  );
   const [timeoutActionPending, setTimeoutActionPending] = useState(false);
   const [renderedAtMs] = useState(() => Date.now());
 
@@ -125,18 +130,22 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const handleRoleToggle = async (roleId: string) => {
     if (togglingRoleId) return;
     setTogglingRoleId(roleId);
+    setRoleRefusal(null);
 
     try {
-      const hasRole = memberRoleIds.has(roleId);
-      const ok = hasRole
-        ? await unassignRole(serverId, member.user_id, roleId)
-        : await assignRole(serverId, member.user_id, roleId);
+      const userId = member.user_id;
+      const op = memberRoleIds.has(roleId) ? 'unassign' : 'assign';
+      const outcome =
+        op === 'unassign'
+          ? await unassignRole(serverId, userId, roleId)
+          : await assignRole(serverId, userId, roleId);
 
-      if (ok) {
+      if (outcome.ok) {
         // Refetch members so the role badges update immediately
         await useMemberStore.getState().fetchMembers(serverId);
       } else {
-        console.error('Failed to toggle role: server returned non-OK');
+        // The menu stays open and says why (Security#71).
+        setRoleRefusal({ targetId: userId, message: describeAssignRefusal(outcome, op) });
       }
     } catch (error) {
       console.error('Failed to toggle role:', errorMessage(error));
@@ -397,6 +406,12 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
               </ContextMenu.SubMenu>
             )}
           </div>
+          {/* The voice rank refusal's line style; replaced or cleared by the next toggle. */}
+          {roleRefusal?.targetId === member.user_id && (
+            <div className="ctx-enforcement-alert" role="alert">
+              {roleRefusal.message}
+            </div>
+          )}
         </>
       )}
 

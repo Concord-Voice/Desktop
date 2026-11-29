@@ -7,7 +7,8 @@ import ImageCropEditor from '../ui/ImageCropEditor';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import ToggleSwitch from '../Settings/ToggleSwitch';
 import RoleEditorPanel from './RoleEditorPanel';
-import MemberListPanel from './MemberListPanel';
+import MemberListPanel, { type MemberRoleRefusal } from './MemberListPanel';
+import { describeAssignRefusal } from './roleRefusal';
 import IconUploadArea from './IconUploadArea';
 import BannerUploadArea from './BannerUploadArea';
 import MfaEnforcementSetting from './MfaEnforcementSetting';
@@ -165,6 +166,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // Member store
   const members = useMemberStore((s) => s.members);
   const fetchMembers = useMemberStore((s) => s.fetchMembers);
+  // The one member whose last role toggle the server did not apply (Security#71).
+  const [roleRefusal, setRoleRefusal] = useState<(MemberRoleRefusal & { serverId: string }) | null>(
+    null
+  );
 
   // Nav items (built dynamically based on permissions)
   const navItems: NavItem[] = [
@@ -418,11 +423,15 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // ─── Members handlers ───
 
   const handleToggleRole = async (userId: string, roleId: string, hasRole: boolean) => {
-    if (hasRole) {
-      await unassignRole(server.id, userId, roleId);
-    } else {
-      await assignRole(server.id, userId, roleId);
+    setRoleRefusal(null);
+    const op = hasRole ? 'unassign' : 'assign';
+    const outcome = hasRole
+      ? await unassignRole(server.id, userId, roleId)
+      : await assignRole(server.id, userId, roleId);
+    if (!outcome.ok) {
+      setRoleRefusal({ serverId: server.id, userId, message: describeAssignRefusal(outcome, op) });
     }
+    // After a failure too: the re-read restores the member's true roles.
     await fetchMembers(server.id);
   };
 
@@ -630,6 +639,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         members={members}
         assignableRoles={assignableRoles}
         onToggleRole={handleToggleRole}
+        roleRefusal={roleRefusal?.serverId === server.id ? roleRefusal : null}
         serverId={server.id}
         ownerUserId={server.owner_id}
         confirmDiscard={confirmDiscard}

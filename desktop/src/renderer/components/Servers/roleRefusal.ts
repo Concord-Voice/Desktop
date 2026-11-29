@@ -1,6 +1,7 @@
 /**
  * What the role editor says when a save is refused for an "any rank" reason
  * (voice-any-rank spec §3.3). Every other refusal keeps `failureTextOf`.
+ * Also what a member's role toggle says when an assignment or a removal fails.
  *
  * A refusal that asks for verification while its session is still current is
  * not described here: `stepUpSeedOf` hands it to the step-up dialog first.
@@ -33,12 +34,39 @@ export function describeRoleRefusal(
   // Only the Owner or an Administrator may change "any rank" (Security#71).
   const admin = describeAdminRefusal(failure.body, 'save');
   if (admin !== null) return admin;
-  const body =
-    typeof failure.body === 'object' && failure.body !== null
-      ? (failure.body as Record<string, unknown>)
-      : {};
-  if (failure.status === 403 && body.error === ESCALATION_ERROR) {
+  if (isEscalation(failure)) {
     return describeEscalation(facts.newlyGranted, facts.viewerPermissions);
   }
   return null;
+}
+
+/** The server's escalation 403: the write grants a bit the sender does not hold. */
+function isEscalation(failure: PermissionWriteFailure): boolean {
+  if (failure.kind !== 'refused' || failure.status !== 403) return false;
+  const body = failure.body;
+  return (
+    typeof body === 'object' && body !== null && 'error' in body && body.error === ESCALATION_ERROR
+  );
+}
+
+/** What a member's role toggle says when the server does not apply it. */
+export const ASSIGN_REFUSAL_COPY = {
+  escalation:
+    'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.',
+  assign: "Couldn't add the role. Try again.",
+  unassign: "Couldn't remove the role. Try again.",
+} as const;
+
+/**
+ * The line for a failed role assignment or removal. The server counts a role's
+ * "any rank" flags, on the role and on its override rows, when it is assigned,
+ * so an assigner without them draws the escalation 403 (Security#71). The
+ * server's `error` text is never shown.
+ */
+export function describeAssignRefusal(
+  failure: PermissionWriteFailure,
+  op: 'assign' | 'unassign'
+): string {
+  if (op === 'assign' && isEscalation(failure)) return ASSIGN_REFUSAL_COPY.escalation;
+  return ASSIGN_REFUSAL_COPY[op];
 }
