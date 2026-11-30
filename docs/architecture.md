@@ -72,7 +72,8 @@ Release-Ops verifies, signs, and publishes the release. Windows checks the publi
 
 ## Related guides
 
-- [System architecture](https://github.com/Concord-Voice/.github/blob/main/docs/architecture.md)
+- [System guide for this revision](https://github.com/Concord-Voice/.github/blob/b34cc002e721b713df2d8bb729ff02699f733691/docs/architecture.md)
+- [Current architecture overview](https://concordvoice.com/architecture/)
 - [Desktop usage and settings](https://github.com/Concord-Voice/Desktop/wiki)
 - [Self-hosted connection behavior](self-hosted-client.md)
 - [Application audio capture design](adr/0043-per-process-screen-share-audio-capture.md)
