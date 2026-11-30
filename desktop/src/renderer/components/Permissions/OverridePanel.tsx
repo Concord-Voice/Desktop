@@ -603,10 +603,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
                 categories={categories}
               />
               {staleSelectedBits !== 0n && (
-                <p className="override-error" role="status">
-                  This override contains permissions that are no longer valid for this channel.
-                  Saving will remove them.
-                </p>
+                <output className="override-error">
+                  This override contains permissions that are no longer valid here. Saving will
+                  remove them.
+                </output>
               )}
             </>
           ) : (

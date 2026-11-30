@@ -249,7 +249,7 @@ describe('OverridePanel', () => {
     );
     clickOverrideItem('Moderator');
     expect(screen.getByRole('status')).toHaveTextContent(
-      'This override contains permissions that are no longer valid for this channel. Saving will remove them.'
+      'This override contains permissions that are no longer valid here. Saving will remove them.'
     );
 
     await act(async () => {
