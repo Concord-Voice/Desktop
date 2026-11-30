@@ -1,25 +1,32 @@
-# NOTICE — Third-Party Software Used by Concord Voice
+# Third-Party Software Disclosure — Concord Voice Desktop
 
-**Generated:** 2026-10-31
-**Concord Voice License:** [Concord Voice Source License 1.0 (CVSL 1.0)](./LICENSE) → AGPL-3.0-or-later on 2030-02-15
+**Document version:** 1.0
+**Effective date:** November 30, 2026
+**Applies to:** Concord Voice Desktop releases built on or after November 30, 2026, until superseded
+**Dependency inventory generated:** 2026-11-30
+**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
+**Concord Voice License:** [Concord Voice Source License 1.1 (CVSL 1.1)](./LICENSE) → AGPL-3.0-or-later on 2030-02-15
 
-This NOTICE file lists the third-party open-source software used by Concord
-Voice and acknowledges the copyright holders of that software, as required by
+This disclosure lists the third-party open-source software distributed with
+the Concord Voice desktop application and acknowledges the copyright holders of that software, as required by
 each component's license. Concord Voice LLC gratefully acknowledges the
 contributions of these projects to the Concord Voice platform.
 
 ## Summary
 
-Concord Voice distributes 281 third-party software components across Desktop and concord-bridge:
+This disclosure tabulates 281 third-party software components:
 
-- **189** npm packages in the desktop client production bundle (plus Electron and its bundled components)
-- **92** npm packages in the concord-bridge production bundle
+- **189** npm packages shipped inside the desktop application (plus Electron,
+  Chromium and the components they bundle, described below)
+- **92** npm packages used by `concord-bridge`, a developer tool in the source
+  repository. `concord-bridge` is **not** part of the desktop application or
+  its installers. It is listed because its lockfile is published with the source.
 
 Counts exclude Concord Voice's own private packages and first-party overrides.
 
 Application-dependency license distribution:
 
-| License family | Share | Compatible with CVSL 1.0 + AGPL-3.0 |
+| License family | Share | Compatible with CVSL 1.1 + AGPL-3.0 |
 |---|---|---|
 | MIT | 89.3% (251) | ✓ |
 | ISC | 8.2% (23) | ✓ |
@@ -28,6 +35,8 @@ Application-dependency license distribution:
 | BSD-2-Clause | 0.4% (1) | ✓ |
 | BlueOak-1.0.0 | 0.4% (1) | ✓ |
 | Python-2.0 | 0.4% (1) | ✓ |
+| LGPL-2.1-or-later (FFmpeg, shipped by Electron as a separate shared library) | not in the count above | ✓ (see "FFmpeg" below) |
+| OFL-1.1 and designer freeware grant (bundled fonts) | not in the count above | ✓ (see "Fonts" below) |
 | MPL-2.0 (build-time only) | not in the count above | ✓ |
 | CC-BY-3.0 / CC-BY-4.0 (build-data only) | not in the count above | ✓ (attribution required) |
 
@@ -47,6 +56,8 @@ SPDX URLs:
 - **BSD-2-Clause** — [https://opensource.org/license/bsd-2-clause](https://opensource.org/license/bsd-2-clause)
 - **BSD-3-Clause** — [https://opensource.org/license/bsd-3-clause](https://opensource.org/license/bsd-3-clause)
 - **0BSD** — [https://opensource.org/license/0bsd](https://opensource.org/license/0bsd)
+- **LGPL-2.1** — [https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+- **OFL-1.1** — [https://openfontlicense.org/open-font-license-official-text/](https://openfontlicense.org/open-font-license-official-text/)
 - **MPL-2.0** — [https://www.mozilla.org/en-US/MPL/2.0/](https://www.mozilla.org/en-US/MPL/2.0/)
 - **AGPL-3.0-or-later** — [https://www.gnu.org/licenses/agpl-3.0.html](https://www.gnu.org/licenses/agpl-3.0.html)
 - **BlueOak-1.0.0** — [https://blueoakcouncil.org/license/1.0.0](https://blueoakcouncil.org/license/1.0.0)
@@ -56,32 +67,63 @@ SPDX URLs:
 - **CC-BY-3.0** — [https://creativecommons.org/licenses/by/3.0/](https://creativecommons.org/licenses/by/3.0/)
 - **CC-BY-4.0** — [https://creativecommons.org/licenses/by/4.0/](https://creativecommons.org/licenses/by/4.0/)
 
-Individual project copyright notices and full license texts are preserved
-in the redistributed source / binary form (npm `node_modules`, Go module
-cache, Electron credits at `about:credits` in the application). For
-projects that ship their own NOTICE file (Apache-2.0 § 4 requirement),
-that content is included with the project in its `node_modules` directory
-or Go module cache and is not duplicated here.
-
-**Exception — the admin portal bundle.** Only the compiled `dist` output is
-copied out of the `admin-ui-builder` stage, so that family's `node_modules`
-(and the license texts inside it) stay in the builder stage and never reach the
-runtime image. Attribution for those four packages therefore rests on the
-Admin Portal table in this file and the canonical SPDX URLs above, not on
-shipped `node_modules`.
+Each npm package's own copyright notice and license file ships with the
+application, inside the package's directory in the application archive
+(`resources/app.asar`, under `node_modules/`). Packages that carry their own
+NOTICE file (Apache-2.0 § 4) ship it the same way. This document ships with the
+application as `resources/NOTICE.md` and is shown in the app under
+Settings › About & Updates.
 
 ## Electron and Chromium
 
-The Concord Voice desktop application is built on Electron and embeds
-Chromium. Electron itself is licensed under MIT. Chromium and its
-components are licensed under multiple compatible licenses (predominantly
-BSD-3-Clause, with various permissive licenses for individual components).
-The full Chromium credits are included in the desktop application
-installer and accessible at runtime via the in-app About section. The
-Electron and Chromium teams are gratefully acknowledged.
+The desktop application is built on Electron 45 and embeds Chromium and Node.js. Electron is licensed under the MIT
+License. Chromium, Node.js and their components are licensed under several
+licenses, mostly BSD-3-Clause and other permissive licenses.
+
+Electron's license (the file `LICENSE`) and the complete Chromium credits
+(`LICENSES.chromium.html`) ship inside the application's resources folder in
+every installer format (on macOS, `Concord Voice.app/Contents/Resources`).
 
 - **Electron** — [https://www.electronjs.org/](https://www.electronjs.org/) — MIT License
-- **Chromium** — [https://www.chromium.org/](https://www.chromium.org/) — see in-app `about:credits`
+- **Chromium** — [https://www.chromium.org/](https://www.chromium.org/) — see `LICENSES.chromium.html`
+- **Node.js** — [https://nodejs.org/](https://nodejs.org/) — MIT License and bundled component licenses
+
+### FFmpeg (LGPL-2.1-or-later)
+
+Electron includes FFmpeg, which is licensed under the GNU Lesser General Public
+License, version 2.1 or later. FFmpeg ships as a separate shared library
+(`libffmpeg.dylib`, `ffmpeg.dll` or `libffmpeg.so`), not compiled into Concord
+Voice code. Concord Voice does not modify FFmpeg. You may replace that library
+with your own compatible build, and nothing in the Concord Voice license or
+Terms of Service limits the rights the LGPL gives you for that library. The
+source code for the FFmpeg build is the Chromium FFmpeg source for the Electron
+version above: [https://chromium.googlesource.com/chromium/third_party/ffmpeg](https://chromium.googlesource.com/chromium/third_party/ffmpeg).
+
+### Native audio capture module
+
+The `concord-audiocap` module (macOS and Windows) is first-party Concord Voice
+code. It links only against operating-system frameworks and contains no
+third-party source code.
+
+## Fonts
+
+The application bundles these fonts. Full license texts and copyright notices
+ship with the application in `fonts/LICENSES.md`.
+
+| Font | Copyright | License |
+|---|---|---|
+| Source Sans Pro | © 2010, 2012 Adobe Systems Incorporated | OFL-1.1 |
+| Atkinson Hyperlegible Next | © 2020–2024 The Atkinson Hyperlegible Next Project Authors | OFL-1.1 |
+| Lato | © 2010–2014 tyPoland Łukasz Dziedzic | OFL-1.1 |
+| OpenDyslexic | © 2019 Abbie Gonzalez | OFL-1.1 |
+| Inter | © 2016 The Inter Project Authors | OFL-1.1 |
+| Lexend | © 2019 The Lexend Project Authors | OFL-1.1 |
+| Droidiga | © 2013 Frank Hemmekam | Freeware, commercial use permitted by the designer |
+
+The Concord Voice wordmark, headings and primary buttons are set in
+**Droidiga**, designed by **Frank Hemmekam**. "Droidiga" is his trademark. We
+thank him for making it freely available. If you like the typeface, please
+support his work: [https://www.fontspace.com/droidiga-font-f29933](https://www.fontspace.com/droidiga-font-f29933).
 
 ---
 
@@ -171,7 +213,7 @@ bundle (desktop):
 | get-caller-file | 2.0.5 | ISC | https://github.com/stefanpenner/get-caller-file |
 | graceful-fs | 4.2.11 | ISC | https://github.com/isaacs/node-graceful-fs |
 | h264-profile-level-id | 2.3.3 | ISC | https://github.com/versatica/h264-profile-level-id |
-| hash-wasm | 4.12.0 | MIT | https://github.com/Daninet/hash-wasm |
+| hash-wasm | 4.13.0 | MIT | https://github.com/Daninet/hash-wasm |
 | hast-util-is-element | 3.0.0 | MIT | https://github.com/syntax-tree/hast-util-is-element |
 | hast-util-sanitize | 5.0.2 | MIT | https://github.com/syntax-tree/hast-util-sanitize |
 | hast-util-to-jsx-runtime | 2.3.6 | MIT | https://github.com/syntax-tree/hast-util-to-jsx-runtime |
@@ -186,7 +228,7 @@ bundle (desktop):
 | is-fullwidth-code-point | 3.0.0 | MIT | https://github.com/sindresorhus/is-fullwidth-code-point |
 | is-hexadecimal | 2.0.1 | MIT | https://github.com/wooorm/is-hexadecimal |
 | is-plain-obj | 4.1.0 | MIT | https://github.com/sindresorhus/is-plain-obj |
-| jose | 6.2.13 | MIT | https://github.com/panva/jose |
+| jose | 6.2.17 | MIT | https://github.com/panva/jose |
 | js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml |
 | jsonfile | 6.2.0 | MIT | https://github.com/jprichardson/node-jsonfile |
 | lazy-val | 1.0.5 | MIT | https://github.com/develar/lazy-val |
@@ -195,7 +237,7 @@ bundle (desktop):
 | lodash.isequal | 4.5.0 | MIT | https://github.com/lodash/lodash |
 | longest-streak | 3.1.0 | MIT | https://github.com/wooorm/longest-streak |
 | lowlight | 3.3.0 | MIT | https://github.com/wooorm/lowlight |
-| lucide-react | 1.64.0 | ISC | https://github.com/lucide-icons/lucide |
+| lucide-react | 1.75.0 | ISC | https://github.com/lucide-icons/lucide |
 | markdown-table | 3.0.4 | MIT | https://github.com/wooorm/markdown-table |
 | mdast-util-find-and-replace | 3.0.2 | MIT | https://github.com/syntax-tree/mdast-util-find-and-replace |
 | mdast-util-from-markdown | 2.0.3 | MIT | https://github.com/syntax-tree/mdast-util-from-markdown |
@@ -212,7 +254,7 @@ bundle (desktop):
 | mdast-util-to-hast | 13.2.1 | MIT | https://github.com/syntax-tree/mdast-util-to-hast |
 | mdast-util-to-markdown | 2.1.2 | MIT | https://github.com/syntax-tree/mdast-util-to-markdown |
 | mdast-util-to-string | 4.0.0 | MIT | https://github.com/syntax-tree/mdast-util-to-string |
-| mediasoup-client | 3.25.3 | ISC | https://github.com/versatica/mediasoup-client |
+| mediasoup-client | 3.26.0 | ISC | https://github.com/versatica/mediasoup-client |
 | micromark-core-commonmark | 2.0.3 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark |
 | micromark-extension-gfm-autolink-literal | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-autolink-literal |
 | micromark-extension-gfm-footnote | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-footnote |
@@ -254,7 +296,7 @@ bundle (desktop):
 | qrcode | 1.5.4 | MIT | https://github.com/soldair/node-qrcode |
 | react-dom | 19.3.1 | MIT | https://github.com/react/react |
 | react-markdown | 10.1.0 | MIT | https://github.com/remarkjs/react-markdown |
-| react-router | 8.5.0 | MIT | https://github.com/remix-run/react-router |
+| react-router | 8.5.1 | MIT | https://github.com/remix-run/react-router |
 | react | 19.3.1 | MIT | https://github.com/react/react |
 | rehype-highlight | 7.0.2 | MIT | https://github.com/rehypejs/rehype-highlight |
 | rehype-sanitize | 6.0.0 | MIT | https://github.com/rehypejs/rehype-sanitize |
@@ -300,17 +342,19 @@ bundle (desktop):
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |
 | yargs | 15.4.1 | MIT | https://github.com/yargs/yargs |
 | zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| zustand | 5.0.13 | MIT | https://github.com/pmndrs/zustand |
+| zustand | 5.0.16 | MIT | https://github.com/pmndrs/zustand |
 | zwitch | 2.0.4 | MIT | https://github.com/wooorm/zwitch |
 
 ---
 
 ## Concord Bridge Production Dependencies
 
+`concord-bridge` is a developer tool. It is not part of the desktop application.
+
 | Package | Version | License | Repository |
 |---|---|---|---|
-| @hono/node-server | 2.1.5 | MIT | https://github.com/honojs/node-server |
-| @modelcontextprotocol/sdk | 1.32.1 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
+| @hono/node-server | 2.1.8 | MIT | https://github.com/honojs/node-server |
+| @modelcontextprotocol/sdk | 1.32.2 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts |
 | ajv-formats | 3.0.1 | MIT | https://github.com/ajv-validator/ajv-formats |
 | ajv | 8.20.0 | MIT | https://github.com/ajv-validator/ajv |
@@ -337,7 +381,7 @@ bundle (desktop):
 | etag | 1.8.1 | MIT | https://github.com/jshttp/etag |
 | eventsource-parser | 3.1.1 | MIT | https://github.com/rexxars/eventsource-parser |
 | eventsource | 3.0.7 | MIT | git://git@github.com/EventSource/eventsource |
-| express-rate-limit | 8.7.1 | MIT | https://github.com/express-rate-limit/express-rate-limit |
+| express-rate-limit | 8.7.4 | MIT | https://github.com/express-rate-limit/express-rate-limit |
 | express | 5.3.0 | MIT | https://github.com/expressjs/express |
 | fast-deep-equal | 3.1.3 | MIT | https://github.com/epoberezkin/fast-deep-equal |
 | fast-uri | 3.1.9 | BSD-3-Clause | https://github.com/fastify/fast-uri |
@@ -350,7 +394,7 @@ bundle (desktop):
 | gopd | 1.2.0 | MIT | https://github.com/ljharb/gopd |
 | has-symbols | 1.1.0 | MIT | https://github.com/inspect-js/has-symbols |
 | hasown | 2.0.4 | MIT | https://github.com/inspect-js/hasOwn |
-| hono | 4.13.13 | MIT | https://github.com/honojs/hono |
+| hono | 4.13.18 | MIT | https://github.com/honojs/hono |
 | http-errors | 2.0.1 | MIT | https://github.com/jshttp/http-errors |
 | iconv-lite | 0.7.3 | MIT | https://github.com/pillarjs/iconv-lite |
 | inherits | 2.0.4 | ISC | https://github.com/isaacs/inherits |
@@ -358,7 +402,7 @@ bundle (desktop):
 | ipaddr.js | 1.9.1 | MIT | https://github.com/whitequark/ipaddr.js |
 | is-promise | 4.0.0 | MIT | https://github.com/then/is-promise |
 | isexe | 2.0.0 | ISC | https://github.com/isaacs/isexe |
-| jose | 6.2.13 | MIT | https://github.com/panva/jose |
+| jose | 6.2.17 | MIT | https://github.com/panva/jose |
 | json-schema-traverse | 1.0.0 | MIT | https://github.com/epoberezkin/json-schema-traverse |
 | json-schema-typed | 8.0.2 | BSD-2-Clause | https://github.com/RemyRylan/json-schema-typed |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics |
@@ -377,7 +421,7 @@ bundle (desktop):
 | path-to-regexp | 8.4.2 | MIT | https://github.com/pillarjs/path-to-regexp |
 | pkce-challenge | 5.0.1 | MIT | https://github.com/crouchcd/pkce-challenge |
 | proxy-addr | 2.0.8 | MIT | https://github.com/jshttp/proxy-addr |
-| qs | 6.16.1 | BSD-3-Clause | https://github.com/ljharb/qs |
+| qs | 6.17.1 | BSD-3-Clause | https://github.com/ljharb/qs |
 | range-parser | 1.3.0 | MIT | https://github.com/jshttp/range-parser |
 | raw-body | 3.0.2 | MIT | https://github.com/stream-utils/raw-body |
 | require-from-string | 2.0.2 | MIT | https://github.com/floatdrop/require-from-string |
@@ -408,6 +452,7 @@ bundle (desktop):
 
 Build tools, test frameworks, linters and type checkers are listed in each
 workspace's `package.json`; they are not bundled in the desktop application.
+The Windows installer is built with NSIS (zlib/libpng license).
 
 - **lightningcss** (MPL-2.0): build-time CSS transformation.
 - **caniuse-lite** (CC-BY-4.0): browser compatibility build data.

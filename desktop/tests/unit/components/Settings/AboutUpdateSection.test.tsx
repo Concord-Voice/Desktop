@@ -148,7 +148,7 @@ describe('AboutUpdateSection', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens Privacy Policy content with the source draft marker preserved', async () => {
+  it('opens Privacy Policy content with its effective date', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Privacy Policy', { selector: 'summary' });
     const details = summary.closest('details') as HTMLDetailsElement;
@@ -156,12 +156,12 @@ describe('AboutUpdateSection', () => {
     expect(details.open).toBe(true);
     await vi.waitFor(() =>
       expect(details.querySelector('.about-legal-content')?.textContent).toContain(
-        'TO BE SET ON PUBLICATION — currently 2026-05-30 in draft'
+        'Effective Date: November 30, 2026'
       )
     );
   });
 
-  it('opens Terms of Service content with the source draft marker preserved', async () => {
+  it('opens Terms of Service content with its effective date', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Terms of Service', { selector: 'summary' });
     const details = summary.closest('details') as HTMLDetailsElement;
@@ -169,7 +169,7 @@ describe('AboutUpdateSection', () => {
     expect(details.open).toBe(true);
     await vi.waitFor(() =>
       expect(details.querySelector('.about-legal-content')?.textContent).toContain(
-        '[TO BE SET ON PUBLICATION]'
+        'Effective Date: November 30, 2026'
       )
     );
   });

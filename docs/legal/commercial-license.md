@@ -16,7 +16,7 @@
 ## Overview
 
 [Concord Voice](https://concordvoice.chat) is source-available software
-governed by the [Concord Voice Source License 1.0](../../LICENSE) (the
+governed by the [Concord Voice Source License 1.1](../../LICENSE) (the
 "License" or "CVSL"). The License grants free use of the Concord Voice
 source code for personal and non-profit purposes. Use of the source code
 by for-profit and governmental entities — including self-hosted
@@ -379,7 +379,7 @@ use of those prior versions continues to be governed by the BSL 1.1,
 including its more permissive Additional Use Grant.
 
 Versions of Concord Voice released on or after _[CVSL effective date]_
-are governed by the Concord Voice Source License 1.0 described here.
+are governed by the Concord Voice Source License 1.1 described here.
 If you upgrade to a CVSL-licensed version, your use of the upgraded
 version is governed by the CVSL.
 
@@ -393,7 +393,7 @@ commercial licensees.
 
 The programs are currently labeled "Coming Soon" on the public-facing
 Enterprise & MSP page. The launch date will coincide with the
-CVSL-1.0 effective date and the publication of the new Terms of
+CVSL effective date and the publication of the new Terms of
 Service. Watch
 [concordvoice.com/enterprise-msp](https://concordvoice.com/enterprise-msp)
 for the live announcement, or contact
