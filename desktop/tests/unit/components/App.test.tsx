@@ -36,7 +36,7 @@ vi.mock('@/renderer/components/DirectMessages/DirectMessagesView', () => ({
 vi.mock('@/renderer/components/Settings/SettingsPage', () => ({
   default: () => <div data-testid="settings-page">SettingsPage</div>,
 }));
-vi.mock('@/renderer/components/Settings/PrivacySection', () => ({
+vi.mock('@/renderer/components/Settings/AccountErasureSection', () => ({
   default: ({ erasureOnly }: { erasureOnly?: boolean }) =>
     erasureOnly ? <div data-testid="restricted-erasure">Erase account</div> : null,
 }));
