@@ -125,7 +125,8 @@ describe('Packaging Identity (#382)', () => {
     const config = await loadForgeConfig();
     for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
       const electronFile = `./node_modules/electron/dist/${file}`;
-      if (fs.existsSync(path.join(desktopRoot, electronFile))) {
+      // In CI the files must exist, so the assertion is never skipped there.
+      if (process.env.CI === 'true' || fs.existsSync(path.join(desktopRoot, electronFile))) {
         expect(config.packagerConfig?.extraResource).toContain(electronFile);
       }
     }
@@ -1038,6 +1039,7 @@ describe('native addon extraResource + CI guard (#3194)', () => {
     platform: NodeJS.Platform;
     ci: boolean;
     nodePresent: boolean;
+    electronDistPresent?: boolean;
   }): Promise<ForgeConfig> {
     const argv = process.argv;
     const ci = process.env.CI;
@@ -1072,6 +1074,7 @@ describe('native addon extraResource + CI guard (#3194)', () => {
         // GOOGLE_SSO_DESKTOP_REQUIRED='true', which this helper PINS unset above
         // (it used to merely assume the ambient environment had it unset).
         if (s.endsWith('buildtag.json')) return true;
+        if (s.includes('node_modules/electron/dist/')) return opts.electronDistPresent ?? true;
         return realExists(s);
       });
       vi.resetModules();
@@ -1116,6 +1119,24 @@ describe('native addon extraResource + CI guard (#3194)', () => {
   it('does NOT fail on linux in CI when the .node is missing', async () => {
     const config = await loadWith({ platform: 'linux', ci: true, nodePresent: false });
     expect(config.packagerConfig?.extraResource).not.toContain(NODE_REL);
+  });
+
+  it('hard-fails in CI packaging when an Electron license file is missing', async () => {
+    await expect(
+      loadWith({ platform: 'linux', ci: true, nodePresent: false, electronDistPresent: false })
+    ).rejects.toThrow(/node_modules\/electron\/dist\/LICENSE missing/);
+  });
+
+  it('does not fail locally when an Electron license file is missing', async () => {
+    const config = await loadWith({
+      platform: 'linux',
+      ci: false,
+      nodePresent: false,
+      electronDistPresent: false,
+    });
+    expect(config.packagerConfig?.extraResource).not.toContain(
+      './node_modules/electron/dist/LICENSE'
+    );
   });
 
   it('does not fail locally when the .node is missing', async () => {
