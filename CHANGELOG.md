@@ -39,6 +39,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 ### Changed
 
+- **Self-hosting:** Encrypted calls require server support for media encryption v6. Account erasure while email verification is pending requires the server's owned-server preview endpoint.
 - **Legal:** The Terms of Service, Privacy Policy and Third-Party Software Disclosure under About & Updates are now the dated versions effective November 30, 2026, and the app is licensed under the Concord Voice Source License 1.1. Installers now carry the Electron license and Chromium credits in every format.
 - **Settings:** Erase account (Danger Zone) moved from Privacy to Account. An emailed erasure confirmation link now opens Settings ▸ Account.
 - **Settings:** Codec & Hardware lists every graphics adapter with its vendor name and model, marks the one Concord is using, and shows "No hardware detected" when there is none. Vendor badges are plain text; the app shows no vendor logos.
@@ -46,7 +47,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 ### Fixed
 
-- **Chat:** A message refused because the server storage limit is full now remains in the conversation and explains the refusal.
+- **Chat:** When the server identifies the message in a storage-capacity refusal, the message stays in the conversation and shows why it failed. Older server replies can still leave it marked sent.
 - **Settings:** The graphics adapter no longer reads "ANGLE" or "Device 0x…" in Codec & Hardware.
 - **Voice:** Video layer requests now retry after the receive transport connects or its consumer becomes available, so a call does not remain stalled during setup ([#302](https://github.com/Concord-Voice/Desktop/pull/302)).
 
