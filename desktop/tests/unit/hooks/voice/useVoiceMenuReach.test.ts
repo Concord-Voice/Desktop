@@ -136,6 +136,25 @@ describe('useVoiceMenuReach', () => {
         expect(result.current?.move).toBe('hide');
       });
 
+      it('ranks the target by the server roles after a reorder the member list missed', () => {
+        // Mutation: read role.position from the member list only.
+        seedMembers(SERVER_ID, [3]);
+        usePermissionStore.setState({
+          serverRoles: { [SERVER_ID]: [{ id: 'r3', position: 1 }] as never },
+        });
+        const { result } = renderHook(() => useVoiceMenuReach(subject));
+        expect(result.current?.serverMute).toBe('show');
+      });
+
+      it('keeps the member list position for a role the server roles do not hold', () => {
+        seedMembers(SERVER_ID, [3]);
+        usePermissionStore.setState({
+          serverRoles: { [SERVER_ID]: [{ id: 'other', position: 0 }] as never },
+        });
+        const { result } = renderHook(() => useVoiceMenuReach(subject));
+        expect(result.current?.serverMute).toBe('hide');
+      });
+
       it('shows an equal-ranked target with the parent alone', () => {
         seedMembers(SERVER_ID, [1]);
         const { result } = renderHook(() => useVoiceMenuReach(subject));
