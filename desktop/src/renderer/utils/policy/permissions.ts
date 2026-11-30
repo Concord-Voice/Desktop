@@ -496,3 +496,44 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
     ],
   },
 ];
+
+// Channel overrides use a smaller, type-specific subset of role permissions.
+// These are the control plane's C_text and C_voice literals with bit 30 removed
+// until channel-scoped delegation lands. Bit 62 is absent from both catalog
+// sets. In particular, voice visibility is bit 9, never View Text Channels
+// (bit 10).
+export type OverrideScope = 'text' | 'bulletin' | 'voice' | 'category';
+
+export const TEXT_CHANNEL_OVERRIDABLE = 0x4d40fc08n & ~(1n << 30n);
+export const VOICE_CHANNEL_OVERRIDABLE = 0x5d7ffa08n & ~(1n << 30n);
+
+export const CATEGORY_OVERRIDABLE = TEXT_CHANNEL_OVERRIDABLE | VOICE_CHANNEL_OVERRIDABLE;
+
+export function overridableMask(scope: OverrideScope): bigint {
+  switch (scope) {
+    case 'text':
+    case 'bulletin':
+      return TEXT_CHANNEL_OVERRIDABLE;
+    case 'voice':
+      return VOICE_CHANNEL_OVERRIDABLE;
+    case 'category':
+      return CATEGORY_OVERRIDABLE;
+  }
+}
+
+function limitCatalog(categories: PermissionCategory[], mask: bigint): PermissionCategory[] {
+  return categories
+    .map((category) => ({
+      ...category,
+      permissions: category.permissions.filter((permission) => (permission.bit & mask) !== 0n),
+    }))
+    .filter((category) => category.permissions.length > 0);
+}
+
+export function channelCatalog(type: 'text' | 'voice' | 'bulletin'): PermissionCategory[] {
+  return limitCatalog(PERMISSION_CATEGORIES, overridableMask(type));
+}
+
+export function categoryCatalog(): PermissionCategory[] {
+  return limitCatalog(PERMISSION_CATEGORIES, overridableMask('category'));
+}

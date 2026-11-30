@@ -32,11 +32,11 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
     disabled?: boolean;
   }) => (
     <div data-testid="permission-grid" data-mode={mode} data-disabled={isDisabled}>
-      <button data-testid="set-allow" onClick={() => onChange(value | 1n)}>
+      <button data-testid="set-allow" onClick={() => onChange(value | (1n << 11n))}>
         Set Allow
       </button>
       {onDenyChange && (
-        <button data-testid="set-deny" onClick={() => onDenyChange(deny | 2n)}>
+        <button data-testid="set-deny" onClick={() => onDenyChange(deny | (1n << 12n))}>
           Set Deny
         </button>
       )}
@@ -91,8 +91,8 @@ const mockRoleOverride: ChannelOverride = {
   channel_id: 'channel-1',
   target_type: 'role',
   target_id: 'role-1',
-  allow: '1',
-  deny: '2',
+  allow: '8',
+  deny: '2048',
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -386,8 +386,8 @@ describe('ChannelSettingsModal', () => {
     expect(mockUpsertChannelOverride).toHaveBeenCalledWith('channel-1', {
       target_type: 'role',
       target_id: 'role-1',
-      allow: '1',
-      deny: '2',
+      allow: '8',
+      deny: '2048',
     });
   });
 
@@ -818,7 +818,7 @@ describe('ChannelSettingsModal — V6-V7 regression (#3406)', () => {
     });
   });
 
-  it('V6: a rejected PUT sends decimal-string bits and keeps the editor open with the alert; a retry the server accepts closes it', async () => {
+  it('V6: a rejected PUT removes an unsupported high bit, keeps the editor open with the alert, and a retry closes it', async () => {
     const bigOverride: ChannelOverride = {
       ...mockRoleOverride,
       allow: '4611686018427387904',
@@ -858,8 +858,8 @@ describe('ChannelSettingsModal — V6-V7 regression (#3406)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Failed to save permission override. Your changes are still here — try again.'
     );
-    // The body is a decimal string, exact through BigInt, not a number.
-    expect(bodies[0]).toMatchObject({ allow: '4611686018427387905', deny: '0' });
+    // The legal edit survives while the legacy Administrator bit is removed.
+    expect(bodies[0]).toMatchObject({ allow: '2048', deny: '0' });
     expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
 
     await act(async () => {

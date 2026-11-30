@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { ChannelGroup } from '../../types/chat';
+import { categoryCatalog, overridableMask } from '../../utils/policy/permissions';
 import './CategorySettingsModal.css';
 
 interface CategorySettingsModalProps {
@@ -39,6 +40,7 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
     (s) => s.permissionWritesInFlight[storeKey] ?? NO_PERMISSION_WRITES
   );
   const roles = serverRoles[serverId] ?? [];
+  const overrideCatalog = useMemo(() => categoryCatalog(), []);
 
   useEffect(() => {
     if (isOpen) {
@@ -63,6 +65,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         overrides={overrides}
         roles={roles}
         members={members}
+        categories={overrideCatalog}
+        acceptedMask={overridableMask('category')}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
         writesInFlight={writesInFlight}

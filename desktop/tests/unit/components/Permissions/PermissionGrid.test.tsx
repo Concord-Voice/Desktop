@@ -4,7 +4,7 @@ import { render, screen, fireEvent } from '../../../test-utils';
 vi.mock('@/renderer/components/Permissions/PermissionGrid.css', () => ({}));
 
 import PermissionGrid from '@/renderer/components/Permissions/PermissionGrid';
-import { PERMISSION_CATEGORIES } from '@/renderer/utils/policy/permissions';
+import { channelCatalog, PERMISSION_CATEGORIES } from '@/renderer/utils/policy/permissions';
 
 // Find the first permission bit from the categories for testing
 const firstPerm = PERMISSION_CATEGORIES[0].permissions[0];
@@ -15,6 +15,18 @@ describe('PermissionGrid', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('hides View Text Channels for voice overrides while retaining it for text', () => {
+    const { rerender } = render(
+      <PermissionGrid value={0n} onChange={mockOnChange} categories={channelCatalog('voice')} />
+    );
+    expect(screen.queryByText('View Text Channels')).not.toBeInTheDocument();
+
+    rerender(
+      <PermissionGrid value={0n} onChange={mockOnChange} categories={channelCatalog('text')} />
+    );
+    expect(screen.getByText('View Text Channels')).toBeInTheDocument();
   });
 
   // --- Role mode ---
