@@ -11,7 +11,7 @@
 
 [![AI Code Assurance](https://sonarcloud.io/api/project_badges/ai_code_assurance?project=Concord-Voice_Desktop)](https://sonarcloud.io/summary/new_code?id=Concord-Voice_Desktop)
 [![Dependabot](https://img.shields.io/badge/Dependabot-enabled-success?logo=dependabot)](./.github/dependabot.yml)
-[![license](https://img.shields.io/badge/license-CVSL%201.0-blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-CVSL%201.1-blue)](./LICENSE)
 [![security](https://img.shields.io/badge/security-policy-green)](https://github.com/Concord-Voice/.github/blob/main/SECURITY.md)
 [![E2EE](https://img.shields.io/badge/E2EE-AES--256--GCM%20%2F%20RSA--OAEP%204096-success)](https://github.com/Concord-Voice/Self-Hosted/blob/main/docs/architecture.md)
 [![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/Concord-Voice/Desktop/releases/latest)
