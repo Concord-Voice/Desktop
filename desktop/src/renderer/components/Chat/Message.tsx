@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { LockKeyhole, KeyRound } from 'lucide-react';
-import { MessageWithStatus, type ChatContextType } from '../../types/chat';
+import {
+  MESSAGE_STORAGE_CAPACITY_ERROR,
+  MessageWithStatus,
+  type ChatContextType,
+} from '../../types/chat';
 import { useMemberStore, type ServerMember } from '../../stores/chat/memberStore';
 import { useDMStore, type DMParticipant } from '../../stores/chat/dmStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
@@ -512,6 +516,11 @@ function MessageTextContent({
       }
     >
       {contentNode}
+      {message.status === 'failed' && message.error === MESSAGE_STORAGE_CAPACITY_ERROR && (
+        <output className="message-edit-error" role="alert">
+          {MESSAGE_STORAGE_CAPACITY_ERROR}
+        </output>
+      )}
       {!showAvatar && message.edited_at && <span className="message-edited-inline">(edited)</span>}
     </div>
   );

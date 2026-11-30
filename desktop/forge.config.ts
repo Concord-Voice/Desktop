@@ -82,6 +82,21 @@ if (fs.existsSync('./assets/tray')) {
   extraResource.push('./assets/tray');
 }
 const isForgePackaging = process.argv.some((arg) => arg.includes('electron-forge'));
+// Electron's own license and the Chromium credits. Electron Packager puts them
+// beside the app, which on macOS is outside the .app bundle and so missing from
+// the .dmg. Shipping them in Resources makes NOTICE.md's statement true for
+// every installer format.
+for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
+  const electronFile = `./node_modules/electron/dist/${file}`;
+  if (fs.existsSync(electronFile)) {
+    extraResource.push(electronFile);
+  } else if (process.env.CI === 'true' && isForgePackaging) {
+    throw new Error(
+      `forge.config.ts: ${electronFile} missing in CI packaging context. ` +
+        'NOTICE.md states it ships in every installer; run `npm ci` before electron-forge.'
+    );
+  }
+}
 if (fs.existsSync('./buildtag.json')) {
   extraResource.push('./buildtag.json');
 } else if (process.env.CI === 'true' && isForgePackaging) {
@@ -484,7 +499,7 @@ const config: ForgeConfig = {
         description: 'Concord Voice Desktop Client',
         productDescription: 'Privacy-first voice communication platform.',
         homepage: 'https://concordvoice.com',
-        license: 'LicenseRef-CVSL-1.0',
+        license: 'LicenseRef-CVSL-1.1',
         group: 'Applications/Communications',
         categories: ['Network', 'Chat'],
         mimeType: ['x-scheme-handler/concord'],

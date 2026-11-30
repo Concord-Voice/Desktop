@@ -33,7 +33,7 @@ import { useE2EEStore } from './stores/auth/e2eeStore';
 import { useUserStore } from './stores/auth/userStore';
 import { errorMessage } from './utils/runtime/redactError';
 import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
-import { useVideoSettingsStore } from './stores/voice/videoSettingsStore';
+import { useVideoSettingsStore, type GpuReadOutcome } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
@@ -276,27 +276,26 @@ function AuthenticatedLayout() {
     usePrivacyStore.getState().fetchPrivacy();
   }, [accessToken]);
 
-  // Pre-cache codec capabilities, GPU info, and detect system HDR
+  // Pre-cache codec capabilities, GPU info, and detect system HDR. Each read settles on
+  // its own, so one failed probe cannot discard the others; the store derives the state.
   useEffect(() => {
+    const readGpu = globalThis.electron?.getGPUInfo;
+    const gpuRead: Promise<GpuReadOutcome> =
+      typeof readGpu === 'function'
+        ? readGpu().then(
+            (value) => ({ kind: 'resolved', value }),
+            () => ({ kind: 'rejected' })
+          )
+        : Promise.resolve({ kind: 'missing' });
     void Promise.all([
-      detectCodecCapabilities(),
-      globalThis.electron?.getGPUInfo?.() ?? Promise.resolve(null),
-      globalThis.electron?.getHardwareAcceleration?.() ?? Promise.resolve(null),
-      globalThis.electron?.getDisplayInfo?.() ?? Promise.resolve(null),
-    ]).then(([caps, gpu, hwAccel, displays]) => {
-      // Detect HDR: any display with colorDepth > 24 or wide gamut color space
-      const systemHdr =
-        (displays as { colorDepth?: number; colorSpace?: string }[] | null)?.some(
-          (d) => (d.colorDepth ?? 0) > 24 || (d.colorSpace && d.colorSpace !== 'srgb')
-        ) ?? false;
-
-      const current = useVideoSettingsStore.getState();
-      useVideoSettingsStore.setState({
-        codecCapabilities: caps,
-        gpuInfo: gpu ?? current.gpuInfo,
-        systemHdr,
-        ...(hwAccel == null ? {} : { hardwareAcceleration: hwAccel }),
-      });
+      detectCodecCapabilities().catch(() => []),
+      gpuRead,
+      (globalThis.electron?.getHardwareAcceleration?.() ?? Promise.resolve(null)).catch(() => null),
+      (globalThis.electron?.getDisplayInfo?.() ?? Promise.resolve(null)).catch(() => null),
+    ]).then(([codecCapabilities, gpu, hardwareAcceleration, displays]) => {
+      useVideoSettingsStore
+        .getState()
+        .applyStartupProbe({ codecCapabilities, gpu, hardwareAcceleration, displays });
     });
   }, []);
 

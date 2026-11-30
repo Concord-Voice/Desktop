@@ -29,11 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Video in voice calls now recovers on its own when a call starts before the receiver is ready, instead of staying stalled.
+Voice override editing now shows and saves only permissions valid for that channel type.
 
 ### Added
 
-- **Encryption:** Added a dormant reader for ADR-0051 non-media ciphertext contexts, checked against the shared vectors. Nothing uses it yet.
 - **Servers:** Roles have a new Manage Permissions permission. On servers that support it, a member can then change one channel's permission overrides without managing the whole server ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
 
 ### Changed
@@ -42,6 +41,28 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 ### Fixed
 
+- **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
+
+## [0.4.1] - 2026-11-30
+
+Video in voice calls now recovers on its own when a call starts before the receiver is ready, instead of staying stalled.
+
+### Added
+
+- **Encryption:** Added a dormant reader for ADR-0051 non-media ciphertext contexts, checked against the shared vectors. Nothing uses it yet.
+
+### Changed
+
+- **Self-hosting:** Encrypted calls require server support for media encryption v6. Account erasure while email verification is pending requires the server's owned-server preview endpoint.
+- **Legal:** The Terms of Service, Privacy Policy and Third-Party Software Disclosure under About & Updates are now the dated versions effective November 30, 2026, and the app is licensed under the Concord Voice Source License 1.1. Installers now carry the Electron license and Chromium credits in every format.
+- **Settings:** Erase account (Danger Zone) moved from Privacy to Account. An emailed erasure confirmation link now opens Settings ▸ Account.
+- **Settings:** Codec & Hardware lists every graphics adapter with its vendor name and model, marks the one Concord is using, and shows "No hardware detected" when there is none. Vendor badges are plain text; the app shows no vendor logos.
+- **Settings:** Codec names now read "H.264 High 5.2", "H.265 (HEVC)", "VP9 Profile 2" and "AV1 10-bit". "What are codec profiles?" gives each format's standard and the software codec Concord uses, and About & Updates credits the trademarks.
+
+### Fixed
+
+- **Chat:** When the server identifies the message in a storage-capacity refusal, the message stays in the conversation and shows why it failed. Older server replies can still leave it marked sent.
+- **Settings:** The graphics adapter no longer reads "ANGLE" or "Device 0x…" in Codec & Hardware.
 - **Voice:** Video layer requests now retry after the receive transport connects or its consumer becomes available, so a call does not remain stalled during setup ([#302](https://github.com/Concord-Voice/Desktop/pull/302)).
 
 ## [0.4.0] - 2026-11-23

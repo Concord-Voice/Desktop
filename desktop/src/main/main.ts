@@ -214,6 +214,7 @@ import { migrateUserData } from './userDataMigration';
 import { showSplash, closeSplash, updateSplashError } from './splashWindow';
 import { maybePromptMove } from './applicationsFolderGate';
 import { cleanupSquirrelResidue } from './squirrelCleanup';
+import { summarizeGpuInfo } from './gpuInfo';
 
 // One-time migration: consolidate any legacy userData tree into the pinned
 // "ConcordVoice" dir (#1291). Runs after pinUserDataPath.ts has set the path,
@@ -2385,76 +2386,15 @@ registerIpc(
   }
 );
 
-// GPU info
-const GPU_VENDORS: Record<number, string> = {
-  0x106b: 'Apple',
-  0x8086: 'Intel',
-  0x10de: 'NVIDIA',
-  0x1002: 'AMD',
-  0x1022: 'AMD',
-  0x5143: 'Qualcomm',
-  0x13b5: 'ARM',
-};
-
-const VIDEO_CODEC_PROFILE_MIMES = new Map<number, string>([
-  ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((profile) => [profile, 'video/H264'] as const),
-  [11, 'video/VP8'],
-  ...[12, 13, 14, 15].map((profile) => [profile, 'video/VP9'] as const),
-  // Chromium 148 VideoCodecProfile: 19-22/27-28/37-38 are Dolby Vision, 23 is Theora.
-  ...[16, 17, 18, 29, 30, 31, 32, 33, 34, 35, 36].map(
-    (profile) => [profile, 'video/HEVC'] as const
-  ),
-  ...[24, 25, 26].map((profile) => [profile, 'video/AV1'] as const),
-]);
-
-function extractEncodeProfiles(info: unknown): string[] {
-  if (!isRecord(info)) return [];
-  const profiles = info.videoEncodeAcceleratorSupportedProfiles;
-  if (profiles === undefined) return [];
-  if (!Array.isArray(profiles)) {
-    console.warn('[gpu:getInfo] unexpected videoEncodeAcceleratorSupportedProfiles shape');
-    return [];
-  }
-
-  const mimes = new Set<string>();
-  for (const entry of profiles) {
-    const profile = isRecord(entry) ? entry.profile : entry;
-    if (typeof profile !== 'number') continue;
-    const mime = VIDEO_CODEC_PROFILE_MIMES.get(profile);
-    if (mime) mimes.add(mime);
-  }
-  return [...mimes];
-}
-
+// GPU info. Read-only metadata, summarised by a pure, bounded parser (gpuInfo.ts);
+// fits the low-stakes IPC exception in electron.md. A rejected read (hardware
+// acceleration off, GPU process unavailable) replies null.
 registerIpc(
   'gpu:getInfo',
   'app-global-read',
   async () => {
     try {
-      // Read-only GPU metadata: no filesystem/network/keychain/OS mutation, bounded
-      // shape parsing below, so this fits internal-reference's low-stakes IPC exception.
-      const info = await app.getGPUInfo('complete');
-      const gpu = (
-        info as {
-          gpuDevice?: Array<{
-            vendorId: number;
-            deviceId: number;
-            driverVendor?: string;
-            driverDescription?: string;
-          }>;
-        }
-      ).gpuDevice?.[0];
-      if (gpu) {
-        // driverVendor on macOS often contains the hex vendorId as a string — skip it
-        const driverName =
-          gpu.driverVendor && !/^0x[0-9a-f]+$/i.test(gpu.driverVendor) ? gpu.driverVendor : '';
-        const vendor =
-          driverName || GPU_VENDORS[gpu.vendorId] || `Unknown (0x${gpu.vendorId.toString(16)})`;
-        const device =
-          gpu.driverDescription || (gpu.deviceId ? `Device 0x${gpu.deviceId.toString(16)}` : '');
-        return { vendor, device, encodeProfiles: extractEncodeProfiles(info) };
-      }
-      return null;
+      return summarizeGpuInfo(await app.getGPUInfo('complete'), process.platform);
     } catch {
       return null;
     }

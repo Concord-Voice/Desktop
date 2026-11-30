@@ -50,7 +50,7 @@ vi.mock('@/renderer/components/Servers/ServerSettingsPage', () => ({
   ),
 }));
 
-vi.mock('@/renderer/components/Settings/PrivacySection', () => ({
+vi.mock('@/renderer/components/Settings/AccountErasureSection', () => ({
   default: ({
     onClearAccountErasureConfirmation,
   }: {
@@ -210,7 +210,7 @@ describe('SettingsOverlayHost', () => {
     expect(getDialog()).toHaveAttribute('data-modal-portal-host', 'true');
   });
 
-  it('opens Privacy settings for an account-erasure link received while Settings is closed', async () => {
+  it('opens Account settings for an account-erasure link received while Settings is closed', async () => {
     let confirmationHandler: ((value: { requestId: string; token: string }) => void) | undefined;
     const rendererReady = vi.fn();
     Object.assign(globalThis.electron ?? {}, {

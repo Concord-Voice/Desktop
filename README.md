@@ -11,7 +11,7 @@
 
 [![AI Code Assurance](https://sonarcloud.io/api/project_badges/ai_code_assurance?project=Concord-Voice_Desktop)](https://sonarcloud.io/summary/new_code?id=Concord-Voice_Desktop)
 [![Dependabot](https://img.shields.io/badge/Dependabot-enabled-success?logo=dependabot)](./.github/dependabot.yml)
-[![license](https://img.shields.io/badge/license-CVSL%201.0-blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-CVSL%201.1-blue)](./LICENSE)
 [![security](https://img.shields.io/badge/security-policy-green)](https://github.com/Concord-Voice/.github/blob/main/SECURITY.md)
 [![E2EE](https://img.shields.io/badge/E2EE-AES--256--GCM%20%2F%20RSA--OAEP%204096-success)](https://github.com/Concord-Voice/Self-Hosted/blob/main/docs/architecture.md)
 [![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/Concord-Voice/Desktop/releases/latest)
@@ -20,7 +20,7 @@
 
 The Concord Voice desktop app for Windows, macOS, and Linux.
 
-**Website:** [www.concordvoice.com](https://www.concordvoice.com) | **Wiki:** [Desktop wiki](https://github.com/Concord-Voice/Desktop/wiki) | **Security:** security@concordvoice.com
+**Website:** [concordvoice.com](https://concordvoice.com) | **Wiki:** [Desktop wiki](https://github.com/Concord-Voice/Desktop/wiki) | **Security:** security@concordvoice.com
 
 [![sponsor](https://img.shields.io/badge/sponsor-Concord--Voice-pink?logo=github-sponsors)](https://github.com/sponsors/Concord-Voice)
 
@@ -98,15 +98,19 @@ We welcome help. Read the [contributing guide](https://github.com/Concord-Voice/
 
 ## License
 
-This repository uses the Concord Voice Source License 1.0 (CVSL 1.0). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
+This repository uses the Concord Voice Source License 1.1 (CVSL 1.1). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Anyone, including a business or government body, may run the unmodified Concord Voice apps to connect to Concord Voice or to a properly licensed server without one. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
 
 See [LICENSE](./LICENSE) for the full terms.
+
+Building a bot, integration, theme or other add-on? [ADD-ON-PERMISSION.md](./ADD-ON-PERMISSION.md) lets anyone, including a business, build and sell one without a commercial license. Outside contributors accept the [Contributor License Agreement](https://concordvoice.com/contributor-agreement) once, before their first pull request is merged.
+
+Draft documents for features that are not live yet are in [docs/legal/drafts](./docs/legal/drafts). They are not final, have no effective date and are not in use.
 
 ---
 
 ## Contact
 
-- **Website:** [www.concordvoice.com](https://www.concordvoice.com)
+- **Website:** [concordvoice.com](https://concordvoice.com)
 - **Security:** security@concordvoice.com
 - **Privacy:** privacy@concordvoice.com
 - **General:** contact-us@concordvoice.com

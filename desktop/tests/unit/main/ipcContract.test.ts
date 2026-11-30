@@ -24,7 +24,7 @@ describe('IPC contract numbers', () => {
     // `mfaWebauthnOptions` is optional (a shell without it leaves the refresh
     // challenge without a security key, as before), so the SPA's own minimum demand
     // does not move even though the shell's own capability does.
-    expect(IPC_CONTRACT_VERSION).toBe(37);
+    expect(IPC_CONTRACT_VERSION).toBe(38);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

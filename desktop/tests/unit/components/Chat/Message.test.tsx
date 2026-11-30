@@ -111,6 +111,25 @@ describe('Message', () => {
     expect(msgEl).toBeInTheDocument();
   });
 
+  it('visibly explains a message storage capacity failure', () => {
+    render(
+      <Message
+        surfaceId="s1"
+        message={{
+          ...mockMessage,
+          status: 'failed',
+          error: 'The server has reached its message storage limit.',
+        }}
+        currentUserId="user-1"
+        showAvatar={true}
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The server has reached its message storage limit.'
+    );
+  });
+
   it('does not show edit/delete buttons for other users messages', () => {
     render(
       <Message surfaceId="s1" message={mockMessage} currentUserId="user-2" showAvatar={true} />

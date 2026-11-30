@@ -1,0 +1,120 @@
+/* ─── Codec & Hardware: detected GPUs ──────────────────────────────── */
+
+.settings-gpu {
+  margin-bottom: 10px;
+}
+
+.settings-gpu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-gpu-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.settings-gpu-model {
+  color: var(--text-primary);
+}
+
+/* Text-only vendor badge (no logos): a generic vendor hue behind the word mark.
+   The base rule is the `other` badge. Its label is trimmed by
+   `.settings-gpu-badge-text` below. */
+.settings-gpu-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--text-secondary);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Literal pairs, each measured at >= 6.2:1. They are the same in every theme. */
+.settings-gpu-badge[data-vendor='intel'] {
+  background: #1a5fb4;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.settings-gpu-badge[data-vendor='amd'] {
+  background: #b42318;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.settings-gpu-badge[data-vendor='nvidia'] {
+  background: #2b6a12;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.settings-gpu-badge[data-vendor='qualcomm'] {
+  background: #3a4bc4;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.settings-gpu-badge[data-vendor='arm'] {
+  background: #0f6973;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+/* White badge: the inset edge keeps it visible on a white surface. */
+.settings-gpu-badge[data-vendor='apple'] {
+  background: #ffffff;
+  color: #1d1d1f;
+  box-shadow: inset 0 0 0 1px var(--text-secondary);
+}
+
+.settings-gpu-in-use {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-color);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Trims the label's line box to the cap height so it sits optically centred between
+   the pill's symmetric padding. The trim sits on this child, not on the pill:
+   `text-box` applies to block containers and inline boxes, and an inline-flex box is
+   neither, so on the pill it does nothing. This span is a flex item, so it is
+   blockified and the trim applies (measured on Electron 45 / Chromium 156). */
+.settings-gpu-badge-text {
+  text-box: trim-both cap alphabetic;
+}
+
+.settings-gpu-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.5;
+}
+
+/* Forced colours drop backgrounds and box-shadows, so draw a system-colour edge. */
+@media (forced-colors: active) {
+  .settings-gpu-badge,
+  .settings-gpu-in-use {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
+  }
+}

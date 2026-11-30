@@ -99,6 +99,7 @@ export function sendDMMessage(
   useDMStore.getState().bumpConversation(conversationId, {
     content,
     plaintextPreview: content,
+    clientMessageId,
     userId: userId || 'unknown',
     username,
     createdAt: optimisticMessage.created_at,

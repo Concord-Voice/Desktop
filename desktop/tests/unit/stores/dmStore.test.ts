@@ -533,6 +533,109 @@ describe('dmStore', () => {
       expect(conv.unreadCount).toBe(3);
     });
 
+    it('retains a pending local preview but replaces a delivered one during fetch reconciliation', async () => {
+      useDMStore.setState({
+        conversations: [
+          {
+            ...mockConversation,
+            id: 'conv-pending-preview',
+            lastMessage: {
+              content: 'Local pending preview',
+              plaintextPreview: 'Local pending preview',
+              userId: 'user-1',
+              username: 'alice',
+              createdAt: '2026-01-04T00:00:00Z',
+              clientMessageId: 'pending-preview-nonce',
+            },
+          },
+          {
+            ...mockConversation2,
+            id: 'conv-delivered-preview',
+            lastMessage: {
+              content: 'Local delivered preview',
+              plaintextPreview: 'Local delivered preview',
+              userId: 'user-1',
+              username: 'alice',
+              createdAt: '2026-01-02T00:00:00Z',
+              clientMessageId: 'delivered-preview-nonce',
+            },
+          },
+        ],
+      } as Partial<ReturnType<typeof useDMStore.getState>>);
+      useChatStore.getState().addMessage('conv-pending-preview', {
+        ...mockMessage,
+        id: 'pending-preview-nonce',
+        clientMessageId: 'pending-preview-nonce',
+        channel_id: 'conv-pending-preview',
+        status: 'pending',
+      });
+      useChatStore.getState().addMessage('conv-delivered-preview', {
+        ...mockMessage,
+        id: 'delivered-preview-nonce',
+        clientMessageId: 'delivered-preview-nonce',
+        channel_id: 'conv-delivered-preview',
+        status: 'delivered',
+      });
+      const fetchStarted = deferred();
+      const releaseFetch = deferred();
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, async () => {
+          fetchStarted.resolve();
+          await releaseFetch.promise;
+          return HttpResponse.json({
+            conversations: [
+              {
+                id: 'conv-pending-preview',
+                is_group: false,
+                is_personal: false,
+                name: null,
+                participants: [],
+                last_message: {
+                  content: 'Server pending replacement',
+                  user_id: 'user-2',
+                  username: 'peer',
+                  created_at: '2026-01-03T00:00:00Z',
+                },
+                unread_count: 0,
+                created_at: '2026-01-01T00:00:00Z',
+              },
+              {
+                id: 'conv-delivered-preview',
+                is_group: false,
+                is_personal: false,
+                name: null,
+                participants: [],
+                last_message: {
+                  content: 'Server delivered replacement',
+                  user_id: 'user-2',
+                  username: 'peer',
+                  created_at: '2026-01-03T00:00:00Z',
+                },
+                unread_count: 0,
+                created_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+          });
+        })
+      );
+
+      const fetch = useDMStore.getState().fetchConversations();
+      await fetchStarted.promise;
+      useDMStore.getState().incrementUnread('conv-pending-preview');
+      releaseFetch.resolve();
+      await fetch;
+
+      const byId = new Map(
+        useDMStore.getState().conversations.map((conversation) => [conversation.id, conversation])
+      );
+      expect(byId.get('conv-pending-preview')?.lastMessage?.content).toBe('Local pending preview');
+      expect(byId.get('conv-delivered-preview')?.lastMessage?.content).toBe(
+        'Server delivered replacement'
+      );
+      expect(byId.get('conv-pending-preview')?.unreadCount).toBe(1);
+      expect(useDMStore.getState().conversations[0]?.id).toBe('conv-pending-preview');
+    });
+
     it('drops a malformed REST preview key epoch', async () => {
       server.use(
         http.get(`${API_BASE}/api/v1/dm/conversations`, () =>

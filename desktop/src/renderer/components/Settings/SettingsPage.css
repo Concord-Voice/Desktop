@@ -1654,19 +1654,7 @@
 
 /* ─── Codec & Hardware Section ─────────────────────────────────────── */
 
-.settings-gpu-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 8px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--bg-tertiary);
-  font-size: calc(11px * var(--font-scale, 1));
-  color: var(--text-secondary);
-  font-family: monospace;
-  vertical-align: middle;
-}
+/* The detected-GPU list styles live in GpuHardwareList.css. */
 
 /* Codec grid — two-column layout for HW vs SW */
 .settings-codec-grid {
