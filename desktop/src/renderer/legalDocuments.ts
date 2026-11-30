@@ -1,3 +1,5 @@
+import addOnPermissionText from 'virtual:concord-legal/add-on-permission';
+import contributorAgreementText from 'virtual:concord-legal/contributor-agreement';
 import licenseText from 'virtual:concord-legal/license';
 import noticeText from 'virtual:concord-legal/notice';
 import privacyPolicyText from 'virtual:concord-legal/privacy-policy';
@@ -35,5 +37,21 @@ export const LEGAL_DOCUMENTS: readonly LegalDocument[] = [
     label: 'Third-Party Software Disclosure',
     sourcePath: './NOTICE.md',
     content: noticeText,
+  },
+];
+
+/** Developer-facing agreements, shown under Settings › About › Developer. */
+export const DEVELOPER_LEGAL_DOCUMENTS: readonly LegalDocument[] = [
+  {
+    id: 'contributor-agreement',
+    label: 'Contributor License Agreement',
+    sourcePath: 'docs/legal/contributor-license-agreement.md',
+    content: contributorAgreementText,
+  },
+  {
+    id: 'add-on-permission',
+    label: 'Add-on and Integration Permission',
+    sourcePath: './ADD-ON-PERMISSION.md',
+    content: addOnPermissionText,
   },
 ];

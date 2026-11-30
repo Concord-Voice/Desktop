@@ -8,7 +8,11 @@ import SystemPermissionsSection from './SystemPermissionsSection';
 import SafeLink from '../Markdown/SafeLink';
 import { legalDisclosureId } from './legalDocumentLinks';
 import { SPA_VERSION } from '../../config';
-import { LEGAL_DOCUMENTS, type LegalDocument } from '../../legalDocuments';
+import {
+  DEVELOPER_LEGAL_DOCUMENTS,
+  LEGAL_DOCUMENTS,
+  type LegalDocument,
+} from '../../legalDocuments';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import { compactSpaHash } from '../../utils/runtime/clientVersion';
 import './AboutUpdateSection.css';
@@ -446,7 +450,7 @@ const AboutUpdateSection: React.FC = () => {
               <ExternalLink size={13} className="settings-external-link-icon" aria-hidden="true" />
             </SafeLink>
           </div>
-          {/* Mirrored in the root NOTICE.md, § Trademarks and Video Codecs. */}
+          {/* Mirrored in the root NOTICE.md, § Third-Party Services. */}
           <div className="about-third-party-item">
             <strong>Trademarks and video codecs</strong>
             <p>
@@ -612,7 +616,8 @@ const AboutUpdateSection: React.FC = () => {
 
       <SystemPermissionsSection />
 
-      {/* Developer (TEMPORARY — remove before BETA) */}
+      {/* Developer (TEMPORARY — remove before BETA). Move the Developer Agreements list
+          elsewhere in About before removing this section. */}
       <CollapsibleSection id="section-developer" title="Developer">
         <div className="about-setting-row">
           <div className="about-setting-info">
@@ -628,6 +633,15 @@ const AboutUpdateSection: React.FC = () => {
             onChange={handleDeveloperModeToggle}
             label="Developer Mode"
           />
+        </div>
+
+        <div className="about-legal">
+          <h3 className="about-legal-title">Developer Agreements</h3>
+          <div className="about-legal-list">
+            {DEVELOPER_LEGAL_DOCUMENTS.map((doc) => (
+              <LegalDocumentDisclosure key={doc.sourcePath} document={doc} />
+            ))}
+          </div>
         </div>
       </CollapsibleSection>
     </>

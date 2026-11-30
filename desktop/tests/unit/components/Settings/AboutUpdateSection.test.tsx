@@ -148,6 +148,35 @@ describe('AboutUpdateSection', () => {
     ).toBeInTheDocument();
   });
 
+  it('lists the developer agreements in the Developer section and opens their text', async () => {
+    render(<AboutUpdateSection />);
+    const developer = document.getElementById('section-developer') as HTMLElement;
+    expect(developer).not.toBeNull();
+    for (const [label, heading] of [
+      ['Contributor License Agreement', 'Concord Voice Contributor License Agreement'],
+      ['Add-on and Integration Permission', 'Concord Voice Add-on and Integration Permission'],
+    ]) {
+      const summary = within(developer).getByText(label, { selector: 'summary' });
+      fireEvent.click(summary);
+      const details = summary.closest('details') as HTMLDetailsElement;
+      await vi.waitFor(() =>
+        expect(details.querySelector('.about-legal-content')?.textContent).toContain(heading)
+      );
+    }
+  });
+
+  it('shows the Third-Party Services section in the bundled NOTICE', async () => {
+    render(<AboutUpdateSection />);
+    const summary = screen.getByText('Third-Party Software Disclosure', { selector: 'summary' });
+    fireEvent.click(summary);
+    const details = summary.closest('details') as HTMLDetailsElement;
+    await vi.waitFor(() => {
+      const text = details.querySelector('.about-legal-content')?.textContent ?? '';
+      expect(text).toContain('Third-Party Services');
+      expect(text).toContain('GIF search and delivery in Concord Voice is powered by KLIPY');
+    });
+  });
+
   it('opens Privacy Policy content with its effective date', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Privacy Policy', { selector: 'summary' });

@@ -127,9 +127,33 @@ support his work: [https://www.fontspace.com/droidiga-font-f29933](https://www.f
 
 ---
 
-## Trademarks and Video Codecs
+## Third-Party Services
 
 Shown in the app under Settings › About & Updates › Client Info › Third-Party Services.
+
+Concord Voice uses the third-party services and names listed in this
+section. Each service, name and logo belongs to its owner, and that
+owner's terms and privacy policy govern the service itself. Concord Voice
+is independently developed and is not affiliated with, sponsored by or
+endorsed by any of these companies or organizations. Naming them here does
+not grant any right to use their names, logos or trademarks.
+
+### KLIPY
+
+GIF search and delivery in Concord Voice is powered by KLIPY. KLIPY and
+its logo are trademarks of their owner.
+
+GIFs shown through KLIPY are supplied by KLIPY and remain the property of
+their respective copyright holders. Concord Voice does not claim ownership
+of them and grants no rights in them. To report a GIF you believe
+infringes your copyright, contact KLIPY or Concord Voice's designated
+copyright agent at
+[copyright-claims@concordvoice.com](mailto:copyright-claims@concordvoice.com).
+
+KLIPY's handling of search queries is described in the
+[KLIPY Privacy Policy](https://klipy.com/support/privacy-policy).
+
+### Trademarks and Video Codecs
 
 Apple is a trademark of Apple Inc. Intel is a trademark of Intel
 Corporation or its subsidiaries. NVIDIA is a trademark of NVIDIA

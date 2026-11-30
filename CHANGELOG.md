@@ -29,6 +29,13 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Settings › About now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure gains a Third-Party Services section.
+
+### Added
+
+- **Settings:** About › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
+- **Legal:** The Third-Party Software Disclosure has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
+
 ## [0.4.1] - 2026-11-30
 
 Video in voice calls now recovers on its own when a call starts before the receiver is ready, instead of staying stalled.
