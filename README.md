@@ -13,7 +13,7 @@
 [![Dependabot](https://img.shields.io/badge/Dependabot-enabled-success?logo=dependabot)](./.github/dependabot.yml)
 [![license](https://img.shields.io/badge/license-CVSL%201.1-blue)](./LICENSE)
 [![security](https://img.shields.io/badge/security-policy-green)](https://github.com/Concord-Voice/.github/blob/main/SECURITY.md)
-[![E2EE](https://img.shields.io/badge/E2EE-AES--256--GCM%20%2F%20RSA--OAEP%204096-success)](https://github.com/Concord-Voice/Self-Hosted/blob/main/docs/architecture.md)
+[![E2EE](https://img.shields.io/badge/E2EE-AES--256--GCM%20%2F%20RSA--OAEP%204096-success)](./docs/architecture.md#messages-keys-and-search)
 [![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/Concord-Voice/Desktop/releases/latest)
 
 [![SonarQube Cloud](https://sonarcloud.io/images/project_badges/sonarcloud-dark.svg)](https://sonarcloud.io/summary/new_code?id=Concord-Voice_Desktop)
@@ -42,7 +42,7 @@ For guides and background, see the [Desktop wiki](https://github.com/Concord-Voi
 
 ## Technical overview
 
-Electron desktop application and the concord-bridge development workspace.
+See the [Desktop architecture](./docs/architecture.md) for the Electron processes, encryption, voice, and update paths.
 
 Use Node.js 24 and the checked-in npm lockfiles:
 
@@ -74,9 +74,8 @@ for coverage and release-gate boundaries.
 Root contract fixtures, legal documents and scripts are required build inputs.
 The encryption engine and event schema remain in-tree.
 
-CI packages unsigned test artifacts. Signing and publication remain outside this
-repository; Alpha's desktop release lane remains authoritative during extraction.
-The update endpoint and its trust model are unchanged.
+The Desktop release workflow builds unsigned artifacts and attests to their origin.
+Release-Ops verifies, signs, and publishes them. See the [release procedure](./docs/release.md).
 
 See [the extraction record](docs/extraction/D1.md) for scope and CI deviations.
 
