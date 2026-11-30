@@ -855,7 +855,7 @@ the Hosted Service, wherever they live. We offer them as our own policy.
 - stop sending you optional communications.
 
 **15.3** To make a request, contact us at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com),
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com),
 or use our self-serve request portal at
 [https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce](https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce).
 We will respond within 30 days. If we need more time, we will tell you
@@ -888,7 +888,7 @@ Consumer Privacy Act, as amended by the California Privacy Rights Act
 - limit the use of your sensitive personal information.
 
 To exercise any of these rights, contact us at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com) or use our
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com) or use our
 self-serve data-subject-request portal at
 [https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce](https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce).
 We will respond as required under applicable law.
@@ -1513,7 +1513,7 @@ For billing and subscription questions:
 [billing@concordvoice.com](mailto:billing@concordvoice.com)
 
 For privacy-specific inquiries:
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com)
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com)
 
 For security-specific inquiries:
 [security@concordvoice.com](mailto:security@concordvoice.com)

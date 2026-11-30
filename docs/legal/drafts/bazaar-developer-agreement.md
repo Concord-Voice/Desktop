@@ -642,4 +642,4 @@ United States
   The agent is registered with the U.S. Copyright Office under number
   DMCA-1087844.
 - Privacy questions:
-  [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com)
+  [privacy@concordvoice.com](mailto:privacy@concordvoice.com)

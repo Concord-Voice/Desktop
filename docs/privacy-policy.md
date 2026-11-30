@@ -34,7 +34,7 @@ responsible for data processed on self-hosted Concord Voice deployments
 that you or another operator runs (see Section 18 below). If you do not
 agree with our policies and practices, please do not use our Services. If
 you still have any questions or concerns, please contact us at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 ---
 
@@ -108,7 +108,7 @@ rights regarding your personal information. See
 [Section 12](#12-what-are-your-privacy-rights).
 
 **How do you exercise your rights?** Email our privacy team at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 We will consider and act upon any request in
 accordance with applicable data protection laws.
 
@@ -1006,7 +1006,7 @@ You can make a request by:
 
 - **Submitting our privacy rights request form** at
   [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e), or
-- **Contacting our privacy team** at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+- **Contacting our privacy team** at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 We will consider and act upon any request in accordance with applicable
 data protection laws.
@@ -1083,7 +1083,7 @@ further information, see
 
 If you have questions or comments about your privacy rights, you may
 email us at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 ---
 
@@ -1256,7 +1256,7 @@ following rights:
 
 To exercise these rights, you can contact us by:
 
-- **Emailing us** at [privacy+us@concordvoice.com](mailto:privacy+us@concordvoice.com), or
+- **Emailing us** at [privacy@concordvoice.com](mailto:privacy@concordvoice.com), or
 - Referring to the contact details in [Section 20](#20-how-can-you-contact-us-about-this-notice).
 
 We do not sell or share personal information, so there is nothing to
@@ -1283,7 +1283,7 @@ security or fraud-prevention purposes.
 
 Under certain US state data protection laws, if we decline to take
 action regarding your request, you may appeal our decision by emailing
-us at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 We will inform you in writing of any action taken or not taken in
 response to the appeal, including a written explanation of the reasons
 for the decisions. If your appeal is denied, you may submit a complaint
@@ -1447,7 +1447,7 @@ are protecting your information.
 
 If you have questions or comments about this notice, you may contact
 our privacy team by email at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com), or
+[privacy@concordvoice.com](mailto:privacy@concordvoice.com), or
 contact us by post at:
 
 > Privacy Team
@@ -1458,7 +1458,7 @@ contact us by post at:
 
 Other privacy-related contact addresses:
 
-- **US state law rights (CCPA/CPRA, etc.):** [privacy+us@concordvoice.com](mailto:privacy+us@concordvoice.com)
+- **US state law rights (CCPA/CPRA, etc.):** [privacy@concordvoice.com](mailto:privacy@concordvoice.com)
 - **Account security concerns:** [security@concordvoice.com](mailto:security@concordvoice.com)
 
 ---
@@ -1474,7 +1474,7 @@ information. These rights may be limited in some circumstances by
 applicable law.
 
 To request to review, update, or delete your personal information, email
-us at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 ---
 
