@@ -29,6 +29,7 @@ export const NAV_SUBSECTIONS: Record<SettingsSection, readonly SettingsSubsectio
     { id: 'profile', label: 'Profile Information', targetId: 'section-profile' },
     { id: 'subscription', label: 'Subscription', targetId: 'section-subscription' },
     { id: 'nsfw-content', label: 'NSFW Content Access', targetId: 'section-nsfw-content' },
+    { id: 'account-erasure', label: 'Danger Zone', targetId: 'section-account-erasure' },
   ],
   security: [
     { id: 'password', label: 'Change Password', targetId: 'section-password' },

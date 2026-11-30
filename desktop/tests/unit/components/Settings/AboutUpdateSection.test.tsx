@@ -148,7 +148,7 @@ describe('AboutUpdateSection', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens Privacy Policy content with the source draft marker preserved', async () => {
+  it('opens Privacy Policy content with its effective date', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Privacy Policy', { selector: 'summary' });
     const details = summary.closest('details') as HTMLDetailsElement;
@@ -156,12 +156,12 @@ describe('AboutUpdateSection', () => {
     expect(details.open).toBe(true);
     await vi.waitFor(() =>
       expect(details.querySelector('.about-legal-content')?.textContent).toContain(
-        'TO BE SET ON PUBLICATION — currently 2026-05-30 in draft'
+        'Effective Date: November 30, 2026'
       )
     );
   });
 
-  it('opens Terms of Service content with the source draft marker preserved', async () => {
+  it('opens Terms of Service content with its effective date', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Terms of Service', { selector: 'summary' });
     const details = summary.closest('details') as HTMLDetailsElement;
@@ -169,7 +169,7 @@ describe('AboutUpdateSection', () => {
     expect(details.open).toBe(true);
     await vi.waitFor(() =>
       expect(details.querySelector('.about-legal-content')?.textContent).toContain(
-        '[TO BE SET ON PUBLICATION]'
+        'Effective Date: November 30, 2026'
       )
     );
   });
@@ -184,6 +184,23 @@ describe('AboutUpdateSection', () => {
       'href',
       'https://klipy.com/support/privacy-policy'
     );
+    expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
+  });
+
+  it('lists trademark and video codec credits next to the KLIPY item', async () => {
+    render(<AboutUpdateSection />);
+    await userEvent.setup().click(screen.getByText('Client Info'));
+    expect(screen.getByText('Trademarks and video codecs')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Concord Voice uses these names only to identify graphics hardware and video formats, and is not affiliated with or endorsed by these companies or organizations\./
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Software video codecs come from OpenH264 \(H\.264 encoding\), FFmpeg \(H\.264 decoding\), libvpx \(VP8 and VP9\), libaom \(AV1 encoding\) and dav1d \(AV1 decoding\), included with Electron\./
+      )
+    ).toBeInTheDocument();
     expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
   });
 

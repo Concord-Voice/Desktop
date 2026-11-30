@@ -112,7 +112,6 @@ vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   ),
   codecKeyMime: vi.fn((key: string) => key.split(':')[0]),
   getCodecInfo: vi.fn(() => ({
-    name: 'VP8',
     quality: 'Good',
     efficiency: 'Moderate',
     compressionRatio: '30:1',
@@ -158,6 +157,7 @@ vi.mock('@/renderer/components/ui/CustomSelect', () => ({
 import { render, screen, fireEvent, userEvent, within } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import VideoConfigSection from '@/renderer/components/Settings/VideoConfigSection';
+import { GPU_HARDWARE_COPY } from '@/renderer/components/Settings/GpuHardwareList';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStore';
 import { useDraftVideoSetting } from '@/renderer/hooks/ui/useDraftSettings';
@@ -213,12 +213,12 @@ const sampleCodecsWithHdr = [
 const av1Targets = [
   makeCodec('video/AV1', true, {
     profileId: 'hdr',
-    profileLabel: '10-bit HDR target',
+    profileLabel: '10-bit',
     isHdr: true,
   }),
   makeCodec('video/AV1', true, {
     profileId: 'sdr',
-    profileLabel: '8-bit SDR target',
+    profileLabel: '8-bit',
   }),
 ];
 
@@ -228,6 +228,7 @@ function mockVideoSettingsStore(overrides: Record<string, unknown>) {
   const defaults = {
     codecCapabilities: [],
     gpuInfo: null,
+    gpuInfoStatus: 'pending',
     videoAdvancedMode: false,
     systemHdr: false,
     hardwareAcceleration: true,
@@ -437,63 +438,62 @@ describe('VideoConfigSection', () => {
     });
   });
 
-  // ─── 3. GpuVendorIcon branches ─────────────────────────────────────────────
+  // ─── 3. GPU hardware list integration ──────────────────────────────────────
+  // Row/state behaviour is owned by GpuHardwareList.test.tsx; these cover the wiring.
 
-  describe('GpuVendorIcon', () => {
-    it.each([
-      ['Apple', 'apple'],
-      ['NVIDIA GeForce', 'nvidia'],
-      ['Intel UHD', 'intel'],
-      ['AMD Radeon', 'amd'],
-      ['Qualcomm Adreno', 'qualcomm'],
-      ['ARM Mali', 'arm'],
-    ])('renders icon for %s vendor', (vendor) => {
-      mockVideoSettingsStore({ videoAdvancedMode: true, gpuInfo: { vendor, device: 'Test GPU' } });
-      renderComponent();
-      // The vendor name should appear in the gpu badge
-      expect(screen.getByText(vendor, { exact: false })).toBeInTheDocument();
-      // SVG should be in the document
-      const badge = screen.getByText(vendor, { exact: false }).closest('.settings-gpu-badge');
-      expect(badge?.querySelector('svg')).toBeInTheDocument();
-    });
-
-    it('returns null for unknown vendor (no SVG)', () => {
+  describe('GpuHardwareList integration', () => {
+    it('renders the detected hardware list with a text badge and no SVG vendor glyph', () => {
       mockVideoSettingsStore({
         videoAdvancedMode: true,
-        gpuInfo: { vendor: 'Unknown', device: '' },
+        gpuInfoStatus: 'ready',
+        gpuInfo: {
+          vendor: 'NVIDIA',
+          device: 'RTX 4090',
+          encodeProfiles: [],
+          gpus: [{ vendorKey: 'nvidia', vendorLabel: 'NVIDIA', model: 'RTX 4090', inUse: true }],
+        },
       });
       renderComponent();
-      const badge = screen.getByText('Unknown').closest('.settings-gpu-badge');
-      expect(badge?.querySelector('svg')).toBeNull();
+      const list = screen.getByRole('list', { name: 'Detected graphics hardware' });
+      expect(list.querySelector('.settings-gpu-badge')).toHaveAttribute('data-vendor', 'nvidia');
+      expect(within(list).getByText('NVIDIA')).toBeInTheDocument();
+      expect(within(list).getByText('RTX 4090')).toBeInTheDocument();
+      expect(within(list).getByText('In use')).toBeInTheDocument();
+      expect(list.querySelector('svg')).toBeNull();
+      expect(document.querySelector('.settings-gpu-badge svg')).toBeNull();
     });
-  });
 
-  // ─── 4. GPU info display ──────────────────────────────────────────────────
-
-  describe('gpuInfo display', () => {
-    it('shows no GPU badge when gpuInfo is null', () => {
-      mockVideoSettingsStore({ videoAdvancedMode: true });
+    it('shows the detecting note and no rows while the probe is pending', () => {
+      mockVideoSettingsStore({ videoAdvancedMode: true, gpuInfoStatus: 'pending' });
       renderComponent();
+      expect(screen.getByText(GPU_HARDWARE_COPY.pending)).toBeInTheDocument();
       expect(document.querySelector('.settings-gpu-badge')).toBeNull();
     });
 
-    it('shows GPU badge with device name', () => {
-      mockVideoSettingsStore({
-        videoAdvancedMode: true,
-        gpuInfo: { vendor: 'NVIDIA', device: 'RTX 4090' },
-      });
+    it('shows the unavailable note and no rows when the probe failed', () => {
+      mockVideoSettingsStore({ videoAdvancedMode: true, gpuInfoStatus: 'unavailable' });
       renderComponent();
-      expect(screen.getByText(/NVIDIA/)).toBeInTheDocument();
-      expect(screen.getByText(/RTX 4090/)).toBeInTheDocument();
+      expect(screen.getByText(GPU_HARDWARE_COPY.unavailable)).toBeInTheDocument();
+      expect(document.querySelector('.settings-gpu-badge')).toBeNull();
     });
 
-    it('shows GPU badge without device when device is empty', () => {
+    it('renders nothing for the list when the GPU bridge is unsupported', () => {
+      mockVideoSettingsStore({ videoAdvancedMode: true, gpuInfoStatus: 'unsupported' });
+      renderComponent();
+      expect(screen.queryByRole('list', { name: 'Detected graphics hardware' })).toBeNull();
+      expect(screen.queryByText(GPU_HARDWARE_COPY.pending)).toBeNull();
+    });
+
+    it('renders a pre-v38 reply (vendor and device only) as one row', () => {
       mockVideoSettingsStore({
         videoAdvancedMode: true,
-        gpuInfo: { vendor: 'Intel', device: '' },
+        gpuInfoStatus: 'ready',
+        gpuInfo: { vendor: 'Apple', device: 'M-series', encodeProfiles: [] },
       });
       renderComponent();
-      expect(screen.getByText('Intel')).toBeInTheDocument();
+      const list = screen.getByRole('list', { name: 'Detected graphics hardware' });
+      expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+      expect(within(list).getByText('M-series')).toBeInTheDocument();
     });
   });
 
@@ -740,7 +740,6 @@ describe('VideoConfigSection', () => {
     it('shows specific codec name when preferred codec set', () => {
       mockDraftSettings({ preferredVideoCodec: 'video/VP8', hardwareAcceleration: false });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-        name: 'VP8',
         quality: 'Good',
         efficiency: 'Moderate',
         compressionRatio: '30:1',
@@ -776,7 +775,6 @@ describe('VideoConfigSection', () => {
       mockVoiceStore({ codecFloor: ['video/vp8'] });
       mockDraftSettings({ preferredVideoCodec: 'video/h264:640034' });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockImplementation((key: string) => ({
-        name: key.includes('h264') ? 'H.264 (High)' : 'VP8',
         quality: 'Good',
         efficiency: 'Moderate',
         compressionRatio: 'Reference',
@@ -788,11 +786,28 @@ describe('VideoConfigSection', () => {
 
       expect(
         screen.getByText(
-          /Selected H\.264 \(High\) cannot be used with the current room and settings\. Concord will try VP8 instead\./
+          /Selected H\.264 High 5\.2 cannot be used with the current room and settings\. Concord will try VP8 instead\./
         )
       ).toBeInTheDocument();
       expect(document.querySelector('.settings-codec-item.preferred')).toHaveTextContent('VP8');
       expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith('preferredVideoCodec', null);
+    });
+
+    it('names an AV1 10-bit target by its chip label in the room-floor fallback hint', () => {
+      mockVideoSettingsStore({
+        videoAdvancedMode: true,
+        codecCapabilities: [...av1Targets, makeCodec('video/VP8', false)],
+      });
+      mockVoiceStore({ codecFloor: ['video/vp8'] });
+      mockDraftSettings({ preferredVideoCodec: 'video/av1:hdr', hdrEncoding: true });
+
+      renderComponent();
+
+      expect(
+        screen.getByText(
+          /Selected AV1 10-bit cannot be used with the current room and settings\. Concord will try VP8 instead\./
+        )
+      ).toBeInTheDocument();
     });
 
     it('warns when a locally sendable codec falls outside the room floor', () => {
@@ -848,7 +863,6 @@ describe('VideoConfigSection', () => {
 
     it('renders HDR Capable Yes when codec metadata is HDR-capable', () => {
       (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-        name: 'VP9',
         quality: 'Excellent',
         efficiency: 'High',
         compressionRatio: '40:1',
@@ -881,7 +895,6 @@ describe('VideoConfigSection', () => {
         screenFrameRate: 30,
       });
       (getCodecInfo as ReturnType<typeof vi.fn>).mockImplementation((key: string) => ({
-        name: key.toLowerCase().includes('h264') ? 'H.264 (High)' : 'AV1',
         quality: 'Very Good',
         efficiency: 'Good',
         compressionRatio: '~25% better than Baseline',
@@ -894,10 +907,10 @@ describe('VideoConfigSection', () => {
       const hardwareColumn = screen.getByText('Hardware').closest('.settings-codec-column');
       const highlighted = Array.from(
         hardwareColumn?.querySelectorAll('.settings-codec-item') ?? []
-      ).find((item) => item.textContent?.includes('AVC (H.264) (High 5.2)'));
+      ).find((item) => item.textContent?.includes('H.264 High 5.2'));
       expect(highlighted).toHaveClass('preferred');
       expect(
-        screen.getByText(/Auto — will try H\.264 \(High\) first using hardware/)
+        screen.getByText(/Auto — will try H\.264 High 5\.2 first using hardware/)
       ).toBeInTheDocument();
       expect(document.querySelector('.settings-codec-info-badge')).toHaveTextContent(
         'Quality:Very Good'
@@ -918,7 +931,6 @@ describe('VideoConfigSection', () => {
         });
         mockDraftSettings({ preferredVideoCodec: `video/H264:${profileId}` });
         (getCodecInfo as ReturnType<typeof vi.fn>).mockReturnValue({
-          name: `H.264 (${profileId})`,
           quality,
           efficiency,
           compressionRatio,
@@ -1408,7 +1420,7 @@ describe('VideoConfigSection', () => {
       expect(hardwareColumn?.querySelector('.settings-codec-item.preferred')).toBeNull();
       expect(softwareColumn).toHaveClass('active');
       expect(softwareColumn?.querySelector('.settings-codec-item.preferred')).toHaveTextContent(
-        '10-bit HDR target'
+        'AV1 10-bit'
       );
     });
   });
@@ -1431,7 +1443,7 @@ describe('VideoConfigSection', () => {
       );
       expect(hdrOption).toBeDefined();
       expect(hdrOption).not.toBeDisabled();
-      expect(hdrOption).toHaveTextContent('VP9 (Profile 2 — HDR)');
+      expect(hdrOption).toHaveTextContent('VP9 Profile 2');
     });
 
     it('keeps the real VP9 Profile 2 value disabled when hdrEncoding is false', () => {
@@ -1455,10 +1467,10 @@ describe('VideoConfigSection', () => {
       renderComponent();
 
       const labels = Array.from(getCodecSelect().options).map((option) => option.textContent);
-      expect(labels).toContain('AV1 (10-bit HDR target) — Hardware');
-      expect(labels).toContain('AV1 (10-bit HDR target) — Software');
-      expect(labels).toContain('AV1 (8-bit SDR target) — Hardware');
-      expect(labels).toContain('AV1 (8-bit SDR target) — Software');
+      expect(labels).toContain('AV1 10-bit — Hardware');
+      expect(labels).toContain('AV1 10-bit — Software');
+      expect(labels).toContain('AV1 8-bit — Hardware');
+      expect(labels).toContain('AV1 8-bit — Software');
     });
 
     it('omits a software selector row for an exact hardware-only H264 profile', () => {
@@ -1496,12 +1508,12 @@ describe('VideoConfigSection', () => {
         codecCapabilities: [
           makeCodec('video/AV1', false, {
             profileId: 'hdr',
-            profileLabel: '10-bit HDR target',
+            profileLabel: '10-bit',
             isHdr: true,
           }),
           makeCodec('video/AV1', true, {
             profileId: 'sdr',
-            profileLabel: '8-bit SDR target',
+            profileLabel: '8-bit',
           }),
         ],
         webrtcHwByMime: { 'video/av1': true },
@@ -1511,8 +1523,8 @@ describe('VideoConfigSection', () => {
       renderComponent();
 
       const labels = Array.from(getCodecSelect().options).map((option) => option.textContent);
-      expect(labels).not.toContain('AV1 (10-bit HDR target) — Hardware');
-      expect(labels).toContain('AV1 (8-bit SDR target) — Hardware');
+      expect(labels).not.toContain('AV1 10-bit — Hardware');
+      expect(labels).toContain('AV1 8-bit — Hardware');
     });
 
     it('does not let bare AV1 software evidence suppress an affirmative HDR probe', () => {
@@ -1521,12 +1533,12 @@ describe('VideoConfigSection', () => {
         codecCapabilities: [
           makeCodec('video/AV1', true, {
             profileId: 'hdr',
-            profileLabel: '10-bit HDR target',
+            profileLabel: '10-bit',
             isHdr: true,
           }),
           makeCodec('video/AV1', false, {
             profileId: 'sdr',
-            profileLabel: '8-bit SDR target',
+            profileLabel: '8-bit',
           }),
         ],
         webrtcHwByMime: { 'video/av1': false },
@@ -1536,8 +1548,8 @@ describe('VideoConfigSection', () => {
       renderComponent();
 
       const labels = Array.from(getCodecSelect().options).map((option) => option.textContent);
-      expect(labels).toContain('AV1 (10-bit HDR target) — Hardware');
-      expect(labels).not.toContain('AV1 (8-bit SDR target) — Hardware');
+      expect(labels).toContain('AV1 10-bit — Hardware');
+      expect(labels).not.toContain('AV1 8-bit — Hardware');
     });
 
     it('uses any affirmative H264 level probe within the canonical profile', () => {
@@ -1558,7 +1570,7 @@ describe('VideoConfigSection', () => {
       renderComponent();
 
       const labels = Array.from(getCodecSelect().options).map((option) => option.textContent);
-      expect(labels).toContain('H.264 (High 5.2 — Best H.264 quality) — Hardware');
+      expect(labels).toContain('H.264 High 5.2 — Hardware');
     });
 
     it('does not promise HDR capture or output from an eligible codec target', () => {
@@ -1709,7 +1721,7 @@ describe('VideoConfigSection', () => {
       renderComponent();
       const codecSelect = getCodecSelect();
       const software = Array.from(codecSelect.options).find(
-        (option) => option.textContent === 'AV1 (10-bit HDR target) — Software'
+        (option) => option.textContent === 'AV1 10-bit — Software'
       );
       expect(software).toBeDefined();
 
@@ -1728,7 +1740,7 @@ describe('VideoConfigSection', () => {
       renderComponent();
       const codecSelect = getCodecSelect();
       const hardware = Array.from(codecSelect.options).find(
-        (option) => option.textContent === 'AV1 (10-bit HDR target) — Hardware'
+        (option) => option.textContent === 'AV1 10-bit — Hardware'
       );
       expect(hardware).toBeDefined();
 
@@ -1836,11 +1848,11 @@ describe('VideoConfigSection', () => {
         codecCapabilities: [
           makeCodec('video/AV1', false, {
             profileId: 'hdr',
-            profileLabel: '10-bit HDR target',
+            profileLabel: '10-bit',
           }),
           makeCodec('video/AV1', false, {
             profileId: 'sdr',
-            profileLabel: '8-bit SDR target',
+            profileLabel: '8-bit',
           }),
         ],
       });
@@ -1990,7 +2002,7 @@ describe('VideoConfigSection', () => {
       });
       renderComponent();
       // H264 with profile appears in both HW and SW columns
-      const items = screen.getAllByText('AVC (H.264) (High 5.2)');
+      const items = screen.getAllByText('H.264 High 5.2');
       expect(items.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -2009,7 +2021,7 @@ describe('VideoConfigSection', () => {
       expect(optionValues.some((value) => value.startsWith('video/h264:640034@@'))).toBe(true);
       expect(optionValues).not.toContain('video/H264:64001f');
       expect(document.querySelector('.settings-codec-item.preferred')).toHaveTextContent(
-        'AVC (H.264) (High 3.1)'
+        'H.264 High 3.1'
       );
       expect(getCodecInfo).toHaveBeenCalledWith('video/h264:640034');
     });
@@ -2063,14 +2075,14 @@ describe('VideoConfigSection', () => {
       expect(document.querySelector('.settings-codec-item.preferred')).toHaveTextContent('Main');
     });
 
-    it('renders H265 as HEVC (H.265)', () => {
+    it('renders H265 as H.265 (HEVC)', () => {
       mockVideoSettingsStore({
         videoAdvancedMode: true,
         codecCapabilities: [makeCodec('video/H265', false, { profileLabel: 'Main' })],
       });
       renderComponent();
       // H265 is SW only (not hardware-available), but appears in SW column
-      const items = screen.getAllByText('HEVC (H.265) (Main)');
+      const items = screen.getAllByText('H.265 (HEVC)');
       expect(items.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -2107,7 +2119,7 @@ describe('VideoConfigSection', () => {
 
       renderComponent();
 
-      const baselineRows = screen.getAllByText('AVC (H.264) (Baseline 3.1)');
+      const baselineRows = screen.getAllByText('H.264 Baseline 3.1');
       expect(
         baselineRows.every((row) =>
           row.closest('.settings-codec-item')?.classList.contains('unsupported')

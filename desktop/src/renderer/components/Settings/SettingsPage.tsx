@@ -5,7 +5,8 @@ import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/settingsNavStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import AppearanceSection from './AppearanceSection';
-import PrivacySection, { type AccountErasureConfirmation } from './PrivacySection';
+import PrivacySection from './PrivacySection';
+import type { AccountErasureConfirmation } from './AccountErasureSection';
 import SecuritySection from './SecuritySection';
 import VoiceAudioSection from './VoiceAudioSection';
 import AccessibilitySection from './AccessibilitySection';
@@ -205,11 +206,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     [activeSection, hiddenSubsectionId]
   );
 
+  // Resume a confirmation link at the Danger Zone itself: the focus-request effect
+  // below switches to Account, opens the collapsed section and scrolls to it.
   useEffect(() => {
     if (accountErasureConfirmation !== null) {
-      startTransition(() => setActiveSection('privacy'));
+      requestFocus('account', 'section-account-erasure');
     }
-  }, [accountErasureConfirmation, startTransition]);
+  }, [accountErasureConfirmation, requestFocus]);
 
   // Draft settings lifecycle
   useDraftSettingsLifecycle();
@@ -325,13 +328,16 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
       case 'privacy':
         return (
           <PrivacySection
-            accountErasureConfirmation={accountErasureConfirmation}
-            onClearAccountErasureConfirmation={onClearAccountErasureConfirmation}
             onActivityHistoryAvailabilityChange={setActivityHistoryDestinationAvailable}
           />
         );
       case 'account':
-        return <AccountSection />;
+        return (
+          <AccountSection
+            accountErasureConfirmation={accountErasureConfirmation}
+            onClearAccountErasureConfirmation={onClearAccountErasureConfirmation}
+          />
+        );
       case 'security':
         return <SecuritySection />;
       case 'notifications':

@@ -229,6 +229,13 @@ describe('draftSettingsStore', () => {
       expect(state.snapshot?.tts).toBeDefined();
     });
 
+    it('keeps runtime-only GPU fields out of the video snapshot', () => {
+      useDraftSettingsStore.getState().initialize();
+      const video = useDraftSettingsStore.getState().snapshot!.video;
+      expect(video).not.toHaveProperty('gpuInfo');
+      expect(video).not.toHaveProperty('gpuInfoStatus');
+    });
+
     it('resets drafts on initialize', () => {
       // Set some fake draft data first
       useDraftSettingsStore.setState({

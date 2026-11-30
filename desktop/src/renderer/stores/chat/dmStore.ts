@@ -114,6 +114,8 @@ export interface DMLastMessage {
   callEventPayload?: CallEventPayload;
   /** In-memory preview for optimistic local sends; dmStore only persists activeConversationId. */
   plaintextPreview?: string;
+  /** Local optimistic message identifier. Never received from or persisted to the server. */
+  clientMessageId?: string;
   /** E2EE GIF slug metadata for local optimistic previews and server-enriched summaries. */
   gifSlug?: string;
   /** Coarse media class of the first live attachment ('photo' | 'animated' | 'video' | 'audio' | 'file'). */
@@ -171,6 +173,25 @@ function updateParticipantProfileInConversation(
       participant.userId === userId ? { ...participant, ...updates } : participant
     ),
   };
+}
+
+function hasUnfinishedOptimisticPreview(
+  conversationId: string,
+  lastMessage: DMLastMessage | null
+): boolean {
+  const clientMessageId = lastMessage?.clientMessageId;
+  return (
+    clientMessageId !== undefined &&
+    useChatStore
+      .getState()
+      .messagesByChannel.get(conversationId)
+      ?.some(
+        (message) =>
+          message.id === clientMessageId &&
+          message.clientMessageId === clientMessageId &&
+          (message.status === 'pending' || message.status === 'sent')
+      ) === true
+  );
 }
 
 /**
@@ -671,6 +692,7 @@ function reconcileConversationResponse(
     else delete invalidExpirationPolicyIds[row.id as string];
   }
 
+  let retainedOptimisticPreview = false;
   const conversations = rows
     .map((conversation) => mapConversation(conversation))
     .filter((conversation) => !journal.removedIds.has(conversation.id))
@@ -692,11 +714,19 @@ function reconcileConversationResponse(
         ? undefined
         : mergeExpirationPolicy(current.expirationPolicy, fetched.expirationPolicy);
       const withExpirationPolicy = expirationPolicy ? { ...fetched, expirationPolicy } : fetched;
+      const keepsOptimisticPreview = hasUnfinishedOptimisticPreview(
+        fetched.id,
+        current.lastMessage
+      );
+      if (keepsOptimisticPreview) retainedOptimisticPreview = true;
+      const withRetainedPreview = keepsOptimisticPreview
+        ? { ...withExpirationPolicy, lastMessage: current.lastMessage }
+        : withExpirationPolicy;
       const changedFields = journal.changedFieldsById.get(fetched.id);
-      if (!changedFields) return withExpirationPolicy;
+      if (!changedFields) return withRetainedPreview;
       return Array.from(changedFields).reduce<DMConversation>(
         (conversation, field) => ({ ...conversation, [field]: current[field] }),
-        withExpirationPolicy
+        withRetainedPreview
       );
     });
   const fetchedIds = new Set(conversations.map((conversation) => conversation.id));
@@ -720,7 +750,7 @@ function reconcileConversationResponse(
   const hasChangedLastMessage = Array.from(journal.changedFieldsById.values()).some((fields) =>
     fields.has('lastMessage')
   );
-  if (hasChangedLastMessage || hasPostFetchAddition) {
+  if (hasChangedLastMessage || hasPostFetchAddition || retainedOptimisticPreview) {
     sortConversationsByActivity(conversations);
   }
 

@@ -1,5 +1,7 @@
 import type { ExpirationPolicy } from '../services/messaging/expirationPolicyApi';
 
+export const MESSAGE_STORAGE_CAPACITY_ERROR = 'The server has reached its message storage limit.';
+
 // --- Chat Context ---
 
 /** Identifies the rendering context so display logic can enforce isolation boundaries.

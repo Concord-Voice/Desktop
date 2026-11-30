@@ -1454,6 +1454,60 @@ key — the pre-31 behaviour. Capability, not demand.
   server's reason and asks the user to cancel and try again, instead of leaving `WebAuthnPrompt`
   waiting on a ceremony that can no longer pass. A new challenge offers the prompt again.
 
+### IPC contract v38 — GPU list on `gpu:getInfo`
+
+`IPC_CONTRACT_VERSION` moved 37 → 38. `SPA_MIN_CONTRACT` stays **19**: the reply gains an
+optional `gpus: GpuDeviceSummary[]` (`src/shared/gpuInfo.ts`), and the renderer's `toGpuRows`
+(`components/Settings/gpuRows.ts`) also reads a pre-38 `{vendor, device}` reply. Capability, not
+demand. The channel stays `app-global-read` and keeps its low-stakes exception below.
+
+- **The vendor comes from the PCI vendor id, never `driverVendor`.** Chromium reports
+  `driverVendor` as "ANGLE" on macOS and Windows, which the old handler showed as the vendor. The
+  model comes from `deviceString`. The summariser removes:
+  - the `ANGLE (vendor, renderer, version)` wrapper;
+  - the ANGLE-Vulkan and Mesa Zink `Vulkan <version> (…)` wrapper;
+  - the Direct3D shader suffix (`Direct3D11`, `Direct3D9Ex`, …);
+  - every `(0x…)` PCI id;
+  - Mesa driver tuples such as `(radeonsi, navi31, LLVM …, DRM …)`;
+  - Vulkan driver ids such as `(MESA_RADV)`;
+  - a leading "Mesa";
+  - the vendor word, because the badge already shows it.
+
+  **A model that still contains any of these after cleaning is blank:** a PCI id (`0x` and two or
+  more hex digits), a dotted version number, a libpci-style placeholder ("Device" and exactly four
+  hex digits, such as `Device 2684`) or a revision ("rev" and two hex digits, such as `rev c8`).
+  The match ignores case. `ID_OR_VERSION` in `src/main/gpuInfo.ts` is an alternation of
+  fixed-length branches. An unknown string format therefore cannot carry an id, a revision or a
+  version out of main. When the ANGLE vendor and the PCI vendor disagree, the model is blank rather than another
+  vendor's name. Chromium 156 sends no `driverDescription`, so the old handler always fell back to
+  "Device 0x…"; that fallback is gone. The string formats are fixtures in
+  `tests/unit/main/gpuInfo.test.ts`. Only the macOS Metal string was measured on hardware; the
+  Windows and Linux fixtures are not measured.
+- **Only four fields per adapter cross the boundary:** `vendorKey`, `vendorLabel` (a word mark, or
+  "GPU" for an unknown vendor), `model` (at most 96 code points) and `inUse`. Both main and the
+  renderer replace control, format, invisible (`Default_Ignorable_Code_Point`), unpaired-surrogate
+  and line/paragraph-separator characters with a space. The word marks (`VENDOR_LABELS`, where
+  `other` is "GPU") and that character class (`UNSAFE_TEXT`) live once in the import-free
+  `src/shared/gpuInfo.ts`, and `src/main/gpuInfo.ts` and `components/Settings/gpuRows.ts` import
+  both. `UNSAFE_TEXT` carries the `g` flag, so use it only with `String.replace`, never `.test`:
+  `lastIndex` would carry from one call into the next. PCI ids, revision, subsystem id, driver
+  version and raw strings never cross. `gpuDevice` is read once, at most 32 raw entries and 256
+  encode profiles are examined, and the reply holds at most 8 adapters.
+- **Software, virtual and non-GPU adapters are dropped** (Microsoft Basic Render Driver, VMware,
+  virtio, VirtualBox, Parallels, QEMU, Xen, SwANGLE, AMD's chipset id 0x1022). No real adapter
+  replies `{vendor: 'No hardware detected', device: '', gpus: []}`. Windows NPUs are DXCore-only and
+  Chromium reads DXGI adapters, so they do not reach `gpuDevice` (reasoned from source, NOT
+  MEASURED on hardware).
+- **`inUse` is Chromium's `active` flag, nothing more.** It marks the adapter Chromium's GPU process
+  uses. It does not say which GPU encodes video: VideoToolbox and Media Foundation choose the
+  encoder themselves, which is why Settings lists GPUs without a picker and footnotes that the OS
+  chooses. See the Platform-behavior register row in [`frontend.md`](frontend.md).
+- **A rejected read replies `null`.** With hardware acceleration off, `getGPUInfo('complete')`
+  rejects ("GPU access not allowed"; measured on Electron 45.4.1 / macOS arm64), and Settings shows
+  the hardware-acceleration-off line instead of "Couldn't read graphics hardware information".
+- **Order:** darwin and win32 keep Chromium's order; elsewhere entries sort by vendor, then model,
+  unknown vendors last. At most 8 entries, always including the in-use one.
+
 ### IPC contract v26 — PiP channel authentication (#3104 D6)
 
 `pip:session` and the `pip:opened` push are the only disclosure paths for the token naming the
@@ -1518,7 +1572,7 @@ v35").
 - `window:setClientBehavior` — writes a `ClientBehavior` shape to the in-memory cache consumed by the close/minimize intercepts. Worst case: graceful fall-through to `app.quit()` on unknown values (intentional fail-safe). Since #86 C7 it is `connection-bound`, not `exempt-low-stakes`: main keeps one value per service, keyed from the sender's binding, and the intercepts read the foreground service's, else `DEFAULT_CLIENT_BEHAVIOR` (`getCachedClientBehavior` in `ipc/windowControls.ts`). Every view pushes its stored value when `settingsStore` rehydrates (`onRehydrateStorage`), so [X] follows the connection on screen from launch. A hidden view's write applies only while that view is in front, so it still cannot re-arm the visible connection's [X].
 - `window:setTitleBarOverlayColor` — passes a CSS color string to `BrowserWindow.setTitleBarOverlay`. Worst case: visual spoofing of titlebar chrome. CSS-color allowlist regex applied at the handler.
 - `window:getVersionString` + `spa:versionChanged` — reads app version + SPA hash. No mutation, no privilege.
-- `gpu:getInfo` — reads local GPU metadata via `app.getGPUInfo('complete')` and returns bounded `{vendor, device, encodeProfiles}` data. The untyped `videoEncodeAcceleratorSupportedProfiles` payload is shape-checked and maps Chromium `VideoCodecProfile` integer values by exact allowlist before reaching the renderer: H.264 `0-10`, VP8 `11`, VP9 `12-15`, HEVC `16-18` and `29-36`, AV1 `24-26`; Dolby Vision and Theora values are intentionally ignored. No filesystem, network, keychain, shell, auth/RBAC/E2EE, or OS-capture surface is touched.
+- `gpu:getInfo` — reads local GPU metadata via `app.getGPUInfo('complete')` and returns bounded `{vendor, device, encodeProfiles, gpus}` data, summarised by the pure `summarizeGpuInfo` (`src/main/gpuInfo.ts`; see § "IPC contract v38"). The untyped `videoEncodeAcceleratorSupportedProfiles` payload is shape-checked and maps Chromium `VideoCodecProfile` integer values by exact allowlist before reaching the renderer: H.264 `0-10`, VP8 `11`, VP9 `12-15`, HEVC `16-18` and `29-36`, AV1 `24-26`; Dolby Vision and Theora values are intentionally ignored. No filesystem, network, keychain, shell, auth/RBAC/E2EE, or OS-capture surface is touched.
 
 These handlers DO carry runtime input validators or bounded output shape checks (per condition 3 above). If a future handler needs the same exception, document it here AND match the runtime-validator pattern.
 

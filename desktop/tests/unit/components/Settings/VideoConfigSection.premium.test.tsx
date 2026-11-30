@@ -88,7 +88,6 @@ vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   codecKey: vi.fn(() => 'video/vp8/default'),
   codecKeyMime: vi.fn((key: string) => key),
   getCodecInfo: vi.fn(() => ({
-    name: 'VP8',
     quality: 'Good',
     efficiency: 'Moderate',
     compressionRatio: '30:1',

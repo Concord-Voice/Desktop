@@ -8,12 +8,12 @@ import { ModalPortalHostContext } from '../ui/ModalContext';
 import './SettingsOverlayHost.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 import { focusTargetIn } from '../ui/focusTarget';
-import type { AccountErasureConfirmation } from './PrivacySection';
+import type { AccountErasureConfirmation } from './AccountErasureSection';
 import { useAuthStore } from '../../stores/auth/authStore';
 
 const SettingsPage = lazy(() => import('./SettingsPage'));
 const ServerSettingsPage = lazy(() => import('../Servers/ServerSettingsPage'));
-const PrivacySection = lazy(() => import('./PrivacySection'));
+const AccountErasureSection = lazy(() => import('./AccountErasureSection'));
 
 // Mirror SyntaxHelpModal's probe: jsdom does not fire native dialog cancel/close
 // on Escape, while Electron/Chrome do. Keep the fallback out of production so
@@ -76,7 +76,7 @@ const SettingsOverlayHost: React.FC = () => {
 
   // This host stays mounted for the authenticated session even while Settings
   // is closed. Receiving the bearer link here prevents a normal launch from
-  // waiting forever for PrivacySection to mount.
+  // waiting forever for AccountErasureSection to mount.
   useEffect(() => {
     const subscribe = globalThis.electron?.onAccountErasureConfirmation;
     if (typeof subscribe !== 'function') return undefined;
@@ -195,7 +195,7 @@ const SettingsOverlayHost: React.FC = () => {
         onClearAccountErasureConfirmation={clearAccountErasureConfirmation}
       />
     ) : (
-      <PrivacySection
+      <AccountErasureSection
         erasureOnly
         accountErasureConfirmation={accountErasureConfirmation}
         onClearAccountErasureConfirmation={clearAccountErasureConfirmation}

@@ -37,6 +37,12 @@ import { z } from 'zod';
 
 export const UUID = z.string().uuid();
 export const ISOTimestamp = z.string().datetime({ offset: true });
+const CapacityRefusalNonce = z
+  .string()
+  .min(1)
+  .refine((value) => value.length <= 128 && new TextEncoder().encode(value).byteLength <= 128, {
+    message: 'must be at most 128 bytes',
+  });
 
 /**
  * MediaURL — accepts the three URL shapes the control-plane emits for avatar
@@ -1676,6 +1682,7 @@ export const ErrorSchema = z.object({
     .object({
       code: z.string().optional(),
       channel_id: UUID.optional(),
+      conversation_id: UUID.optional(),
       current_epoch: z.number().int().nonnegative().optional(),
       event_class: z
         .enum([
@@ -1690,26 +1697,55 @@ export const ErrorSchema = z.object({
         ])
         .optional(),
       retry_after_ms: z.number().int().min(100).max(30000).optional(),
+      nonce: CapacityRefusalNonce.optional(),
     })
     .superRefine((data, ctx) => {
       const requiresBudgetPair =
         data.code === 'ws_rate_limited' ||
         data.event_class !== undefined ||
         data.retry_after_ms !== undefined;
-      if (!requiresBudgetPair) return;
+      if (requiresBudgetPair) {
+        if (data.event_class === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['event_class'],
+            message: 'event_class is required with a budget advisory or retry_after_ms',
+          });
+        }
+        if (data.retry_after_ms === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['retry_after_ms'],
+            message: 'retry_after_ms is required with a budget advisory or event_class',
+          });
+        }
+      }
 
-      if (data.event_class === undefined) {
+      if (data.code !== 'message_storage_capacity') return;
+
+      const hasScope = data.channel_id !== undefined || data.conversation_id !== undefined;
+      const hasCorrelation = data.nonce !== undefined || hasScope;
+      if (!hasCorrelation) return;
+
+      if (data.nonce === undefined) {
         ctx.addIssue({
           code: 'custom',
-          path: ['event_class'],
-          message: 'event_class is required with a budget advisory or retry_after_ms',
+          path: ['nonce'],
+          message: 'nonce is required with message storage capacity scope',
         });
       }
-      if (data.retry_after_ms === undefined) {
+      if (data.channel_id === undefined && data.conversation_id === undefined) {
         ctx.addIssue({
           code: 'custom',
-          path: ['retry_after_ms'],
-          message: 'retry_after_ms is required with a budget advisory or event_class',
+          path: ['channel_id'],
+          message: 'exactly one scope is required with a message storage capacity nonce',
+        });
+      }
+      if (data.channel_id !== undefined && data.conversation_id !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['conversation_id'],
+          message: 'message storage capacity scope must be a channel or conversation, not both',
         });
       }
     }),
