@@ -18,6 +18,16 @@ declare module 'virtual:concord-legal/terms-of-service' {
   export default content;
 }
 
+declare module 'virtual:concord-legal/contributor-agreement' {
+  const content: string;
+  export default content;
+}
+
+declare module 'virtual:concord-legal/add-on-permission' {
+  const content: string;
+  export default content;
+}
+
 declare module 'virtual:concord-changelog' {
   const content: string;
   export default content;

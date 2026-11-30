@@ -1,4 +1,8 @@
-import { LEGAL_DOCUMENTS, type LegalDocument } from '../../legalDocuments';
+import {
+  DEVELOPER_LEGAL_DOCUMENTS,
+  LEGAL_DOCUMENTS,
+  type LegalDocument,
+} from '../../legalDocuments';
 
 type LegalLink =
   | { kind: 'document'; document: LegalDocument; fragment: string | null }
@@ -83,7 +87,7 @@ export function resolveLegalLink(
   );
   if (!resolvedPath) return null;
 
-  const bundled = LEGAL_DOCUMENTS.find(
+  const bundled = [...LEGAL_DOCUMENTS, ...DEVELOPER_LEGAL_DOCUMENTS].find(
     (entry) => repositoryPath(entry.sourcePath) === resolvedPath
   );
   if (bundled) return { kind: 'document', document: bundled, fragment };
