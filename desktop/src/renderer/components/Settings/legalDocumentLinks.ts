@@ -1,4 +1,8 @@
-import { DEVELOPER_LEGAL_DOCUMENTS, LEGAL_DOCUMENTS, type LegalDocument } from '../../legalDocuments';
+import {
+  DEVELOPER_LEGAL_DOCUMENTS,
+  LEGAL_DOCUMENTS,
+  type LegalDocument,
+} from '../../legalDocuments';
 
 type LegalLink =
   | { kind: 'document'; document: LegalDocument; fragment: string | null }
