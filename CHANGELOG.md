@@ -29,12 +29,16 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section.
+Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
 
 ### Added
 
 - **Settings:** About & Updates › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
 - **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
+
+### Fixed
+
+- **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
 
 ## [0.4.1] - 2026-11-30
 

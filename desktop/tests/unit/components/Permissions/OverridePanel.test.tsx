@@ -42,6 +42,7 @@ import OverridePanel from '@/renderer/components/Permissions/OverridePanel';
 import { ChannelOverride } from '@/renderer/stores/chat/permissionStore';
 import { Role } from '@/renderer/types/server';
 import { ServerMember } from '@/renderer/stores/chat/memberStore';
+import { channelCatalog, overridableMask } from '@/renderer/utils/policy/permissions';
 
 // --- Mock data ---
 
@@ -228,6 +229,100 @@ describe('OverridePanel', () => {
       allow: '1',
       deny: '2',
     });
+  });
+
+  it('removes a legacy text-view bit when saving a voice override', async () => {
+    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+    const legacyVoiceOverride: ChannelOverride = {
+      ...mockRoleOverride,
+      allow: '1024',
+      deny: '0',
+    };
+    render(
+      <OverridePanel
+        {...defaultProps}
+        onUpsert={onUpsert}
+        overrides={[legacyVoiceOverride]}
+        categories={channelCatalog('voice')}
+        acceptedMask={overridableMask('voice')}
+      />
+    );
+    clickOverrideItem('Moderator');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'This override contains permissions that are no longer valid here. Saving will remove them.'
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Override'));
+    });
+
+    expect(onUpsert).toHaveBeenCalledWith({
+      target_type: 'role',
+      target_id: 'role-1',
+      allow: '0',
+      deny: '0',
+    });
+  });
+
+  it('does not warn when a voice override contains only accepted bits', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[{ ...mockRoleOverride, allow: '512', deny: '0' }]}
+        categories={channelCatalog('voice')}
+        acceptedMask={overridableMask('voice')}
+      />
+    );
+    clickOverrideItem('Moderator');
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('warns before dropping a deny-only legacy text-view bit from a voice override', async () => {
+    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        onUpsert={onUpsert}
+        overrides={[{ ...mockRoleOverride, allow: '0', deny: '1024' }]}
+        categories={channelCatalog('voice')}
+        acceptedMask={overridableMask('voice')}
+      />
+    );
+    clickOverrideItem('Moderator');
+    expect(screen.getByRole('status')).toHaveTextContent('Saving will remove them.');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Override'));
+    });
+
+    expect(onUpsert).toHaveBeenCalledWith({
+      target_type: 'role',
+      target_id: 'role-1',
+      allow: '0',
+      deny: '0',
+    });
+  });
+
+  it('explains a typed invalid-bit refusal', async () => {
+    const onUpsert = vi.fn().mockResolvedValue({
+      ok: false,
+      kind: 'refused',
+      status: 400,
+      body: { invalid_override_bits: true, invalid_bits: '1024' },
+    });
+    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
+    clickOverrideItem('Moderator');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Override'));
+    });
+
+    expect(
+      screen.getByText(
+        'This server no longer accepts one or more permissions in this override. Review the available permissions and try again.'
+      )
+    ).toBeInTheDocument();
   });
 
   // 11. Cancel deselects override
