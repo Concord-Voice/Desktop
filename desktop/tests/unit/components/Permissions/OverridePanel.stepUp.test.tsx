@@ -52,8 +52,8 @@ const existing: ChannelOverride = {
   channel_id: 'cat-1',
   target_type: 'role',
   target_id: 'role-1',
-  allow: '1',
-  deny: '2',
+  allow: '8',
+  deny: '2048',
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -112,8 +112,8 @@ describe('override upsert step-up through the category editor', () => {
     );
     await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
     expect(bodies).toEqual([
-      { target_type: 'role', target_id: 'role-1', allow: '1', deny: '2' },
-      { target_type: 'role', target_id: 'role-1', allow: '1', deny: '2', mfa_code: FIXTURE_OTP },
+      { target_type: 'role', target_id: 'role-1', allow: '8', deny: '2048' },
+      { target_type: 'role', target_id: 'role-1', allow: '8', deny: '2048', mfa_code: FIXTURE_OTP },
     ]);
     expect(screen.queryByText(/Editing:/)).toBeNull();
     expect(document.activeElement).not.toBe(document.body);
