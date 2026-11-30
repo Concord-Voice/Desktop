@@ -476,6 +476,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     isReadableOverride(selectedOverride) &&
     draftSource !== null &&
     isReadableOverride(draftSource);
+  const staleSelectedBits =
+    acceptedMask === undefined ? 0n : (editAllow | editDeny) & ~acceptedMask;
 
   // A refresh that makes the selected override readable reloads the draft from
   // it. A draft from a readable source is left alone, so the moderator's edits
@@ -590,15 +592,23 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           {/* A mask that cannot be read exactly is not editable: the grid would
               show it as empty, and a Save would erase every bit it held. */}
           {isSelectedEditable ? (
-            <PermissionGrid
-              value={editAllow}
-              onChange={handleEditAllowChange}
-              deny={editDeny}
-              onDenyChange={handleEditDenyChange}
-              mode="override"
-              disabled={isSavingOverride}
-              categories={categories}
-            />
+            <>
+              <PermissionGrid
+                value={editAllow}
+                onChange={handleEditAllowChange}
+                deny={editDeny}
+                onDenyChange={handleEditDenyChange}
+                mode="override"
+                disabled={isSavingOverride}
+                categories={categories}
+              />
+              {staleSelectedBits !== 0n && (
+                <p className="override-error" role="status">
+                  This override contains permissions that are no longer valid for this channel.
+                  Saving will remove them.
+                </p>
+              )}
+            </>
           ) : (
             <output className="override-error">
               <AlertCircle size={16} aria-hidden="true" />
