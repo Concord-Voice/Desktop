@@ -183,7 +183,9 @@ describe('SettingsPage', () => {
     );
 
     await waitFor(() => {
-      expect(document.getElementById('section-account-erasure')).toBeInTheDocument();
+      expect(
+        (document.getElementById('section-account-erasure') as HTMLDetailsElement | null)?.open
+      ).toBe(true);
     });
     expect(screen.getByRole('button', { name: 'Account' })).toHaveAttribute('aria-current', 'page');
     expect(document.getElementById('section-privacy-settings')).toBeNull();

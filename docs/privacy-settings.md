@@ -25,9 +25,10 @@ interface, sections start collapsed again. **Expand all** and **Collapse all**
 apply to the current pane.
 
 **Account ▸ Danger Zone** erases your account. An account-erasure confirmation
-link from email opens Settings ▸ Account and resumes the pending deletion after fresh proof. The app keeps the confirmation
-only in memory for 15 minutes and discards it when you switch accounts or
-servers. If the app restarts or the link expires, open the email link again.
+link from email opens Settings ▸ Account at the Danger Zone and resumes the
+pending erasure after fresh proof. The app keeps the confirmation only in memory
+for 15 minutes and discards it when you switch accounts or servers. If the app
+restarts or the link expires, open the email link again.
 
 **Account ▸ Subscription** shows your current Sonic or Supersonic access,
 benefits, and code redemption in one place. **Compare planned options** opens

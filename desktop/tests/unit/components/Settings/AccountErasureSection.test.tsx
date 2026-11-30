@@ -8,7 +8,6 @@ import { deferred } from '../../../helpers/deferred';
 import AccountErasureSection from '@/renderer/components/Settings/AccountErasureSection';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
-import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 
 vi.mock('@/renderer/components/Settings/AccountErasureStepUpDialog', () => ({
@@ -52,22 +51,6 @@ beforeEach(() => {
   useUserStore.setState({
     user: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', username: 'pilot' },
   });
-  useClientConfigStore.getState().setActivityHistoryCapability({ status: 'confirmed-unsupported' });
-  server.use(
-    http.post(`${API_BASE}/klipy/customer-id`, () =>
-      HttpResponse.json({ customer_id: 'mock-klipy-customer-id' })
-    ),
-    http.get(`${API_BASE}/friends`, () => HttpResponse.json({ friends: [] })),
-    http.get(`${API_BASE}/users/me/privacy`, () => HttpResponse.json({ privacy: {} })),
-    http.get(`${API_BASE}/users/me/presence-settings`, () =>
-      HttpResponse.json({ custom_text_tier: 0, custom_text: '', custom_text_emoji: '' })
-    ),
-    http.get(
-      `${API_BASE}/users/me/presence-history/settings`,
-      () => new HttpResponse(null, { status: 404 })
-    ),
-    http.get(`${API_BASE}/users/me/presence-history`, () => new HttpResponse(null, { status: 404 }))
-  );
 });
 
 it('requires explicit acknowledgements for known multi-member owned servers before erasure', async () => {
@@ -127,7 +110,8 @@ it('loads owned servers before enabling restricted erasure', async () => {
   expect(document.getElementById('section-privacy-settings')).toBeNull();
   expect(document.getElementById('section-presence-settings')).toBeNull();
   const danger = document.getElementById('section-account-erasure') as HTMLDetailsElement;
-  await userEvent.setup().click(within(danger).getByText('Danger Zone'));
+  // The restricted overlay shows only this section, so it opens without a click.
+  await waitFor(() => expect(danger.open).toBe(true));
   const erase = within(danger).getByRole('button', { name: 'Erase account' });
   expect(erase).toBeDisabled();
 
@@ -188,9 +172,11 @@ it('loads the profile before restricted erasure after a restored session', async
   );
   render(<AccountErasureSection erasureOnly />);
   const danger = document.getElementById('section-account-erasure') as HTMLDetailsElement;
-  await userEvent.setup().click(within(danger).getByText('Danger Zone'));
+  await waitFor(() => expect(danger.open).toBe(true));
   const erase = within(danger).getByRole('button', { name: 'Erase account' });
   expect(erase).toBeDisabled();
+  // No owned-server read has failed while the profile is still loading.
+  expect(within(danger).queryByRole('button', { name: /retry/i })).toBeNull();
 
   await act(async () => {
     profile.resolve(
@@ -213,7 +199,11 @@ async function openErasureDialog(
 ): Promise<ReturnType<typeof render>> {
   const result = render(<AccountErasureSection {...props} />);
   const danger = document.getElementById('section-account-erasure') as HTMLDetailsElement;
-  await userEvent.setup().click(within(danger).getByText('Danger Zone'));
+  if (props.erasureOnly || props.accountErasureConfirmation) {
+    await waitFor(() => expect(danger.open).toBe(true));
+  } else {
+    await userEvent.setup().click(within(danger).getByText('Danger Zone'));
+  }
   await userEvent.setup().click(within(danger).getByRole('button', { name: /erase account/i }));
   await screen.findByTestId('account-erasure-dialog');
   return result;

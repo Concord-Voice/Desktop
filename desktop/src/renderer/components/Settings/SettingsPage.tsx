@@ -206,11 +206,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     [activeSection, hiddenSubsectionId]
   );
 
+  // Resume a confirmation link at the Danger Zone itself: the focus-request effect
+  // below switches to Account, opens the collapsed section and scrolls to it.
   useEffect(() => {
     if (accountErasureConfirmation !== null) {
-      startTransition(() => setActiveSection('account'));
+      requestFocus('account', 'section-account-erasure');
     }
-  }, [accountErasureConfirmation, startTransition]);
+  }, [accountErasureConfirmation, requestFocus]);
 
   // Draft settings lifecycle
   useDraftSettingsLifecycle();

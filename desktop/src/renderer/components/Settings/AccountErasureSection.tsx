@@ -2,6 +2,7 @@ import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useUserStore } from '../../stores/auth/userStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import CollapsibleSection from './CollapsibleSection';
+import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import AccountErasureStepUpDialog from './AccountErasureStepUpDialog';
 import {
   getProtectedOwnedServers,
@@ -111,6 +112,14 @@ const AccountErasureSection: React.FC<AccountErasureSectionProps> = ({
     });
     /* eslint-enable @eslint-react/set-state-in-effect -- reconciliation ends here */
   }, [protectedOwnedServerIds]);
+
+  // The section is collapsed by default (#2365). When it is the whole overlay or
+  // a confirmation link is resuming, open it so the notice and button are visible.
+  useEffect(() => {
+    if (erasureOnly || accountErasureConfirmation !== null) {
+      useSettingsCollapsibleStore.getState().setSectionOpen('section-account-erasure', true);
+    }
+  }, [erasureOnly, accountErasureConfirmation]);
 
   useEffect(() => {
     if (accountErasureConfirmation === null) return;
@@ -224,7 +233,7 @@ const AccountErasureSection: React.FC<AccountErasureSectionProps> = ({
           </button>
         </p>
       )}
-      {erasureOnly && restrictedReadErrorForUser === userId && (
+      {erasureOnly && userId !== null && restrictedReadErrorForUser === userId && (
         <p role="alert">
           Could not load owned servers.{' '}
           <button
