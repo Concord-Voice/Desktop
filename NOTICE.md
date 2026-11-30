@@ -478,6 +478,7 @@ Build tools, test frameworks, linters and type checkers are listed in each
 workspace's `package.json`; they are not bundled in the desktop application.
 The Windows installer is built with NSIS (zlib/libpng license).
 
+- **ste-writing** (MIT). Documentation guidance adapted from the [cure for AI slop kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop), copyright (c) 2026 Ege Çelebi.
 - **lightningcss** (MPL-2.0): build-time CSS transformation.
 - **caniuse-lite** (CC-BY-4.0): browser compatibility build data.
 - **spdx-exceptions** (CC-BY-3.0): license metadata used by build tooling.
