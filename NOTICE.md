@@ -1,4 +1,4 @@
-# Third-Party Software Disclosure — Concord Voice Desktop
+# Third-Party Attribution and Disclosure — Concord Voice Desktop
 
 **Document version:** 1.0
 **Effective date:** November 30, 2026

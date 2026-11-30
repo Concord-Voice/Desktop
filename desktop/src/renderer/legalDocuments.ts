@@ -34,7 +34,7 @@ export const LEGAL_DOCUMENTS: readonly LegalDocument[] = [
   },
   {
     id: 'notice',
-    label: 'Third-Party Software Disclosure',
+    label: 'Third-Party Attribution and Disclosure',
     sourcePath: './NOTICE.md',
     content: noticeText,
   },

@@ -144,7 +144,7 @@ describe('AboutUpdateSection', () => {
     expect(screen.getByText('Privacy Policy', { selector: 'summary' })).toBeInTheDocument();
     expect(screen.getByText('Terms of Service', { selector: 'summary' })).toBeInTheDocument();
     expect(
-      screen.getByText('Third-Party Software Disclosure', { selector: 'summary' })
+      screen.getByText('Third-Party Attribution and Disclosure', { selector: 'summary' })
     ).toBeInTheDocument();
   });
 
@@ -167,7 +167,9 @@ describe('AboutUpdateSection', () => {
 
   it('shows the Third-Party Services section in the bundled NOTICE', async () => {
     render(<AboutUpdateSection />);
-    const summary = screen.getByText('Third-Party Software Disclosure', { selector: 'summary' });
+    const summary = screen.getByText('Third-Party Attribution and Disclosure', {
+      selector: 'summary',
+    });
     fireEvent.click(summary);
     const details = summary.closest('details') as HTMLDetailsElement;
     await vi.waitFor(() => {

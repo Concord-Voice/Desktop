@@ -29,12 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Settings › About now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure gains a Third-Party Services section.
+Settings › About now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section.
 
 ### Added
 
 - **Settings:** About › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
-- **Legal:** The Third-Party Software Disclosure has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
+- **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
 
 ## [0.4.1] - 2026-11-30
 
