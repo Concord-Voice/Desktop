@@ -53,7 +53,7 @@ with Markdown formatting where applicable. The KLIPY service entry includes
 **Trademarks and video codecs**, credits the graphics-hardware and video-format
 names shown under **Audio & Video ▸ Advanced ▸ Codec & Hardware** and lists the
 software video codecs included with Electron; `NOTICE.md` carries the same text
-under **Third-Party Services**. GIF privacy controls remain together under
+under **Third-Party Services ▸ Trademarks and Video Codecs**. GIF privacy controls remain together under
 **Privacy Controls**.
 
 **About & Updates ▸ Developer** lists **Developer Agreements**: the

@@ -450,7 +450,7 @@ const AboutUpdateSection: React.FC = () => {
               <ExternalLink size={13} className="settings-external-link-icon" aria-hidden="true" />
             </SafeLink>
           </div>
-          {/* Mirrored in the root NOTICE.md, § Third-Party Services. */}
+          {/* Mirrored in the root NOTICE.md, § Third-Party Services › Trademarks and Video Codecs. */}
           <div className="about-third-party-item">
             <strong>Trademarks and video codecs</strong>
             <p>

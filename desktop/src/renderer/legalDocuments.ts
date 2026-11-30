@@ -40,7 +40,7 @@ export const LEGAL_DOCUMENTS: readonly LegalDocument[] = [
   },
 ];
 
-/** Developer-facing agreements, shown under Settings › About › Developer. */
+/** Developer-facing agreements, shown under Settings › About & Updates › Developer. */
 export const DEVELOPER_LEGAL_DOCUMENTS: readonly LegalDocument[] = [
   {
     id: 'contributor-agreement',
