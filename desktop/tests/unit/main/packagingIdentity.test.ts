@@ -125,8 +125,10 @@ describe('Packaging Identity (#382)', () => {
     const config = await loadForgeConfig();
     for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
       const electronFile = `./node_modules/electron/dist/${file}`;
-      // In CI the files must exist, so the assertion is never skipped there.
-      if (process.env.CI === 'true' || fs.existsSync(path.join(desktopRoot, electronFile))) {
+      // Test jobs install with --ignore-scripts, so Electron's dist is absent there.
+      // The CI packaging guard below is what proves the files ship; here the
+      // bundling path runs whenever the files exist.
+      if (fs.existsSync(path.join(desktopRoot, electronFile))) {
         expect(config.packagerConfig?.extraResource).toContain(electronFile);
       }
     }
@@ -1125,6 +1127,15 @@ describe('native addon extraResource + CI guard (#3194)', () => {
     await expect(
       loadWith({ platform: 'linux', ci: true, nodePresent: false, electronDistPresent: false })
     ).rejects.toThrow(/node_modules\/electron\/dist\/LICENSE missing/);
+  });
+
+  it('bundles both Electron license files when they are present', async () => {
+    const config = await loadWith({ platform: 'linux', ci: true, nodePresent: false });
+    for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
+      expect(config.packagerConfig?.extraResource).toContain(
+        `./node_modules/electron/dist/${file}`
+      );
+    }
   });
 
   it('does not fail locally when an Electron license file is missing', async () => {
