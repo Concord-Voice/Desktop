@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Voice override editing now shows and saves only permissions valid for that channel type.
+
+### Fixed
+
+- **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
+
 ## [0.4.1] - 2026-11-30
 
 Video in voice calls now recovers on its own when a call starts before the receiver is ready, instead of staying stalled.

@@ -1,6 +1,10 @@
 import React, { useCallback, useId } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import { PERMISSION_CATEGORIES, type PermissionInfo } from '../../utils/policy/permissions';
+import {
+  PERMISSION_CATEGORIES,
+  type PermissionCategory,
+  type PermissionInfo,
+} from '../../utils/policy/permissions';
 import './PermissionGrid.css';
 
 interface PermissionGridProps {
@@ -10,6 +14,8 @@ interface PermissionGridProps {
   mode?: 'role' | 'override';
   deny?: bigint;
   onDenyChange?: (newDeny: bigint) => void;
+  /** The groups visible in a channel or category override editor. */
+  categories?: PermissionCategory[];
 }
 
 type OverrideState = 'allow' | 'neutral' | 'deny';
@@ -41,6 +47,7 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
   mode = 'role',
   deny = 0n,
   onDenyChange,
+  categories = PERMISSION_CATEGORIES,
 }) => {
   const noteBaseId = useId();
 
@@ -140,7 +147,7 @@ const PermissionGrid: React.FC<PermissionGridProps> = ({
 
   return (
     <div className="permission-grid">
-      {PERMISSION_CATEGORIES.map((category) => (
+      {categories.map((category) => (
         <div className="permission-category" key={category.name}>
           <div className="permission-category-header">{category.name}</div>
           {category.permissions.map((perm) => (

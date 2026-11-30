@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
@@ -13,7 +13,9 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import {
   MANAGE_ALL_MESSAGES,
   MANAGE_OWN_MESSAGES,
+  channelCatalog,
   hasPermission,
+  overridableMask,
 } from '../../utils/policy/permissions';
 import { Channel } from '../../types/chat';
 import './ChannelSettingsModal.css';
@@ -78,6 +80,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
 
   const overrides: ChannelOverride[] = channelOverrides[channel.id] ?? [];
   const roles = serverRoles[serverId] ?? [];
+  const overrideCatalog = useMemo(() => channelCatalog(channel.type), [channel.type]);
 
   useEffect(() => {
     if (isOpen) {
@@ -157,6 +160,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         overrides={overrides}
         roles={roles}
         members={members}
+        categories={overrideCatalog}
+        acceptedMask={overridableMask(channel.type)}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
         disabled={synced}

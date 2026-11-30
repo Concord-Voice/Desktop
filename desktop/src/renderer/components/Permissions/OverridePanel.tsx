@@ -21,7 +21,13 @@ import {
   type PermissionWriteStepUpSeed,
 } from '../../services/system/permissionWriteStepUp';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
-import { parsePermissions, parseExactPermissions, countBits } from '../../utils/policy/permissions';
+import {
+  PERMISSION_CATEGORIES,
+  parsePermissions,
+  parseExactPermissions,
+  countBits,
+  type PermissionCategory,
+} from '../../utils/policy/permissions';
 import './OverridePanel.css';
 
 /** The two D1 gates an override upsert can meet: one per route (#3456 §3.4). */
@@ -42,6 +48,10 @@ interface OverridePanelProps {
   overrides: ChannelOverride[];
   roles: Role[];
   members: ServerMember[];
+  /** The rows this channel or category accepts. */
+  categories?: PermissionCategory[];
+  /** Bits retained when a legacy override contains a permission this scope rejects. */
+  acceptedMask?: bigint;
   onUpsert: (...args: OverrideUpsertArgs) => Promise<PermissionWriteOutcome>;
   onDelete: (overrideId: string) => Promise<boolean>;
   disabled?: boolean;
@@ -65,6 +75,11 @@ interface OverridePanelProps {
  * three alert slots renders (D5). Edit and add share copy but not placement. */
 type WriteErrorSite = 'edit' | 'add' | 'delete';
 
+interface WriteError {
+  site: WriteErrorSite;
+  message?: string;
+}
+
 const SAVE_ERROR_MESSAGE =
   'Failed to save permission override. Your changes are still here — try again.';
 const DELETE_ERROR_MESSAGE = 'Failed to remove permission override. Try again.';
@@ -72,6 +87,8 @@ const DELETE_ERROR_MESSAGE = 'Failed to remove permission override. Try again.';
 // changes and no row to retry, so the edit slot's "still here" would be false.
 const VANISHED_SAVE_ERROR_MESSAGE =
   'Failed to save permission override. It is no longer in this list.';
+const INVALID_BITS_MESSAGE =
+  'This server no longer accepts one or more permissions in this override. Review the available permissions and try again.';
 
 // Shown in place of the grid for a mask the desktop cannot read exactly: an
 // older control plane sends masks as JSON numbers, and one above 2^53 may have
@@ -97,6 +114,22 @@ const WriteErrorAlert: React.FC<{ message: string }> = ({ message }) => (
 const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
 const describeUpsertFailure = describeFailureWith('Failed to save permission override.');
 
+function invalidBitsMessage(outcome: PermissionWriteOutcome): string | undefined {
+  if (
+    outcome.ok ||
+    outcome.kind !== 'refused' ||
+    outcome.status !== 400 ||
+    typeof outcome.body !== 'object' ||
+    outcome.body === null
+  ) {
+    return undefined;
+  }
+  const body = outcome.body as Record<string, unknown>;
+  return body.invalid_override_bits === true && typeof body.invalid_bits === 'string'
+    ? INVALID_BITS_MESSAGE
+    : undefined;
+}
+
 /**
  * An upsert the server refused for verification, held while the dialog is up
  * (#3456 §3.4). `request` is the body as first sent: the re-send adds
@@ -114,6 +147,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   overrides,
   roles,
   members,
+  categories = PERMISSION_CATEGORIES,
+  acceptedMask,
   onUpsert,
   onDelete,
   disabled = false,
@@ -140,7 +175,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // Which write last failed, if any (D5). Cleared at the start of every write
   // attempt, on Cancel, on selecting an override, on any grid edit, and on any
   // add-target change — never left to go stale across an unrelated action.
-  const [writeError, setWriteError] = useState<{ site: WriteErrorSite } | null>(null);
+  const [writeError, setWriteError] = useState<WriteError | null>(null);
 
   // The refused upsert the step-up dialog is open for. Its Save or Add stays
   // in flight until the dialog ends, so every lock below holds meanwhile and
@@ -296,8 +331,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       const request: UpsertOverrideRequest = {
         target_type: override.target_type,
         target_id: override.target_id,
-        allow: editAllow.toString(),
-        deny: editDeny.toString(),
+        allow: (acceptedMask === undefined ? editAllow : editAllow & acceptedMask).toString(),
+        deny: (acceptedMask === undefined ? editDeny : editDeny & acceptedMask).toString(),
       };
       const outcome = await attemptUpsert(request);
       // Stale write (#3406): a Cancel, a re-select, or another write started
@@ -318,12 +353,12 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       setIsSavingOverride(false);
       if (selectedOverrideIdRef.current !== override.id) return;
       if (!outcome.ok) {
-        setWriteError({ site: 'edit' });
+        setWriteError({ site: 'edit', message: invalidBitsMessage(outcome) });
         return;
       }
       setSelectedOverrideId(null);
     },
-    [editAllow, editDeny, attemptUpsert]
+    [editAllow, editDeny, acceptedMask, attemptUpsert]
   );
 
   const handleDeleteOverride = useCallback(
@@ -364,8 +399,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     const request: UpsertOverrideRequest = {
       target_type: addTargetType,
       target_id: addTargetId,
-      allow: addAllow.toString(),
-      deny: addDeny.toString(),
+      allow: (acceptedMask === undefined ? addAllow : addAllow & acceptedMask).toString(),
+      deny: (acceptedMask === undefined ? addDeny : addDeny & acceptedMask).toString(),
     };
     const outcome = await attemptUpsert(request);
     // Stale write (#3406): a newer add attempt, or a target/type/bits change
@@ -386,11 +421,11 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     if (mountedRef.current) setIsAddingOverride(false);
     if (!stillCurrent) return;
     if (!outcome.ok) {
-      setWriteError({ site: 'add' });
+      setWriteError({ site: 'add', message: invalidBitsMessage(outcome) });
       return;
     }
     resetAddForm();
-  }, [addTargetType, addTargetId, addAllow, addDeny, attemptUpsert, resetAddForm]);
+  }, [addTargetType, addTargetId, addAllow, addDeny, acceptedMask, attemptUpsert, resetAddForm]);
 
   // The dialog ended without a write landing (Cancel, Escape, or "Set up
   // verification", which abandons the request): the attempt is over and its
@@ -545,7 +580,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           deleted it, and the store refreshed) has no edit slot to land in, so
           its alert shows here rather than nowhere (#3406 review, round 5). */}
       {writeError?.site === 'edit' && !selectedOverride && !disabled && (
-        <WriteErrorAlert message={VANISHED_SAVE_ERROR_MESSAGE} />
+        <WriteErrorAlert message={writeError.message ?? VANISHED_SAVE_ERROR_MESSAGE} />
       )}
 
       {/* Edit Selected Override */}
@@ -562,6 +597,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
               onDenyChange={handleEditDenyChange}
               mode="override"
               disabled={isSavingOverride}
+              categories={categories}
             />
           ) : (
             <output className="override-error">
@@ -569,7 +605,9 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
               <span>{UNREADABLE_MASK_MESSAGE}</span>
             </output>
           )}
-          {writeError?.site === 'edit' && <WriteErrorAlert message={SAVE_ERROR_MESSAGE} />}
+          {writeError?.site === 'edit' && (
+            <WriteErrorAlert message={writeError.message ?? SAVE_ERROR_MESSAGE} />
+          )}
           <div ref={editActionsRef} style={{ marginTop: 12, display: 'flex', gap: 8 }}>
             <button
               className="add-override-btn"
@@ -635,8 +673,11 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
             onDenyChange={handleAddDenyChange}
             mode="override"
             disabled={isUpsertPending}
+            categories={categories}
           />
-          {writeError?.site === 'add' && <WriteErrorAlert message={SAVE_ERROR_MESSAGE} />}
+          {writeError?.site === 'add' && (
+            <WriteErrorAlert message={writeError.message ?? SAVE_ERROR_MESSAGE} />
+          )}
           <button
             className="add-override-btn"
             disabled={!addTargetId || locked || isUpsertPending || isDeletePending}
