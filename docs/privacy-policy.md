@@ -1,13 +1,10 @@
 # Privacy Policy
 
-**Last Updated:** _[TO BE SET ON PUBLICATION — currently 2026-05-30 in draft]_
+**Effective Date:** November 30, 2026
 
-> **Source-of-truth note.** This document is the canonical Privacy Policy
-> for Concord Voice, maintained in the project repository for review and
-> version control. The published web version at
-> [concordvoice.com/privacy-policy](https://concordvoice.com/privacy-policy)
-> should mirror this document. If the two diverge, this document represents
-> the intended terms and the published web version should be updated to match.
+**Last Updated:** November 30, 2026
+
+**Version:** 1.0
 
 ---
 
@@ -19,11 +16,11 @@ collect, store, use, and/or share ("process") your personal information when
 you use our services ("Services"), including when you:
 
 - Visit our website at
-  [https://www.concordvoice.com](https://www.concordvoice.com) or any
+  [https://concordvoice.com](https://concordvoice.com) or any
   website of ours that links to this Privacy Notice;
-- Download and use our desktop application (Concord Voice), or, if and
-  when released, our mobile application, or any other application of ours
-  that links to this Privacy Notice;
+- Download and use our desktop application (Concord Voice), our mobile
+  applications (including pre-release test builds), or any other
+  application of ours that links to this Privacy Notice;
 - Use Concord Voice, an end-to-end encrypted communications platform
   designed with privacy and security first, protecting your messages,
   calls, and video communications across the platform; or
@@ -52,12 +49,13 @@ navigate our Services, we may process personal information depending on
 how you interact with us and the Services, the choices you make, and the
 products and features you use.
 
-**End-to-end encryption: what we CANNOT access.** Concord Voice uses
-end-to-end encryption (E2EE) for messages. We do not possess the keys
-necessary to decrypt your end-to-end encrypted content, and we are
-technically unable to read, scan, analyze, moderate, or disclose the
-content of encrypted messages — even when compelled by legal process.
-See [Section 2](#2-end-to-end-encryption-and-content-inaccessibility).
+**End-to-end encryption: what we cannot access.** Concord Voice uses
+end-to-end encryption (E2EE) for messages, message attachments, and voice
+and video. Your content is encrypted on your device, and we do not hold
+the keys needed to decrypt it. The data we store and relay is ciphertext,
+so we have no readable content to scan, analyze, moderate, or disclose,
+including in response to legal process. The limits of this protection are
+described in [Section 2](#2-end-to-end-encryption-and-content-inaccessibility).
 
 **Optional Activity History is server-readable.** Activity History is off by
 default and begins recording only after current, explicit consent. The hosted
@@ -66,16 +64,14 @@ ledger. Access through the product API is limited to the account that owns the
 history. See [Sections 2.4](#24-what-concord-voice-can-see-metadata-and-server-visible-presence)
 and [10](#10-how-long-do-we-keep-your-information).
 
-**Do we process sensitive personal information?** Some of the information
-may be considered "special" or "sensitive" in certain jurisdictions, for
-example date of birth or geolocation data. We process sensitive personal
-information when necessary with your consent or as otherwise permitted by
-applicable law. See [Section 1](#sensitive-information).
+**Do we process sensitive personal information?** We keep this to a
+minimum. We do not collect your date of birth. We ask you to confirm that
+you meet the minimum age, and we store your account sign-in credentials in
+protected form. See [Section 1](#sensitive-information).
 
 **Do we collect information from third parties?** Generally no, beyond
 what you provide directly or what is automatically collected when you
-use the Services. We do not collect from social media platforms or
-marketing-data brokers for Concord-platform users. See
+use the Services. We do not buy data about you from data brokers. See
 [Section 1](#information-collected-from-other-sources).
 
 **How do we process your information?** We process your information to
@@ -86,23 +82,23 @@ information only when we have a valid legal reason to do so. See
 
 **In what situations and with which parties do we share personal
 information?** We may share information with specific service providers
-(Stripe for payments, KLIPY for the GIF-search privacy proxy, NVIDIA
-Broadcast as an opt-in AI provider, identity providers for Single
-Sign-On). We do not sell your personal information. See
+(for example, OVHcloud and Cloudflare for hosting and storage, Stripe for payments,
+Resend for account email, KLIPY for GIF search through our privacy proxy,
+and identity providers for Single Sign-On). We do not sell your personal information. See
 [Section 5](#5-when-and-with-whom-do-we-share-your-personal-information).
 
 **Self-hosted Concord Voice — operator is the data controller.** If you
 use a Concord Voice instance hosted by an organization other than Concord
 Voice LLC (a "self-hosted" deployment under the [Concord Voice Source
-License 1.0](../LICENSE)), the operator of that instance — not Concord
+License 1.1](https://concordvoice.com/license)), the operator of that instance — not Concord
 Voice LLC — is the data controller responsible for your personal
 information on that instance. See
 [Section 18](#18-source-code-self-hosted-instances).
 
 **How do we keep your information safe?** We have appropriate
 organizational and technical processes and procedures in place to protect
-your personal information, including end-to-end encryption for messages.
-However, no electronic transmission over the internet or information
+your personal information, including end-to-end encryption for your
+content. However, no electronic transmission over the internet or information
 storage technology can be guaranteed to be 100% secure. See
 [Section 11](#11-how-do-we-keep-your-information-safe).
 
@@ -111,10 +107,8 @@ geographically, the applicable privacy law may mean you have certain
 rights regarding your personal information. See
 [Section 12](#12-what-are-your-privacy-rights).
 
-**How do you exercise your rights?** Email our general privacy team at
-[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com)
-or our Data Protection Officer at
-[privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com).
+**How do you exercise your rights?** Email our privacy team at
+[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
 We will consider and act upon any request in
 accordance with applicable data protection laws.
 
@@ -130,7 +124,7 @@ accordance with applicable data protection laws.
 6. [Do We Use Cookies and Other Tracking Technologies?](#6-do-we-use-cookies-and-other-tracking-technologies)
 7. [Do We Offer Artificial Intelligence-Based Products?](#7-do-we-offer-artificial-intelligence-based-products)
 8. [How Do We Handle Your Single Sign-On?](#8-how-do-we-handle-your-single-sign-on)
-9. [Is Your Information Transferred Internationally?](#9-is-your-information-transferred-internationally)
+9. [Where Is Your Information Processed?](#9-where-is-your-information-processed)
 10. [How Long Do We Keep Your Information?](#10-how-long-do-we-keep-your-information)
 11. [How Do We Keep Your Information Safe?](#11-how-do-we-keep-your-information-safe)
 12. [What Are Your Privacy Rights?](#12-what-are-your-privacy-rights)
@@ -166,23 +160,34 @@ The personal information we collect may include the following:
 - usernames
 - display names
 - passwords (stored as Argon2id hashes; we never store plaintext passwords)
-- phone numbers (only if you choose to enable SMS multi-factor authentication;
-  SMS enrollment is not
-  currently available in the hosted service)
+- phone numbers (only if you turn on verification codes by text message,
+  WhatsApp or voice call; see "Verification Codes by Text Message,
+  WhatsApp and Voice Call" below)
 - contact preferences
 - billing addresses (only if you subscribe to a paid plan)
 - contact or authentication data (for example, multi-factor-authentication setup)
 
 ### Sensitive Information
 
-When necessary, with your consent or as otherwise permitted by applicable
-law, we process the following categories of sensitive information:
+We limit the sensitive information we process:
 
-- **Date of birth** — collected at registration for age-verification
-  purposes consistent with applicable age-of-majority laws.
-- **Approximate geolocation** — collected for the limited purpose of
-  jurisdictional compliance with age-verification and online-services
-  laws (see "Age Attestation, Assurance, and Verification" in
+- **Age.** We do **not** collect or store your date of birth. At
+  registration we ask you to confirm that you are at least 16 years old,
+  and we store that confirmation. Where a feature needs a further age
+  check (for example, access to age-restricted content), any date of
+  birth or age range you enter is evaluated on your device. Our servers
+  receive and store only the yes/no results of that check, a coarse
+  indicator of which legal obligation applies, and a signature from your
+  device. They do not receive the date of birth itself.
+- **Account sign-in credentials.** Some laws treat account log-in details
+  combined with a password as sensitive. We store passwords only as
+  Argon2id hashes.
+- **Location.** We do not request precise (GPS) location, and we do not
+  build or store a location history. Your IP address, which we process to
+  operate and secure the Services, can indicate your approximate region.
+  If a law requires us to apply rules based on where you are, we may use
+  that approximate region for that purpose only (see "Age and
+  Jurisdiction Compliance" in
   [Section 3](#3-how-do-we-process-your-information)).
 
 ### Payment Data
@@ -205,57 +210,96 @@ in [Section 8](#8-how-do-we-handle-your-single-sign-on).
 
 ### Application Data
 
-Concord Voice may process a limited, pseudonymous security record when needed
-to protect the Services. These records use the closed `security-event.v1`
-contract and may include an event type, severity, bounded outcome, opaque
-correlation or evidence reference, and coarse service scope. They do not
-include message or voice content, general activity history, request bodies,
-raw credentials, raw network addresses, attacker-controlled text, raw errors,
-or stack traces. Generic stdout, request, and error logs are not security
-telemetry inputs. Wazuh alerts and indexes are retained for 30 days, subject
-to a documented incident or legal hold; normalized staging is size-bounded and
-is not the long-term retention store.
+If you use our application(s), we may also process the following:
 
-If you use our application(s), we may also collect the following
-information if you choose to provide us with access or permission:
+- **Device permissions.** Depending on your platform and the features you
+  use, the application may ask for access to your microphone (voice
+  calls), camera (video calls), screen (screen sharing), notifications,
+  photo library or file storage (attachments you choose to send or save),
+  and device biometrics (to unlock your encryption keys on that device;
+  biometric data stays on your device and is never sent to us). You can
+  change these permissions in your device settings.
+- **Device and session data.** We automatically receive your Internet
+  Protocol (IP) address, application version, operating system and
+  platform, and identifiers for your signed-in sessions.
+- **App integrity checks (mobile).** Our mobile applications may use the
+  platform's app-attestation service (for example, Apple App Attest) to
+  confirm that requests come from a genuine copy of the app. We store the
+  attestation key identifier and public key, a usage counter, and a hashed
+  account reference.
+- **Notifications.** Notifications are generated by the application on
+  your device. If we add remote push notifications, they will be
+  delivered through your platform's push service (Apple Push Notification
+  service or Firebase Cloud Messaging), and this notice will be updated
+  before that happens.
+- **Feedback and bug reports.** If you send feedback or a bug report from
+  the application, we receive the title and description you write, any
+  screenshots you attach, and, if you choose to include them, diagnostic
+  details such as application version, platform, and recent application
+  logs. The application and our servers remove email addresses, account
+  identifiers, and credentials from the text and logs before a report is
+  filed. Reports are filed in our issue tracker, which is hosted by GitHub
+  and may be publicly visible. Reports are labeled with a pseudonymous
+  reference instead of your username or email address. We may use AI
+  assistants to help sort reports (see
+  [Section 7](#7-do-we-offer-artificial-intelligence-based-products)). Do
+  not include personal information or message content in a report.
+- **Security records.** To protect the Services we keep limited,
+  pseudonymous security event records (event type, severity, outcome, and
+  an opaque reference). These records do not contain message or call
+  content, passwords, or raw IP addresses. Security alerts are kept for
+  30 days unless an incident investigation or legal hold requires longer.
+- **Activity History.** If you explicitly turn on this optional feature,
+  we store a server-readable history of later changes to your Custom
+  Status text and emoji, with timestamps. Turning it on does not record
+  your current or earlier statuses.
 
-- **Geolocation Information.** We may request approximate location
-  (typically derived from IP address rather than precise GPS) for the
-  purposes described under "Approximate Geolocation" in
-  [Section 3](#3-how-do-we-process-your-information). Precise location
-  is not requested by the Concord Voice client.
-- **Device Access.** We may request access or permission to certain
-  features from your device, including your device's microphone (for
-  voice calls), camera (for video calls), notifications (for incoming
-  calls and messages), and storage (for media attachments). If you
-  wish to change our access or permissions, you may do so in your
-  device's settings.
-- **Device Data.** We automatically collect device information such as
-  your device model and manufacturer, operating system, version
-  information and system configuration information, device and
-  application identification numbers, Internet service provider and/or
-  mobile carrier, and Internet Protocol (IP) address (or proxy server).
-- **Push Notifications.** We may send you push notifications regarding
-  your account or certain features of the application(s). If you wish
-  to opt out from receiving these types of communications, you may
-  turn them off in your device's settings.
-- **Activity History.** If you explicitly enable this optional feature, we
-  store a server-readable history of later semantic changes to your Custom
-  Status text and emoji, with activity and recording timestamps. Enabling does
-  not backfill a current or prior status. The category taxonomy can represent
-  other activity types, but Custom Status is the only currently functional
-  history adapter.
-
-This information is primarily needed to maintain the security and
-operation of our application(s), for troubleshooting, and for our
-internal analytics and reporting purposes. Concord Voice has a
-**low-telemetry architecture by design** — we collect only what is
-necessary to operate the Service, and we do not collect crash dumps or
-behavioral analytics from the application.
+This information is needed to operate, secure, and troubleshoot our
+application(s). Concord Voice has a **low-telemetry architecture by
+design**. The applications do not send us behavioral analytics or
+automatic crash reports. Diagnostic information reaches us only when you
+choose to send it in a bug report.
 
 All personal information that you provide to us must be true, complete,
 and accurate, and you must notify us of any changes to such personal
 information.
+
+### Verification Codes by Text Message, WhatsApp and Voice Call
+
+Where these methods are available, they are optional. We collect none of
+the information below unless you turn one on. If you turn one on, we
+process the following:
+
+- **Your phone number.**
+- **A record of your consent.** This holds the method that you chose, the
+  date and time, the version of the notice that you saw, the application
+  and version that you used, and your IP address.
+- **Delivery records.** These hold the time of each message or call, the
+  method, whether it was delivered, and the country and carrier of the
+  number.
+- **A record of your opt-out**, if you turn a method off, reply STOP to a
+  text message, or tell us to stop.
+
+We use this information only to send and check verification codes, to
+prevent fraud and abuse of the program, and to prove that you gave
+consent. We do not use your phone number for marketing. We do not show it
+to other users. We use it for another purpose, such as helping people who
+already have your number to find you, only if you separately turn that
+feature on.
+
+**We do not sell or share your opt-in data or personal information with
+third parties for marketing purposes.** No mobile information is shared
+with third parties or affiliates for marketing or promotional purposes.
+The sharing described in Section 5 does not include your opt-in data or
+your consent for text messages, WhatsApp messages or calls, with two
+exceptions: the service provider that delivers the codes for us
+(Section 5.1), and disclosure that the law requires (Section 5.4).
+
+If you choose WhatsApp, the code is delivered to your WhatsApp account.
+WhatsApp handles the message under its own terms and privacy policy.
+
+You can stop at any time. Turn the method off in the application. See our
+[Mobile Verification Terms](https://concordvoice.com/mobile-terms).
 
 ### Information Automatically Collected
 
@@ -265,36 +309,23 @@ information.
 
 We automatically collect certain information when you visit, use, or
 navigate the Services. This information does not reveal your specific
-identity (like your name or contact information) but may include device
-and usage information, such as your IP address, browser and device
-characteristics, operating system, language preferences, referring
-URLs, device name, country, location, information about how and when
-you use our Services, and other technical information. This information
-is primarily needed to maintain the security and operation of our
-Services, and for our internal analytics and reporting purposes.
+identity (like your name or contact information) but may include your IP
+address, browser or application type and version, operating system,
+language preference, and the date and time of requests. This information
+is needed to maintain the security and operation of our Services.
 
 The information we collect includes:
 
-- **Log and Usage Data.** Service-related, diagnostic, usage, and
-  performance information our servers automatically collect when you
-  access or use our Services and which we record in log files.
-  Depending on how you interact with us, this log data may include
-  your IP address, device information, browser type, and information
-  about your activity in the Services.
-- **Device Data.** Information about your computer, phone, tablet, or
-  other device you use to access the Services, including IP address (or
-  proxy server), device and application identification numbers,
-  approximate location, browser type, hardware model, ISP or mobile
-  carrier, operating system, and system configuration information.
-- **Location Data.** Approximate location data derived from IP address.
-  We do not collect precise GPS data for the Concord Voice client. You
-  can disable location-based features by refusing IP-based location
-  resolution or by using a VPN.
+- **Log data.** Service, diagnostic, and security information our
+  servers record when you access or use our Services, which may include
+  your IP address, application or browser type, and the time and type of
+  request.
+- **Approximate location.** We do not collect precise location. Your IP
+  address can indicate your approximate region, as described under
+  [Sensitive Information](#sensitive-information).
 
-Like many businesses, we also collect information through cookies and
-similar technologies. You can find out more about this in our Cookie
-Notice at
-[https://www.concordvoice.com/cookie-policy](https://www.concordvoice.com/cookie-policy).
+Our use of cookies and similar technologies is described in
+[Section 6](#6-do-we-use-cookies-and-other-tracking-technologies).
 
 ### Google API
 
@@ -306,41 +337,56 @@ including the
 
 ### Information Collected From Other Sources
 
-> **In Short:** We may collect limited data from public databases and
-> other outside sources.
+> **In Short:** We receive limited information from the providers you
+> choose to use with your account.
 
-In order to verify accounts and enhance our ability to provide relevant
-service to you, we may obtain information about you from other sources,
-such as public databases (for example, sanctions-list checks per
-applicable export-control and sanctions laws), data providers, and from
-other third parties. We do **not** purchase contact lists, intent data,
-or behavioral data from data brokers for marketing or profiling
-purposes.
+We receive information about you from other sources only in these cases:
+
+- **Identity providers.** If you sign in with Google or Apple, we receive
+  the profile information described in
+  [Section 8](#8-how-do-we-handle-your-single-sign-on).
+- **Payment processor.** If you subscribe to a paid plan, Stripe tells us
+  the status of your subscription and payments.
+- **Platform age signals.** If you choose to share an age signal offered
+  by your device platform or app store, it is evaluated as described under
+  [Sensitive Information](#sensitive-information).
+
+We do **not** purchase contact lists, intent data, or behavioral data
+from data brokers.
 
 If you interact with us on a social media platform using your social
 media account, we may receive limited personal information about you
-from such platforms. Any personal information that we collect from your
-social media account depends on your social media account's privacy
-settings. Please note that their own use of your information is not
-governed by this Privacy Notice.
+from that platform, depending on your privacy settings there. The
+platform's own use of your information is not governed by this Privacy
+Notice.
 
 ---
 
 ## 2. End-to-End Encryption and Content Inaccessibility
 
 > **In Short:** Concord Voice uses end-to-end encryption (E2EE) for
-> messages. We do not possess the keys needed to decrypt your encrypted
-> content and cannot read, scan, analyze, moderate, or disclose it —
-> even when compelled by legal process.
+> messages, attachments, and voice and video. We do not hold the keys
+> needed to decrypt this content, so the data we store and relay is
+> unreadable to us. Section 2.5 explains the limits of this protection.
 
 ### 2.1 Encryption of Message Content
 
-Concord Voice employs **end-to-end encryption** for messages
-transmitted in servers, channels, and direct messages. Messages are
+Concord Voice employs **end-to-end encryption** for messages and message
+attachments in servers, channels, and direct messages. Content is
 encrypted on your device before transmission using **AES-256-GCM**
 (authenticated encryption), with encryption keys wrapped using
-**RSA-OAEP 4096-bit** encryption. Only the intended recipients possess
-the keys necessary to decrypt the content.
+**RSA-OAEP 4096-bit** encryption. The Service is designed so that only
+the intended recipients hold the keys necessary to decrypt the content.
+
+**How your keys are handled.** Your private key is generated on your
+device. So that you can sign in on another device, a copy is stored on
+our servers only in wrapped (encrypted) form, protected by a key derived
+from your password or, for Single Sign-On accounts, from a separate
+encryption passphrase that you set. When you sign in with a password,
+the password is sent to our servers over an encrypted connection so that
+we can verify it. We store it only as an Argon2id hash and do not retain
+the password itself. Our servers also distribute each user's public key
+to the people they communicate with.
 
 ### 2.2 Voice and Video Streams
 
@@ -372,20 +418,21 @@ are forwarded in real time and discarded.
 Both server-channel voice/video rooms and direct-message 1:1 voice
 calls use this same end-to-end encryption substrate.
 
-### 2.3 What Concord Voice CANNOT Access
+### 2.3 What Concord Voice Cannot Access
 
-For end-to-end encrypted content (messages):
+For end-to-end encrypted content (messages, message attachments, and
+voice and video):
 
-- We cannot read, listen to, watch, scan, analyze, moderate, train AI
-  models on, advertise based on, or otherwise process the plaintext
-  content.
-- We cannot disclose the plaintext content to third parties — including
-  law enforcement, government agencies, or any other requesting party —
-  even when compelled by valid legal process. This is a **technical
-  limitation, not a policy choice**.
+- We do not hold the decryption keys, so we cannot read, listen to,
+  watch, scan, analyze, moderate, train AI models on, or advertise based
+  on the plaintext content.
+- We have no plaintext content to disclose to third parties, including
+  law enforcement, government agencies, or any other requesting party.
+  What we store is ciphertext. This follows from how the Service is
+  built and is subject to the limits in Section 2.5.
 - We cannot recover end-to-end encrypted content that is lost due to
-  key loss (for example, if you lose all devices holding key material
-  without first having backed up your keys).
+  key loss (for example, if you forget your password or passphrase and
+  have no recovery key).
 
 ### 2.4 What Concord Voice CAN See: Metadata and Server-Visible Presence
 
@@ -396,7 +443,21 @@ for service operation may be collected and processed. This includes:
   account creation, hashed password, MFA configuration)
 - Timestamps of messages and other events
 - IP addresses and access logs
-- Server membership and channel membership
+- Server membership and channel membership, and your friend and direct
+  message relationships
+- The names and settings of servers, channels, and roles
+- Message structure that is needed to deliver and display a conversation:
+  who sent a message, where and when, which message it replies to,
+  whether it is pinned, read-position markers, and the emoji reactions
+  that members add to it
+- GIF selections: when you search for a GIF, the search terms pass through
+  our servers to our GIF provider, and a message that contains a GIF
+  carries the identifier of that GIF
+- Attachment metadata: the general type, size, and upload time of an
+  encrypted attachment, who uploaded it, and where it was posted (not the
+  file name or contents)
+- Voice and video participation: who joined which voice channel or call,
+  and when (not the audio or video)
 - Presence status (online, away, offline) and any optional Custom Status
   text or emoji you choose to set
 - If you opt in to Activity History, a server-readable ledger of later Custom
@@ -406,14 +467,17 @@ for service operation may be collected and processed. This includes:
 - Aggregate counts (number of messages in a channel, etc.)
 - Payment records (handled by Stripe, see [Section 1](#payment-data))
 - Profile and community imagery: avatars, profile banners, server icons and
-  banners, and group conversation icons. These images are stored unencrypted
-  because they are shown to people who do not hold encryption keys with you.
-  A server icon appears in an invite preview before you are a member, and an
-  avatar appears to anyone who can see your messages, so no key exists that
-  would both protect the image and let its intended audience see it. Camera,
-  device, and location metadata is removed from these images when they are
-  processed on upload. Files you attach to messages are **not** in this
-  category: attachments remain end-to-end encrypted and are not readable by us
+  banners, and group conversation icons. These images are not end-to-end
+  encrypted, so our servers can read them. Avatars, profile banners, and
+  server icons and banners are shown to people who do not hold encryption
+  keys with you: a server icon appears in an invite preview before you are a
+  member, and an avatar appears to anyone who can see your messages, so no
+  key exists that would both protect the image and let its intended audience
+  see it. A group conversation icon is different: our servers deliver it only
+  to the participants of that conversation, but it is stored in the same
+  server-readable form. Camera, device, and location metadata is removed
+  from these images when they are processed on upload. Files you attach
+  to messages are **not** in this category: attachments remain end-to-end encrypted and are not readable by us
   (see [Section 2.3](#23-what-concord-voice-cannot-access)).
 
 Metadata and server-visible presence information are processed under the
@@ -442,8 +506,8 @@ the underlying database.
 
 ### 2.5 Limits of End-to-End Encryption
 
-End-to-end encryption protects message content in transit and at rest
-on our servers. **It does not prevent**:
+End-to-end encryption protects your content in transit and at rest on
+our servers. **It does not prevent**:
 
 - A recipient from copying, screenshotting, or otherwise sharing
   decrypted content on their own device.
@@ -452,6 +516,21 @@ on our servers. **It does not prevent**:
   response to a content moderation report).
 - A user from voluntarily exporting their conversation history outside
   the Service.
+- A bot or integration that someone adds to a conversation from
+  receiving the content it is given access to (see
+  [Section 5.6](#56-bots-integrations-and-other-third-party-services)).
+- Access by someone who obtains your password, passphrase, recovery key,
+  or an unlocked device.
+
+**What the protection depends on.** Like other end-to-end encrypted
+services, the protection depends on the client software we publish and on
+the public keys our servers distribute. The applications do not yet offer
+a way for you to verify another person's keys independently of our
+servers. Our description of what we cannot access therefore reflects how
+the Service is designed and how we operate it. It is not a guarantee
+against a party who gains control of our servers or alters the software.
+The source code is available for inspection (see
+[Section 18](#18-source-code-self-hosted-instances)).
 
 Concord Voice is not responsible for actions taken by other users with
 content you share.
@@ -459,7 +538,7 @@ content you share.
 ### 2.6 Cross-Reference to Terms of Service
 
 This Section 2 is the privacy-policy counterpart to **Section 3 of our
-[Terms of Service](legal/terms-of-service.md)**. Both documents describe
+[Terms of Service](https://concordvoice.com/terms)**. Both documents describe
 the same encryption properties; this Privacy Notice frames them as
 "what we don't process," while the Terms of Service frames them as
 "what the Service does technically." The substantive facts are
@@ -501,28 +580,23 @@ on how you interact with our Services, including:
   storage is not needed for live presence and stops when you withdraw consent.
 - **To protect our Services.** We may process your information as part
   of our efforts to keep our Services safe and secure, including fraud
-  monitoring and prevention, rate-limiting, and abuse detection (based
-  on metadata, not encrypted content).
+  monitoring and prevention, rate-limiting, abuse detection (based on
+  metadata, not encrypted content), and app integrity checks.
+- **To respond to feedback and bug reports** that you choose to send us.
 - **To save or protect an individual's vital interest.** We may process
   your information when necessary to save or protect an individual's
   vital interest, such as to prevent imminent harm.
-- **Age Attestation, Assurance, and Verification.** We may process data
-  associated with age (user-provided date of birth; Apple's Declared Age
-  Range API [opt-in]; Google's Play Age Signals API [opt-in]) for the
-  purposes of compliance with relevant laws within jurisdictions
-  requiring attestation, assurance, or verification of age to access
-  online communication services.
-- **Approximate Geolocation.** We may process data related to
-  approximate geolocation (typically derived from IP address) for the
-  purposes of compliance with relevant laws within jurisdictions
-  requiring jurisdictional verification to access online communication
-  services.
+- **Age and Jurisdiction Compliance.** We process your confirmation
+  that you meet the minimum age and, where a further age check applies,
+  the yes/no results described under
+  [Sensitive Information](#sensitive-information). Where a law requires
+  rules based on your location, we may use the approximate region
+  indicated by your IP address for that purpose only.
 
 We do **not** process your information to:
 
 - Train artificial-intelligence or machine-learning models on your
-  content (other than the opt-in NVIDIA Broadcast feature described in
-  [Section 7](#7-do-we-offer-artificial-intelligence-based-products)).
+  content.
 - Build advertising profiles or sell your personal information.
 - Engage in behavioral targeting or share with marketing-data brokers.
 
@@ -537,19 +611,16 @@ We do **not** process your information to:
 > fulfill our contractual obligations, to protect your rights, or to
 > fulfill our legitimate business interests.
 
-### If you are located in the EU or UK, this section applies to you.
+### The reasons we rely on
 
-The General Data Protection Regulation (GDPR) and UK GDPR require us to
-explain the valid legal bases we rely on in order to process your
-personal information. As such, we may rely on the following legal bases
-to process your personal information:
+We rely on one or more of the following reasons when we process your
+personal information:
 
 - **Consent.** We may process your information if you have given us
   permission to use your personal information for a specific purpose.
-  You can withdraw your consent at any time. Activity History requires a
-  current affirmative acknowledgement in the product before recording begins;
-  the appropriate legal basis for a particular jurisdiction remains subject to
-  applicable law and legal review.
+  You can withdraw your consent at any time. Activity History is processed
+  on the basis of your consent, which you give in the product before
+  recording begins.
 - **Performance of a Contract.** We may process your personal
   information when we believe it is necessary to fulfill our
   contractual obligations to you, including providing our Services or
@@ -561,6 +632,11 @@ to process your personal information:
   - Diagnose problems and/or prevent fraudulent activities
   - Provide and maintain the security of the Services
   - Detect and prevent abuse
+- **Verification codes sent to your phone number.** We send codes by text
+  message, WhatsApp or voice call on the basis of your consent, which you
+  can withdraw at any time. We keep the record of your consent and
+  opt-out on the basis of our legitimate interest in showing that we had
+  your consent.
 - **Legal Obligations.** We may process your information where we
   believe it is necessary for compliance with our legal obligations,
   such as to cooperate with a law enforcement body or regulatory
@@ -570,46 +646,6 @@ to process your personal information:
   it is necessary to protect your vital interests or the vital
   interests of a third party, such as situations involving potential
   threats to the safety of any person.
-
-### If you are located in Canada, this section applies to you.
-
-We may process your information if you have given us specific
-permission (i.e., express consent) to use your personal information for
-a specific purpose, or in situations where your permission can be
-inferred (i.e., implied consent). You can withdraw your consent at any
-time.
-
-In some exceptional cases, we may be legally permitted under applicable
-law to process your information without your consent, including, for
-example:
-
-- If collection is clearly in the interests of an individual and
-  consent cannot be obtained in a timely way
-- For investigations and fraud detection and prevention
-- For business transactions provided certain conditions are met
-- If it is contained in a witness statement and the collection is
-  necessary to assess, process, or settle an insurance claim
-- For identifying injured, ill, or deceased persons and communicating
-  with next of kin
-- If we have reasonable grounds to believe an individual has been, is,
-  or may be victim of financial abuse
-- If it is reasonable to expect collection and use with consent would
-  compromise the availability or the accuracy of the information and
-  the collection is reasonable for purposes related to investigating a
-  breach of an agreement or a contravention of the laws of Canada or a
-  province
-- If disclosure is required to comply with a subpoena, warrant, court
-  order, or rules of the court relating to the production of records
-- If it was produced by an individual in the course of their employment,
-  business, or profession and the collection is consistent with the
-  purposes for which the information was produced
-- If the collection is solely for journalistic, artistic, or literary
-  purposes
-- If the information is publicly available and is specified by the
-  regulations
-- We may disclose de-identified information for approved research or
-  statistics projects, subject to ethics oversight and confidentiality
-  commitments
 
 ---
 
@@ -627,14 +663,21 @@ following categories of recipients in the following situations:
 We share information with service providers that perform specific
 functions on our behalf:
 
-| Service Provider     | Purpose                                                                                                                                     | Privacy Policy                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| **Stripe**           | Payment processing for paid subscriptions                                                                                                   | [stripe.com/privacy](https://stripe.com/privacy)                                                          |
-| **KLIPY**            | GIF search and delivery via privacy proxy (we proxy your search to KLIPY to prevent direct contact between your device and KLIPY's servers) | [KLIPY privacy policy](https://klipy.com/support/privacy-policy)                                             |
-| **NVIDIA Broadcast** | Opt-in AI audio/video enhancement (RTX-Series GPU required); see [Section 7](#7-do-we-offer-artificial-intelligence-based-products)         | [nvidia.com/en-us/about-nvidia/privacy-policy](https://www.nvidia.com/en-us/about-nvidia/privacy-policy/) |
-| **Google**           | Single Sign-On (if you use Google to sign in); push notifications via FCM                                                                   | [policies.google.com/privacy](https://policies.google.com/privacy)                                        |
-| **Apple**            | Single Sign-On (if you use Sign in with Apple); push notifications via APNs                                                                 | [apple.com/legal/privacy](https://www.apple.com/legal/privacy/)                                           |
-| **Resend**           | Transactional email delivery (account verification, password reset, security alerts)                                                        | [resend.com/legal/privacy-policy](https://resend.com/legal/privacy-policy)                                |
+| Service Provider | Purpose | Privacy Policy |
+| --- | --- | --- |
+| **OVHcloud** | Server hosting for the Services in the United States | [us.ovhcloud.com/legal/privacy-policy](https://us.ovhcloud.com/legal/privacy-policy/) |
+| **Cloudflare** | Website delivery, network security, and object storage for end-to-end encrypted attachments and for profile and community images | [cloudflare.com/privacypolicy](https://www.cloudflare.com/privacypolicy/) |
+| **Stripe** | Payment processing for paid subscriptions (receives your payment details directly, plus your email address and an account reference from us) | [stripe.com/privacy](https://stripe.com/privacy) |
+| **Resend** | Transactional email delivery (account verification, password reset, security alerts) | [resend.com/legal/privacy-policy](https://resend.com/legal/privacy-policy) |
+| **KLIPY** | GIF search and delivery through our privacy proxy. KLIPY receives your search terms from our servers, not from your device, so it does not receive your IP address. If you turn on GIF personalization, KLIPY also receives a pseudonymous identifier that we derive for that purpose | [KLIPY privacy policy](https://klipy.com/support/privacy-policy) |
+| **GitHub** | Hosts application downloads and updates (GitHub receives your IP address when the application checks for or downloads an update) and our feedback issue tracker | [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) |
+| **Google** | Single Sign-On, if you use Google to sign in | [policies.google.com/privacy](https://policies.google.com/privacy) |
+| **Apple** | Single Sign-On, if you use Sign in with Apple; app integrity checks on Apple devices | [apple.com/legal/privacy](https://www.apple.com/legal/privacy/) |
+| **Twilio Inc.** | Delivery of one-time verification codes by text message, WhatsApp or voice call, if you turn on one of these methods (receives your phone number and the code, and passes them to phone carriers; to the operator of the RCS messaging platform, when a text message is delivered as RCS; and to WhatsApp, when you choose WhatsApp) | [twilio.com/en-us/legal/privacy](https://www.twilio.com/en-us/legal/privacy) |
+| **Proton** | Hosts our company email. Receives the messages you send to our support, privacy, and security addresses, and our replies | [proton.me/legal/privacy](https://proton.me/legal/privacy) |
+| **Anthropic** | AI assistant (Claude) that our staff use. It can read the bug reports and feedback in our issue tracker, to help us sort and group them. Those reports are scrubbed of email addresses, account identifiers, and credentials before they are filed. The issue tracker is the only place where it can read what users send us. It has no access to our email or to any other private channel that we use to correspond with you. We have turned off model training on our conversations in our account with this provider. It does not receive your messages, attachments, or calls, which are end-to-end encrypted and which we cannot read | [anthropic.com/legal/privacy](https://www.anthropic.com/legal/privacy) |
+| **OpenAI** | AI assistant (ChatGPT and Codex) that our staff use. It can read the bug reports and feedback in our issue tracker, to help us sort and group them. Those reports are scrubbed of email addresses, account identifiers, and credentials before they are filed. The issue tracker is the only place where it can read what users send us. It has no access to our email or to any other private channel that we use to correspond with you. We have turned off model training on our conversations in our account with this provider. It does not receive your messages, attachments, or calls, which are end-to-end encrypted and which we cannot read | [openai.com/policies/privacy-policy](https://openai.com/policies/privacy-policy/) |
+| **Termly** | Hosts our privacy rights request form | [termly.io/our-privacy-policy](https://termly.io/our-privacy-policy/) |
 
 ### 5.2 Business Transfers
 
@@ -657,9 +700,9 @@ recipients you intend (server members with access to that channel).
 ### 5.4 Law Enforcement and Legal Process
 
 We may disclose your information to law enforcement, government
-authorities, or other parties in response to valid legal process. Due
-to end-to-end encryption, we cannot provide the plaintext content of
-encrypted communications even when compelled. See
+authorities, or other parties in response to valid legal process.
+Because of end-to-end encryption, we do not hold the plaintext content
+of encrypted communications and have none to provide. See
 [Section 17](#17-law-enforcement-and-legal-process) for the full law
 enforcement process and the categories of information we may be able
 to provide.
@@ -669,77 +712,106 @@ to provide.
 We may share your information with third parties when you have given
 us your consent to do so.
 
+### 5.6 Bots, Integrations, and Other Third-Party Services
+
+The Services may let you, a server administrator, or another user add
+bots, integrations, or other add-ons, including ones offered through a
+Concord Voice directory or marketplace. Unless we clearly identify one as
+operated by Concord Voice LLC, these are built and operated by other
+people or organizations, and **we do not control them**.
+
+- A bot or integration is treated like a participant. It can receive the
+  content and information that it is given access to in the places where
+  it is added. That can include decrypted message content if it is given
+  the keys for a channel or conversation.
+- The operator of the bot or integration, not Concord Voice LLC, decides
+  how that information is used and is responsible for it. This Privacy
+  Notice does not cover their practices. Review their privacy
+  information before you add or interact with one.
+- Listing in a directory or marketplace is not an endorsement, and it
+  does not mean we have reviewed how the operator handles your data.
+- Server administrators decide which bots and integrations are present
+  in their servers. If you do not want one to receive your content, do
+  not post in places where it is present, or ask the administrator to
+  remove it.
+
+The same applies to websites and services that other users link to from
+within the Services.
+
 ---
 
 ## 6. Do We Use Cookies and Other Tracking Technologies?
 
-> **In Short:** We may use cookies and other tracking technologies to
-> collect and store your information.
+> **In Short:** We use only what is needed to run the Services. We do
+> not use advertising or analytics trackers.
 
-We may use cookies and similar tracking technologies (like web beacons
-and pixels) to gather information when you interact with our Services.
-Some online tracking technologies help us maintain the security of our
-Services and your account, prevent crashes, fix bugs, save your
-preferences, and assist with basic site functions.
+**Website.** Our website does not use advertising or analytics cookies
+and does not load third-party trackers. Our hosting and security
+provider may set a strictly necessary cookie to protect the site from
+abuse.
 
-We do **not** use third-party advertising cookies or tracking pixels
-for cross-context behavioral advertising. The Concord Voice desktop
-and mobile applications do not contain advertising trackers.
+**Applications.** The Concord Voice applications keep the information
+they need to work on your device, such as your sign-in session, your
+preferences, and your wrapped encryption keys, using the secure storage
+your operating system provides where available. This storage is not used
+to track you across other apps or websites.
 
-Specific information about how we use such technologies and how you
-can refuse certain cookies is set out in our Cookie Notice at
-[https://www.concordvoice.com/cookie-policy](https://www.concordvoice.com/cookie-policy).
+We do **not** use third-party advertising cookies or tracking pixels,
+and we do not engage in cross-context behavioral advertising. The Concord
+Voice desktop and mobile applications do not contain advertising
+trackers.
 
 ---
 
 ## 7. Do We Offer Artificial Intelligence-Based Products?
 
-> **In Short:** We offer optional, opt-in AI features powered by
-> third-party AI service providers. We do not train our own AI models
-> on your end-to-end encrypted content.
+> **In Short:** No product feature sends your messages, attachments, or
+> calls to an AI service, and we do not train AI models on your content.
+> Our staff use AI assistants for some support work.
 
-As part of our Services, we offer optional, opt-in products, features,
-or tools powered by artificial intelligence, machine learning, or
-similar technologies (collectively, "AI Products"). These tools are
-designed to enhance your experience.
+Concord Voice does not currently offer features that send your content
+to an artificial-intelligence service provider.
 
-### Use of AI Technologies
+**How we use AI tools ourselves.** Our staff use AI assistants from the
+providers listed in [Section 5.1](#51-service-providers).
 
-We provide the AI Products through third-party service providers ("AI
-Service Providers"), currently including:
+What those assistants can reach:
 
-- **NVIDIA Broadcast** — opt-in audio/video enhancement (background
-  noise removal, virtual background, eye-contact correction). Requires
-  an NVIDIA RTX-Series GPU. Usage of NVIDIA Broadcast in the app is
-  managed under Settings → Audio & Video.
+- **Bug reports and feedback.** The assistants can read the reports in
+  our issue tracker, to help us sort and group them. Before a report is
+  filed, the application and our servers remove email addresses, account
+  identifiers, and credentials from its text and logs, and label it with
+  a pseudonymous reference. They cannot remove personal details that you
+  type into the description or that show in a screenshot.
 
-### Our AI Products
+What those assistants can **not** reach:
 
-Our AI Products are designed for the following functions:
+- **Email.** The assistants have no access to our mailboxes. If a staff
+  member needs help with a reply, they first remove the details that
+  identify you and give the assistant only that edited text.
+- **Your messages, attachments, and calls.** This content is end-to-end
+  encrypted and we cannot read it.
 
-- Local audio/video enhancement (noise removal, background blur, etc.)
-  via NVIDIA Broadcast
+In the accounts we use with these providers, we have turned off the
+settings that would let the provider use our conversations to train its
+models. A person at Concord Voice reviews what these tools produce before
+we act on it.
 
-### How We Process Your Data Using AI
-
-All personal information processed using our AI Products is handled in
-line with this Privacy Notice and our agreement with third parties.
-NVIDIA Broadcast runs **locally on your device** — your audio and
-video do not leave your device for AI processing. The NVIDIA Broadcast
-SDK is licensed under NVIDIA's terms; please review NVIDIA's privacy
-policy for details on any telemetry the SDK may transmit.
+Audio features such as noise suppression and echo cancellation run
+**locally on your device**, using capabilities built in to the
+application and your operating system. Your audio and video do not leave
+your device for this processing.
 
 We do **not**:
 
-- Train our own AI/ML models on your message content
-- Send your end-to-end encrypted content to any AI Service Provider for
+- Train AI/ML models on your content
+- Send your end-to-end encrypted content to any AI service provider for
   any purpose
 - Profile you for advertising based on AI-derived characteristics
 
-### How to Opt Out
-
-NVIDIA Broadcast usage in the app is opt-in. To opt out, go to
-Settings → Audio & Video and disable NVIDIA Broadcast features.
+If we introduce an AI feature that processes personal information, it
+will be opt-in, and we will update this Privacy Notice before it is
+released.
 
 ---
 
@@ -775,121 +847,43 @@ they collect, use, and share your personal information.
 
 ---
 
-## 9. Is Your Information Transferred Internationally?
+## 9. Where Is Your Information Processed?
 
-> **In Short:** We may transfer, store, and process your information in
-> countries other than your own. We disclose below the legal basis we
-> rely on for transfers from the EEA, UK, or Switzerland to the United
-> States, and the current status of related compliance work.
+> **In Short:** We operate the Services from the United States, for
+> people in the United States. Your information is stored and processed
+> in the United States.
 
-Our servers are currently located in the **United States**. Regardless
-of your location, please be aware that your information may be
-transferred to, stored by, and processed by us in our facilities and
-in the facilities of the third parties with whom we may share your
-personal information (see [Section 5](#5-when-and-with-whom-do-we-share-your-personal-information)
-above), primarily in the United States and other countries where our
-service providers operate.
+Concord Voice LLC is a United States company. Our servers are located in
+the **United States**, and we operate the hosted Concord Voice Service
+from the United States. Our prices are in US dollars and our Services
+are provided in English. We do not direct or market the Services to
+people in other countries, and we have no office, staff, or
+representative outside the United States.
 
-If you are a resident in the European Economic Area (EEA), United
-Kingdom (UK), or Switzerland, then these countries may not necessarily
-have data protection laws or other similar laws as comprehensive as
-those in your country.
+Your information is stored and processed by us in the United States, and
+by the service providers listed in
+[Section 5.1](#51-service-providers), primarily in the United States and
+in the other countries where those providers operate.
 
-### 9.1 Legal Basis for EEA / UK / Switzerland to United States Transfer
+If you choose to use the Services from outside the United States, you do
+so on your own initiative. Your information will be transferred to,
+stored in, and processed in the United States. The privacy laws of the
+United States may be different from, and may be less protective than,
+the laws of the place where you live. United States law, including this
+Privacy Notice and the United States laws described in
+[Section 14](#14-do-united-states-residents-have-specific-privacy-rights),
+governs how we handle your information.
 
-Concord Voice LLC currently relies on **Article 49(1)(a) of the GDPR
-(and the equivalent UK GDPR provision)** — _explicit consent of the
-data subject_ — as the legal basis for transferring personal data from
-the EEA, UK, or Switzerland to the United States.
+End-to-end encryption (see
+[Section 2](#2-end-to-end-encryption-and-content-inaccessibility))
+protects the content of your messages, attachments, and calls wherever
+you are. It does not protect the metadata described in Section 2.4.
 
-By creating an account on the hosted Concord Voice Service (operated
-from the United States), you are providing explicit consent to the
-transfer of your personal data to the United States, having been
-informed of the following risks:
-
-- The United States does not currently have an adequacy decision from
-  the European Commission (other than the EU-US Data Privacy Framework,
-  in which Concord Voice LLC does **not** participate — see Section 9.2).
-- US law enforcement and intelligence services may, under US law, have
-  surveillance access to personal data transferred to US-based service
-  providers, beyond what is permitted under EU/UK data protection law.
-  See our [Transparency Report](#16-transparency-report) for the
-  legal-process requests we have received.
-- The data protection rights you have under GDPR/UK GDPR (access,
-  rectification, erasure, restriction, portability, objection) are
-  guaranteed by Concord Voice's contractual commitment in this Privacy
-  Notice but may not be equivalently enforceable against US-based
-  third-party processors absent additional safeguards.
-- End-to-end encryption (see [Section 2](#2-end-to-end-encryption-and-content-inaccessibility))
-  provides cryptographic protection for message content even in the
-  event of compelled disclosure, but does not protect metadata.
-
-You may withdraw your consent at any time by deleting your account or
-by contacting us as described in [Section 12](#12-what-are-your-privacy-rights).
-
-### 9.2 EU-US Data Privacy Framework — Not Participating
-
-**Concord Voice LLC is NOT currently certified under the EU-US Data
-Privacy Framework (DPF), the Swiss-US Data Privacy Framework, or the
-UK Extension to the EU-US DPF.** We do not claim DPF benefits and do
-not represent that we adhere to DPF Principles. If DPF certification
-is pursued in the future, this Privacy Notice will be updated and we
-will file the required certification with the US Department of
-Commerce.
-
-### 9.3 Standard Contractual Clauses (SCCs) — In Progress
-
-Concord Voice LLC has **not yet executed** Standard Contractual Clauses
-with all of our third-party processors (see [Section 5.1](#51-service-providers)).
-SCC execution with each processor is in progress as part of our broader
-EU/UK compliance program. Until SCCs are fully executed, EEA/UK
-personal-data transfers to our processors rely on the same Article
-49(1)(a) consent basis described in Section 9.1.
-
-Once SCCs are executed, this Privacy Notice will be updated to identify
-SCCs as the primary legal basis for transfer, and the Article 49(1)(a)
-consent basis will be supplemented (not replaced — consent remains a
-defensible parallel basis).
-
-### 9.4 EU and UK Representative — Not Yet Appointed
-
-**Concord Voice LLC has not yet appointed a representative under
-Article 27 of the GDPR or under the equivalent provision of the UK
-GDPR.** We acknowledge that appointment of a representative is required
-for non-EU/UK controllers offering services to EEA/UK residents who do
-not fall within the Article 27(2) exemption, and we do not assert that
-Concord Voice falls within that exemption.
-
-Appointment of an Article 27 representative is in progress as part of
-our broader EU/UK compliance program. Until a representative is
-appointed, EEA, UK, and Swiss residents who wish to exercise their
-GDPR/UK GDPR rights may contact us directly at:
-
-> **Data Protection Officer**
-> Concord Voice LLC
-> Email: [privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com)
-> Post: 2008 Bremo Road, Suite 110, Richmond, VA 23226, United States
-
-We will respond to such requests within the timelines required under
-the GDPR/UK GDPR, regardless of representative status. We will publish
-the appointed representative's contact details in this Privacy Notice
-once appointment is complete.
-
-If you are an EEA, UK, or Swiss resident and you are uncomfortable
-with the current status of our EU/UK compliance program, we encourage
-you to either (a) wait to register until our compliance program
-matures, or (b) consider using a self-hosted Concord Voice deployment
-operated by an EU/UK organization that has its own compliance posture
-(see [Section 18](#18-source-code-self-hosted-instances)).
-
-### 9.5 Self-Service Right to Compliance Status Updates
-
-If you wish to be notified when our EU/UK compliance status changes
-(for example, when SCCs are executed or when an Article 27
-representative is appointed), please contact
-[privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com)
-with the subject line "EU/UK Compliance Notification" and we will add
-you to a notification list for material privacy-program updates.
+If you want to keep your data in another country, you can use a
+self-hosted Concord Voice deployment that someone operates there. The
+operator of that deployment, not Concord Voice LLC, decides where its
+data is stored and which laws apply to it (see
+[Section 18](#18-source-code-self-hosted-instances)).
 
 ---
 
@@ -914,7 +908,9 @@ not apply to every backup copy.
 | Data category | Retention and deletion |
 | --- | --- |
 | Messages (ciphertext) | Messages remain in the active database until deleted manually or through automatic expiration. Text channels, direct messages and group direct messages can have a shared expiration timer that applies to all participants. Expiration cleanup runs periodically, normally every five minutes while the service is healthy; reaching the timer's deadline does not mean immediate physical deletion. |
-| Backups containing messages | Messages deleted manually or through expiration may remain in backup archives. The maximum retention period for message-database backups has not yet been finalized under our Data Retention policy. We cannot currently promise that every backup copy will be deleted within a fixed period. |
+| Backups containing messages | Messages deleted manually or through expiration may remain in backup archives. We keep backup archives only for as long as reasonably necessary to restore the service after a failure or security incident, or for as long as the law requires. We do not state a fixed number of days, and we use backups only to restore the service. |
+| Phone number (verification codes) | Kept while a text message, WhatsApp or voice call method is on. Deleted from your account in the active database within 30 days after you turn off the last of these methods or delete your account. |
+| Consent and opt-out records for verification codes | Kept while a method is on, and for four years after you opt out or delete your account. The record includes the phone number, because we must be able to show consent for that number. |
 
 When a database backup is restored, the service removes message records
 whose stored expiration time has already passed before accepting live
@@ -954,23 +950,24 @@ further processing until deletion is possible.
 
 > **In Short:** We aim to protect your personal information through a
 > system of organizational and technical security measures, including
-> end-to-end encryption for messages.
+> end-to-end encryption for your content.
 
 We have implemented appropriate and reasonable technical and
 organizational security measures designed to protect the security of
 any personal information we process. These include:
 
-- **End-to-end encryption** for messages (see [Section 2](#2-end-to-end-encryption-and-content-inaccessibility))
-- **TLS 1.3** for all data in transit between your device and our
+- **End-to-end encryption** for messages, attachments, and voice and
+  video (see [Section 2](#2-end-to-end-encryption-and-content-inaccessibility))
+- **TLS 1.2 or higher** for data in transit between your device and our
   servers
-- **Argon2id** password hashing (OWASP-recommended parameters)
+- **Argon2id** password hashing
 - **Multi-factor authentication** support (TOTP and hardware/platform
-  authenticators via WebAuthn). SMS enrollment is not currently available.
-- **Rate limiting and abuse detection** at the API gateway
-- **Encrypted storage** for sensitive data at rest
-- **Regular security audits and penetration testing**
-- **Pre-commit security scanning** (TruffleHog, detect-secrets,
-  Gitleaks, Semgrep, SonarQube AI-Code Assurance) on all code changes
+  authenticators via WebAuthn). Where verification codes by text message, WhatsApp or voice call are
+  available, they are optional and are the least secure methods. We
+  recommend an authenticator app, a security key or a passkey.
+- **Rate limiting and abuse detection**
+- **Encryption at rest** for multi-factor authentication secrets
+- **Automated security scanning and security review** of code changes
 
 Manage available sign-in and recovery methods in **Settings → Security →
 Multi-Factor Authentication**.
@@ -989,42 +986,30 @@ only access the Services within a secure environment.
 
 ## 12. What Are Your Privacy Rights?
 
-> **In Short:** Depending on your state of residence in the US or in
-> some regions, such as the European Economic Area (EEA), United
-> Kingdom (UK), Switzerland, and Canada, you have rights that allow you
-> greater access to and control over your personal information. You may
-> review, change, or terminate your account at any time, depending on
-> your country, province, or state of residence.
+> **In Short:** You can review, change, or delete your account at any
+> time. Wherever you live, you can ask us for a copy of your personal
+> information, ask us to correct it, or ask us to delete it. Residents
+> of some US states have further rights, described in Section 14.
 
-In some regions (like the EEA, UK, Switzerland, and Canada), you have
-certain rights under applicable data protection laws. These may
-include the right (i) to request access and obtain a copy of your
-personal information, (ii) to request rectification or erasure;
-(iii) to restrict the processing of your personal information;
-(iv) if applicable, to data portability; and (v) not to be subject to
-automated decision-making. If a decision that produces legal or
-similarly significant effects is made solely by automated means, we
-will inform you, explain the main factors, and offer a simple way to
-request human review. In certain circumstances, you may also have the
-right to object to the processing of your personal information.
+Wherever you live, you can ask us (i) for access to and a copy of your
+personal information, (ii) to correct it, (iii) to delete it, and
+(iv) for an export of it in a portable format. We do not make decisions
+about you that produce legal or similarly significant effects solely by
+automated means. If that ever changes, we will tell you, explain the
+main factors, and offer a simple way to request human review.
 
-You can make such a request by:
+If you live in a US state with its own privacy law, see
+[Section 14](#14-do-united-states-residents-have-specific-privacy-rights)
+for your additional rights and how to appeal a decision.
 
-- **Contacting our Data Protection Officer** at [privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com), or
-- **Contacting our general privacy team** at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+You can make a request by:
+
+- **Submitting our privacy rights request form** at
+  [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e), or
+- **Contacting our privacy team** at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
 
 We will consider and act upon any request in accordance with applicable
 data protection laws.
-
-If you are located in the EEA or UK and you believe we are unlawfully
-processing your personal information, you also have the right to
-complain to your
-[Member State data protection authority](https://ec.europa.eu/justice/data-protection/bodies/authorities/index_en.htm)
-or the
-[UK data protection authority](https://ico.org.uk/make-a-complaint/data-protection-complaints/data-protection-complaints/).
-
-If you are located in Switzerland, you may contact the
-[Federal Data Protection and Information Commissioner](https://www.edoeb.admin.ch/edoeb/en/home.html).
 
 ### Withdrawing your consent
 
@@ -1041,8 +1026,8 @@ it affect the processing of your personal information conducted in
 reliance on lawful processing grounds other than consent.
 
 For Activity History, use **Delete history and turn off** in **Settings → Privacy
-→ Activity History**. This idempotent action withdraws consent, deletes the active-database
-history, and prevents new recording until you opt in again. There is no Activity
+→ Activity History**. This action withdraws consent, deletes the history from our active
+database, and prevents new recording until you opt in again. There is no Activity
 History export endpoint.
 
 ### Opting out of marketing and promotional communications
@@ -1074,8 +1059,11 @@ your account or terminate your account, you can:
 
 - Log into the application, select **Settings → Account**, and update
   your user account.
-- Request account deletion using the contact details in
-  [Section 20](#20-how-can-you-contact-us-about-this-notice).
+- Ask us to delete your account by submitting our privacy rights request
+  form at [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e),
+  or by using the contact details in
+  [Section 20](#20-how-can-you-contact-us-about-this-notice). We verify
+  that the request comes from the account holder before we act on it.
 
 Upon your request to terminate your account, we will deactivate or
 delete your account and information from our active databases within
@@ -1090,8 +1078,8 @@ Most Web browsers are set to accept cookies by default. If you prefer,
 you can usually choose to set your browser to remove cookies and to
 reject cookies. If you choose to remove cookies or reject cookies,
 this could affect certain features or services of our Services. For
-further information, please see our Cookie Notice at
-[https://www.concordvoice.com/cookie-policy](https://www.concordvoice.com/cookie-policy).
+further information, see
+[Section 6](#6-do-we-use-cookies-and-other-tracking-technologies).
 
 If you have questions or comments about your privacy rights, you may
 email us at
@@ -1119,15 +1107,12 @@ them at this time.
 
 ### Global Privacy Control
 
-We **recognize and honor Global Privacy Control (GPC) signals**. If you
-use a browser or extension that supports GPC, we will treat this as a
-valid request to opt out of the sale or sharing of your personal
-information for targeted advertising purposes under applicable state
-privacy laws, including the California Consumer Privacy Act (CCPA).
-When we detect a GPC signal from your browser, we will automatically
-apply your opt-out preference without requiring you to take any
-additional action. For more information about GPC and how to enable
-it, visit [globalprivacycontrol.org](https://globalprivacycontrol.org/).
+We do not sell your personal information or share it for targeted or
+cross-context behavioral advertising, with or without a **Global Privacy
+Control (GPC)** signal. Every visitor and user is therefore already
+treated as having opted out, and you do not need to take any action for
+a GPC signal to be respected. For more information about GPC, visit
+[globalprivacycontrol.org](https://globalprivacycontrol.org/).
 
 ---
 
@@ -1153,20 +1138,23 @@ personal information we collect from you. For a comprehensive inventory
 of all personal information we process, please refer to
 [Section 1](#1-what-information-do-we-collect).
 
-| Category                                                                          | Examples                                                                                                                                                                                                 | Collected                                                      |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| **A. Identifiers**                                                                | Contact details, such as real name, alias, postal address, telephone or mobile contact number, unique personal identifier, online identifier, Internet Protocol address, email address, and account name | YES                                                            |
-| **B. Personal information as defined in the California Customer Records statute** | Name, contact information, education, employment, employment history, and financial information                                                                                                          | YES                                                            |
-| **C. Protected classification characteristics under state or federal law**        | Gender, age, date of birth, race and ethnicity, national origin, marital status, and other demographic data                                                                                              | YES (only date of birth for age verification)                  |
-| **D. Commercial information**                                                     | Transaction information, purchase history, financial details, and payment information                                                                                                                    | YES                                                            |
-| **E. Biometric information**                                                      | Fingerprints and voiceprints                                                                                                                                                                             | NO                                                             |
-| **F. Internet or other similar network activity**                                 | Browsing history, search history, online behavior, interest data, and interactions with our and other websites, applications, systems, and advertisements                                                | YES                                                            |
-| **G. Geolocation data**                                                           | Device location (approximate, IP-based; not precise GPS)                                                                                                                                                 | YES                                                            |
-| **H. Audio, electronic, sensory, or similar information**                         | Images and audio, video or call recordings created in connection with our business activities                                                                                                            | NO (we do not record calls; voice/video streams are transient) |
-| **I. Professional or employment-related information**                             | Business contact details in order to provide you our Services at a business level or job title, work history, and professional qualifications if you apply for a job with us                             | NO                                                             |
-| **J. Education Information**                                                      | Student records and directory information                                                                                                                                                                | NO                                                             |
-| **K. Inferences drawn from collected personal information**                       | Inferences drawn from any of the collected personal information listed above to create a profile or summary about, for example, an individual's preferences and characteristics                          | NO                                                             |
-| **L. Sensitive personal information**                                             | Account login information; date of birth                                                                                                                                                                 | YES                                                            |
+| Category | Examples | Collected |
+| --- | --- | --- |
+| **A. Identifiers** | Username, display name, email address, account identifier, Internet Protocol address | YES |
+| **B. Personal information as defined in the California Customer Records statute** | Name and billing address, if you subscribe to a paid plan | YES (paid subscribers only; payment-card details are held by Stripe) |
+| **C. Protected classification characteristics under state or federal law** | Gender, age, date of birth, race and ethnicity, national origin, marital status, and other demographic data | NO (we store only your confirmation that you meet the minimum age) |
+| **D. Commercial information** | Subscription plan and payment status | YES (paid subscribers only) |
+| **E. Biometric information** | Fingerprints and voiceprints | NO (device biometrics used to unlock the app stay on your device) |
+| **F. Internet or other similar network activity** | Access logs, session records, and the service metadata described in [Section 2.4](#24-what-concord-voice-can-see-metadata-and-server-visible-presence) | YES |
+| **G. Geolocation data** | Approximate region indicated by IP address; no precise location | YES (approximate only) |
+| **H. Audio, electronic, visual, or similar information** | Profile and community images you upload; screenshots you attach to a bug report | YES (we do not record calls; voice and video are end-to-end encrypted and are not stored) |
+| **I. Professional or employment-related information** | Job title, work history, and professional qualifications | NO |
+| **J. Education information** | Student records and directory information | NO |
+| **K. Inferences drawn from collected personal information** | Profiles or summaries about an individual's preferences and characteristics | NO |
+| **L. Sensitive personal information** | Account log-in in combination with a password (stored as a hash) | YES |
+
+The content of your messages, attachments, and calls is end-to-end
+encrypted. We store or relay it only as ciphertext that we cannot read.
 
 We only collect sensitive personal information, as defined by applicable
 privacy laws or the purposes allowed by law or with your consent.
@@ -1185,9 +1173,9 @@ online, or by phone or mail in the context of:
 - Facilitation in the delivery of our Services and to respond to your
   inquiries.
 
-We will use and retain the collected personal information as needed to
-provide the Services for: **as long as you have an account with us**
-(for all categories above).
+We retain each category for as long as you have an account with us, and
+then as described in
+[Section 10](#10-how-long-do-we-keep-your-information).
 
 ### Sources of Personal Information
 
@@ -1211,10 +1199,14 @@ such as for undertaking internal research for technological development
 and demonstration. This is not considered to be "selling" of your
 personal information.
 
-**We have not disclosed, sold, or shared any personal information to
-third parties for a business or commercial purpose in the preceding
-twelve (12) months. We will not sell or share personal information in
-the future belonging to website visitors, users, and other consumers.**
+**In the preceding twelve (12) months, we have disclosed the categories
+of personal information marked "YES" above to our service providers for
+the business purposes described in
+[Section 5](#5-when-and-with-whom-do-we-share-your-personal-information).
+We have not sold personal information, and we have not shared it for
+cross-context behavioral advertising. We will not sell or share personal
+information in the future belonging to website visitors, users, and
+other consumers.**
 
 ### Your Rights
 
@@ -1267,9 +1259,8 @@ To exercise these rights, you can contact us by:
 - **Emailing us** at [privacy+us@concordvoice.com](mailto:privacy+us@concordvoice.com), or
 - Referring to the contact details in [Section 20](#20-how-can-you-contact-us-about-this-notice).
 
-We will honor your opt-out preferences if you enact the
-[Global Privacy Control](https://globalprivacycontrol.org/) (GPC)
-opt-out signal on your browser.
+We do not sell or share personal information, so there is nothing to
+opt out of. See [Global Privacy Control](#global-privacy-control).
 
 Under certain US state data protection laws, you can designate an
 authorized agent to make a request on your behalf. We may deny a
@@ -1303,10 +1294,8 @@ to your state attorney general.
 ## 15. Age and Minors
 
 You must be at least **16 years of age** to create an account or use
-Concord Voice. If you are located in the European Economic Area, the
-United Kingdom, or any jurisdiction that sets a higher minimum age for
-digital services, you must be at least 16 years of age or the
-applicable minimum age in your jurisdiction, whichever is greater.
+Concord Voice. If the law where you live sets a higher minimum age for
+services like ours, you must meet that age instead.
 
 This Privacy Notice describes how we handle personal information when
 you are using the Services in accordance with this age requirement. We
@@ -1329,14 +1318,15 @@ our retention policies (see [Section 10](#10-how-long-do-we-keep-your-informatio
 
 ## 16. Transparency Report
 
-Concord Voice publishes a **transparency report annually** disclosing
+Concord Voice will publish a **transparency report annually** disclosing
 the number and type of legal-process requests received, complied with,
-and challenged. This report does not include information that would
-identify individual users or compromise ongoing legal proceedings. The
-transparency report is published at
-[www.concordvoice.com/transparency](https://www.concordvoice.com/transparency).
-
-This commitment mirrors **Section 18.6 of our [Terms of Service](legal/terms-of-service.md)**.
+and challenged. The report will not include information that would
+identify individual users or compromise ongoing legal proceedings.
+Reports will be published at
+[concordvoice.com/transparency](https://concordvoice.com/transparency).
+The first report will cover the period ending December 31, 2026, and
+we will publish it by March 31, 2027. No report has been published
+before that date.
 
 ---
 
@@ -1346,10 +1336,11 @@ Concord Voice will comply with valid legal process served in accordance
 with applicable law, including subpoenas, court orders, and search
 warrants issued by courts of competent jurisdiction.
 
-**Due to the end-to-end encrypted architecture of the platform, Concord
-Voice does not possess and cannot provide the plaintext content of
-encrypted communications.** This is a technical limitation, not a
-policy choice. See [Section 2](#2-end-to-end-encryption-and-content-inaccessibility).
+**Because of the end-to-end encrypted design of the platform, Concord
+Voice does not hold the plaintext content of encrypted communications or
+the keys needed to decrypt it, and so has no readable content to
+provide.** See [Section 2](#2-end-to-end-encryption-and-content-inaccessibility),
+including the limits described in Section 2.5.
 
 Information that Concord Voice may be able to provide in response to
 valid legal process includes, where available and applicable:
@@ -1375,14 +1366,14 @@ involving an imminent threat to life or the physical safety of an
 individual**, in which case Concord Voice may disclose information
 necessary to prevent harm at its discretion.
 
-This section is consistent with **Section 18 of our [Terms of Service](legal/terms-of-service.md)**.
+This section is consistent with **Section 18 of our [Terms of Service](https://concordvoice.com/terms)**.
 
 ---
 
 ## 18. Source Code; Self-Hosted Instances
 
 The Concord Voice **source code** is licensed under the
-[Concord Voice Source License 1.0](../LICENSE) (CVSL). Organizations
+[Concord Voice Source License 1.1](https://concordvoice.com/license) (CVSL). Organizations
 and individuals may self-host the Concord Voice software on their own
 infrastructure, subject to the license terms.
 
@@ -1394,10 +1385,11 @@ organization or individual), then:
 
 - The **operator of that instance** is the data controller responsible
   for your personal information on that instance.
-- **Concord Voice LLC has no access to** the data processed on that
-  instance, no control over how that data is processed, and no
-  responsibility for compliance with applicable data protection laws
-  for that instance.
+- **Concord Voice LLC does not receive or have access to** the account
+  data or content processed on that instance, has no control over how
+  that data is processed, and has no responsibility for compliance with
+  applicable data protection laws for that instance. The only exceptions
+  are the services of ours described in Section 18.2.
 - This Privacy Notice does **not** apply to data processed on
   self-hosted instances; you should consult the privacy policy of the
   organization operating that instance.
@@ -1413,9 +1405,10 @@ organization or individual), then:
 This Privacy Notice applies to you as a self-hosting operator only to
 the extent that:
 
-- Your self-hosted instance connects to Concord Voice LLC's hosted
-  infrastructure (for example, the Concord Public Directory listing
-  service, if you opt into it).
+- Your self-hosted instance, or the application you use to reach it,
+  connects to a service that Concord Voice LLC operates or relies on (for
+  example, downloading software and updates, or an optional hosted
+  service that the operator chooses to enable).
 - You separately interact with Concord Voice LLC's hosted Service
   (concordvoice.chat) — for example, by creating an account.
 - You purchase a Commercial License (Enterprise or MSP/OEM) and Concord
@@ -1425,7 +1418,7 @@ the extent that:
 ### 18.3 Commercial Licensees
 
 If you have purchased a Commercial License under the CVSL (Enterprise
-or MSP/OEM track — see [commercial license documentation](legal/commercial-license.md)),
+or MSP/OEM track — see [commercial license documentation](https://concordvoice.com/commercial-license)),
 Concord Voice LLC may process personal information about you (such as
 your contact information, billing information, and support
 correspondence) for purposes of the licensing and support relationship.
@@ -1442,8 +1435,9 @@ this Privacy Notice.
 We may update this Privacy Notice from time to time. The updated
 version will be indicated by an updated "Last Updated" date at the top
 of this Privacy Notice. If we make material changes to this Privacy
-Notice, we may notify you either by prominently posting a notice of
-such changes or by directly sending you a notification. We encourage
+Notice, we will notify you before they take effect, either by
+prominently posting a notice of the changes or by sending you a
+notification directly. We encourage
 you to review this Privacy Notice frequently to be informed of how we
 are protecting your information.
 
@@ -1452,21 +1446,19 @@ are protecting your information.
 ## 20. How Can You Contact Us About This Notice?
 
 If you have questions or comments about this notice, you may contact
-our Data Protection Officer (DPO) by email at
-[privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com), or
+our privacy team by email at
+[privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com), or
 contact us by post at:
 
-> **Concord Voice LLC**
-> Data Protection Officer
-> 2008 Bremo Road, Suite 110
-> Richmond, VA 23226
-> United States
+> Privacy Team
+> Concord Voice LLC
+> 215 N Payne St
+> STE 75589
+> Alexandria, VA USA 22314
 
 Other privacy-related contact addresses:
 
-- **General privacy inquiries:** [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com)
 - **US state law rights (CCPA/CPRA, etc.):** [privacy+us@concordvoice.com](mailto:privacy+us@concordvoice.com)
-- **DPO inquiries (GDPR/UK GDPR):** [privacy+dpo@concordvoice.com](mailto:privacy+dpo@concordvoice.com)
 - **Account security concerns:** [security@concordvoice.com](mailto:security@concordvoice.com)
 
 ---
@@ -1483,3 +1475,12 @@ applicable law.
 
 To request to review, update, or delete your personal information, email
 us at [privacy+policy@concordvoice.com](mailto:privacy+policy@concordvoice.com).
+
+---
+
+**Document control**
+
+- **Version:** 1.0
+- **Effective Date:** November 30, 2026
+- **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
+- **Approval date:** November 30, 2026

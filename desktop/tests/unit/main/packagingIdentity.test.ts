@@ -121,6 +121,16 @@ describe('Packaging Identity (#382)', () => {
     expect(config.packagerConfig?.extraResource).toContain('../NOTICE.md');
   });
 
+  it('bundles the Electron license and Chromium credits that NOTICE.md cites', async () => {
+    const config = await loadForgeConfig();
+    for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
+      const electronFile = `./node_modules/electron/dist/${file}`;
+      if (fs.existsSync(path.join(desktopRoot, electronFile))) {
+        expect(config.packagerConfig?.extraResource).toContain(electronFile);
+      }
+    }
+  });
+
   it('ships the DMG rendering source and its local font input', () => {
     const template = fs.readFileSync(path.join(desktopRoot, 'build/dmg-background.html'), 'utf8');
     const fontPath = /src: url\('([^']+)'\)/.exec(template)?.[1];
@@ -762,10 +772,10 @@ describe('Packaging Identity (#382)', () => {
       expect(rpm.homepage).toMatch(/^https:\/\//);
     });
 
-    it('has license set to LicenseRef-CVSL-1.0', async () => {
+    it('has license set to LicenseRef-CVSL-1.1', async () => {
       const config = await loadForgeConfig();
       const rpm = getMakerOptions(config, 'Rpm');
-      expect(rpm.license).toBe('LicenseRef-CVSL-1.0');
+      expect(rpm.license).toBe('LicenseRef-CVSL-1.1');
     });
 
     it('has description set', async () => {
