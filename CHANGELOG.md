@@ -29,6 +29,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.4.1] - 2026-11-30
+
 Video in voice calls now recovers on its own when a call starts before the receiver is ready, instead of staying stalled.
 
 ### Added
