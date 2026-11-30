@@ -37,6 +37,7 @@ Video in voice calls now recovers on its own when a call starts before the recei
 
 ### Changed
 
+- **Settings:** Erase account (Danger Zone) moved from Privacy to Account. An emailed erasure confirmation link now opens Settings ▸ Account.
 - **Settings:** Codec & Hardware lists every graphics adapter with its vendor name and model, marks the one Concord is using, and shows "No hardware detected" when there is none. Vendor badges are plain text; the app shows no vendor logos.
 - **Settings:** Codec names now read "H.264 High 5.2", "H.265 (HEVC)", "VP9 Profile 2" and "AV1 10-bit". "What are codec profiles?" gives each format's standard and the software codec Concord uses, and About & Updates credits the trademarks.
 
