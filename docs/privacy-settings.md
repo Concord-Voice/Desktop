@@ -12,7 +12,7 @@ Privacy, account protection, and device permissions have separate homes:
 | Main section | Subsections |
 |---|---|
 | **Privacy** | Privacy Controls, Rich Presence, Activity History |
-| **Account** | Profile Information, Subscription, NSFW Content Access |
+| **Account** | Profile Information, Subscription, NSFW Content Access, Danger Zone |
 | **Security** | Change Password, Multi-Factor Authentication, SSO Security, Active Sessions, Past Sessions |
 | **About & Updates** | Client Info, Update Settings, System Permissions, Developer |
 
@@ -24,8 +24,8 @@ within that window restores them. After that window, or after reloading the
 interface, sections start collapsed again. **Expand all** and **Collapse all**
 apply to the current pane.
 
-An account-erasure confirmation link from email opens Settings ▸ Privacy and
-resumes the pending deletion after fresh proof. The app keeps the confirmation
+**Account ▸ Danger Zone** erases your account. An account-erasure confirmation
+link from email opens Settings ▸ Account and resumes the pending deletion after fresh proof. The app keeps the confirmation
 only in memory for 15 minutes and discards it when you switch accounts or
 servers. If the app restarts or the link expires, open the email link again.
 

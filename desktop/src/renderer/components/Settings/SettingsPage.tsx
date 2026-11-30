@@ -5,7 +5,8 @@ import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/settingsNavStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import AppearanceSection from './AppearanceSection';
-import PrivacySection, { type AccountErasureConfirmation } from './PrivacySection';
+import PrivacySection from './PrivacySection';
+import type { AccountErasureConfirmation } from './AccountErasureSection';
 import SecuritySection from './SecuritySection';
 import VoiceAudioSection from './VoiceAudioSection';
 import AccessibilitySection from './AccessibilitySection';
@@ -207,7 +208,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
   useEffect(() => {
     if (accountErasureConfirmation !== null) {
-      startTransition(() => setActiveSection('privacy'));
+      startTransition(() => setActiveSection('account'));
     }
   }, [accountErasureConfirmation, startTransition]);
 
@@ -325,13 +326,16 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
       case 'privacy':
         return (
           <PrivacySection
-            accountErasureConfirmation={accountErasureConfirmation}
-            onClearAccountErasureConfirmation={onClearAccountErasureConfirmation}
             onActivityHistoryAvailabilityChange={setActivityHistoryDestinationAvailable}
           />
         );
       case 'account':
-        return <AccountSection />;
+        return (
+          <AccountSection
+            accountErasureConfirmation={accountErasureConfirmation}
+            onClearAccountErasureConfirmation={onClearAccountErasureConfirmation}
+          />
+        );
       case 'security':
         return <SecuritySection />;
       case 'notifications':

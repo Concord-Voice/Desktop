@@ -171,7 +171,7 @@ describe('SettingsPage', () => {
     expect(themeEls.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('opens Privacy and carries an account-erasure confirmation from the authenticated host', async () => {
+  it('opens Account and carries an account-erasure confirmation from the authenticated host', async () => {
     render(
       <SettingsPage
         accountErasureConfirmation={{
@@ -183,21 +183,25 @@ describe('SettingsPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Danger Zone')).toBeInTheDocument();
+      expect(document.getElementById('section-account-erasure')).toBeInTheDocument();
     });
+    expect(screen.getByRole('button', { name: 'Account' })).toHaveAttribute('aria-current', 'page');
+    expect(document.getElementById('section-privacy-settings')).toBeNull();
     expect(
       screen.getByText('Email confirmed. Review your acknowledgements and erase your account.')
     ).toBeInTheDocument();
   });
 
-  it('allows leaving Privacy after opening an erasure confirmation', async () => {
+  it('allows leaving Account after opening an erasure confirmation', async () => {
     const confirmation = {
       requestId: 'request-1',
       token: 'confirmation-token',
       expiresAt: Date.now() + 15 * 60_000,
     };
     render(<SettingsPage accountErasureConfirmation={confirmation} />);
-    expect(await screen.findByText('Danger Zone')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.getElementById('section-account-erasure')).toBeInTheDocument();
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     await waitFor(() => {
