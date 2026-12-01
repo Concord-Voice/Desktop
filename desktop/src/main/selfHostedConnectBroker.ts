@@ -149,11 +149,22 @@ function parseIpv6Address(buffer: Buffer): ParsedAddress {
   const addressLength = 16;
   if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
   const bytes = buffer.subarray(headerLength, headerLength + addressLength);
+  const hostname = canonicalIpv6(bytes);
+  if (!hostname) return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
+  return { kind: 'complete', hostname, portOffset: headerLength + addressLength };
+}
+
+function canonicalIpv6(bytes: Buffer): string | null {
   const groups: string[] = [];
   for (let index = 0; index < bytes.length; index += 2) {
     groups.push(bytes.readUInt16BE(index).toString(16));
   }
-  return { kind: 'complete', hostname: groups.join(':'), portOffset: headerLength + addressLength };
+  try {
+    const hostname = new URL(`https://[${groups.join(':')}]`).hostname.replace(/^\[|\]$/g, '');
+    return net.isIP(hostname) === 6 ? hostname : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseDomainAddress(buffer: Buffer): ParsedAddress {

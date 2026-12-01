@@ -13,6 +13,7 @@ const SOCKS_NO_AUTH = 0x00;
 const SOCKS_CONNECT = 0x01;
 const SOCKS_IPV4 = 0x01;
 const SOCKS_DOMAIN = 0x03;
+const SOCKS_IPV6 = 0x04;
 
 const brokers: SelfHostedConnectBroker[] = [];
 const servers: net.Server[] = [];
@@ -24,11 +25,14 @@ afterEach(async () => {
   );
 });
 
-function listen(handler: (socket: net.Socket) => void): Promise<{ port: number }> {
+function listen(
+  handler: (socket: net.Socket) => void,
+  host = '127.0.0.1'
+): Promise<{ port: number }> {
   return new Promise((resolve) => {
     const server = net.createServer(handler);
     servers.push(server);
-    server.listen(0, '127.0.0.1', () => resolve({ port: (server.address() as AddressInfo).port }));
+    server.listen(0, host, () => resolve({ port: (server.address() as AddressInfo).port }));
   });
 }
 
@@ -66,6 +70,18 @@ function ipv4Request(address: [number, number, number, number], port: number): B
     SOCKS_CONNECT,
     0x00,
     SOCKS_IPV4,
+    ...address,
+    port >> 8,
+    port & 0xff,
+  ]);
+}
+
+function ipv6Request(address: readonly number[], port: number): Buffer {
+  return Buffer.from([
+    SOCKS_VERSION,
+    SOCKS_CONNECT,
+    0x00,
+    SOCKS_IPV6,
     ...address,
     port >> 8,
     port & 0xff,
@@ -118,6 +134,34 @@ describe('startSelfHostedConnectBroker', () => {
 
     expect(dials).toEqual([{ host: '127.0.0.1', port: target.port, family: 4 }]);
     expect(currentChecks).toBeGreaterThanOrEqual(3);
+  });
+
+  it('accepts an exact approved IPv6 literal and rejects an unrelated IPv6 authority', async () => {
+    const target = await listen((socket) => socket.pipe(socket), '::1');
+    const dials: Array<{ host: string; port: number; family: 4 | 6 }> = [];
+    const broker = await startSelfHostedConnectBroker({
+      authorities: [`http://[::1]:${target.port}`],
+      isAuthorityCurrent: () => true,
+      dial: (options) => {
+        dials.push(options);
+        return net.createConnection(options);
+      },
+    });
+    brokers.push(broker);
+    const loopback = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    const client = await connectBroker(broker.port);
+    client.write(ipv6Request(loopback, target.port));
+    expect((await nextData(client)).subarray(0, 2)).toEqual(Buffer.from([SOCKS_VERSION, 0x00]));
+    client.write(Buffer.from('ipv6'));
+    expect((await nextData(client)).toString()).toBe('ipv6');
+    client.destroy();
+
+    const unrelated = await connectBroker(broker.port);
+    unrelated.write(ipv6Request(loopback, target.port === 1 ? 2 : 1));
+    expect((await nextData(unrelated)).subarray(0, 2)).toEqual(Buffer.from([SOCKS_VERSION, 0x02]));
+    unrelated.destroy();
+
+    expect(dials).toEqual([{ host: '::1', port: target.port, family: 6 }]);
   });
 
   it('falls through a failed vetted IPv6 peer to a vetted IPv4 peer before tunnel success', async () => {
