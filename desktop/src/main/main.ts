@@ -79,6 +79,7 @@ import {
   parseSelfHostedMediaEndpoint,
   probeSelfHostedServer,
 } from './selfHostedProbe';
+import { serializeOptionalMediaDiscovery } from './selfHostedMediaDiscoveryQueue';
 import {
   findSelfHostedMediaApproval,
   recordSelfHostedMediaApproval,
@@ -1639,7 +1640,12 @@ async function preparePackagedSelfHostedSession(
 ): Promise<void> {
   let proposal: string | null = null;
   try {
-    proposal = await discoverSelfHostedMediaOrigin(service.origin);
+    // A queued restored view is checked immediately before discovery, avoiding
+    // optional DNS after its view has been disposed.
+    proposal = await serializeOptionalMediaDiscovery(
+      () => discoverSelfHostedMediaOrigin(service.origin),
+      isStillCurrent
+    );
   } catch {
     console.warn('[connections] optional media discovery did not complete');
   }
