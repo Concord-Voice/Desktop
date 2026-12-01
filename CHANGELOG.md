@@ -38,6 +38,7 @@ Settings › About & Updates now shows the Contributor License Agreement and the
 
 ### Fixed
 
+- **Self-hosting:** Packaged Desktop now grants each approved server only its selected API and validated media origin, so self-hosted sign-in and calls are not blocked by the bundled policy.
 - **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
 
 ## [0.4.1] - 2026-11-30

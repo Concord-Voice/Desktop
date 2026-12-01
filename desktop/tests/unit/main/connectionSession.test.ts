@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -9,7 +10,10 @@ const h = vi.hoisted(() => {
     setPermissionCheckHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(),
-    webRequest: { onBeforeSendHeaders: vi.fn() },
+    webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn() },
+    setProxy: vi.fn().mockResolvedValue(undefined),
+    forceReloadProxyConfig: vi.fn().mockResolvedValue(undefined),
+    closeAllConnections: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
     fetch: vi.fn(),
   });
@@ -17,6 +21,7 @@ const h = vi.hoisted(() => {
     mk,
     defaultSession: mk('default'),
     fromPath: vi.fn(),
+    netFetch: vi.fn(),
     openExternal: vi.fn(() => Promise.resolve()),
     billing: new Set<unknown>(),
   };
@@ -25,9 +30,15 @@ h.fromPath.mockImplementation((p: string) => ({ ...h.mk(`fromPath:${p}`) }));
 
 vi.mock('electron', () => ({
   app: { getVersion: () => '1.2.3', isPackaged: true },
-  net: { fetch: vi.fn() },
+  net: { fetch: h.netFetch },
   shell: { openExternal: h.openExternal },
   session: { defaultSession: h.defaultSession, fromPath: h.fromPath },
+}));
+vi.mock('../../../src/main/selfHostedConnectBroker', () => ({
+  startSelfHostedConnectBroker: async () => ({
+    proxyUrl: 'socks5://127.0.0.1:12345',
+    retire: async () => {},
+  }),
 }));
 vi.mock('../../../src/main/billing/billingWindow', () => ({
   isBillingWebContents: (wc: unknown) => h.billing.has(wc),
@@ -35,6 +46,7 @@ vi.mock('../../../src/main/billing/billingWindow', () => ({
 
 import {
   _resetConnectionSessionForTesting,
+  applySelfHostedConnectPolicy,
   assertDefaultSessionIsSaas,
   captureArbiter,
   configureConnectionSession,
@@ -45,6 +57,10 @@ import {
   setCaptureArbiter,
   type ConnectionSessionDeps,
 } from '../../../src/main/connectionSession';
+import {
+  prepareSelfHostedSessionRoute,
+  retireSelfHostedSessionRoute,
+} from '../../../src/main/selfHostedSessionRoute';
 
 const SAAS_ORIGIN = 'https://api.concordvoice.chat';
 const SELF_ORIGIN = new URL('https://a.example').origin;
@@ -97,6 +113,7 @@ beforeEach(() => {
   for (const s of [h.defaultSession]) {
     s.protocol.handle.mockClear();
   }
+  h.netFetch.mockReset();
 });
 
 describe('configureConnectionSession', () => {
@@ -108,6 +125,7 @@ describe('configureConnectionSession', () => {
     expect(ses.protocol.handle).toHaveBeenCalledTimes(1);
     expect(ses.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
     expect(ses.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1);
+    expect(ses.webRequest.onBeforeRequest).toHaveBeenCalledTimes(1);
   });
 
   it('handles app:// on every session and spa-cache:// only for saas', () => {
@@ -119,6 +137,144 @@ describe('configureConnectionSession', () => {
     expect(schemes(saas)).toContain('app');
     expect(schemes(saas)).toHaveLength(2);
     expect(schemes(self)).toEqual(['app']);
+    expect(saas.webRequest.onBeforeRequest).not.toHaveBeenCalled();
+  });
+
+  it('gives each packaged self-hosted index only its installed API and approved media origins', async () => {
+    const index = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
+    h.netFetch.mockImplementation(
+      async () => new Response(index, { headers: { 'content-type': 'text/html' } })
+    );
+    const first = h.mk('first');
+    const second = h.mk('second');
+    const firstOrigin = 'https://first.example';
+    const secondOrigin = 'https://second.example:8443';
+    await prepareSelfHostedSessionRoute(asSession(first), firstOrigin, {
+      selectedMediaOrigin: 'https://media.first.example',
+      isAuthorityCurrent: () => true,
+    });
+    await prepareSelfHostedSessionRoute(asSession(second), secondOrigin, {
+      selectedMediaOrigin: null,
+      isAuthorityCurrent: () => true,
+    });
+    configureConnectionSession(
+      asSession(first),
+      { ...service('selfhost', first), origin: firstOrigin } as never,
+      makeDeps()
+    );
+    configureConnectionSession(
+      asSession(second),
+      { ...service('selfhost', second), origin: secondOrigin } as never,
+      makeDeps()
+    );
+    const handler = (ses: Fake) => ses.protocol.handle.mock.calls[0][1];
+    const firstResponse = await handler(first)({ url: 'app://concord/index.html' });
+    const secondResponse = await handler(second)({ url: 'app://concord/index.html' });
+    const rootResponse = await handler(first)({ url: 'app://concord/' });
+    expect(firstResponse.headers.get('cache-control')).toBe('no-store');
+    const firstHtml = await firstResponse.text();
+    const secondHtml = await secondResponse.text();
+
+    expect(firstHtml).toContain(
+      "connect-src 'self' https://first.example wss://first.example https://media.first.example wss://media.first.example;"
+    );
+    expect(firstHtml).toContain('connect-src already covers');
+    expect(firstHtml).toContain("img-src 'self' data: blob: https://cdn.jsdelivr.net");
+    expect(firstHtml).toContain("media-src 'self' blob: http://localhost:*");
+    expect(secondHtml).toContain(
+      "connect-src 'self' https://second.example:8443 wss://second.example:8443;"
+    );
+    expect(secondHtml).not.toContain('first.example');
+    expect(await rootResponse.text()).toContain(
+      "connect-src 'self' https://first.example wss://first.example"
+    );
+  });
+
+  it('fails closed when the bundled CSP tag or its connect-src directive is ambiguous', () => {
+    const source = "'self' https://api.example wss://api.example";
+    expect(
+      applySelfHostedConnectPolicy(
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'self\';" />',
+        source
+      )
+    ).toBeNull();
+    expect(
+      applySelfHostedConnectPolicy(
+        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\'; connect-src https://old.example;" />',
+        source
+      )
+    ).toBeNull();
+    expect(
+      applySelfHostedConnectPolicy(
+        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" /><meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" />',
+        source
+      )
+    ).toBeNull();
+  });
+
+  it('keeps the API usable without media consent and rejects a retired snapshot', async () => {
+    const index = `<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; img-src 'self'; media-src 'self';" />`;
+    h.netFetch.mockResolvedValue(new Response(index));
+    const ses = h.mk('policy');
+    configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
+    const handler = ses.protocol.handle.mock.calls[0][1];
+    const request = { url: 'app://concord/index.html' };
+    const unprepared = await handler(request);
+    expect(unprepared.status).toBe(403);
+    await prepareSelfHostedSessionRoute(asSession(ses), SELF_ORIGIN, {
+      selectedMediaOrigin: null,
+      isAuthorityCurrent: () => true,
+    });
+    const available = await handler(request);
+    expect(await available.text()).toContain(
+      "connect-src 'self' https://a.example wss://a.example;"
+    );
+
+    h.netFetch.mockResolvedValue({
+      text: async () => {
+        await retireSelfHostedSessionRoute(asSession(ses));
+        return index;
+      },
+    });
+    const retiredWhileReading = await handler(request);
+    expect(retiredWhileReading.status).toBe(403);
+  });
+
+  it('uses the same route for every HTTP and websocket request in the packaged session', async () => {
+    const ses = h.mk('policy');
+    const media = 'http://media.example:8080';
+    let mediaApproved = true;
+    await prepareSelfHostedSessionRoute(asSession(ses), SELF_ORIGIN, {
+      selectedMediaOrigin: media,
+      isAuthorityCurrent: (origin) => origin !== media || mediaApproved,
+    });
+    configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
+    const [filter, handler] = ses.webRequest.onBeforeRequest.mock.calls[0];
+    expect(filter).toEqual({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] });
+    const allows = (url: string) => {
+      const callback = vi.fn();
+      handler({ url }, callback);
+      return callback.mock.calls[0][0].cancel === false;
+    };
+    expect(allows('https://a.example/path')).toBe(true);
+    expect(allows('wss://a.example/socket')).toBe(true);
+    expect(allows('ws://media.example:8080/socket')).toBe(true);
+    expect(allows('ws://a.example/socket')).toBe(false);
+    expect(allows('wss://media.example:8080/socket')).toBe(false);
+    expect(allows('https://a.example:8443/path')).toBe(false);
+    expect(allows('https://other.example/location')).toBe(false);
+    mediaApproved = false;
+    expect(allows('ws://media.example:8080/socket')).toBe(false);
+    expect(allows('https://a.example/path')).toBe(true);
+  });
+
+  it('keeps the SaaS packaged index as the unmodified bundled asset', async () => {
+    const ses = h.mk('saas-index');
+    const response = new Response('<html>hosted</html>');
+    h.netFetch.mockResolvedValue(response);
+    configureConnectionSession(asSession(ses), service('saas', ses), makeDeps());
+    const served = await ses.protocol.handle.mock.calls[0][1]({ url: 'app://concord/index.html' });
+    expect(served).toBe(response);
   });
 
   it('attaches select-hid-device once per session', () => {

@@ -1049,74 +1049,152 @@ describe('VoiceService', () => {
   // ===== joinChannel =====
 
   describe('joinChannel', () => {
+    it('checks an explicit initial media dial through the optional main bridge', async () => {
+      const originalElectron = globalThis.electron;
+      const mediaEndpoint = vi.fn().mockResolvedValue('allowed');
+      (globalThis as any).electron = {
+        ...originalElectron,
+        selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+      };
+      try {
+        await joinVoiceChannel();
+        expect(mediaEndpoint).toHaveBeenCalledOnce();
+        expect(mediaEndpoint).toHaveBeenCalledWith('http://localhost:3000', true);
+      } finally {
+        globalThis.electron = originalElectron;
+      }
+    });
+
+    it.each([
+      ['denied', 'This server’s media endpoint was not approved.'],
+      [
+        'reloading',
+        'Media endpoint approval changed. Concord is reloading; retry the call after reload.',
+      ],
+    ] as const)(
+      'fails closed without dialing when main returns %s',
+      async (result, expectedError) => {
+        const originalElectron = globalThis.electron;
+        const mediaEndpoint = vi.fn().mockResolvedValue(result);
+        (globalThis as any).electron = {
+          ...originalElectron,
+          selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+        };
+        try {
+          await expect(joinVoiceChannel()).rejects.toThrow(expectedError);
+          const { io } = await import('socket.io-client');
+          expect(io).not.toHaveBeenCalled();
+          expect(useVoiceStore.getState().joinError).toContain(expectedError);
+        } finally {
+          globalThis.electron = originalElectron;
+        }
+      }
+    );
+
+    it('fails closed without dialing when the packaged media bridge rejects', async () => {
+      const originalElectron = globalThis.electron;
+      const mediaEndpoint = vi.fn().mockRejectedValue(new Error('main unavailable'));
+      (globalThis as any).electron = {
+        ...originalElectron,
+        selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+      };
+      try {
+        await expect(joinVoiceChannel()).rejects.toThrow(
+          'Couldn’t verify this server’s media endpoint.'
+        );
+        const { io } = await import('socket.io-client');
+        expect(io).not.toHaveBeenCalled();
+      } finally {
+        globalThis.electron = originalElectron;
+      }
+    });
+
     it.each(['room_owner_mismatch', 'room_draining'] as const)(
       're-authorizes and re-dials once after %s without leaving connecting state',
       async (code) => {
-        setupAuth();
-        mockSocket.connected = true;
-        const retryAuthorization = deferred<{
-          ok: true;
-          json: () => Promise<Record<string, unknown>>;
-        }>();
-        mockApiFetch
-          .mockResolvedValueOnce({
+        const originalElectron = globalThis.electron;
+        const mediaEndpoint = vi.fn().mockResolvedValue('allowed');
+        (globalThis as any).electron = {
+          ...originalElectron,
+          selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+        };
+        try {
+          setupAuth();
+          mockSocket.connected = true;
+          const retryAuthorization = deferred<{
+            ok: true;
+            json: () => Promise<Record<string, unknown>>;
+          }>();
+          mockApiFetch
+            .mockResolvedValueOnce({
+              ok: true,
+              json: vi.fn().mockResolvedValue(makeJoinResponse()),
+            })
+            .mockReturnValueOnce(retryAuthorization.promise);
+          mockCreateRecvTransport.mockReturnValue(makeRecvTransport());
+          mockGetUserMedia.mockResolvedValue(
+            createMockMediaStream([{ kind: 'audio', id: 'mic-1' }])
+          );
+          const sendTransport = makeSendTransport();
+          mockCreateSendTransport.mockReturnValue(sendTransport);
+          sendTransport.produce.mockResolvedValue(createMockProducer('prod-mic', 'mic'));
+          setupEmitResponses({
+            'join-room': makeRoomJoined(),
+            'create-transport': makeTransportOpts(),
+            produce: { id: 'prod-mic' },
+            'resume-consumer': undefined,
+            'close-producer': undefined,
+            'pause-producer': undefined,
+            'resume-producer': undefined,
+          });
+          let joinAttempts = 0;
+          const normalEmit = mockSocket.emit.getMockImplementation();
+          mockSocket.emit.mockImplementation((event, data, callback) => {
+            if (event === 'join-room') {
+              joinAttempts += 1;
+              callback?.(
+                joinAttempts === 1 ? { error: 'Placement changed', code } : makeRoomJoined()
+              );
+              return;
+            }
+            normalEmit?.(event, data, callback);
+          });
+          const play = vi.spyOn(notificationSoundService, 'play');
+
+          const joining = voiceService.joinChannel('channel-1');
+          await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
+          expect(useVoiceStore.getState().connectionState).toBe('connecting');
+          expect(play).not.toHaveBeenCalled();
+          retryAuthorization.resolve({
             ok: true,
-            json: vi.fn().mockResolvedValue(makeJoinResponse()),
-          })
-          .mockReturnValueOnce(retryAuthorization.promise);
-        mockCreateRecvTransport.mockReturnValue(makeRecvTransport());
-        mockGetUserMedia.mockResolvedValue(createMockMediaStream([{ kind: 'audio', id: 'mic-1' }]));
-        const sendTransport = makeSendTransport();
-        mockCreateSendTransport.mockReturnValue(sendTransport);
-        sendTransport.produce.mockResolvedValue(createMockProducer('prod-mic', 'mic'));
-        setupEmitResponses({
-          'join-room': makeRoomJoined(),
-          'create-transport': makeTransportOpts(),
-          produce: { id: 'prod-mic' },
-          'resume-consumer': undefined,
-          'close-producer': undefined,
-          'pause-producer': undefined,
-          'resume-producer': undefined,
-        });
-        let joinAttempts = 0;
-        const normalEmit = mockSocket.emit.getMockImplementation();
-        mockSocket.emit.mockImplementation((event, data, callback) => {
-          if (event === 'join-room') {
-            joinAttempts += 1;
-            callback?.(
-              joinAttempts === 1 ? { error: 'Placement changed', code } : makeRoomJoined()
-            );
-            return;
-          }
-          normalEmit?.(event, data, callback);
-        });
-        const play = vi.spyOn(notificationSoundService, 'play');
+            json: async () => ({
+              ...makeJoinResponse(),
+              media_server_url: 'https://media-east.example.test',
+            }),
+          });
+          await joining;
 
-        const joining = voiceService.joinChannel('channel-1');
-        await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
-        expect(useVoiceStore.getState().connectionState).toBe('connecting');
-        expect(play).not.toHaveBeenCalled();
-        retryAuthorization.resolve({
-          ok: true,
-          json: async () => ({
-            ...makeJoinResponse(),
-            media_server_url: 'https://media-east.example.test',
-          }),
-        });
-        await joining;
-
-        const { io } = await import('socket.io-client');
-        expect(io).toHaveBeenCalledTimes(2);
-        expect(io).toHaveBeenNthCalledWith(
-          2,
-          'https://media-east.example.test',
-          expect.any(Object)
-        );
-        expect(joinAttempts).toBe(2);
-        expect(useVoiceStore.getState().connectionState).toBe('connected');
-        expect(play).toHaveBeenCalledOnce();
-        expect(play).toHaveBeenCalledWith('voice-join');
-        play.mockRestore();
+          const { io } = await import('socket.io-client');
+          expect(io).toHaveBeenCalledTimes(2);
+          expect(io).toHaveBeenNthCalledWith(
+            2,
+            'https://media-east.example.test',
+            expect.any(Object)
+          );
+          expect(joinAttempts).toBe(2);
+          expect(useVoiceStore.getState().connectionState).toBe('connected');
+          expect(play).toHaveBeenCalledOnce();
+          expect(play).toHaveBeenCalledWith('voice-join');
+          play.mockRestore();
+          expect(mediaEndpoint).toHaveBeenNthCalledWith(1, 'http://localhost:3000', true);
+          expect(mediaEndpoint).toHaveBeenNthCalledWith(
+            2,
+            'https://media-east.example.test',
+            false
+          );
+        } finally {
+          globalThis.electron = originalElectron;
+        }
       }
     );
 

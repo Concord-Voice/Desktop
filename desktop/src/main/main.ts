@@ -72,7 +72,22 @@ import fs from 'node:fs';
 // service record; main never picks one from a pointer.
 import { makeServiceCustody } from './serviceCustody';
 import { getMachineId } from './machineId';
-import { normalizeSelfHostedUrl, probeSelfHostedServer } from './selfHostedProbe';
+import {
+  discoverSelfHostedMediaOrigin,
+  normalizeSelfHostedUrl,
+  parseAdvertisedMediaOrigin,
+  parseSelfHostedMediaEndpoint,
+  probeSelfHostedServer,
+} from './selfHostedProbe';
+import {
+  findSelfHostedMediaApproval,
+  recordSelfHostedMediaApproval,
+} from './selfHostedMediaApprovals';
+import {
+  isSelfHostedSessionOriginCurrent,
+  prepareSelfHostedSessionRoute,
+  selfHostedSessionRouteFor,
+} from './selfHostedSessionRoute';
 import { tryAcquireModal } from './modalMutex';
 import { consumeCeremonyToken } from './selfHostedCeremonyBudget';
 import {
@@ -85,7 +100,7 @@ import {
 } from './selfHostedProfile';
 import { isServerUserId } from '../shared/serverUserId';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
-import type { EgressDecision } from './egressPolicy';
+import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
   initAutoUpdater,
   stopAutoUpdater,
@@ -197,6 +212,7 @@ import {
 import {
   IPC_CONTRACT_VERSION,
   type CredentialOwner,
+  type SelfHostedMediaEndpointResult,
   type SelfHostedProbeResult,
 } from './ipcContract';
 import { registerIpcHandlers as registerPermissionHandlers } from './permissionManager';
@@ -1587,8 +1603,65 @@ const connectionServiceDeps: RegisterServiceDeps = {
   isValidatedSelfHostedApiBase,
 };
 
-function prepareConnectionSession(service: ServiceRecord): void {
+function prepareConnectionSession(
+  service: ServiceRecord,
+  isStillCurrent?: () => boolean
+): void | Promise<void> {
   configureConnectionSession(service.session, service, connectionSessionDeps);
+  if (app.isPackaged && service.kind === 'selfhost')
+    return preparePackagedSelfHostedSession(service, isStillCurrent);
+}
+
+function installSelectedSelfHostedRoute(
+  service: ServiceRecord,
+  mediaOrigin: string | null,
+  isStillCurrent?: () => boolean
+) {
+  const apiOrigin = service.origin;
+  return prepareSelfHostedSessionRoute(service.session, apiOrigin, {
+    selectedMediaOrigin: mediaOrigin,
+    isStillCurrent,
+    isAuthorityCurrent: (origin, decision) => {
+      const apiTier = approvalTierForApiBase(apiOrigin);
+      if (apiTier === null) return false;
+      const tier =
+        origin === apiOrigin
+          ? apiTier
+          : origin === mediaOrigin
+            ? findSelfHostedMediaApproval(apiOrigin, origin)?.tierAtApproval
+            : undefined;
+      return tier !== undefined && (!decision || isDialPermitted(decision, tier === 'tier2'));
+    },
+  });
+}
+
+async function preparePackagedSelfHostedSession(
+  service: ServiceRecord,
+  isStillCurrent?: () => boolean
+): Promise<void> {
+  let proposal: string | null = null;
+  try {
+    proposal = await discoverSelfHostedMediaOrigin(service.origin);
+  } catch {
+    console.warn('[connections] optional media discovery did not complete');
+  }
+  const mediaOrigin =
+    proposal === service.origin ||
+    (proposal && findSelfHostedMediaApproval(service.origin, proposal))
+      ? proposal
+      : null;
+  try {
+    await installSelectedSelfHostedRoute(service, mediaOrigin, isStillCurrent);
+  } catch (error) {
+    if (
+      mediaOrigin === null ||
+      approvalTierForApiBase(service.origin) === null ||
+      isStillCurrent?.() === false
+    ) {
+      throw error;
+    }
+    await installSelectedSelfHostedRoute(service, null, isStillCurrent);
+  }
 }
 
 /**
@@ -1603,7 +1676,7 @@ function registerConnectionService(origin: string): ServiceRecord | null {
       console.warn(`[connections] service not registered (${result.reason})`);
       return null;
     }
-    prepareConnectionSession(result.service);
+    configureConnectionSession(result.service.session, result.service, connectionSessionDeps);
     return result.service;
   } catch {
     // Fixed text: the error can carry a path under the user's profile.
@@ -2823,6 +2896,151 @@ export async function requestSelfHostedApproval(
   return response === 1;
 }
 
+async function approvePairedMedia(
+  sender: ConnectionSender,
+  apiOrigin: string,
+  mediaOrigin: string,
+  reloadAfterApproval: boolean
+): Promise<boolean> {
+  if (!isForegroundSender(sender) || approvalTierForApiBase(apiOrigin) === null) return false;
+  const host = new URL(mediaOrigin).hostname;
+  const resolved = await resolveForDisplay(host);
+  if (!resolved.ok || !isForegroundSender(sender)) return false;
+  const { decision } = resolved;
+  if (decision.tier !== 'public' && decision.tier !== 'tier2') return false;
+
+  const releaseModal = tryAcquireModal('self-hosted-approval');
+  if (!releaseModal) return false;
+  try {
+    if (!consumeCeremonyToken()) return false;
+    const detail = [
+      `Server: ${apiOrigin}`,
+      `Media endpoint: ${mediaOrigin}`,
+      `Resolves to: ${resolved.addresses.join(', ')}, ${addressClassSuffix(decision)}`,
+      '',
+      'Allow Concord Voice to use this media endpoint for calls on this server. This device will remember your choice.',
+      ...(reloadAfterApproval
+        ? ['', 'This connection will reload. Join the call again after it reloads.']
+        : []),
+    ].join('\n');
+    const { response } = await defaultShowMessageBox(shellWindow(), {
+      type: 'warning',
+      title: 'Concord Voice',
+      message: 'Allow calls on this server?',
+      detail,
+      buttons: ['Cancel', 'Allow Calls'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return (
+      response === 1 &&
+      isForegroundSender(sender) &&
+      approvalTierForApiBase(apiOrigin) !== null &&
+      recordSelfHostedMediaApproval(apiOrigin, mediaOrigin, decision.tier)
+    );
+  } finally {
+    releaseModal();
+  }
+}
+
+const mediaRouteUpdatesInFlight = new Set<ServiceId>();
+
+registerIpc(
+  'selfHosted:mediaEndpoint',
+  'connection-bound',
+  async (
+    sender,
+    _event,
+    endpoint: unknown,
+    allowPrompt: unknown
+  ): Promise<SelfHostedMediaEndpointResult> => {
+    if (!app.isPackaged || sender.service.kind !== 'selfhost') return 'allowed';
+    if (typeof allowPrompt !== 'boolean' || !isSenderCurrent(sender)) return 'denied';
+    const origin = parseSelfHostedMediaEndpoint(endpoint);
+    if (origin === null) return 'denied';
+
+    const service = sender.service;
+    const active = selfHostedSessionRouteFor(service.session);
+    if (
+      active?.selectedMediaOrigin === origin &&
+      isSelfHostedSessionOriginCurrent(service.session, origin)
+    ) {
+      // Public-only consent can become stale if the host moves to a private network.
+      // The broker still checks every dial. An explicit attempt can renew the consent.
+      if (!allowPrompt || !isForegroundSender(sender)) return 'allowed';
+      const current = await resolveForDisplay(new URL(origin).hostname);
+      if (!isSenderCurrent(sender) || selfHostedSessionRouteFor(service.session) !== active) {
+        return 'denied';
+      }
+      if (
+        current.ok &&
+        isSelfHostedSessionOriginCurrent(service.session, origin, current.decision)
+      ) {
+        return 'allowed';
+      }
+      if (origin === service.origin || !current.ok) return 'denied';
+    }
+    if (
+      !allowPrompt ||
+      !isForegroundSender(sender) ||
+      sender.custody.getCachedAccessToken() === null
+    ) {
+      return 'denied';
+    }
+
+    // The authenticated join can trigger a check, but it never chooses the authority.
+    if (mediaRouteUpdatesInFlight.has(service.serviceId)) return 'denied';
+    mediaRouteUpdatesInFlight.add(service.serviceId);
+    try {
+      if (
+        (await discoverSelfHostedMediaOrigin(service.origin)) !== origin ||
+        !isForegroundSender(sender)
+      ) {
+        return 'denied';
+      }
+      if (
+        origin !== service.origin &&
+        !(await approvePairedMedia(sender, service.origin, origin, true))
+      ) {
+        return 'denied';
+      }
+      if (!isForegroundSender(sender)) return 'denied';
+      const snapshot = await installSelectedSelfHostedRoute(service, origin, () =>
+        isForegroundSender(sender)
+      );
+      if (!isForegroundSender(sender) || selfHostedSessionRouteFor(service.session) !== snapshot) {
+        return 'denied';
+      }
+      setImmediate(() => {
+        if (
+          isSenderCurrent(sender) &&
+          !sender.record.webContents.isDestroyed() &&
+          selfHostedSessionRouteFor(service.session) === snapshot
+        ) {
+          sender.record.webContents.reload();
+        }
+      });
+      return 'reloading';
+    } catch {
+      console.warn('[selfHosted:mediaEndpoint] selected media route was not installed');
+      if (active && isSenderCurrent(sender) && !selfHostedSessionRouteFor(service.session)) {
+        try {
+          await installSelectedSelfHostedRoute(service, active.selectedMediaOrigin, () =>
+            isSenderCurrent(sender)
+          );
+        } catch {
+          console.warn('[selfHosted:mediaEndpoint] previous route could not be restored');
+        }
+      }
+      return 'denied';
+    } finally {
+      mediaRouteUpdatesInFlight.delete(service.serviceId);
+    }
+  },
+  { refusal: async (): Promise<SelfHostedMediaEndpointResult> => 'denied' }
+);
+
 // One probe at a time PROCESS-WIDE (#195), whichever connection asks; never keyed on
 // anything the renderer supplies. This is a REJECTING single-flight, not the
 // promise-sharing kind used by the restoreSession dedupe / spaSelfHeal: two concurrent
@@ -2884,6 +3102,21 @@ async function settleProbe(
   const origin = new URL(apiBase).origin;
   if (origin === sender.service.origin) return result;
   if (!isSenderCurrent(sender)) return probeRejected();
+  if (app.isPackaged) {
+    const mediaOrigin = parseAdvertisedMediaOrigin(result.clientConfig);
+    if (
+      mediaOrigin &&
+      mediaOrigin !== origin &&
+      !findSelfHostedMediaApproval(origin, mediaOrigin)
+    ) {
+      try {
+        await approvePairedMedia(sender, origin, mediaOrigin, false);
+      } catch {
+        console.warn('[selfHosted:probeServer] optional media approval could not be completed');
+      }
+      if (!isForegroundSender(sender)) return probeRejected();
+    }
+  }
   const opened = await openApprovedConnection(sender, origin);
   if (opened.status !== 'opened') {
     // Closed enum only: never the origin.

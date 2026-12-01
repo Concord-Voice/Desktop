@@ -141,6 +141,11 @@ vi.mock('electron', () => ({
   shell: { openExternal: vi.fn(() => Promise.resolve()) },
   session: { defaultSession: h.defaultSession, fromPath: vi.fn() },
 }));
+const retireRoute = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+vi.mock('../../../src/main/selfHostedSessionRoute', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/main/selfHostedSessionRoute')>()),
+  retireSelfHostedSessionRoute: retireRoute,
+}));
 const writeConnectionsFile = vi.hoisted(() =>
   vi.fn((_root: string, _entries: unknown[]) => Promise.resolve())
 );
@@ -161,6 +166,7 @@ import {
   refOf,
   registerService,
 } from '../../../src/main/connectionRegistry';
+import { crashAndReloadRenderer } from '../../../src/main/captureLease';
 import { bindOwner, isOwnerCurrent } from '../../../src/main/connectionCapability';
 import { assertDefaultSessionIsSaas } from '../../../src/main/connectionSession';
 import { requireConnectionSender } from '../../../src/main/ipc/connectionSender';
@@ -252,6 +258,7 @@ beforeEach(() => {
   };
   createShellWindow(deps as never);
   deps.resetDeepLinkDelivery.mockClear();
+  retireRoute.mockClear();
   calls.length = 0;
 });
 
@@ -359,6 +366,69 @@ describe('openConnectionView', () => {
     for (const v of h.state.views.slice(MAX_LIVE_CONNECTIONS)) {
       expect(v.webContents.close).toHaveBeenCalled();
     }
+  });
+
+  it('awaits dedicated session preparation before creating a renderer and rejects a duplicate', async () => {
+    const a = register(SELF_A);
+    const ready = Promise.withResolvers<void>();
+    const load = vi.fn().mockResolvedValue(undefined);
+    deps.prepareSession.mockReturnValueOnce(ready.promise);
+    const opening = openConnectionView(a.serviceId, 'app://concord/index.html', load);
+    expect(h.state.views).toHaveLength(0);
+    expect(load).not.toHaveBeenCalled();
+    await expect(openConnectionView(a.serviceId, 'app://concord/')).resolves.toEqual({
+      ok: false,
+      reason: 'already-open',
+    });
+    expect(deps.prepareSession).toHaveBeenCalledOnce();
+
+    ready.resolve();
+    await expect(opening).resolves.toMatchObject({ ok: true });
+    expect(h.state.views).toHaveLength(1);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('prevents a late session preparation from opening after the shell closes', async () => {
+    const a = register(SELF_A);
+    const ready = Promise.withResolvers<void>();
+    const load = vi.fn().mockResolvedValue(undefined);
+    deps.prepareSession.mockReturnValueOnce(ready.promise);
+    const opening = openConnectionView(a.serviceId, 'app://concord/index.html', load);
+    const isStillCurrent = deps.prepareSession.mock.calls[0][1];
+    expect(isStillCurrent()).toBe(true);
+    (shellWindow() as unknown as Any).emit('closed');
+    createShellWindow(deps as never);
+    expect(isStillCurrent()).toBe(false);
+    expect(retireRoute).toHaveBeenCalledExactlyOnceWith(a.session);
+    ready.resolve();
+
+    await expect(opening).resolves.toEqual({ ok: false, reason: 'session-unavailable' });
+    expect(h.state.views).toHaveLength(0);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('keeps the selected route through a view switch and capture handoff reload', async () => {
+    const saas = register(SAAS_ORIGIN);
+    const service = register(SELF_A);
+    await mustOpen(saas.serviceId);
+    const record = await mustOpen(service.serviceId);
+    activateConnection(service.serviceId);
+    activateConnection(saas.serviceId);
+
+    const contents = record.webContents;
+    contents.reload = vi.fn();
+    contents.forcefullyCrashRenderer = () =>
+      contents.emit('render-process-gone', {}, { reason: 'crashed' });
+    crashAndReloadRenderer(record);
+
+    expect(contents.reload).toHaveBeenCalledOnce();
+    expect(contents.close).not.toHaveBeenCalled();
+    expect(retireRoute).not.toHaveBeenCalled();
+    expect(liveConnections()).toContain(record);
+    expect(foreground()?.serviceId).toBe(saas.serviceId);
+
+    disposeConnectionView(record.connectionId);
+    expect(retireRoute).toHaveBeenCalledExactlyOnceWith(service.session);
   });
 
   it('reports session-unavailable when session setup throws, warns, and still opens saas', async () => {
@@ -803,6 +873,56 @@ describe('restorePersistedConnections (#86 Task 6)', () => {
     expect(foreground()?.serviceId).toBe(a.serviceId);
     expect(writeConnectionsFile).not.toHaveBeenCalled(); // restoring layout records nothing
   });
+
+  it('attaches prepared views in file order even when the second preparation finishes first', async () => {
+    const saas = register(SAAS_ORIGIN);
+    const a = register(SELF_A);
+    const b = register(SELF_B);
+    await mustOpen(saas.serviceId);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    deps.prepareSession.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const restoring = restorePersistedConnections(
+      '/user-data',
+      [entryFor(a, at(3)), entryFor(b, at(2))],
+      (origin) => register(origin) as never
+    );
+    second.resolve();
+    await Promise.resolve();
+    expect(liveConnections().map((r) => r.serviceId)).toEqual([saas.serviceId]);
+    first.resolve();
+
+    await restoring;
+    expect(liveConnections().map((r) => r.serviceId)).toEqual([
+      saas.serviceId,
+      a.serviceId,
+      b.serviceId,
+    ]);
+    expect(foreground()?.serviceId).toBe(a.serviceId);
+  });
+
+  it.each(['explicit activation', 'deep link'])(
+    'preserves a SaaS %s while the restored self-hosted view prepares',
+    async (selection) => {
+      const saas = register(SAAS_ORIGIN);
+      const a = register(SELF_A);
+      await mustOpen(saas.serviceId);
+      const ready = Promise.withResolvers<void>();
+      deps.prepareSession.mockReturnValueOnce(ready.promise);
+      const restoring = restorePersistedConnections(
+        '/user-data',
+        [entryFor(a, at(3))],
+        (origin) => register(origin) as never
+      );
+      if (selection === 'deep link') showSaasForDeepLink();
+      else expect(activateConnection(saas.serviceId)).toBe(true);
+      ready.resolve();
+
+      await restoring;
+      expect(liveConnections()).toHaveLength(2);
+      expect(foreground()?.serviceId).toBe(saas.serviceId);
+    }
+  );
 
   it('with no lastForegroundAt anywhere, shows the first entry in file order', async () => {
     const saas = register(SAAS_ORIGIN);

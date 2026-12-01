@@ -2576,6 +2576,33 @@ describe('VoiceService Extended', () => {
       );
     });
 
+    it('re-checks the existing endpoint without opening a prompt on network resume', async () => {
+      const originalElectron = globalThis.electron;
+      const mediaEndpoint = vi.fn().mockResolvedValue('allowed');
+      (globalThis as any).electron = {
+        ...originalElectron,
+        selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+      };
+      try {
+        await joinVoiceChannel();
+        useVoiceStore.getState().setConnectionState('reconnecting');
+        mockApiFetch.mockResolvedValue({
+          ok: true,
+          json: vi.fn().mockResolvedValue(makeJoinResponse()),
+        });
+
+        triggerSocketEvent('connect');
+
+        await vi.waitFor(() => {
+          expect(useVoiceStore.getState().connectionState).toBe('connected');
+        });
+        expect(mediaEndpoint).toHaveBeenNthCalledWith(1, 'http://localhost:3000', true);
+        expect(mediaEndpoint).toHaveBeenNthCalledWith(2, 'http://localhost:3000', false);
+      } finally {
+        globalThis.electron = originalElectron;
+      }
+    });
+
     it('does not change if not reconnecting', async () => {
       await joinVoiceChannel();
       useVoiceStore.getState().setConnectionState('connected');
