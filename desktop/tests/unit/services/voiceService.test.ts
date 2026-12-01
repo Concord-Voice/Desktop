@@ -493,6 +493,7 @@ async function joinVoiceChannel(
     internalRebuild?: boolean;
     privacyIntent?: { isMuted: boolean; isDeafened: boolean };
     expectedAuthGeneration?: number;
+    requestNativeMediaEndpointConsent?: true;
   },
   onMicPublication?: (track: MediaStreamTrack) => void,
   authorization?: Promise<ReturnType<typeof makeJoinResponse>>
@@ -1057,7 +1058,9 @@ describe('VoiceService', () => {
         selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
       };
       try {
-        await joinVoiceChannel();
+        await joinVoiceChannel(undefined, 'channel', undefined, {
+          requestNativeMediaEndpointConsent: true,
+        });
         expect(mediaEndpoint).toHaveBeenCalledOnce();
         expect(mediaEndpoint).toHaveBeenCalledWith('http://localhost:3000', true);
       } finally {
@@ -1161,7 +1164,9 @@ describe('VoiceService', () => {
           });
           const play = vi.spyOn(notificationSoundService, 'play');
 
-          const joining = voiceService.joinChannel('channel-1');
+          const joining = voiceService.joinChannel('channel-1', 'channel', {
+            requestNativeMediaEndpointConsent: true,
+          });
           await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
           expect(useVoiceStore.getState().connectionState).toBe('connecting');
           expect(play).not.toHaveBeenCalled();

@@ -514,7 +514,8 @@ async function joinVoiceChannel(
   co?: Record<string, unknown>,
   top?: Record<string, unknown>,
   roomJoined?: Record<string, unknown>,
-  joinType: 'channel' | 'dm' = 'channel'
+  joinType: 'channel' | 'dm' = 'channel',
+  opts?: { requestNativeMediaEndpointConsent?: true }
 ) {
   setupAuth();
   mockApiFetch.mockResolvedValueOnce({
@@ -542,7 +543,7 @@ async function joinVoiceChannel(
   const micProducer = createMockProducer('prod-mic', 'mic');
   sendTransport.produce.mockResolvedValue(micProducer);
 
-  await voiceService.joinChannel('channel-1', joinType);
+  await voiceService.joinChannel('channel-1', joinType, opts);
   return { sendTransport, recvTransport, micProducer };
 }
 
@@ -2584,7 +2585,9 @@ describe('VoiceService Extended', () => {
         selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
       };
       try {
-        await joinVoiceChannel();
+        await joinVoiceChannel(undefined, undefined, undefined, 'channel', {
+          requestNativeMediaEndpointConsent: true,
+        });
         useVoiceStore.getState().setConnectionState('reconnecting');
         mockApiFetch.mockResolvedValue({
           ok: true,

@@ -4117,6 +4117,13 @@ class VoiceService {
     channelId: string,
     joinType: 'channel' | 'dm' = 'channel',
     opts?: {
+      /**
+       * Set only at a foreground Join/Accept UI activation. This is intent for
+       * the native media-endpoint ceremony, not authority: main still derives
+       * the bound API origin and validates the advertised media origin.
+       * Recovery, server events, and internal rebuilds must leave it absent.
+       */
+      requestNativeMediaEndpointConsent?: true;
       internalRebuild?: boolean;
       privacyIntent?: { readonly isMuted: boolean; readonly isDeafened: boolean };
       expectedAuthGeneration?: number;
@@ -4194,7 +4201,7 @@ class VoiceService {
         joinData,
         recoveryOwner,
         cleanupGeneration,
-        !opts?.internalRebuild
+        opts?.requestNativeMediaEndpointConsent === true && !opts.internalRebuild
       );
 
       this.requireJoinOwnership(recoveryOwner, cleanupGeneration);

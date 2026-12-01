@@ -194,6 +194,38 @@ describe('startSelfHostedConnectBroker', () => {
     ]);
   });
 
+  it('times out an inert vetted peer before dialing the next vetted numeric peer', async () => {
+    const target = await listen((socket) => socket.pipe(socket));
+    const pending = new net.Socket();
+    const dials: Array<{ host: string; port: number; family: 4 | 6 }> = [];
+    const broker = await startSelfHostedConnectBroker({
+      authorities: [`http://dual-stack.test:${target.port}`],
+      isAuthorityCurrent: () => true,
+      resolver: (_host, _options, callback) =>
+        callback(null, [
+          { address: '::1', family: 6 },
+          { address: '127.0.0.1', family: 4 },
+        ]),
+      dial: (options) => {
+        dials.push(options);
+        return dials.length === 1 ? pending : net.createConnection(options);
+      },
+    });
+    brokers.push(broker);
+    const client = await connectBroker(broker.port);
+    client.write(domainRequest('dual-stack.test', target.port));
+    expect((await nextData(client)).subarray(0, 2)).toEqual(Buffer.from([SOCKS_VERSION, 0x00]));
+    client.write(Buffer.from('window'));
+    expect((await nextData(client)).toString()).toBe('window');
+    client.destroy();
+
+    expect(pending.destroyed).toBe(true);
+    expect(dials).toEqual([
+      { host: '::1', port: target.port, family: 6 },
+      { host: '127.0.0.1', port: target.port, family: 4 },
+    ]);
+  });
+
   it('rejects an unlisted destination before DNS or a socket dial', async () => {
     let resolverCalls = 0;
     let dialCalls = 0;

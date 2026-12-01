@@ -105,14 +105,16 @@ export const DMJoinCallButton: React.FC<DMJoinCallButtonProps> = ({
         aria-describedby={leaseHeldElsewhere ? hintId : undefined}
         onClick={() => {
           if (joinPending) return;
-          void voiceService.joinChannel(conversationId, 'dm').catch((err: unknown) => {
-            // .catch prevents an unhandled rejection at the click
-            // boundary; joinChannel surfaces its own user-facing error.
-            console.error(
-              'Join voice call:',
-              err instanceof Error ? err.message : 'non-Error thrown'
-            );
-          });
+          void voiceService
+            .joinChannel(conversationId, 'dm', { requestNativeMediaEndpointConsent: true })
+            .catch((err: unknown) => {
+              // .catch prevents an unhandled rejection at the click
+              // boundary; joinChannel surfaces its own user-facing error.
+              console.error(
+                'Join voice call:',
+                err instanceof Error ? err.message : 'non-Error thrown'
+              );
+            });
         }}
         aria-label={voiceJoinButtonLabel(shown)}
       >

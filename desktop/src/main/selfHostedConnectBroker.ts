@@ -22,6 +22,7 @@ const MAX_TUNNEL_LIMIT = 64;
 const MAX_HANDSHAKE_BYTES = 512;
 const DEFAULT_LOOKUP_MAX_ACTIVE = 2;
 const DEFAULT_LOOKUP_MAX_WAITERS = 128;
+const PER_PEER_CONNECT_TIMEOUT_MS = 750;
 
 export type SelfHostedConnectBrokerAddress = { address: string; family: number };
 type BrokerAuthority = Readonly<{
@@ -404,6 +405,7 @@ export async function startSelfHostedConnectBroker(
     let slotHeld = false;
     let handshakeDeadline: ReturnType<typeof setTimeout> | undefined;
     const handshakeAbort = new AbortController();
+    const handshakeExpiresAt = performance.now() + handshakeTimeoutMs;
 
     const clearHandshakeDeadline = () => {
       if (handshakeDeadline === undefined) return;
@@ -466,7 +468,14 @@ export async function startSelfHostedConnectBroker(
       return decisions;
     };
 
-    const connectNumericPeer = (peer: NumericPeer) =>
+    const peerConnectWindow = (remainingPeers: number): number => {
+      const remainingMs = Math.floor(handshakeExpiresAt - performance.now());
+      if (remainingMs < 1) return 0;
+      if (remainingPeers === 1) return remainingMs;
+      return Math.min(PER_PEER_CONNECT_TIMEOUT_MS, Math.floor(remainingMs / remainingPeers));
+    };
+
+    const connectNumericPeer = (peer: NumericPeer, timeoutMs: number) =>
       new Promise<net.Socket>((resolve, reject) => {
         let candidate: net.Socket;
         try {
@@ -477,13 +486,32 @@ export async function startSelfHostedConnectBroker(
         }
         upstream = candidate;
         upstreams.add(candidate);
-        const onError = (error: Error) => reject(error);
-        const onConnect = () => {
+        let settled = false;
+        const clearAttempt = () => {
+          clearTimeout(deadline);
+          candidate.off('connect', onConnect);
           candidate.off('error', onError);
-          resolve(candidate);
+          handshakeAbort.signal.removeEventListener('abort', onAbort);
+        };
+        const finish = (callback: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearAttempt();
+          callback();
+        };
+        const onError = (error: Error) => finish(() => reject(error));
+        const onConnect = () => finish(() => resolve(candidate));
+        const onAbort = () => {
+          candidate.destroy();
+          finish(() => reject(new Error('connect cancelled')));
         };
         candidate.once('error', onError);
         candidate.once('connect', onConnect);
+        handshakeAbort.signal.addEventListener('abort', onAbort, { once: true });
+        const deadline = setTimeout(() => {
+          candidate.destroy();
+          finish(() => reject(new Error('connect timeout')));
+        }, timeoutMs);
       });
 
     const discardUpstream = () => {
@@ -509,8 +537,10 @@ export async function startSelfHostedConnectBroker(
         const peer = numericPeer(addresses[index].address, port);
         if (!decision || !peer || !isPeerStillAllowed(authority, decision))
           return { kind: 'denied' };
+        const timeoutMs = peerConnectWindow(addresses.length - index);
+        if (timeoutMs === 0) return { kind: 'exhausted' };
         try {
-          const socket = await connectNumericPeer(peer);
+          const socket = await connectNumericPeer(peer, timeoutMs);
           return { kind: 'connected', socket, decision };
         } catch {
           discardUpstream();
