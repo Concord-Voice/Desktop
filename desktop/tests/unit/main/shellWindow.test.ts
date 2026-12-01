@@ -142,8 +142,8 @@ vi.mock('electron', () => ({
   session: { defaultSession: h.defaultSession, fromPath: vi.fn() },
 }));
 const retireRoute = vi.hoisted(() => vi.fn(() => Promise.resolve()));
-vi.mock('../../../src/main/selfHostedSessionRoute', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/main/selfHostedSessionRoute')>()),
+vi.mock(import('../../../src/main/selfHostedSessionRoute'), async (importOriginal) => ({
+  ...(await importOriginal()),
   retireSelfHostedSessionRoute: retireRoute,
 }));
 const writeConnectionsFile = vi.hoisted(() =>
