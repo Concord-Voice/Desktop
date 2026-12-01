@@ -20,9 +20,7 @@ const servers: net.Server[] = [];
 afterEach(async () => {
   await Promise.all(brokers.splice(0).map((broker) => broker.retire()));
   await Promise.all(
-    servers.splice(0).map(
-      (server) => new Promise<void>((resolve) => server.close(() => resolve()))
-    )
+    servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))
   );
 });
 
@@ -77,7 +75,8 @@ function ipv4Request(address: [number, number, number, number], port: number): B
 describe('startSelfHostedConnectBroker', () => {
   it('coalesces parallel same-host resolutions before the pinned numeric dial', async () => {
     let calls = 0;
-    let complete: ((error: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void) | undefined;
+    let complete:
+      ((error: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void) | undefined;
     const queue = createBoundedBrokerLookupQueue((_host, _options, callback) => {
       calls++;
       complete = callback;
@@ -204,7 +203,8 @@ describe('startSelfHostedConnectBroker', () => {
     let dialCalls = 0;
     const broker = await startSelfHostedConnectBroker({
       authorities: ['https://public-only.test'],
-      isAuthorityCurrent: (_origin, decision) => decision === undefined || decision.tier === 'public',
+      isAuthorityCurrent: (_origin, decision) =>
+        decision === undefined || decision.tier === 'public',
       resolver: (_host, _options, callback) =>
         callback(null, [{ address: '127.0.0.1', family: 4 }]),
       dial: () => {
@@ -243,7 +243,9 @@ describe('startSelfHostedConnectBroker', () => {
     brokers.push(staleBroker);
     const staleClient = await connectBroker(staleBroker.port);
     staleClient.write(domainRequest('service.test', 443));
-    expect((await nextData(staleClient)).subarray(0, 2)).toEqual(Buffer.from([SOCKS_VERSION, 0x02]));
+    expect((await nextData(staleClient)).subarray(0, 2)).toEqual(
+      Buffer.from([SOCKS_VERSION, 0x02])
+    );
     staleClient.destroy();
     expect(dialCalls).toBe(0);
 
@@ -262,7 +264,9 @@ describe('startSelfHostedConnectBroker', () => {
     brokers.push(literalBroker);
     const literalClient = await connectBroker(literalBroker.port);
     literalClient.write(ipv4Request([127, 0, 0, 1], target.port));
-    expect((await nextData(literalClient)).subarray(0, 2)).toEqual(Buffer.from([SOCKS_VERSION, 0x00]));
+    expect((await nextData(literalClient)).subarray(0, 2)).toEqual(
+      Buffer.from([SOCKS_VERSION, 0x00])
+    );
     literalClient.destroy();
 
     expect(resolverCalls).toBe(0);

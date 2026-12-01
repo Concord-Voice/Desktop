@@ -121,7 +121,9 @@ function isAsciiDomain(value: Buffer): boolean {
   return value.length > 0 && value.every((byte) => byte > 0x20 && byte < 0x7f);
 }
 
-function parseRequest(buffer: Buffer):
+function parseRequest(
+  buffer: Buffer
+):
   | { kind: 'incomplete' }
   | { kind: 'invalid'; replyCode: number }
   | { kind: 'complete'; hostname: string; port: number; consumed: number } {
@@ -129,7 +131,8 @@ function parseRequest(buffer: Buffer):
   if (buffer[0] !== SOCKS_VERSION || buffer[2] !== 0x00) {
     return { kind: 'invalid', replyCode: SOCKS_GENERAL_FAILURE };
   }
-  if (buffer[1] !== SOCKS_CONNECT) return { kind: 'invalid', replyCode: SOCKS_COMMAND_NOT_SUPPORTED };
+  if (buffer[1] !== SOCKS_CONNECT)
+    return { kind: 'invalid', replyCode: SOCKS_COMMAND_NOT_SUPPORTED };
 
   const atyp = buffer[3];
   let hostname: string;
@@ -146,7 +149,8 @@ function parseRequest(buffer: Buffer):
     if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
     const bytes = buffer.subarray(headerLength, headerLength + addressLength);
     const groups: string[] = [];
-    for (let index = 0; index < bytes.length; index += 2) groups.push(bytes.readUInt16BE(index).toString(16));
+    for (let index = 0; index < bytes.length; index += 2)
+      groups.push(bytes.readUInt16BE(index).toString(16));
     hostname = groups.join(':');
   } else if (atyp === SOCKS_DOMAIN) {
     if (buffer.length < 5) return { kind: 'incomplete' };
