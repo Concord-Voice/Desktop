@@ -352,7 +352,7 @@ export function applySelfHostedConnectPolicy(html: string, connectSrc: string): 
   // The bundled template's content value is double-quoted; accepting a different
   // shape here risks treating the policy's own single quotes as an attribute boundary.
   const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tag);
-  if (!content || content.index === undefined) return null;
+  if (content?.index === undefined) return null;
 
   const directives = content[1].split(';');
   const matches = directives
@@ -459,11 +459,10 @@ export function configureConnectionSession(
   if (service.kind === 'selfhost' && deps.isPackaged) {
     // The broker checks TCP authorities. This earlier gate also distinguishes the
     // HTTP and WebSocket schemes and blocks cross-origin redirects at every hop.
-    ses.webRequest.onBeforeRequest(
-      { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
-      (details, callback) =>
-        callback({ cancel: !isSelfHostedSessionRequestAllowed(ses, details.url) })
-    );
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      const networkRequest = /^(?:https?|wss?):/i.test(details.url);
+      callback({ cancel: networkRequest && !isSelfHostedSessionRequestAllowed(ses, details.url) });
+    });
   }
   ses.webRequest.onBeforeSendHeaders(
     { urls: [`${service.origin}/api/v1/klipy/media*`] },

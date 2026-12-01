@@ -249,13 +249,16 @@ describe('configureConnectionSession', () => {
       isAuthorityCurrent: (origin) => origin !== media || mediaApproved,
     });
     configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
-    const [filter, handler] = ses.webRequest.onBeforeRequest.mock.calls[0];
-    expect(filter).toEqual({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] });
+    const [handler] = ses.webRequest.onBeforeRequest.mock.calls[0];
     const allows = (url: string) => {
       const callback = vi.fn();
       handler({ url }, callback);
       return callback.mock.calls[0][0].cancel === false;
     };
+    expect(allows('app://concord/assets/index.js')).toBe(true);
+    expect(allows('blob:app://concord/local-media')).toBe(true);
+    expect(allows('file:///bundle/index.html')).toBe(true);
+    expect(allows('data:text/plain,local')).toBe(true);
     expect(allows('https://a.example/path')).toBe(true);
     expect(allows('wss://a.example/socket')).toBe(true);
     expect(allows('ws://media.example:8080/socket')).toBe(true);

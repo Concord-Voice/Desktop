@@ -504,8 +504,12 @@ export async function restorePersistedConnections(
   const first = entryToForeground(entries);
   let lastAttached: Promise<void> | undefined;
   for (const entry of entries) {
-    if (entry.serviceId === SAAS_SERVICE_ID) continue;
-    if (liveConnections().some((r) => r.serviceId === entry.serviceId)) continue;
+    if (
+      entry.serviceId === SAAS_SERVICE_ID ||
+      liveConnections().some((r) => r.serviceId === entry.serviceId)
+    ) {
+      continue;
+    }
     const service = register(entry.origin);
     if (service?.serviceId !== entry.serviceId) continue;
     const beforeAttach = lastAttached;

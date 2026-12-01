@@ -79,6 +79,30 @@ function openFlags(): number {
   return flags;
 }
 
+/** Validates the opened descriptor, plus the Windows path→descriptor identity fence. */
+function hasSafeApprovalDescriptor(filePath: string, descriptor: number): boolean {
+  const descriptorStat = fs.fstatSync(descriptor);
+  if (
+    !descriptorStat.isFile() ||
+    descriptorStat.isSymbolicLink() ||
+    descriptorStat.size > MAX_FILE_BYTES ||
+    (process.platform !== 'win32' && (descriptorStat.mode & 0o077) !== 0)
+  ) {
+    return false;
+  }
+  if (process.platform !== 'win32') return true;
+
+  // Windows cannot enforce POSIX modes. The path must still name the descriptor we opened, so a
+  // symlink/replacement cannot turn the path check into authority for another file.
+  const pathStat = fs.lstatSync(filePath);
+  return (
+    pathStat.isFile() &&
+    !pathStat.isSymbolicLink() &&
+    pathStat.dev === descriptorStat.dev &&
+    pathStat.ino === descriptorStat.ino
+  );
+}
+
 function readMediaApprovalsFile(): MediaApprovalRecord[] {
   if (cache) return cache;
 
@@ -103,29 +127,7 @@ function readMediaApprovalsFile(): MediaApprovalRecord[] {
   }
 
   try {
-    const descriptorStat = fs.fstatSync(descriptor);
-    if (
-      !descriptorStat.isFile() ||
-      descriptorStat.isSymbolicLink() ||
-      descriptorStat.size > MAX_FILE_BYTES ||
-      (process.platform !== 'win32' && (descriptorStat.mode & 0o077) !== 0)
-    ) {
-      return emptyApprovals('invalid');
-    }
-
-    if (process.platform === 'win32') {
-      // Windows cannot enforce POSIX modes. Validate that the entry still names the descriptor we
-      // opened, so a symlink/replacement cannot turn the path check into authority for another file.
-      const pathStat = fs.lstatSync(filePath);
-      if (
-        !pathStat.isFile() ||
-        pathStat.isSymbolicLink() ||
-        pathStat.dev !== descriptorStat.dev ||
-        pathStat.ino !== descriptorStat.ino
-      ) {
-        return emptyApprovals('invalid');
-      }
-    }
+    if (!hasSafeApprovalDescriptor(filePath, descriptor)) return emptyApprovals('invalid');
 
     const parsed = JSON.parse(fs.readFileSync(descriptor, 'utf8')) as MediaApprovalsFile;
     if (parsed?.version !== 1 || !Array.isArray(parsed.approvals)) throw new Error('shape');

@@ -30,6 +30,8 @@ type BrokerAuthority = Readonly<{
   port: number;
 }>;
 
+type NumericPeer = { host: string; port: number; family: 4 | 6 };
+
 export type SelfHostedConnectBrokerResolver = (
   hostname: string,
   options: dns.LookupAllOptions,
@@ -121,12 +123,64 @@ function isAsciiDomain(value: Buffer): boolean {
   return value.length > 0 && value.every((byte) => byte > 0x20 && byte < 0x7f);
 }
 
-function parseRequest(
-  buffer: Buffer
-):
+type ParsedRequest =
   | { kind: 'incomplete' }
   | { kind: 'invalid'; replyCode: number }
-  | { kind: 'complete'; hostname: string; port: number; consumed: number } {
+  | { kind: 'complete'; hostname: string; port: number; consumed: number };
+
+type ParsedAddress =
+  | { kind: 'incomplete' }
+  | { kind: 'invalid'; replyCode: number }
+  | { kind: 'complete'; hostname: string; portOffset: number };
+
+function parseIpv4Address(buffer: Buffer): ParsedAddress {
+  const headerLength = 4;
+  const addressLength = 4;
+  if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
+  return {
+    kind: 'complete',
+    hostname: Array.from(buffer.subarray(headerLength, headerLength + addressLength)).join('.'),
+    portOffset: headerLength + addressLength,
+  };
+}
+
+function parseIpv6Address(buffer: Buffer): ParsedAddress {
+  const headerLength = 4;
+  const addressLength = 16;
+  if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
+  const bytes = buffer.subarray(headerLength, headerLength + addressLength);
+  const groups: string[] = [];
+  for (let index = 0; index < bytes.length; index += 2) {
+    groups.push(bytes.readUInt16BE(index).toString(16));
+  }
+  return { kind: 'complete', hostname: groups.join(':'), portOffset: headerLength + addressLength };
+}
+
+function parseDomainAddress(buffer: Buffer): ParsedAddress {
+  if (buffer.length < 5) return { kind: 'incomplete' };
+  const addressLength = buffer[4];
+  if (addressLength === 0) return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
+  const portOffset = 5 + addressLength;
+  if (buffer.length < portOffset + 2) return { kind: 'incomplete' };
+  const bytes = buffer.subarray(5, portOffset);
+  if (!isAsciiDomain(bytes)) return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
+  return { kind: 'complete', hostname: bytes.toString('ascii').toLowerCase(), portOffset };
+}
+
+function parseAddress(buffer: Buffer): ParsedAddress {
+  switch (buffer[3]) {
+    case SOCKS_IPV4:
+      return parseIpv4Address(buffer);
+    case SOCKS_IPV6:
+      return parseIpv6Address(buffer);
+    case SOCKS_DOMAIN:
+      return parseDomainAddress(buffer);
+    default:
+      return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
+  }
+}
+
+function parseRequest(buffer: Buffer): ParsedRequest {
   if (buffer.length < 4) return { kind: 'incomplete' };
   if (buffer[0] !== SOCKS_VERSION || buffer[2] !== 0x00) {
     return { kind: 'invalid', replyCode: SOCKS_GENERAL_FAILURE };
@@ -134,43 +188,11 @@ function parseRequest(
   if (buffer[1] !== SOCKS_CONNECT)
     return { kind: 'invalid', replyCode: SOCKS_COMMAND_NOT_SUPPORTED };
 
-  const atyp = buffer[3];
-  let hostname: string;
-  let addressLength: number;
-  let headerLength: number;
-  if (atyp === SOCKS_IPV4) {
-    addressLength = 4;
-    headerLength = 4;
-    if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
-    hostname = Array.from(buffer.subarray(headerLength, headerLength + addressLength)).join('.');
-  } else if (atyp === SOCKS_IPV6) {
-    addressLength = 16;
-    headerLength = 4;
-    if (buffer.length < headerLength + addressLength + 2) return { kind: 'incomplete' };
-    const bytes = buffer.subarray(headerLength, headerLength + addressLength);
-    const groups: string[] = [];
-    for (let index = 0; index < bytes.length; index += 2)
-      groups.push(bytes.readUInt16BE(index).toString(16));
-    hostname = groups.join(':');
-  } else if (atyp === SOCKS_DOMAIN) {
-    if (buffer.length < 5) return { kind: 'incomplete' };
-    addressLength = buffer[4];
-    headerLength = 5;
-    if (addressLength === 0 || buffer.length < headerLength + addressLength + 2) {
-      return addressLength === 0
-        ? { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED }
-        : { kind: 'incomplete' };
-    }
-    const bytes = buffer.subarray(headerLength, headerLength + addressLength);
-    if (!isAsciiDomain(bytes)) return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
-    hostname = bytes.toString('ascii').toLowerCase();
-  } else {
-    return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
-  }
-  const offset = headerLength + addressLength;
-  const port = buffer.readUInt16BE(offset);
+  const address = parseAddress(buffer);
+  if (address.kind !== 'complete') return address;
+  const port = buffer.readUInt16BE(address.portOffset);
   if (port === 0) return { kind: 'invalid', replyCode: SOCKS_ADDRESS_NOT_SUPPORTED };
-  return { kind: 'complete', hostname, port, consumed: offset + 2 };
+  return { kind: 'complete', hostname: address.hostname, port, consumed: address.portOffset + 2 };
 }
 
 function lookupAll(
@@ -213,6 +235,14 @@ type LookupJob = {
   waiters: Set<LookupWaiter>;
 };
 
+function resolvedAddresses(
+  error: NodeJS.ErrnoException | null,
+  addresses: dns.LookupAddress[]
+): SelfHostedConnectBrokerAddress[] | undefined {
+  if (error) return undefined;
+  return Array.isArray(addresses) ? addresses : [];
+}
+
 /**
  * A process-wide, uncached resolver queue for broker-owned, already-admitted
  * authorities. It coalesces only overlapping same-host lookups; every tunnel still
@@ -246,7 +276,7 @@ export function createBoundedBrokerLookupQueue(
       const finish = (error: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => {
         active--;
         jobs.delete(job.hostname);
-        settleJob(job, error, error ? undefined : Array.isArray(addresses) ? addresses : []);
+        settleJob(job, error, resolvedAddresses(error, addresses));
         drain();
       };
       try {
@@ -304,6 +334,12 @@ const defaultBrokerLookupQueue = createBoundedBrokerLookupQueue(
 
 function defaultDial(options: { host: string; port: number; family: 4 | 6 }): net.Socket {
   return net.createConnection(options);
+}
+
+function numericPeer(address: string, port: number): NumericPeer | null {
+  const family = net.isIP(address);
+  if (family !== 4 && family !== 6) return null;
+  return { host: address, port, family };
 }
 
 /**
@@ -393,7 +429,33 @@ export async function startSelfHostedConnectBroker(
     const current = (authority: BrokerAuthority, decision?: EgressDecision): boolean =>
       !retired && options.isAuthorityCurrent(authority.origin, decision);
 
-    const connectNumericPeer = (peer: { host: string; port: number; family: 4 | 6 }) =>
+    const isPeerStillAllowed = (authority: BrokerAuthority, decision: EgressDecision): boolean =>
+      phase === 'connecting' && isDialPermitted(decision, true) && current(authority, decision);
+
+    const resolveAddresses = async (
+      hostname: string
+    ): Promise<SelfHostedConnectBrokerAddress[]> => {
+      const family = net.isIP(hostname);
+      if (family !== 0) return [{ address: hostname, family }];
+      if (resolver) return lookupAll(resolver, hostname, handshakeAbort.signal);
+      return defaultBrokerLookupQueue.lookup(hostname, handshakeAbort.signal);
+    };
+
+    const validateAddresses = (
+      authority: BrokerAuthority,
+      addresses: SelfHostedConnectBrokerAddress[]
+    ): EgressDecision[] | null => {
+      if (addresses.length === 0 || phase !== 'connecting' || !current(authority)) return null;
+      const decisions: EgressDecision[] = [];
+      for (const address of addresses) {
+        const decision = classifyAddress(address.address);
+        if (!isDialPermitted(decision, true) || !current(authority, decision)) return null;
+        decisions.push(decision);
+      }
+      return decisions;
+    };
+
+    const connectNumericPeer = (peer: NumericPeer) =>
       new Promise<net.Socket>((resolve, reject) => {
         let candidate: net.Socket;
         try {
@@ -413,6 +475,62 @@ export async function startSelfHostedConnectBroker(
         candidate.once('connect', onConnect);
       });
 
+    const discardUpstream = () => {
+      if (!upstream) return;
+      upstreams.delete(upstream);
+      upstream.destroy();
+      upstream = undefined;
+    };
+
+    type DialCandidatesResult =
+      | { kind: 'connected'; socket: net.Socket; decision: EgressDecision }
+      | { kind: 'denied' }
+      | { kind: 'exhausted' };
+
+    const dialCandidates = async (
+      authority: BrokerAuthority,
+      addresses: SelfHostedConnectBrokerAddress[],
+      decisions: EgressDecision[],
+      port: number
+    ): Promise<DialCandidatesResult> => {
+      for (let index = 0; index < addresses.length; index++) {
+        const decision = decisions[index];
+        const peer = numericPeer(addresses[index].address, port);
+        if (!decision || !peer || !isPeerStillAllowed(authority, decision))
+          return { kind: 'denied' };
+        try {
+          const socket = await connectNumericPeer(peer);
+          return { kind: 'connected', socket, decision };
+        } catch {
+          discardUpstream();
+          if (!isPeerStillAllowed(authority, decision)) return { kind: 'denied' };
+        }
+      }
+      return { kind: 'exhausted' };
+    };
+
+    const activateTunnel = (
+      authority: BrokerAuthority,
+      decision: EgressDecision,
+      connectedUpstream: net.Socket,
+      trailing: Buffer
+    ): boolean => {
+      if (!isPeerStillAllowed(authority, decision)) return false;
+      phase = 'tunnel';
+      clearHandshakeDeadline();
+      client.setTimeout(tunnelIdleTimeoutMs);
+      connectedUpstream.setTimeout(tunnelIdleTimeoutMs);
+      connectedUpstream.once('timeout', close);
+      connectedUpstream.once('error', () => fail(SOCKS_GENERAL_FAILURE));
+      client.write(reply(SOCKS_SUCCEEDED));
+      client.off('data', onData);
+      if (trailing.length > 0) connectedUpstream.write(trailing);
+      client.pipe(connectedUpstream);
+      connectedUpstream.pipe(client);
+      client.resume();
+      return true;
+    };
+
     const admitAndDial = async (
       authority: BrokerAuthority,
       hostname: string,
@@ -421,116 +539,64 @@ export async function startSelfHostedConnectBroker(
     ) => {
       try {
         if (!current(authority)) return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-        let addresses: SelfHostedConnectBrokerAddress[];
-        const family = net.isIP(hostname);
-        if (family !== 0) {
-          addresses = [{ address: hostname, family }];
-        } else {
-          addresses = resolver
-            ? await lookupAll(resolver, hostname, handshakeAbort.signal)
-            : await defaultBrokerLookupQueue.lookup(hostname, handshakeAbort.signal);
-        }
-        if (phase !== 'connecting' || !current(authority) || addresses.length === 0) {
-          return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-        }
+        const addresses = await resolveAddresses(hostname);
         // As in guardedRequest, a mixed DNS answer is denied wholesale. Selecting a
         // public answer from a mixed set would let a later Happy-Eyeballs retry bypass it.
-        const decisions: EgressDecision[] = [];
-        for (const address of addresses) {
-          const decision = classifyAddress(address.address);
-          if (!isDialPermitted(decision, true) || !current(authority, decision)) {
-            return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-          }
-          decisions.push(decision);
+        const decisions = validateAddresses(authority, addresses);
+        if (!decisions) return fail(SOCKS_CONNECTION_NOT_ALLOWED);
+        const result = await dialCandidates(authority, addresses, decisions, port);
+        if (result.kind === 'denied') return fail(SOCKS_CONNECTION_NOT_ALLOWED);
+        if (result.kind === 'exhausted') return fail(SOCKS_GENERAL_FAILURE);
+        if (!activateTunnel(authority, result.decision, result.socket, trailing)) {
+          return fail(SOCKS_CONNECTION_NOT_ALLOWED);
         }
-        for (let index = 0; index < addresses.length; index++) {
-          const selected = addresses[index];
-          const selectedDecision = decisions[index];
-          const selectedFamily = net.isIP(selected.address);
-          if (
-            phase !== 'connecting' ||
-            !selectedDecision ||
-            (selectedFamily !== 4 && selectedFamily !== 6) ||
-            !isDialPermitted(selectedDecision, true) ||
-            !current(authority, selectedDecision)
-          ) {
-            return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-          }
-          let connectedUpstream: net.Socket;
-          try {
-            // All entries were vetted above. A failed pre-connect attempt may only
-            // move to another entry in that immutable answer, never re-resolve.
-            connectedUpstream = await connectNumericPeer({
-              host: selected.address,
-              port,
-              family: selectedFamily,
-            });
-          } catch {
-            if (upstream) {
-              upstreams.delete(upstream);
-              upstream.destroy();
-              upstream = undefined;
-            }
-            if (phase !== 'connecting' || !current(authority, selectedDecision)) {
-              return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-            }
-            continue;
-          }
-          if (
-            phase !== 'connecting' ||
-            !isDialPermitted(selectedDecision, true) ||
-            !current(authority, selectedDecision)
-          ) {
-            return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-          }
-          phase = 'tunnel';
-          clearHandshakeDeadline();
-          client.setTimeout(tunnelIdleTimeoutMs);
-          connectedUpstream.setTimeout(tunnelIdleTimeoutMs);
-          connectedUpstream.once('timeout', close);
-          connectedUpstream.once('error', () => fail(SOCKS_GENERAL_FAILURE));
-          client.write(reply(SOCKS_SUCCEEDED));
-          client.off('data', onData);
-          if (trailing.length > 0) connectedUpstream.write(trailing);
-          client.pipe(connectedUpstream);
-          connectedUpstream.pipe(client);
-          client.resume();
-          return;
-        }
-        fail(SOCKS_GENERAL_FAILURE);
       } catch {
         fail(SOCKS_GENERAL_FAILURE);
       }
     };
 
-    const onData = (chunk: Buffer) => {
-      if (phase === 'closed' || phase === 'connecting') return;
+    const appendHandshakeChunk = (chunk: Buffer): boolean => {
       if (chunk.length > MAX_HANDSHAKE_BYTES - buffered.length) {
-        return fail(SOCKS_GENERAL_FAILURE);
+        fail(SOCKS_GENERAL_FAILURE);
+        return false;
       }
       buffered = Buffer.concat([buffered, chunk]);
+      return true;
+    };
 
-      if (phase === 'greeting') {
-        if (buffered.length < 2) return;
-        if (buffered[0] !== SOCKS_VERSION) return fail(SOCKS_GENERAL_FAILURE);
-        const methodCount = buffered[1];
-        if (buffered.length < 2 + methodCount) return;
-        const methods = buffered.subarray(2, 2 + methodCount);
-        buffered = buffered.subarray(2 + methodCount);
-        if (!methods.includes(SOCKS_NO_AUTH)) {
-          client.end(Buffer.from([SOCKS_VERSION, SOCKS_NO_ACCEPTABLE_AUTH]));
-          return close();
-        }
-        client.write(Buffer.from([SOCKS_VERSION, SOCKS_NO_AUTH]));
-        phase = 'request';
+    const consumeGreeting = (): boolean => {
+      if (phase !== 'greeting') return true;
+      if (buffered.length < 2) return false;
+      if (buffered[0] !== SOCKS_VERSION) {
+        fail(SOCKS_GENERAL_FAILURE);
+        return false;
       }
-      if (phase !== 'request') return;
+      const methodCount = buffered[1];
+      if (buffered.length < 2 + methodCount) return false;
+      const methods = buffered.subarray(2, 2 + methodCount);
+      buffered = buffered.subarray(2 + methodCount);
+      if (!methods.includes(SOCKS_NO_AUTH)) {
+        client.end(Buffer.from([SOCKS_VERSION, SOCKS_NO_ACCEPTABLE_AUTH]));
+        close();
+        return false;
+      }
+      client.write(Buffer.from([SOCKS_VERSION, SOCKS_NO_AUTH]));
+      phase = 'request';
+      return true;
+    };
+
+    const beginConnection = () => {
       const request = parseRequest(buffered);
       if (request.kind === 'incomplete') return;
-      if (request.kind === 'invalid') return fail(request.replyCode);
+      if (request.kind === 'invalid') {
+        fail(request.replyCode);
+        return;
+      }
       const authority = authorities.get(`${request.hostname}:${request.port}`);
-      if (!authority || activeTunnels >= maxTunnels) return fail(SOCKS_CONNECTION_NOT_ALLOWED);
-      if (!current(authority)) return fail(SOCKS_CONNECTION_NOT_ALLOWED);
+      if (!authority || activeTunnels >= maxTunnels || !current(authority)) {
+        fail(SOCKS_CONNECTION_NOT_ALLOWED);
+        return;
+      }
       buffered = buffered.subarray(request.consumed);
       const trailing = buffered;
       buffered = Buffer.alloc(0);
@@ -539,6 +605,13 @@ export async function startSelfHostedConnectBroker(
       activeTunnels++;
       client.pause();
       void admitAndDial(authority, request.hostname, request.port, trailing);
+    };
+
+    const onData = (chunk: Buffer) => {
+      if (phase === 'closed' || phase === 'connecting') return;
+      if (!appendHandshakeChunk(chunk)) return;
+      if (!consumeGreeting() || phase !== 'request') return;
+      beginConnection();
     };
 
     handshakeDeadline = setTimeout(() => {

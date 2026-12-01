@@ -1623,13 +1623,11 @@ function installSelectedSelfHostedRoute(
     isStillCurrent,
     isAuthorityCurrent: (origin, decision) => {
       const apiTier = approvalTierForApiBase(apiOrigin);
-      if (apiTier === null) return false;
+      if (apiTier === null || (origin !== apiOrigin && origin !== mediaOrigin)) return false;
       const tier =
         origin === apiOrigin
           ? apiTier
-          : origin === mediaOrigin
-            ? findSelfHostedMediaApproval(apiOrigin, origin)?.tierAtApproval
-            : undefined;
+          : findSelfHostedMediaApproval(apiOrigin, origin)?.tierAtApproval;
       return tier !== undefined && (!decision || isDialPermitted(decision, tier === 'tier2'));
     },
   });
@@ -2946,6 +2944,101 @@ async function approvePairedMedia(
 
 const mediaRouteUpdatesInFlight = new Set<ServiceId>();
 
+async function checkInstalledMediaEndpoint(
+  sender: ConnectionSender,
+  origin: string,
+  mayPrompt: boolean
+): Promise<'allowed' | 'denied' | 'needs-approval'> {
+  const { session, origin: apiOrigin } = sender.service;
+  const active = selfHostedSessionRouteFor(session);
+  if (
+    active?.selectedMediaOrigin !== origin ||
+    !isSelfHostedSessionOriginCurrent(session, origin)
+  ) {
+    return 'needs-approval';
+  }
+  // An explicit attempt can renew a public-only consent after the endpoint moves.
+  // Every actual dial still checks its address class at the broker.
+  if (!mayPrompt) return 'allowed';
+  const resolved = await resolveForDisplay(new URL(origin).hostname);
+  if (!resolved.ok || !isSenderCurrent(sender) || selfHostedSessionRouteFor(session) !== active) {
+    return 'denied';
+  }
+  if (isSelfHostedSessionOriginCurrent(session, origin, resolved.decision)) return 'allowed';
+  return origin === apiOrigin ? 'denied' : 'needs-approval';
+}
+
+async function reloadWithMediaEndpoint(
+  sender: ConnectionSender,
+  origin: string
+): Promise<SelfHostedMediaEndpointResult> {
+  const { service } = sender;
+  const isCurrent = () => isForegroundSender(sender);
+  const snapshot = await installSelectedSelfHostedRoute(service, origin, isCurrent);
+  if (!isCurrent() || selfHostedSessionRouteFor(service.session) !== snapshot) return 'denied';
+  setImmediate(() => {
+    const contents = sender.record.webContents;
+    if (
+      isSenderCurrent(sender) &&
+      !contents.isDestroyed() &&
+      selfHostedSessionRouteFor(service.session) === snapshot
+    ) {
+      contents.reload();
+    }
+  });
+  return 'reloading';
+}
+
+async function restoreMediaEndpointAfterFailure(
+  sender: ConnectionSender,
+  previousMediaOrigin: string | null | undefined
+): Promise<void> {
+  const { service } = sender;
+  if (
+    previousMediaOrigin === undefined ||
+    !isSenderCurrent(sender) ||
+    selfHostedSessionRouteFor(service.session)
+  ) {
+    return;
+  }
+  try {
+    await installSelectedSelfHostedRoute(service, previousMediaOrigin, () =>
+      isSenderCurrent(sender)
+    );
+  } catch {
+    console.warn('[selfHosted:mediaEndpoint] previous route could not be restored');
+  }
+}
+
+async function approveMediaEndpointForCall(
+  sender: ConnectionSender,
+  origin: string
+): Promise<SelfHostedMediaEndpointResult> {
+  const { service } = sender;
+  if (mediaRouteUpdatesInFlight.has(service.serviceId)) return 'denied';
+  mediaRouteUpdatesInFlight.add(service.serviceId);
+  const previousMediaOrigin = selfHostedSessionRouteFor(service.session)?.selectedMediaOrigin;
+  try {
+    // The authenticated join can trigger a check, but it never chooses the authority.
+    const advertisedOrigin = await discoverSelfHostedMediaOrigin(service.origin);
+    if (advertisedOrigin !== origin || !isForegroundSender(sender)) return 'denied';
+    if (
+      origin !== service.origin &&
+      !(await approvePairedMedia(sender, service.origin, origin, true))
+    ) {
+      return 'denied';
+    }
+    if (!isForegroundSender(sender)) return 'denied';
+    return await reloadWithMediaEndpoint(sender, origin);
+  } catch {
+    console.warn('[selfHosted:mediaEndpoint] selected media route was not installed');
+    await restoreMediaEndpointAfterFailure(sender, previousMediaOrigin);
+    return 'denied';
+  } finally {
+    mediaRouteUpdatesInFlight.delete(service.serviceId);
+  }
+}
+
 registerIpc(
   'selfHosted:mediaEndpoint',
   'connection-bound',
@@ -2960,83 +3053,22 @@ registerIpc(
     const origin = parseSelfHostedMediaEndpoint(endpoint);
     if (origin === null) return 'denied';
 
-    const service = sender.service;
-    const active = selfHostedSessionRouteFor(service.session);
-    if (
-      active?.selectedMediaOrigin === origin &&
-      isSelfHostedSessionOriginCurrent(service.session, origin)
-    ) {
-      // Public-only consent can become stale if the host moves to a private network.
-      // The broker still checks every dial. An explicit attempt can renew the consent.
-      if (!allowPrompt || !isForegroundSender(sender)) return 'allowed';
-      const current = await resolveForDisplay(new URL(origin).hostname);
-      if (!isSenderCurrent(sender) || selfHostedSessionRouteFor(service.session) !== active) {
-        return 'denied';
-      }
-      if (
-        current.ok &&
-        isSelfHostedSessionOriginCurrent(service.session, origin, current.decision)
-      ) {
-        return 'allowed';
-      }
-      if (origin === service.origin || !current.ok) return 'denied';
+    const mayPrompt = allowPrompt && isForegroundSender(sender);
+    const installed = await checkInstalledMediaEndpoint(sender, origin, mayPrompt);
+    if (!isSenderCurrent(sender)) return 'denied';
+    if (installed === 'allowed') {
+      const selected = selfHostedSessionRouteFor(sender.service.session)?.selectedMediaOrigin;
+      return selected === origin ? 'allowed' : 'denied';
     }
     if (
-      !allowPrompt ||
+      installed === 'denied' ||
+      !mayPrompt ||
       !isForegroundSender(sender) ||
       sender.custody.getCachedAccessToken() === null
     ) {
       return 'denied';
     }
-
-    // The authenticated join can trigger a check, but it never chooses the authority.
-    if (mediaRouteUpdatesInFlight.has(service.serviceId)) return 'denied';
-    mediaRouteUpdatesInFlight.add(service.serviceId);
-    try {
-      if (
-        (await discoverSelfHostedMediaOrigin(service.origin)) !== origin ||
-        !isForegroundSender(sender)
-      ) {
-        return 'denied';
-      }
-      if (
-        origin !== service.origin &&
-        !(await approvePairedMedia(sender, service.origin, origin, true))
-      ) {
-        return 'denied';
-      }
-      if (!isForegroundSender(sender)) return 'denied';
-      const snapshot = await installSelectedSelfHostedRoute(service, origin, () =>
-        isForegroundSender(sender)
-      );
-      if (!isForegroundSender(sender) || selfHostedSessionRouteFor(service.session) !== snapshot) {
-        return 'denied';
-      }
-      setImmediate(() => {
-        if (
-          isSenderCurrent(sender) &&
-          !sender.record.webContents.isDestroyed() &&
-          selfHostedSessionRouteFor(service.session) === snapshot
-        ) {
-          sender.record.webContents.reload();
-        }
-      });
-      return 'reloading';
-    } catch {
-      console.warn('[selfHosted:mediaEndpoint] selected media route was not installed');
-      if (active && isSenderCurrent(sender) && !selfHostedSessionRouteFor(service.session)) {
-        try {
-          await installSelectedSelfHostedRoute(service, active.selectedMediaOrigin, () =>
-            isSenderCurrent(sender)
-          );
-        } catch {
-          console.warn('[selfHosted:mediaEndpoint] previous route could not be restored');
-        }
-      }
-      return 'denied';
-    } finally {
-      mediaRouteUpdatesInFlight.delete(service.serviceId);
-    }
+    return approveMediaEndpointForCall(sender, origin);
   },
   { refusal: async (): Promise<SelfHostedMediaEndpointResult> => 'denied' }
 );
