@@ -83,6 +83,16 @@ describe('selfHostedMediaApprovals', () => {
     expect(fs.existsSync(approvalsFile())).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('rejects a symlinked approval file', () => {
+    const target = path.join(dir, 'approval-target.json');
+    fs.writeFileSync(target, JSON.stringify({ version: 1, approvals: [] }), { mode: 0o600 });
+    fs.symlinkSync(target, approvalsFile());
+
+    expect(findSelfHostedMediaApproval(apiOrigin, mediaOrigin)).toBeUndefined();
+    expect(recordSelfHostedMediaApproval(apiOrigin, mediaOrigin, 'public')).toBe(false);
+    expect(fs.readlinkSync(approvalsFile())).toBe(target);
+  });
+
   it('fails closed for corrupt or unsafe existing data instead of replacing it', () => {
     fs.writeFileSync(approvalsFile(), '{ not-json', { mode: 0o600 });
     expect(recordSelfHostedMediaApproval(apiOrigin, mediaOrigin, 'public')).toBe(false);

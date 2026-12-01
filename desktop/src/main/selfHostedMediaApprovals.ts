@@ -22,6 +22,7 @@ type ReadState = 'unread' | 'missing' | 'readable' | 'invalid' | 'unavailable';
 const MAX_ORIGIN_LENGTH = 320;
 const MAX_RECORDS = 256;
 const MAX_TIMESTAMP_LENGTH = 64;
+const MAX_FILE_BYTES = 256 * 1024;
 
 let cache: MediaApprovalRecord[] | null = null;
 let readState: ReadState = 'unread';
@@ -62,6 +63,22 @@ function isValidRecord(value: unknown): value is MediaApprovalRecord {
   );
 }
 
+function emptyApprovals(state: Exclude<ReadState, 'unread' | 'readable'>): MediaApprovalRecord[] {
+  readState = state;
+  cache = [];
+  return cache;
+}
+
+function openFlags(): number {
+  let flags = fs.constants.O_RDONLY;
+  if (process.platform !== 'win32') {
+    // O_NOFOLLOW rejects a symlink at open time; O_NONBLOCK makes an accidental FIFO harmless.
+    if (typeof fs.constants.O_NOFOLLOW === 'number') flags |= fs.constants.O_NOFOLLOW;
+    if (typeof fs.constants.O_NONBLOCK === 'number') flags |= fs.constants.O_NONBLOCK;
+  }
+  return flags;
+}
+
 function readMediaApprovalsFile(): MediaApprovalRecord[] {
   if (cache) return cache;
 
@@ -69,39 +86,48 @@ function readMediaApprovalsFile(): MediaApprovalRecord[] {
   try {
     filePath = approvalsPath();
   } catch {
-    readState = 'unavailable';
-    cache = [];
-    return cache;
+    return emptyApprovals('unavailable');
   }
 
-  let stat: fs.Stats;
+  let descriptor: number | undefined;
   try {
-    stat = fs.lstatSync(filePath);
+    descriptor = fs.openSync(filePath, openFlags());
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      readState = 'missing';
-    } else {
-      readState = 'unavailable';
+      return emptyApprovals('missing');
     }
-    cache = [];
-    return cache;
-  }
-  // Windows userData privacy is provided by the inherited ACL. Node's mode bits there are
-  // synthetic and cannot represent that ACL, so applying a POSIX group/world-bit policy would
-  // reject grants the application itself just wrote. Keep the regular-file/symlink fence on all
-  // platforms and enforce the mode policy only where it has the stated meaning.
-  if (
-    !stat.isFile() ||
-    stat.isSymbolicLink() ||
-    (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-  ) {
-    readState = 'invalid';
-    cache = [];
-    return cache;
+    // POSIX O_NOFOLLOW reports a symlink as ELOOP. Other open failures are availability errors.
+    return emptyApprovals(
+      (error as NodeJS.ErrnoException).code === 'ELOOP' ? 'invalid' : 'unavailable'
+    );
   }
 
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as MediaApprovalsFile;
+    const descriptorStat = fs.fstatSync(descriptor);
+    if (
+      !descriptorStat.isFile() ||
+      descriptorStat.isSymbolicLink() ||
+      descriptorStat.size > MAX_FILE_BYTES ||
+      (process.platform !== 'win32' && (descriptorStat.mode & 0o077) !== 0)
+    ) {
+      return emptyApprovals('invalid');
+    }
+
+    if (process.platform === 'win32') {
+      // Windows cannot enforce POSIX modes. Validate that the entry still names the descriptor we
+      // opened, so a symlink/replacement cannot turn the path check into authority for another file.
+      const pathStat = fs.lstatSync(filePath);
+      if (
+        !pathStat.isFile() ||
+        pathStat.isSymbolicLink() ||
+        pathStat.dev !== descriptorStat.dev ||
+        pathStat.ino !== descriptorStat.ino
+      ) {
+        return emptyApprovals('invalid');
+      }
+    }
+
+    const parsed = JSON.parse(fs.readFileSync(descriptor, 'utf8')) as MediaApprovalsFile;
     if (parsed?.version !== 1 || !Array.isArray(parsed.approvals)) throw new Error('shape');
     if (parsed.approvals.length > MAX_RECORDS || !parsed.approvals.every(isValidRecord)) {
       throw new Error('record');
@@ -109,8 +135,13 @@ function readMediaApprovalsFile(): MediaApprovalRecord[] {
     readState = 'readable';
     cache = parsed.approvals;
   } catch {
-    readState = 'invalid';
-    cache = [];
+    return emptyApprovals('invalid');
+  } finally {
+    try {
+      fs.closeSync(descriptor);
+    } catch {
+      // The descriptor has already been read; a close failure cannot mint an in-memory grant.
+    }
   }
   return cache;
 }
