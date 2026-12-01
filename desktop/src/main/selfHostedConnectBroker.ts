@@ -493,24 +493,25 @@ export async function startSelfHostedConnectBroker(
           candidate.off('error', onError);
           handshakeAbort.signal.removeEventListener('abort', onAbort);
         };
-        const finish = (callback: () => void) => {
+        const settle = (error?: Error) => {
           if (settled) return;
           settled = true;
           clearAttempt();
-          callback();
+          if (error) reject(error);
+          else resolve(candidate);
         };
-        const onError = (error: Error) => finish(() => reject(error));
-        const onConnect = () => finish(() => resolve(candidate));
+        const onError = (error: Error) => settle(error);
+        const onConnect = () => settle();
         const onAbort = () => {
           candidate.destroy();
-          finish(() => reject(new Error('connect cancelled')));
+          settle(new Error('connect cancelled'));
         };
         candidate.once('error', onError);
         candidate.once('connect', onConnect);
         handshakeAbort.signal.addEventListener('abort', onAbort, { once: true });
         const deadline = setTimeout(() => {
           candidate.destroy();
-          finish(() => reject(new Error('connect timeout')));
+          settle(new Error('connect timeout'));
         }, timeoutMs);
       });
 
