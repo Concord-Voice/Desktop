@@ -343,8 +343,15 @@ contextBridge.exposeInMainWorld('electron', {
   selfHosted: {
     probeServer: (url: string): Promise<SelfHostedProbeResult> =>
       ipcRenderer.invoke('selfHosted:probeServer', url),
-    mediaEndpoint: (url: string, allowPrompt: boolean): Promise<SelfHostedMediaEndpointResult> =>
-      ipcRenderer.invoke('selfHosted:mediaEndpoint', url, allowPrompt),
+    ...(connectionIdentity?.kind === 'selfhost'
+      ? {
+          mediaEndpoint: (
+            url: string,
+            allowPrompt: boolean
+          ): Promise<SelfHostedMediaEndpointResult> =>
+            ipcRenderer.invoke('selfHosted:mediaEndpoint', url, allowPrompt),
+        }
+      : {}),
   },
 
   // E2EE key persistence (safeStorage via main process). Resolves true when the
