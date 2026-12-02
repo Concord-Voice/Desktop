@@ -11,7 +11,7 @@
       "consumer": "node_modules/@electron/asar",
       "dep": "minimatch",
       "range": "^10.0.1",
-      "resolved": "11.0.3"
+      "resolved": "11.0.9"
     },
     {
       "consumer": "node_modules/@microsoft/eslint-formatter-sarif",
@@ -23,19 +23,19 @@
       "consumer": "node_modules/app-builder-lib",
       "dep": "minimatch",
       "range": "^10.2.5",
-      "resolved": "11.0.3"
+      "resolved": "11.0.9"
     },
     {
       "consumer": "node_modules/app-builder-lib/node_modules/@electron/universal",
       "dep": "minimatch",
       "range": "^9.0.3",
-      "resolved": "11.0.3"
+      "resolved": "11.0.9"
     },
     {
       "consumer": "node_modules/engine.io-client",
       "dep": "ws",
       "range": "~8.20.1",
-      "resolved": "8.21.3"
+      "resolved": "8.23.1"
     },
     {
       "consumer": "node_modules/global-agent",
