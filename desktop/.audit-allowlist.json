@@ -14,6 +14,118 @@
       "reason": "Desktop paths: vite and vitest > picomatch 4.0.7; tinyglobby/fdir > picomatch 4.0.4 via node-gyp, app-builder-lib > @electron/rebuild > node-gyp, @typescript-eslint/typescript-estree, vite and vitest. No fixed release exists: picomatch 4.0.7 is the latest and the advisory (amended 2026-11-17) lists <= 4.0.7 with no first_patched_version. Dev-only transitive (npm audit --omit=dev is clean); no shipped code calls a glob matcher. The ReDoS needs an attacker-controlled extglob pattern, and every pattern here is repo-owned build, lint or test config, so the worst case is a dev/CI CPU stall. Re-check for a patched picomatch or parents that drop it by review_by.",
       "review_by": "2027-02-18",
       "scope": "dev"
+    },
+    {
+      "id": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "reason": "node-tar UnpackSync never completes sync-stream extraction after any failing entry (PEND/UNPEND imbalance) (>=7.5.22 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "reason": "node-tar: Symlink containment bypass via nested symlink + '..' (lexical linkpath check) (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "reason": "node-tar: Symlink linkpath containment bypass via entry paths ending in '/.' (>=7.5.5 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "reason": "node-tar: SymbolicLink extraction escapes the extraction directory on non-Windows hosts via a backslash separator differential (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "reason": "node-tar: Symlink linkpath escape check is lexical: '..' after an in-archive symlink creates symlinks outside the extraction directory (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "reason": "node-tar: Nested symlink target can escape node-tar extraction root (>=7.5.22 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "reason": "node-tar: Symlink target escapes the extraction directory through an in-archive symlink chain (>=7.5.5 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "reason": "node-tar: Symlink containment bypass via chained symlinks lets tar.x() create links that resolve outside the extraction directory (regression since 7.5.5) (>=7.5.5 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "reason": "node-tar async extraction deadlocks permanently when an entry's linkpath is a hierarchical relative of its own path (>=7.5.22 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "reason": "node-tar: Incomplete NUL-byte truncation in ustar, GNU, and PAX names causes name differentials and async crashes (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "reason": "node-tar parses PAX extended headers by newline-splitting instead of length-delimiting, causing record dropping and forged-field injection (>=7.5.0 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "reason": "node-tar: Archive framing differential from PAX size still being applied to GNU/PAX meta entries via ReadEntry and related size/precedence inconsistencies (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "reason": "node-tar: Newline injection in PAX extended-header records enables entry-attribute forgery (path overwrite → npm postinstall RCE on Windows) (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "reason": "node-tar: Global PAX extended header injects attacker-controlled linkpath into tar.Parser entries, bypassing strict-mode validation (<8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "reason": "node-tar: A small archive exhausts memory or CPU through path-reservation bookkeeping (<8.0.2). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "reason": "node-tar crashes the process with an uncaught exception on a 4-byte zstd magic header when the Node runtime lacks native zstd (>=7.5.22 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
+      "review_by": "2026-12-31",
+      "scope": "dev"
     }
   ]
 }
