@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw';
 import CategorySettingsModal from '@/renderer/components/Channels/CategorySettingsModal';
 import type { ChannelGroup } from '@/renderer/types/chat';
 import type { Role } from '@/renderer/types/server';
+import { ANY_RANK_ADMIN_COPY } from '@/renderer/components/Permissions/anyRankRefusal';
 import {
   CODE_LABEL,
   DIALOG_TITLE,
@@ -202,6 +203,30 @@ describe('override upsert step-up through the category editor', () => {
       "You don't have permission to change this override."
     );
     expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull();
+  });
+
+  // Mutation: resendUpsert skips describeResendRefusal, so the dialog shows the server's text and
+  // closing it leaves no alert (red).
+  it('edit: words an admin-only 403 on the re-send, and keeps it in the editor once closed', async () => {
+    const serverText =
+      'Only the server owner or an Administrator can change "any rank" permissions';
+    stubPut(MFA_REQUIRED, [
+      {
+        status: 403,
+        body: { error: serverText, any_rank_requires_administrator: true, invalid_bits: '0' },
+      },
+    ]);
+    renderModal();
+    await saveEdit();
+    await userEvent.type(await screen.findByLabelText(CODE_LABEL), FIXTURE_OTP);
+    await userEvent.click(dialogSave());
+    const dialog = screen.getByRole('dialog', { name: DIALOG_TITLE });
+    expect(await within(dialog).findByText(ANY_RANK_ADMIN_COPY.save)).toBeInTheDocument();
+    expect(within(dialog).queryByText(serverText)).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: DIALOG_TITLE })).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent(ANY_RANK_ADMIN_COPY.save);
+    expect(pageSave()).not.toBeDisabled();
   });
 
   // Mutation: dropping the draft's edit reset from handleStepUpSuccess leaves the chosen bits in place (red).

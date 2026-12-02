@@ -4,6 +4,7 @@ import { ANY_RANK_ADMIN_COPY } from '@/renderer/components/Permissions/anyRankRe
 import {
   OVERRIDE_REFUSAL_COPY,
   describeOverrideRefusal,
+  describeResendRefusal,
   type OverrideSaveContext,
 } from '@/renderer/components/Permissions/overrideRefusal';
 import type { PermissionWriteFailure } from '@/renderer/stores/chat/permissionStore';
@@ -193,5 +194,38 @@ describe('describeOverrideRefusal: existing refusals are unchanged with a save c
     expect(describeOverrideRefusal(refused(500, {}), 'save', ctx).message).toBe(
       OVERRIDE_REFUSAL_COPY.saveRetry
     );
+  });
+});
+
+describe('describeResendRefusal: a verified re-send (Security#71)', () => {
+  const ADMIN_ONLY = {
+    error: 'Only the server owner or an Administrator can change "any rank" permissions',
+    any_rank_requires_administrator: true,
+    invalid_bits: MUTE_MEMBERS_ANY_RANK.toString(),
+  };
+
+  it('words an admin-only 403 and keeps its bits, never the server text', () => {
+    // Mutation: the re-send falls through to the dialog's server-text copy.
+    expect(describeResendRefusal(refused(403, ADMIN_ONLY), save(0n, 0n))).toEqual({
+      message: ANY_RANK_ADMIN_COPY.save,
+      invalidBits: MUTE_MEMBERS_ANY_RANK,
+    });
+  });
+
+  it('marks what the re-send newly grants on an escalation 403', () => {
+    // Mutation: the frozen save context is not passed, so nothing is marked.
+    const refusal = describeResendRefusal(
+      refused(403, ESCALATION),
+      save(MUTE_MEMBERS | MUTE_MEMBERS_ANY_RANK, MUTE_MEMBERS)
+    );
+    expect(refusal?.invalidBits).toBe(MUTE_MEMBERS_ANY_RANK);
+  });
+
+  it('leaves a verification refusal and a network error to the dialog', () => {
+    // Mutation: the verification check is dropped, so a wrong code gets the editor's copy.
+    const mfa = refused(403, { error: 'MFA verification required', mfa_required: true });
+    expect(describeResendRefusal(mfa, save(0n, 0n))).toBeNull();
+    const network: PermissionWriteFailure = { ok: false, kind: 'network' };
+    expect(describeResendRefusal(network, save(0n, 0n))).toBeNull();
   });
 });

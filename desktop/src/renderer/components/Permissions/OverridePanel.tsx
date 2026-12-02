@@ -11,6 +11,7 @@ import { AlertCircle, Lock, Trash2 } from 'lucide-react';
 import PermissionGrid, { type InheritedState } from './PermissionGrid';
 import {
   describeOverrideRefusal,
+  describeResendRefusal,
   type OverrideRefusal,
   type OverrideSaveContext,
 } from './overrideRefusal';
@@ -163,6 +164,8 @@ interface PendingStepUp extends PermissionWriteStepUpSeed {
   key: string;
   /** Chosen from the frozen request, so it names what the re-send grants. */
   intro: string;
+  /** Frozen with the request, so a refused re-send marks what it granted. */
+  saveContext: OverrideSaveContext;
 }
 
 const keyOf = (ref: TargetRef): string => `${ref.type}:${ref.id}`;
@@ -359,6 +362,8 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // applies only if no switch, discard or newer save superseded it meanwhile.
   const operationRef = useRef(0);
   const mountedRef = useRef(true);
+  /** The editor's copy for the dialog's last refused re-send (Security#71). */
+  const resendRefusalRef = useRef<OverrideRefusal | null>(null);
   const railRef = useRef<HTMLElement>(null);
   const paneRef = useRef<HTMLElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -622,6 +627,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         ...seed,
         key: target.key,
         intro: stepUpIntroFor(saveContext.newlyGranted),
+        saveContext,
       });
       return;
     }
@@ -670,11 +676,15 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // The dialog ended without a write landing (Cancel, Escape, or "Set up
   // verification", which abandons the request): the attempt is over and its
   // lock goes. Nothing failed, so no alert, and the editor is as it was.
+  // A refused re-send's own copy keeps its marks once the dialog closes.
   const endStepUp = useCallback(() => {
     if (stepUp === null) return;
+    const refusal = resendRefusalRef.current;
+    resendRefusalRef.current = null;
     setStepUp(null);
     setSavesInFlight((n) => n - 1);
     setIsSaving(false);
+    if (refusal !== null) setWriteError({ site: 'save', refusal });
   }, [stepUp]);
 
   const handleStepUpSuccess = useCallback(() => {
@@ -690,7 +700,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     context: WriteConfirmation['context']
   ) => {
     if (stepUp === null) return { kind: 'aborted' } as const;
-    return sendResultOf(await attemptUpsert(stepUp.request, { mfaCode, context }));
+    resendRefusalRef.current = null;
+    const outcome = await attemptUpsert(stepUp.request, { mfaCode, context });
+    if (!outcome.ok) resendRefusalRef.current = describeResendRefusal(outcome, stepUp.saveContext);
+    return sendResultOf(outcome);
   };
 
   const focusFallback = () => focusTargetIn(actionsRef.current) ?? focusTargetIn(railRef.current);
@@ -1041,7 +1054,9 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         primaryLabel="Save"
         busyLabel="Saving..."
         send={resendUpsert}
-        describeFailure={describeUpsertFailure}
+        describeFailure={(status, body) =>
+          resendRefusalRef.current?.message ?? describeUpsertFailure(status, body)
+        }
         onSuccess={handleStepUpSuccess}
         onClose={endStepUp}
         onSetUpVerification={() => {

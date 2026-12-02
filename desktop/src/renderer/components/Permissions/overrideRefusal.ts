@@ -93,6 +93,21 @@ function describeVerification(
 }
 
 /**
+ * A verified re-send's refusal in this editor's words, or null when the step-up
+ * dialog words it itself (a verification refusal, a network error). Without
+ * this the dialog shows the server's own `error` text (Security#71).
+ */
+export function describeResendRefusal(
+  failure: PermissionWriteFailure,
+  save: OverrideSaveContext
+): OverrideRefusal | null {
+  if (failure.kind !== 'refused') return null;
+  const isAdmin = describeAdminRefusal(failure.body, 'save') !== null;
+  if (!isAdmin && adaptDangerousActionRefusal(failure.status, failure.body) !== null) return null;
+  return describeOverrideRefusal(failure, 'save', save);
+}
+
+/**
  * `save` is what a refused save asked for, which lets an escalation 403 mark
  * rows. Without it (a delete) the escalation copy marks nothing.
  */
