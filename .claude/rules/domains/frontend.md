@@ -147,16 +147,20 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
 - **The server owns the catalog.** The override list GETs send `overridable_permissions`
   (per channel type), stored decoded in `permissionStore.overrideCatalog`. Without it,
   `overridableMask` falls back to the pinned `TEXT_CHANNEL_OVERRIDABLE`,
-  `VOICE_CHANNEL_OVERRIDABLE` or `CATEGORY_OVERRIDABLE` (their union) **minus bit 30**:
-  a server that does not advertise the field refuses or ignores Manage Permissions, so its row
-  stays hidden. The voice set has no bit 10 (View Text Channels): every voice view check uses
-  bit 9, so a saved voice bit 10 shows as stale and goes on the next save (SH#452 D-M12). Do not
-  reuse the voice set for categories. The constants still carry bit 30 so
-  `desktop/tests/fixtures/sh452-channel-catalog.json` can pin them to the server literals. The
-  category GET's per-type map (`overridable_permissions_by_type`) is ignored.
-- **Stale bits go on save, except an Administrator deny.** A bit outside the accepted mask is shown
-  read-only and dropped from the next PUT. A bit-62 deny is kept: removing it can free a bit-62
-  allow elsewhere and make the member a channel superuser on an older server (SH#452 D-P1).
+  `VOICE_CHANNEL_OVERRIDABLE` or `CATEGORY_OVERRIDABLE` (their union) **minus bit 30 and the
+  any-rank bits 33-35**: a server that does not advertise the field refuses or ignores Manage
+  Permissions and gives the any-rank bits no meaning, so their rows stay hidden. The voice set has
+  no bit 10 (View Text Channels): every voice view check uses bit 9, so a saved voice bit 10 shows
+  as stale and goes on the next save (SH#452 D-M12). Do not reuse the voice set for categories. The
+  constants still carry bits 30 and 33-35 so `desktop/tests/fixtures/sh452-channel-catalog.json`
+  can pin them to the server literals. The category GET's per-type map
+  (`overridable_permissions_by_type`) is ignored.
+- **Stale bits go on save, except an Administrator deny and an any-rank allow.** A bit outside the
+  accepted mask is shown read-only and dropped from the next PUT. A bit-62 deny is kept: removing it
+  can free a bit-62 allow elsewhere and make the member a channel superuser on an older server
+  (SH#452 D-P1). Bits 33-35 in `allow` are never stale and always go back as loaded (voice-any-rank
+  spec D18), because only the Owner or an Administrator may change them; in `deny` they are invalid
+  and dropped.
 - **`channelScopedManagement[serverId]` is the capability, and it is UX only.** It is recorded from
   `GET /channels/{id}/permissions` and both override list GETs, so a manager who holds only a
   channel-scope bit 3 learns it without a probe. The pure functions in
@@ -185,6 +189,52 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
   another target. The #3406 locks and the #3456 step-up are unchanged.
 - **The tristate keeps `allow-active` / `neutral-active` / `deny-active`.** The contrast ratchet pins
   those selectors; renaming them drops their measured pairs without a diagnostic.
+
+### Voice "any rank" sub-permissions (Security#71)
+
+Spec: `docs/superpowers/specs/2026-11-28-voice-any-rank-design.md`. Bits 33-35 (Mute, Deafen and
+Move any rank) extend their parent (18-20) to members ranked above the viewer, the Owner included.
+
+- **Each capability comes from the response that carries it (D1).** `roleVoiceAnyRank[serverId]`
+  is set only by `GET /servers/{id}/roles`; `overrideCapabilities[scopeKey]` (`voiceAnyRank`,
+  `effectivePermissions`) only by the two override list GETs, and each read replaces it.
+  `GET /channels/{id}/permissions` never touches them: it does not carry these flags, and the
+  #326 `withCapability` pattern clears a flag a response omits.
+- **Any rank is a flag only the Owner or an Administrator changes.** The parent (18-20) is a
+  separate switch that only decides whether a set flag takes effect. It never clears or sets the
+  flag, in either mode, and a save never strips bits 33-35 from `allow` (spec D18). With `anyRankEnabled` the
+  sub-switch always shows on Mute, Deafen and Move, after the parent control, so Tab reaches it
+  next. `anyRankEditable` (from `hooks/messaging/useAnyRankEditable.ts`: `roleViewer` kind `owner`,
+  the server's `owner_id`, or bit 62) is the only thing that makes it operable; otherwise it is
+  `aria-disabled`, focusable, and shows its state with a note. A flag never goes in `deny`. Text
+  and bulletin channels never offer it, whatever the server says. Do not reintroduce a
+  clear-on-parent rule: the server keeps the flag while the parent is off.
+- **Both editors share `components/Permissions/anyRankRefusal.ts`** for the typed refusals and the
+  D6 step-up intro, which fires only when a save newly sets a flag (`next & ~stored`); turning a
+  parent back on never prompts. A 403 `any_rank_requires_administrator` is mapped by
+  `describeAdminRefusal(body, op)` for role and override saves, override deletes, sync enable
+  (`setCategorySync` returns a `PermissionWriteOutcome`) and channel moves (Edit Channel, and the
+  drag reorder, which re-reads the list on any refusal or network error; only the latest drop
+  acts). Its `error` text is never shown. For
+  anyone else, Remove is disabled on an override row that carries any rank; role delete is not
+  gated. The escalation 403 names no bits, so an editor marks what the save newly grants that the
+  viewer does not hold; when that is empty it keeps the old copy and marks nothing.
+- **A role assign or unassign is never silent.** `assignRole`/`unassignRole` return a
+  `PermissionWriteOutcome`, and the member menu and Server Settings' member list show
+  `describeAssignRefusal`'s copy in a `role="alert"` (spec D21). The server counts a role's any-rank
+  flags on assign whatever the parent's state, so a moderator can meet the escalation 403 there.
+  A rank 403 is matched by its exact text (`ASSIGN_RANK_ERROR`, `UNASSIGN_RANK_ERROR`) and gets
+  its own plain copy; anything else gets "Couldn't add/remove the role. Try again."
+- **The inherited line reads only `fetchEffectivePermissions`.** Loading, an error or no
+  `effective_permissions` capability shows "Inherited value unavailable". It never guesses, never
+  names a source role, and never folds roles and overrides on the client (see "There is no client
+  channel-permission mirror").
+- **`utils/policy/voiceActionReach.ts` is the only place that combines rank with the voice bits.**
+  It tests parent plus sub-bit all-of (`hasAllPermissions`), never `hasPermission`, which is any-of.
+  The menus call it through `hooks/voice/useVoiceMenuReach.ts` only when the server advertises the
+  capability, frozen at open (#1241). The target's rank counts only when
+  `memberStore.membersServerId` is the menu's server; an unknown input shows the action and the
+  server decides.
 
 ### A per-user probe degrades OPEN, and says so in its type
 

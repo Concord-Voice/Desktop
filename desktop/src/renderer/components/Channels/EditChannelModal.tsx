@@ -22,6 +22,8 @@ import {
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
+import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
+import { serverErrorText } from '../../services/system/stepUpRouteAdapters';
 import './CreateChannelModal.css';
 
 interface EditChannelModalProps {
@@ -189,11 +191,17 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
         }),
       });
 
-      const data = await response.json();
-
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to update channel');
+        // An error body that is not JSON reads as null, so it takes the generic
+        // copy rather than a parse error.
+        const body: unknown = await response.json().catch(() => null);
+        // A move into a synced category that would change "any rank" (Security#71):
+        // our copy, never the server's text.
+        const refusal = describeAdminRefusal(body, 'move');
+        throw new Error(refusal?.message ?? serverErrorText(body) ?? 'Failed to update channel');
       }
+
+      const data = await response.json();
 
       if (!stillCurrent()) return;
 

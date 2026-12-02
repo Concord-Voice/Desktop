@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  ANY_RANK_PERMISSIONS,
   CATEGORY_OVERRIDABLE,
   MANAGE_CHANNEL_PERMISSIONS,
   PERMISSION_CATEGORIES,
@@ -63,7 +64,7 @@ describe('catalog pin (SH#452 section 6)', () => {
   });
 
   it('the fixture holds decimal strings', () => {
-    expect(pin).toEqual({ text: '1296104456', voice: '1568668168', category: '1568669192' });
+    expect(pin).toEqual({ text: '1296104456', voice: '61698210312', category: '61698211336' });
   });
 
   it('carries bit 30 in every constant, which only the fallback mask removes', () => {
@@ -104,12 +105,16 @@ describe('overridableMask', () => {
     expect(overridableMask(s)).toBe(TEXT_CHANNEL_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
   });
 
-  it('falls back to the voice set minus bit 30 for voice', () => {
-    expect(overridableMask('voice')).toBe(VOICE_CHANNEL_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
+  it('falls back to the voice set minus bit 30 and the any-rank bits for voice', () => {
+    expect(overridableMask('voice')).toBe(
+      VOICE_CHANNEL_OVERRIDABLE & ~(MANAGE_CHANNEL_PERMISSIONS | ANY_RANK_PERMISSIONS)
+    );
   });
 
-  it('falls back to the category set minus bit 30 for category', () => {
-    expect(overridableMask('category')).toBe(CATEGORY_OVERRIDABLE & ~MANAGE_CHANNEL_PERMISSIONS);
+  it('falls back to the category set minus bit 30 and the any-rank bits for category', () => {
+    expect(overridableMask('category')).toBe(
+      CATEGORY_OVERRIDABLE & ~(MANAGE_CHANNEL_PERMISSIONS | ANY_RANK_PERMISSIONS)
+    );
   });
 });
 

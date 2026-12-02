@@ -9,6 +9,7 @@ import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { ADMIN_PERMISSIONS } from '@/renderer/utils/policy/permissions';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type { Role } from '@/renderer/types/server';
+import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 
 vi.mock('@/renderer/services/system/friendEligibility', () => ({
   // Defaults matter: a bare vi.fn() returns undefined and the hook does
@@ -111,7 +112,7 @@ describe('MemberContextMenu — extended coverage', () => {
     });
 
     it('calls assignRole when clicking an unassigned role', async () => {
-      const mockAssign = vi.fn().mockResolvedValue(true);
+      const mockAssign = vi.fn().mockResolvedValue({ ok: true });
       usePermissionStore.setState({
         serverPermissions: { [SERVER_ID]: ADMIN_PERMISSIONS },
         serverRoles: { [SERVER_ID]: mockRoles },
@@ -129,7 +130,7 @@ describe('MemberContextMenu — extended coverage', () => {
     });
 
     it('calls unassignRole when clicking an already-assigned role', async () => {
-      const mockUnassign = vi.fn().mockResolvedValue(true);
+      const mockUnassign = vi.fn().mockResolvedValue({ ok: true });
       usePermissionStore.setState({
         serverPermissions: { [SERVER_ID]: ADMIN_PERMISSIONS },
         serverRoles: { [SERVER_ID]: mockRoles },
@@ -152,7 +153,7 @@ describe('MemberContextMenu — extended coverage', () => {
     });
 
     it('refetches members after successful role assignment', async () => {
-      const mockAssign = vi.fn().mockResolvedValue(true);
+      const mockAssign = vi.fn().mockResolvedValue({ ok: true });
       const mockFetchMembers = vi.fn().mockResolvedValue(undefined);
       usePermissionStore.setState({
         serverPermissions: { [SERVER_ID]: ADMIN_PERMISSIONS },
@@ -172,24 +173,138 @@ describe('MemberContextMenu — extended coverage', () => {
       expect(mockFetchMembers).toHaveBeenCalledWith(SERVER_ID);
     });
 
-    it('logs error when role assignment returns false', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const mockAssign = vi.fn().mockResolvedValue(false);
-      usePermissionStore.setState({
-        serverPermissions: { [SERVER_ID]: ADMIN_PERMISSIONS },
-        serverRoles: { [SERVER_ID]: mockRoles },
-        assignRole: mockAssign,
+    describe('when the server does not apply the toggle', () => {
+      const ESCALATION_COPY =
+        'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.';
+      const refused = (status: number, body: unknown) => ({
+        ok: false,
+        kind: 'refused',
+        status,
+        body,
+        context: { accountId: 'acct-1' },
       });
 
-      render(<MemberContextMenu {...defaultProps} />);
-      fireEvent.click(screen.getByText('Assign Role'));
+      function setup(assignRole: unknown, unassignRole?: unknown) {
+        const mockFetchMembers = vi.fn().mockResolvedValue(undefined);
+        usePermissionStore.setState({
+          serverPermissions: { [SERVER_ID]: ADMIN_PERMISSIONS },
+          serverRoles: { [SERVER_ID]: mockRoles },
+          assignRole: assignRole as never,
+          ...(unassignRole ? { unassignRole: unassignRole as never } : {}),
+        });
+        useMemberStore.setState({ fetchMembers: mockFetchMembers });
+        return mockFetchMembers;
+      }
 
-      await act(async () => {
-        fireEvent.click(screen.getByText('Admin'));
+      const clickRole = async (name: string) => {
+        await act(async () => {
+          fireEvent.click(screen.getByText(name));
+        });
+      };
+
+      // Mutant: the escalation branch removed from describeAssignRefusal.
+      it('says why on the escalation and keeps the menu open', async () => {
+        const fetchMembers = setup(
+          vi.fn().mockResolvedValue(refused(403, { error: ESCALATION_ERROR }))
+        );
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(ESCALATION_COPY);
+        expect(alert).toHaveClass('ctx-enforcement-alert');
+        expect(alert).not.toHaveTextContent(ESCALATION_ERROR);
+        expect(mockOnClose).not.toHaveBeenCalled();
+        expect(fetchMembers).not.toHaveBeenCalled();
       });
 
-      expect(consoleSpy).toHaveBeenCalledWith('Failed to toggle role: server returned non-OK');
-      consoleSpy.mockRestore();
+      it('gives the generic add copy for another refusal', async () => {
+        setup(vi.fn().mockResolvedValue(refused(403, { error: 'Missing permission' })));
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+
+        expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the role. Try again.");
+        expect(screen.queryByText('Missing permission')).not.toBeInTheDocument();
+      });
+
+      it('gives the generic add copy for a network failure', async () => {
+        setup(vi.fn().mockResolvedValue({ ok: false, kind: 'network' }));
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+
+        expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the role. Try again.");
+      });
+
+      // Mutant: the op passed as 'assign' for a removal.
+      it('gives the remove copy, never the escalation copy, when a removal is refused', async () => {
+        setup(vi.fn(), vi.fn().mockResolvedValue(refused(403, { error: ESCALATION_ERROR })));
+        const memberWithRole = {
+          ...mockMember2,
+          roles: [{ role_id: 'role-admin', role_name: 'Admin', position: 2 }],
+        };
+        render(<MemberContextMenu {...defaultProps} member={memberWithRole} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent("Couldn't remove the role. Try again.");
+        expect(alert).not.toHaveTextContent('any rank');
+      });
+
+      // Mutant: the alert never cleared at the start of a toggle.
+      it('clears the alert on the next toggle', async () => {
+        const assign = vi
+          .fn()
+          .mockResolvedValueOnce(refused(403, { error: ESCALATION_ERROR }))
+          .mockImplementationOnce(() => new Promise(() => {}));
+        setup(assign);
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+
+        await clickRole('Moderator');
+
+        expect(assign).toHaveBeenCalledTimes(2);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it('replaces the alert when the next toggle is refused too', async () => {
+        const assign = vi
+          .fn()
+          .mockResolvedValueOnce(refused(403, { error: ESCALATION_ERROR }))
+          .mockResolvedValueOnce(refused(404, { error: 'Not found' }));
+        setup(assign);
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+        await clickRole('Moderator');
+
+        const alerts = screen.getAllByRole('alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0]).toHaveTextContent("Couldn't add the role. Try again.");
+      });
+
+      // Mutant: fetchMembers skipped on success, or the alert set on success.
+      it('refetches and shows no alert on success', async () => {
+        const fetchMembers = setup(vi.fn().mockResolvedValue({ ok: true }));
+        render(<MemberContextMenu {...defaultProps} />);
+        fireEvent.click(screen.getByText('Assign Role'));
+
+        await clickRole('Admin');
+
+        expect(fetchMembers).toHaveBeenCalledWith(SERVER_ID);
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
     });
 
     it('shows "No roles available" when server has no assignable roles', () => {

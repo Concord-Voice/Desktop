@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
@@ -18,6 +18,12 @@ import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { Permissions, hasPermission, MOVE_MEMBERS } from '../../utils/policy/permissions';
 import { apiFetch } from '../../services/system/apiClient';
+import {
+  captureAuthLifecycle,
+  isSameAuthLifecycle,
+} from '../../services/system/postLoginHydrationLifecycle';
+import { describeAdminRefusal, type AnyRankRefusal } from '../Permissions/anyRankRefusal';
+import { focusTargetIn } from '../ui/focusTarget';
 import { moveVoiceParticipant } from '../../services/voice/voiceParticipantApi';
 import { Channel, ChannelGroup } from '../../types/chat';
 import { useUserStore } from '../../stores/auth/userStore';
@@ -348,6 +354,20 @@ const ChannelList: React.FC<ChannelListProps> = ({
     targetType: 'channel' | 'category' | 'gap';
   } | null>(null);
   const lastInsertRef = useRef<typeof dragInsertPos>(null);
+  // A drop the server refused because it would change "any rank" (Security#71),
+  // for the server it was made on.
+  const [moveRefusal, setMoveRefusal] = useState<{ serverId: string; message: string } | null>(
+    null
+  );
+  // Switching server drops the notice, so it does not return with the server.
+  // Reset during render, keyed on the server the refusal carries, not in an effect.
+  if (moveRefusal !== null && moveRefusal.serverId !== activeServerId) setMoveRefusal(null);
+  // Overlapping drops: only the latest save may show the notice or re-read. A
+  // superseded save that failed leaves its re-read to the latest one.
+  const dropSeqRef = useRef(0);
+  const rereadPendingRef = useRef(false);
+  const savesInFlightRef = useRef(0);
+  const listRef = useRef<HTMLElement | null>(null);
   // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- stable ref; rename to the *Ref-suffix convention deferred to avoid churning untested handler lines in this low-coverage component (new-code coverage gate). Cosmetic rule suppressed per internal-reference conventions.
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
 
@@ -701,6 +721,58 @@ const ChannelList: React.FC<ChannelListProps> = ({
     setDragInsertPos(newPos);
   }, []);
 
+  /**
+   * Saves a drop's order. A refusal re-reads the list, which undoes the
+   * optimistic order; an "any rank" 403 also says why (Security#71). Only the
+   * latest drop's save acts: a superseded one that failed marks a re-read, which
+   * the latest does once when it settles. Nothing lands once the account changed
+   * or another server is in view.
+   */
+  const saveChannelOrder = useCallback(
+    async (serverId: string, updates: ChannelUpdate[]) => {
+      const seq = ++dropSeqRef.current;
+      savesInFlightRef.current += 1;
+      const lifecycle = captureAuthLifecycle();
+      const stillHere = () =>
+        isSameAuthLifecycle(lifecycle) && useServerStore.getState().activeServerId === serverId;
+      let failed = false;
+      let refusal: AnyRankRefusal | null = null;
+      try {
+        const res = await apiFetch(`/api/v1/servers/${serverId}/channels/reorder`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channels: updates }),
+        });
+        if (!res.ok) {
+          failed = true;
+          const body: unknown = await res.json().catch(() => null);
+          refusal = describeAdminRefusal(body, 'move');
+        }
+      } catch {
+        failed = true;
+      }
+      savesInFlightRef.current -= 1;
+      if (failed) rereadPendingRef.current = true;
+      if (!stillHere()) return;
+      // Only the latest drop explains itself; an older refusal must not undo its notice.
+      if (refusal !== null && seq === dropSeqRef.current) {
+        setMoveRefusal({ serverId, message: refusal.message });
+      }
+      // Whichever save settles last re-reads once, so no failure waits for the next drop.
+      if (savesInFlightRef.current > 0 || !rereadPendingRef.current) return;
+      rereadPendingRef.current = false;
+      fetchChannels(serverId);
+    },
+    [fetchChannels]
+  );
+
+  // Focus goes to the list, never <body>, when the notice's button leaves: its
+  // first focusable item, else the list itself (focusable in both modes).
+  const dismissMoveRefusal = useCallback(() => {
+    setMoveRefusal(null);
+    (focusTargetIn(listRef.current) ?? listRef.current)?.focus();
+  }, []);
+
   /** Handle a channel being dropped — resolves target group and builds position updates. */
   const handleChannelDrop = useCallback(
     (sourceId: string, insertPos: InsertPos) => {
@@ -742,15 +814,10 @@ const ChannelList: React.FC<ChannelListProps> = ({
       }
 
       reorderChannels(updates);
-      apiFetch(`/api/v1/servers/${activeServerId}/channels/reorder`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channels: updates }),
-      }).catch(() => {
-        fetchChannels(activeServerId);
-      });
+      setMoveRefusal(null);
+      void saveChannelOrder(activeServerId, updates);
     },
-    [activeServerId, channels, channelGroups, reorderChannels, fetchChannels]
+    [activeServerId, channels, channelGroups, reorderChannels, saveChannelOrder]
   );
 
   /** Handle a category being reordered via drop. */
@@ -1037,181 +1104,200 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const ChannelListContainer: 'nav' | 'div' = compact ? 'nav' : 'div';
 
   return (
-    <ChannelListContainer
-      className={`channel-list${compact ? ' channel-list--compact' : ''}`}
-      role={compact ? undefined : 'tree'}
-      aria-label="Server channels"
-      tabIndex={compact ? undefined : 0}
-      onContextMenu={handleEmptyContextMenu}
-      onDragOver={canReorder ? (e) => e.preventDefault() : undefined}
-      onDrop={canReorder ? handleDrop : undefined}
-    >
-      {/* Loading State */}
-      {isLoading && channels.length === 0 && (
-        <div className="channel-list-skeletons">
-          <div className="channel-skeleton" />
-          <div className="channel-skeleton" />
-          <div className="channel-skeleton" />
-        </div>
-      )}
-
-      {/* Error State */}
-      {error && channels.length === 0 && !isLoading && (
-        <div className="channel-list-error">
-          <p>{error}</p>
+    <>
+      {/* Above the list, outside its tree, so it does not scroll away. */}
+      {moveRefusal !== null && moveRefusal.serverId === activeServerId && (
+        <div className="channel-list-notice" role="alert">
+          <span>{moveRefusal.message}</span>
           <button
-            onClick={() => activeServerId && fetchChannels(activeServerId)}
-            className="retry-btn"
+            type="button"
+            className="channel-list-notice-dismiss"
+            onClick={dismissMoveRefusal}
+            aria-label="Dismiss"
           >
-            Retry
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       )}
+      <ChannelListContainer
+        ref={(el: HTMLElement | null) => {
+          listRef.current = el;
+        }}
+        className={`channel-list${compact ? ' channel-list--compact' : ''}`}
+        role={compact ? undefined : 'tree'}
+        aria-label="Server channels"
+        tabIndex={compact ? -1 : 0}
+        onContextMenu={handleEmptyContextMenu}
+        onDragOver={canReorder ? (e) => e.preventDefault() : undefined}
+        onDrop={canReorder ? handleDrop : undefined}
+      >
+        {/* Loading State */}
+        {isLoading && channels.length === 0 && (
+          <div className="channel-list-skeletons">
+            <div className="channel-skeleton" />
+            <div className="channel-skeleton" />
+            <div className="channel-skeleton" />
+          </div>
+        )}
 
-      {/* Empty State — only when no channels AND no categories */}
-      {!isLoading && !error && channels.length === 0 && channelGroups.length === 0 && (
-        <div className="channel-list-empty">
-          <p>No channels yet</p>
-          <p className="channel-list-empty-hint">Use &quot;+ Add&quot; above to create one</p>
-        </div>
-      )}
+        {/* Error State */}
+        {error && channels.length === 0 && !isLoading && (
+          <div className="channel-list-error">
+            <p>{error}</p>
+            <button
+              onClick={() => activeServerId && fetchChannels(activeServerId)}
+              className="retry-btn"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
-      {/* Dynamic Channel Groups */}
-      {(channels.length > 0 || channelGroups.length > 0) && (
-        <>
-          {groupedChannels.map(({ group, channels: groupChannels, slotIndex }, _groupIdx) => {
-            const groupId = group?.id ?? `__uncategorized-${slotIndex ?? 'legacy'}`;
-            const isCollapsed = group ? collapsedGroups.includes(group.id) : false;
+        {/* Empty State — only when no channels AND no categories */}
+        {!isLoading && !error && channels.length === 0 && channelGroups.length === 0 && (
+          <div className="channel-list-empty">
+            <p>No channels yet</p>
+            <p className="channel-list-empty-hint">Use &quot;+ Add&quot; above to create one</p>
+          </div>
+        )}
 
-            // Uncategorized channels render at root level with no header
-            if (!group) {
-              if (groupChannels.length === 0) return null;
+        {/* Dynamic Channel Groups */}
+        {(channels.length > 0 || channelGroups.length > 0) && (
+          <>
+            {groupedChannels.map(({ group, channels: groupChannels, slotIndex }, _groupIdx) => {
+              const groupId = group?.id ?? `__uncategorized-${slotIndex ?? 'legacy'}`;
+              const isCollapsed = group ? collapsedGroups.includes(group.id) : false;
+
+              // Uncategorized channels render at root level with no header
+              if (!group) {
+                if (groupChannels.length === 0) return null;
+                return (
+                  <div key={groupId} className="channel-group channel-group--uncategorized">
+                    {groupChannels.map((ch, i, arr) => renderChannelItem(ch, i, arr, false))}
+                  </div>
+                );
+              }
+
+              // Count unreads in collapsed group (text channels only, exclude
+              // voice-linked text). Muted channels contribute 0 so a collapsed
+              // group of muted channels shows no aggregate badge (#84 / epic
+              // #1029 close audit).
+              const groupUnreadCount = isCollapsed
+                ? groupChannels
+                    .filter((c) => c.type !== 'voice' && !c.linked_voice_channel_id)
+                    .reduce(
+                      (sum, c) =>
+                        sum +
+                        (isChannelMutedInMaps(c.id, c.server_id, mutedChannels, mutedServers)
+                          ? 0
+                          : unreadCounts.get(c.id) || 0),
+                      0
+                    )
+                : 0;
+
+              // Stacked voice user avatars when collapsed
+              const groupVoiceUsers = isCollapsed
+                ? groupChannels
+                    .filter((c) => c.type === 'voice')
+                    .flatMap((c) => channelVoiceMembers[c.id] || [])
+                : [];
+
+              const isCategoryDragging = draggingId === group.id;
+              const showCategoryGhostBefore =
+                dragInsertPos?.targetId === group.id && dragInsertPos?.side === 'before';
+              const showCategoryGhostAfter =
+                dragInsertPos?.targetId === group.id &&
+                dragInsertPos?.side === 'after' &&
+                isCollapsed;
+              const isCategoryDragOver =
+                draggingType === 'channel' &&
+                dragInsertPos?.targetId === group.id &&
+                dragInsertPos?.targetType === 'category';
+
+              // Gap zone IDs for before this category
+              const gapId = `__gap-before-${group.id}`;
+              const isGapActive = dragInsertPos?.targetId === gapId;
+
               return (
-                <div key={groupId} className="channel-group channel-group--uncategorized">
-                  {groupChannels.map((ch, i, arr) => renderChannelItem(ch, i, arr, false))}
-                </div>
-              );
-            }
-
-            // Count unreads in collapsed group (text channels only, exclude
-            // voice-linked text). Muted channels contribute 0 so a collapsed
-            // group of muted channels shows no aggregate badge (#84 / epic
-            // #1029 close audit).
-            const groupUnreadCount = isCollapsed
-              ? groupChannels
-                  .filter((c) => c.type !== 'voice' && !c.linked_voice_channel_id)
-                  .reduce(
-                    (sum, c) =>
-                      sum +
-                      (isChannelMutedInMaps(c.id, c.server_id, mutedChannels, mutedServers)
-                        ? 0
-                        : unreadCounts.get(c.id) || 0),
-                    0
-                  )
-              : 0;
-
-            // Stacked voice user avatars when collapsed
-            const groupVoiceUsers = isCollapsed
-              ? groupChannels
-                  .filter((c) => c.type === 'voice')
-                  .flatMap((c) => channelVoiceMembers[c.id] || [])
-              : [];
-
-            const isCategoryDragging = draggingId === group.id;
-            const showCategoryGhostBefore =
-              dragInsertPos?.targetId === group.id && dragInsertPos?.side === 'before';
-            const showCategoryGhostAfter =
-              dragInsertPos?.targetId === group.id &&
-              dragInsertPos?.side === 'after' &&
-              isCollapsed;
-            const isCategoryDragOver =
-              draggingType === 'channel' &&
-              dragInsertPos?.targetId === group.id &&
-              dragInsertPos?.targetType === 'category';
-
-            // Gap zone IDs for before this category
-            const gapId = `__gap-before-${group.id}`;
-            const isGapActive = dragInsertPos?.targetId === gapId;
-
-            return (
-              <React.Fragment key={groupId}>
-                {/* Gap zone before category — drop here to ungroup a channel */}
-                <div
-                  className={`channel-drag-gap ${draggingType === 'channel' ? 'channel-drag-gap--visible' : ''} ${isGapActive ? 'channel-drag-gap--active' : ''}`}
-                  aria-hidden="true"
-                  onDragOver={(e) => handleGapDragOver(e, gapId)}
-                  onDrop={handleDrop}
-                />
-                <div className="channel-group">
-                  {showCategoryGhostBefore && <div className="channel-drag-ghost" />}
-                  <CategoryGroupHeader
-                    group={group}
-                    isCollapsed={isCollapsed}
-                    groupUnreadCount={groupUnreadCount}
-                    groupVoiceUsers={groupVoiceUsers}
-                    isCategoryDragging={isCategoryDragging}
-                    isCategoryDragOver={isCategoryDragOver}
-                    canReorder={canReorder}
-                    draggingType={draggingType}
-                    onToggleCollapsed={toggleGroupCollapsed}
-                    onContextMenu={onCategoryContextMenu}
-                    onDragStart={handleDragStart}
-                    onDragOver={handleDragOver}
+                <React.Fragment key={groupId}>
+                  {/* Gap zone before category — drop here to ungroup a channel */}
+                  <div
+                    className={`channel-drag-gap ${draggingType === 'channel' ? 'channel-drag-gap--visible' : ''} ${isGapActive ? 'channel-drag-gap--active' : ''}`}
+                    aria-hidden="true"
+                    onDragOver={(e) => handleGapDragOver(e, gapId)}
                     onDrop={handleDrop}
-                    onDragEnd={handleDragEnd}
-                    onCategoryDragOver={handleCategoryChannelDragOver}
-                    itemRef={handleItemRef}
                   />
-                  {!isCollapsed &&
-                    groupChannels.map((ch, i, arr) => renderChannelItem(ch, i, arr, true))}
-                  {showCategoryGhostAfter && <div className="channel-drag-ghost" />}
-                </div>
-              </React.Fragment>
-            );
-          })}
-          {/* Gap zone after all groups — drop here to ungroup at the bottom */}
-          {channelGroups.length > 0 && (
-            <div
-              className={`channel-drag-gap ${draggingType === 'channel' ? 'channel-drag-gap--visible' : ''} ${dragInsertPos?.targetId === '__gap-bottom' ? 'channel-drag-gap--active' : ''}`}
-              aria-hidden="true"
-              onDragOver={(e) => handleGapDragOver(e, '__gap-bottom')}
-              onDrop={handleDrop}
-            />
-          )}
-        </>
-      )}
+                  <div className="channel-group">
+                    {showCategoryGhostBefore && <div className="channel-drag-ghost" />}
+                    <CategoryGroupHeader
+                      group={group}
+                      isCollapsed={isCollapsed}
+                      groupUnreadCount={groupUnreadCount}
+                      groupVoiceUsers={groupVoiceUsers}
+                      isCategoryDragging={isCategoryDragging}
+                      isCategoryDragOver={isCategoryDragOver}
+                      canReorder={canReorder}
+                      draggingType={draggingType}
+                      onToggleCollapsed={toggleGroupCollapsed}
+                      onContextMenu={onCategoryContextMenu}
+                      onDragStart={handleDragStart}
+                      onDragOver={handleDragOver}
+                      onDrop={handleDrop}
+                      onDragEnd={handleDragEnd}
+                      onCategoryDragOver={handleCategoryChannelDragOver}
+                      itemRef={handleItemRef}
+                    />
+                    {!isCollapsed &&
+                      groupChannels.map((ch, i, arr) => renderChannelItem(ch, i, arr, true))}
+                    {showCategoryGhostAfter && <div className="channel-drag-ghost" />}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+            {/* Gap zone after all groups — drop here to ungroup at the bottom */}
+            {channelGroups.length > 0 && (
+              <div
+                className={`channel-drag-gap ${draggingType === 'channel' ? 'channel-drag-gap--visible' : ''} ${dragInsertPos?.targetId === '__gap-bottom' ? 'channel-drag-gap--active' : ''}`}
+                aria-hidden="true"
+                onDragOver={(e) => handleGapDragOver(e, '__gap-bottom')}
+                onDrop={handleDrop}
+              />
+            )}
+          </>
+        )}
 
-      {/* Voice-participant profile card (name click) */}
-      {participantCard && (
-        <MemberProfileCard
-          member={participantCard.member}
-          position={participantCard.position}
-          onClose={() => setParticipantCard(null)}
-        />
-      )}
+        {/* Voice-participant profile card (name click) */}
+        {participantCard && (
+          <MemberProfileCard
+            member={participantCard.member}
+            position={participantCard.position}
+            onClose={() => setParticipantCard(null)}
+          />
+        )}
 
-      {/* Voice-participant context menu (right-click) */}
-      {participantMenu && activeServerId && (
-        <VoiceParticipantContextMenu
-          participant={participantMenu.participant}
-          serverId={activeServerId}
-          channelId={participantMenu.channelId}
-          position={participantMenu.position}
-          onClose={() => setParticipantMenu(null)}
-          onViewProfile={() => {
-            setParticipantCard({
-              member: {
-                user_id: participantMenu.participant.userId,
-                username: participantMenu.participant.username,
-                display_name: participantMenu.participant.displayName,
-              },
-              position: participantMenu.position,
-            });
-            setParticipantMenu(null);
-          }}
-        />
-      )}
-    </ChannelListContainer>
+        {/* Voice-participant context menu (right-click) */}
+        {participantMenu && activeServerId && (
+          <VoiceParticipantContextMenu
+            participant={participantMenu.participant}
+            serverId={activeServerId}
+            channelId={participantMenu.channelId}
+            position={participantMenu.position}
+            onClose={() => setParticipantMenu(null)}
+            onViewProfile={() => {
+              setParticipantCard({
+                member: {
+                  user_id: participantMenu.participant.userId,
+                  username: participantMenu.participant.username,
+                  display_name: participantMenu.participant.displayName,
+                },
+                position: participantMenu.position,
+              });
+              setParticipantMenu(null);
+            }}
+          />
+        )}
+      </ChannelListContainer>
+    </>
   );
 };
 

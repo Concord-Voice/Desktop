@@ -255,7 +255,10 @@
   gap: 8px;
 }
 
-.override-locked-note {
+/* The locked note, and the inherited line's pane note when overrides do not
+   apply to the target (voice-any-rank spec §3.2). */
+.override-locked-note,
+.override-inherited-note {
   margin: 0;
   font-size: calc(13px * var(--font-scale, 1));
   color: var(--text-primary);
@@ -331,17 +334,21 @@
   color: var(--danger);
 }
 
-.override-remove-btn:hover:not(:disabled) {
+.override-remove-btn:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--bg-tertiary);
 }
 
-.override-remove-btn:disabled {
+/* aria-disabled: an "any rank" override the viewer cannot remove stays focusable
+   so its note is reachable (Security#71), and looks like any disabled Remove. */
+.override-remove-btn:disabled,
+.override-remove-btn[aria-disabled='true'] {
   border-color: var(--border-color);
   color: var(--text-secondary);
   cursor: not-allowed;
 }
 
-.override-remove-btn:disabled svg {
+.override-remove-btn:disabled svg,
+.override-remove-btn[aria-disabled='true'] svg {
   color: var(--text-secondary);
 }
 

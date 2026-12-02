@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act, within, waitFor } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { deferred } from '../../../helpers/deferred';
 import {
   usePermissionStore,
   type ChannelOverride,
@@ -160,14 +161,14 @@ describe('ChannelSettingsModal', () => {
   const mockFetchRoles = vi.fn();
   const mockUpsertChannelOverride = vi.fn().mockResolvedValue({ ok: true });
   const mockDeleteChannelOverride = vi.fn().mockResolvedValue({ ok: true });
-  const mockSetCategorySync = vi.fn().mockResolvedValue(true);
+  const mockSetCategorySync = vi.fn().mockResolvedValue({ ok: true });
 
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
     mockUpsertChannelOverride.mockResolvedValue({ ok: true });
     mockDeleteChannelOverride.mockResolvedValue({ ok: true });
-    mockSetCategorySync.mockResolvedValue(true);
+    mockSetCategorySync.mockResolvedValue({ ok: true });
 
     usePermissionStore.setState({
       fetchChannelOverrides: mockFetchChannelOverrides,
@@ -518,13 +519,128 @@ describe('ChannelSettingsModal', () => {
   });
 
   it('does not update synced state if setCategorySync fails', async () => {
-    mockSetCategorySync.mockResolvedValue(false);
+    mockSetCategorySync.mockResolvedValue({ ok: false, kind: 'network' });
     renderModal();
     const toggle = screen.getByRole('switch');
     await act(async () => {
       fireEvent.click(toggle);
     });
     expect(toggle).toHaveAttribute('aria-checked', 'false');
+  });
+
+  describe('a sync the server refused over "any rank" (Security#71)', () => {
+    const SYNC_COPY =
+      'Turning on sync would change "any rank" on this channel. Only the Owner or an Administrator can do that.';
+    const adminRefusal = {
+      ok: false,
+      kind: 'refused',
+      status: 403,
+      body: {
+        error: 'Only the server owner or an Administrator can change "any rank" permissions',
+        any_rank_requires_administrator: true,
+        invalid_bits: '8589934592',
+      },
+      context: { accountId: 'acct-1' },
+    };
+    const click = async () => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('switch'));
+      });
+    };
+
+    it('shows the sync copy in an alert and leaves the switch off', async () => {
+      // Mutation: the refused outcome is not worded, or the server's text is shown.
+      mockSetCategorySync.mockResolvedValue(adminRefusal);
+      renderModal();
+      await click();
+      expect(screen.getByRole('alert')).toHaveTextContent(SYNC_COPY);
+      expect(screen.getByRole('alert')).not.toHaveTextContent('server owner');
+      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('clears on the next toggle', async () => {
+      // Mutation: the refusal is not cleared when a new sync starts.
+      mockSetCategorySync.mockResolvedValueOnce(adminRefusal);
+      renderModal();
+      await click();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      await click();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('clears when the modal is reopened', async () => {
+      // Mutation: the reopen effect does not reset the refusal.
+      mockSetCategorySync.mockResolvedValue(adminRefusal);
+      const view = renderModal();
+      await click();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      const modal = (open: boolean) => (
+        <ChannelSettingsModal
+          isOpen={open}
+          channel={mockChannel}
+          serverId="server-1"
+          onClose={vi.fn()}
+        />
+      );
+      view.rerender(modal(false));
+      view.rerender(modal(true));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    describe('a sync that settles after the modal moved to another channel', () => {
+      const channelB: Channel = { ...mockChannel, id: 'channel-2', name: 'random' };
+      const modal = (channel: Channel) => (
+        <ChannelSettingsModal isOpen channel={channel} serverId="server-1" onClose={vi.fn()} />
+      );
+
+      it('shows no alert on the new channel for the old channel refusal', async () => {
+        // Mutation: handleSyncToggle applies its outcome without checking the channel in view.
+        const pending = deferred<unknown>();
+        mockSetCategorySync.mockReturnValue(pending.promise);
+        const view = renderModal();
+        await click();
+        view.rerender(modal(channelB));
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+        await act(async () => {
+          pending.resolve(adminRefusal);
+        });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+      });
+
+      it('leaves the new channel switch off when the old channel sync succeeds', async () => {
+        // Mutation: handleSyncToggle sets synced for whichever channel is now in view.
+        const pending = deferred<unknown>();
+        mockSetCategorySync.mockReturnValue(pending.promise);
+        const view = renderModal();
+        await click();
+        view.rerender(modal(channelB));
+        await act(async () => {
+          pending.resolve({ ok: true });
+        });
+        expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+        expect(
+          screen.queryByText(/Permissions are synced with the parent category/)
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    it.each([
+      ['a network failure', { ok: false, kind: 'network' }],
+      ['an aborted write', { ok: false, kind: 'aborted' }],
+      ['another refusal', { ...adminRefusal, body: { error: 'Forbidden' } }],
+      [
+        'an admin flag that is not true',
+        { ...adminRefusal, body: { any_rank_requires_administrator: 'yes' } },
+      ],
+    ])('shows nothing for %s', async (_name, outcome) => {
+      // Mutation: any failure is worded as the admin refusal.
+      mockSetCategorySync.mockResolvedValue(outcome);
+      renderModal();
+      await click();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    });
   });
 
   it('keeps the grid disabled and hides the footer when the channel starts synced', () => {
@@ -818,7 +934,7 @@ describe('ChannelSettingsModal — sync and override writes exclude each other (
 
   it('keeps the sync switch inert while an override save is in flight', async () => {
     const save = deferred<PermissionWriteOutcome>();
-    const setCategorySync = vi.fn().mockResolvedValue(true);
+    const setCategorySync = vi.fn().mockResolvedValue({ ok: true });
     usePermissionStore.setState({
       fetchChannelOverrides: vi.fn(),
       fetchRoles: vi.fn(),

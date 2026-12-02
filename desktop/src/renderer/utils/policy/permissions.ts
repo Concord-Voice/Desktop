@@ -35,6 +35,16 @@ export const SCREEN_SHARE = 1n << 21n;
 export const VIDEO = 1n << 28n;
 export const TIMEOUT_MEMBERS = 1n << 29n;
 
+// "Any rank" reach for three voice controls (Security#71). Without one, the
+// control reaches members of equal or lower rank only. Voice-only. Only the
+// Owner or an Administrator sets or clears one, and it has effect only while its
+// parent is set; changing the parent never changes it.
+export const MUTE_MEMBERS_ANY_RANK = 1n << 33n;
+export const DEAFEN_MEMBERS_ANY_RANK = 1n << 34n;
+export const MOVE_MEMBERS_ANY_RANK = 1n << 35n;
+export const ANY_RANK_PERMISSIONS =
+  MUTE_MEMBERS_ANY_RANK | DEAFEN_MEMBERS_ANY_RANK | MOVE_MEMBERS_ANY_RANK;
+
 // Content permissions
 export const ATTACH_FILES = 1n << 22n;
 export const USE_EXTERNAL_EMOJI = 1n << 23n;
@@ -112,6 +122,9 @@ export const Permissions = {
   MUTE_MEMBERS,
   DEAFEN_MEMBERS,
   MOVE_MEMBERS,
+  MUTE_MEMBERS_ANY_RANK,
+  DEAFEN_MEMBERS_ANY_RANK,
+  MOVE_MEMBERS_ANY_RANK,
   SCREEN_SHARE,
   ATTACH_FILES,
   USE_EXTERNAL_EMOJI,
@@ -148,6 +161,16 @@ export function hasPermission(bitfield: bigint, perm: bigint): boolean {
   // Administrator bypasses all permission checks
   if ((bitfield & ADMINISTRATOR) !== 0n) return true;
   return (bitfield & perm) !== 0n;
+}
+
+/**
+ * Whether a bitfield holds every bit of `need`. Administrator passes, as in
+ * {@link hasPermission}. Use this for a parent plus its any-rank bit: an any-of
+ * test would pass on the any-rank bit alone.
+ */
+export function hasAllPermissions(bitfield: bigint, need: bigint): boolean {
+  if ((bitfield & ADMINISTRATOR) !== 0n) return true;
+  return (bitfield & need) === need;
 }
 
 /** Add a permission to a bitfield */
@@ -279,7 +302,17 @@ export interface PermissionInfo {
    * is its decision; this only lets the grid say so before a save is refused.
    */
   dangerous?: true;
+  /** The row's in-row "any rank" sub-permission, in effect only while its parent is on. */
+  anyRank?: AnyRankInfo;
 }
+
+export interface AnyRankInfo {
+  bit: bigint;
+  label: string;
+  helper: string;
+}
+
+const ANY_RANK_HELPER = 'Also act on members ranked above them, including the Owner.';
 
 export interface PermissionCategory {
   name: string;
@@ -445,6 +478,7 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         bit: MUTE_MEMBERS,
         label: 'Mute Members',
         description: 'Server-mute other members',
+        anyRank: { bit: MUTE_MEMBERS_ANY_RANK, label: 'Mute any rank', helper: ANY_RANK_HELPER },
       },
       {
         key: 'TIMEOUT_MEMBERS',
@@ -457,12 +491,18 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         bit: DEAFEN_MEMBERS,
         label: 'Deafen Members',
         description: 'Server-deafen other members',
+        anyRank: {
+          bit: DEAFEN_MEMBERS_ANY_RANK,
+          label: 'Deafen any rank',
+          helper: ANY_RANK_HELPER,
+        },
       },
       {
         key: 'MOVE_MEMBERS',
         bit: MOVE_MEMBERS,
         label: 'Move Members',
         description: 'Move members between voice channels',
+        anyRank: { bit: MOVE_MEMBERS_ANY_RANK, label: 'Move any rank', helper: ANY_RANK_HELPER },
       },
     ],
   },
@@ -521,10 +561,10 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
 /** Text and bulletin channels: bits 3, 10-15, 22, 24, 26, 27, 30. */
 export const TEXT_CHANNEL_OVERRIDABLE = 1296104456n;
 /**
- * Voice channels: bits 3, 9, 11-22, 24, 26-28, 30. No bit 10: every voice view
- * check uses bit 9 (SH#452 D-M12).
+ * Voice channels: bits 3, 9, 11-22, 24, 26-28, 30, 33-35. No bit 10: every
+ * voice view check uses bit 9 (SH#452 D-M12).
  */
-export const VOICE_CHANNEL_OVERRIDABLE = 1568668168n;
+export const VOICE_CHANNEL_OVERRIDABLE = 61698210312n;
 /** Categories reach both channel types, so they take the union. */
 export const CATEGORY_OVERRIDABLE = TEXT_CHANNEL_OVERRIDABLE | VOICE_CHANNEL_OVERRIDABLE;
 
@@ -540,14 +580,20 @@ const PINNED_OVERRIDABLE: Record<OverrideScope, bigint> = {
 /**
  * The bits an override in `scope` may hold. `advertised` is the server's
  * `overridable_permissions`. Without it the server predates SH#452 PR 2, which
- * either refuses bit 30 or gives it no meaning, so the fallback leaves it out.
+ * gives bit 30 and the any-rank bits no meaning, so the fallback leaves them out.
  */
 export function overridableMask(scope: OverrideScope, advertised?: bigint): bigint {
   if (advertised !== undefined) return advertised;
-  return PINNED_OVERRIDABLE[scope] & ~MANAGE_CHANNEL_PERMISSIONS;
+  return PINNED_OVERRIDABLE[scope] & ~(MANAGE_CHANNEL_PERMISSIONS | ANY_RANK_PERMISSIONS);
 }
 
 const ROLE_ROWS = PERMISSION_CATEGORIES.flatMap((c) => c.permissions);
+const BIT_NAMES = new Map<bigint, string>(
+  ROLE_ROWS.flatMap((p) => [
+    [p.bit, p.label],
+    ...(p.anyRank ? [[p.anyRank.bit, p.anyRank.label] as const] : []),
+  ])
+);
 
 /** A role row reused with channel copy. Throws at load if the bit has no role row. */
 function inChannel(bit: bigint, copy: Partial<PermissionInfo>): PermissionInfo {
@@ -663,7 +709,7 @@ export function permissionNames(bits: bigint): string[] {
   for (let i = 0n; bits > 0n && bits >> i !== 0n; i++) {
     const bit = 1n << i;
     if ((bits & bit) === 0n) continue;
-    names.push(ROLE_ROWS.find((p) => p.bit === bit)?.label ?? `Unknown permission (bit ${i})`);
+    names.push(BIT_NAMES.get(bit) ?? `Unknown permission (bit ${i})`);
   }
   return names;
 }

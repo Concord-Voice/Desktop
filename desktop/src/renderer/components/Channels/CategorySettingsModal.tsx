@@ -5,8 +5,11 @@ import {
   usePermissionStore,
   ChannelOverride,
   NO_PERMISSION_WRITES,
+  overrideScopeKey,
+  type OverrideScope,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
+import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import { ChannelGroup } from '../../types/chat';
 import { categoryCatalog, overridableMask } from '../../utils/policy/permissions';
 import './CategorySettingsModal.css';
@@ -32,7 +35,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   const channelOverrides = usePermissionStore((s) => s.channelOverrides);
   const members = useMemberStore((s) => s.members);
 
-  const storeKey = `category:${category.id}`;
+  const scope: OverrideScope = { kind: 'category', id: category.id };
+  const storeKey = overrideScopeKey(scope);
   const overrides: ChannelOverride[] = channelOverrides[storeKey] ?? [];
   // Survives a close and reopen, unlike the panel's own write lock (#3406
   // review, round 6).
@@ -43,6 +47,16 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   // The server's advertised catalog, else the pinned fallback (#326 spec D2).
   const advertised = usePermissionStore((s) => s.overrideCatalog[storeKey]);
   const catalog = useMemo(() => categoryCatalog(advertised), [advertised]);
+  // A category reaches voice channels, so it offers the "any rank" sub-toggles
+  // when its list GET advertised them.
+  const anyRankEnabled = usePermissionStore(
+    (s) => s.overrideCapabilities[storeKey]?.voiceAnyRank === true
+  );
+  // Only the Owner or an Administrator may change those bits (Security#71).
+  const anyRankEditable = useAnyRankEditable(serverId);
+  // A category has no cached channel permissions: the escalation inference
+  // reads the viewer's server permissions (spec D8).
+  const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
 
   useEffect(() => {
     if (isOpen) {
@@ -73,6 +87,10 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         onDelete={handleDelete}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.category_upsert"
+        anyRankEnabled={anyRankEnabled}
+        anyRankEditable={anyRankEditable}
+        viewerPermissions={serverPerms}
+        scope={scope}
       />
     </Modal>
   );

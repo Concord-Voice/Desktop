@@ -25,6 +25,8 @@ export interface ServerMember {
 
 interface MemberState {
   members: ServerMember[];
+  /** The server `members` was loaded for; null until a load lands. */
+  membersServerId: string | null;
   onlineUserIds: Set<string>;
   userStatuses: Map<string, PresenceStatus>;
   lastSeenByUser: Map<string, number>;
@@ -60,6 +62,7 @@ export const useMemberStore = wrapStore(
     devtools(
       (set, get) => ({
         members: [],
+        membersServerId: null,
         onlineUserIds: new Set<string>(),
         userStatuses: new Map<string, PresenceStatus>(),
         lastSeenByUser: new Map<string, number>(),
@@ -89,7 +92,12 @@ export const useMemberStore = wrapStore(
               }
             }
 
-            set({ members, isLoading: false, lastSeenByUser: lastSeenMap });
+            set({
+              members,
+              membersServerId: serverId,
+              isLoading: false,
+              lastSeenByUser: lastSeenMap,
+            });
           } catch (error) {
             set({
               error: error instanceof Error ? error.message : 'Failed to load members',
@@ -209,6 +217,7 @@ export const useMemberStore = wrapStore(
           // Preserve presence state — it's global, not tied to a specific server's member list
           set({
             members: [],
+            membersServerId: null,
             isLoading: false,
             error: null,
           });

@@ -8,8 +8,13 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { AlertCircle, Lock, Trash2 } from 'lucide-react';
-import PermissionGrid from './PermissionGrid';
-import { describeOverrideRefusal, type OverrideRefusal } from './overrideRefusal';
+import PermissionGrid, { type InheritedState } from './PermissionGrid';
+import {
+  describeOverrideRefusal,
+  type OverrideRefusal,
+  type OverrideSaveContext,
+} from './overrideRefusal';
+import { ANY_RANK_ADMIN_COPY, ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from './anyRankRefusal';
 import DangerousActionStepUpDialog from '../Auth/DangerousActionStepUpDialog';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import { focusTargetIn } from '../ui/focusTarget';
@@ -18,6 +23,11 @@ import {
   UpsertOverrideRequest,
   NO_PERMISSION_WRITES,
   WRITE_UNKNOWN,
+  effectivePermissionsKey,
+  overrideScopeKey,
+  usePermissionStore,
+  type EffectivePermissions,
+  type OverrideScope,
   type PermissionWriteOutcome,
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
@@ -32,6 +42,7 @@ import {
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import {
   ADMINISTRATOR,
+  ANY_RANK_PERMISSIONS,
   countBits,
   parseExactPermissions,
   parsePermissions,
@@ -84,6 +95,32 @@ interface OverridePanelProps {
    * is locked. Undefined for a server-scope manager, who has no such limit.
    */
   rankCeiling?: number;
+  /**
+   * The scope's list GET advertised `voice_any_rank`, and it is a voice channel
+   * or a category: the Mute, Deafen and Move rows offer their "any rank"
+   * sub-toggle (voice-any-rank spec §3.1).
+   */
+  anyRankEnabled?: boolean;
+  /**
+   * The viewer is the server's Owner or an Administrator, the only ones who may
+   * change the "any rank" bits (Security#71). Otherwise the sub-toggles show
+   * their stored state, disabled, and an override that carries one of those
+   * bits cannot be removed here.
+   */
+  anyRankEditable?: boolean;
+  /**
+   * The viewer's own permissions here: the channel's when cached, else the
+   * server's. Lets an escalation refusal mark the rows it was about (spec D8);
+   * undefined when unknown.
+   */
+  viewerPermissions?: bigint;
+  /**
+   * The channel or category these overrides belong to. With its list GET's
+   * `effective_permissions`, each row's inherited line reads the selected
+   * target's value from the server (voice-any-rank spec §3.2); absent, every
+   * row says the value is unavailable.
+   */
+  scope?: OverrideScope;
 }
 
 type TargetType = 'role' | 'user';
@@ -124,6 +161,8 @@ interface WriteError {
 interface PendingStepUp extends PermissionWriteStepUpSeed {
   request: UpsertOverrideRequest;
   key: string;
+  /** Chosen from the frozen request, so it names what the re-send grants. */
+  intro: string;
 }
 
 const keyOf = (ref: TargetRef): string => `${ref.type}:${ref.id}`;
@@ -139,8 +178,37 @@ const UNREADABLE_MASK_MESSAGE =
 const LOCKED_MESSAGE =
   "This role is ranked at or above yours, so you can't change its overrides here.";
 
+const OVERRIDES_IGNORED_MESSAGE =
+  'Owners and Administrators are not affected by channel overrides.';
+
+const INHERITED_UNAVAILABLE: InheritedState = { status: 'unavailable' };
+
+/**
+ * The grid's inherited input from the server's answer (spec §3.2), never from a
+ * client-side fold of roles and overrides. Undefined when overrides do not
+ * apply to the target: the pane says so once instead of on every row.
+ */
+function inheritedFrom(effective: EffectivePermissions | undefined): InheritedState | undefined {
+  if (effective?.status !== 'ok') return INHERITED_UNAVAILABLE;
+  if (effective.overridesIgnored) return undefined;
+  return { status: 'known', without: effective.without };
+}
+
 const STEP_UP_INTRO = 'This server asks you to verify before you change permission overrides.';
 const describeUpsertFailure = describeFailureWith("Couldn't save this override.");
+
+/**
+ * The step-up intro for a save that newly grants `granted` (spec D6): the
+ * any-rank sentence only when an any-rank bit is all the gate can be asking
+ * about. A broader grant keeps the general sentence.
+ */
+function stepUpIntroFor(granted: bigint): string {
+  return grantsAnyRankOnly(granted) ? ANY_RANK_STEP_UP_INTRO : STEP_UP_INTRO;
+}
+
+/** A refusal that named bits or inferred them marks rows: the first invalid control in the pane. */
+const FIRST_INVALID_CONTROL =
+  '[aria-invalid="true"] [role="radio"][tabindex="0"], [role="switch"][aria-invalid="true"]';
 
 /** Below this width the rail gives way to a top switcher (spec §6). */
 const NARROW_QUERY = '(max-width: 720px)';
@@ -251,6 +319,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   writesInFlight = NO_PERMISSION_WRITES,
   stepUpPurpose,
   rankCeiling,
+  anyRankEnabled = false,
+  anyRankEditable = false,
+  viewerPermissions,
+  scope,
 }) => {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -302,6 +374,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   };
   const switcherId = useId();
   const discardPromptId = useId();
+  const removeLockedNoteId = useId();
   const narrow = useSyncExternalStore(subscribeNarrow, isNarrowWindow);
 
   useEffect(() => {
@@ -334,9 +407,16 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   // Spec D7: bits outside the catalog are removed on save, except an
   // Administrator deny. Removing that one could free a bit-62 allow elsewhere
   // on an older server and make the member a channel superuser (SH#452 D-P1).
-  const sentAllow = draftAllow & acceptedMask;
-  const sentDeny = (draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR);
-  const staleBits = (sourceAllow | sourceDeny) & ~acceptedMask;
+  // An "any rank" allow is never removed either: it goes back exactly as
+  // loaded, because only the Owner or an Administrator may change it
+  // (Security#71, D18). Not removed, it is not stale. The flag never goes in
+  // deny, so an "any rank" deny is stale whatever the catalog says.
+  const sentAllow = (draftAllow & acceptedMask) | (draftAllow & ANY_RANK_PERMISSIONS);
+  const sentDeny =
+    ((draftDeny & acceptedMask) | (draftDeny & ADMINISTRATOR)) & ~ANY_RANK_PERMISSIONS;
+  const staleBits =
+    (sourceAllow & ~acceptedMask & ~ANY_RANK_PERMISSIONS) |
+    (sourceDeny & (~acceptedMask | ANY_RANK_PERMISSIONS));
   const keptAdministratorDeny = sourceDeny & ADMINISTRATOR & ~acceptedMask;
   const keepsAdministratorDeny = keptAdministratorDeny !== 0n;
   // A kept Administrator deny is stale too, but a save does not remove it.
@@ -344,13 +424,55 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
   const willStrip = sentAllow !== draftAllow || sentDeny !== draftDeny;
   const isNew = selected !== null && source === null;
   const canSave = selected !== null && !selected.locked && readable && (dirty || willStrip);
+  // Removing a set "any rank" bit, in effect or not, is the Owner's or an
+  // Administrator's change to make (Security#71).
+  const removeLocked =
+    !anyRankEditable &&
+    source !== null &&
+    ((sourceAllow | sourceDeny) & ANY_RANK_PERMISSIONS) !== 0n;
 
-  // A refusal that named bits marks their rows; focus the first (spec §7).
+  // The inherited line (spec §3.2): the selected target's value without its
+  // override, read from the server when the scope's list GET advertised the read.
+  // Keyed on the scope's fields rather than its identity, so a host may build it
+  // inline.
+  const scopeKind = scope?.kind;
+  const scopeId = scope?.id;
+  const readsEffective = usePermissionStore(
+    (s) =>
+      scope !== undefined &&
+      s.overrideCapabilities[overrideScopeKey(scope)]?.effectivePermissions === true
+  );
+  const effective = usePermissionStore((s) =>
+    readsEffective && scope !== undefined && selected !== null
+      ? s.effectivePermissions[effectivePermissionsKey(scope, selected)]
+      : undefined
+  );
+  const fetchEffectivePermissions = usePermissionStore((s) => s.fetchEffectivePermissions);
+  const inherited = inheritedFrom(effective);
+  const overridesIgnored = effective?.status === 'ok' && effective.overridesIgnored;
+
+  const refreshInherited = useCallback(
+    (target: TargetRef) => {
+      if (!readsEffective || scopeKind === undefined || scopeId === undefined) return;
+      void fetchEffectivePermissions({ kind: scopeKind, id: scopeId }, target);
+    },
+    [readsEffective, scopeKind, scopeId, fetchEffectivePermissions]
+  );
+
+  // On select and switch, an unsaved target included, and once the capability
+  // is known. A re-read keeps the previous answer until it settles.
+  const selectedType = selected?.type;
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (selectedType === undefined || selectedId === undefined) return;
+    refreshInherited({ type: selectedType, id: selectedId });
+  }, [selectedType, selectedId, refreshInherited]);
+
+  // A refusal that named bits marks their rows; focus the first (spec §7), a
+  // parent's radio or a shown "any rank" switch, in document order (D4).
   useEffect(() => {
     if (!writeError?.refusal.invalidBits) return;
-    paneRef.current
-      ?.querySelector<HTMLElement>('[aria-invalid="true"] [role="radio"][tabindex="0"]')
-      ?.focus();
+    paneRef.current?.querySelector<HTMLElement>(FIRST_INVALID_CONTROL)?.focus();
   }, [writeError]);
 
   useEffect(() => {
@@ -476,11 +598,18 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     setWriteError(null);
     setIsSaving(true);
     setSavesInFlight((n) => n + 1);
+    // Exact decimal strings, never numbers (#3406): bit 62 is past 2^53.
     const request: UpsertOverrideRequest = {
       target_type: target.type,
       target_id: target.id,
       allow: sentAllow.toString(),
       deny: sentDeny.toString(),
+    };
+    // What this save newly grants, against the stored override; a new one
+    // grants its whole allow. Frozen with the request it describes.
+    const saveContext: OverrideSaveContext = {
+      newlyGranted: sentAllow & ~sourceAllow,
+      viewerPermissions,
     };
     const outcome = await attemptUpsert(request);
     // Stale write (#3406): a switch, discard or newer save since it started.
@@ -488,11 +617,18 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     const seed = stepUpSeedOf(outcome);
     if (current && seed !== null) {
       // Not over: the dialog re-sends this request, and the lock holds until it ends.
-      setStepUp({ request, ...seed, key: target.key });
+      setStepUp({
+        request,
+        ...seed,
+        key: target.key,
+        intro: stepUpIntroFor(saveContext.newlyGranted),
+      });
       return;
     }
     // Settled, current or not: this request can no longer commit.
     if (mountedRef.current) setSavesInFlight((n) => n - 1);
+    // A landed write refreshes its target's line, even if the editor moved on.
+    if (mountedRef.current && outcome.ok) refreshInherited(target);
     if (!current) return;
     setIsSaving(false);
     if (outcome.ok) {
@@ -502,7 +638,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
       clearEditFor(target.key);
       return;
     }
-    setWriteError({ site: 'save', refusal: describeOverrideRefusal(outcome, 'save') });
+    setWriteError({
+      site: 'save',
+      refusal: describeOverrideRefusal(outcome, 'save', saveContext),
+    });
   };
 
   const handleDelete = async (target: Target) => {
@@ -540,10 +679,11 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
   const handleStepUpSuccess = useCallback(() => {
     if (stepUp === null) return;
-    const { key } = stepUp;
+    const { key, request } = stepUp;
     endStepUp();
     setEdit((prev) => (prev?.key === key ? null : prev));
-  }, [stepUp, endStepUp]);
+    refreshInherited({ type: request.target_type, id: request.target_id });
+  }, [stepUp, endStepUp, refreshInherited]);
 
   const resendUpsert = async (
     mfaCode: string | undefined,
@@ -779,6 +919,16 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
 
       {target.locked && <p className="override-locked-note">{LOCKED_MESSAGE}</p>}
 
+      {!disabled && !target.locked && removeLocked && (
+        <p className="override-locked-note" id={removeLockedNoteId}>
+          {ANY_RANK_ADMIN_COPY.delete}
+        </p>
+      )}
+
+      {readable && overridesIgnored && (
+        <p className="override-inherited-note">{OVERRIDES_IGNORED_MESSAGE}</p>
+      )}
+
       {readable ? (
         <PermissionGrid
           value={draftAllow}
@@ -789,6 +939,9 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
           categories={catalog}
           disabled={disabled || target.locked || isUpsertPending}
           invalidBits={writeError?.refusal.invalidBits}
+          anyRankEnabled={anyRankEnabled}
+          anyRankEditable={anyRankEditable}
+          inherited={inherited}
         />
       ) : (
         <output className="override-error">
@@ -826,8 +979,13 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
             <button
               type="button"
               className="override-remove-btn"
-              onClick={() => handleDelete(target)}
+              // Locked by "any rank", it stays focusable and names why (Security#71).
+              onClick={() => {
+                if (!removeLocked) void handleDelete(target);
+              }}
               disabled={locked || isUpsertPending || deletingIds.has(target.override.id)}
+              aria-disabled={removeLocked || undefined}
+              aria-describedby={removeLocked ? removeLockedNoteId : undefined}
             >
               <Trash2 size={14} aria-hidden="true" />
               {`Remove overrides for ${target.name}`}
@@ -879,7 +1037,7 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
         purpose={stepUpPurpose}
         seed={stepUp?.refusal}
         capture={stepUp?.context}
-        intro={STEP_UP_INTRO}
+        intro={stepUp?.intro ?? STEP_UP_INTRO}
         primaryLabel="Save"
         busyLabel="Saving..."
         send={resendUpsert}
