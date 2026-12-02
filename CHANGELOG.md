@@ -39,6 +39,7 @@ Settings › About & Updates now shows the Contributor License Agreement and the
 ### Fixed
 
 - **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
+- **Security:** Updated the bundled WebSocket library (ws 8.23) to close a memory-exhaustion advisory, and updated build tooling dependencies (cross-spawn, minimatch, tar) for their security advisories.
 
 ## [0.4.1] - 2026-11-30
 
