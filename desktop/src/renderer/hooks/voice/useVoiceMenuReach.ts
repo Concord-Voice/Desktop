@@ -50,19 +50,20 @@ function targetVoiceChannelOf(serverId: string, targetId: string): string | null
  * The target's highest role position, known only when `memberStore` holds this
  * server's members (spec D11): another server's list would rank the wrong member.
  * A member always holds the default role, which the server keeps at position 0,
- * so an empty role list ranks at 0. A role reorder refreshes the server's roles
- * but not the member list, so each role's position comes from the server's roles
- * when they hold it; the position in the member list is the fallback.
+ * so an empty role list ranks at 0. A role reorder or delete refreshes the
+ * server's roles but not the member list. So once the server's roles are loaded,
+ * each role's position comes from them, and a role they do not hold (deleted)
+ * does not count. Before they load, the member list's positions are used.
  */
 function targetMaxPositionOf(serverId: string, targetId: string): number | null {
   const { membersServerId, members } = useMemberStore.getState();
   if (membersServerId !== serverId) return null;
   const member = members.find((m) => m.user_id === targetId);
   if (!member) return null;
-  const roles = usePermissionStore.getState().serverRoles[serverId] ?? [];
-  const positionOf = new Map(roles.map((r) => [r.id, r.position]));
+  const roles = usePermissionStore.getState().serverRoles[serverId];
+  const positionOf = roles && new Map(roles.map((r) => [r.id, r.position]));
   return member.roles.reduce(
-    (max, role) => Math.max(max, positionOf.get(role.role_id) ?? role.position),
+    (max, role) => Math.max(max, positionOf ? (positionOf.get(role.role_id) ?? 0) : role.position),
     0
   );
 }
