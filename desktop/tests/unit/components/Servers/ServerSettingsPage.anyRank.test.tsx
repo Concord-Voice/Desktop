@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { render, screen, userEvent, waitFor, within } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -145,7 +145,6 @@ async function openRole(name = 'Moderator') {
 const sw = (name: string) => screen.getByRole('switch', { name });
 const toggle = (name: string) => userEvent.click(sw(name));
 const saveRole = () => userEvent.click(screen.getByRole('button', { name: 'Save Role' }));
-const dialog = () => screen.getByRole('dialog', { name: DIALOG_TITLE });
 const markedSwitches = () => document.querySelectorAll('[role="switch"][aria-invalid="true"]');
 
 import RoleEditorPanel from '@/renderer/components/Servers/RoleEditorPanel';
