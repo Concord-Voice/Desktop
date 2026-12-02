@@ -88,24 +88,33 @@ const ContextMenuRoot: React.FC<ContextMenuProps> = ({ position, onClose, childr
   // Sized from `offsetWidth`/`offsetHeight`, the layout box, not
   // `getBoundingClientRect()`: the `ctxMenuIn` entrance animation starts at
   // `scale(0.92)`, so a rect read on mount under-measures the menu by 8 %.
+  //
+  // Placed again when the menu's size changes: a menu can gain items after it
+  // opens (the channel menu adds Edit and Permissions once the channel's
+  // permissions load), and those must not land below the viewport. Each pass
+  // starts from the click position and the natural height, so it never builds
+  // on an earlier pass's writes.
   useEffect(() => {
     const el = menuRef.current;
     if (!el) return;
-    const width = el.offsetWidth;
-    const height = el.offsetHeight;
-    const viewportHeight = globalThis.innerHeight;
-    const viewportWidth = globalThis.innerWidth;
+    const place = () => {
+      el.style.maxHeight = '';
+      el.style.overflowY = '';
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      const viewportHeight = globalThis.innerHeight;
+      const viewportWidth = globalThis.innerWidth;
 
-    const flippedTop = position.y + height > viewportHeight ? position.y - height : position.y;
-    const flippedLeft = position.x + width > viewportWidth ? position.x - width : position.x;
-    const top = clampToViewport(flippedTop, height, viewportHeight);
-    const left = clampToViewport(flippedLeft, width, viewportWidth);
-
-    // Written only when it differs from the rendered position, so a menu that
-    // already fits is left exactly where React put it.
-    if (top !== position.y) el.style.top = `${top}px`;
-    if (left !== position.x) el.style.left = `${left}px`;
-    fitToViewport(el, height, viewportHeight);
+      const flippedTop = position.y + height > viewportHeight ? position.y - height : position.y;
+      const flippedLeft = position.x + width > viewportWidth ? position.x - width : position.x;
+      el.style.top = `${clampToViewport(flippedTop, height, viewportHeight)}px`;
+      el.style.left = `${clampToViewport(flippedLeft, width, viewportWidth)}px`;
+      fitToViewport(el, height, viewportHeight);
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [position]);
 
   // Portaled like Modal: rendered in place, a menu opened from the member list or a
