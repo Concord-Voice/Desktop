@@ -315,5 +315,54 @@ describe('ChannelList reorder refusals', () => {
       expect(fetchChannels).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('alert')).toBeInTheDocument();
     });
+
+    // The list stays mounted across servers and accounts (MainView renders it with no key).
+    const oneDrop = async (saves: unknown[], count: number) => {
+      dropAlphaOnBeta();
+      await waitFor(() => expect(saves).toHaveLength(count));
+    };
+
+    it('re-reads a refused save at once while another server’s save is still in flight', async () => {
+      // Mutation: one in-flight count for every server, so server-1's save holds back server-2's re-read.
+      const saves = holdSaves();
+      renderList();
+      await oneDrop(saves, 1);
+      act(() => seedList('server-2'));
+      fetchChannels.mockClear();
+      await oneDrop(saves, 2);
+      await settle(saves[1], reply(false, { error: 'Forbidden' }));
+      expect(fetchChannels).toHaveBeenCalledWith('server-2');
+      await settle(saves[0], reply(false, { error: 'Forbidden' }));
+      expect(fetchChannels).not.toHaveBeenCalledWith('server-1');
+    });
+
+    it('re-reads nothing after a success when the failure belonged to another server', async () => {
+      // Mutation: one pending re-read flag for every server, so server-1's failure re-reads server-2.
+      const saves = holdSaves();
+      renderList();
+      await oneDrop(saves, 1);
+      act(() => seedList('server-2'));
+      await settle(saves[0], reply(false, { error: 'Forbidden' }));
+      fetchChannels.mockClear();
+      await oneDrop(saves, 2);
+      await settle(saves[1], reply(true));
+      expect(fetchChannels).not.toHaveBeenCalled();
+    });
+
+    it('re-reads a refused save at once while the previous account’s save is still in flight', async () => {
+      // Mutation: the bookkeeping is keyed on the server alone, not the account too.
+      const saves = holdSaves();
+      renderList();
+      await oneDrop(saves, 1);
+      act(() => {
+        useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+      });
+      fetchChannels.mockClear();
+      await oneDrop(saves, 2);
+      await settle(saves[1], reply(false, { error: 'Forbidden' }));
+      expect(fetchChannels).toHaveBeenCalledTimes(1);
+      await settle(saves[0], reply(false, { error: 'Forbidden' }));
+      expect(fetchChannels).toHaveBeenCalledTimes(1);
+    });
   });
 });

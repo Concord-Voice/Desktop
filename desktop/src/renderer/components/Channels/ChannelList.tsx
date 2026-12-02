@@ -363,10 +363,14 @@ const ChannelList: React.FC<ChannelListProps> = ({
   // Reset during render, keyed on the server the refusal carries, not in an effect.
   if (moveRefusal !== null && moveRefusal.serverId !== activeServerId) setMoveRefusal(null);
   // Overlapping drops: only the latest save may show the notice or re-read. A
-  // superseded save that failed leaves its re-read to the latest one.
-  const dropSeqRef = useRef(0);
-  const rereadPendingRef = useRef(false);
-  const savesInFlightRef = useRef(0);
+  // superseded save that failed leaves its re-read to the latest one. The
+  // bookkeeping is kept per account and server, because MainView keeps this
+  // component mounted across both: a save left over from another server or
+  // account must not hold back or claim this one's re-read.
+  // ponytail: one small entry per server visited; never pruned.
+  const reorderSavesRef = useRef(
+    new Map<string, { seq: number; inFlight: number; rereadPending: boolean }>()
+  );
   const listRef = useRef<HTMLElement | null>(null);
   // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- stable ref; rename to the *Ref-suffix convention deferred to avoid churning untested handler lines in this low-coverage component (new-code coverage gate). Cosmetic rule suppressed per internal-reference conventions.
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -730,9 +734,15 @@ const ChannelList: React.FC<ChannelListProps> = ({
    */
   const saveChannelOrder = useCallback(
     async (serverId: string, updates: ChannelUpdate[]) => {
-      const seq = ++dropSeqRef.current;
-      savesInFlightRef.current += 1;
       const lifecycle = captureAuthLifecycle();
+      const key = `${lifecycle.authGeneration}:${serverId}`;
+      let saves = reorderSavesRef.current.get(key);
+      if (!saves) {
+        saves = { seq: 0, inFlight: 0, rereadPending: false };
+        reorderSavesRef.current.set(key, saves);
+      }
+      const seq = ++saves.seq;
+      saves.inFlight += 1;
       const stillHere = () =>
         isSameAuthLifecycle(lifecycle) && useServerStore.getState().activeServerId === serverId;
       let failed = false;
@@ -751,16 +761,16 @@ const ChannelList: React.FC<ChannelListProps> = ({
       } catch {
         failed = true;
       }
-      savesInFlightRef.current -= 1;
-      if (failed) rereadPendingRef.current = true;
+      saves.inFlight -= 1;
+      if (failed) saves.rereadPending = true;
       if (!stillHere()) return;
       // Only the latest drop explains itself; an older refusal must not undo its notice.
-      if (refusal !== null && seq === dropSeqRef.current) {
+      if (refusal !== null && seq === saves.seq) {
         setMoveRefusal({ serverId, message: refusal.message });
       }
       // Whichever save settles last re-reads once, so no failure waits for the next drop.
-      if (savesInFlightRef.current > 0 || !rereadPendingRef.current) return;
-      rereadPendingRef.current = false;
+      if (saves.inFlight > 0 || !saves.rereadPending) return;
+      saves.rereadPending = false;
       fetchChannels(serverId);
     },
     [fetchChannels]
