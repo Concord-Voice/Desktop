@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 // Mock side-effecting services so the hook mounts cleanly (mirrors the
@@ -251,5 +252,51 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
 
     expect(ws.handlers.get('role_created')).toBeUndefined();
     expect(ws.handlers.get('role_deleted')).toBeUndefined();
+  });
+});
+
+describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)', () => {
+  // The voice menus compare the viewer's rank (`max_role_position` from the
+  // roles GET) with a target's, so the viewer's own role change must refetch.
+  const SELF = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const OTHER = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+  beforeEach(() => {
+    useUserStore.setState({ user: { id: SELF } as never });
+  });
+
+  it.each(['role_assigned', 'role_unassigned'])(
+    '%s naming the viewer refetches that server’s roles',
+    async (type) => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, type, { server_id: OTHER_SERVER, user_id: SELF, role_id: ROLE_A });
+
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
+    }
+  );
+
+  it.each(['role_assigned', 'role_unassigned'])(
+    '%s naming another member makes no request',
+    async (type) => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, type, { server_id: ACTIVE_SERVER, user_id: OTHER, role_id: ROLE_A });
+
+      expect(apiFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('unregisters both handlers on unmount', () => {
+    const ws = createMockWsService();
+    const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+
+    unmount();
+
+    expect(ws.handlers.get('role_assigned')).toBeUndefined();
+    expect(ws.handlers.get('role_unassigned')).toBeUndefined();
   });
 });

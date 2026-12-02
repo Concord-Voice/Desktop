@@ -1745,9 +1745,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // still be created between the last event and the Apply click. The Apply
     // path therefore reconciles before it builds (see RoleHierarchyList).
     //
-    // The other three role events (`role_updated`, `role_assigned`,
-    // `role_unassigned`) stay schema-only: they change a role's attributes or a
-    // member's grants, not the set of roles the band is drawn from.
+    // `role_updated` stays schema-only: it changes a role's attributes, not the
+    // set of roles the band is drawn from. `role_assigned` and `role_unassigned`
+    // refetch only when they name the viewer, whose rank (`max_role_position`)
+    // the voice menus compare against a target's (Security#71).
     const unsubRoleCreated = wsService.on('role_created', (msg) => {
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
@@ -1755,6 +1756,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
+
+    const refetchOwnRank = (data: { server_id: string; user_id: string }) => {
+      if (data.user_id !== useUserStore.getState().user?.id) return;
+      void usePermissionStore.getState().fetchRoles(data.server_id);
+    };
+    const unsubRoleAssigned = wsService.on('role_assigned', (msg) => refetchOwnRank(msg.data));
+    const unsubRoleUnassigned = wsService.on('role_unassigned', (msg) => refetchOwnRank(msg.data));
 
     // Permission-change events (#3456). The payloads carry no direction and no
     // permission data: they only say "re-read", and the schedule (jitter, drop
@@ -2739,6 +2747,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubRolesReordered();
       unsubRoleCreated();
       unsubRoleDeleted();
+      unsubRoleAssigned();
+      unsubRoleUnassigned();
       unsubServerPermissionsChanged();
       unsubPermissionsChanged();
       permissionRefresh.dispose();
