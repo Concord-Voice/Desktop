@@ -38,7 +38,7 @@ Settings › About & Updates now shows the Contributor License Agreement and the
 
 ### Changed
 
-- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, names Settings → Account → Danger Zone → Erase account as the way to erase an account. The privacy rights request form remains for mobile-only users and anyone who cannot sign in.
+- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, explains in-app erasure under Settings → Account → Danger Zone → Erase account. The privacy rights request form remains available whenever in-app erasure is unavailable.
 
 ### Fixed
 
