@@ -2,9 +2,9 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** November 30, 2026
+**Last Updated:** December 2, 2026
 
-**Version:** 1.0
+**Version:** 1.1
 
 ---
 
@@ -1059,7 +1059,13 @@ your account or terminate your account, you can:
 
 - Log into the application, select **Settings → Account**, and update
   your user account.
-- Ask us to delete your account by submitting our privacy rights request
+- Erase your account in the desktop application under
+  **Settings → Account → Danger Zone → Erase account**. We ask for your
+  password, and for your two-factor code if you have turned one on,
+  before the account is erased. If your email address is not yet
+  verified, we first send a confirmation link to it.
+- If you use only the mobile application, or you cannot sign in, ask us
+  to delete your account by submitting our privacy rights request
   form at [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e),
   or by using the contact details in
   [Section 20](#20-how-can-you-contact-us-about-this-notice). We verify
@@ -1480,7 +1486,8 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 **Document control**
 
-- **Version:** 1.0
+- **Version:** 1.1
 - **Effective Date:** November 30, 2026
+- **Last Updated:** December 2, 2026
 - **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
-- **Approval date:** November 30, 2026
+- **Approval date:** December 2, 2026

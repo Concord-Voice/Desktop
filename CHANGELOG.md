@@ -29,12 +29,16 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
+Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type. The Privacy Policy, version 1.1, explains how to erase your account in the app.
 
 ### Added
 
 - **Settings:** About & Updates › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
 - **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
+
+### Changed
+
+- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, names Settings → Account → Danger Zone → Erase account as the way to erase an account. The privacy rights request form remains for mobile-only users and anyone who cannot sign in.
 
 ### Fixed
 
