@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -289,6 +290,40 @@ describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)
       expect(apiFetch).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['role_assigned', 'role_unassigned'])(
+    '%s for any member refetches the member list of the server in view',
+    async (type) => {
+      // The voice menus rank a target from `member.roles`.
+      useMemberStore.setState({ membersServerId: ACTIVE_SERVER });
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, type, { server_id: ACTIVE_SERVER, user_id: OTHER, role_id: ROLE_A });
+
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/members`);
+    }
+  );
+
+  it('leaves a member list alone when it is another server’s, or that server is not in view', async () => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    useMemberStore.setState({ membersServerId: OTHER_SERVER });
+    await dispatchEvent(ws, 'role_assigned', {
+      server_id: ACTIVE_SERVER,
+      user_id: OTHER,
+      role_id: ROLE_A,
+    });
+    await dispatchEvent(ws, 'role_assigned', {
+      server_id: OTHER_SERVER,
+      user_id: OTHER,
+      role_id: ROLE_A,
+    });
+
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
 
   it('unregisters both handlers on unmount', () => {
     const ws = createMockWsService();
