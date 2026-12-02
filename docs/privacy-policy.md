@@ -1061,8 +1061,8 @@ your account or terminate your account, you can:
   your user account.
 - Erase your account in the desktop application under
   **Settings → Account → Danger Zone → Erase account**. We ask for your
-  password, and for your two-factor code if you have turned one on,
-  before the account is erased. If your email address is not yet
+  password, and for your authenticator app code, security key or passkey
+  if you have set one up, before the account is erased. If your email address is not yet
   verified, we first send a confirmation link to it.
 - If you use only the mobile application, or you cannot sign in, ask us
   to delete your account by submitting our privacy rights request
