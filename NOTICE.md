@@ -3,7 +3,7 @@
 **Document version:** 1.0
 **Effective date:** November 30, 2026
 **Applies to:** Concord Voice Desktop releases built on or after November 30, 2026, until superseded
-**Dependency inventory generated:** 2026-11-30
+**Dependency inventory generated:** 2026-12-02
 **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
 **Concord Voice License:** [Concord Voice Source License 1.1 (CVSL 1.1)](./LICENSE) → AGPL-3.0-or-later on 2030-02-15
 
@@ -360,7 +360,7 @@ bundle (desktop):
 | vfile | 6.0.3 | MIT | https://github.com/vfile/vfile |
 | which-module | 2.0.1 | ISC | https://github.com/nexdrew/which-module |
 | wrap-ansi | 6.2.0 | MIT | https://github.com/chalk/wrap-ansi |
-| ws | 8.21.3 | MIT | https://github.com/websockets/ws |
+| ws | 8.23.1 | MIT | https://github.com/websockets/ws |
 | xmlhttprequest-ssl | 2.1.2 | MIT | https://github.com/mjwwit/node-XMLHttpRequest |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |

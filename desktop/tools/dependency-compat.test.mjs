@@ -33,7 +33,7 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
   for (const [location, entry] of Object.entries(lock.packages)) {
     if (!location.includes('node_modules/')) continue;
     const identity = entry.name || location.split('node_modules/').at(-1);
-    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.3'), location);
+    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.7'), location);
     if (identity === 'glob') assert.ok(semver.gte(entry.version, '14.0.3'), location);
     const adapter =
       identity === '@concordvoice/glob-compat' || identity === '@concordvoice/minimatch-compat';
@@ -60,10 +60,10 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
       if (legacy) legacyEdges++;
       else {
         modernEdges++;
-        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.3' : '11.0.3'));
+        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.3' : '11.0.7'));
       }
     }
-    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.3'), location);
+    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.7'), location);
     if (actual.name === 'glob') assert.ok(semver.gte(actual.version, '14.0.3'), location);
     if (
       actual.name === '@concordvoice/glob-compat' ||
