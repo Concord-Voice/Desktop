@@ -402,6 +402,33 @@ describe('a typed refusal of a role save (spec §3.3)', () => {
     await waitFor(() => expect(sw('Move any rank')).toHaveFocus());
   });
 
+  // Mutant: the dialog's re-send skips `describeRoleRefusal`, so it shows the
+  // server's text and marks nothing.
+  it('words an admin-only 403 on the verified re-send, and marks the switch when the dialog closes', async () => {
+    await openAndGrantAnyRank(VIEWER_BASE | MOVE_MEMBERS);
+    stubGatedWrite({
+      method: 'patch',
+      url: ROLE_URL,
+      first: MFA_REQUIRED,
+      retries: [{ status: 403, body: ADMIN_BODY }],
+    });
+    await openRole();
+    await toggle('Move any rank');
+    await saveRole();
+    const open = await screen.findByRole('dialog', { name: DIALOG_TITLE });
+    await userEvent.type(within(open).getByLabelText(CODE_LABEL), FIXTURE_OTP);
+    await userEvent.click(within(open).getByRole('button', { name: 'Save Role' }));
+
+    expect(await within(open).findByText(ADMIN_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(ADMIN_SERVER_TEXT)).not.toBeInTheDocument();
+    expect(markedSwitches()).toHaveLength(0);
+
+    await userEvent.click(within(open).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(sw('Move any rank')).toHaveAttribute('aria-invalid', 'true'));
+    expect(markedSwitches()).toHaveLength(1);
+  });
+
   // Mutant: the marking is not tied to the viewer-less inference: it drops `& ~viewer`.
   it("marks the inferred rows of an escalation 403 with the viewer's server permissions", async () => {
     // The viewer holds Move Members but not "any rank".

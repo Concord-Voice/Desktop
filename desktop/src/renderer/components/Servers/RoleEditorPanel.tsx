@@ -174,6 +174,9 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   const [pending, setPending] = useState<PendingWrite | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RoleDeleteTarget | null>(null);
   const [refusalMark, setRefusalMark] = useState<RefusalMark | null>(null);
+  // The dialog's last re-send, when the server refused it with a typed refusal:
+  // its sentence for the dialog, and the rows to mark once the dialog closes.
+  const resendRefusalRef = useRef<{ message: string; mark: RefusalMark | null } | null>(null);
   const roleEmojiPickerRef = useRef<HTMLDivElement>(null);
   const permissionsRef = useRef<HTMLDivElement>(null);
 
@@ -267,10 +270,27 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     }
   };
 
-  const resend = async (mfaCode: string | undefined, context: WriteConfirmation['context']) =>
-    pending === null
-      ? ({ kind: 'aborted' } as const)
-      : sendResultOf(await pending.write.send({ mfaCode, context }));
+  // A re-send the server refuses for another reason than verification gets the
+  // same typed wording as a first send, from the same frozen write.
+  const resend = async (mfaCode: string | undefined, context: WriteConfirmation['context']) => {
+    if (pending === null) return { kind: 'aborted' } as const;
+    resendRefusalRef.current = null;
+    const { write } = pending;
+    const outcome = await write.send({ mfaCode, context });
+    const refusal = outcome.ok
+      ? null
+      : describeRoleRefusal(outcome, { newlyGranted: write.newlyGranted, viewerPermissions });
+    if (refusal !== null) {
+      resendRefusalRef.current = {
+        message: refusal.message,
+        mark:
+          write.roleId !== null && refusal.invalidBits !== 0n
+            ? { roleId: write.roleId, bits: refusal.invalidBits }
+            : null,
+      };
+    }
+    return sendResultOf(outcome);
+  };
 
   const handleSaveRole = async () => {
     if (!selectedRoleId) return;
@@ -317,7 +337,12 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     setSelectedRoleId(roleId);
   };
 
-  const endWrite = () => setPending(null);
+  const endWrite = () => {
+    const mark = resendRefusalRef.current?.mark ?? null;
+    resendRefusalRef.current = null;
+    setPending(null);
+    if (mark !== null) setRefusalMark(mark);
+  };
   const endDelete = useCallback(() => setDeleteTarget(null), []);
   const clearSelection = () => setSelectedRoleId(null);
 
@@ -543,7 +568,9 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
         primaryLabel={copy.primaryLabel}
         busyLabel={copy.busyLabel}
         send={resend}
-        describeFailure={copy.describeFailure}
+        describeFailure={(status, body) =>
+          resendRefusalRef.current?.message ?? copy.describeFailure(status, body)
+        }
         onSuccess={endWrite}
         onClose={endWrite}
         onSetUpVerification={() => {
