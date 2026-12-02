@@ -57,6 +57,10 @@ interface MemberState {
   clearMembers: () => void;
 }
 
+// The latest fetchMembers call, or a clear, owns the list: an older response
+// that lands later (another server, or before a clear) writes nothing.
+let membersRequestSeq = 0;
+
 export const useMemberStore = wrapStore(
   create<MemberState>()(
     devtools(
@@ -71,6 +75,7 @@ export const useMemberStore = wrapStore(
         error: null,
 
         fetchMembers: async (serverId: string) => {
+          const seq = ++membersRequestSeq;
           set({ isLoading: true, error: null });
 
           try {
@@ -82,6 +87,7 @@ export const useMemberStore = wrapStore(
             }
 
             const data = await response.json();
+            if (seq !== membersRequestSeq) return;
             const members = data.members || [];
 
             // Populate lastSeenByUser from API response
@@ -99,6 +105,7 @@ export const useMemberStore = wrapStore(
               lastSeenByUser: lastSeenMap,
             });
           } catch (error) {
+            if (seq !== membersRequestSeq) return;
             set({
               error: error instanceof Error ? error.message : 'Failed to load members',
               isLoading: false,
@@ -215,6 +222,7 @@ export const useMemberStore = wrapStore(
 
         clearMembers: () => {
           // Preserve presence state — it's global, not tied to a specific server's member list
+          membersRequestSeq += 1;
           set({
             members: [],
             membersServerId: null,

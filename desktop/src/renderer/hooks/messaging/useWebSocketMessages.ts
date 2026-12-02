@@ -85,6 +85,8 @@ type UpdateMessage = ReturnType<typeof useChatStore.getState>['updateMessage'];
 // Debounce timers for re-fetching voice participants after join/leave events.
 // Coalesces rapid bursts (e.g. 10 users joining) into a single API call.
 const voiceRefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Trailing wait before a role event refetches the member list (Security#71). */
+export const MEMBER_REFETCH_DEBOUNCE_MS = 500;
 
 /** TTS helper: speak message if it's in a voice-linked text channel and not from self */
 function speakIfVoiceLinked(text: string, channelId: string, senderId: string, senderName: string) {
@@ -1759,16 +1761,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
 
+    // A bulk role change sends one event per member, so the member list is
+    // refetched once, after the burst; the in-view check runs again then.
+    let memberRefetchTimer: ReturnType<typeof setTimeout> | undefined;
+    const membersInView = (serverId: string) =>
+      useMemberStore.getState().membersServerId === serverId &&
+      useServerStore.getState().activeServerId === serverId;
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
         void usePermissionStore.getState().fetchRoles(server_id);
       }
-      if (
-        useMemberStore.getState().membersServerId === server_id &&
-        useServerStore.getState().activeServerId === server_id
-      ) {
-        void useMemberStore.getState().fetchMembers(server_id);
-      }
+      if (!membersInView(server_id)) return;
+      clearTimeout(memberRefetchTimer);
+      memberRefetchTimer = setTimeout(() => {
+        if (membersInView(server_id)) void useMemberStore.getState().fetchMembers(server_id);
+      }, MEMBER_REFETCH_DEBOUNCE_MS);
     };
     const unsubRoleAssigned = wsService.on('role_assigned', (msg) => refetchRanks(msg.data));
     const unsubRoleUnassigned = wsService.on('role_unassigned', (msg) => refetchRanks(msg.data));
@@ -2758,6 +2765,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubRoleDeleted();
       unsubRoleAssigned();
       unsubRoleUnassigned();
+      clearTimeout(memberRefetchTimer);
       unsubServerPermissionsChanged();
       unsubPermissionsChanged();
       permissionRefresh.dispose();

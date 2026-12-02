@@ -69,6 +69,47 @@ describe('memberStore', () => {
       await useMemberStore.getState().fetchMembers('server-1');
       expect(useMemberStore.getState().members).toHaveLength(0);
     });
+
+    it('drops an older response that lands after a newer fetch (Security#71)', async () => {
+      // Mutation: no request token, so server-A's late response replaces server-B's list.
+      let releaseA!: () => void;
+      const aHeld = new Promise<void>((r) => (releaseA = r));
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-a/members`, async () => {
+          await aHeld;
+          return HttpResponse.json({ members: [mockMember] });
+        }),
+        http.get(`${API_BASE}/api/v1/servers/server-b/members`, () =>
+          HttpResponse.json({ members: [mockMember2] })
+        )
+      );
+      const a = useMemberStore.getState().fetchMembers('server-a');
+      await useMemberStore.getState().fetchMembers('server-b');
+      releaseA();
+      await a;
+      const state = useMemberStore.getState();
+      expect(state.membersServerId).toBe('server-b');
+      expect(state.members.map((m) => m.user_id)).toEqual([mockMember2.user_id]);
+      expect(state.isLoading).toBe(false);
+    });
+
+    it('drops a response that lands after the list was cleared', async () => {
+      // Mutation: clearMembers does not retire the in-flight request.
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/members`, async () => {
+          await held;
+          return HttpResponse.json({ members: [mockMember] });
+        })
+      );
+      const pending = useMemberStore.getState().fetchMembers('server-1');
+      useMemberStore.getState().clearMembers();
+      release();
+      await pending;
+      expect(useMemberStore.getState().members).toHaveLength(0);
+      expect(useMemberStore.getState().membersServerId).toBeNull();
+    });
   });
 
   describe('addMember', () => {
