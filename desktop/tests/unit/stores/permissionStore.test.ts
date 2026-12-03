@@ -7,6 +7,7 @@ import { resetAllStores } from '../../helpers/store-helpers';
 import { server } from '../../mocks/server';
 import { http, HttpResponse } from 'msw';
 import type { Role, RoleHierarchy } from '@/renderer/types/server';
+import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import { buildReorderPayload } from '@/renderer/utils/policy/roleHierarchy';
 import { ADMINISTRATOR, MANAGE_SERVER, SEND_MESSAGES } from '@/renderer/utils/policy/permissions';
 
@@ -727,44 +728,74 @@ describe('permissionStore', () => {
   // ── assignRole / unassignRole ─────────────────────────────────────────
 
   describe('assignRole', () => {
-    it('assigns a role and returns true', async () => {
+    const ASSIGN_URL = `${API_BASE}/api/v1/servers/:id/members/:userId/roles`;
+
+    it('assigns a role and returns ok, posting the role id', async () => {
+      let body: unknown;
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, async ({ request }) => {
+          body = await request.json();
           return HttpResponse.json({ message: 'Assigned' });
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
+      expect(body).toEqual({ role_id: 'role-1' });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, () => {
           return HttpResponse.json({ error: 'Not found' }, { status: 404 });
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 404,
+        body: { error: 'Not found' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns the escalation 403 body so a host can word it', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/servers/:id/members/:userId/roles`, () => {
+        http.post(ASSIGN_URL, () => {
+          return HttpResponse.json({ error: ESCALATION_ERROR }, { status: 403 });
+        })
+      );
+
+      const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: ESCALATION_ERROR },
+      });
+    });
+
+    it('returns a network failure on a network error', async () => {
+      server.use(
+        http.post(ASSIGN_URL, () => {
           return HttpResponse.error();
         })
       );
 
       const result = await usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
   describe('unassignRole', () => {
-    it('unassigns a role and returns true', async () => {
+    const UNASSIGN_URL = `${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`;
+
+    it('unassigns a role and returns ok, using DELETE on the role path', async () => {
+      let params: unknown;
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, ({ params: p }) => {
+          params = p;
           return HttpResponse.json({ message: 'Unassigned' });
         })
       );
@@ -772,12 +803,13 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
+      expect(params).toEqual({ id: 'server-1', userId: 'user-1', roleId: 'role-1' });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, () => {
           return HttpResponse.json({ error: 'Forbidden' }, { status: 403 });
         })
       );
@@ -785,12 +817,17 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: 'Forbidden' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network failure on a network error', async () => {
       server.use(
-        http.delete(`${API_BASE}/api/v1/servers/:id/members/:userId/roles/:roleId`, () => {
+        http.delete(UNASSIGN_URL, () => {
           return HttpResponse.error();
         })
       );
@@ -798,7 +835,7 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .unassignRole('server-1', 'user-1', 'role-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
@@ -1068,13 +1105,13 @@ describe('permissionStore', () => {
       });
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       const overrides = usePermissionStore.getState().channelOverrides['ch-1'];
       expect(overrides).toHaveLength(1);
       expect(overrides[0].id).toBe('ov-2');
     });
 
-    it('returns false on API error', async () => {
+    it('returns a refused outcome with status and body on API error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
           return HttpResponse.json({ error: 'Not found' }, { status: 404 });
@@ -1082,10 +1119,58 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 404,
+        body: { error: 'Not found' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns the synced 409 body so the editor can explain it', async () => {
+      server.use(
+        http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
+          return HttpResponse.json({ permissions_synced: true }, { status: 409 });
+        })
+      );
+
+      const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 409,
+        body: { permissions_synced: true },
+      });
+    });
+
+    it('keeps the override in state when the delete is refused', async () => {
+      server.use(
+        http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
+          return HttpResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
+        })
+      );
+      usePermissionStore.setState({
+        channelOverrides: {
+          'ch-1': [
+            {
+              id: 'ov-1',
+              channel_id: 'ch-1',
+              target_type: 'role',
+              target_id: 'role-1',
+              allow: '0',
+              deny: '2048',
+              created_at: '2025-01-01T00:00:00Z',
+              updated_at: '2025-01-01T00:00:00Z',
+            },
+          ],
+        },
+      });
+
+      await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
+      expect(usePermissionStore.getState().channelOverrides['ch-1']).toHaveLength(1);
+    });
+
+    it('returns a network outcome on network error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/channels/:id/overrides/:ovId`, () => {
           return HttpResponse.error();
@@ -1093,7 +1178,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteChannelOverride('ch-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
@@ -1251,22 +1336,27 @@ describe('permissionStore', () => {
       const result = await usePermissionStore
         .getState()
         .deleteCategoryOverride('cat-1', 'ov-cat-1');
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(usePermissionStore.getState().channelOverrides['category:cat-1']).toHaveLength(0);
     });
 
-    it('returns false on API error', async () => {
+    it('returns a refused outcome with status and body on API error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/categories/:id/overrides/:ovId`, () => {
-          return HttpResponse.json({ error: 'Not found' }, { status: 404 });
+          return HttpResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
         })
       );
 
       const result = await usePermissionStore.getState().deleteCategoryOverride('cat-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toMatchObject({
+        ok: false,
+        kind: 'refused',
+        status: 403,
+        body: { error: 'Insufficient permissions' },
+      });
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network outcome on network error', async () => {
       server.use(
         http.delete(`${API_BASE}/api/v1/categories/:id/overrides/:ovId`, () => {
           return HttpResponse.error();
@@ -1274,14 +1364,14 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().deleteCategoryOverride('cat-1', 'ov-1');
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 
   // ── setCategorySync ───────────────────────────────────────────────────
 
   describe('setCategorySync', () => {
-    it('sends sync request and returns true', async () => {
+    it('sends sync request and returns ok', async () => {
       let capturedBody: Record<string, unknown> | null = null;
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, async ({ request }) => {
@@ -1291,7 +1381,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(capturedBody).toEqual({ sync_permissions: true });
     });
 
@@ -1305,19 +1395,24 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', false);
-      expect(result).toBe(true);
+      expect(result).toEqual({ ok: true });
       expect(capturedBody).toEqual({ sync_permissions: false });
     });
 
-    it('returns false on API error', async () => {
+    it('returns the refusal with its status and body on an API error', async () => {
+      const refusal = {
+        error: 'Only the server owner or an Administrator can change "any rank" permissions',
+        any_rank_requires_administrator: true,
+        invalid_bits: '34359738368',
+      };
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, () => {
-          return HttpResponse.json({ error: 'Forbidden' }, { status: 403 });
+          return HttpResponse.json(refusal, { status: 403 });
         })
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(false);
+      expect(result).toMatchObject({ ok: false, kind: 'refused', status: 403, body: refusal });
     });
 
     // #3406 review, round 8: the result is recorded by the store, because the
@@ -1385,7 +1480,7 @@ describe('permissionStore', () => {
       });
     });
 
-    it('returns false on network error', async () => {
+    it('returns a network failure on a network error', async () => {
       server.use(
         http.put(`${API_BASE}/api/v1/channels/:id/permission-sync`, () => {
           return HttpResponse.error();
@@ -1393,7 +1488,7 @@ describe('permissionStore', () => {
       );
 
       const result = await usePermissionStore.getState().setCategorySync('ch-1', true);
-      expect(result).toBe(false);
+      expect(result).toEqual({ ok: false, kind: 'network' });
     });
   });
 

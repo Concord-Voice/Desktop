@@ -25,6 +25,8 @@ export interface ServerMember {
 
 interface MemberState {
   members: ServerMember[];
+  /** The server `members` was loaded for; null until a load lands. */
+  membersServerId: string | null;
   onlineUserIds: Set<string>;
   userStatuses: Map<string, PresenceStatus>;
   lastSeenByUser: Map<string, number>;
@@ -55,11 +57,16 @@ interface MemberState {
   clearMembers: () => void;
 }
 
+// The latest fetchMembers call, or a clear, owns the list: an older response
+// that lands later (another server, or before a clear) writes nothing.
+let membersRequestSeq = 0;
+
 export const useMemberStore = wrapStore(
   create<MemberState>()(
     devtools(
       (set, get) => ({
         members: [],
+        membersServerId: null,
         onlineUserIds: new Set<string>(),
         userStatuses: new Map<string, PresenceStatus>(),
         lastSeenByUser: new Map<string, number>(),
@@ -68,6 +75,7 @@ export const useMemberStore = wrapStore(
         error: null,
 
         fetchMembers: async (serverId: string) => {
+          const seq = ++membersRequestSeq;
           set({ isLoading: true, error: null });
 
           try {
@@ -79,6 +87,7 @@ export const useMemberStore = wrapStore(
             }
 
             const data = await response.json();
+            if (seq !== membersRequestSeq) return;
             const members = data.members || [];
 
             // Populate lastSeenByUser from API response
@@ -89,8 +98,14 @@ export const useMemberStore = wrapStore(
               }
             }
 
-            set({ members, isLoading: false, lastSeenByUser: lastSeenMap });
+            set({
+              members,
+              membersServerId: serverId,
+              isLoading: false,
+              lastSeenByUser: lastSeenMap,
+            });
           } catch (error) {
+            if (seq !== membersRequestSeq) return;
             set({
               error: error instanceof Error ? error.message : 'Failed to load members',
               isLoading: false,
@@ -207,8 +222,10 @@ export const useMemberStore = wrapStore(
 
         clearMembers: () => {
           // Preserve presence state — it's global, not tied to a specific server's member list
+          membersRequestSeq += 1;
           set({
             members: [],
+            membersServerId: null,
             isLoading: false,
             error: null,
           });

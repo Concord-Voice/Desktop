@@ -11,9 +11,10 @@
 // These drive the REAL store actions over MSW (not mocked actions), because the
 // write the reopened modal must respect was started by an instance that no
 // longer exists.
-import { render, screen, fireEvent, act, waitFor } from '../../../test-utils';
+import { render, screen, fireEvent, act, waitFor, within } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore, type ChannelOverride } from '@/renderer/stores/chat/permissionStore';
+import { MANAGE_CHANNELS } from '@/renderer/utils/policy/permissions';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
@@ -23,8 +24,22 @@ import type { Channel, ChannelGroup } from '@/renderer/types/chat';
 import type { Role } from '@/renderer/types/server';
 
 vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
-  default: ({ mode, disabled: isDisabled }: { mode: string; disabled?: boolean }) => (
-    <div data-testid="permission-grid" data-mode={mode} data-disabled={isDisabled} />
+  default: ({
+    value,
+    onChange,
+    mode,
+    disabled: isDisabled,
+  }: {
+    value: bigint;
+    onChange: (v: bigint) => void;
+    mode: string;
+    disabled?: boolean;
+  }) => (
+    <div data-testid="permission-grid" data-mode={mode} data-disabled={isDisabled}>
+      <button data-testid="set-allow" onClick={() => onChange(value | (1n << 27n))}>
+        Set Allow
+      </button>
+    </div>
   ),
 }));
 
@@ -75,8 +90,8 @@ function override(scopeId: string): ChannelOverride {
     channel_id: scopeId,
     target_type: 'role',
     target_id: 'role-1',
-    allow: '1',
-    deny: '2',
+    allow: (1n << 10n).toString(),
+    deny: (1n << 11n).toString(),
     created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
   };
@@ -98,22 +113,30 @@ const categoryModal = () => (
   <CategorySettingsModal isOpen category={category} serverId="server-1" onClose={vi.fn()} />
 );
 
-function selectButton(): HTMLButtonElement {
-  const btn = document.querySelector<HTMLButtonElement>('.override-item-select');
-  expect(btn).not.toBeNull();
-  return btn as HTMLButtonElement;
+const rail = () => screen.getByRole('navigation', { name: 'Who this applies to' });
+const railItem = () => within(rail()).getByRole('button', { name: /^Moderator/ });
+const addButton = () => within(rail()).getByRole('button', { name: '+ Add role or member' });
+const removeButton = () => screen.getByRole('button', { name: /^Remove overrides for / });
+const saveButton = () => screen.getByRole('button', { name: 'Save' });
+
+/** Dirties the selected override, then starts its Save. */
+function startSave() {
+  fireEvent.click(screen.getByTestId('set-allow'));
+  act(() => {
+    fireEvent.click(saveButton());
+  });
 }
 
 function expectOverrideWritesLocked() {
-  expect(selectButton()).toBeDisabled();
-  expect(screen.getByLabelText('Delete override')).toBeDisabled();
-  expect(screen.getByLabelText('Override target')).toBeDisabled();
+  expect(railItem()).toBeDisabled();
+  expect(removeButton()).toBeDisabled();
+  expect(addButton()).toBeDisabled();
 }
 
 function expectOverrideWritesLive() {
-  expect(selectButton()).not.toBeDisabled();
-  expect(screen.getByLabelText('Delete override')).not.toBeDisabled();
-  expect(screen.getByLabelText('Override target')).not.toBeDisabled();
+  expect(railItem()).not.toBeDisabled();
+  expect(removeButton()).not.toBeDisabled();
+  expect(addButton()).not.toBeDisabled();
 }
 
 describe('settings modals keep the write lock across a close and reopen (#3406)', () => {
@@ -128,6 +151,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     usePermissionStore.setState({
       fetchRoles: vi.fn().mockResolvedValue(true),
       serverRoles: { 'server-1': [role] },
+      serverPermissions: { 'server-1': MANAGE_CHANNELS },
       channelOverrides: {
         'channel-1': [override('channel-1')],
         'category:cat-1': [override('cat-1')],
@@ -154,10 +178,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     );
 
     const first = render(channelModal());
-    fireEvent.click(selectButton());
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    startSave();
     first.unmount();
 
     render(channelModal());
@@ -185,14 +206,13 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
 
     const first = render(channelModal());
     act(() => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
     first.unmount();
 
     render(channelModal());
     await act(async () => {});
-    expect(selectButton()).toBeDisabled();
-    expect(screen.getByLabelText('Delete override')).toBeDisabled();
+    expectOverrideWritesLocked();
     expect(screen.getByRole('switch')).toHaveAttribute('aria-disabled', 'true');
 
     await act(async () => {
@@ -243,10 +263,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     );
 
     const view = render(channelModal());
-    fireEvent.click(selectButton());
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    startSave();
     view.rerender(channelModal(false));
     view.rerender(channelModal(true));
     await act(async () => {});
@@ -272,10 +289,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     );
 
     const first = render(categoryModal());
-    fireEvent.click(selectButton());
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    startSave();
     first.unmount();
 
     render(categoryModal());
@@ -285,7 +299,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     await act(async () => {
       put.open();
     });
-    await waitFor(() => expect(screen.getByLabelText('Delete override')).not.toBeDisabled());
+    await waitFor(() => expect(removeButton()).not.toBeDisabled());
     expectOverrideWritesLive();
   });
 
@@ -300,7 +314,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
 
     const first = render(categoryModal());
     act(() => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
     first.unmount();
 
@@ -311,13 +325,14 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     await act(async () => {
       del.open();
     });
-    await waitFor(() => expect(screen.getByLabelText('Delete override')).not.toBeDisabled());
+    await waitFor(() => expect(removeButton()).not.toBeDisabled());
     expectOverrideWritesLive();
   });
 
   // The panel's own writes are not inherited: only those in flight when it
-  // mounted are, so deletes of different rows still overlap in one modal.
-  it("a panel's own Delete still lets another row's Delete run alongside it", async () => {
+  // mounted are. Its own Delete locks the editor while it runs (one pane, so no
+  // second Delete overlaps it), and releases once it settles.
+  it("a panel's own Delete locks the editor only until it settles, then another row's Delete runs", async () => {
     const second: ChannelOverride = {
       ...override('channel-1'),
       id: 'override-2',
@@ -327,13 +342,33 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     usePermissionStore.setState({
       channelOverrides: { 'channel-1': [override('channel-1'), second] },
     });
+    useMemberStore.setState({
+      members: [
+        {
+          user_id: 'user-1',
+          username: 'testuser',
+          display_name: 'Test User',
+          role: 'member' as const,
+          joined_at: '2025-01-01T00:00:00Z',
+          roles: [],
+        },
+      ],
+    });
     const del = gate();
+    const deleted: string[] = [];
     server.use(
       http.get(`${API_BASE}/api/v1/channels/channel-1/overrides`, () =>
-        HttpResponse.json({ overrides: [override('channel-1'), second] })
+        HttpResponse.json({
+          overrides: [override('channel-1'), second].filter((o) => !deleted.includes(o.id)),
+        })
       ),
       http.delete(`${API_BASE}/api/v1/channels/channel-1/overrides/override-1`, async () => {
         await del.held;
+        deleted.push('override-1');
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.delete(`${API_BASE}/api/v1/channels/channel-1/overrides/override-2`, () => {
+        deleted.push('override-2');
         return new HttpResponse(null, { status: 204 });
       })
     );
@@ -341,16 +376,24 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     render(channelModal());
     await act(async () => {});
     act(() => {
-      fireEvent.click(screen.getAllByLabelText('Delete override')[0]);
+      fireEvent.click(removeButton());
     });
-
-    const [deleting, other] = screen.getAllByLabelText('Delete override');
-    expect(deleting).toBeDisabled();
-    expect(other).not.toBeDisabled();
+    expect(removeButton()).toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: /^Test User/ })).toBeDisabled();
 
     await act(async () => {
       del.open();
     });
+    // Moderator's row is gone and the pane moved to the member, unlocked.
+    await waitFor(() =>
+      expect(removeButton()).toHaveAccessibleName('Remove overrides for Test User')
+    );
+    expect(removeButton()).not.toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(removeButton());
+    });
+    await waitFor(() => expect(deleted).toContain('override-2'));
   });
 
   // Codex's eighth round: the lock survived a close and reopen, but a sync that
@@ -407,10 +450,7 @@ describe('settings modals keep the write lock across a close and reopen (#3406)'
     );
 
     const first = render(categoryModal());
-    fireEvent.click(selectButton());
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    startSave();
     first.unmount();
 
     render(channelModal());

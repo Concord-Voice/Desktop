@@ -1,9 +1,10 @@
-import { render, screen, fireEvent } from '../../../test-utils';
+import { render, screen, fireEvent, act, within } from '../../../test-utils';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
-import { mockServer } from '../../../mocks/fixtures';
+import { mockServer, mockServer2 } from '../../../mocks/fixtures';
+import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import type { Role } from '@/renderer/types/server';
 import {
   MANAGE_SERVER,
@@ -567,5 +568,152 @@ describe('ServerSettingsPage', () => {
     expect(screen.getAllByText('Server Info').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Content Safety').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Invite Code').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('ServerSettingsPage members: refused role toggles', () => {
+  const ESCALATION_COPY =
+    'You can only give someone a role whose permissions you hold yourself, including its "any rank" settings.';
+  const refused = (status: number, body: unknown) => ({
+    ok: false,
+    kind: 'refused',
+    status,
+    body,
+    context: { accountId: 'acct-1' },
+  });
+  const memberWithAdmin = (id: string, name: string) => ({
+    user_id: id,
+    username: name,
+    display_name: name,
+    avatar_url: null,
+    roles: [{ role_id: 'role-admin', role_name: 'Admin', role_color: '#3498db', position: 2 }],
+  });
+  const rowOf = (name: string) => screen.getByText(name).closest('.member-row') as HTMLElement;
+
+  let fetchMembers: ReturnType<typeof vi.fn>;
+  let unassignRole: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMembers = vi.fn().mockResolvedValue(undefined);
+    unassignRole = vi.fn();
+    useServerStore.setState({ servers: [mockServer, mockServer2] });
+    useInviteStore.setState({ invites: {}, fetchInvites: vi.fn().mockResolvedValue(undefined) });
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': allPerms, 'server-2': allPerms },
+      serverRoles: { 'server-1': mockRoles, 'server-2': mockRoles },
+      fetchRoles: vi.fn().mockResolvedValue(undefined),
+      assignRole: vi.fn().mockResolvedValue({ ok: true }),
+      unassignRole: unassignRole as never,
+    });
+    useMemberStore.setState({
+      members: [memberWithAdmin('m1', 'Alpha'), memberWithAdmin('m2', 'Bravo')],
+      fetchMembers: fetchMembers as never,
+    });
+  });
+
+  const openMembers = () => {
+    const view = render(<ServerSettingsPage serverId="server-1" />);
+    fireEvent.click(screen.getByText('Members'));
+    return view;
+  };
+  const removeFrom = async (name: string) => {
+    // Opening Members already reads the list; count only the read after the toggle.
+    fetchMembers.mockClear();
+    await act(async () => {
+      fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Remove Admin role' }));
+    });
+  };
+
+  // Mutant: the alert never set, or set for every row.
+  it('shows the line in the refused member row only, worded for a removal', async () => {
+    unassignRole.mockResolvedValue(refused(403, { error: ESCALATION_ERROR }));
+    openMembers();
+
+    await removeFrom('Alpha');
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveClass('member-role-alert');
+    // A removal never gets the escalation copy.
+    expect(alerts[0]).toHaveTextContent("Couldn't remove the role. Try again.");
+    expect(alerts[0]).not.toHaveTextContent(ESCALATION_COPY);
+    expect(rowOf('Alpha')).toContainElement(alerts[0]);
+    expect(rowOf('Bravo')).not.toContainElement(alerts[0]);
+  });
+
+  it('words an escalation on assign and still re-reads the members', async () => {
+    const assignRole = vi.fn().mockResolvedValue(refused(403, { error: ESCALATION_ERROR }));
+    usePermissionStore.setState({ assignRole: assignRole as never });
+    useMemberStore.setState({
+      members: [{ ...memberWithAdmin('m1', 'Alpha'), roles: [] }, memberWithAdmin('m2', 'Bravo')],
+    });
+    openMembers();
+    fetchMembers.mockClear();
+
+    const addButton = rowOf('Alpha').querySelector('.member-role-add-btn') as HTMLElement;
+    await act(async () => {
+      fireEvent.click(addButton);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /Admin/ }));
+    });
+
+    expect(assignRole).toHaveBeenCalledWith('server-1', 'm1', 'role-admin');
+    expect(screen.getByRole('alert')).toHaveTextContent(ESCALATION_COPY);
+    expect(rowOf('Alpha')).toContainElement(screen.getByRole('alert'));
+    expect(fetchMembers).toHaveBeenCalledWith('server-1');
+  });
+
+  it('still re-reads the members after a refused toggle', async () => {
+    unassignRole.mockResolvedValue({ ok: false, kind: 'network' });
+    openMembers();
+
+    await removeFrom('Alpha');
+
+    expect(fetchMembers).toHaveBeenCalledWith('server-1');
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't remove the role. Try again.");
+  });
+
+  // Mutant: setRoleRefusal(null) dropped from the start of the toggle.
+  it('clears the alert on the next toggle', async () => {
+    unassignRole
+      .mockResolvedValueOnce(refused(404, { error: 'Not found' }))
+      .mockResolvedValueOnce({ ok: true });
+    openMembers();
+
+    await removeFrom('Alpha');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+
+    await removeFrom('Bravo');
+
+    expect(unassignRole).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows no alert after a successful toggle', async () => {
+    unassignRole.mockResolvedValue({ ok: true });
+    openMembers();
+
+    await removeFrom('Alpha');
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetchMembers).toHaveBeenCalledWith('server-1');
+  });
+
+  // Mutant: the serverId guard on the prop removed.
+  it('hides the alert when the page switches to another server', async () => {
+    unassignRole.mockResolvedValue(refused(404, { error: 'Not found' }));
+    const view = openMembers();
+    await removeFrom('Alpha');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    view.rerender(<ServerSettingsPage serverId="server-2" />);
+    // The page resets to General on a server change; open Members again, where the
+    // same member ids are listed for the other server.
+    fireEvent.click(screen.getByText('Members'));
+
+    expect(screen.getByText('Alpha')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

@@ -5,7 +5,7 @@ paths:
   - "desktop/src/**/*.tsx"
 ---
 
-> **Imported from Concord-Voice-Alpha (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. References to `services/control-plane/**`, `services/media-plane/**`, `docs/superpowers/**`, `docs/runbooks/**`, `docs/ci/quality-gate-definition.md`, the public-mirror overlay and its workflows, Alpha's org rulesets, and ADRs not under `docs/adr/` in this repo point at Alpha or the private ops repos. Use them for context; they are not files or CI in this repo.
+> **Imported from Concord-Voice-Alpha (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. References to `services/control-plane/**`, `services/media-plane/**`, `docs/superpowers/**`, `docs/runbooks/**`, `docs/ci/quality-gate-definition.md`, the public-mirror overlay and its workflows, Alpha's org rulesets, and ADRs not under `docs/adr/` in this repo point at Alpha or the private ops repos. Use them for context; they are not files or CI in this repo. The exception is this repo's own `docs/superpowers/specs/` and `docs/superpowers/plans/`, which hold work done here, such as #326.
 
 # Frontend Rules
 
@@ -139,6 +139,102 @@ fold) is deleted. Every consumer reads the server-computed `channelPermissions`
 (`GET /channels/:id/permissions`), which already carries the MFA-enforcement mask on a server that
 enforces it (`mfa_restricted`). A client-side fold would be a second copy of that logic that the
 mask does not reach. Do not reintroduce one; refetch instead (`fetchChannelPermissions`).
+
+### Channel override editor (#326)
+
+Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-design.md`.
+
+- **The server owns the catalog.** The override list GETs send `overridable_permissions`
+  (per channel type), stored decoded in `permissionStore.overrideCatalog`. Without it,
+  `overridableMask` falls back to the pinned `TEXT_CHANNEL_OVERRIDABLE`,
+  `VOICE_CHANNEL_OVERRIDABLE` or `CATEGORY_OVERRIDABLE` (their union) **minus bit 30 and the
+  any-rank bits 33-35**: a server that does not advertise the field refuses or ignores Manage
+  Permissions and gives the any-rank bits no meaning, so their rows stay hidden. The voice set has
+  no bit 10 (View Text Channels): every voice view check uses bit 9, so a saved voice bit 10 shows
+  as stale and goes on the next save (SH#452 D-M12). Do not reuse the voice set for categories. The
+  constants still carry bits 30 and 33-35 so `desktop/tests/fixtures/sh452-channel-catalog.json`
+  can pin them to the server literals. The category GET's per-type map
+  (`overridable_permissions_by_type`) is ignored.
+- **Stale bits go on save, except an Administrator deny and an any-rank allow.** A bit outside the
+  accepted mask is shown read-only and dropped from the next PUT. A bit-62 deny is kept: removing it
+  can free a bit-62 allow elsewhere and make the member a channel superuser on an older server
+  (SH#452 D-P1). Bits 33-35 in `allow` are never stale and always go back as loaded (voice-any-rank
+  spec D18), because only the Owner or an Administrator may change them; in `deny` they are invalid
+  and dropped.
+- **`channelScopedManagement[serverId]` is the capability, and it is UX only.** It is recorded from
+  `GET /channels/{id}/permissions` and both override list GETs, so a manager who holds only a
+  channel-scope bit 3 learns it without a probe. The pure functions in
+  `utils/policy/channelManagement.ts` are the only place that combines it with the permission
+  bits. `canManageChannel` is server-scope bit 3, or the capability and channel-scope bit 3.
+  `canManageChannelPermissions` also allows the capability and channel-scope bit 30. Server-scope
+  bit 30 is never checked. The hook that reads the store is `hooks/messaging/useChannelManagement.ts`.
+  The server re-authorizes every write.
+- **A delegated manager lacks server-scope Manage Channels (bit 3).** It does not depend on the
+  channel's cached permissions. They see the sync state as text ("On" or "Off", with "Only a server
+  manager can change this.") and a disabled category select in Edit Channel ("Only a server
+  manager can move this channel to another category."), because both are server-scoped. Roles at
+  or above their `max_role_position` are locked; if the role viewer is not bounded (not loaded yet,
+  or unknown), every role is locked. Members are never locked client-side, because the server
+  checks rank on member-target writes too.
+- **Deletes return `PermissionWriteOutcome`**, like upserts, so a 409 (synced) or 403 shows its
+  permanent copy instead of "Try again". Refusal copy is chosen in
+  `components/Permissions/overrideRefusal.ts` (`describeOverrideRefusal`). The session-changed
+  string comes from `services/system/dangerousActionRequest` (`FIRST_SEND_SESSION_CHANGED`).
+- **Each override row is a WAI-ARIA radio group.** `role="radiogroup"` holds three `role="radio"`
+  buttons (Allow / Inherit / Deny). A roving `tabIndex` makes the checked option the only Tab stop.
+  Arrow keys move and select with wraparound; Home and End go to the first and last option. Each
+  radio has its own `onKeyDown`.
+- **One editable target at a time.** The pane's draft is derived from the saved override unless the
+  `edit` state belongs to the selected key, so a refetch can never overwrite unsaved changes for
+  another target. The #3406 locks and the #3456 step-up are unchanged.
+- **The tristate keeps `allow-active` / `neutral-active` / `deny-active`.** The contrast ratchet pins
+  those selectors; renaming them drops their measured pairs without a diagnostic.
+
+### Voice "any rank" sub-permissions (Security#71)
+
+Spec: `docs/superpowers/specs/2026-11-28-voice-any-rank-design.md`. Bits 33-35 (Mute, Deafen and
+Move any rank) extend their parent (18-20) to members ranked above the viewer, the Owner included.
+
+- **Each capability comes from the response that carries it (D1).** `roleVoiceAnyRank[serverId]`
+  is set only by `GET /servers/{id}/roles`; `overrideCapabilities[scopeKey]` (`voiceAnyRank`,
+  `effectivePermissions`) only by the two override list GETs, and each read replaces it.
+  `GET /channels/{id}/permissions` never touches them: it does not carry these flags, and the
+  #326 `withCapability` pattern clears a flag a response omits.
+- **Any rank is a flag only the Owner or an Administrator changes.** The parent (18-20) is a
+  separate switch that only decides whether a set flag takes effect. It never clears or sets the
+  flag, in either mode, and a save never strips bits 33-35 from `allow` (spec D18). With `anyRankEnabled` the
+  sub-switch always shows on Mute, Deafen and Move, after the parent control, so Tab reaches it
+  next. `anyRankEditable` (from `hooks/messaging/useAnyRankEditable.ts`: `roleViewer` kind `owner`,
+  the server's `owner_id`, or bit 62) is the only thing that makes it operable; otherwise it is
+  `aria-disabled`, focusable, and shows its state with a note. A flag never goes in `deny`. Text
+  and bulletin channels never offer it, whatever the server says. Do not reintroduce a
+  clear-on-parent rule: the server keeps the flag while the parent is off.
+- **Both editors share `components/Permissions/anyRankRefusal.ts`** for the typed refusals and the
+  D6 step-up intro, which fires only when a save newly sets a flag (`next & ~stored`); turning a
+  parent back on never prompts. A 403 `any_rank_requires_administrator` is mapped by
+  `describeAdminRefusal(body, op)` for role and override saves, override deletes, sync enable
+  (`setCategorySync` returns a `PermissionWriteOutcome`) and channel moves (Edit Channel, and the
+  drag reorder, which re-reads the list on any refusal or network error; only the latest drop
+  acts). Its `error` text is never shown. For
+  anyone else, Remove is disabled on an override row that carries any rank; role delete is not
+  gated. The escalation 403 names no bits, so an editor marks what the save newly grants that the
+  viewer does not hold; when that is empty it keeps the old copy and marks nothing.
+- **A role assign or unassign is never silent.** `assignRole`/`unassignRole` return a
+  `PermissionWriteOutcome`, and the member menu and Server Settings' member list show
+  `describeAssignRefusal`'s copy in a `role="alert"` (spec D21). The server counts a role's any-rank
+  flags on assign whatever the parent's state, so a moderator can meet the escalation 403 there.
+  A rank 403 is matched by its exact text (`ASSIGN_RANK_ERROR`, `UNASSIGN_RANK_ERROR`) and gets
+  its own plain copy; anything else gets "Couldn't add/remove the role. Try again."
+- **The inherited line reads only `fetchEffectivePermissions`.** Loading, an error or no
+  `effective_permissions` capability shows "Inherited value unavailable". It never guesses, never
+  names a source role, and never folds roles and overrides on the client (see "There is no client
+  channel-permission mirror").
+- **`utils/policy/voiceActionReach.ts` is the only place that combines rank with the voice bits.**
+  It tests parent plus sub-bit all-of (`hasAllPermissions`), never `hasPermission`, which is any-of.
+  The menus call it through `hooks/voice/useVoiceMenuReach.ts` only when the server advertises the
+  capability, frozen at open (#1241). The target's rank counts only when
+  `memberStore.membersServerId` is the menu's server; an unknown input shows the action and the
+  server decides.
 
 ### A per-user probe degrades OPEN, and says so in its type
 
@@ -3112,8 +3208,9 @@ and the fact-first system row deliberately differ from the issue's examples (a s
   `updateServer` and `ImageCropEditor`'s upload do the same, and so do the role and override
   writes: `permissionStore`'s `sendWrite` captures before a code-less first send and returns the
   capture on every `refused` outcome, `stepUpSeedOf` (`services/system/permissionWriteStepUp.ts`)
-  hands back `{ refusal, context }` only while that capture is current, and `failureTextOf` words
-  a stale verification refusal as `FIRST_SEND_SESSION_CHANGED`. `RoleEditorPanel`,
+  hands back `{ refusal, context }` only while that capture is current, and a stale verification
+  refusal is worded as `FIRST_SEND_SESSION_CHANGED`: by `failureTextOf` for the role hosts, and by
+  `describeOverrideRefusal` (`components/Permissions/overrideRefusal.ts`) for `OverridePanel`. `RoleEditorPanel`,
   `RoleDeleteFlow` and `OverridePanel` keep the context in their pending state and pass it as
   `capture`. `PurgeMessagesModal` does the same for the stages a purge challenge opens: the
   `'mfa'` and `'softlock'` stages, and the DM `'stepup'` stage when a refusal opened it, keep

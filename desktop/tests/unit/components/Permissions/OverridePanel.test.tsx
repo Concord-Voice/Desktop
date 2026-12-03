@@ -1,8 +1,11 @@
 import React from 'react';
-import { render, screen, fireEvent, act } from '../../../test-utils';
+import { render, screen, fireEvent, act, within } from '../../../test-utils';
 
 vi.mock('@/renderer/components/Permissions/OverridePanel.css', () => ({}));
 
+// The grid has its own suites. Here it is a probe: it reports what the panel
+// hands it and offers two buttons that change the draft (bit 3 of allow, bit 4
+// of deny), so a test can dirty an override without the real catalog.
 vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
   default: ({
     value,
@@ -11,6 +14,8 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
     onDenyChange,
     mode,
     disabled: isDisabled,
+    categories,
+    invalidBits,
   }: {
     value: bigint;
     onChange: (v: bigint) => void;
@@ -18,6 +23,8 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
     onDenyChange?: (v: bigint) => void;
     mode: string;
     disabled?: boolean;
+    categories?: { name: string }[];
+    invalidBits?: bigint;
   }) => (
     <div
       data-testid="permission-grid"
@@ -25,12 +32,14 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
       data-disabled={isDisabled}
       data-allow={value.toString()}
       data-deny={deny.toString()}
+      data-categories={categories?.map((c) => c.name).join(',')}
+      data-invalid={invalidBits?.toString()}
     >
-      <button data-testid="set-allow" onClick={() => onChange(value | 1n)}>
+      <button data-testid="set-allow" onClick={() => onChange(value | 8n)}>
         Set Allow
       </button>
       {onDenyChange && (
-        <button data-testid="set-deny" onClick={() => onDenyChange(deny | 2n)}>
+        <button data-testid="set-deny" onClick={() => onDenyChange(deny | 16n)}>
           Set Deny
         </button>
       )}
@@ -42,7 +51,7 @@ import OverridePanel from '@/renderer/components/Permissions/OverridePanel';
 import { ChannelOverride } from '@/renderer/stores/chat/permissionStore';
 import { Role } from '@/renderer/types/server';
 import { ServerMember } from '@/renderer/stores/chat/memberStore';
-import { channelCatalog, overridableMask } from '@/renderer/utils/policy/permissions';
+import { ADMINISTRATOR } from '@/renderer/utils/policy/permissions';
 
 // --- Mock data ---
 
@@ -95,19 +104,33 @@ const mockUserOverride: ChannelOverride = {
 
 // --- Helpers ---
 
-function clickOverrideItem(name: string) {
-  const el = document.querySelector('.override-target-name');
-  expect(el).toHaveTextContent(name);
-  const btn = el!.closest('.override-item')!.querySelector('.override-item-select')!;
-  fireEvent.click(btn);
-}
+const rail = () => screen.getByRole('navigation', { name: 'Who this applies to' });
+const railItem = (name: string) =>
+  within(rail()).getByRole('button', { name: new RegExp(`^${name}`) });
+const railItems = () => within(rail()).getAllByRole('button', { pressed: undefined });
+const saveButton = () => screen.getByRole('button', { name: 'Save' });
+const discardChangesButton = () => screen.getByRole('button', { name: 'Discard changes' });
+const removeButton = () => screen.getByRole('button', { name: /^Remove overrides for / });
+const grid = () => screen.getByTestId('permission-grid');
+const dirty = () => fireEvent.click(screen.getByTestId('set-allow'));
+const clickSave = async () => {
+  await act(async () => {
+    fireEvent.click(saveButton());
+  });
+};
+const clickRemove = async () => {
+  await act(async () => {
+    fireEvent.click(removeButton());
+  });
+};
 
-// Unlike clickOverrideItem, finds the row by name rather than assuming it's
-// the first one in the DOM — needed once a test has more than one override.
-function selectOverrideByName(name: string) {
-  const el = screen.getByText(name, { selector: '.override-target-name' });
-  const btn = el.closest('.override-item')!.querySelector('.override-item-select')!;
-  fireEvent.click(btn);
+function openAdd() {
+  fireEvent.click(within(rail()).getByRole('button', { name: '+ Add role or member' }));
+  return screen.getByLabelText('Add a role or member') as HTMLSelectElement;
+}
+function addTarget(value: string) {
+  const select = openAdd();
+  fireEvent.change(select, { target: { value } });
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -118,16 +141,21 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
-// The upsert contract is PermissionWriteOutcome, not a boolean (#3456).
+// The write contract is PermissionWriteOutcome, not a boolean (#3456, #326).
 const WRITE_OK = { ok: true } as const;
 const WRITE_REFUSED = { ok: false, kind: 'refused', status: 500, body: null } as const;
+const SAVE_RETRY = "Couldn't save this override. Your changes are still here. Try again.";
+const DELETE_RETRY = "Couldn't remove this override. Try again.";
 
 const defaultProps = {
   overrides: [] as ChannelOverride[],
   roles: [mockRole, mockRole2],
   members: [mockMember],
+  catalog: [{ name: 'General', permissions: [] }],
+  acceptedMask: (1n << 20n) - 1n,
   onUpsert: vi.fn().mockResolvedValue(WRITE_OK),
-  onDelete: vi.fn().mockResolvedValue(true),
+  onDelete: vi.fn().mockResolvedValue(WRITE_OK),
+  stepUpPurpose: 'overrides.channel_upsert' as const,
 };
 
 describe('OverridePanel', () => {
@@ -135,420 +163,568 @@ describe('OverridePanel', () => {
     vi.clearAllMocks();
   });
 
-  // 1. Renders empty message when no overrides
-  it('renders empty message when no overrides', () => {
+  it('renders the empty state when there are no overrides', () => {
     render(<OverridePanel {...defaultProps} />);
-    expect(screen.getByText('No permission overrides configured.')).toBeInTheDocument();
-  });
-
-  // 2. Renders custom empty message
-  it('renders custom empty message', () => {
-    render(<OverridePanel {...defaultProps} emptyMessage="Nothing here" />);
-    expect(screen.getByText('Nothing here')).toBeInTheDocument();
-  });
-
-  // 3. Displays role overrides section when role overrides present
-  it('displays role overrides section when role overrides present', () => {
-    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    expect(screen.getByText('Role Overrides')).toBeInTheDocument();
     expect(
-      screen.getByText('Moderator', { selector: '.override-target-name' })
+      screen.getByText('No overrides yet. Add a role or member to change what they can do here.')
     ).toBeInTheDocument();
+    expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
   });
 
-  // 4. Displays user overrides section when user overrides present
-  it('displays user overrides section when user overrides present', () => {
+  it('puts the rail in a labelled nav and offers the add picker', () => {
+    render(<OverridePanel {...defaultProps} />);
+    expect(rail()).toBeInTheDocument();
+    expect(within(rail()).getByText('+ Add role or member')).toBeInTheDocument();
+  });
+
+  it('lists a role override under Roles', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    expect(within(rail()).getByText('Roles')).toBeInTheDocument();
+    expect(within(rail()).queryByText('Members')).not.toBeInTheDocument();
+    expect(railItem('Moderator')).toBeInTheDocument();
+  });
+
+  it('lists a user override under Members', () => {
     render(<OverridePanel {...defaultProps} overrides={[mockUserOverride]} />);
-    expect(screen.getByText('User Overrides')).toBeInTheDocument();
-    expect(screen.getByText('Test User')).toBeInTheDocument();
+    expect(within(rail()).getByText('Members')).toBeInTheDocument();
+    expect(within(rail()).queryByText('Roles')).not.toBeInTheDocument();
+    expect(railItem('Test User')).toBeInTheDocument();
   });
 
-  // 5. Shows allow/deny counts in summary
-  it('shows allow/deny counts in summary', () => {
+  it('orders roles by position, highest first, then members', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[
+          mockUserOverride,
+          mockRoleOverride,
+          { ...mockRoleOverride, id: 'o3', target_id: 'role-2' },
+        ]}
+      />
+    );
+    const names = railItems().map((b) => b.textContent ?? '');
+    const at = (n: string) => names.findIndex((t) => t.includes(n));
+    expect(at('Admin')).toBeLessThan(at('Moderator'));
+    expect(at('Moderator')).toBeLessThan(at('Test User'));
+  });
+
+  it('says how many permissions are allowed and denied in text a screen reader reads', () => {
     render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    expect(screen.getByText('1 allowed')).toBeInTheDocument();
-    expect(screen.getByText('1 denied')).toBeInTheDocument();
+    expect(within(rail()).getByText('1 allowed, 1 denied')).toHaveClass('sr-only');
+    expect(within(rail()).getByText('✓1 ✕1')).toHaveAttribute('aria-hidden', 'true');
   });
 
-  // 6. Shows "Unknown Role" for missing role
-  it('shows "Unknown Role" for missing role', () => {
-    const orphanOverride: ChannelOverride = {
+  it('leaves out the half of the chip that is zero', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockUserOverride]} />);
+    expect(within(rail()).getByText('✓1')).toBeInTheDocument();
+    expect(within(rail()).getByText('0 denied', { exact: false })).toBeInTheDocument();
+  });
+
+  it('shows "Unknown Role" for a missing role', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[{ ...mockRoleOverride, id: 'orphan', target_id: 'role-nonexistent' }]}
+      />
+    );
+    expect(railItem('Unknown Role')).toBeInTheDocument();
+  });
+
+  it('shows "Unknown User" for a missing member', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[{ ...mockUserOverride, id: 'orphan', target_id: 'user-nonexistent' }]}
+      />
+    );
+    expect(railItem('Unknown User')).toBeInTheDocument();
+  });
+
+  it('shows the username when the display name is not set', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        members={[{ ...mockMember, display_name: undefined }]}
+        overrides={[mockUserOverride]}
+      />
+    );
+    expect(railItem('testuser')).toBeInTheDocument();
+  });
+
+  it('opens on the first target with its pane, grid and catalog', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    expect(railItem('Moderator')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('heading', { name: 'Moderator' })).toBeInTheDocument();
+    expect(screen.getByText('Role')).toBeInTheDocument();
+    expect(grid()).toHaveAttribute('data-mode', 'override');
+    expect(grid()).toHaveAttribute('data-categories', 'General');
+    expect(grid()).toHaveAttribute('data-allow', '1');
+    expect(grid()).toHaveAttribute('data-deny', '2');
+  });
+
+  it('labels the pane for the selected target', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockUserOverride]} />);
+    expect(screen.getByRole('region', { name: 'Permissions for Test User' })).toBeInTheDocument();
+    expect(screen.getByText('Member')).toBeInTheDocument();
+  });
+
+  it('selects another target from the rail', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    fireEvent.click(railItem('Test User'));
+    expect(railItem('Test User')).toHaveAttribute('aria-pressed', 'true');
+    expect(railItem('Moderator')).toHaveAttribute('aria-pressed', 'false');
+    expect(grid()).toHaveAttribute('data-allow', '4');
+  });
+
+  describe('save', () => {
+    it('keeps Save disabled until something changes', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      expect(saveButton()).toBeDisabled();
+      dirty();
+      expect(saveButton()).not.toBeDisabled();
+      expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    });
+
+    it('sends the target and both masks as decimal strings', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />
+      );
+      dirty();
+      fireEvent.click(screen.getByTestId('set-deny'));
+      await clickSave();
+      expect(onUpsert).toHaveBeenCalledWith({
+        target_type: 'role',
+        target_id: 'role-1',
+        allow: '9',
+        deny: '18',
+      });
+    });
+
+    it('closes the edit after a confirmed save', async () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      dirty();
+      await clickSave();
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      expect(grid()).toHaveAttribute('data-allow', '1');
+    });
+
+    it('does not call onUpsert when Save is clicked while disabled', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />
+      );
+      await clickSave();
+      expect(onUpsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('stale bits (spec D7)', () => {
+    const STALE = 1n << 40n;
+    const staleOverride = (allow: bigint, deny: bigint): ChannelOverride => ({
       ...mockRoleOverride,
-      id: 'override-orphan',
-      target_id: 'role-nonexistent',
-    };
-    render(<OverridePanel {...defaultProps} overrides={[orphanOverride]} />);
-    expect(screen.getByText('Unknown Role')).toBeInTheDocument();
-  });
-
-  // 7. Shows "Unknown User" for missing member
-  it('shows "Unknown User" for missing member', () => {
-    const orphanOverride: ChannelOverride = {
-      ...mockUserOverride,
-      id: 'override-orphan',
-      target_id: 'user-nonexistent',
-    };
-    render(<OverridePanel {...defaultProps} overrides={[orphanOverride]} />);
-    expect(screen.getByText('Unknown User')).toBeInTheDocument();
-  });
-
-  // 8. Shows username when display_name not set
-  it('shows username when display_name is not set', () => {
-    const memberNoDisplay: ServerMember = {
-      ...mockMember,
-      display_name: undefined,
-    };
-    render(
-      <OverridePanel {...defaultProps} members={[memberNoDisplay]} overrides={[mockUserOverride]} />
-    );
-    expect(screen.getByText('testuser')).toBeInTheDocument();
-  });
-
-  // 9. Selects override and shows editor with PermissionGrid
-  it('selects override and shows editor with PermissionGrid', () => {
-    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-    expect(screen.getByTestId('permission-grid')).toBeInTheDocument();
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-mode', 'override');
-  });
-
-  // 10. Saves override calls onUpsert with correct data
-  it('saves override and calls onUpsert with correct data', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+      allow: allow.toString(),
+      deny: deny.toString(),
     });
 
-    expect(onUpsert).toHaveBeenCalledWith({
-      target_type: 'role',
-      target_id: 'role-1',
-      allow: '1',
-      deny: '2',
-    });
-  });
-
-  it('removes a legacy text-view bit when saving a voice override', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    const legacyVoiceOverride: ChannelOverride = {
-      ...mockRoleOverride,
-      allow: '1024',
-      deny: '0',
-    };
-    render(
-      <OverridePanel
-        {...defaultProps}
-        onUpsert={onUpsert}
-        overrides={[legacyVoiceOverride]}
-        categories={channelCatalog('voice')}
-        acceptedMask={overridableMask('voice')}
-      />
-    );
-    clickOverrideItem('Moderator');
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'This override contains permissions that are no longer valid here. Saving will remove them.'
-    );
-
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+    it('enables Save for an override with stale bits and sends allow & mask, deny & mask', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onUpsert={onUpsert}
+          overrides={[staleOverride(1n | STALE, 2n | STALE)]}
+        />
+      );
+      expect(saveButton()).not.toBeDisabled();
+      await clickSave();
+      expect(onUpsert).toHaveBeenCalledWith({
+        target_type: 'role',
+        target_id: 'role-1',
+        allow: '1',
+        deny: '2',
+      });
     });
 
-    expect(onUpsert).toHaveBeenCalledWith({
-      target_type: 'role',
-      target_id: 'role-1',
-      allow: '0',
-      deny: '0',
-    });
-  });
-
-  it('does not warn when a voice override contains only accepted bits', () => {
-    render(
-      <OverridePanel
-        {...defaultProps}
-        overrides={[{ ...mockRoleOverride, allow: '512', deny: '0' }]}
-        categories={channelCatalog('voice')}
-        acceptedMask={overridableMask('voice')}
-      />
-    );
-    clickOverrideItem('Moderator');
-
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  });
-
-  it('warns before dropping a deny-only legacy text-view bit from a voice override', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    render(
-      <OverridePanel
-        {...defaultProps}
-        onUpsert={onUpsert}
-        overrides={[{ ...mockRoleOverride, allow: '0', deny: '1024' }]}
-        categories={channelCatalog('voice')}
-        acceptedMask={overridableMask('voice')}
-      />
-    );
-    clickOverrideItem('Moderator');
-    expect(screen.getByRole('status')).toHaveTextContent('Saving will remove them.');
-
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+    it('keeps an Administrator deny, and drops an Administrator allow', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onUpsert={onUpsert}
+          overrides={[staleOverride(1n | ADMINISTRATOR, 2n | ADMINISTRATOR | STALE)]}
+        />
+      );
+      await clickSave();
+      expect(onUpsert).toHaveBeenCalledWith({
+        target_type: 'role',
+        target_id: 'role-1',
+        allow: '1',
+        deny: (2n | ADMINISTRATOR).toString(),
+      });
     });
 
-    expect(onUpsert).toHaveBeenCalledWith({
-      target_type: 'role',
-      target_id: 'role-1',
-      allow: '0',
-      deny: '0',
+    it('lists the stale settings read-only, with a count, in a collapsed section', () => {
+      render(
+        <OverridePanel
+          {...defaultProps}
+          overrides={[staleOverride(1n | STALE, 2n | (1n << 41n))]}
+        />
+      );
+      const summary = screen.getByText('Settings that no longer apply here (2)');
+      expect(summary.closest('details')).not.toHaveAttribute('open');
+      expect(screen.getByText('Unknown permission (bit 40)')).toBeInTheDocument();
+      expect(screen.getByText('Unknown permission (bit 41)')).toBeInTheDocument();
+      expect(screen.getByText(/They'll be removed when you save/)).toBeInTheDocument();
+    });
+
+    it('says an Administrator deny is kept, and never that a save removes it', () => {
+      render(<OverridePanel {...defaultProps} overrides={[staleOverride(0n, ADMINISTRATOR)]} />);
+      expect(screen.getByText(/An Administrator deny is kept/)).toBeInTheDocument();
+      expect(screen.queryByText(/removed when you save/)).not.toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it('lists only the bits a save removes beside a kept Administrator deny', () => {
+      render(<OverridePanel {...defaultProps} overrides={[staleOverride(STALE, ADMINISTRATOR)]} />);
+      const stale = screen.getByText(/no longer apply here/).closest('details') as HTMLElement;
+      const listed = within(stale)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent);
+      expect(listed).toEqual(['Unknown permission (bit 40)']);
+      expect(within(stale).getByText(/An Administrator deny is kept/)).toBeInTheDocument();
+    });
+
+    it('does not mention the kept deny for an ordinary stale bit', () => {
+      render(<OverridePanel {...defaultProps} overrides={[staleOverride(STALE, 0n)]} />);
+      expect(screen.queryByText(/An Administrator deny is kept/)).not.toBeInTheDocument();
+    });
+
+    it('renders no stale section when every bit is in the catalog', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      expect(screen.queryByText(/no longer apply here/)).not.toBeInTheDocument();
+    });
+
+    it('measures stale bits from the saved override, not the draft', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      dirty();
+      expect(screen.queryByText(/no longer apply here/)).not.toBeInTheDocument();
+    });
+
+    it('strips a stale bit from a dirty draft too', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onUpsert={onUpsert}
+          overrides={[staleOverride(1n | STALE, 2n)]}
+        />
+      );
+      dirty();
+      await clickSave();
+      expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ allow: '9', deny: '2' }));
     });
   });
 
-  it('explains a typed invalid-bit refusal', async () => {
-    const onUpsert = vi.fn().mockResolvedValue({
-      ok: false,
-      kind: 'refused',
-      status: 400,
-      body: { invalid_override_bits: true, invalid_bits: '1024' },
-    });
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+  describe('discard', () => {
+    it('Discard changes puts the saved masks back', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      dirty();
+      expect(grid()).toHaveAttribute('data-allow', '9');
+      fireEvent.click(discardChangesButton());
+      expect(grid()).toHaveAttribute('data-allow', '1');
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument();
     });
 
-    expect(
-      screen.getByText(
-        'This server no longer accepts one or more permissions in this override. Review the available permissions and try again.'
-      )
-    ).toBeInTheDocument();
-  });
+    it('asks before leaving a dirty target, and Keep editing stays', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+      dirty();
+      fireEvent.click(railItem('Test User'));
+      expect(screen.getByText('Discard unsaved changes for Moderator?')).toBeInTheDocument();
+      expect(railItem('Moderator')).toHaveAttribute('aria-pressed', 'true');
 
-  // 11. Cancel deselects override
-  it('cancel deselects override', () => {
-    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument();
-  });
-
-  // 11b. Cancel is a secondary action, not a dimmed brand button
-  it('draws Cancel as an opaque secondary action', () => {
-    // opacity: 0.7 on the brand pair blended white into the light panel: 2.8:1 in
-    // Hacker light, and the contrast ratchet cannot see opacity.
-    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    const cancel = screen.getByText('Cancel');
-    expect(cancel.style.opacity).toBe('');
-    expect(cancel).toHaveClass('override-cancel-btn');
-    expect(cancel).not.toHaveClass('add-override-btn');
-  });
-
-  // 12. Delete calls onDelete
-  it('delete calls onDelete', async () => {
-    const onDelete = vi.fn().mockResolvedValue(true);
-    render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
-    const deleteBtn = screen.getByLabelText('Delete override');
-    await act(async () => {
-      fireEvent.click(deleteBtn);
-    });
-    expect(onDelete).toHaveBeenCalledWith('override-1');
-  });
-
-  // 13. Clears selection when selected override is deleted
-  it('clears selection when selected override is deleted', async () => {
-    const onDelete = vi.fn().mockResolvedValue(true);
-    const { rerender } = render(
-      <OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />
-    );
-    clickOverrideItem('Moderator');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+      expect(screen.queryByText(/Discard unsaved changes/)).not.toBeInTheDocument();
+      expect(grid()).toHaveAttribute('data-allow', '9');
     });
 
-    // After delete, the parent would remove the override from the list
-    rerender(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[]} />);
-    expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument();
-  });
-
-  // 14. Add Override section shows when no override selected and not disabled
-  it('shows Add Override section when no override selected and not disabled', () => {
-    render(<OverridePanel {...defaultProps} />);
-    expect(screen.getByText('Add Override', { selector: '.section-header' })).toBeInTheDocument();
-  });
-
-  // 15. Hides Add Override when override is selected
-  it('hides Add Override when override is selected', () => {
-    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    expect(screen.getByText('Add Override', { selector: '.section-header' })).toBeInTheDocument();
-    clickOverrideItem('Moderator');
-    expect(
-      screen.queryByText('Add Override', { selector: '.section-header' })
-    ).not.toBeInTheDocument();
-  });
-
-  // 16. Shows role options in target dropdown
-  it('shows role options in target dropdown', () => {
-    render(<OverridePanel {...defaultProps} />);
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    const options = targetSelect.querySelectorAll('option');
-    // placeholder + 2 roles
-    expect(options).toHaveLength(3);
-    expect(options[1]).toHaveTextContent('Moderator');
-    expect(options[2]).toHaveTextContent('Admin');
-  });
-
-  // 17. Switches to user options
-  it('switches to user options', () => {
-    render(<OverridePanel {...defaultProps} />);
-    const typeSelect = screen.getAllByRole('combobox')[0];
-    fireEvent.change(typeSelect, { target: { value: 'user' } });
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    const options = targetSelect.querySelectorAll('option');
-    // placeholder + 1 member
-    expect(options).toHaveLength(2);
-    expect(options[1]).toHaveTextContent('Test User');
-  });
-
-  // 18. Enables Add button when target selected
-  it('enables Add button when target selected', () => {
-    render(<OverridePanel {...defaultProps} />);
-    const addBtn = screen.getByRole('button', { name: 'Add Override' });
-    expect(addBtn).toBeDisabled();
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    expect(addBtn).not.toBeDisabled();
-  });
-
-  // 19. Adds override calls onUpsert
-  it('adds override and calls onUpsert', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    it('Discard drops the edit and switches', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+      dirty();
+      fireEvent.click(railItem('Test User'));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard and edit Test User' }));
+      expect(railItem('Test User')).toHaveAttribute('aria-pressed', 'true');
+      expect(grid()).toHaveAttribute('data-allow', '4');
+      fireEvent.click(railItem('Moderator'));
+      expect(grid()).toHaveAttribute('data-allow', '1');
     });
 
-    expect(onUpsert).toHaveBeenCalledWith({
-      target_type: 'role',
-      target_id: 'role-1',
-      allow: '0',
-      deny: '0',
+    it('switches without asking when nothing changed', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+      fireEvent.click(railItem('Test User'));
+      expect(screen.queryByText(/Discard unsaved changes/)).not.toBeInTheDocument();
+    });
+
+    it('marks the dirty rail entry as unsaved in text a screen reader reads', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      expect(within(railItem('Moderator')).queryByText('Unsaved')).not.toBeInTheDocument();
+      dirty();
+      expect(within(railItem('Moderator')).getByText('Unsaved')).toHaveClass('sr-only');
     });
   });
 
-  // 20. Does not call onUpsert when no target selected
-  it('does not call onUpsert when no target selected', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const addBtn = screen.getByRole('button', { name: 'Add Override' });
-    // Button is disabled, but let's also verify onUpsert isn't called
-    await act(async () => {
-      fireEvent.click(addBtn);
+  describe('adding a target (spec D11)', () => {
+    it('lists only roles and members without an override', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+      const select = openAdd();
+      const groups = Array.from(select.querySelectorAll('optgroup'));
+      expect(groups.map((g) => g.label)).toEqual(['Roles', 'Members']);
+      expect(Array.from(groups[0].querySelectorAll('option')).map((o) => o.textContent)).toEqual([
+        'Admin',
+      ]);
+      expect(Array.from(groups[1].querySelectorAll('option')).map((o) => o.textContent)).toEqual([
+        'Test User',
+      ]);
     });
 
-    expect(onUpsert).not.toHaveBeenCalled();
-  });
-
-  // 21. Resets form after add
-  it('resets form after add', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    it('omits an empty group', () => {
+      render(
+        <OverridePanel
+          {...defaultProps}
+          members={[]}
+          overrides={[mockRoleOverride, { ...mockRoleOverride, id: 'o3', target_id: 'role-2' }]}
+        />
+      );
+      expect(openAdd().querySelectorAll('optgroup')).toHaveLength(0);
     });
 
-    // After adding, target select should reset to empty
-    expect((targetSelect as HTMLSelectElement).value).toBe('');
-  });
-
-  // 22. Does not clear selection when onUpsert returns false (save)
-  it('does not clear selection when onUpsert returns false (save)', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+    it('focuses the picker when it opens and closes it on Cancel', () => {
+      render(<OverridePanel {...defaultProps} />);
+      const select = openAdd();
+      expect(select).toHaveFocus();
+      fireEvent.click(within(rail()).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByLabelText('Add a role or member')).not.toBeInTheDocument();
     });
 
-    // Editor should still be visible because onUpsert returned false
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-  });
-
-  // 23. Does not clear selection when onDelete returns false
-  it('does not clear selection when onDelete returns false', async () => {
-    const onDelete = vi.fn().mockResolvedValue(false);
-    render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+    it('creates an unsaved draft and selects it', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('role:role-2');
+      expect(railItem('Admin')).toHaveAttribute('aria-pressed', 'true');
+      expect(within(railItem('Admin')).getByText('Unsaved')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Admin' })).toBeInTheDocument();
+      expect(grid()).toHaveAttribute('data-allow', '0');
+      expect(screen.queryByLabelText('Add a role or member')).not.toBeInTheDocument();
     });
 
-    // Editor should still be visible because onDelete returned false
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-  });
-
-  // 24. Does not reset add form when onUpsert returns false (add)
-  it('does not reset add form when onUpsert returns false (add)', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const targetSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    expect(targetSelect.value).toBe('role-1');
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    it('ignores a choice that names no role or member', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('');
+      expect(screen.queryByRole('heading')).not.toBeInTheDocument();
     });
 
-    // Target select should still have its value because onUpsert returned false
-    expect(targetSelect.value).toBe('role-1');
+    it('can add a member', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('user:user-1');
+      expect(screen.getByRole('heading', { name: 'Test User' })).toBeInTheDocument();
+      expect(screen.getByText('Member')).toBeInTheDocument();
+    });
+
+    it('keeps Save disabled until the draft has a change', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('role:role-1');
+      expect(saveButton()).toBeDisabled();
+      dirty();
+      expect(saveButton()).not.toBeDisabled();
+    });
+
+    it('saves the draft with its masks', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_OK);
+      render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
+      addTarget('role:role-1');
+      dirty();
+      await clickSave();
+      expect(onUpsert).toHaveBeenCalledWith({
+        target_type: 'role',
+        target_id: 'role-1',
+        allow: '8',
+        deny: '0',
+      });
+    });
+
+    it('keeps the draft and its bits when the save is refused, with the alert', async () => {
+      const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
+      render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
+      addTarget('role:role-1');
+      dirty();
+      await clickSave();
+      expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
+      expect(grid()).toHaveAttribute('data-allow', '8');
+      expect(railItem('Moderator')).toBeInTheDocument();
+    });
+
+    it('Discard changes removes an unsaved draft and its rail entry', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('role:role-1');
+      fireEvent.click(discardChangesButton());
+      expect(within(rail()).queryByRole('button', { name: /^Moderator/ })).not.toBeInTheDocument();
+      expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
+    });
+
+    it('drops an untouched draft when another target is selected', () => {
+      render(<OverridePanel {...defaultProps} overrides={[mockUserOverride]} />);
+      addTarget('role:role-2');
+      fireEvent.click(railItem('Test User'));
+      expect(within(rail()).queryByRole('button', { name: /^Admin/ })).not.toBeInTheDocument();
+    });
+
+    it('does not offer a draft target twice', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('role:role-2');
+      const options = Array.from(openAdd().querySelectorAll('option')).map((o) => o.textContent);
+      expect(options).not.toContain('Admin');
+    });
+
+    it('hides the add picker when the panel is disabled', () => {
+      render(<OverridePanel {...defaultProps} disabled overrides={[mockRoleOverride]} />);
+      expect(screen.queryByText('+ Add role or member')).not.toBeInTheDocument();
+    });
   });
 
-  // 25. Add override selects have aria-labels
-  it('add override selects have aria-labels', () => {
-    render(<OverridePanel {...defaultProps} />);
-    expect(screen.getByLabelText('Override target type')).toBeInTheDocument();
-    expect(screen.getByLabelText('Override target')).toBeInTheDocument();
+  describe('remove', () => {
+    it('names the target and calls onDelete with the override id', async () => {
+      const onDelete = vi.fn().mockResolvedValue(WRITE_OK);
+      render(
+        <OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />
+      );
+      expect(removeButton()).toHaveTextContent('Remove overrides for Moderator');
+      await clickRemove();
+      expect(onDelete).toHaveBeenCalledWith('override-1');
+    });
+
+    it('clears the selection when the override is deleted', async () => {
+      const onDelete = vi.fn().mockResolvedValue(WRITE_OK);
+      const { rerender } = render(
+        <OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />
+      );
+      await clickRemove();
+      rerender(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[]} />);
+      expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
+      expect(screen.getByText(/No overrides yet/)).toBeInTheDocument();
+    });
+
+    it('offers no Remove for an unsaved draft', () => {
+      render(<OverridePanel {...defaultProps} />);
+      addTarget('role:role-1');
+      expect(
+        screen.queryByRole('button', { name: /^Remove overrides for / })
+      ).not.toBeInTheDocument();
+    });
+
+    it('shows the delete refusal in the footer and keeps the target selected', async () => {
+      const onDelete = vi.fn().mockResolvedValue(WRITE_REFUSED);
+      render(
+        <OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />
+      );
+      await clickRemove();
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(DELETE_RETRY);
+      expect(alert.closest('.override-pane-footer')).not.toBeNull();
+      expect(railItem('Moderator')).toHaveAttribute('aria-pressed', 'true');
+    });
   });
 
-  // 26. When disabled=true, hides edit and add sections but shows override list
-  it('hides edit and add sections when disabled but shows override list', () => {
-    render(<OverridePanel {...defaultProps} disabled overrides={[mockRoleOverride]} />);
-    // Override list still visible
-    expect(screen.getByText('Moderator')).toBeInTheDocument();
-    expect(screen.getByText('Role Overrides')).toBeInTheDocument();
-    // Add section hidden
-    expect(screen.queryByText('Add Override')).not.toBeInTheDocument();
-    // Select an override — editor should NOT appear
-    clickOverrideItem('Moderator');
-    expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument();
+  describe('typed refusals', () => {
+    const refused = (status: number, body: unknown) => ({
+      ok: false as const,
+      kind: 'refused' as const,
+      status,
+      body,
+    });
+
+    it.each([
+      [
+        'an escalation 403',
+        refused(403, { error: 'Cannot grant permissions you do not have' }),
+        "You can't grant a permission you don't have.",
+      ],
+      [
+        'a delegated 403',
+        refused(403, { error: 'Insufficient permissions' }),
+        "You don't have permission to change this override.",
+      ],
+      [
+        'a synced 409',
+        refused(409, { permissions_synced: true }),
+        "This channel follows its category's permissions. A server manager must turn off sync before it can be changed here.",
+      ],
+      [
+        'an invalid-bits 400',
+        refused(400, { invalid_override_bits: true, invalid_bits: String(1n << 30n) }),
+        "These permissions can't be set here: Manage Permissions. Remove them, then save again.",
+      ],
+    ])('shows the copy for %s', async (_label, outcome, message) => {
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onUpsert={vi.fn().mockResolvedValue(outcome)}
+          overrides={[mockRoleOverride]}
+        />
+      );
+      dirty();
+      await clickSave();
+      expect(screen.getByRole('alert')).toHaveTextContent(message);
+    });
+
+    it('hands the named bits to the grid, then clears them on the next edit', async () => {
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onUpsert={vi
+            .fn()
+            .mockResolvedValue(
+              refused(400, { invalid_override_bits: true, invalid_bits: String(1n << 30n) })
+            )}
+          overrides={[mockRoleOverride]}
+        />
+      );
+      dirty();
+      await clickSave();
+      expect(grid()).toHaveAttribute('data-invalid', (1n << 30n).toString());
+      fireEvent.click(screen.getByTestId('set-deny'));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(grid()).not.toHaveAttribute('data-invalid');
+    });
+
+    it('shows the synced copy for a refused delete', async () => {
+      render(
+        <OverridePanel
+          {...defaultProps}
+          onDelete={vi.fn().mockResolvedValue(refused(409, { permissions_synced: true }))}
+          overrides={[mockRoleOverride]}
+        />
+      );
+      await clickRemove();
+      expect(screen.getByRole('alert')).toHaveTextContent(/follows its category's permissions/);
+    });
+  });
+
+  describe('disabled', () => {
+    it('shows the rail and the grid read-only, with no footer', () => {
+      render(<OverridePanel {...defaultProps} disabled overrides={[mockRoleOverride]} />);
+      expect(railItem('Moderator')).toBeInTheDocument();
+      expect(grid()).toHaveAttribute('data-disabled', 'true');
+      expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /^Remove overrides for / })
+      ).not.toBeInTheDocument();
+    });
   });
 });
 
 /**
  * V1-V5 (#3406 regression): the editor surfaces a `role="alert"` for a
- * rejected or refused write — save, add, and delete each get their own
- * alert slot — and keeps the editor or add form open with the in-progress
+ * rejected or refused write and keeps the editor open with the in-progress
  * edits intact rather than discarding them on any settled promise.
  */
 describe('OverridePanel — V1-V5 regression (#3406)', () => {
@@ -556,327 +732,87 @@ describe('OverridePanel — V1-V5 regression (#3406)', () => {
     vi.clearAllMocks();
   });
 
-  // V1 (save): a rejected save keeps the editor open with the save-alert
-  // copy and the edited bits still on the grid; a retried save that
-  // succeeds closes the editor and clears the alert.
   it('V1: a rejected save keeps the editor open with the alert; a retry that succeeds closes it', async () => {
     const onUpsert = vi.fn().mockResolvedValueOnce(WRITE_REFUSED).mockResolvedValueOnce(WRITE_OK);
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    fireEvent.click(screen.getByTestId('set-allow'));
+    dirty();
 
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    await clickSave();
 
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Failed to save permission override. Your changes are still here — try again.'
-    );
+    expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
     // The edit is still on the grid, not reset by the failed save.
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-allow', '1');
+    expect(grid()).toHaveAttribute('data-allow', '9');
 
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    await clickSave();
 
-    expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
   });
 
-  // A caller that rejects instead of settling false is a refusal too: the
-  // editor closes only on a confirmed write (D4). Kills dropping `.catch`.
-  it('a save whose promise rejects keeps the editor open with the alert', async () => {
+  // A caller that rejects instead of settling is a refusal too: the edit closes
+  // only on a confirmed write (D4). Kills dropping `.catch`.
+  it('a save whose promise rejects keeps the edit with the alert', async () => {
     const onUpsert = vi.fn().mockRejectedValue(new Error('network'));
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to save permission override.');
+    dirty();
+    await clickSave();
+    expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
+    expect(grid()).toHaveAttribute('data-allow', '9');
   });
 
-  it('an add whose promise rejects keeps the target with the alert', async () => {
+  it('an add whose promise rejects keeps the draft with the alert', async () => {
     const onUpsert = vi.fn().mockRejectedValue(new Error('network'));
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-    const targetSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-    expect(targetSelect.value).toBe('role-1');
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to save permission override.');
+    addTarget('role:role-1');
+    dirty();
+    await clickSave();
+    expect(railItem('Moderator')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
   });
 
   it('a delete whose promise rejects keeps the row with the alert', async () => {
     const onDelete = vi.fn().mockRejectedValue(new Error('network'));
     render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Delete override' }));
-    });
-    expect(screen.getByRole('button', { name: 'Delete override' })).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to remove permission override.');
+    await clickRemove();
+    expect(removeButton()).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(DELETE_RETRY);
   });
 
-  // V2 (add): a rejected add keeps the chosen target and the edited bits and
-  // shows the save-alert copy; a retry that succeeds resets the form.
-  it('V2: a rejected add keeps the target and bits with the alert; a retry that succeeds resets the form', async () => {
+  it('V2: a refused first save of an added target keeps it and its bits; a retry that succeeds clears the alert', async () => {
     const onUpsert = vi.fn().mockResolvedValueOnce(WRITE_REFUSED).mockResolvedValueOnce(WRITE_OK);
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
+    addTarget('role:role-1');
+    dirty();
+    await clickSave();
+    expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
+    expect(grid()).toHaveAttribute('data-allow', '8');
 
-    const targetSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    fireEvent.click(screen.getByTestId('set-allow'));
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-
-    expect(targetSelect.value).toBe('role-1');
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Failed to save permission override. Your changes are still here — try again.'
-    );
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-
-    expect(targetSelect.value).toBe('');
+    await clickSave();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  // V3 (delete): a rejected delete keeps the row and the open editor and
-  // shows the delete-alert copy.
-  it('V3: a rejected delete keeps the row, keeps the editor open, and shows the delete alert', async () => {
-    const onDelete = vi.fn().mockResolvedValue(false);
+  it('V3: a rejected delete keeps the row and the open editor and shows the delete alert', async () => {
+    const onDelete = vi.fn().mockResolvedValue(WRITE_REFUSED);
     render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
-    });
-
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-    expect(
-      screen.getByText('Moderator', { selector: '.override-target-name' })
-    ).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Failed to remove permission override. Try again.'
-    );
+    await clickRemove();
+    expect(grid()).toBeInTheDocument();
+    expect(railItem('Moderator')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(DELETE_RETRY);
   });
 
-  // V4 (clearing): the alert clears on Cancel, on a grid edit while the
-  // editor stays open, and immediately on a retry (before it resolves).
-  it('V4a: Cancel clears a stale save alert', async () => {
+  it('V4a: Discard changes clears a stale save alert', async () => {
     const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
+    dirty();
+    await clickSave();
     expect(screen.getByRole('alert')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Cancel'));
-    clickOverrideItem('Moderator');
+    fireEvent.click(discardChangesButton());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  // Selecting an override clears a stale alert on its own, with no Cancel in
-  // between. Only the delete alert can show this: the add form (and its alert)
-  // is hidden while an editor is open, so an add alert would vanish anyway.
-  it('V4d: selecting an override clears a stale delete alert', async () => {
-    const onDelete = vi.fn().mockResolvedValue(false);
-    render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Delete override' }));
-    });
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to remove permission override.');
-
-    clickOverrideItem('Moderator');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  it('V4e: changing the add target clears a stale add alert', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-    const [typeSelect, targetSelect] = screen.getAllByRole('combobox');
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to save permission override.');
-
-    fireEvent.change(targetSelect, { target: { value: '' } });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-    fireEvent.change(typeSelect, { target: { value: 'user' } });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  it('V4b: a grid edit clears a stale save alert without closing the editor', async () => {
-    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('set-deny'));
-
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  it('V4c: retrying a failed save clears the stale alert immediately, before the retry resolves', async () => {
-    let resolveRetry: (v: boolean) => void = () => {};
-    const onUpsert = vi
-      .fn()
-      .mockResolvedValueOnce(false)
-      .mockImplementationOnce(
-        () =>
-          new Promise<boolean>((resolve) => {
-            resolveRetry = resolve;
-          })
-      );
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-    clickOverrideItem('Moderator');
-    await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-
-    await act(async () => {
-      resolveRetry(true);
-    });
-  });
-
-  // V5: a disabled panel renders no "Delete override" button at all.
-  it('V5: disabled renders no Delete override button', () => {
-    render(<OverridePanel {...defaultProps} disabled overrides={[mockRoleOverride]} />);
-    expect(screen.queryByLabelText('Delete override')).not.toBeInTheDocument();
-  });
-
-  // Stale-write race (#3406 finding 1): a Save the user cancelled must not act
-  // on the editor they open next. Since round 5 the next override cannot be
-  // opened until the cancelled Save settles, because it may still commit.
-  it('a cancelled Save success leaves the next override editor open with no alert', async () => {
-    const save = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(save.promise);
-    render(
-      <OverridePanel
-        {...defaultProps}
-        onUpsert={onUpsert}
-        overrides={[mockRoleOverride, mockUserOverride]}
-      />
-    );
-
-    selectOverrideByName('Moderator');
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-
-    fireEvent.click(screen.getByText('Cancel'));
-    selectOverrideByName('Test User');
-    expect(screen.queryByText('Editing: Test User')).not.toBeInTheDocument();
-
-    await act(async () => {
-      save.resolve(true);
-    });
-
-    selectOverrideByName('Test User');
-    expect(screen.getByText('Editing: Test User')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  // A cancelled Save's refusal is the user's own abandonment, not a failure to
-  // report: no alert in the list-level slot a vanished row's refusal uses, and
-  // none on the override opened next.
-  it('a cancelled Save failure shows no alert, before or after the next override opens', async () => {
-    const save = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(save.promise);
-    render(
-      <OverridePanel
-        {...defaultProps}
-        onUpsert={onUpsert}
-        overrides={[mockRoleOverride, mockUserOverride]}
-      />
-    );
-
-    selectOverrideByName('Moderator');
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-
-    fireEvent.click(screen.getByText('Cancel'));
-
-    await act(async () => {
-      save.resolve(false);
-    });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-
-    selectOverrideByName('Test User');
-    expect(screen.getByText('Editing: Test User')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  // Stale-write race, add form (#3406 finding 1): a target/type/bits change
-  // made while an add is in flight must survive a stale success.
-  it('a stale Add success after the target changed keeps the new target and bits', async () => {
-    const add = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(add.promise);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const targetSelect = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    fireEvent.click(screen.getByTestId('set-allow'));
-
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-
-    expect(onUpsert).toHaveBeenCalledWith({
-      target_type: 'role',
-      target_id: 'role-1',
-      allow: '1',
-      deny: '0',
-    });
-
-    // The user changes the target and bits while the add is still in flight.
-    fireEvent.change(targetSelect, { target: { value: 'role-2' } });
-    fireEvent.click(screen.getByTestId('set-deny'));
-
-    await act(async () => {
-      add.resolve(true);
-    });
-
-    expect(targetSelect.value).toBe('role-2');
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-allow', '1');
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-deny', '2');
-  });
-
-  // Busy state (#3406 finding 2): each write button disables only for its
-  // own write, and re-enables once that write settles.
-  // Deletes on different rows may overlap (each row's button only blocks its
-  // own row), so one row's delete must not supersede another row's failure.
-  it("a delete failure still shows when another row's delete started meanwhile", async () => {
-    const first = deferred<boolean>();
-    const second = deferred<boolean>();
-    const onDelete = vi
-      .fn()
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
+  it('V4d: selecting another target clears a stale delete alert', async () => {
+    const onDelete = vi.fn().mockResolvedValue(WRITE_REFUSED);
     render(
       <OverridePanel
         {...defaultProps}
@@ -884,30 +820,156 @@ describe('OverridePanel — V1-V5 regression (#3406)', () => {
         overrides={[mockRoleOverride, mockUserOverride]}
       />
     );
-    const [deleteA, deleteB] = screen.getAllByRole('button', { name: 'Delete override' });
-    fireEvent.click(deleteA);
-    fireEvent.click(deleteB);
+    await clickRemove();
+    expect(screen.getByRole('alert')).toHaveTextContent(DELETE_RETRY);
+
+    fireEvent.click(railItem('Test User'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('V4e: adding a target clears a stale alert', async () => {
+    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
+    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }).closest('button')!);
+    dirty();
+    await clickSave();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    fireEvent.click(discardChangesButton());
+    addTarget('role:role-2');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('V4b: a grid edit clears a stale save alert without closing the editor', async () => {
+    const onUpsert = vi.fn().mockResolvedValue(WRITE_REFUSED);
+    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
+    dirty();
+    await clickSave();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('set-deny'));
+
+    expect(grid()).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('V4c: retrying a failed save clears the stale alert immediately, before the retry resolves', async () => {
+    let resolveRetry: (v: typeof WRITE_OK) => void = () => {};
+    const onUpsert = vi
+      .fn()
+      .mockResolvedValueOnce(WRITE_REFUSED)
+      .mockImplementationOnce(
+        () =>
+          new Promise<typeof WRITE_OK>((resolve) => {
+            resolveRetry = resolve;
+          })
+      );
+    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
+    dirty();
+    await clickSave();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.click(saveButton());
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     await act(async () => {
-      first.resolve(false);
+      resolveRetry(WRITE_OK);
     });
+  });
+
+  it('V5: disabled renders no Remove button', () => {
+    render(<OverridePanel {...defaultProps} disabled overrides={[mockRoleOverride]} />);
+    expect(
+      screen.queryByRole('button', { name: /^Remove overrides for / })
+    ).not.toBeInTheDocument();
+  });
+
+  // Stale-write race (#3406 finding 1): a Save the user abandoned must not act
+  // on the editor they open next. The next target cannot be opened until the
+  // abandoned Save settles, because it may still commit.
+  it('an abandoned Save success leaves the next target open with no alert', async () => {
+    const save = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        onUpsert={onUpsert}
+        overrides={[mockRoleOverride, mockUserOverride]}
+      />
+    );
+
+    dirty();
+    act(() => {
+      fireEvent.click(saveButton());
+    });
+    fireEvent.click(discardChangesButton());
+    expect(railItem('Test User')).toBeDisabled();
+
     await act(async () => {
-      second.resolve(true);
+      save.resolve(WRITE_OK);
     });
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to remove permission override.');
+    fireEvent.click(railItem('Test User'));
+    expect(railItem('Test User')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // An abandoned Save's refusal is the user's own abandonment, not a failure to
+  // report: no alert, and none on the target opened next.
+  it('an abandoned Save failure shows no alert, before or after the next target opens', async () => {
+    const save = deferred<typeof WRITE_REFUSED>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        onUpsert={onUpsert}
+        overrides={[mockRoleOverride, mockUserOverride]}
+      />
+    );
+
+    dirty();
+    act(() => {
+      fireEvent.click(saveButton());
+    });
+    fireEvent.click(discardChangesButton());
+
+    await act(async () => {
+      save.resolve(WRITE_REFUSED);
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.click(railItem('Test User'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // Deletes on different rows may overlap, so one row's delete must not
+  // supersede another row's failure. A delete locks the rail, so the second
+  // delete runs through a second panel render of the other target.
+  it("a delete failure still shows after the delete's lock is released", async () => {
+    const first = deferred<typeof WRITE_REFUSED>();
+    const onDelete = vi.fn().mockImplementationOnce(() => first.promise);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        onDelete={onDelete}
+        overrides={[mockRoleOverride, mockUserOverride]}
+      />
+    );
+    act(() => {
+      fireEvent.click(removeButton());
+    });
+    await act(async () => {
+      first.resolve(WRITE_REFUSED);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(DELETE_RETRY);
   });
 
   it('disables the triggering button while its write is pending, then re-enables it', async () => {
-    const save = deferred<boolean>();
-    const add = deferred<boolean>();
-    const del = deferred<boolean>();
-    const onUpsert = vi
-      .fn()
-      .mockImplementationOnce(() => save.promise)
-      .mockImplementationOnce(() => add.promise);
+    const save = deferred<typeof WRITE_REFUSED>();
+    const del = deferred<typeof WRITE_REFUSED>();
+    const onUpsert = vi.fn().mockImplementationOnce(() => save.promise);
     const onDelete = vi.fn().mockReturnValue(del.promise);
-
     render(
       <OverridePanel
         {...defaultProps}
@@ -917,164 +979,65 @@ describe('OverridePanel — V1-V5 regression (#3406)', () => {
       />
     );
 
-    clickOverrideItem('Moderator');
-    const saveButton = screen.getByText('Save Override');
+    dirty();
+    const button = saveButton();
     act(() => {
-      fireEvent.click(saveButton);
+      fireEvent.click(button);
     });
-    expect(saveButton).toBeDisabled();
+    expect(button).toBeDisabled();
     await act(async () => {
-      save.resolve(false);
+      save.resolve(WRITE_REFUSED);
     });
-    expect(saveButton).not.toBeDisabled();
+    expect(button).not.toBeDisabled();
 
-    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(discardChangesButton());
 
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    const addButton = screen.getByRole('button', { name: 'Add Override' });
+    const remove = removeButton();
     act(() => {
-      fireEvent.click(addButton);
+      fireEvent.click(remove);
     });
-    expect(addButton).toBeDisabled();
+    expect(remove).toBeDisabled();
     await act(async () => {
-      add.resolve(false);
+      del.resolve(WRITE_REFUSED);
     });
-    expect(addButton).not.toBeDisabled();
-
-    const deleteButton = screen.getByLabelText('Delete override');
-    act(() => {
-      fireEvent.click(deleteButton);
-    });
-    expect(deleteButton).toBeDisabled();
-    await act(async () => {
-      del.resolve(false);
-    });
-    expect(deleteButton).not.toBeDisabled();
+    expect(remove).not.toBeDisabled();
   });
 });
 
-// Codex's third round on #3406 found two more races, both caused by the editor
-// staying interactive while a write was in flight. The editor now takes one
-// write at a time: the surfaces that write would read are read-only until it
-// settles, and Cancel stays live so a hung request cannot trap the user.
+// Codex's third round on #3406: the editor stays interactive while a write is in
+// flight. It now takes one write at a time: the surfaces that write would read
+// are read-only until it settles, and Discard stays live so a hung request
+// cannot trap the user.
 describe('OverridePanel — one write at a time (#3406)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('keeps the edit grid read-only while its save is in flight, so no edit can be lost', async () => {
-    const save = deferred<boolean>();
+    const save = deferred<typeof WRITE_REFUSED>();
     const onUpsert = vi.fn().mockReturnValue(save.promise);
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
 
-    selectOverrideByName('Moderator');
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'false');
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
 
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'true');
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
 
     await act(async () => {
-      save.resolve(false);
+      save.resolve(WRITE_REFUSED);
     });
 
     // A refusal hands the grid back, with the draft the user was saving.
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'false');
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+    expect(grid()).toHaveAttribute('data-allow', '9');
     expect(screen.getByRole('alert')).toBeInTheDocument();
   });
 
-  it('keeps the override list closed while an add is in flight, so its failure stays visible', async () => {
-    const add = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(add.promise);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-
-    selectOverrideByName('Moderator');
-    expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument();
-
-    await act(async () => {
-      add.resolve(false);
-    });
-
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Add Override' })).toBeInTheDocument();
-  });
-
-  it('locks the add fields while an add is in flight and releases them when it settles', async () => {
-    const add = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(add.promise);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} />);
-
-    const [typeSelect, targetSelect] = screen.getAllByRole('combobox');
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
-    });
-
-    expect(typeSelect).toBeDisabled();
-    expect(targetSelect).toBeDisabled();
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'true');
-
-    await act(async () => {
-      add.resolve(false);
-    });
-
-    expect(typeSelect).not.toBeDisabled();
-    expect(targetSelect).not.toBeDisabled();
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'false');
-  });
-
-  // Round 5: Cancel closes the editor but cannot recall its PUT, so no second
-  // save can start until the abandoned one settles. The next save then holds
-  // its own lock for as long as it is in flight.
-  it('starts no newer save until an abandoned save settles, then locks the newer one', async () => {
-    const first = deferred<boolean>();
-    const second = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
-
-    selectOverrideByName('Moderator');
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    fireEvent.click(screen.getByText('Cancel'));
-    selectOverrideByName('Moderator');
-    expect(screen.queryByText('Save Override')).not.toBeInTheDocument();
-    expect(onUpsert).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      first.resolve(true);
-    });
-
-    selectOverrideByName('Moderator');
-    act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
-    });
-    expect(onUpsert).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Save Override')).toBeDisabled();
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-disabled', 'true');
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
-  });
-});
-
-// Codex's fourth round on #3406: the one-write lock covered selection and the
-// grids, but a Delete could still race a pending Save or Add on the same row,
-// and a Save or Add could still race a pending Delete. Any two writes that can
-// touch the same override now exclude each other; deletes of different rows
-// may still overlap.
-describe('OverridePanel — writes exclude each other (#3406)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('keeps every Delete button disabled while a save is in flight', async () => {
-    const save = deferred<boolean>();
+  it('keeps the rail and the add picker locked while a save is in flight', async () => {
+    const save = deferred<typeof WRITE_REFUSED>();
     const onUpsert = vi.fn().mockReturnValue(save.promise);
     render(
       <OverridePanel
@@ -1083,40 +1046,82 @@ describe('OverridePanel — writes exclude each other (#3406)', () => {
         overrides={[mockRoleOverride, mockUserOverride]}
       />
     );
-
-    selectOverrideByName('Moderator');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
 
-    for (const btn of screen.getAllByLabelText('Delete override')) expect(btn).toBeDisabled();
+    expect(railItem('Test User')).toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toBeDisabled();
 
     await act(async () => {
-      save.resolve(false);
+      save.resolve(WRITE_REFUSED);
     });
-    for (const btn of screen.getAllByLabelText('Delete override')) expect(btn).not.toBeDisabled();
+
+    expect(railItem('Test User')).not.toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).not.toBeDisabled();
   });
 
-  it('keeps every Delete button disabled while an add is in flight', async () => {
-    const add = deferred<boolean>();
-    const onUpsert = vi.fn().mockReturnValue(add.promise);
+  // Discard closes the edit but cannot recall its PUT, so no second save can
+  // start until the abandoned one settles. The next save then holds its own lock.
+  it('starts no newer save until an abandoned save settles, then locks the newer one', async () => {
+    const first = deferred<typeof WRITE_OK>();
+    const second = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
 
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+      fireEvent.click(saveButton());
     });
-
-    expect(screen.getByLabelText('Delete override')).toBeDisabled();
+    fireEvent.click(discardChangesButton());
+    dirty();
+    expect(saveButton()).toBeDisabled();
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
+    expect(onUpsert).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      add.resolve(true);
+      first.resolve(WRITE_OK);
     });
-    expect(screen.getByLabelText('Delete override')).not.toBeDisabled();
+
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+    dirty();
+    act(() => {
+      fireEvent.click(saveButton());
+    });
+    expect(onUpsert).toHaveBeenCalledTimes(2);
+    expect(saveButton()).toBeDisabled();
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
+  });
+});
+
+// Codex's fourth round on #3406: a Delete could race a pending Save, and a Save
+// could race a pending Delete. Any two writes that can touch the same override
+// now exclude each other.
+describe('OverridePanel — writes exclude each other (#3406)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('keeps Save and the list closed while a delete is in flight', async () => {
-    const del = deferred<boolean>();
+  it('keeps Remove disabled while a save is in flight', async () => {
+    const save = deferred<typeof WRITE_REFUSED>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(<OverridePanel {...defaultProps} onUpsert={onUpsert} overrides={[mockRoleOverride]} />);
+
+    dirty();
+    act(() => {
+      fireEvent.click(saveButton());
+    });
+    expect(removeButton()).toBeDisabled();
+
+    await act(async () => {
+      save.resolve(WRITE_REFUSED);
+    });
+    expect(removeButton()).not.toBeDisabled();
+  });
+
+  it('keeps Save and the rail closed while a delete is in flight', async () => {
+    const del = deferred<typeof WRITE_REFUSED>();
     const onDelete = vi.fn().mockReturnValue(del.promise);
     render(
       <OverridePanel
@@ -1126,37 +1131,34 @@ describe('OverridePanel — writes exclude each other (#3406)', () => {
       />
     );
 
-    selectOverrideByName('Moderator');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getAllByLabelText('Delete override')[0]);
+      fireEvent.click(removeButton());
     });
 
-    expect(screen.getByText('Save Override')).toBeDisabled();
-    const rows = document.querySelectorAll<HTMLButtonElement>('.override-item-select');
-    for (const row of rows) expect(row).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    for (const item of railItems()) expect(item).toBeDisabled();
 
     await act(async () => {
-      del.resolve(false);
+      del.resolve(WRITE_REFUSED);
     });
-    expect(screen.getByText('Save Override')).not.toBeDisabled();
+    expect(saveButton()).not.toBeDisabled();
   });
 
-  it('keeps Add disabled while a delete is in flight', async () => {
-    const del = deferred<boolean>();
+  it('keeps the add picker disabled while a delete is in flight', async () => {
+    const del = deferred<typeof WRITE_OK>();
     const onDelete = vi.fn().mockReturnValue(del.promise);
     render(<OverridePanel {...defaultProps} onDelete={onDelete} overrides={[mockRoleOverride]} />);
 
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
     act(() => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
-
-    expect(screen.getByRole('button', { name: 'Add Override' })).toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toBeDisabled();
 
     await act(async () => {
-      del.resolve(true);
+      del.resolve(WRITE_OK);
     });
-    expect(screen.getByRole('button', { name: 'Add Override' })).not.toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).not.toBeDisabled();
   });
 });
 
@@ -1166,7 +1168,7 @@ describe('OverridePanel — parent write coordination (#3406)', () => {
   });
 
   it('tells the parent when a save starts and when it settles', async () => {
-    const save = deferred<boolean>();
+    const save = deferred<typeof WRITE_REFUSED>();
     const onWritePendingChange = vi.fn();
     render(
       <OverridePanel
@@ -1178,20 +1180,20 @@ describe('OverridePanel — parent write coordination (#3406)', () => {
     );
     expect(onWritePendingChange).toHaveBeenLastCalledWith(false);
 
-    selectOverrideByName('Moderator');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
     expect(onWritePendingChange).toHaveBeenLastCalledWith(true);
 
     await act(async () => {
-      save.resolve(false);
+      save.resolve(WRITE_REFUSED);
     });
     expect(onWritePendingChange).toHaveBeenLastCalledWith(false);
   });
 
   it('tells the parent while a delete is in flight', async () => {
-    const del = deferred<boolean>();
+    const del = deferred<typeof WRITE_OK>();
     const onWritePendingChange = vi.fn();
     render(
       <OverridePanel
@@ -1203,12 +1205,12 @@ describe('OverridePanel — parent write coordination (#3406)', () => {
     );
 
     act(() => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
     expect(onWritePendingChange).toHaveBeenLastCalledWith(true);
 
     await act(async () => {
-      del.resolve(true);
+      del.resolve(WRITE_OK);
     });
     expect(onWritePendingChange).toHaveBeenLastCalledWith(false);
   });
@@ -1217,42 +1219,31 @@ describe('OverridePanel — parent write coordination (#3406)', () => {
     const { rerender } = render(
       <OverridePanel {...defaultProps} locked overrides={[mockRoleOverride]} />
     );
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
+    dirty();
 
-    expect(screen.getByLabelText('Delete override')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Add Override' })).toBeDisabled();
-    expect(document.querySelector('.override-item-select')).toBeDisabled();
+    expect(removeButton()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toBeDisabled();
+    expect(railItem('Moderator')).toBeDisabled();
 
     rerender(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    expect(screen.getByLabelText('Delete override')).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Add Override' })).not.toBeDisabled();
-    expect(document.querySelector('.override-item-select')).not.toBeDisabled();
+    expect(removeButton()).not.toBeDisabled();
+    expect(saveButton()).not.toBeDisabled();
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).not.toBeDisabled();
+    expect(railItem('Moderator')).not.toBeDisabled();
   });
 });
 
-// Codex's fifth round on #3406. Two races the earlier rounds left open:
-// Cancel released the write lock while its Save was still in flight, and a
-// Save whose row vanished from the `overrides` prop left Add unlocked with the
-// failure rendered nowhere. Neighbouring blocks are top-level siblings that
-// each own their `beforeEach`, so this one does too.
+// Codex's fifth round on #3406: Discard released the write lock while its Save
+// was still in flight, and a Save whose row vanished from the `overrides` prop
+// left the failure rendered nowhere.
 describe('OverridePanel — #3406 Codex round 5', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  // The list-level slot a vanished row's refusal uses: no editor holds the
-  // changes any more, so it must not claim they are still here.
-  const VANISHED_SAVE_ERROR = 'Failed to save permission override. It is no longer in this list.';
-
-  const deleteButtons = () => screen.getAllByLabelText('Delete override') as HTMLButtonElement[];
-  const selectionButtons = () =>
-    Array.from(document.querySelectorAll<HTMLButtonElement>('.override-item-select'));
-
-  // R1 setup: Save clicked with onUpsert pending, then Cancel. A target is
-  // chosen on the add form first so the Add button has a target once Cancel
-  // brings the add section back.
   function renderWithAbandonedSave() {
-    const save = deferred<boolean>();
+    const save = deferred<typeof WRITE_OK>();
     const onUpsert = vi.fn().mockReturnValue(save.promise);
     const onWritePendingChange = vi.fn();
     render(
@@ -1263,187 +1254,158 @@ describe('OverridePanel — #3406 Codex round 5', () => {
         overrides={[mockRoleOverride, mockUserOverride]}
       />
     );
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
-    selectOverrideByName('Moderator');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
     expect(onUpsert, 'harness: the save reached onUpsert').toHaveBeenCalledTimes(1);
     return { save, onWritePendingChange };
   }
 
-  it('R1: Cancel keeps every Delete override button disabled until the save settles', async () => {
+  it('R1: Discard keeps Remove disabled until the save settles', async () => {
     const { save } = renderWithAbandonedSave();
+    expect(removeButton(), 'control: Remove disabled while Save pending').toBeDisabled();
 
-    // Positive control: the lock is up before Cancel.
-    for (const btn of deleteButtons()) {
-      expect(btn.disabled, 'control: Delete disabled while Save pending, before Cancel').toBe(true);
-    }
-
-    fireEvent.click(screen.getByText('Cancel'));
-    for (const btn of deleteButtons()) {
-      expect(btn.disabled, 'Delete override disabled after Cancel, save still pending').toBe(true);
-    }
+    fireEvent.click(discardChangesButton());
+    expect(removeButton(), 'Remove disabled after Discard, save still pending').toBeDisabled();
 
     await act(async () => {
-      save.resolve(true);
+      save.resolve(WRITE_OK);
     });
-    for (const btn of deleteButtons()) {
-      expect(btn.disabled, 'Delete override re-enabled once the save settled').toBe(false);
-    }
+    expect(removeButton(), 'Remove re-enabled once the save settled').not.toBeDisabled();
   });
 
-  it('R1: Cancel keeps every override selection button disabled until the save settles', async () => {
+  it('R1: Discard keeps every rail entry disabled until the save settles', async () => {
     const { save } = renderWithAbandonedSave();
-
-    // Positive control: the lock is up before Cancel.
-    for (const btn of selectionButtons()) {
-      expect(btn.disabled, 'control: selection disabled while Save pending, before Cancel').toBe(
-        true
-      );
+    for (const item of railItems().filter((b) =>
+      /^(Moderator|Test User)/.test(b.textContent ?? '')
+    )) {
+      expect(item, 'control: rail disabled while Save pending').toBeDisabled();
     }
 
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(selectionButtons()).toHaveLength(2);
-    for (const btn of selectionButtons()) {
-      expect(btn.disabled, 'selection button disabled after Cancel, save still pending').toBe(true);
-    }
+    fireEvent.click(discardChangesButton());
+    expect(railItem('Moderator')).toBeDisabled();
+    expect(railItem('Test User')).toBeDisabled();
 
     await act(async () => {
-      save.resolve(true);
+      save.resolve(WRITE_OK);
     });
-    for (const btn of selectionButtons()) {
-      expect(btn.disabled, 'selection button re-enabled once the save settled').toBe(false);
-    }
+    expect(railItem('Moderator')).not.toBeDisabled();
+    expect(railItem('Test User')).not.toBeDisabled();
   });
 
-  it('R1: Cancel keeps the Add Override button disabled until the save settles', async () => {
+  it('R1: Discard keeps the add picker disabled until the save settles', async () => {
     const { save } = renderWithAbandonedSave();
-
-    // Control: Add is not rendered while the editor is open, so its lock cannot
-    // be observed before Cancel. The target chosen earlier must survive Cancel,
-    // so the post-settle re-enable below proves the button is target-ready and
-    // that the disabled state in between comes from the write lock alone.
-    expect(screen.queryByRole('button', { name: 'Add Override' })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(
-      (screen.getAllByRole('combobox')[1] as HTMLSelectElement).value,
-      'control: add target is still chosen after Cancel'
-    ).toBe('role-2');
-    expect(
-      (screen.getByRole('button', { name: 'Add Override' }) as HTMLButtonElement).disabled,
-      'Add Override disabled after Cancel, save still pending'
-    ).toBe(true);
+    fireEvent.click(discardChangesButton());
+    const add = within(rail()).getByRole('button', { name: '+ Add role or member' });
+    expect(add).toBeDisabled();
 
     await act(async () => {
-      save.resolve(true);
+      save.resolve(WRITE_OK);
     });
-    expect(
-      (screen.getByRole('button', { name: 'Add Override' }) as HTMLButtonElement).disabled,
-      'Add Override re-enabled once the save settled'
-    ).toBe(false);
+    expect(add).not.toBeDisabled();
   });
 
-  it('R1: Cancel keeps onWritePendingChange true until the save settles', async () => {
+  it('R1: Discard keeps onWritePendingChange true until the save settles', async () => {
     const { save, onWritePendingChange } = renderWithAbandonedSave();
+    expect(onWritePendingChange).toHaveBeenLastCalledWith(true);
 
-    // Positive control: the parent was told about the pending save.
-    expect(
-      onWritePendingChange,
-      'control: pending reported before Cancel'
-    ).toHaveBeenLastCalledWith(true);
-
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(
-      onWritePendingChange.mock.calls.at(-1),
-      'last onWritePendingChange after Cancel, save still pending'
-    ).toEqual([true]);
+    fireEvent.click(discardChangesButton());
+    expect(onWritePendingChange.mock.calls.at(-1)).toEqual([true]);
 
     await act(async () => {
-      save.resolve(true);
+      save.resolve(WRITE_OK);
     });
-    expect(
-      onWritePendingChange.mock.calls.at(-1),
-      'last onWritePendingChange once the save settled'
-    ).toEqual([false]);
+    expect(onWritePendingChange.mock.calls.at(-1)).toEqual([false]);
   });
 
-  // R2 setup: a target is chosen on the add form, a Save is left pending, and
-  // the `overrides` prop re-renders without the saved row (an external refresh).
   function renderWithSavedRowRemoved() {
-    const save = deferred<boolean>();
+    const save = deferred<typeof WRITE_REFUSED>();
     const onUpsert = vi.fn().mockReturnValue(save.promise);
     const props = { ...defaultProps, onUpsert };
     const { rerender } = render(<OverridePanel {...props} overrides={[mockRoleOverride]} />);
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'role-2' } });
-    selectOverrideByName('Moderator');
+    dirty();
     act(() => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
     expect(onUpsert, 'harness: the save reached onUpsert').toHaveBeenCalledTimes(1);
 
     rerender(<OverridePanel {...props} overrides={[mockUserOverride]} />);
-    // Positive control: the Add section IS rendered, so a missing section
-    // cannot pass for disabled.
-    expect(screen.getByText('Add Override', { selector: '.section-header' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Add Override' })).toBeInTheDocument();
     return { save };
   }
 
-  it('R2a: a pending Save disables the Add button after its row leaves the overrides prop', () => {
+  it('R2a: a pending Save locks the add picker and the grid after its row leaves the overrides prop', () => {
     renderWithSavedRowRemoved();
-
-    expect(
-      (screen.getByRole('button', { name: 'Add Override' }) as HTMLButtonElement).disabled,
-      'Add Override disabled while a Save is pending'
-    ).toBe(true);
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toBeDisabled();
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
   });
 
-  it('R2a: a pending Save disables both add selects after its row leaves the overrides prop', () => {
+  it('R2a: the target being saved stays in the rail, so the edit is not lost', () => {
     renderWithSavedRowRemoved();
-
-    expect(
-      (screen.getByLabelText('Override target type') as HTMLSelectElement).disabled,
-      'Override target type select disabled while a Save is pending'
-    ).toBe(true);
-    expect(
-      (screen.getByLabelText('Override target') as HTMLSelectElement).disabled,
-      'Override target select disabled while a Save is pending'
-    ).toBe(true);
-  });
-
-  it('R2a: a pending Save disables the add PermissionGrid after its row leaves the overrides prop', () => {
-    renderWithSavedRowRemoved();
-
-    expect(
-      screen.getByTestId('permission-grid').getAttribute('data-disabled'),
-      'add PermissionGrid disabled while a Save is pending'
-    ).toBe('true');
+    expect(railItem('Moderator')).toBeInTheDocument();
   });
 
   it('R2b: a Save refused after its row left the overrides prop still shows the save alert', async () => {
     const { save } = renderWithSavedRowRemoved();
-
     await act(async () => {
-      save.resolve(false);
+      save.resolve(WRITE_REFUSED);
     });
+    expect(screen.getByRole('alert')).toHaveTextContent(SAVE_RETRY);
+    expect(grid()).toHaveAttribute('data-allow', '9');
+  });
+});
 
-    expect(
-      screen.queryByRole('alert'),
-      'role=alert with the save-failure message is in the document'
-    ).not.toBeNull();
-    expect(screen.getByRole('alert')).toHaveTextContent(VANISHED_SAVE_ERROR);
+// Inherited writes (#3406 round 6): a modal closed mid-write unmounts the panel
+// while the request can still commit. The reopened panel starts locked.
+describe('OverridePanel — writes inherited from a closed modal (#3406)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('starts locked while an inherited write is in flight, and says so to the parent', () => {
+    const onWritePendingChange = vi.fn();
+    render(
+      <OverridePanel
+        {...defaultProps}
+        writesInFlight={[7]}
+        onWritePendingChange={onWritePendingChange}
+        overrides={[mockRoleOverride, mockUserOverride]}
+      />
+    );
+    expect(onWritePendingChange).toHaveBeenLastCalledWith(true);
+    expect(railItem('Moderator')).toBeDisabled();
+    expect(removeButton()).toBeDisabled();
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toBeDisabled();
+  });
+
+  it('releases the lock when the inherited write settles', () => {
+    const { rerender } = render(
+      <OverridePanel {...defaultProps} writesInFlight={[7]} overrides={[mockRoleOverride]} />
+    );
+    rerender(
+      <OverridePanel {...defaultProps} writesInFlight={[]} overrides={[mockRoleOverride]} />
+    );
+    expect(removeButton()).not.toBeDisabled();
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+  });
+
+  it('does not inherit a write that started after this panel mounted', () => {
+    const { rerender } = render(
+      <OverridePanel {...defaultProps} writesInFlight={[]} overrides={[mockRoleOverride]} />
+    );
+    rerender(
+      <OverridePanel {...defaultProps} writesInFlight={[9]} overrides={[mockRoleOverride]} />
+    );
+    expect(removeButton()).not.toBeDisabled();
   });
 });
 
 // Codex's seventh round on #3406: the legacy numeric Administrator decode is
-// sound only for effective permissions, where the Administrator bit subsumes
-// every other. An override mask is a literal set of bits. A pre-#3406 server
-// sends allow/deny as JSON numbers, and one above 2^53 cannot be trusted to
-// be exact, so a mask such as 2^62 + 1024 must not load into the editor, or be
-// counted, as the Administrator bit alone: the low deny bit would silently
-// vanish from what the moderator sees and would save.
+// sound only for effective permissions. An override mask is a literal set of
+// bits, and a number above 2^53 cannot be trusted to be exact, so a mask such as
+// 2^62 + 1024 must not load into the editor, or be counted, as the
+// Administrator bit alone.
 describe('OverridePanel — a numeric override mask above 2^53 is never read as Administrator (#3406)', () => {
   const legacyMask = 4611686018427388928; // 2^62 + 1024, exactly representable
   const legacyOverride = {
@@ -1452,21 +1414,15 @@ describe('OverridePanel — a numeric override mask above 2^53 is never read as 
     deny: legacyMask as unknown as string,
   };
 
-  // The editor no longer loads such a mask at all (see the describe below), so
-  // it cannot load it as the Administrator bit either.
   it('does not load the mask into the editor as the Administrator bit', () => {
     render(<OverridePanel {...defaultProps} overrides={[legacyOverride]} />);
-    selectOverrideByName('Moderator');
-
     expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
-    expect(screen.getByText('Save Override')).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
   });
 
   it('does not count the mask as one allowed and one denied bit', () => {
     render(<OverridePanel {...defaultProps} overrides={[legacyOverride]} />);
-
-    expect(screen.queryByText('1 allowed')).not.toBeInTheDocument();
-    expect(screen.queryByText('1 denied')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 allowed, 1 denied')).not.toBeInTheDocument();
   });
 
   it('still decodes a safe numeric mask exactly', () => {
@@ -1476,22 +1432,15 @@ describe('OverridePanel — a numeric override mask above 2^53 is never read as 
       deny: 3 as unknown as string,
     };
     render(<OverridePanel {...defaultProps} overrides={[safe]} />);
-    expect(screen.getByText('1 allowed')).toBeInTheDocument();
-    expect(screen.getByText('2 denied')).toBeInTheDocument();
-    selectOverrideByName('Moderator');
-
-    const grid = screen.getByTestId('permission-grid');
-    expect(grid).toHaveAttribute('data-allow', '1024');
-    expect(grid).toHaveAttribute('data-deny', '3');
+    expect(screen.getByText('1 allowed, 2 denied')).toBeInTheDocument();
+    expect(grid()).toHaveAttribute('data-allow', '1024');
+    expect(grid()).toHaveAttribute('data-deny', '3');
   });
 });
 
-// Codex's seventh round on #3406, second half: decoding an unreadable mask to
-// no bits keeps the Administrator bit out of the editor, but the editor then
-// shows an empty mask and a Save writes it back, erasing every bit the override
-// held, including its denies. A mask the desktop cannot read exactly must not
-// be editable at all: the grid gives way to a notice, Save stays disabled, and
-// Delete, which needs no bits, stays available.
+// Codex's seventh round on #3406, second half: a mask the desktop cannot read
+// exactly must not be editable at all: the grid gives way to a notice, Save
+// stays disabled, and Remove, which needs no bits, stays available.
 describe('OverridePanel — an override whose mask cannot be read exactly is not editable (#3406)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1505,60 +1454,52 @@ describe('OverridePanel — an override whose mask cannot be read exactly is not
 
   it('shows a notice instead of the grid and keeps Save disabled', () => {
     render(<OverridePanel {...defaultProps} overrides={[unreadable]} />);
-    selectOverrideByName('Moderator');
 
     expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
     expect(screen.getByText(/can't be shown exactly/i)).toBeInTheDocument();
-    const save = screen.getByText('Save Override');
-    expect(save).toBeDisabled();
-    fireEvent.click(save);
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(saveButton());
     expect(defaultProps.onUpsert).not.toHaveBeenCalled();
   });
 
   it('treats an unreadable allow mask the same way', () => {
     const unreadableAllow = { ...unreadable, allow: unreadable.deny, deny: '2' };
     render(<OverridePanel {...defaultProps} overrides={[unreadableAllow]} />);
-    selectOverrideByName('Moderator');
-
     expect(screen.queryByTestId('permission-grid')).not.toBeInTheDocument();
-    expect(screen.getByText('Save Override')).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
   });
 
-  it('still lets the override be deleted', () => {
+  it('still lets the override be removed', () => {
     render(<OverridePanel {...defaultProps} overrides={[unreadable]} />);
-    selectOverrideByName('Moderator');
-
-    const del = screen.getByLabelText('Delete override');
-    expect(del).not.toBeDisabled();
-    fireEvent.click(del);
+    expect(removeButton()).not.toBeDisabled();
+    fireEvent.click(removeButton());
     expect(defaultProps.onDelete).toHaveBeenCalledWith('override-1');
   });
 
-  it('marks the row instead of counting only the bits it could read', () => {
+  it('marks the rail entry instead of counting only the bits it could read', () => {
     render(<OverridePanel {...defaultProps} overrides={[unreadable]} />);
+    expect(screen.queryByText(/1 allowed/)).not.toBeInTheDocument();
+    expect(within(rail()).getByText("Can't be shown")).toBeInTheDocument();
+  });
 
-    // allow reads as one bit, but the deny is unknown: a bare "1 allowed"
-    // would present the override as denying nothing.
-    expect(screen.queryByText('1 allowed')).not.toBeInTheDocument();
-    expect(screen.getByText("Can't be shown")).toBeInTheDocument();
+  it('does not show a stale section for an unreadable override', () => {
+    render(<OverridePanel {...defaultProps} overrides={[unreadable]} />);
+    expect(screen.queryByText(/no longer apply here/)).not.toBeInTheDocument();
   });
 
   // Codex's eighth round: a modal opens on cached overrides and refreshes them.
   // Selected while unreadable, the draft held 0n for the unknown deny; when the
-  // refresh then delivered the same override exactly, Save came back with that
-  // 0n draft, and saving erased the deny the override held.
+  // refresh delivered the same override exactly, Save came back with that 0n
+  // draft, and saving erased the deny the override held.
   it('reloads the draft when a refresh makes the selected override readable', () => {
     const view = render(<OverridePanel {...defaultProps} overrides={[unreadable]} />);
-    selectOverrideByName('Moderator');
-    expect(screen.getByText('Save Override')).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
 
     const refreshed = { ...unreadable, allow: '1024', deny: '2' };
     view.rerender(<OverridePanel {...defaultProps} overrides={[refreshed]} />);
 
-    const grid = screen.getByTestId('permission-grid');
-    expect(grid).toHaveAttribute('data-allow', '1024');
-    expect(grid).toHaveAttribute('data-deny', '2');
-    expect(screen.getByText('Save Override')).not.toBeDisabled();
+    expect(grid()).toHaveAttribute('data-allow', '1024');
+    expect(grid()).toHaveAttribute('data-deny', '2');
   });
 
   // The other direction: a draft from a readable override is the moderator's
@@ -1566,25 +1507,374 @@ describe('OverridePanel — an override whose mask cannot be read exactly is not
   it("keeps a readable override's edits across a refresh", () => {
     const readable = { ...mockRoleOverride, allow: '4', deny: '0' };
     const view = render(<OverridePanel {...defaultProps} overrides={[readable]} />);
-    selectOverrideByName('Moderator');
-    fireEvent.click(screen.getByTestId('set-allow'));
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-allow', '5');
+    dirty();
+    expect(grid()).toHaveAttribute('data-allow', '12');
 
-    const refreshed = { ...readable, deny: '8', updated_at: '2025-01-02T00:00:00Z' };
+    const refreshed = { ...readable, deny: '32', updated_at: '2025-01-02T00:00:00Z' };
     view.rerender(<OverridePanel {...defaultProps} overrides={[refreshed]} />);
 
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-allow', '5');
-    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-deny', '0');
+    expect(grid()).toHaveAttribute('data-allow', '12');
+    expect(grid()).toHaveAttribute('data-deny', '0');
   });
 
   it('keeps an exactly readable override editable', () => {
     render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
-    selectOverrideByName('Moderator');
-
-    expect(screen.getByTestId('permission-grid')).toBeInTheDocument();
+    expect(grid()).toBeInTheDocument();
     expect(screen.queryByText(/can't be shown exactly/i)).not.toBeInTheDocument();
-    expect(screen.getByText('Save Override')).not.toBeDisabled();
     expect(screen.queryByText("Can't be shown")).not.toBeInTheDocument();
-    expect(screen.getByText('1 allowed')).toBeInTheDocument();
+    expect(screen.getByText('1 allowed, 1 denied')).toBeInTheDocument();
+  });
+});
+
+// Rank ceiling (spec D12): a delegated manager cannot edit a role ranked at or
+// above their own.
+describe('OverridePanel — rank ceiling (#326 D12)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const roles = [
+    { ...mockRole, id: 'role-top', name: 'Owner', position: 9 },
+    { ...mockRole, id: 'role-ceiling', name: 'Lead', position: 5 },
+    { ...mockRole, id: 'role-low', name: 'Helper', position: 2 },
+  ];
+  const overrideFor = (id: string, targetId: string): ChannelOverride => ({
+    ...mockRoleOverride,
+    id,
+    target_id: targetId,
+  });
+  const overrides = [
+    overrideFor('o-top', 'role-top'),
+    overrideFor('o-ceiling', 'role-ceiling'),
+    overrideFor('o-low', 'role-low'),
+  ];
+
+  it('locks a role at or above the ceiling, with text for a screen reader', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={5} />);
+    expect(within(railItem('Owner')).getByText('Ranked above you')).toHaveClass('sr-only');
+    expect(within(railItem('Lead')).getByText('Ranked above you')).toBeInTheDocument();
+    expect(within(railItem('Helper')).queryByText('Ranked above you')).not.toBeInTheDocument();
+  });
+
+  it('renders the "Above your rank" label once, before the first role, and an empty divider after the last locked role', () => {
+    const { container } = render(
+      <OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={5} />
+    );
+    const labels = container.querySelectorAll('li.override-rail-ceiling-label');
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toHaveTextContent('Above your rank');
+    expect(labels[0]).toHaveAttribute('aria-hidden', 'true');
+    const list = labels[0].parentElement as HTMLElement;
+    expect(list.firstElementChild).toBe(labels[0]);
+
+    const dividers = container.querySelectorAll('li.override-rail-ceiling');
+    expect(dividers).toHaveLength(1);
+    expect(dividers[0]).toBeEmptyDOMElement();
+    expect(dividers[0]).toHaveAttribute('aria-hidden', 'true');
+    // Locked Owner and Lead come before the divider, Helper after it.
+    const items = Array.from(list.children).map((li) => li.textContent);
+    const divider = Array.from(list.children).indexOf(dividers[0]);
+    expect(items.slice(0, divider).join(' ')).toMatch(/Owner.*Lead/);
+    expect(items.slice(divider + 1).join(' ')).toMatch(/Helper/);
+  });
+
+  it('draws no divider when every role is locked, but still labels them', () => {
+    const { container } = render(
+      <OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={0} />
+    );
+    expect(container.querySelectorAll('li.override-rail-ceiling-label')).toHaveLength(1);
+    expect(container.querySelectorAll('li.override-rail-ceiling')).toHaveLength(0);
+  });
+
+  it('draws neither label nor divider without a ceiling or when no role is locked', () => {
+    const { container, rerender } = render(
+      <OverridePanel {...defaultProps} roles={roles} overrides={overrides} />
+    );
+    expect(container.querySelectorAll('li.override-rail-ceiling-label')).toHaveLength(0);
+    expect(container.querySelectorAll('li.override-rail-ceiling')).toHaveLength(0);
+    rerender(
+      <OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={99} />
+    );
+    expect(container.querySelectorAll('li.override-rail-ceiling-label')).toHaveLength(0);
+  });
+
+  it('opens on the first target that is not locked, not on the highest role', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={5} />);
+    expect(railItem('Helper')).toHaveAttribute('aria-pressed', 'true');
+    expect(railItem('Owner')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('heading', { name: 'Helper' })).toBeInTheDocument();
+  });
+
+  it('falls back to the first target when every target is locked', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={0} />);
+    expect(railItem('Owner')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/ranked at or above yours/)).toBeInTheDocument();
+  });
+
+  it('opens on a member when every role is locked', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        roles={roles}
+        overrides={[...overrides, mockUserOverride]}
+        rankCeiling={0}
+      />
+    );
+    expect(railItem('Test User')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows a locked role read-only with the locked note and no footer', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={5} />);
+    fireEvent.click(railItem('Lead'));
+    expect(screen.getByText(/ranked at or above yours/)).toBeInTheDocument();
+    expect(grid()).toHaveAttribute('data-disabled', 'true');
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^Remove overrides for / })
+    ).not.toBeInTheDocument();
+  });
+
+  it('lets an unlocked role below the ceiling be edited', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={overrides} rankCeiling={5} />);
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+    dirty();
+    expect(saveButton()).not.toBeDisabled();
+  });
+
+  it('leaves members unlocked', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        roles={roles}
+        overrides={[...overrides, mockUserOverride]}
+        rankCeiling={0}
+      />
+    );
+    fireEvent.click(railItem('Test User'));
+    expect(grid()).toHaveAttribute('data-disabled', 'false');
+  });
+
+  it('leaves the Add picker without a role at or above the ceiling', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={[]} rankCeiling={5} />);
+    const roleOptions = Array.from(
+      openAdd().querySelector('optgroup[label="Roles"]')!.querySelectorAll('option')
+    ).map((o) => o.textContent);
+    expect(roleOptions).toEqual(['Helper']);
+  });
+
+  it('lists every role in the Add picker when there is no ceiling', () => {
+    render(<OverridePanel {...defaultProps} roles={roles} overrides={[]} />);
+    const roleOptions = Array.from(
+      openAdd().querySelector('optgroup[label="Roles"]')!.querySelectorAll('option')
+    ).map((o) => o.textContent);
+    expect(roleOptions).toEqual(['Owner', 'Lead', 'Helper']);
+  });
+});
+
+// Below 720px the rail gives way to a switcher (spec section 6).
+describe('OverridePanel — narrow switcher (#326)', () => {
+  const originalMatchMedia = globalThis.matchMedia;
+  let listeners: Array<() => void>;
+  let narrow: boolean;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    narrow = true;
+    listeners = [];
+    globalThis.matchMedia = ((query: string) => ({
+      get matches() {
+        return narrow && query === '(max-width: 720px)';
+      },
+      media: query,
+      addEventListener: (_: string, cb: () => void) => listeners.push(cb),
+      removeEventListener: (_: string, cb: () => void) => {
+        listeners = listeners.filter((l) => l !== cb);
+      },
+    })) as unknown as typeof globalThis.matchMedia;
+  });
+
+  afterEach(() => {
+    globalThis.matchMedia = originalMatchMedia;
+  });
+
+  it('replaces the rail with a labelled select of the targets', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    expect(
+      screen.queryByRole('navigation', { name: 'Who this applies to' })
+    ).not.toBeInTheDocument();
+    const select = screen.getByLabelText('Editing permissions for') as HTMLSelectElement;
+    expect(select.value).toBe('role:role-1');
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      'Moderator',
+      'Test User',
+    ]);
+  });
+
+  it('switches target through the select', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    fireEvent.change(screen.getByLabelText('Editing permissions for'), {
+      target: { value: 'user:user-1' },
+    });
+    expect(grid()).toHaveAttribute('data-allow', '4');
+  });
+
+  it('asks before leaving a dirty target', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    dirty();
+    fireEvent.change(screen.getByLabelText('Editing permissions for'), {
+      target: { value: 'user:user-1' },
+    });
+    expect(screen.getByText('Discard unsaved changes for Moderator?')).toBeInTheDocument();
+  });
+
+  it('marks unsaved drafts and ranked-above-you roles in the option text', () => {
+    render(
+      <OverridePanel
+        {...defaultProps}
+        roles={[mockRole, mockRole2]}
+        overrides={[{ ...mockRoleOverride, target_id: 'role-2' }]}
+        rankCeiling={2}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '+ Add role or member' }));
+    fireEvent.change(screen.getByLabelText('Add a role or member'), {
+      target: { value: 'role:role-1' },
+    });
+    const options = Array.from(
+      (screen.getByLabelText('Editing permissions for') as HTMLSelectElement).options
+    ).map((o) => o.textContent);
+    expect(options).toEqual(['Admin (ranked above you)', 'Moderator (unsaved)']);
+  });
+
+  it('shows "No overrides yet" and a disabled select for an empty list, and still offers Add', () => {
+    render(<OverridePanel {...defaultProps} />);
+    const select = screen.getByLabelText('Editing permissions for') as HTMLSelectElement;
+    expect(select).toBeDisabled();
+    expect(select.options[0]).toHaveTextContent('No overrides yet');
+    expect(screen.getByRole('button', { name: '+ Add role or member' })).toBeInTheDocument();
+  });
+
+  it('locks the select while a write is in flight', () => {
+    render(<OverridePanel {...defaultProps} locked overrides={[mockRoleOverride]} />);
+    expect(screen.getByLabelText('Editing permissions for')).toBeDisabled();
+  });
+
+  it('follows the window: back to the rail when it widens', () => {
+    const { container } = render(
+      <OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />
+    );
+    expect(container.querySelector('.override-editor--narrow')).not.toBeNull();
+    narrow = false;
+    act(() => {
+      for (const l of listeners) l();
+    });
+    expect(container.querySelector('.override-editor--narrow')).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Who this applies to' })).toBeInTheDocument();
+  });
+
+  it('stays on the rail where matchMedia is unavailable', () => {
+    // @ts-expect-error simulating an environment without matchMedia
+    globalThis.matchMedia = undefined;
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    expect(screen.getByRole('navigation', { name: 'Who this applies to' })).toBeInTheDocument();
+  });
+});
+
+describe('OverridePanel — Phase 8 review fixes (#326)', () => {
+  const adminOverride: ChannelOverride = {
+    ...mockRoleOverride,
+    id: 'override-3',
+    target_id: 'role-2',
+  };
+  const pane = () => screen.getByRole('region', { name: /^Permissions for / });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('keeps editing the target it opened on when a higher role joins the rail', () => {
+    const { rerender } = render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    dirty();
+    rerender(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, adminOverride]} />);
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(railItem('Admin')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('locks the open add picker while a save is in flight', async () => {
+    const save = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} onUpsert={onUpsert} />);
+    const select = openAdd();
+    dirty();
+    await clickSave();
+    expect(select).toBeDisabled();
+    fireEvent.change(select, { target: { value: 'role:role-2' } });
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    await act(async () => save.resolve(WRITE_OK));
+  });
+
+  it("locks the discard prompt's Discard while a save is in flight", async () => {
+    const save = deferred<typeof WRITE_OK>();
+    const onUpsert = vi.fn().mockReturnValue(save.promise);
+    render(
+      <OverridePanel
+        {...defaultProps}
+        overrides={[mockRoleOverride, adminOverride]}
+        onUpsert={onUpsert}
+      />
+    );
+    fireEvent.click(railItem('Moderator'));
+    dirty();
+    fireEvent.click(railItem('Admin'));
+    await clickSave();
+    expect(screen.getByRole('button', { name: 'Discard and edit Admin' })).toBeDisabled();
+    await act(async () => save.resolve(WRITE_OK));
+  });
+
+  it('moves focus to Keep editing when the discard prompt appears', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, adminOverride]} />);
+    fireEvent.click(railItem('Moderator'));
+    dirty();
+    fireEvent.click(railItem('Admin'));
+    const keep = screen.getByRole('button', { name: 'Keep editing' });
+    expect(keep).toHaveFocus();
+    expect(keep).toHaveAccessibleDescription('Discard unsaved changes for Moderator?');
+  });
+
+  it('drops the draft an add made when the user keeps editing', () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride]} />);
+    dirty();
+    addTarget('role:role-2');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(within(rail()).queryByRole('button', { name: /^Admin/ })).not.toBeInTheDocument();
+    expect(pane()).toHaveAccessibleName('Permissions for Moderator');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+  });
+
+  it('puts focus in the new pane after an add', () => {
+    render(<OverridePanel {...defaultProps} />);
+    addTarget('role:role-2');
+    expect(pane()).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('returns focus to the add button when the picker is cancelled', () => {
+    render(<OverridePanel {...defaultProps} />);
+    openAdd();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toHaveFocus();
+  });
+
+  it('returns focus to the add button when a new draft is discarded', () => {
+    render(<OverridePanel {...defaultProps} />);
+    addTarget('role:role-2');
+    fireEvent.click(discardChangesButton());
+    expect(within(rail()).getByRole('button', { name: '+ Add role or member' })).toHaveFocus();
+  });
+
+  it('puts focus in the rail after a remove', async () => {
+    render(<OverridePanel {...defaultProps} overrides={[mockRoleOverride, mockUserOverride]} />);
+    await clickRemove();
+    expect(rail()).toContainElement(document.activeElement as HTMLElement);
   });
 });

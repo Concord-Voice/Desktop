@@ -14,9 +14,15 @@ import {
 } from '../../utils/policy/permissions';
 import ContextMenu from '../ui/ContextMenu';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { EnforcementMenuItems } from '../ui/EnforcementMenuItems';
+import {
+  EnforcementMenuItems,
+  VoiceRankAlert,
+  type VoiceRankRefusal,
+} from '../ui/EnforcementMenuItems';
 import MfaRestrictedMenuItem from '../Servers/MfaRestrictedMenuItem';
+import { describeAssignRefusal } from '../Servers/roleRefusal';
 import { useFriendRequestState } from '../../hooks/messaging/useFriendRequestState';
+import { useVoiceMenuReach } from '../../hooks/voice/useVoiceMenuReach';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
 
 const TIMEOUT_DURATIONS = [
@@ -54,6 +60,10 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const [showTimeoutPicker, setShowTimeoutPicker] = useState(false);
   const [timeoutPickerClosing, setTimeoutPickerClosing] = useState(false);
   const [togglingRoleId, setTogglingRoleId] = useState<string | null>(null);
+  // The member whose last role toggle the server did not apply, and what to say.
+  const [roleRefusal, setRoleRefusal] = useState<{ targetId: string; message: string } | null>(
+    null
+  );
   const [timeoutActionPending, setTimeoutActionPending] = useState(false);
   const [renderedAtMs] = useState(() => Date.now());
 
@@ -72,6 +82,12 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const friendReq = useFriendRequestState(member.user_id, { freezeAtOpen: true });
   const { isFriend, hasPendingRequest } = friendReq;
 
+  // Security#71: rank-aware voice items, frozen at open; null keeps today's gating.
+  // The target's voice channel on this server is looked up at open.
+  const reach = useVoiceMenuReach({ serverId, targetId: member.user_id });
+  // Spec D9: which target the server last refused on rank, and how often.
+  const [rankRefusal, setRankRefusal] = useState<VoiceRankRefusal | null>(null);
+
   const isSelf = member.user_id === currentUserId;
   const targetIsOwner = member.user_id === ownerUserId;
 
@@ -82,6 +98,9 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const canKick = hasServerPerm(serverId, Permissions.KICK) && !targetIsOwner && !isSelf;
   const canMute = hasServerPerm(serverId, MUTE_MEMBERS) && !targetIsOwner && !isSelf;
   const canDeafen = hasServerPerm(serverId, DEAFEN_MEMBERS) && !targetIsOwner && !isSelf;
+  // With the reach, EnforcementMenuItems decides each of its items itself, and an
+  // Owner target is ranked there rather than always hidden (spec D13).
+  const showEnforcement = reach !== null || canMute || canDeafen;
   const canTimeout = hasServerPerm(serverId, TIMEOUT_MEMBERS) && !targetIsOwner && !isSelf;
   const isTimedOut = Boolean(
     member.timed_out_until && new Date(member.timed_out_until).getTime() > renderedAtMs
@@ -111,18 +130,22 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
   const handleRoleToggle = async (roleId: string) => {
     if (togglingRoleId) return;
     setTogglingRoleId(roleId);
+    setRoleRefusal(null);
 
     try {
-      const hasRole = memberRoleIds.has(roleId);
-      const ok = hasRole
-        ? await unassignRole(serverId, member.user_id, roleId)
-        : await assignRole(serverId, member.user_id, roleId);
+      const userId = member.user_id;
+      const op = memberRoleIds.has(roleId) ? 'unassign' : 'assign';
+      const outcome =
+        op === 'unassign'
+          ? await unassignRole(serverId, userId, roleId)
+          : await assignRole(serverId, userId, roleId);
 
-      if (ok) {
+      if (outcome.ok) {
         // Refetch members so the role badges update immediately
         await useMemberStore.getState().fetchMembers(serverId);
       } else {
-        console.error('Failed to toggle role: server returned non-OK');
+        // The menu stays open and says why (Security#71).
+        setRoleRefusal({ targetId: userId, message: describeAssignRefusal(outcome, op) });
       }
     } catch (error) {
       console.error('Failed to toggle role:', errorMessage(error));
@@ -141,6 +164,10 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
       onClose();
     }
   };
+
+  const targetId = member.user_id;
+  const noteRankRefusal = () =>
+    setRankRefusal((prev) => ({ targetId, count: (prev?.count ?? 0) + 1 }));
 
   const handleSendFriendRequest = () => {
     // Fire-and-forget; the hook records the error internally. The context menu
@@ -379,11 +406,17 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
               </ContextMenu.SubMenu>
             )}
           </div>
+          {/* The voice rank refusal's line style; replaced or cleared by the next toggle. */}
+          {roleRefusal?.targetId === member.user_id && (
+            <div className="ctx-enforcement-alert" role="alert">
+              {roleRefusal.message}
+            </div>
+          )}
         </>
       )}
 
       {/* Voice enforcement — mute/deafen controls */}
-      {(canMute || canDeafen) && (
+      {showEnforcement && (
         <EnforcementMenuItems
           targetUserId={member.user_id}
           targetServerMuted={member.server_muted || false}
@@ -397,9 +430,12 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
             canDeafen,
             canModerate: !targetIsOwner,
           }}
+          reach={reach}
+          onRankRefused={noteRankRefusal}
           onClose={onClose}
         />
       )}
+      {rankRefusal?.targetId === member.user_id && <VoiceRankAlert key={rankRefusal.count} />}
 
       {/* Timeout controls require TIMEOUT_MEMBERS and are hidden for owner/self */}
       {canTimeout && (

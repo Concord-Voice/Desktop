@@ -14,10 +14,18 @@ import { ModerationDialog } from '../Members/purgeOnModeration';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 import { memberAutocomplete } from '../Members/memberAutocomplete';
 
+/** A role toggle the server did not apply, and the line to show for it. */
+export interface MemberRoleRefusal {
+  userId: string;
+  message: string;
+}
+
 interface MemberListPanelProps {
   members: ServerMember[];
   assignableRoles: Role[];
   onToggleRole: (userId: string, roleId: string, hasRole: boolean) => void;
+  /** Shown beside that member's role controls until the next toggle. */
+  roleRefusal?: MemberRoleRefusal | null;
   serverId: string;
   ownerUserId: string;
   /**
@@ -163,6 +171,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
   members,
   assignableRoles,
   onToggleRole,
+  roleRefusal = null,
   serverId,
   ownerUserId,
   confirmDiscard,
@@ -370,6 +379,11 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
                   >
                     No roles available to assign.
                   </span>
+                )}
+                {roleRefusal?.userId === member.user_id && (
+                  <div className="member-role-alert" role="alert">
+                    {roleRefusal.message}
+                  </div>
                 )}
               </div>
             </li>

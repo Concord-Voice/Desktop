@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   ADMINISTRATOR,
+  ANY_RANK_PERMISSIONS,
   INVITE,
   MANAGE_CHANNELS,
+  MOVE_MEMBERS,
+  MOVE_MEMBERS_ANY_RANK,
   countBits,
   hasPermission,
   parseEffectivePermissions,
+  parseExactPermissions,
   parsePermissions,
 } from '@/renderer/utils/policy/permissions';
 
@@ -224,5 +228,25 @@ describe('parseEffectivePermissions — the rounded lower edge of the Administra
     const value = JSON.parse('4611686018912075264') as number;
     expect(value).toBeGreaterThan(2 ** 62);
     expect(parseEffectivePermissions(value)).toBe(ADMINISTRATOR);
+  });
+});
+
+// Voice any-rank bits 33-35 ride the same decimal-string decode as bit 62 and
+// must survive it exactly.
+describe('decimal strings carrying the any-rank bits 33-35', () => {
+  it('decodes Move plus Move any rank exactly', () => {
+    expect(MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK).toBe(34360786944n);
+    expect(parsePermissions('34360786944')).toBe(MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK);
+    expect(parseExactPermissions('34360786944')).toBe(MOVE_MEMBERS | MOVE_MEMBERS_ANY_RANK);
+  });
+
+  it('decodes all three any-rank bits exactly', () => {
+    expect(parsePermissions('60129542144')).toBe(ANY_RANK_PERMISSIONS);
+    expect(parseExactPermissions('60129542144')).toBe(ANY_RANK_PERMISSIONS);
+  });
+
+  it('keeps the any-rank bits next to the Administrator bit', () => {
+    const wire = (ADMINISTRATOR | ANY_RANK_PERMISSIONS).toString();
+    expect(parsePermissions(wire)).toBe(ADMINISTRATOR | ANY_RANK_PERMISSIONS);
   });
 });

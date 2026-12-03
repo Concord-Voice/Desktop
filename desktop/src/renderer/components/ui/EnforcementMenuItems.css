@@ -23,3 +23,15 @@
   right: -3px;
   color: inherit;
 }
+
+/* A voice action the server refused on rank (Security#71, spec D9). */
+.ctx-enforcement-alert {
+  padding: 6px 10px;
+  color: var(--text-error-strong);
+  /* The menu's own surface, declared so the contrast ratchet measures the pair. */
+  background: var(--bg-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  /* Wraps inside the menu's width instead of widening a menu already painted. */
+  contain: inline-size;
+}

@@ -23,6 +23,8 @@
 
 .permission-row {
   display: flex;
+  /* Lets the "any rank" block take its own line under the label and control. */
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
@@ -37,9 +39,16 @@
   background: var(--bg-tertiary);
 }
 
+/* A row the grid cannot change. Never dimmed with opacity, which the contrast
+   ratchet cannot see: the label drops to --text-secondary, like the description
+   (at least 5.37:1 on --bg-secondary and the --bg-tertiary hover fill in every
+   theme block), and each control shows its own disabled state. */
 .permission-row.disabled {
-  opacity: 0.5;
   pointer-events: none;
+}
+
+.permission-row.disabled .permission-label {
+  color: var(--text-secondary);
 }
 
 .permission-info {
@@ -85,6 +94,19 @@
   color: var(--text-secondary);
 }
 
+/* An override row's inherited line (voice-any-rank spec §3.2): quiet by size and
+   weight, not by colour. --text-primary, like the MFA note, because
+   --text-secondary on the --bg-tertiary hover fill measures 4.31:1 in Midnight
+   Sky; --text-primary clears 4.5:1 on --bg-secondary and --bg-tertiary in every
+   theme block (pinned in contrast-pairs.test.ts). */
+.permission-inherited {
+  margin-top: 2px;
+  font-family: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
 /* Role mode: pill toggle switch */
 .permission-toggle {
   position: relative;
@@ -123,30 +145,110 @@
   background: #fff;
 }
 
-/* Override mode: tri-state buttons */
+/* The "any rank" sub-toggle's size (voice-any-rank spec §3.1): 28x16, knob 10px. */
+.permission-toggle.small {
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+}
+
+.permission-toggle.small .permission-toggle-knob {
+  width: 10px;
+  height: 10px;
+}
+
+.permission-toggle.small.active .permission-toggle-knob {
+  left: 14px;
+}
+
+/* A switch that cannot be changed (the "any rank" switch, Security#71, or any
+   switch in a disabled row). It still shows whether it is on, so it is never
+   dimmed: off keeps its empty track, and on keeps its knob on the right over a
+   filled track in --text-secondary rather than the accent, with a --bg-secondary
+   knob. The fill clears 3:1 against
+   --bg-secondary and the --bg-tertiary hover fill in every theme block, and the
+   knob against the fill. */
+.permission-toggle[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.permission-toggle.active[aria-disabled='true'] {
+  background: var(--text-secondary);
+  border-color: var(--text-secondary);
+}
+
+.permission-toggle.active[aria-disabled='true'] .permission-toggle-knob {
+  background: var(--bg-secondary);
+}
+
+/* A group note, such as which channel types the group reaches (#326). */
+.permission-category-note {
+  padding: 8px 16px 0;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+/* A row a refusal named (#326 spec §7): a left rule, not a colour fill. */
+.permission-row.invalid {
+  box-shadow: inset 3px 0 0 var(--error-color);
+}
+
+/* Override mode: a three-option radio group (#326 spec §8). Every option shows
+   an icon and a word; the checked one adds a 2px border and bold text, so the
+   state never rests on colour alone. */
 .permission-tristate {
   display: flex;
-  gap: 4px;
   flex-shrink: 0;
 }
 
 .permission-tristate-btn {
-  width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px solid var(--border-color);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   transition-property: background, color, border-color;
   transition-duration: 0.2s;
   transition-timing-function: ease;
-  padding: 0;
-  font-size: calc(14px * var(--font-scale, 1));
+  padding: 0 8px;
+  font-family: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1;
+  white-space: nowrap;
+}
+
+.permission-tristate-btn + .permission-tristate-btn {
+  margin-left: -1px;
+}
+
+.permission-tristate-btn:first-child {
+  border-radius: 5px 0 0 5px;
+}
+
+.permission-tristate-btn:last-child {
+  border-radius: 0 5px 5px 0;
+}
+
+.permission-tristate-btn[aria-checked='true'] {
+  position: relative;
+  border-width: 2px;
+  font-weight: 700;
+}
+
+.permission-tristate-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
+}
+
+.permission-tristate-btn:disabled {
+  cursor: default;
 }
 
 .permission-tristate-btn:hover {
@@ -170,4 +272,53 @@
   background: var(--error-color);
   border-color: var(--error-color);
   color: var(--on-danger);
+}
+
+/* A row's "any rank" sub-toggle (voice-any-rank spec §3.1): the row's last
+   child, after the parent control in Tab order, wrapped onto its own line under
+   the label and control. It shows whenever the grid offers the option, so
+   nothing here mounts or animates. */
+.permission-any-rank {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+}
+
+.permission-any-rank-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.permission-any-rank-label {
+  font-family: inherit;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* --text-primary, like the MFA note: --text-secondary on the --bg-tertiary hover
+   fill measures 4.31:1 in Midnight Sky. The notes say who can change the flag
+   and what it does while the parent is off (Security#71). */
+.permission-any-rank-helper,
+.permission-any-rank-note {
+  font-family: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+/* The grid's one polite live region, for the sub-toggle's announcements. */
+.permission-grid-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

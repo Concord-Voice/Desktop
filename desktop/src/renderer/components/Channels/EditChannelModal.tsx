@@ -21,6 +21,9 @@ import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
 } from '../../services/system/postLoginHydrationLifecycle';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
+import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
+import { serverErrorText } from '../../services/system/stepUpRouteAdapters';
 import './CreateChannelModal.css';
 
 interface EditChannelModalProps {
@@ -44,6 +47,8 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
   const [name, setName] = useState(channel.name);
   const [emoji, setEmoji] = useState(channel.emoji || '');
   const [groupId, setGroupId] = useState<string>(channel.group_id || '');
+  // Moving a channel to another category is server-scoped (#326 spec §6).
+  const { delegated } = useChannelManagement(channel.server_id, channel.id);
   const [audioQualityTier, setAudioQualityTier] = useState<string | null>(
     channel.audio_quality_tier ?? null
   );
@@ -186,11 +191,17 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
         }),
       });
 
-      const data = await response.json();
-
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to update channel');
+        // An error body that is not JSON reads as null, so it takes the generic
+        // copy rather than a parse error.
+        const body: unknown = await response.json().catch(() => null);
+        // A move into a synced category that would change "any rank" (Security#71):
+        // our copy, never the server's text.
+        const refusal = describeAdminRefusal(body, 'move');
+        throw new Error(refusal?.message ?? serverErrorText(body) ?? 'Failed to update channel');
       }
+
+      const data = await response.json();
 
       if (!stillCurrent()) return;
 
@@ -296,10 +307,14 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
               ]}
               value={groupId}
               onChange={(v) => setGroupId(v)}
-              disabled={isSubmitting}
+              disabled={isSubmitting || delegated}
               className="channel-form-input"
             />
-            <span className="channel-form-hint">Move this channel to a different group</span>
+            <span className="channel-form-hint">
+              {delegated
+                ? 'Only a server manager can move this channel to another category.'
+                : 'Move this channel to a different group'}
+            </span>
           </div>
         )}
 

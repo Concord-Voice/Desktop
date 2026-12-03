@@ -1,12 +1,15 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Eraser } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { AlertCircle, Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
+import { describeAdminRefusal } from '../Permissions/anyRankRefusal';
 import PurgeMessagesModal from '../Purge/PurgeMessagesModal';
 import {
   usePermissionStore,
   ChannelOverride,
   NO_PERMISSION_WRITES,
+  overrideScopeKey,
+  type OverrideScope,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -17,6 +20,8 @@ import {
   hasPermission,
   overridableMask,
 } from '../../utils/policy/permissions';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
+import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import { Channel } from '../../types/chat';
 import './ChannelSettingsModal.css';
 
@@ -50,6 +55,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   );
   const channelSync = storedSync ?? channel.sync_permissions ?? false;
   const [synced, setSynced] = useState(channelSync);
+  // A sync the server refused because it would change "any rank" (Security#71).
+  const [syncRefusal, setSyncRefusal] = useState<string | null>(null);
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   // The category sync and the override panel's writes exclude each other
   // (#3406): a sync that lands while an override write is in flight would hide
@@ -72,7 +79,10 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   // effective permissions when known, server-level grant otherwise.
   const channelPerms = usePermissionStore((s) => s.channelPermissions[channel.id]);
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
-  const purgePerms = channelPerms ?? serverPerms ?? 0n;
+  // Undefined when neither is cached. The override editor reads it too, to
+  // infer which rows an escalation refusal was about (voice-any-rank spec D8).
+  const viewerPerms = channelPerms ?? serverPerms;
+  const purgePerms = viewerPerms ?? 0n;
   const canPurge =
     hasPermission(purgePerms, MANAGE_OWN_MESSAGES) ||
     hasPermission(purgePerms, MANAGE_ALL_MESSAGES);
@@ -80,7 +90,31 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
 
   const overrides: ChannelOverride[] = channelOverrides[channel.id] ?? [];
   const roles = serverRoles[serverId] ?? [];
-  const overrideCatalog = useMemo(() => channelCatalog(channel.type), [channel.type]);
+  // The server's advertised catalog, else the pinned fallback (#326 spec D2).
+  const advertised = usePermissionStore((s) => s.overrideCatalog[channel.id]);
+  const catalog = useMemo(
+    () => channelCatalog(channel.type, advertised),
+    [channel.type, advertised]
+  );
+  // The "any rank" sub-toggles: a voice channel whose list GET advertised them.
+  // Text and bulletin channels never offer them, whatever the server says.
+  const scope: OverrideScope = { kind: 'channel', id: channel.id };
+  const scopeKey = overrideScopeKey(scope);
+  const advertisesAnyRank = usePermissionStore(
+    (s) => s.overrideCapabilities[scopeKey]?.voiceAnyRank === true
+  );
+  const anyRankEnabled = channel.type === 'voice' && advertisesAnyRank;
+  // Only the Owner or an Administrator may change those bits (Security#71).
+  const anyRankEditable = useAnyRankEditable(serverId);
+  // A delegated manager cannot change sync (server-scoped) and cannot edit a
+  // role ranked at or above their own (spec D12). Until the viewer's rank is
+  // known, every role stays locked; the server decides either way.
+  const { delegated } = useChannelManagement(serverId, channel.id);
+  const viewer = usePermissionStore((s) => s.roleViewer[serverId]);
+  let rankCeiling: number | undefined;
+  if (delegated && viewer?.kind !== 'owner') {
+    rankCeiling = viewer?.kind === 'bounded' ? viewer.maxRolePosition : Number.NEGATIVE_INFINITY;
+  }
 
   useEffect(() => {
     if (isOpen) {
@@ -94,17 +128,33 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     if (isOpen) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets synced from the channel's stored flag when the modal opens or the flag changes; not a render loop
       setSynced(channelSync);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: a refusal from an earlier visit does not carry into this one; not a render loop
+      setSyncRefusal(null);
     }
   }, [isOpen, channel.id, channelSync]);
+
+  // The channel in view, so a sync that settles after a switch to another
+  // channel leaves that channel's switch and notice alone.
+  const channelIdRef = useRef(channel.id);
+  useEffect(() => {
+    channelIdRef.current = channel.id;
+  }, [channel.id]);
 
   const handleSyncToggle = useCallback(async () => {
     if (isSyncLocked) return;
     const newSync = !synced;
+    const channelId = channel.id;
     setIsSyncPending(true);
+    setSyncRefusal(null);
     try {
       // The store records the new flag and re-reads replaced overrides itself.
-      const success = await setCategorySync(channel.id, newSync);
-      if (success) setSynced(newSync);
+      const outcome = await setCategorySync(channelId, newSync);
+      if (channelIdRef.current !== channelId) return;
+      if (outcome.ok) setSynced(newSync);
+      // Any other failure leaves the switch as it was, and says nothing.
+      else if (outcome.kind === 'refused') {
+        setSyncRefusal(describeAdminRefusal(outcome.body, 'sync')?.message ?? null);
+      }
     } finally {
       setIsSyncPending(false);
     }
@@ -119,7 +169,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={`Channel Permissions — #${channel.name}`}
-      width="large"
+      width="wide"
     >
       {/* Category Sync Toggle */}
       {channel.group_id && (
@@ -131,21 +181,35 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
                 Channel permissions will be replaced with category permissions and kept in sync.
               </span>
             )}
+            {delegated && (
+              <span className="sync-label-hint">Only a server manager can change this.</span>
+            )}
           </div>
-          <div
-            className={`sync-toggle${synced ? ' active' : ''}`}
-            onClick={handleSyncToggle}
-            role="switch"
-            aria-checked={synced}
-            aria-disabled={isSyncLocked}
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleSyncToggle();
-              }
-            }}
-          />
+          {delegated ? (
+            <span className="sync-state">{synced ? 'On' : 'Off'}</span>
+          ) : (
+            <div
+              className={`sync-toggle${synced ? ' active' : ''}`}
+              onClick={handleSyncToggle}
+              role="switch"
+              aria-checked={synced}
+              aria-disabled={isSyncLocked}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSyncToggle();
+                }
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {channel.group_id && syncRefusal !== null && (
+        <div className="sync-error" role="alert">
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>{syncRefusal}</span>
         </div>
       )}
 
@@ -160,8 +224,9 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         overrides={overrides}
         roles={roles}
         members={members}
-        categories={overrideCatalog}
-        acceptedMask={overridableMask(channel.type)}
+        catalog={catalog}
+        acceptedMask={overridableMask(channel.type, advertised)}
+        rankCeiling={rankCeiling}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
         disabled={synced}
@@ -169,7 +234,10 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         onWritePendingChange={setIsOverrideWritePending}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.channel_upsert"
-        emptyMessage="No permission overrides configured for this channel."
+        anyRankEnabled={anyRankEnabled}
+        anyRankEditable={anyRankEditable}
+        viewerPermissions={viewerPerms}
+        scope={scope}
       />
 
       {/* Destructive cluster. The purge dialog nests inside this one — ui/Modal

@@ -85,6 +85,8 @@ type UpdateMessage = ReturnType<typeof useChatStore.getState>['updateMessage'];
 // Debounce timers for re-fetching voice participants after join/leave events.
 // Coalesces rapid bursts (e.g. 10 users joining) into a single API call.
 const voiceRefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Trailing wait before a role event refetches the member list (Security#71). */
+export const MEMBER_REFETCH_DEBOUNCE_MS = 500;
 
 /** TTS helper: speak message if it's in a voice-linked text channel and not from self */
 function speakIfVoiceLinked(text: string, channelId: string, senderId: string, senderName: string) {
@@ -1745,9 +1747,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // still be created between the last event and the Apply click. The Apply
     // path therefore reconciles before it builds (see RoleHierarchyList).
     //
-    // The other three role events (`role_updated`, `role_assigned`,
-    // `role_unassigned`) stay schema-only: they change a role's attributes or a
-    // member's grants, not the set of roles the band is drawn from.
+    // `role_updated` stays schema-only: it changes a role's attributes, not the
+    // set of roles the band is drawn from. The voice menus compare the viewer's
+    // rank (`max_role_position`, from the roles GET) with the target's (from the
+    // member list), so `role_assigned` and `role_unassigned` refetch the roles
+    // when they name the viewer, and the member list when it is that server's
+    // and the server is in view (Security#71).
     const unsubRoleCreated = wsService.on('role_created', (msg) => {
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
@@ -1755,6 +1760,25 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
+
+    // A bulk role change sends one event per member, so the member list is
+    // refetched once, after the burst; the in-view check runs again then.
+    let memberRefetchTimer: ReturnType<typeof setTimeout> | undefined;
+    const membersInView = (serverId: string) =>
+      useMemberStore.getState().membersServerId === serverId &&
+      useServerStore.getState().activeServerId === serverId;
+    const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
+      if (user_id === useUserStore.getState().user?.id) {
+        void usePermissionStore.getState().fetchRoles(server_id);
+      }
+      if (!membersInView(server_id)) return;
+      clearTimeout(memberRefetchTimer);
+      memberRefetchTimer = setTimeout(() => {
+        if (membersInView(server_id)) void useMemberStore.getState().fetchMembers(server_id);
+      }, MEMBER_REFETCH_DEBOUNCE_MS);
+    };
+    const unsubRoleAssigned = wsService.on('role_assigned', (msg) => refetchRanks(msg.data));
+    const unsubRoleUnassigned = wsService.on('role_unassigned', (msg) => refetchRanks(msg.data));
 
     // Permission-change events (#3456). The payloads carry no direction and no
     // permission data: they only say "re-read", and the schedule (jitter, drop
@@ -2739,6 +2763,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubRolesReordered();
       unsubRoleCreated();
       unsubRoleDeleted();
+      unsubRoleAssigned();
+      unsubRoleUnassigned();
+      clearTimeout(memberRefetchTimer);
       unsubServerPermissionsChanged();
       unsubPermissionsChanged();
       permissionRefresh.dispose();

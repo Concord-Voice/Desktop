@@ -23,7 +23,11 @@ import {
   type RoleReorderPayload,
   type RoleViewer,
 } from '../../types/server';
-import { hasPermission, parseEffectivePermissions } from '../../utils/policy/permissions';
+import {
+  hasPermission,
+  parseEffectivePermissions,
+  parseExactPermissions,
+} from '../../utils/policy/permissions';
 
 export interface ChannelOverride {
   id: string;
@@ -42,6 +46,42 @@ export interface UpsertOverrideRequest {
   allow: string;
   deny: string;
 }
+
+/** An override scope: a channel, or a category. */
+export interface OverrideScope {
+  readonly kind: 'channel' | 'category';
+  readonly id: string;
+}
+
+/** Whose effective permissions an override editor asks about. */
+export interface OverrideTarget {
+  readonly type: 'role' | 'user';
+  readonly id: string;
+}
+
+/**
+ * What an override list GET advertises beyond its catalog (voice-any-rank
+ * spec D1). Absent from the response: false.
+ */
+export interface OverrideCapabilities {
+  readonly voiceAnyRank: boolean;
+  readonly effectivePermissions: boolean;
+}
+
+/**
+ * One target's effective permissions in one override scope, from the
+ * `overrides/effective` read: without and with the target's own override. An
+ * unreadable answer is `error`, never a guess.
+ */
+export type EffectivePermissions =
+  | { readonly status: 'loading' }
+  | {
+      readonly status: 'ok';
+      readonly without: bigint;
+      readonly with: bigint;
+      readonly overridesIgnored: boolean;
+    }
+  | { readonly status: 'error' };
 
 export interface CreateRoleRequest {
   name: string;
@@ -216,7 +256,10 @@ interface ReadSequence {
 
 const readSequences = new Map<string, ReadSequence>();
 
-/** Prefix of the effective-permission scopes, so `reset()` can drop exactly those. */
+/**
+ * Prefix of the effective-permission scopes, the effective override reads
+ * included, so `reset()` can drop exactly those.
+ */
 const PERMISSIONS_SCOPE_PREFIX = 'permissions:';
 
 function clearPermissionReadSequences(): void {
@@ -241,6 +284,12 @@ function beginRead(scopeKey: string): number {
 function markWriteConfirmed(scopeKey: string): void {
   const sequence = readSequence(scopeKey);
   sequence.floor = ++sequence.next;
+  // An override write can change any target's effective permissions in its
+  // scope, so it outdates every effective read of that scope too.
+  const effectivePrefix = effectiveReadScope(`${scopeKey}|`);
+  for (const [key, effective] of readSequences) {
+    if (key.startsWith(effectivePrefix)) effective.floor = ++effective.next;
+  }
 }
 
 /**
@@ -331,14 +380,127 @@ function channelPermissionsScope(channelId: string): string {
   return `${PERMISSIONS_SCOPE_PREFIX}channel:${channelId}`;
 }
 
-/** Set or clear one server's `mfa_restricted` flag. The flag is stored only when true. */
-function withMfaRestricted(
+/**
+ * The key of an override scope, as `channelOverrides` and `overrideCatalog`
+ * use it: a channel id, or `category:<id>`.
+ */
+export function overrideScopeKey(scope: OverrideScope): string {
+  return scope.kind === 'category' ? `category:${scope.id}` : scope.id;
+}
+
+/** The key of one target's entry in `effectivePermissions`. */
+export function effectivePermissionsKey(scope: OverrideScope, target: OverrideTarget): string {
+  return `${overrideScopeKey(scope)}|${target.type}:${target.id}`;
+}
+
+/**
+ * The read-sequence key of an effective override read. Under the permissions
+ * prefix, so `reset()` drops it with the other account-scoped sequences, and
+ * apart from the list read's own sequence on the bare scope key.
+ */
+function effectiveReadScope(key: string): string {
+  return `${PERMISSIONS_SCOPE_PREFIX}override:${key}`;
+}
+
+const EFFECTIVE_LOADING: EffectivePermissions = { status: 'loading' };
+const EFFECTIVE_ERROR: EffectivePermissions = { status: 'error' };
+
+/**
+ * Decode an `overrides/effective` body. Both bitfields must be exact decimal
+ * strings and `overrides_ignored` a boolean; anything else is an error.
+ */
+function parseEffectiveRead(data: unknown): EffectivePermissions {
+  const body = data as {
+    without_override?: unknown;
+    with_override?: unknown;
+    overrides_ignored?: unknown;
+  } | null;
+  const rawWithout = body?.without_override;
+  const rawWith = body?.with_override;
+  const overridesIgnored = body?.overrides_ignored;
+  const without = typeof rawWithout === 'string' ? parseExactPermissions(rawWithout) : null;
+  const withOverride = typeof rawWith === 'string' ? parseExactPermissions(rawWith) : null;
+  if (without === null || withOverride === null || typeof overridesIgnored !== 'boolean') {
+    return EFFECTIVE_ERROR;
+  }
+  return { status: 'ok', without, with: withOverride, overridesIgnored };
+}
+
+/** Whether a response's `capabilities` block sets this flag to true. */
+function advertises(data: unknown, capability: string): boolean {
+  const capabilities = (data as { capabilities?: Record<string, unknown> } | null)?.capabilities;
+  return capabilities?.[capability] === true;
+}
+
+/** Set or clear one server's flag. The flag is stored only when true. */
+function withServerFlag(
   current: Record<string, true>,
   serverId: string,
-  restricted: boolean
+  flagged: boolean
 ): Record<string, true> {
   const { [serverId]: _previous, ...rest } = current;
-  return restricted ? { ...rest, [serverId]: true } : rest;
+  return flagged ? { ...rest, [serverId]: true } : rest;
+}
+
+/**
+ * Record a list GET's `overridable_permissions` under its scope key (#326).
+ * A missing or undecodable value clears the key, so the editor falls back to
+ * the pinned catalog rather than keeping an older server's answer.
+ */
+function withCatalog(
+  current: Record<string, bigint>,
+  scopeKey: string,
+  data: unknown
+): Record<string, bigint> {
+  const { [scopeKey]: _previous, ...rest } = current;
+  const raw = (data as { overridable_permissions?: unknown } | null)?.overridable_permissions;
+  const catalog = typeof raw === 'string' ? parseExactPermissions(raw) : null;
+  return catalog === null ? rest : { ...rest, [scopeKey]: catalog };
+}
+
+/**
+ * Record a list GET's `voice_any_rank` and `effective_permissions` flags under
+ * its scope key, replacing the previous answer (voice-any-rank spec D1). Only
+ * the list GETs carry them, so `GET /channels/{id}/permissions` never calls this.
+ */
+function withOverrideCapabilities(
+  current: Record<string, OverrideCapabilities>,
+  scopeKey: string,
+  data: unknown
+): Record<string, OverrideCapabilities> {
+  return {
+    ...current,
+    [scopeKey]: {
+      voiceAnyRank: advertises(data, 'voice_any_rank'),
+      effectivePermissions: advertises(data, 'effective_permissions'),
+    },
+  };
+}
+
+/**
+ * Record whether a response advertises `capabilities.channel_scoped_management`
+ * (SH#452 PR 2) for its server. A response without it clears the flag, so a
+ * downgraded server falls back to server-scope gating. An unknown server
+ * records nothing, which also leaves the gating server-scoped.
+ */
+function withCapability(
+  current: Record<string, true>,
+  serverId: string | undefined,
+  data: unknown
+): Record<string, true> {
+  if (serverId === undefined) return current;
+  const capabilities = (data as { capabilities?: { channel_scoped_management?: unknown } } | null)
+    ?.capabilities;
+  const { [serverId]: _previous, ...rest } = current;
+  return capabilities?.channel_scoped_management === true ? { ...rest, [serverId]: true } : rest;
+}
+
+function serverIdOfChannel(channelId: string): string | undefined {
+  return useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id;
+}
+
+function serverIdOfCategory(categoryId: string): string | undefined {
+  return useChannelStore.getState().channelGroups.find((g) => g.id === categoryId)?.server_id;
 }
 
 /**
@@ -382,6 +544,21 @@ interface PermissionState {
   // while the request can still commit, so a reopened modal reads this record
   // to stay locked until that request settles (#3406 review, round 6).
   permissionWritesInFlight: Record<string, readonly number[]>;
+  // The overridable bits each override scope's server advertised on its list
+  // GET, keyed like channelOverrides. Absent: the server sent none (#326).
+  overrideCatalog: Record<string, bigint>;
+  // Servers that advertise channel-scoped management (SH#452 PR 2). Absent:
+  // gate every channel action on server-scope Manage Channels, as before.
+  channelScopedManagement: Record<string, true>;
+  // Servers whose last GET /servers/:id/roles advertised `voice_any_rank`.
+  // Absent: the role editor offers no any-rank sub-toggle.
+  roleVoiceAnyRank: Record<string, true>;
+  // What each override scope's last list GET advertised, keyed like
+  // channelOverrides. Absent: not read yet, which counts as neither.
+  overrideCapabilities: Record<string, OverrideCapabilities>;
+  // Effective permissions per scope and target, keyed by
+  // `effectivePermissionsKey`. Absent: never asked.
+  effectivePermissions: Record<string, EffectivePermissions>;
 
   // --- Permission checks ---
   hasServerPermission: (serverId: string, perm: bigint) => boolean;
@@ -412,8 +589,12 @@ interface PermissionState {
     confirmation?: WriteConfirmation
   ) => Promise<PermissionWriteOutcome>;
   reorderRoles: (serverId: string, payload: RoleReorderPayload) => Promise<ReorderOutcome>;
-  assignRole: (serverId: string, userId: string, roleId: string) => Promise<boolean>;
-  unassignRole: (serverId: string, userId: string, roleId: string) => Promise<boolean>;
+  assignRole: (serverId: string, userId: string, roleId: string) => Promise<PermissionWriteOutcome>;
+  unassignRole: (
+    serverId: string,
+    userId: string,
+    roleId: string
+  ) => Promise<PermissionWriteOutcome>;
 
   // --- Server permissions ---
   fetchServerPermissions: (serverId: string) => Promise<void>;
@@ -439,7 +620,7 @@ interface PermissionState {
     data: UpsertOverrideRequest,
     confirmation?: WriteConfirmation
   ) => Promise<PermissionWriteOutcome>;
-  deleteChannelOverride: (channelId: string, overrideId: string) => Promise<boolean>;
+  deleteChannelOverride: (channelId: string, overrideId: string) => Promise<PermissionWriteOutcome>;
 
   // --- Category overrides ---
   fetchCategoryOverrides: (categoryId: string) => Promise<void>;
@@ -448,10 +629,16 @@ interface PermissionState {
     data: UpsertOverrideRequest,
     confirmation?: WriteConfirmation
   ) => Promise<PermissionWriteOutcome>;
-  deleteCategoryOverride: (categoryId: string, overrideId: string) => Promise<boolean>;
+  deleteCategoryOverride: (
+    categoryId: string,
+    overrideId: string
+  ) => Promise<PermissionWriteOutcome>;
+
+  // --- Effective override values ---
+  fetchEffectivePermissions: (scope: OverrideScope, target: OverrideTarget) => Promise<void>;
 
   // --- Category sync ---
-  setCategorySync: (channelId: string, sync: boolean) => Promise<boolean>;
+  setCategorySync: (channelId: string, sync: boolean) => Promise<PermissionWriteOutcome>;
 }
 
 export const usePermissionStore = createStore<PermissionState>()((set, get) => ({
@@ -462,6 +649,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   mfaRestrictedByServer: {},
   channelOverrides: {},
   permissionWritesInFlight: {},
+  overrideCatalog: {},
+  channelScopedManagement: {},
+  roleVoiceAnyRank: {},
+  overrideCapabilities: {},
+  effectivePermissions: {},
 
   // An account change must not carry the previous account's roles, effective
   // permissions or overrides, nor its writes in flight: a reopened settings
@@ -481,6 +673,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       mfaRestrictedByServer: {},
       channelOverrides: {},
       permissionWritesInFlight: {},
+      overrideCatalog: {},
+      channelScopedManagement: {},
+      roleVoiceAnyRank: {},
+      overrideCapabilities: {},
+      effectivePermissions: {},
     });
   },
 
@@ -518,6 +715,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       set((state) => ({
         serverRoles: { ...state.serverRoles, [serverId]: data.roles ?? [] },
         roleViewer: { ...state.roleViewer, [serverId]: parseRoleViewer(data.viewer) },
+        roleVoiceAnyRank: withServerFlag(
+          state.roleVoiceAnyRank,
+          serverId,
+          advertises(data, 'voice_any_rank')
+        ),
       }));
       return true;
     } catch {
@@ -649,28 +851,33 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     }
   },
 
-  assignRole: async (serverId: string, userId: string, roleId: string) => {
-    try {
-      const res = await apiFetch(`/api/v1/servers/${serverId}/members/${userId}/roles`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role_id: roleId }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+  // A refusal carries its status and body like the role writes, so a host can
+  // word the escalation 403 an unheld "any rank" flag draws (Security#71).
+  // Nothing is written here: the host re-reads the member list itself.
+  assignRole: async (serverId, userId, roleId) => {
+    const lifecycle = captureAuthLifecycle();
+    const sent = await sendWrite(
+      `/api/v1/servers/${serverId}/members/${userId}/roles`,
+      'POST',
+      { role_id: roleId },
+      undefined
+    );
+    if (!sent.ok) return sent;
+    if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+    return { ok: true };
   },
 
-  unassignRole: async (serverId: string, userId: string, roleId: string) => {
-    try {
-      const res = await apiFetch(`/api/v1/servers/${serverId}/members/${userId}/roles/${roleId}`, {
-        method: 'DELETE',
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+  unassignRole: async (serverId, userId, roleId) => {
+    const lifecycle = captureAuthLifecycle();
+    const sent = await sendWrite(
+      `/api/v1/servers/${serverId}/members/${userId}/roles/${roleId}`,
+      'DELETE',
+      undefined,
+      undefined
+    );
+    if (!sent.ok) return sent;
+    if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+    return { ok: true };
   },
 
   // ─── Server Permissions ────────────────────────────────────────────
@@ -696,7 +903,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           ...state.serverPermissions,
           [serverId]: parseEffectivePermissions(data.permissions),
         },
-        mfaRestrictedByServer: withMfaRestricted(
+        mfaRestrictedByServer: withServerFlag(
           state.mfaRestrictedByServer,
           serverId,
           data.mfa_restricted === true
@@ -722,6 +929,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           ...state.channelPermissions,
           [channelId]: parseEffectivePermissions(data.permissions),
         },
+        channelScopedManagement: withCapability(
+          state.channelScopedManagement,
+          serverIdOfChannel(channelId),
+          data
+        ),
       }));
     } catch {
       // Network error
@@ -779,6 +991,13 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           ...state.channelOverrides,
           [channelId]: data.overrides ?? [],
         },
+        overrideCatalog: withCatalog(state.overrideCatalog, channelId, data),
+        overrideCapabilities: withOverrideCapabilities(state.overrideCapabilities, channelId, data),
+        channelScopedManagement: withCapability(
+          state.channelScopedManagement,
+          serverIdOfChannel(channelId),
+          data
+        ),
       }));
     } catch {
       // Network error
@@ -802,20 +1021,22 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       return { ok: true } as const;
     }),
 
+  // Deletes answer like the upserts (#326), so a permanent refusal (a synced
+  // channel's 409, a delegated 403) gets its own copy rather than "try again".
   deleteChannelOverride: (channelId: string, overrideId: string) =>
     trackPermissionWrite(set, channelId, async () => {
       const lifecycle = captureAuthLifecycle();
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channelId}/overrides/${overrideId}`, {
-          method: 'DELETE',
-        });
-        if (!res.ok || !isSameAuthLifecycle(lifecycle)) return false;
-        markWriteConfirmed(channelId);
-        set((state) => withoutOverride(state, channelId, overrideId));
-        return true;
-      } catch {
-        return false;
-      }
+      const sent = await sendWrite(
+        `/api/v1/channels/${channelId}/overrides/${overrideId}`,
+        'DELETE',
+        undefined,
+        undefined
+      );
+      if (!sent.ok) return sent;
+      if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+      markWriteConfirmed(channelId);
+      set((state) => withoutOverride(state, channelId, overrideId));
+      return { ok: true } as const;
     }),
 
   // ─── Category Overrides ────────────────────────────────────────────
@@ -836,6 +1057,17 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           ...state.channelOverrides,
           [`category:${categoryId}`]: data.overrides ?? [],
         },
+        overrideCatalog: withCatalog(state.overrideCatalog, `category:${categoryId}`, data),
+        overrideCapabilities: withOverrideCapabilities(
+          state.overrideCapabilities,
+          `category:${categoryId}`,
+          data
+        ),
+        channelScopedManagement: withCapability(
+          state.channelScopedManagement,
+          serverIdOfCategory(categoryId),
+          data
+        ),
       }));
     } catch {
       // Network error
@@ -861,18 +1093,57 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   deleteCategoryOverride: (categoryId: string, overrideId: string) =>
     trackPermissionWrite(set, `category:${categoryId}`, async () => {
       const lifecycle = captureAuthLifecycle();
-      try {
-        const res = await apiFetch(`/api/v1/categories/${categoryId}/overrides/${overrideId}`, {
-          method: 'DELETE',
-        });
-        if (!res.ok || !isSameAuthLifecycle(lifecycle)) return false;
-        markWriteConfirmed(`category:${categoryId}`);
-        set((state) => withoutOverride(state, `category:${categoryId}`, overrideId));
-        return true;
-      } catch {
-        return false;
-      }
+      const sent = await sendWrite(
+        `/api/v1/categories/${categoryId}/overrides/${overrideId}`,
+        'DELETE',
+        undefined,
+        undefined
+      );
+      if (!sent.ok) return sent;
+      if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+      markWriteConfirmed(`category:${categoryId}`);
+      set((state) => withoutOverride(state, `category:${categoryId}`, overrideId));
+      return { ok: true } as const;
     }),
+
+  // ─── Effective Override Values ─────────────────────────────────────
+
+  // One target's effective permissions in a scope, for the override editor's
+  // inherited line (voice-any-rank spec §3.2). A first read shows `loading`
+  // until it settles. A refusal, a network failure or an unreadable body is
+  // `error`, and settles in read order like a success, so an older answer of
+  // either kind never replaces a newer one. A read begun before a confirmed
+  // override write in its scope re-reads, as the list reads do.
+  fetchEffectivePermissions: async (scope: OverrideScope, target: OverrideTarget) => {
+    const lifecycle = captureAuthLifecycle();
+    const key = effectivePermissionsKey(scope, target);
+    const sequenceScope = effectiveReadScope(key);
+    const ticket = beginRead(sequenceScope);
+    // A re-read keeps the last answer until it settles, so the line never flickers.
+    set((state) =>
+      state.effectivePermissions[key]
+        ? state
+        : { effectivePermissions: { ...state.effectivePermissions, [key]: EFFECTIVE_LOADING } }
+    );
+    const collection = scope.kind === 'category' ? 'categories' : 'channels';
+    const query = new URLSearchParams({ target_type: target.type, target_id: target.id });
+    let result: EffectivePermissions;
+    try {
+      const res = await apiFetch(
+        `/api/v1/${collection}/${scope.id}/overrides/effective?${query.toString()}`
+      );
+      result = res.ok ? parseEffectiveRead(await res.json()) : EFFECTIVE_ERROR;
+    } catch {
+      result = EFFECTIVE_ERROR;
+    }
+    if (!isSameAuthLifecycle(lifecycle)) return;
+    const verdict = settleRead(sequenceScope, ticket);
+    if (verdict === 'stale') return await get().fetchEffectivePermissions(scope, target);
+    if (verdict === 'skip') return;
+    set((state) => ({
+      effectivePermissions: { ...state.effectivePermissions, [key]: result },
+    }));
+  },
 
   // ─── Category Sync ─────────────────────────────────────────────────
 
@@ -880,25 +1151,25 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   // have been closed before the request settled, the server sends no channel
   // update for a sync, and a reopened modal starts from a snapshot of the
   // channel (#3406 review, round 8). Turning sync on also replaces the
-  // channel's overrides, so they are re-read in the same write.
+  // channel's overrides, so they are re-read in the same write. A refusal
+  // carries its status and body like the override writes, so the modal can
+  // word an "any rank" 403 (Security#71).
   setCategorySync: (channelId: string, sync: boolean) =>
     trackPermissionWrite(set, channelId, async () => {
       const lifecycle = captureAuthLifecycle();
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channelId}/permission-sync`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sync_permissions: sync }),
-        });
-        if (!res.ok || !isSameAuthLifecycle(lifecycle)) return false;
-        useChannelStore.getState().updateChannel(channelId, { sync_permissions: sync });
-        if (sync) {
-          markWriteConfirmed(channelId);
-          await get().fetchChannelOverrides(channelId);
-        }
-        return true;
-      } catch {
-        return false;
+      const sent = await sendWrite(
+        `/api/v1/channels/${channelId}/permission-sync`,
+        'PUT',
+        { sync_permissions: sync },
+        undefined
+      );
+      if (!sent.ok) return sent;
+      if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
+      useChannelStore.getState().updateChannel(channelId, { sync_permissions: sync });
+      if (sync) {
+        markWriteConfirmed(channelId);
+        await get().fetchChannelOverrides(channelId);
       }
+      return { ok: true } as const;
     }),
 }));

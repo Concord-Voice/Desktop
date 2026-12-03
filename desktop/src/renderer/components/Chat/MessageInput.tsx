@@ -32,7 +32,7 @@ import { useMessageCharLimit } from '../../hooks/messaging/useMessageCharLimit';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useInviteStore } from '../../stores/chat/inviteStore';
-import { hasPermission, Permissions } from '../../utils/policy/permissions';
+import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { buildInviteUrl } from '../../utils/messaging/inviteUrl';
 import AttachmentUploadPreview from './AttachmentUploadPreview';
 import ReplyPreviewBar from './ReplyPreviewBar';
@@ -313,10 +313,8 @@ const MessageInput: React.FC<MessageInputProps> = ({
   const createInvite = useInviteStore((s) => s.createInvite);
   const fetchChannelOverrides = usePermissionStore((s) => s.fetchChannelOverrides);
   const fetchChannelPermissions = usePermissionStore((s) => s.fetchChannelPermissions);
-  const serverPerms = usePermissionStore(
-    (s) => (serverId ? s.serverPermissions[serverId] : undefined) ?? 0n
-  );
-  const canViewChannelOverrides = hasPermission(serverPerms, Permissions.MANAGE_CHANNELS);
+  // Channel-scope managers count where the server offers it (#326).
+  const canViewChannelOverrides = useChannelManagement(serverId, channelId).canManagePermissions;
   const [showMentions, setShowMentions] = useState(false);
   const [showEmojiAutocomplete, setShowEmojiAutocomplete] = useState(false);
   const textareaId = useId();
@@ -382,19 +380,16 @@ const MessageInput: React.FC<MessageInputProps> = ({
     fetchChannelPermissions(channelId).catch(() => {
       /* swallowed: the store action already handles/logs failures */
     });
+  }, [serverId, channelId, fetchChannelPermissions]);
 
-    if (canViewChannelOverrides) {
-      fetchChannelOverrides(channelId).catch(() => {
-        /* swallowed: the store action already handles/logs failures */
-      });
-    }
-  }, [
-    serverId,
-    channelId,
-    canViewChannelOverrides,
-    fetchChannelPermissions,
-    fetchChannelOverrides,
-  ]);
+  // Separate, because a channel-scope grant becomes known only once the
+  // permissions above land, and that must not re-run their fetch.
+  useEffect(() => {
+    if (!serverId || !channelId || !canViewChannelOverrides) return;
+    fetchChannelOverrides(channelId).catch(() => {
+      /* swallowed: the store action already handles/logs failures */
+    });
+  }, [serverId, channelId, canViewChannelOverrides, fetchChannelOverrides]);
 
   // Save draft when reply context changes (so switching channels preserves reply state)
   const prevReplyRef = useRef(replyingTo);

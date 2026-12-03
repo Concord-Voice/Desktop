@@ -25,6 +25,8 @@ import {
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
 import { parsePermissions } from '../../utils/policy/permissions';
+import { describeRoleRefusal } from './roleRefusal';
+import { ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from '../Permissions/anyRankRefusal';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import type { Role } from '../../types/server';
 
@@ -57,6 +59,22 @@ interface RoleEditorPanelProps {
    * leaves the page, so the panel's one discard question covers those too.
    */
   pageIsDirty?: () => boolean;
+  /**
+   * The server understands the "any rank" sub-permissions (`voice_any_rank` on
+   * `GET /roles`), so the grid offers their sub-toggles (voice-any-rank spec §3.1).
+   */
+  anyRankEnabled?: boolean;
+  /**
+   * The viewer is the server's Owner or an Administrator, the only ones who may
+   * change the "any rank" bits (Security#71). Otherwise the sub-toggles show
+   * their stored state, disabled.
+   */
+  anyRankEditable?: boolean;
+  /**
+   * The viewer's server permissions, when known. An escalation refusal names no
+   * bits, so the panel marks the ones this save grants beyond these (spec D8).
+   */
+  viewerPermissions?: bigint;
 }
 
 type RoleWritePurpose = Extract<StepUpPurpose, 'roles.create' | 'roles.update'>;
@@ -79,6 +97,13 @@ function newRoleRequest(roles: readonly Role[]): CreateRoleRequest {
 /** One role write: sent once as it always was, and re-sent unchanged if the server asks to verify. */
 interface RoleWrite {
   purpose: RoleWritePurpose;
+  /** The role this write saves. A create has none yet, so its refusals mark no rows. */
+  roleId: string | null;
+  /**
+   * Bits the frozen request grants that the stored role does not (all of a
+   * create's). Frozen with it: the step-up intro and an escalation's marking read it.
+   */
+  newlyGranted: bigint;
   /** `confirmation` is set only on the dialog's re-send; the request is frozen by the caller. */
   send: (confirmation?: WriteConfirmation) => Promise<PermissionWriteOutcome>;
 }
@@ -89,6 +114,12 @@ interface RoleWrite {
  */
 interface PendingWrite extends PermissionWriteStepUpSeed {
   write: RoleWrite;
+}
+
+/** The rows a typed refusal marked, on the role whose save it refused (spec §3.3). */
+interface RefusalMark {
+  roleId: string;
+  bits: bigint;
 }
 
 const DEFAULT_ROLE_COLOR = '#99aab5';
@@ -126,6 +157,9 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   onSaveRole,
   onDeleteRole,
   pageIsDirty,
+  anyRankEnabled = false,
+  anyRankEditable = false,
+  viewerPermissions,
 }) => {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
@@ -139,10 +173,16 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   const [writeError, setWriteError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingWrite | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RoleDeleteTarget | null>(null);
+  const [refusalMark, setRefusalMark] = useState<RefusalMark | null>(null);
+  // The dialog's last re-send, when the server refused it with a typed refusal:
+  // its sentence for the dialog, and the rows to mark once the dialog closes.
+  const resendRefusalRef = useRef<{ message: string; mark: RefusalMark | null } | null>(null);
   const roleEmojiPickerRef = useRef<HTMLDivElement>(null);
+  const permissionsRef = useRef<HTMLDivElement>(null);
 
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || null;
   const isRoleSaving = inFlight === 'roles.update';
+  const invalidBits = refusalMark?.roleId === selectedRoleId ? refusalMark.bits : 0n;
 
   useEffect(() => {
     if (selectedRole) {
@@ -164,7 +204,15 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- keyed on selectedRoleId (stable), NOT selectedRole (a fresh roles.find() reference each render); re-running on a `roles` refresh would clobber the user's unsaved in-progress edits
   }, [selectedRoleId]);
 
+  // A typed refusal marks its rows; focus the first (spec §3.3).
+  useEffect(() => {
+    if (refusalMark === null) return;
+    permissionsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [refusalMark]);
+
+  // The next permission edit answers the refusal, so its marking goes.
   const handlePermChange = useCallback((newValue: bigint) => {
+    setRefusalMark(null);
     setEditRolePermissions(newValue);
   }, []);
 
@@ -195,13 +243,25 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   const startWrite = async (write: RoleWrite) => {
     if (writeBusy) return;
     setWriteError(null);
+    setRefusalMark(null);
     setInFlight(write.purpose);
     try {
       const outcome = await write.send().catch(() => WRITE_UNKNOWN);
       if (outcome.ok) return;
       const seed = stepUpSeedOf(outcome);
       if (seed === null) {
-        setWriteError(failureTextOf(outcome, WRITE_COPY[write.purpose].failure));
+        const refusal = describeRoleRefusal(outcome, {
+          newlyGranted: write.newlyGranted,
+          viewerPermissions,
+        });
+        if (refusal === null) {
+          setWriteError(failureTextOf(outcome, WRITE_COPY[write.purpose].failure));
+          return;
+        }
+        setWriteError(refusal.message);
+        if (write.roleId !== null && refusal.invalidBits !== 0n) {
+          setRefusalMark({ roleId: write.roleId, bits: refusal.invalidBits });
+        }
         return;
       }
       setPending({ write, ...seed });
@@ -210,10 +270,27 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     }
   };
 
-  const resend = async (mfaCode: string | undefined, context: WriteConfirmation['context']) =>
-    pending === null
-      ? ({ kind: 'aborted' } as const)
-      : sendResultOf(await pending.write.send({ mfaCode, context }));
+  // A re-send the server refuses for another reason than verification gets the
+  // same typed wording as a first send, from the same frozen write.
+  const resend = async (mfaCode: string | undefined, context: WriteConfirmation['context']) => {
+    if (pending === null) return { kind: 'aborted' } as const;
+    resendRefusalRef.current = null;
+    const { write } = pending;
+    const outcome = await write.send({ mfaCode, context });
+    const refusal = outcome.ok
+      ? null
+      : describeRoleRefusal(outcome, { newlyGranted: write.newlyGranted, viewerPermissions });
+    if (refusal !== null) {
+      resendRefusalRef.current = {
+        message: refusal.message,
+        mark:
+          write.roleId !== null && refusal.invalidBits !== 0n
+            ? { roleId: write.roleId, bits: refusal.invalidBits }
+            : null,
+      };
+    }
+    return sendResultOf(outcome);
+  };
 
   const handleSaveRole = async () => {
     if (!selectedRoleId) return;
@@ -229,6 +306,8 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     };
     await startWrite({
       purpose: 'roles.update',
+      roleId,
+      newlyGranted: editRolePermissions & ~parsePermissions(selectedRole?.permissions),
       send: (confirmation) =>
         confirmation ? onSaveRole(roleId, data, confirmation) : onSaveRole(roleId, data),
     });
@@ -240,6 +319,8 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
     const request = newRoleRequest(roles);
     void startWrite({
       purpose: 'roles.create',
+      roleId: null,
+      newlyGranted: parsePermissions(request.permissions),
       send: async (confirmation) => {
         const outcome = await (confirmation
           ? onCreateRole(request, confirmation)
@@ -252,10 +333,16 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
 
   const handleSelectRole = (roleId: string) => {
     setWriteError(null);
+    setRefusalMark(null);
     setSelectedRoleId(roleId);
   };
 
-  const endWrite = () => setPending(null);
+  const endWrite = () => {
+    const mark = resendRefusalRef.current?.mark ?? null;
+    resendRefusalRef.current = null;
+    setPending(null);
+    if (mark !== null) setRefusalMark(mark);
+  };
   const endDelete = useCallback(() => setDeleteTarget(null), []);
   const clearSelection = () => setSelectedRoleId(null);
 
@@ -263,6 +350,11 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   // Closed, the dialog reads none of this; the update copy only fills its required props.
   const stepUpPurpose = pending?.write.purpose ?? 'roles.update';
   const copy = WRITE_COPY[stepUpPurpose];
+  // From the frozen write, like the purpose: one intro for the dialog's whole life (spec D6).
+  const stepUpIntro =
+    pending !== null && grantsAnyRankOnly(pending.write.newlyGranted)
+      ? ANY_RANK_STEP_UP_INTRO
+      : copy.intro;
 
   return (
     <>
@@ -405,12 +497,15 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
                 />
               </div>
 
-              <div className="form-group">
+              <div className="form-group" ref={permissionsRef}>
                 <span className="form-label">Permissions</span>
                 <PermissionGrid
                   value={editRolePermissions}
                   onChange={handlePermChange}
                   mode="role"
+                  invalidBits={invalidBits}
+                  anyRankEnabled={anyRankEnabled}
+                  anyRankEditable={anyRankEditable}
                 />
               </div>
 
@@ -469,11 +564,13 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
         purpose={stepUpPurpose}
         seed={pending?.refusal}
         capture={pending?.context}
-        intro={copy.intro}
+        intro={stepUpIntro}
         primaryLabel={copy.primaryLabel}
         busyLabel={copy.busyLabel}
         send={resend}
-        describeFailure={copy.describeFailure}
+        describeFailure={(status, body) =>
+          resendRefusalRef.current?.message ?? copy.describeFailure(status, body)
+        }
         onSuccess={endWrite}
         onClose={endWrite}
         onSetUpVerification={() => {

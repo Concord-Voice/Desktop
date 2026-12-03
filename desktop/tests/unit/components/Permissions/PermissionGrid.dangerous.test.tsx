@@ -19,7 +19,8 @@ import {
 
 const SENTENCE = 'Turning this on needs MFA confirmation on servers that enforce MFA.';
 
-// The X9 set, written out rather than read from the flag under test.
+// The X9 set, written out rather than read from the flag under test. Manage
+// Permissions (#326) is not in it: the server never steps up a bit-30 grant.
 const DANGEROUS = [
   { label: 'Administrator', bit: ADMINISTRATOR },
   { label: 'Manage Developer Resources', bit: MANAGE_DEV_RESOURCES },
@@ -41,9 +42,9 @@ function rowOf(container: HTMLElement, label: string): HTMLElement {
   return row;
 }
 
-/** The control a row's note describes: the switch in role mode, the Allow button in override mode. */
+/** The control a row's note describes: the switch in role mode, the radio group in override mode. */
 function controlOf(row: HTMLElement, mode: 'role' | 'override'): HTMLElement {
-  return mode === 'role' ? within(row).getByRole('switch') : within(row).getByTitle('Allow');
+  return mode === 'role' ? within(row).getByRole('switch') : within(row).getByRole('radiogroup');
 }
 
 function renderGrid(mode: 'role' | 'override', extra: { value?: bigint; disabled?: boolean } = {}) {
@@ -90,7 +91,9 @@ describe.each(['role', 'override'] as const)(
       const row = rowOf(container, label);
       const describedBy = controlOf(row, mode).getAttribute('aria-describedby');
       expect(describedBy).toBeTruthy();
-      const target = document.getElementById(describedBy as string);
+      // The radio group also points at the row's description; the note is the last id.
+      const ids = (describedBy as string).split(' ');
+      const target = document.getElementById(ids[ids.length - 1]);
       expect(target).toBe(row.querySelector('.permission-mfa-note'));
       expect(target).toHaveTextContent(SENTENCE);
     });
@@ -103,7 +106,14 @@ describe.each(['role', 'override'] as const)(
         const row = rowOf(container, perm.label);
         expect(row.querySelector('.permission-mfa-note')).toBeNull();
         expect(row.querySelector('svg')).toBeNull();
-        expect(controlOf(row, mode)).not.toHaveAttribute('aria-describedby');
+        const ids = (controlOf(row, mode).getAttribute('aria-describedby') ?? '')
+          .split(' ')
+          .filter(Boolean);
+        for (const id of ids) {
+          expect(document.getElementById(id)?.classList.contains('permission-mfa-note')).toBe(
+            false
+          );
+        }
       }
     });
 
@@ -114,6 +124,10 @@ describe.each(['role', 'override'] as const)(
         const control = controlOf(rowOf(container, label), mode);
         expect(control).not.toBeDisabled();
         expect(control).not.toHaveAttribute('aria-disabled');
+        if (mode === 'override') {
+          for (const radio of within(control).getAllByRole('radio'))
+            expect(radio).not.toBeDisabled();
+        }
       }
     });
 
@@ -123,7 +137,10 @@ describe.each(['role', 'override'] as const)(
       const { container } = render(
         <PermissionGrid value={0n} onChange={onChange} mode={mode} deny={0n} onDenyChange={noop} />
       );
-      fireEvent.click(controlOf(rowOf(container, 'Administrator'), mode));
+      const control = controlOf(rowOf(container, 'Administrator'), mode);
+      fireEvent.click(
+        mode === 'role' ? control : within(control).getByRole('radio', { name: 'Allow' })
+      );
       expect(onChange).toHaveBeenCalledWith(ADMINISTRATOR);
     });
 

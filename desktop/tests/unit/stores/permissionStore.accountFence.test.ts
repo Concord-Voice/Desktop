@@ -227,10 +227,66 @@ describe('permission store continuations are fenced to the account that started 
     useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
     g.open();
 
-    expect(await pending).toBe(false);
+    expect(await pending).toEqual({ ok: false, kind: 'network' });
     expect(useChannelStore.getState().channels[0].sync_permissions).toBe(false);
     expect(usePermissionStore.getState().channelOverrides['channel-1']).toBeUndefined();
   });
+
+  // assignRole / unassignRole return the outcome of a write; an answer that lands
+  // after another account signed in must not be reported as that account's success.
+  const memberRoleWrites = [
+    {
+      name: 'assignRole',
+      method: 'post' as const,
+      path: '/api/v1/servers/server-1/members/user-1/roles',
+      run: () => usePermissionStore.getState().assignRole('server-1', 'user-1', 'role-1'),
+    },
+    {
+      name: 'unassignRole',
+      method: 'delete' as const,
+      path: '/api/v1/servers/server-1/members/user-1/roles/role-1',
+      run: () => usePermissionStore.getState().unassignRole('server-1', 'user-1', 'role-1'),
+    },
+  ];
+
+  it.each(memberRoleWrites)(
+    '$name reports a network failure once another account has signed in',
+    async (c) => {
+      const g = hold({
+        name: c.name,
+        method: c.method,
+        path: c.path,
+        reply: () => HttpResponse.json({ message: 'ok' }),
+        run: () => Promise.resolve(),
+        written: () => undefined,
+      });
+      const pending = c.run();
+      await g.received;
+      useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+      g.open();
+
+      expect(await pending).toEqual({ ok: false, kind: 'network' });
+    }
+  );
+
+  it.each(memberRoleWrites)(
+    '$name still reports ok when the account has not changed',
+    async (c) => {
+      const g = hold({
+        name: c.name,
+        method: c.method,
+        path: c.path,
+        reply: () => HttpResponse.json({ message: 'ok' }),
+        run: () => Promise.resolve(),
+        written: () => undefined,
+      });
+      const pending = c.run();
+      await g.received;
+      g.open();
+
+      expect(await pending).toEqual({ ok: true });
+    }
+  );
 });
 
 // Regression for #3406 (Gitar review of round 9): the two override saves and

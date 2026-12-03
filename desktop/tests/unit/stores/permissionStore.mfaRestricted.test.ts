@@ -269,7 +269,7 @@ describe('effective-permission reads are sequenced per key (F10)', () => {
 
     expect(
       await usePermissionStore.getState().deleteChannelOverride('channel-1', 'override-1')
-    ).toBe(true);
+    ).toEqual({ ok: true });
     g.release();
     await inFlight;
 
@@ -543,7 +543,7 @@ describe('reset() and the read tickets', () => {
     );
     expect(
       await usePermissionStore.getState().deleteChannelOverride('channel-1', 'override-1')
-    ).toBe(true);
+    ).toEqual({ ok: true });
 
     usePermissionStore.getState().reset();
     g.release();
