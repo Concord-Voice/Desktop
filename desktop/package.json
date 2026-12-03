@@ -96,7 +96,7 @@
     "eslint-config-prettier": "^10.1.8",
     "gemoji": "^8.1.0",
     "globals": "^17.14.0",
-    "ioredis": "^6.0.0",
+    "ioredis": "^6.1.0",
     "jsdom": "^31.0.1",
     "msw": "^3.0.7",
     "node-gyp": "^13.1.0",
