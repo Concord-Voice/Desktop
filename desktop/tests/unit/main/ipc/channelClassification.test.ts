@@ -87,4 +87,8 @@ describe('IPC channel classification audit', () => {
     expect(CHANNEL_CLASSES['capture:acquire']).toBe('connection-bound');
     expect(CHANNEL_CLASSES['capture:release']).toBe('connection-bound');
   });
+
+  it('classifies the v39 media-endpoint check connection-bound', () => {
+    expect(CHANNEL_CLASSES['selfHosted:mediaEndpoint']).toBe('connection-bound');
+  });
 });

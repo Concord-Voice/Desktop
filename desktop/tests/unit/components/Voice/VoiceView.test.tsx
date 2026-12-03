@@ -175,7 +175,9 @@ describe('VoiceView', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Join Voice' }));
     });
-    expect(mockJoinChannel).toHaveBeenCalledWith(VOICE_CHANNEL_ID);
+    expect(mockJoinChannel).toHaveBeenCalledWith(VOICE_CHANNEL_ID, 'channel', {
+      requestNativeMediaEndpointConsent: true,
+    });
   });
 
   it('does not call joinChannel a second time if already joining', async () => {

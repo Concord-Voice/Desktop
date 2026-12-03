@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 37 and still demands only 19', () => {
+  it('ships contract 39 and still demands only 19', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -24,7 +24,9 @@ describe('IPC contract numbers', () => {
     // `mfaWebauthnOptions` is optional (a shell without it leaves the refresh
     // challenge without a security key, as before), so the SPA's own minimum demand
     // does not move even though the shell's own capability does.
-    expect(IPC_CONTRACT_VERSION).toBe(38);
+    // v39 (`electron.selfHosted.mediaEndpoint`) is feature-detected by voice
+    // joining, so a renderer running in an older shell retains its baseline.
+    expect(IPC_CONTRACT_VERSION).toBe(39);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

@@ -10,6 +10,7 @@ import type {
   ConnectionCreateResult,
   ConnectionGenerationPush,
   CredentialOwner,
+  SelfHostedMediaEndpointResult,
   SelfHostedProbeResult,
 } from '../main/ipcContract';
 import type { AppleSignInResult } from '../shared/appleSso';
@@ -342,6 +343,15 @@ contextBridge.exposeInMainWorld('electron', {
   selfHosted: {
     probeServer: (url: string): Promise<SelfHostedProbeResult> =>
       ipcRenderer.invoke('selfHosted:probeServer', url),
+    ...(connectionIdentity?.kind === 'selfhost'
+      ? {
+          mediaEndpoint: (
+            url: string,
+            allowPrompt: boolean
+          ): Promise<SelfHostedMediaEndpointResult> =>
+            ipcRenderer.invoke('selfHosted:mediaEndpoint', url, allowPrompt),
+        }
+      : {}),
   },
 
   // E2EE key persistence (safeStorage via main process). Resolves true when the
@@ -1037,6 +1047,8 @@ export interface ElectronAPI {
 
   selfHosted: {
     probeServer: (url: string) => Promise<SelfHostedProbeResult>;
+    /** Optional because a renderer can run in a shell below contract v39. */
+    mediaEndpoint?: (url: string, allowPrompt: boolean) => Promise<SelfHostedMediaEndpointResult>;
   };
 
   // E2EE key persistence. Resolves true when the keys were persisted or

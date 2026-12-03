@@ -15,13 +15,18 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     isInitialized: true,
   },
 }));
+vi.mock('@/renderer/services/voice/voiceService/callStateMachine', () => ({
+  initiateDMCall: vi.fn(),
+}));
 
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { DMRotationError } from '@/renderer/services/e2ee/e2eeErrors';
+import { initiateDMCall } from '@/renderer/services/voice/voiceService/callStateMachine';
 
 const mockApiFetch = apiFetch as ReturnType<typeof vi.fn>;
 const mockRotateDMKey = vi.mocked(e2eeService.rotateDMKey);
+const mockInitiateDMCall = vi.mocked(initiateDMCall);
 
 const CURRENT_USER_ID = 'user-1';
 
@@ -47,6 +52,7 @@ describe('DMConversationContextMenu', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockInitiateDMCall.mockResolvedValue(undefined);
   });
 
   const renderMenu = (conversation: DMConversation, currentUserId = CURRENT_USER_ID) => {
@@ -479,6 +485,16 @@ describe('DMConversationContextMenu', () => {
     it('hides Voice Call for personal DMs (self-notes)', () => {
       renderMenu(makeConversation({ isPersonal: true }));
       expect(screen.queryByText('Voice Call')).not.toBeInTheDocument();
+    });
+
+    it('marks a Voice Call click as foreground consent intent', () => {
+      renderMenu(makeConversation());
+
+      fireEvent.click(screen.getByText('Voice Call'));
+
+      expect(mockInitiateDMCall).toHaveBeenCalledWith('conv-1', {
+        requestNativeMediaEndpointConsent: true,
+      });
     });
   });
 

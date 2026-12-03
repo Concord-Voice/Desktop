@@ -14,8 +14,10 @@ import {
 } from '@/main/selfHostedProfile';
 import {
   normalizeSelfHostedUrl,
+  parseAdvertisedMediaOrigin,
   parseCapabilities,
   parseClientConfig,
+  parseSelfHostedMediaEndpoint,
   probeSelfHostedServer,
 } from '@/main/selfHostedProbe';
 
@@ -44,6 +46,29 @@ describe('selfHostedProbe', () => {
       ok: true,
       apiBase: 'https://homelab.lan:8443',
     });
+  });
+
+  it('accepts only an absolute HTTP(S) media origin from the pinned client config', () => {
+    expect(parseAdvertisedMediaOrigin({ mediaPlaneUrl: 'https://media.example/path?x=1' })).toBe(
+      'https://media.example'
+    );
+    expect(parseAdvertisedMediaOrigin({ mediaPlaneUrl: 'media.example' })).toBeNull();
+    expect(parseAdvertisedMediaOrigin({ mediaPlaneUrl: 'wss://media.example' })).toBeNull();
+    expect(parseAdvertisedMediaOrigin({ mediaPlaneUrl: 'https://user@media.example' })).toBeNull();
+  });
+
+  it('matches a placement URL to its exact origin without extending localhost HTTP', () => {
+    expect(parseSelfHostedMediaEndpoint('https://media.example:8443/?colour=green')).toBe(
+      'https://media.example:8443'
+    );
+    expect(parseSelfHostedMediaEndpoint('http://127.0.0.1:6443/?colour=green')).toBe(
+      'http://127.0.0.1:6443'
+    );
+    expect(parseSelfHostedMediaEndpoint('http://media.example:6443')).toBeNull();
+    expect(parseSelfHostedMediaEndpoint('https:///media.example')).toBeNull();
+    expect(parseSelfHostedMediaEndpoint('https://media.example/#routing')).toBeNull();
+    expect(parseSelfHostedMediaEndpoint('https://media.example\\socket')).toBeNull();
+    expect(parseAdvertisedMediaOrigin([])).toBeNull();
   });
 
   it('rejects invalid URLs and credentials', () => {
