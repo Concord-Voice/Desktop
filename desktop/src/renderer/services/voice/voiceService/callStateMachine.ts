@@ -85,6 +85,11 @@ export type CallState =
        * terminal idle is driven by handleCallCanceled('all_declined').
        */
       declinedUserIds: string[];
+      /**
+       * Renderer-local intent from a foreground Voice Call click. WebSocket
+       * events cannot create it; they can only consume it for this ring.
+       */
+      requestNativeMediaEndpointConsent?: true;
     }
   | {
       kind: 'incoming-ringing';
@@ -227,7 +232,8 @@ async function cancelRingRequest(conversationId: string, ringId: string): Promis
 
 function resolvedOutgoingState(
   conversationId: string,
-  data: RingResponsePayload
+  data: RingResponsePayload,
+  requestNativeMediaEndpointConsent?: true
 ): OutgoingRingingState {
   return {
     kind: 'outgoing-ringing',
@@ -236,6 +242,7 @@ function resolvedOutgoingState(
     calleeUserIds: data.ringing_user_ids,
     startedAt: Date.parse(data.ring_started_at),
     declinedUserIds: [],
+    ...(requestNativeMediaEndpointConsent ? { requestNativeMediaEndpointConsent: true } : {}),
   };
 }
 
@@ -280,6 +287,7 @@ async function reconcileCanceledRingResponse(
 
   // The exact cancel lost because the server already completed this ring.
   // Restore correlated state long enough to replay the authoritative event.
+  // A local cancel withdrew the foreground click, so the replay is silent.
   useVoiceStore.getState().setCallState(resolvedOutgoingState(conversationId, data));
   for (const event of queuedEvents) event.replay();
 }
@@ -306,7 +314,11 @@ function settleResolvedRing(
 ): void {
   finishUnresolvedRingOperation(conversationId, operation);
   finishPendingRingOperation(conversationId, operation);
-  useVoiceStore.getState().setCallState(resolvedOutgoingState(conversationId, data));
+  useVoiceStore
+    .getState()
+    .setCallState(
+      resolvedOutgoingState(conversationId, data, operation.state.requestNativeMediaEndpointConsent)
+    );
   for (const event of operation.queuedEvents) {
     if (event.ringId === data.ring_id) event.replay();
   }
@@ -344,9 +356,20 @@ function parseExistingCallId(body: string): string | null {
  * which joinChannel's own leave of an active server channel advances, so the
  * join would abort after disconnecting the user.
  */
-async function joinExistingDMCall(conversationId: string): Promise<void> {
+async function joinExistingDMCall(
+  conversationId: string,
+  requestNativeMediaEndpointConsent?: true
+): Promise<void> {
   try {
-    await voiceService.joinChannel(conversationId, 'dm');
+    // A 409 can only carry consent inherited from its still-owned, foreground
+    // Voice Call operation. A server response never grants it independently.
+    if (requestNativeMediaEndpointConsent) {
+      await voiceService.joinChannel(conversationId, 'dm', {
+        requestNativeMediaEndpointConsent: true,
+      });
+    } else {
+      await voiceService.joinChannel(conversationId, 'dm');
+    }
   } catch (err) {
     console.error('Joining the existing DM voice call failed:', sanitizeErrForLog(err));
     // joinChannel names only mic and maintenance failures; keep any it set.
@@ -393,7 +416,7 @@ async function handleRingRefusal(
   // call (the peer is still in it, or our own pre-crash session has not been
   // reaped yet). Join it instead of dropping the ring silently.
   if (stillOwned && response.status === 409 && parseExistingCallId(errBody)) {
-    await joinExistingDMCall(conversationId);
+    await joinExistingDMCall(conversationId, optimisticState.requestNativeMediaEndpointConsent);
     return;
   }
   if (stillOwned) useVoiceStore.getState().setJoinError(RING_FAILED_ERROR);
@@ -413,7 +436,10 @@ async function handleRingRefusal(
  * conversation isn't loaded in dmStore (shouldn't happen at the call site —
  * DMConversationContextMenu only renders the Voice Call item from a row).
  */
-export async function initiateDMCall(conversationId: string): Promise<void> {
+export async function initiateDMCall(
+  conversationId: string,
+  options?: { requestNativeMediaEndpointConsent?: true }
+): Promise<void> {
   if (useVoiceStore.getState().callState.kind !== 'idle' || pendingRingOperations.size !== 0) {
     throw new Error('Another voice call is already in progress');
   }
@@ -431,6 +457,9 @@ export async function initiateDMCall(conversationId: string): Promise<void> {
     calleeUserIds: [],
     startedAt: Date.now(),
     declinedUserIds: [],
+    ...(options?.requestNativeMediaEndpointConsent
+      ? { requestNativeMediaEndpointConsent: true }
+      : {}),
   };
   const operation: PendingRingOperation = {
     authGeneration: useAuthStore.getState().authGeneration,
@@ -564,7 +593,10 @@ export async function acceptIncomingCall(): Promise<void> {
   useVoiceStore.getState().setCallState(joiningState);
   notificationSoundService.stopLoop('call-ringing');
   try {
-    await voiceService.joinChannel(conversationId, 'dm');
+    // This function is invoked by IncomingCallBanner's Accept activation.
+    await voiceService.joinChannel(conversationId, 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
     if (useVoiceStore.getState().callState === joiningState) {
       useVoiceStore.getState().setCallState({ kind: 'in-call' });
     }
@@ -691,9 +723,13 @@ export function handleCallCanceled(payload: DMVoiceCallCanceledPayload): void {
       ringId: state.ringId,
     };
     store.setCallState(joiningState);
-    // Fire-and-forget joinChannel. The voiceService internally manages
-    // state transitions during/after join; on success it'll be in-call.
-    void voiceService.joinChannel(conversationId, 'dm').then(
+    // Fire-and-forget joinChannel. A websocket event remains noninteractive
+    // unless this exact outgoing ring carries intent from its foreground
+    // Voice Call activation.
+    const joining = state.requestNativeMediaEndpointConsent
+      ? voiceService.joinChannel(conversationId, 'dm', { requestNativeMediaEndpointConsent: true })
+      : voiceService.joinChannel(conversationId, 'dm');
+    void joining.then(
       () => {
         if (useVoiceStore.getState().callState === joiningState) {
           store.setCallState({ kind: 'in-call' });

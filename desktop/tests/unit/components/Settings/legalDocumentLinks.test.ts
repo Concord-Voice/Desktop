@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resolveLegalLink } from '@/renderer/components/Settings/legalDocumentLinks';
-import { LEGAL_DOCUMENTS, type LegalDocument } from '@/renderer/legalDocuments';
+import {
+  DEVELOPER_LEGAL_DOCUMENTS,
+  LEGAL_DOCUMENTS,
+  type LegalDocument,
+} from '@/renderer/legalDocuments';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 const privacy: LegalDocument = {
@@ -42,6 +46,16 @@ describe('legal document repository links', () => {
     '/docs/legal/commercial-license.md.bak',
   ])('leaves the unlisted private path %s inert', (href) => {
     expect(resolveLegalLink(href, privacy)).toBeNull();
+  });
+
+  it('opens a developer agreement in Settings instead of on GitHub', () => {
+    const addOn = DEVELOPER_LEGAL_DOCUMENTS.find((entry) => entry.id === 'add-on-permission');
+    expect(addOn).toBeDefined();
+    expect(resolveLegalLink('../ADD-ON-PERMISSION.md', privacy)).toEqual({
+      kind: 'document',
+      document: addOn,
+      fragment: null,
+    });
   });
 
   it('keeps a normalized bundled document and its decoded fragment inside Settings', () => {

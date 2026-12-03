@@ -1,9 +1,9 @@
-# Third-Party Software Disclosure — Concord Voice Desktop
+# Third-Party Attribution and Disclosure — Concord Voice Desktop
 
 **Document version:** 1.0
 **Effective date:** November 30, 2026
 **Applies to:** Concord Voice Desktop releases built on or after November 30, 2026, until superseded
-**Dependency inventory generated:** 2026-11-30
+**Dependency inventory generated:** 2026-12-02
 **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
 **Concord Voice License:** [Concord Voice Source License 1.1 (CVSL 1.1)](./LICENSE) → AGPL-3.0-or-later on 2030-02-15
 
@@ -127,9 +127,33 @@ support his work: [https://www.fontspace.com/droidiga-font-f29933](https://www.f
 
 ---
 
-## Trademarks and Video Codecs
+## Third-Party Services
 
 Shown in the app under Settings › About & Updates › Client Info › Third-Party Services.
+
+Concord Voice uses the third-party services and names listed in this
+section. Each service, name and logo belongs to its owner, and that
+owner's terms and privacy policy govern the service itself. Concord Voice
+is independently developed and is not affiliated with, sponsored by or
+endorsed by any of these companies or organizations. Naming them here does
+not grant any right to use their names, logos or trademarks.
+
+### KLIPY
+
+GIF search and delivery in Concord Voice is powered by KLIPY. KLIPY and
+its logo are trademarks of their owner.
+
+GIFs shown through KLIPY are supplied by KLIPY and remain the property of
+their respective copyright holders. Concord Voice does not claim ownership
+of them and grants no rights in them. To report a GIF you believe
+infringes your copyright, contact KLIPY or Concord Voice's designated
+copyright agent at
+[copyright-claims@concordvoice.com](mailto:copyright-claims@concordvoice.com).
+
+KLIPY's handling of search queries is described in the
+[KLIPY Privacy Policy](https://klipy.com/support/privacy-policy).
+
+### Trademarks and Video Codecs
 
 Apple is a trademark of Apple Inc. Intel is a trademark of Intel
 Corporation or its subsidiaries. NVIDIA is a trademark of NVIDIA
@@ -336,7 +360,7 @@ bundle (desktop):
 | vfile | 6.0.3 | MIT | https://github.com/vfile/vfile |
 | which-module | 2.0.1 | ISC | https://github.com/nexdrew/which-module |
 | wrap-ansi | 6.2.0 | MIT | https://github.com/chalk/wrap-ansi |
-| ws | 8.21.3 | MIT | https://github.com/websockets/ws |
+| ws | 8.23.1 | MIT | https://github.com/websockets/ws |
 | xmlhttprequest-ssl | 2.1.2 | MIT | https://github.com/mjwwit/node-XMLHttpRequest |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |
@@ -454,6 +478,7 @@ Build tools, test frameworks, linters and type checkers are listed in each
 workspace's `package.json`; they are not bundled in the desktop application.
 The Windows installer is built with NSIS (zlib/libpng license).
 
+- **ste-writing** (MIT). Documentation guidance adapted from the [cure for AI slop kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop), copyright (c) 2026 Ege Çelebi.
 - **lightningcss** (MPL-2.0): build-time CSS transformation.
 - **caniuse-lite** (CC-BY-4.0): browser compatibility build data.
 - **spdx-exceptions** (CC-BY-3.0): license metadata used by build tooling.

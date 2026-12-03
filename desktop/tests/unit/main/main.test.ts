@@ -627,6 +627,10 @@ let klipyInterceptor: {
 // connectionSession.test.ts pins that). Every fake here stands for a document of
 // the live saas connection, so it is bound as one of its PiPs.
 let connectionRegistry: typeof import('../../../src/main/connectionRegistry');
+let mediaRouteModule: typeof import('../../../src/main/selfHostedSessionRoute');
+let mediaProbeModule: typeof import('../../../src/main/selfHostedProbe');
+let mediaGrantsModule: typeof import('../../../src/main/selfHostedMediaApprovals');
+let selfHostedProfileModule: typeof import('../../../src/main/selfHostedProfile');
 let saasServiceId: import('../../../src/shared/connectionIdentity').ServiceId;
 function createMockContents(): { on: Mock; setWindowOpenHandler: Mock } {
   const contents = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
@@ -694,6 +698,11 @@ beforeAll(async () => {
   // Import triggers all module-scope side effects + whenReady resolves
   await import('../../../src/main/main');
   connectionRegistry = await import('../../../src/main/connectionRegistry');
+  // Keep the same module instances as the original IPC handlers through resetModules tests.
+  mediaRouteModule = await import('../../../src/main/selfHostedSessionRoute');
+  mediaProbeModule = await import('../../../src/main/selfHostedProbe');
+  mediaGrantsModule = await import('../../../src/main/selfHostedMediaApprovals');
+  selfHostedProfileModule = await import('../../../src/main/selfHostedProfile');
   const saasBinding = connectionRegistry.bindingFor(mockWebContents as never);
   const saasRecord = saasBinding ? connectionRegistry.recordFor(saasBinding.connectionId) : null;
   if (!saasRecord) throw new Error('beforeAll: createWindow did not open the saas view');
@@ -7852,11 +7861,11 @@ describe('#86 connection-isolated main semantics', () => {
   let nextFrame = 9100;
 
   /** A fake self-hosted primary registered and bound exactly like shellWindow does. */
-  function openFakeSelfHosted(origin: string) {
+  function openFakeSelfHosted(origin: string, session: object = {}, custody: object = {}) {
     const reg: Registry = connectionRegistry;
     const svc = reg.registerService(origin, {
-      makeSession: () => ({}) as never,
-      makeCustody: () => ({}) as never,
+      makeSession: () => session as never,
+      makeCustody: () => custody as never,
       isValidatedSelfHostedApiBase: () => true,
     });
     if (!svc.ok) throw new Error(`registerService refused ${origin}`);
@@ -7868,6 +7877,7 @@ describe('#86 connection-isolated main semantics', () => {
       once: vi.fn(),
       getURL: vi.fn(() => APP_FRAME),
       loadURL: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn(),
       isDestroyed: vi.fn(() => false),
       mainFrame: { url: APP_FRAME, frameTreeNodeId },
     };
@@ -7884,6 +7894,116 @@ describe('#86 connection-isolated main semantics', () => {
   const saasEvent = () => ({
     sender: mockWebContents,
     senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
+  });
+
+  it('admits a packaged voice endpoint only from its owning connection route', async () => {
+    const { app } = await import('electron');
+    const { prepareSelfHostedSessionRoute, retireSelfHostedSessionRoute } = mediaRouteModule;
+    const api = 'https://media-owner.lan';
+    const media = 'https://calls-owner.lan:8443';
+    const session = {
+      setProxy: vi.fn().mockResolvedValue(undefined),
+      forceReloadProxyConfig: vi.fn().mockResolvedValue(undefined),
+      closeAllConnections: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Electron.Session;
+    const owner = openFakeSelfHosted(api, session);
+    const other = openFakeSelfHosted('https://media-other.lan');
+    const packaged = app as { isPackaged: boolean };
+    const wasPackaged = packaged.isPackaged;
+    packaged.isPackaged = true;
+    try {
+      await prepareSelfHostedSessionRoute(session, api, {
+        selectedMediaOrigin: media,
+        isAuthorityCurrent: (origin) => origin === api || origin === media,
+      });
+      const authorize = handlers.get('selfHosted:mediaEndpoint')!;
+      const target = `${media}/?colour=green`;
+      await expect(authorize(owner.event, target, false)).resolves.toBe('allowed');
+      await expect(authorize(owner.event, api, false)).resolves.toBe('denied');
+      await expect(authorize(other.event, target, false)).resolves.toBe('denied');
+      await retireSelfHostedSessionRoute(session);
+      await expect(authorize(owner.event, target, false)).resolves.toBe('denied');
+    } finally {
+      packaged.isPackaged = wasPackaged;
+      connectionRegistry.disposeConnection(other.record.connectionId);
+      connectionRegistry.disposeConnection(owner.record.connectionId);
+      await retireSelfHostedSessionRoute(session);
+    }
+  });
+
+  it('lets a foreground call approve its advertised media endpoint without granting API trust', async () => {
+    const { app } = await import('electron');
+    const { commitSelfHostedApproval, isValidatedSelfHostedApiBase } = selfHostedProfileModule;
+    const { retireSelfHostedSessionRoute, selfHostedSessionRouteFor } = mediaRouteModule;
+    const { _resetCeremonyBudgetForTesting } =
+      await import('../../../src/main/selfHostedCeremonyBudget');
+    _resetCeremonyBudgetForTesting();
+    const api = 'https://approval-owner.lan';
+    const media = 'https://approval-voice.lan:8443';
+    const session = {
+      setProxy: vi.fn().mockResolvedValue(undefined),
+      forceReloadProxyConfig: vi.fn().mockResolvedValue(undefined),
+      closeAllConnections: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Electron.Session;
+    expect(commitSelfHostedApproval(api, '10.0.0.12')).toBe(true);
+    const originalForeground = connectionRegistry.foreground();
+    const owner = openFakeSelfHosted(api, session, { getCachedAccessToken: () => 'fixture-token' });
+    connectionRegistry.setForeground(owner.record.connectionId);
+    const packaged = app as { isPackaged: boolean };
+    const wasPackaged = packaged.isPackaged;
+    packaged.isPackaged = true;
+    const discover = vi
+      .spyOn(mediaProbeModule, 'discoverSelfHostedMediaOrigin')
+      .mockResolvedValue(media);
+    const record = vi
+      .spyOn(mediaGrantsModule, 'recordSelfHostedMediaApproval')
+      .mockReturnValue(true);
+    const find = vi
+      .spyOn(mediaGrantsModule, 'findSelfHostedMediaApproval')
+      .mockImplementation(() =>
+        record.mock.calls.length
+          ? { apiOrigin: api, mediaOrigin: media, approvedAt: 'fixture', tierAtApproval: 'tier2' }
+          : undefined
+      );
+    const previousResolver = mockResolveForDisplay.getMockImplementation();
+    const previousDialog = mockShowMessageBox.getMockImplementation();
+    mockResolveForDisplay.mockResolvedValue({
+      ok: true,
+      address: '10.0.0.13',
+      addresses: ['10.0.0.13'],
+      decision: { tier: 'tier2', reason: 'private' },
+    } as never);
+    mockShowMessageBox.mockClear();
+    mockShowMessageBox.mockResolvedValue({ response: 1 });
+    try {
+      const authorize = handlers.get('selfHosted:mediaEndpoint')!;
+      await expect(authorize(owner.event, `${media}/?colour=blue`, true)).resolves.toBe(
+        'reloading'
+      );
+      expect(discover).toHaveBeenCalledWith(api);
+      expect(mockShowMessageBox).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ detail: expect.stringContaining(media) })
+      );
+      expect(record).toHaveBeenCalledWith(api, media, 'tier2');
+      expect(isValidatedSelfHostedApiBase(media)).toBe(false);
+      expect(selfHostedSessionRouteFor(session)?.selectedMediaOrigin).toBe(media);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(owner.wc.reload).toHaveBeenCalledOnce();
+    } finally {
+      find.mockRestore();
+      record.mockRestore();
+      discover.mockRestore();
+      if (previousResolver) mockResolveForDisplay.mockImplementation(previousResolver);
+      else mockResolveForDisplay.mockReset();
+      if (previousDialog) mockShowMessageBox.mockImplementation(previousDialog);
+      else mockShowMessageBox.mockReset();
+      packaged.isPackaged = wasPackaged;
+      connectionRegistry.disposeConnection(owner.record.connectionId);
+      if (originalForeground) connectionRegistry.setForeground(originalForeground.connectionId);
+      await retireSelfHostedSessionRoute(session);
+      _resetCeremonyBudgetForTesting();
+    }
   });
 
   describe('app:setBadgeCount is a per-connection sum', () => {

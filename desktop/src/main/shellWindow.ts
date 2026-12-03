@@ -86,6 +86,7 @@ import {
   BaseWindow,
   BrowserWindow,
   Menu,
+  session,
   WebContentsView,
   type BaseWindowConstructorOptions,
   type BrowserWindowConstructorOptions,
@@ -102,6 +103,7 @@ import {
 } from '../shared/connectionIdentity';
 import {
   advanceGeneration,
+  MAX_LIVE_CONNECTIONS,
   allServices,
   bindSender,
   bindingFor,
@@ -120,6 +122,7 @@ import {
 import { assertDefaultSessionIsSaas } from './connectionSession';
 import { writeConnectionsFile, type ConnectionsFileEntry } from './connectionsFile';
 import { trackMainFrameNavigation } from './ipc/connectionSender';
+import { retireSelfHostedSessionRoute } from './selfHostedSessionRoute';
 
 export interface ShellDeps {
   /** `buildBrowserWindowConfig` minus `webPreferences`, plus the restored bounds. */
@@ -136,8 +139,8 @@ export interface ShellDeps {
   /** Per view; the hooks move the shared tray only while it shows `connectionId` (#86 B2). */
   attachTrayResetHooks(webContents: WebContents, connectionId: ConnectionId): void;
   resetDeepLinkDelivery(): void;
-  /** `configureConnectionSession` for the service; may throw (Review Focus 2). */
-  prepareSession(service: ServiceRecord): void;
+  /** Configure the service session and await any route needed before renderer creation. */
+  prepareSession(service: ServiceRecord, isStillCurrent?: () => boolean): void | Promise<void>;
   isQuitting(): boolean;
   /** The client-behaviour close intercept; runs only while no quit is underway (#1383). */
   onClose(event: Electron.Event): void;
@@ -163,6 +166,11 @@ let deps: ShellDeps | null = null;
 let devMenuInstalled = false;
 const credentialUnsubscribers = new Map<ConnectionId, () => void>();
 const tearingDown = new Set<ConnectionId>();
+interface PendingOpening {
+  window: BaseWindow;
+  service: ServiceRecord;
+}
+const pendingOpenings = new Map<ServiceId, PendingOpening>();
 /** PiP windows this module built, by their webContents (record.pips holds only contents). */
 const pipWindows = new Map<WebContents, BrowserWindow>();
 
@@ -244,6 +252,8 @@ function installGenerationHooks(record: ConnectionRecord, service: ServiceRecord
   contents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
     if (isMainFrame && errorCode !== -3) advanceIfLive(id, 'document');
   });
+  // A renderer replacement can reuse this view and its service route, including
+  // the forced crash/reload used when capture moves to another connection.
   contents.on('render-process-gone', () => advanceIfLive(id, 'renderer-gone'));
   contents.on('destroyed', () => disposeConnectionView(id));
   credentialUnsubscribers.set(
@@ -254,69 +264,122 @@ function installGenerationHooks(record: ConnectionRecord, service: ServiceRecord
 
 const loadUrl: ConnectionViewLoader = (webContents, url) => webContents.loadURL(url);
 
-/**
- * Open `serviceId`'s connection in a new view and load it (§3.9 creation order,
- * invariant 1). Refusals have no lasting side effect: a view built for a refused
- * connection is closed before this returns. The first view opened becomes the
- * foreground. `load` replaces the plain `loadURL` (the saas view's remote → cache →
- * bundled chain); a load that rejects is logged and leaves the connection open.
- */
-export async function openConnectionView(
+function retireConnectionRoute(service: ServiceRecord): void {
+  if (service.kind !== 'selfhost' || service.session === session.defaultSession) return;
+  void retireSelfHostedSessionRoute(service.session).catch(() => {
+    console.warn('[shellWindow] connection route could not be retired');
+  });
+}
+
+function attachConnectionView(
+  win: BaseWindow,
+  d: ShellDeps,
+  service: ServiceRecord
+): OpenConnectionViewResult {
+  const view = new WebContentsView({ webPreferences: viewPreferences(d, service) });
+  const contents = view.webContents;
+  let record: ConnectionRecord | undefined;
+  try {
+    if (d.viewBackgroundColor) view.setBackgroundColor(d.viewBackgroundColor);
+    const opened = openConnection(service.serviceId, contents, view);
+    if (!opened.ok) {
+      closeQuietly(contents);
+      return opened;
+    }
+    record = opened.record;
+    bindSender(contents, record.connectionId, 'primary');
+    // D1: before the first load, so the first document's whoAmI finds its navigation.
+    trackMainFrameNavigation(contents);
+    if (!defaultSessionStaysSaas()) {
+      console.error('[shellWindow] R1: a non-saas connection reached defaultSession; refused');
+      disposeConnection(record.connectionId);
+      closeQuietly(contents);
+      return { ok: false, reason: 'session-unavailable' };
+    }
+
+    d.wireAudiocapRendererLoss(contents, record.connectionId);
+    d.attachTrayResetHooks(contents, record.connectionId);
+    // Deep links are saas-only: another view's load must not clear saas readiness.
+    if (service.kind === 'saas') contents.on('did-start-loading', () => d.resetDeepLinkDelivery());
+    installGenerationHooks(record, service);
+    d.wireView?.(contents, service);
+
+    win.contentView.addChildView(view);
+    if (foreground() === null) setForeground(record.connectionId);
+    layoutViews();
+    refreshDevConnectionMenu();
+    return opened;
+  } catch (error) {
+    if (record) disposeConnectionView(record.connectionId);
+    else closeQuietly(contents);
+    throw error;
+  }
+}
+
+/** Open a view only after preparing its dedicated session. */
+export function openConnectionView(
   serviceId: ServiceId,
   url: string,
   load: ConnectionViewLoader = loadUrl
+): Promise<OpenConnectionViewResult> {
+  return openPreparedConnectionView(serviceId, url, load);
+}
+
+async function openPreparedConnectionView(
+  serviceId: ServiceId,
+  url: string,
+  load: ConnectionViewLoader,
+  beforeAttach?: Promise<void>,
+  signalAttached?: () => void
 ): Promise<OpenConnectionViewResult> {
   const win = shell;
   const d = deps;
   if (!win || win.isDestroyed() || !d) throw new Error('openConnectionView: no shell window');
   const service = getService(serviceId);
   if (!service) return { ok: false, reason: 'unknown-service' };
+  const live = liveConnections();
+  if (pendingOpenings.has(serviceId) || live.some((record) => record.serviceId === serviceId)) {
+    return { ok: false, reason: 'already-open' };
+  }
+  if (live.length + pendingOpenings.size >= MAX_LIVE_CONNECTIONS) {
+    return { ok: false, reason: 'limit' };
+  }
+  const opening = { window: win, service };
+  pendingOpenings.set(serviceId, opening);
+  const isStillCurrent = () =>
+    pendingOpenings.get(serviceId) === opening &&
+    shell === win &&
+    !win.isDestroyed() &&
+    getService(serviceId) === service;
+  let opened: OpenConnectionViewResult | undefined;
   try {
-    d.prepareSession(service);
-  } catch {
-    // Fixed text: the error can carry a filesystem path under the user's profile.
-    console.warn('[shellWindow] connection session unavailable; the connection was not opened');
-    return { ok: false, reason: 'session-unavailable' };
+    try {
+      const preparation = d.prepareSession(service, isStillCurrent);
+      // The Hosted path still attaches synchronously before the first navigation.
+      if (preparation) await preparation;
+    } catch {
+      console.warn('[shellWindow] connection session unavailable; the connection was not opened');
+      return { ok: false, reason: 'session-unavailable' };
+    }
+    if (beforeAttach) await beforeAttach;
+    if (!isStillCurrent()) return { ok: false, reason: 'session-unavailable' };
+    opened = attachConnectionView(win, d, service);
+  } finally {
+    // A closed window may have canceled this opening and let a successor start.
+    if (pendingOpenings.get(serviceId) === opening) {
+      pendingOpenings.delete(serviceId);
+      if (!opened?.ok) retireConnectionRoute(service);
+    }
+    signalAttached?.();
   }
-
-  const view = new WebContentsView({ webPreferences: viewPreferences(d, service) });
-  if (d.viewBackgroundColor) view.setBackgroundColor(d.viewBackgroundColor);
-  const contents = view.webContents;
-  const opened = openConnection(serviceId, contents, view);
-  if (!opened.ok) {
-    closeQuietly(contents);
-    return opened;
-  }
-  const { record } = opened;
-  bindSender(contents, record.connectionId, 'primary');
-  // D1: before the first load, so the first document's whoAmI finds its navigation.
-  trackMainFrameNavigation(contents);
-  if (!defaultSessionStaysSaas()) {
-    console.error('[shellWindow] R1: a non-saas connection reached defaultSession; refused');
-    disposeConnection(record.connectionId);
-    closeQuietly(contents);
-    return { ok: false, reason: 'session-unavailable' };
-  }
-
-  d.wireAudiocapRendererLoss(contents, record.connectionId);
-  d.attachTrayResetHooks(contents, record.connectionId);
-  // Deep links are saas-only (§3.7): another view's load must not clear the saas
-  // renderer's readiness, or links queue until the saas view itself reloads.
-  if (service.kind === 'saas') contents.on('did-start-loading', () => d.resetDeepLinkDelivery());
-  installGenerationHooks(record, service);
-  d.wireView?.(contents, service);
-
-  win.contentView.addChildView(view);
-  if (foreground() === null) setForeground(record.connectionId);
-  layoutViews();
-  refreshDevConnectionMenu();
+  if (!opened.ok) return opened;
 
   try {
-    await load(contents, url);
+    await load(opened.record.webContents, url);
   } catch {
     console.warn('[shellWindow] connection view load failed');
   }
-  return { ok: true, record };
+  return opened;
 }
 
 /** The restored `connections.json` entries, kept so a foreground change can be recorded. */
@@ -369,6 +432,7 @@ export function persistAddedConnections(added: readonly ConnectionsFileEntry[]):
 let saasForegroundRequested = false;
 /** This window's restore has chosen its first view; reset with every new window. */
 let restoreShown = false;
+let explicitlyActivated = false;
 
 function showConnection(serviceId: ServiceId, record: boolean): boolean {
   const target = liveConnections().find((r) => r.serviceId === serviceId && r.state !== 'disposed');
@@ -391,7 +455,10 @@ export function activateConnection(serviceId: ServiceId): boolean {
   const shown = showConnection(serviceId, true);
   // C8: a later switch to another connection (`connection:create` during the saas
   // load) supersedes a deep link still waiting for restore.
-  if (shown && serviceId !== SAAS_SERVICE_ID) saasForegroundRequested = false;
+  if (shown) {
+    if (!restoreShown) explicitlyActivated = true;
+    if (serviceId !== SAAS_SERVICE_ID) saasForegroundRequested = false;
+  }
   return shown;
 }
 
@@ -414,7 +481,8 @@ function entryToForeground(entries: readonly ConnectionsFileEntry[]): Connection
  * Startup (#86 §3.6): open one view per validated `connections.json` entry after the
  * saas view, which the caller has already opened. `register` re-admits each origin
  * through the registry, so an entry whose origin is no longer approved opens nothing.
- * The views are created in file order before any of them finishes loading.
+ * Prepare each session independently and attach views in file order. Choose the
+ * foreground once the available views are attached, without waiting for page loads.
  *
  * A window re-created later in the same process (macOS dock re-activate) passes the
  * same startup snapshot again. The list already restored for that userData root is
@@ -427,19 +495,31 @@ export async function restorePersistedConnections(
   startupEntries: readonly ConnectionsFileEntry[],
   register: (origin: string) => ServiceRecord | null
 ): Promise<void> {
-  if (shellWindow() === null) return;
+  const win = shellWindow();
+  if (win === null) return;
   initPersistedConnections(userDataRoot, startupEntries);
   const entries = persisted?.entries ?? [];
   const url = deps?.devConnectionUrl ?? DEFAULT_CONNECTION_URL;
   const loads: Promise<void>[] = [];
+  const first = entryToForeground(entries);
+  let lastAttached: Promise<void> | undefined;
   for (const entry of entries) {
-    if (entry.serviceId === SAAS_SERVICE_ID) continue;
-    if (liveConnections().some((r) => r.serviceId === entry.serviceId)) continue;
+    if (
+      entry.serviceId === SAAS_SERVICE_ID ||
+      liveConnections().some((r) => r.serviceId === entry.serviceId)
+    ) {
+      continue;
+    }
     const service = register(entry.origin);
     if (service?.serviceId !== entry.serviceId) continue;
-    // Everything before the view's load runs synchronously, so the record exists on return.
+    const beforeAttach = lastAttached;
+    let signalAttached!: () => void;
+    const attached = new Promise<void>((resolve) => {
+      signalAttached = resolve;
+    });
+    lastAttached = beforeAttach ? beforeAttach.then(() => attached) : attached;
     loads.push(
-      openConnectionView(service.serviceId, url)
+      openPreparedConnectionView(service.serviceId, url, loadUrl, beforeAttach, signalAttached)
         .then((result) => {
           if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
         })
@@ -447,15 +527,17 @@ export async function restorePersistedConnections(
           // Fixed text: a refusal names no origin. The caller does not await this restore.
           console.warn('[shellWindow] connection not restored (view could not be opened)');
         })
+        .finally(signalAttached)
     );
   }
-  const first = entryToForeground(entries);
+  if (lastAttached) await lastAttached;
+  if (shellWindow() !== win) return;
   const wantSaas = saasForegroundRequested;
   saasForegroundRequested = false;
   restoreShown = true;
   if (wantSaas && showConnection(SAAS_SERVICE_ID, false)) {
     recordForeground(SAAS_SERVICE_ID); // the view the link took the user to (C8)
-  } else if (first) {
+  } else if (!explicitlyActivated && first) {
     showConnection(first.serviceId, false);
   }
   await Promise.all(loads);
@@ -490,7 +572,7 @@ export function initPersistedConnections(
  * request outlives the restore that consumed it or the user's later switch.
  */
 export function showSaasForDeepLink(): void {
-  activateConnection(SAAS_SERVICE_ID);
+  showConnection(SAAS_SERVICE_ID, true);
   if (!restoreShown) saasForegroundRequested = true;
 }
 
@@ -499,6 +581,7 @@ export function _resetPersistedConnectionsForTesting(): void {
   persisted = null;
   saasForegroundRequested = false;
   restoreShown = false;
+  explicitlyActivated = false;
 }
 
 /** Invariant 6. A no-op with no window; with no foreground every view is hidden. */
@@ -587,7 +670,9 @@ function teardown(connectionId: ConnectionId, detach: boolean): void {
     const view = record.view;
     credentialUnsubscribers.get(connectionId)?.();
     credentialUnsubscribers.delete(connectionId);
+    const service = getService(record.serviceId);
     disposeConnection(connectionId); // 'disposed' → foreground cleared → bindings dropped
+    if (service) retireConnectionRoute(service);
     for (const pip of pips) destroyPip(pip);
     const win = shell;
     if (detach && view && win && !win.isDestroyed()) {
@@ -673,6 +758,7 @@ export function createShellWindow(shellDeps: ShellDeps): BaseWindow {
   const win = new BaseWindow(shellDeps.windowOptions);
   shell = win;
   restoreShown = false; // C8: this window's restore has not chosen a view yet
+  explicitlyActivated = false;
   shellDeps.applyContentProtectionAtCreation(
     win,
     shellDeps.contentProtectionEnabled,
@@ -686,8 +772,13 @@ export function createShellWindow(shellDeps: ShellDeps): BaseWindow {
     shellDeps.onClose(event);
   });
   win.on('closed', () => {
-    disposeAll(); // invariant 4
+    for (const [id, pending] of pendingOpenings) {
+      if (pending.window !== win) continue;
+      pendingOpenings.delete(id);
+      retireConnectionRoute(pending.service);
+    }
     if (shell === win) {
+      disposeAll(); // invariant 4
       shell = null;
       restoreShown = false; // C8: a link with no window waits for the next restore
     }

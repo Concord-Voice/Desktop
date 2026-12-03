@@ -73,6 +73,52 @@ export function parseCapabilities(value: unknown): Record<string, unknown> | nul
   return boundedObject(value);
 }
 
+/**
+ * The media-plane URL is supplied by the already origin-pinned client-config response.
+ * Keep its parsing stricter than user-entered server input: configuration must name an
+ * absolute HTTP(S) origin and cannot silently acquire a default scheme.
+ */
+export function parseAdvertisedMediaOrigin(clientConfig: unknown): string | null {
+  return parseSelfHostedMediaEndpoint(parseClientConfig(clientConfig)?.mediaPlaneUrl);
+}
+
+/** One absolute HTTP(S) endpoint syntax for discovery and the eventual Socket.IO join. */
+export function parseSelfHostedMediaEndpoint(value: unknown): string | null {
+  if (
+    typeof value !== 'string' ||
+    value.length > 2048 ||
+    !/^https?:\/\/[^/?#]/i.test(value) ||
+    /[\s\\]/u.test(value)
+  ) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.hash ||
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.origin === 'null'
+  ) {
+    return null;
+  }
+  const normalized = normalizeSelfHostedUrl(parsed.origin);
+  return normalized.ok ? normalized.apiBase : null;
+}
+
+/** A proposal only. The caller checks paired consent and the broker checks each numeric peer. */
+export async function discoverSelfHostedMediaOrigin(apiBase: string): Promise<string | null> {
+  const result = await probeSelfHostedServer(apiBase);
+  if (result.status !== 'ok') return null;
+  return parseAdvertisedMediaOrigin(result.clientConfig);
+}
+
 export function normalizeSelfHostedUrl(value: string): NormalizedSelfHostedUrl {
   const trimmed = value.trim();
   if (!trimmed) {

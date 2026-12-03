@@ -514,7 +514,8 @@ async function joinVoiceChannel(
   co?: Record<string, unknown>,
   top?: Record<string, unknown>,
   roomJoined?: Record<string, unknown>,
-  joinType: 'channel' | 'dm' = 'channel'
+  joinType: 'channel' | 'dm' = 'channel',
+  opts?: { requestNativeMediaEndpointConsent?: true }
 ) {
   setupAuth();
   mockApiFetch.mockResolvedValueOnce({
@@ -542,7 +543,7 @@ async function joinVoiceChannel(
   const micProducer = createMockProducer('prod-mic', 'mic');
   sendTransport.produce.mockResolvedValue(micProducer);
 
-  await voiceService.joinChannel('channel-1', joinType);
+  await voiceService.joinChannel('channel-1', joinType, opts);
   return { sendTransport, recvTransport, micProducer };
 }
 
@@ -2574,6 +2575,35 @@ describe('VoiceService Extended', () => {
       expect(mockSocket.emit.mock.calls.filter((c) => c[0] === 'join-room').length).toBeGreaterThan(
         1
       );
+    });
+
+    it('re-checks the existing endpoint without opening a prompt on network resume', async () => {
+      const originalElectron = globalThis.electron;
+      const mediaEndpoint = vi.fn().mockResolvedValue('allowed');
+      (globalThis as any).electron = {
+        ...originalElectron,
+        selfHosted: { ...originalElectron?.selfHosted, mediaEndpoint },
+      };
+      try {
+        await joinVoiceChannel(undefined, undefined, undefined, 'channel', {
+          requestNativeMediaEndpointConsent: true,
+        });
+        useVoiceStore.getState().setConnectionState('reconnecting');
+        mockApiFetch.mockResolvedValue({
+          ok: true,
+          json: vi.fn().mockResolvedValue(makeJoinResponse()),
+        });
+
+        triggerSocketEvent('connect');
+
+        await vi.waitFor(() => {
+          expect(useVoiceStore.getState().connectionState).toBe('connected');
+        });
+        expect(mediaEndpoint).toHaveBeenNthCalledWith(1, 'http://localhost:3000', true);
+        expect(mediaEndpoint).toHaveBeenNthCalledWith(2, 'http://localhost:3000', false);
+      } finally {
+        globalThis.electron = originalElectron;
+      }
     });
 
     it('does not change if not reconnecting', async () => {
