@@ -3,12 +3,14 @@
 # Noise policy (Mark, 2026-12-03):
 # - npm, Go, GitHub Actions and pip run weekly. Each entry folds every minor and
 #   patch bump into ONE PR; majors arrive on their own. Docker runs monthly.
+#   Desktop's exact-pinned signing and auth packages get their own small PR.
 # - Every entry has a 7-day cooldown: a release is not proposed until it is 7
 #   days old. Cooldown applies to version updates only.
 # - Security updates ignore the schedule and the cooldown: Dependabot opens them
 #   when an advisory lands, at any severity. Dependabot has no per-severity
 #   delay, so there is no 24-hour hold for Medium and lower. Each entry's
-#   `security` group folds a run's security fixes into one PR. Docker has no
+#   `security` group folds a run's security fixes into one PR (vitest keeps its
+#   own, so a one-sided vitest fix cannot block the rest). Docker has no
 #   Dependabot security updates at all.
 #
 # Group order matters: a dependency joins the FIRST group it matches, and a
@@ -115,6 +117,13 @@ updates:
       minor-and-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      vitest-pair-security:
+        # Listed before `security` so a one-sided vitest advisory PR, which the
+        # Vitest Pair workflow fails (#3293), cannot block the other fixes.
+        applies-to: security-updates
+        patterns:
+          - "vitest"
+          - "@vitest/*"
       security:
         applies-to: security-updates
         patterns: ["*"]
@@ -161,9 +170,26 @@ updates:
         patterns:
           - "vitest"
           - "@vitest/*"
+      # Exact-pinned signing-path and auth-boundary packages (see
+      # .github/dependency-pin-exceptions.json) get their own PR so they are
+      # reviewed on their own rather than inside the weekly batch.
+      signing-and-auth:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "@electron-forge/plugin-fuses"
+          - "@electron/fuses"
+          - "app-builder-lib"
+          - "jose"
       minor-and-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      vitest-pair-security:
+        # Listed before `security` so a one-sided vitest advisory PR, which the
+        # Vitest Pair workflow fails (#3293), cannot block the other fixes.
+        applies-to: security-updates
+        patterns:
+          - "vitest"
+          - "@vitest/*"
       security:
         applies-to: security-updates
         patterns: ["*"]
@@ -178,7 +204,7 @@ updates:
   # SBOM with no dependabot coverage at all.
   # .github/requirements-semgrep.txt is the hash-locked Semgrep install set for
   # semgrep.yml. Semgrep itself is bumped by hand with SEMGREP_VERSION there (the
-  # install step fails if the two disagree), so dependabot only moves its
+  # protected scan fails if the two disagree), so dependabot only moves its
   # transitive pins; regenerate the lock with uv (command in its header) if one
   # of those conflicts. The lock overrides Semgrep's vulnerable OpenTelemetry and
   # mcp pins to fixed versions.

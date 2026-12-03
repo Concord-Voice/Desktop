@@ -97,7 +97,7 @@
       "package": "semgrep",
       "pinned": "1.186.0",
       "available": "1.188.0",
-      "reason": "Semgrep is bumped by hand with SEMGREP_VERSION in .github/workflows/semgrep.yml, and the install step fails if requirements-semgrep.txt disagrees. The dependabot ignore: rule stops version-update PRs that would change only one of the two. Security updates still apply.",
+      "reason": "Semgrep is bumped by hand with SEMGREP_VERSION in .github/workflows/semgrep.yml, which must match semgrep== in .github/requirements-semgrep.txt (the protected scan compares them). The dependabot ignore: rule stops version-update PRs that would change only the lock. A semgrep advisory also needs that manual SEMGREP_VERSION bump and a regenerated lock.",
       "authority": ".github/dependabot.yml pip entry; .github/workflows/semgrep.yml",
       "recorded": "2026-12-03",
       "review_by": "2027-03-03"
