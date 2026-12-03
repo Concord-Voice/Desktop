@@ -454,6 +454,9 @@ describe('useConnectionRecovery — extended', () => {
           privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: true },
         })
       );
+      const recoveryOptions = mockJoinChannel.mock.calls[0]?.[2] as
+        Record<string, unknown> | undefined;
+      expect(recoveryOptions?.requestNativeMediaEndpointConsent).toBeUndefined();
       expect.soft(privacyAtRejoin).toEqual({ isMuted: true, isDeafened: true });
     });
 

@@ -384,8 +384,15 @@ import type {
  *        driver string or version crosses the boundary. Additive: an older SPA
  *        reads only `vendor`/`device`, and the renderer normalises a pre-38 reply.
  *        The SERVER's spaIpcContract stays 19.
+ * - v39: `selfHosted:mediaEndpoint` asks main to admit the exact media URL
+ *        returned by an authorized voice join. It is `connection-bound`; main
+ *        derives the paired API origin from the sender's binding and permits a
+ *        native approval prompt only for an explicit foreground join. The
+ *        renderer feature-detects this optional bridge, so a shell below 39
+ *        retains its prior Hosted/browser/dev behaviour. The SERVER's
+ *        spaIpcContract stays 19.
  */
-export const IPC_CONTRACT_VERSION = 38;
+export const IPC_CONTRACT_VERSION = 39;
 
 export type {
   CaptureAcquireResult,
@@ -494,3 +501,6 @@ export type SelfHostedProbeResult =
   // approved origin opens that origin in its own connection and activates it. The
   // probing view is never re-homed, so it receives no apiBase to navigate to.
   | { status: 'opened-in-connection'; serviceId: ServiceId };
+
+/** Result of main's exact API/media-pair admission for an authorized voice join (v39). */
+export type SelfHostedMediaEndpointResult = 'allowed' | 'denied' | 'reloading';

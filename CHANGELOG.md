@@ -38,6 +38,7 @@ Settings › About & Updates now shows the Contributor License Agreement and the
 
 ### Fixed
 
+- **Self-hosting:** Packaged Desktop can sign in to an approved custom server and join calls through its approved media endpoint. ([#351](https://github.com/Concord-Voice/Desktop/pull/351))
 - **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
 - **Security:** Updated the bundled WebSocket library (ws 8.23) to close a memory-exhaustion advisory, and updated build tooling dependencies (cross-spawn, minimatch, tar) for their security advisories.
 

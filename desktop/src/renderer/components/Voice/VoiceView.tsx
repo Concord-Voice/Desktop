@@ -281,7 +281,9 @@ const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
     hasJoinedRef.current = true;
     try {
       const { voiceService } = await import('../../services/voice/voiceService');
-      await voiceService.joinChannel(channelId);
+      await voiceService.joinChannel(channelId, 'channel', {
+        requestNativeMediaEndpointConsent: true,
+      });
     } catch {
       // joinChannel surfaces its own user-facing error.
     } finally {

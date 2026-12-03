@@ -77,6 +77,10 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // server: the native approval ceremony and the DNS work it starts are process-wide,
   // and a probe of another origin opens and activates that connection.
   'selfHosted:probeServer': 'app-global-mutate',
+  // # lifecycle media-origin policy (contract v39): the sender's own bound API
+  // origin is the authority. The handler independently permits a native consent
+  // prompt only for the foreground primary and an explicit user join.
+  'selfHosted:mediaEndpoint': 'connection-bound',
   // #86 Phase-4 red-team RT2 (accepted security finding): an SSO sign-in opens the
   // system browser on a consent tab and redeems the code with the embedded client
   // secret, so a hidden view must not start one; the foreground primary only, like

@@ -16,7 +16,7 @@ const h = vi.hoisted(() => {
     setPermissionCheckHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(),
-    webRequest: { onBeforeSendHeaders: vi.fn() },
+    webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn() },
     on: vi.fn(),
     fetch: vi.fn(),
   });

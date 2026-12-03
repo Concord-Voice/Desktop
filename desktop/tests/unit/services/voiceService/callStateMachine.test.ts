@@ -291,6 +291,20 @@ describe('initiateDMCall', () => {
     expect(mockStopLoop).toHaveBeenCalledWith('call-outgoing');
   });
 
+  it('carries foreground Voice Call intent through a still-owned 409 existing-call join', async () => {
+    seedConversation();
+    mockApiFetch.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ existing_call_id: EXISTING_CALL_ID }))
+    );
+    mockJoinChannel.mockResolvedValueOnce(undefined as never);
+
+    await initiateDMCall(CONVERSATION_ID, { requestNativeMediaEndpointConsent: true });
+
+    expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
+  });
+
   it('does not overwrite a successor call state when the existing-call join resolves late', async () => {
     seedConversation();
     const join = deferred<void>();
@@ -783,7 +797,7 @@ describe('cancelOutgoingCall', () => {
     mockApiFetch.mockReturnValueOnce(response.promise);
     mockJoinChannel.mockReturnValueOnce(join.promise as never);
 
-    const initiation = initiateDMCall(CONVERSATION_ID);
+    const initiation = initiateDMCall(CONVERSATION_ID, { requestNativeMediaEndpointConsent: true });
     await vi.advanceTimersByTimeAsync(45_000);
     expect(useVoiceStore.getState().callState).toEqual({ kind: 'idle' });
     handleCallCanceled({
@@ -797,6 +811,8 @@ describe('cancelOutgoingCall', () => {
     response.resolve(ringResponse());
     await initiation;
 
+    // The click was canceled before the server's accepted replay, so its
+    // foreground consent cannot be resurrected by the replayed event.
     expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm');
     expect(useVoiceStore.getState().callState).toEqual({
       kind: 'joining',
@@ -879,7 +895,9 @@ describe('acceptIncomingCall', () => {
     await acceptIncomingCall();
 
     expect(mockStopLoop).toHaveBeenCalledWith('call-ringing');
-    expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm');
+    expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
     expect(useVoiceStore.getState().callState).toEqual({ kind: 'in-call' });
   });
 
@@ -1120,6 +1138,25 @@ describe('handleCallCanceled', () => {
     resolveJoin();
     await new Promise((r) => setTimeout(r, 0));
     expect(useVoiceStore.getState().callState).toEqual({ kind: 'in-call' });
+  });
+
+  it('carries only the matched foreground Voice Call intent into an accepted-ring join', async () => {
+    useVoiceStore.getState().setCallState({
+      kind: 'outgoing-ringing',
+      conversationId: CONVERSATION_ID,
+      ringId: RING_ID,
+      calleeUserIds: ['callee-id'],
+      startedAt: 1000,
+      declinedUserIds: [],
+      requestNativeMediaEndpointConsent: true,
+    });
+    mockJoinChannel.mockResolvedValueOnce(undefined as never);
+
+    handleCallCanceled(canceledPayload('someone_accepted'));
+
+    expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
   });
 
   it('caller path: someone_accepted but joinChannel fails → reverts to idle', async () => {
