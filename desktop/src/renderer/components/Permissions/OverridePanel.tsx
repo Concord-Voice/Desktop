@@ -308,6 +308,27 @@ function buildTargets(
   ];
 }
 
+/**
+ * The selected target's stored override and the pane's draft of it. The draft
+ * is the saved value unless `edit` belongs to this target, so a refetch never
+ * overwrites another target's unsaved changes.
+ */
+function draftOf(selected: Target | null, edit: Edit | null) {
+  const source = selected?.override ?? null;
+  const sourceAllow = source ? parsePermissions(source.allow) : 0n;
+  const sourceDeny = source ? parsePermissions(source.deny) : 0n;
+  const ownEdit = edit !== null && edit.key === selected?.key ? edit : null;
+  return {
+    source,
+    readable: source === null || isReadableOverride(source),
+    sourceAllow,
+    sourceDeny,
+    draftAllow: ownEdit?.allow ?? sourceAllow,
+    draftDeny: ownEdit?.deny ?? sourceDeny,
+    dirty: ownEdit !== null && (ownEdit.allow !== sourceAllow || ownEdit.deny !== sourceDeny),
+  };
+}
+
 const OverridePanel: React.FC<OverridePanelProps> = ({
   overrides,
   roles,
@@ -401,14 +422,10 @@ const OverridePanel: React.FC<OverridePanelProps> = ({
     targets[0] ??
     null;
 
-  const source = selected?.override ?? null;
-  const readable = source === null || isReadableOverride(source);
-  const sourceAllow = source ? parsePermissions(source.allow) : 0n;
-  const sourceDeny = source ? parsePermissions(source.deny) : 0n;
-  const ownEdit = edit !== null && edit.key === selected?.key ? edit : null;
-  const draftAllow = ownEdit?.allow ?? sourceAllow;
-  const draftDeny = ownEdit?.deny ?? sourceDeny;
-  const dirty = ownEdit !== null && (ownEdit.allow !== sourceAllow || ownEdit.deny !== sourceDeny);
+  const { source, readable, sourceAllow, sourceDeny, draftAllow, draftDeny, dirty } = draftOf(
+    selected,
+    edit
+  );
   // Spec D7: bits outside the catalog are removed on save, except an
   // Administrator deny. Removing that one could free a bit-62 allow elsewhere
   // on an older server and make the member a channel superuser (SH#452 D-P1).

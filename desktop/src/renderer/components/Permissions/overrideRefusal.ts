@@ -143,12 +143,16 @@ export function describeOverrideRefusal(
   if (failure.status === 409 && body.permissions_synced === true) {
     return { message: OVERRIDE_REFUSAL_COPY.synced };
   }
-  if (failure.status === 403) {
-    if (body.error === ESCALATION_ERROR) {
-      const inferred = save && describeEscalation(save.newlyGranted, save.viewerPermissions);
-      return inferred ?? { message: OVERRIDE_REFUSAL_COPY.escalation };
-    }
-    return { message: OVERRIDE_REFUSAL_COPY.forbidden };
-  }
+  if (failure.status === 403) return describeForbidden(body, save);
   return { message: retry };
+}
+
+/** A 403 that is not an any-rank or verification refusal. */
+function describeForbidden(
+  body: Record<string, unknown>,
+  save?: OverrideSaveContext
+): OverrideRefusal {
+  if (body.error !== ESCALATION_ERROR) return { message: OVERRIDE_REFUSAL_COPY.forbidden };
+  const inferred = save && describeEscalation(save.newlyGranted, save.viewerPermissions);
+  return inferred ?? { message: OVERRIDE_REFUSAL_COPY.escalation };
 }
