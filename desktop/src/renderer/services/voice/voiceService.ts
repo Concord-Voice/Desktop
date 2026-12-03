@@ -850,6 +850,12 @@ const MIC_PROCESSING_STOPPED_ERROR =
 const VOICE_JOINS_PAUSED_CODE = 'voice_joins_paused';
 const VOICE_JOINS_PAUSED_ERROR =
   'Voice is briefly paused for maintenance. Try again in a few minutes.';
+const MEDIA_ENDPOINT_DENIED_ERROR =
+  'This server’s media endpoint was not approved. Check the server media configuration, then retry the call.';
+const MEDIA_ENDPOINT_RELOADING_ERROR =
+  'Media endpoint approval changed. Concord is reloading; retry the call after reload.';
+const MEDIA_ENDPOINT_UNAVAILABLE_ERROR =
+  'Couldn’t verify this server’s media endpoint. Retry the call after reload.';
 
 type VoiceJoinOwner = { authGeneration: number; voiceActionGeneration: number };
 
@@ -4111,6 +4117,13 @@ class VoiceService {
     channelId: string,
     joinType: 'channel' | 'dm' = 'channel',
     opts?: {
+      /**
+       * Set only at a foreground Join/Accept UI activation. This is intent for
+       * the native media-endpoint ceremony, not authority: main still derives
+       * the bound API origin and validates the advertised media origin.
+       * Recovery, server events, and internal rebuilds must leave it absent.
+       */
+      requestNativeMediaEndpointConsent?: true;
       internalRebuild?: boolean;
       privacyIntent?: { readonly isMuted: boolean; readonly isDeafened: boolean };
       expectedAuthGeneration?: number;
@@ -4187,7 +4200,8 @@ class VoiceService {
         { authorizationId: channelId, roomId: channel.id, joinType, ringId },
         joinData,
         recoveryOwner,
-        cleanupGeneration
+        cleanupGeneration,
+        opts?.requestNativeMediaEndpointConsent === true && !opts.internalRebuild
       );
 
       this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
@@ -4275,7 +4289,8 @@ class VoiceService {
     target: AuthorizedJoinTarget,
     joinData: JoinResponse,
     recoveryOwner: VoiceJoinOwner | undefined,
-    cleanupGeneration: number
+    cleanupGeneration: number,
+    allowMediaEndpointPrompt: boolean
   ): Promise<void> {
     const { authorizationId, roomId, joinType, ringId } = target;
     try {
@@ -4285,7 +4300,8 @@ class VoiceService {
         joinType,
         joinData,
         recoveryOwner,
-        cleanupGeneration
+        cleanupGeneration,
+        allowMediaEndpointPrompt
       );
     } catch (err) {
       if (!this.isRoomOwnershipRefusal(err)) throw err;
@@ -4323,7 +4339,8 @@ class VoiceService {
         joinType,
         refreshedJoinData,
         recoveryOwner,
-        cleanupGeneration
+        cleanupGeneration,
+        false
       );
       if (!this.ownsInitialJoin(channel.id) || !this.socket) {
         throw new E2EEInitializationSupersededError();
@@ -4337,10 +4354,18 @@ class VoiceService {
     joinType: 'channel' | 'dm',
     joinData: JoinResponse,
     recoveryOwner: VoiceJoinOwner | undefined,
-    cleanupGeneration: number
+    cleanupGeneration: number,
+    allowMediaEndpointPrompt: boolean
   ): Promise<void> {
     this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
     if (!useAuthStore.getState().accessToken) throw new Error('Not authenticated');
+    await this.confirmMediaEndpoint(
+      joinData.media_server_url,
+      allowMediaEndpointPrompt,
+      recoveryOwner,
+      cleanupGeneration
+    );
+    this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
     const attestationRelay = await loadMediaAttestationRelay(getApiBase());
     this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
     this.mediaAttestation = attestationRelay;
@@ -4389,6 +4414,36 @@ class VoiceService {
     this.setupSocketListeners();
     this.registerDocumentVisibilityListener();
     await this.establishMediaSession(store, channelId, joinData, recoveryOwner, cleanupGeneration);
+  }
+
+  /**
+   * Main owns the API/media origin pair and any native consent. The optional
+   * bridge keeps browser, dev, and older packaged shells on their existing
+   * baseline; once a current packaged shell exposes it, every result other than
+   * `allowed` is fail-closed and never reaches Socket.IO.
+   */
+  private async confirmMediaEndpoint(
+    mediaServerUrl: string,
+    allowPrompt: boolean,
+    recoveryOwner: VoiceJoinOwner | undefined,
+    cleanupGeneration: number
+  ): Promise<void> {
+    const mediaEndpoint = globalThis.electron?.selfHosted?.mediaEndpoint;
+    if (typeof mediaEndpoint !== 'function') return;
+    this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
+    let result: 'allowed' | 'denied' | 'reloading';
+    try {
+      // Preserve the authorized join response verbatim: main parses and matches
+      // its exact origin, while the media client still receives its query/path.
+      result = await mediaEndpoint(mediaServerUrl, allowPrompt);
+    } catch {
+      throw new Error(MEDIA_ENDPOINT_UNAVAILABLE_ERROR);
+    }
+    this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
+    if (result === 'allowed') return;
+    if (result === 'denied') throw new Error(MEDIA_ENDPOINT_DENIED_ERROR);
+    if (result === 'reloading') throw new Error(MEDIA_ENDPOINT_RELOADING_ERROR);
+    throw new Error(MEDIA_ENDPOINT_UNAVAILABLE_ERROR);
   }
 
   private ownsInitialJoin(channelId: string, expectedSocket?: Socket): boolean {
@@ -4489,6 +4544,18 @@ class VoiceService {
     }
   }
 
+  private mediaEndpointJoinGuidance(err: unknown): string | null {
+    if (!(err instanceof Error)) return null;
+    switch (err.message) {
+      case MEDIA_ENDPOINT_DENIED_ERROR:
+      case MEDIA_ENDPOINT_RELOADING_ERROR:
+      case MEDIA_ENDPOINT_UNAVAILABLE_ERROR:
+        return err.message;
+      default:
+        return null;
+    }
+  }
+
   /**
    * True when a thrown join error carries the media-plane's typed
    * `crypto_version_mismatch` ack code (#1878). emitAsync copies the ack's
@@ -4548,6 +4615,8 @@ class VoiceService {
     store.setConnectionState('error');
     const microphoneGuidance = this.microphoneJoinGuidance(err);
     if (microphoneGuidance) store.setJoinError(microphoneGuidance);
+    const mediaEndpointGuidance = this.mediaEndpointJoinGuidance(err);
+    if (mediaEndpointGuidance) store.setJoinError(mediaEndpointGuidance);
     // Older media planes return this generic ack for an unsupported frame
     // version. They do not expose a typed version error, so give conditional
     // guidance without claiming that every generic join failure is a mismatch.
@@ -4857,6 +4926,18 @@ class VoiceService {
       // enforcement flags and media entitlements are fresh.
       const joinData = await this.authorizeVoiceJoin(channelId, joinType);
       this.requireJoinOwnership(undefined, cleanupGeneration);
+      // A network resume reuses its existing socket and must never open a
+      // native consent ceremony. Re-check the currently authorized endpoint
+      // before touching the old media state.
+      await this.confirmMediaEndpoint(
+        joinData.media_server_url,
+        false,
+        undefined,
+        cleanupGeneration
+      );
+      if (this.socket !== resumeSocket || useVoiceStore.getState().activeChannelId !== channelId) {
+        return;
+      }
 
       // Quietly discard the dead client-side media/E2EE state. Keeps the
       // socket, the store's call identity, and the visible call UI; local

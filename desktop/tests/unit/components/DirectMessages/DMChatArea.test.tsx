@@ -2096,7 +2096,9 @@ describe('DMChatArea', () => {
     useVoiceStore.getState().seedActiveDMCall('grp-1', ['user-3'], 3);
     render(<DMChatArea selectedThreadId="grp-1" />);
     fireEvent.click(screen.getByRole('button', { name: /join voice call/i }));
-    expect(mockJoinChannel).toHaveBeenCalledWith('grp-1', 'dm');
+    expect(mockJoinChannel).toHaveBeenCalledWith('grp-1', 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
   });
 
   it('hides Join voice call when no group call is active', () => {
@@ -2128,7 +2130,9 @@ describe('DMChatArea', () => {
     useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2);
     render(<DMChatArea selectedThreadId="conv-1" />);
     fireEvent.click(screen.getByRole('button', { name: /join voice call/i }));
-    expect(mockJoinChannel).toHaveBeenCalledWith('conv-1', 'dm');
+    expect(mockJoinChannel).toHaveBeenCalledWith('conv-1', 'dm', {
+      requestNativeMediaEndpointConsent: true,
+    });
   });
 
   it('hides Join voice call for a 1:1 conversation with no active call', () => {

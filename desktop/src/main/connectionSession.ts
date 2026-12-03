@@ -80,6 +80,11 @@ import type {
   ServiceRecord,
 } from './connectionRegistry';
 import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
+import {
+  isSelfHostedSessionOriginCurrent,
+  isSelfHostedSessionRequestAllowed,
+  selfHostedSessionRouteFor,
+} from './selfHostedSessionRoute';
 import { handleCacheProtocolRequest } from './spaCache/cacheProtocol';
 import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
 
@@ -315,6 +320,107 @@ function serveSpaCache(request: Request, deps: ConnectionSessionDeps): Promise<R
   return handleCacheProtocolRequest(request, () => liveDir);
 }
 
+function sourcePair(origin: string): readonly [string, string] {
+  const url = new URL(origin);
+  return url.protocol === 'https:'
+    ? [url.origin, `wss://${url.host}`]
+    : [url.origin, `ws://${url.host}`];
+}
+
+/** The installed API and optional approved media endpoint, including their WS peers. */
+export function selfHostedConnectSrc(apiOrigin: string, mediaOrigin: string | null): string {
+  const origins = [apiOrigin, ...(mediaOrigin && mediaOrigin !== apiOrigin ? [mediaOrigin] : [])];
+  const connect = origins.flatMap((origin) => sourcePair(origin));
+  return `'self' ${connect.join(' ')}`;
+}
+
+/**
+ * Rewrite the one authoritative bundled CSP tag, never a matching word in a comment.
+ * Template drift (zero/multiple CSP tags or connect-src directives) fails closed.
+ */
+export function applySelfHostedConnectPolicy(html: string, connectSrc: string): string | null {
+  const cspMetaTags: Array<{ start: number; tag: string }> = [];
+  const metaTag = /<meta\b[^>]*>/gi;
+  for (let match = metaTag.exec(html); match; match = metaTag.exec(html)) {
+    const tag = match[0];
+    if (!/\bhttp-equiv\s*=\s*(["'])content-security-policy\1/i.test(tag)) continue;
+    cspMetaTags.push({ start: match.index, tag });
+  }
+  if (cspMetaTags.length !== 1) return null;
+
+  const [{ start, tag }] = cspMetaTags;
+  // The bundled template's content value is double-quoted; accepting a different
+  // shape here risks treating the policy's own single quotes as an attribute boundary.
+  const content = /\bcontent\s*=\s*"([^"]*)"/i.exec(tag);
+  if (content?.index === undefined) return null;
+
+  const directives = content[1].split(';');
+  const matches = directives
+    .map((directive, index) => ({ directive, index }))
+    .filter(({ directive }) => /^\s*connect-src(?:\s|$)/i.test(directive));
+  if (matches.length !== 1) return null;
+  const [{ directive, index }] = matches;
+  const whitespace = /^\s*/.exec(directive)?.[0] ?? '';
+  directives[index] = `${whitespace}connect-src ${connectSrc}`;
+
+  const contentStart = content.index + content[0].indexOf('"') + 1;
+  const contentEnd = contentStart + content[1].length;
+  const rewrittenTag = `${tag.slice(0, contentStart)}${directives.join(';')}${tag.slice(contentEnd)}`;
+  return `${html.slice(0, start)}${rewrittenTag}${html.slice(start + tag.length)}`;
+}
+
+function isBundledIndexRequest(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'app:' &&
+      parsed.host === 'concord' &&
+      (parsed.pathname === '' || parsed.pathname === '/' || parsed.pathname === '/index.html')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function serveBundledIndex(
+  absolutePath: string,
+  ses: Session,
+  apiOrigin: string
+): Promise<Response> {
+  const route = selfHostedSessionRouteFor(ses);
+  if (route?.apiOrigin !== apiOrigin) return new Response(null, { status: 403 });
+
+  const response = await net.fetch(pathToFileURL(absolutePath).href);
+  let html: string;
+  try {
+    html = await response.text();
+  } catch {
+    return new Response(null, { status: 500 });
+  }
+  // A retired or replaced route cannot grant a document policy when a read resumes.
+  if (selfHostedSessionRouteFor(ses) !== route) return new Response(null, { status: 403 });
+  const mediaOrigin = route.selectedMediaOrigin;
+  const transformed = applySelfHostedConnectPolicy(
+    html,
+    selfHostedConnectSrc(
+      apiOrigin,
+      mediaOrigin !== null && isSelfHostedSessionOriginCurrent(ses, mediaOrigin)
+        ? mediaOrigin
+        : null
+    )
+  );
+  if (transformed === null) return new Response(null, { status: 500 });
+
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.set('cache-control', 'no-store');
+  return new Response(transformed, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function registerProtocols(
   ses: Session,
   service: ServiceRecord,
@@ -329,6 +435,9 @@ function registerProtocols(
     const result = resolveAppProtocolPath(request.url, bundleRoot);
     if (!result.ok || !result.absolutePath) {
       return new Response(null, { status: result.status });
+    }
+    if (service.kind === 'selfhost' && isBundledIndexRequest(request.url)) {
+      return serveBundledIndex(result.absolutePath, ses, service.origin);
     }
     return net.fetch(pathToFileURL(result.absolutePath).href);
   });
@@ -347,6 +456,14 @@ export function configureConnectionSession(
   if (configuredSessions.has(ses)) return;
   configuredSessions.add(ses);
   registerPermissionHandlers(ses, deps);
+  if (service.kind === 'selfhost' && deps.isPackaged) {
+    // The broker checks TCP authorities. This earlier gate also distinguishes the
+    // HTTP and WebSocket schemes and blocks cross-origin redirects at every hop.
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      const networkRequest = /^(?:https?|wss?):/i.test(details.url);
+      callback({ cancel: networkRequest && !isSelfHostedSessionRequestAllowed(ses, details.url) });
+    });
+  }
   ses.webRequest.onBeforeSendHeaders(
     { urls: [`${service.origin}/api/v1/klipy/media*`] },
     (details, callback) => {

@@ -1,7 +1,7 @@
 {
   "name": "@concordvoice/desktop",
   "productName": "Concord Voice",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Concord Voice Desktop Client - Privacy-first voice communication",
   "main": "dist/main/main.js",
   "author": "Concord Voice Team",
@@ -141,7 +141,7 @@
       "eslint": "$eslint"
     },
     "glob@<9": "file:./tools/glob-compat",
-    "glob@>=9 <14.0.3": "^14.0.3",
+    "glob@>=9 <14.0.6": "^14.0.6",
     "minimatch@<6": "file:./tools/minimatch-compat",
     "minimatch@>=6 <11.0.7": "^11.0.7"
   },
@@ -150,5 +150,5 @@
   },
   "//overrides_sarif_eslint_2026_11_18": "The @microsoft/eslint-formatter-sarif override points its declared eslint ^8.9.0 at the host eslint ($eslint, 10.x). The formatter never loads its own copy: sarif.js calls require.main.require('eslint'), the host package. The override removes the dev-only eslint 8.57.1 tree (CVE-2025-50537, plus rimraf 3 and @eslint/eslintrc). The upward skew is recorded in .override-range-baseline.json.",
   "//overrides_security_2026_12_02": "Raised for the 2026-12-01 HIGH/CRITICAL advisories. ws ^8.23.0 closes GHSA-37g9-w4hg-h9qr (>= 8.0.0 < 8.23.0); runtime-reachable via socket.io-client > engine.io-client, so it supersedes the ^8.21.3 floor described above. cross-spawn ^7.1.0 (new entry) closes GHSA-ghv9-86vm-4v8m (>= 7.0.0 < 7.1.0); every consumer declares ^7.0.x, so no skew. Legacy minimatch ranges now resolve >= 11.0.7, above GHSA-cf2h-pxjq-68xw (11.0.0 - 11.0.6); tools/minimatch-compat moved with it. tar ^7.5.24 closes GHSA-ph3c-p786-j4rp (< 7.5.24) and supersedes ^7.5.22 above. Every other tar advisory is patched only in tar 8, a rewrite whose Pack/Unpack are no longer Node streams; node-gyp and app-builder-lib still declare ^7.5.7 and node-gyp pipes its header download into tar.extract(), so tar stays on 7.x. cross-spawn and tar were locked inside the 7-day min-release-age window, as security fixes (the same exception Dependabot security updates get).",
-  "//overrides_compat_2026_11_01": "Patch GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 using glob >=14.0.3 and minimatch >=11.0.7 (raised from 11.0.3 on 2026-12-02 for GHSA-cf2h-pxjq-68xw). Legacy glob and minimatch API ranges resolve to private tools/glob-compat and tools/minimatch-compat adapters; their actual matching/traversal dependencies are patched upstream aliases. Do not force modern exports into legacy callers or restore the removed RegExp matcher internals. See tools/README.md and test:dependency-compat for the audited consumer contract. Modern ranges resolve directly to upstream packages. The minimatch 10 entry in the historical security note above is superseded by this scoped policy."
+  "//overrides_compat_2026_11_01": "Patch GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c using glob >=14.0.6, and GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw using minimatch >=11.0.7. Legacy glob and minimatch API ranges resolve to private tools/glob-compat and tools/minimatch-compat adapters; their actual matching/traversal dependencies are patched upstream aliases. Do not force modern exports into legacy callers or restore the removed RegExp matcher internals. See tools/README.md and test:dependency-compat for the audited consumer contract. Modern ranges resolve directly to upstream packages. The minimatch 10 entry in the historical security note above is superseded by this scoped policy."
 }

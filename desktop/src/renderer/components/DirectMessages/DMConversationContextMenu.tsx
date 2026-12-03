@@ -207,15 +207,17 @@ const DMConversationContextMenu: React.FC<DMConversationContextMenuProps> = ({
           }
           label="Voice Call"
           onClick={() => {
-            void initiateDMCall(conversation.id).catch((err: unknown) => {
-              // initiateDMCall rolls state back to idle on failure (see
-              // callStateMachine). .catch here prevents unhandled-rejection
-              // at the menu-click boundary (Copilot #1231 finding C8).
-              console.error(
-                'Voice Call menu item:',
-                err instanceof Error ? err.message : 'non-Error thrown'
-              );
-            });
+            void initiateDMCall(conversation.id, { requestNativeMediaEndpointConsent: true }).catch(
+              (err: unknown) => {
+                // initiateDMCall rolls state back to idle on failure (see
+                // callStateMachine). .catch here prevents an unhandled rejection
+                // at the menu-click boundary (Copilot #1231 finding C8).
+                console.error(
+                  'Voice Call menu item:',
+                  err instanceof Error ? err.message : 'non-Error thrown'
+                );
+              }
+            );
             onClose();
           }}
         />
