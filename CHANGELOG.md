@@ -29,11 +29,15 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-The Privacy Policy, version 1.1, explains how to erase your account in the app.
+The Privacy Policy, version 1.1, explains how to erase your account in the app. GIF previews load from approved custom Self-Hosted servers.
 
 ### Changed
 
 - **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, explains in-app erasure under Settings → Account → Danger Zone → Erase account. The privacy rights request form remains available whenever in-app erasure is unavailable.
+
+### Fixed
+
+- **Self-hosting:** Packaged Desktop loads GIF previews from approved custom servers that have KLIPY configured.
 
 ## [0.4.2] - 2026-12-03
 

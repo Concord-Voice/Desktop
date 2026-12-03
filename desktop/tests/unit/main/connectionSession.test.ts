@@ -46,7 +46,7 @@ vi.mock('../../../src/main/billing/billingWindow', () => ({
 
 import {
   _resetConnectionSessionForTesting,
-  applySelfHostedConnectPolicy,
+  applySelfHostedDocumentPolicy,
   assertDefaultSessionIsSaas,
   captureArbiter,
   configureConnectionSession,
@@ -198,26 +198,25 @@ describe('configureConnectionSession', () => {
     );
   });
 
-  it('fails closed when the bundled CSP tag or its connect-src directive is ambiguous', () => {
+  it('fails closed when the bundled CSP tag or its target directives are missing or ambiguous', () => {
+    const apiOrigin = 'https://api.example';
     const source = "'self' https://api.example wss://api.example";
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'self\';" />',
-        source
-      )
-    ).toBeNull();
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\'; connect-src https://old.example;" />',
-        source
-      )
-    ).toBeNull();
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" /><meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" />',
-        source
-      )
-    ).toBeNull();
+    const tag = (policy: string) =>
+      `<meta http-equiv="Content-Security-Policy" content="${policy}" />`;
+    const complete = "connect-src 'self'; img-src 'self'; media-src 'self';";
+    const invalidHtml = [
+      '',
+      tag(complete) + tag(complete),
+      tag("img-src 'self'; media-src 'self';"),
+      tag("connect-src 'self'; media-src 'self';"),
+      tag("connect-src 'self'; img-src 'self';"),
+      tag(`${complete} connect-src https://old.example;`),
+      tag(`${complete} IMG-SRC https://old.example;`),
+      tag(`${complete} media-src https://old.example;`),
+    ];
+    for (const html of invalidHtml) {
+      expect(applySelfHostedDocumentPolicy(html, source, apiOrigin)).toBeNull();
+    }
   });
 
   it('keeps the API usable without media consent and rejects a retired snapshot', async () => {
