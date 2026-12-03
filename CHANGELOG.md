@@ -29,22 +29,26 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type. The Privacy Policy, version 1.1, explains how to erase your account in the app.
+The Privacy Policy, version 1.1, explains how to erase your account in the app.
+
+### Changed
+
+- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, explains in-app erasure under Settings → Account → Danger Zone → Erase account. The privacy rights request form remains available whenever in-app erasure is unavailable.
+
+## [0.4.2] - 2026-12-03
+
+Packaged Desktop can now sign in to approved custom Self-Hosted servers and join calls through their approved media endpoints. Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
 
 ### Added
 
 - **Settings:** About & Updates › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
 - **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
 
-### Changed
-
-- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, explains in-app erasure under Settings → Account → Danger Zone → Erase account. The privacy rights request form remains available whenever in-app erasure is unavailable.
-
 ### Fixed
 
 - **Self-hosting:** Packaged Desktop can sign in to an approved custom server and join calls through its approved media endpoint. ([#351](https://github.com/Concord-Voice/Desktop/pull/351))
 - **Permissions:** Voice-channel overrides no longer offer text-channel visibility and remove its stale bit when saved.
-- **Security:** Updated the bundled WebSocket library (ws 8.23) to close a memory-exhaustion advisory, and updated build tooling dependencies (cross-spawn, minimatch, tar) for their security advisories.
+- **Security:** Updated the bundled WebSocket library (ws 8.23) to close a memory-exhaustion advisory, and updated build tooling dependencies (cross-spawn, glob, minimatch, tar) for their security advisories.
 
 ## [0.4.1] - 2026-11-30
 
