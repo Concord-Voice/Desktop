@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, act, waitFor } from '../../../test-utils';
+import { render, screen, fireEvent, act, within, waitFor } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore, type ChannelOverride } from '@/renderer/stores/chat/permissionStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
@@ -10,7 +10,10 @@ import type { Role } from '@/renderer/types/server';
 
 const API_BASE = 'http://localhost:8080';
 
-// Mock PermissionGrid since it has complex internal logic not relevant to this test
+// The grid has its own suites. Here it is a probe with two buttons that dirty
+// the draft: bit 27 of allow and bit 26 of deny, both category-scoped bits.
+const ALLOW_BIT = 1n << 27n;
+const DENY_BIT = 1n << 26n;
 vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
   default: ({
     value,
@@ -18,19 +21,25 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
     deny,
     onDenyChange,
     mode,
+    categories,
   }: {
     value: bigint;
     onChange: (v: bigint) => void;
     deny: bigint;
     onDenyChange?: (v: bigint) => void;
     mode: string;
+    categories?: { name: string }[];
   }) => (
-    <div data-testid="permission-grid" data-mode={mode}>
-      <button data-testid="set-allow" onClick={() => onChange(value | (1n << 11n))}>
+    <div
+      data-testid="permission-grid"
+      data-mode={mode}
+      data-categories={categories?.map((c) => c.name).join(',')}
+    >
+      <button data-testid="set-allow" onClick={() => onChange(value | (1n << 27n))}>
         Set Allow
       </button>
       {onDenyChange && (
-        <button data-testid="set-deny" onClick={() => onDenyChange(deny | (1n << 12n))}>
+        <button data-testid="set-deny" onClick={() => onDenyChange(deny | (1n << 26n))}>
           Set Deny
         </button>
       )}
@@ -71,13 +80,14 @@ const mockRole2: Role = {
   position: 2,
 };
 
+// Bits 10 and 11 are in the category catalog, so these are not stale.
 const mockRoleOverride: ChannelOverride = {
   id: 'override-1',
   channel_id: 'cat-1',
   target_type: 'role',
   target_id: 'role-1',
-  allow: '8',
-  deny: '2048',
+  allow: (1n << 10n).toString(),
+  deny: (1n << 11n).toString(),
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -87,18 +97,31 @@ const mockUserOverride: ChannelOverride = {
   channel_id: 'cat-1',
   target_type: 'user',
   target_id: 'user-1',
-  allow: '4',
+  allow: (1n << 12n).toString(),
   deny: '0',
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
 
-/** Click the override-item-select button that contains the given target name */
-function clickOverrideItem(name: string) {
-  const el = document.querySelector('.override-target-name');
-  expect(el).toHaveTextContent(name);
-  const btn = el!.closest('.override-item')!.querySelector('.override-item-select')!;
-  fireEvent.click(btn);
+const SAVE_RETRY = "Couldn't save this override. Your changes are still here. Try again.";
+const DELETE_RETRY = "Couldn't remove this override. Try again.";
+const EMPTY = 'No overrides yet. Add a role or member to change what they can do here.';
+
+const rail = () => screen.getByRole('navigation', { name: 'Who this applies to' });
+const railItem = (name: string) =>
+  within(rail()).getByRole('button', { name: new RegExp(`^${name}`) });
+const addButton = () => within(rail()).getByRole('button', { name: '+ Add role or member' });
+const saveButton = () => screen.getByRole('button', { name: 'Save' });
+const removeButton = () => screen.getByRole('button', { name: /^Remove overrides for / });
+const openAdd = () => {
+  fireEvent.click(addButton());
+  return screen.getByLabelText('Add a role or member') as HTMLSelectElement;
+};
+
+function renderModal() {
+  return render(
+    <CategorySettingsModal isOpen category={mockCategory} serverId="server-1" onClose={vi.fn()} />
+  );
 }
 
 describe('CategorySettingsModal', () => {
@@ -106,11 +129,13 @@ describe('CategorySettingsModal', () => {
   const mockFetchCategoryOverrides = vi.fn();
   const mockFetchRoles = vi.fn();
   const mockUpsertCategoryOverride = vi.fn().mockResolvedValue({ ok: true });
-  const mockDeleteCategoryOverride = vi.fn().mockResolvedValue(true);
+  const mockDeleteCategoryOverride = vi.fn().mockResolvedValue({ ok: true });
 
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
+    mockUpsertCategoryOverride.mockResolvedValue({ ok: true });
+    mockDeleteCategoryOverride.mockResolvedValue({ ok: true });
 
     usePermissionStore.setState({
       fetchCategoryOverrides: mockFetchCategoryOverrides,
@@ -156,161 +181,74 @@ describe('CategorySettingsModal', () => {
   });
 
   it('renders modal title with category name', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
+    renderModal();
     expect(screen.getByText(/Category Permissions.*General/)).toBeInTheDocument();
   });
 
+  it('opens in the wide modal', () => {
+    renderModal();
+    expect(document.querySelector('.modal-container.modal-wide')).toBeInTheDocument();
+  });
+
   it('fetches category overrides and roles when opened', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
+    renderModal();
     expect(mockFetchCategoryOverrides).toHaveBeenCalledWith('cat-1');
     expect(mockFetchRoles).toHaveBeenCalledWith('server-1');
   });
 
-  it('shows no overrides message when empty', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-    expect(
-      screen.getByText(/No permission overrides configured for this category/)
-    ).toBeInTheDocument();
+  it('shows the panel default empty message when there are no overrides', () => {
+    renderModal();
+    expect(screen.getByText(EMPTY)).toBeInTheDocument();
   });
 
-  it('displays role overrides when present', () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
+  // --- Override display ---
 
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('Role Overrides')).toBeInTheDocument();
-    const overrideName = document.querySelector('.override-target-name');
-    expect(overrideName).toHaveTextContent('Moderator');
+  it('lists a role override in the rail under Roles', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    expect(within(rail()).getByText('Roles')).toBeInTheDocument();
+    expect(railItem('Moderator')).toBeInTheDocument();
   });
 
-  it('displays user overrides when present', () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockUserOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('User Overrides')).toBeInTheDocument();
-    const overrideName = document.querySelector('.override-target-name');
-    expect(overrideName).toHaveTextContent('Test User');
+  it('lists a user override in the rail under Members', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockUserOverride] } });
+    renderModal();
+    expect(within(rail()).getByText('Members')).toBeInTheDocument();
+    expect(railItem('Test User')).toBeInTheDocument();
   });
 
-  it('displays both role and user overrides', () => {
+  it('lists both role and user overrides', () => {
     usePermissionStore.setState({
       channelOverrides: { 'category:cat-1': [mockRoleOverride, mockUserOverride] },
     });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('Role Overrides')).toBeInTheDocument();
-    expect(screen.getByText('User Overrides')).toBeInTheDocument();
+    renderModal();
+    expect(railItem('Moderator')).toBeInTheDocument();
+    expect(railItem('Test User')).toBeInTheDocument();
   });
 
-  it('shows allow/deny counts in override summary', () => {
+  it('announces allow and deny counts on the rail item', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    expect(within(rail()).getByText('1 allowed, 1 denied')).toBeInTheDocument();
+  });
+
+  it('shows Unknown Role for a role override with a missing role', () => {
     usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
+      channelOverrides: { 'category:cat-1': [{ ...mockRoleOverride, target_id: 'gone-role' }] },
     });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('1 allowed')).toBeInTheDocument();
-    expect(screen.getByText('1 denied')).toBeInTheDocument();
+    renderModal();
+    expect(railItem('Unknown Role')).toBeInTheDocument();
   });
 
-  it('shows Unknown Role for role override with missing role', () => {
-    const unknownRoleOverride: ChannelOverride = {
-      ...mockRoleOverride,
-      target_id: 'non-existent-role',
-    };
+  it('shows Unknown User for a user override with a missing member', () => {
     usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [unknownRoleOverride] },
+      channelOverrides: { 'category:cat-1': [{ ...mockUserOverride, target_id: 'gone-user' }] },
     });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('Unknown Role')).toBeInTheDocument();
+    renderModal();
+    expect(railItem('Unknown User')).toBeInTheDocument();
   });
 
-  it('shows Unknown User for user override with missing member', () => {
-    const unknownUserOverride: ChannelOverride = {
-      ...mockUserOverride,
-      target_id: 'non-existent-user',
-    };
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [unknownUserOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    expect(screen.getByText('Unknown User')).toBeInTheDocument();
-  });
-
-  it('shows username when display_name is not set', () => {
+  it('shows the username when display_name is not set', () => {
     useMemberStore.setState({
       members: [
         {
@@ -322,303 +260,163 @@ describe('CategorySettingsModal', () => {
         },
       ],
     });
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockUserOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const overrideName = document.querySelector('.override-target-name');
-    expect(overrideName).toHaveTextContent('rawusername');
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockUserOverride] } });
+    renderModal();
+    expect(railItem('rawusername')).toBeInTheDocument();
   });
 
-  it('selects an override and shows the PermissionGrid editor', () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
+  // --- Override editing ---
 
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    clickOverrideItem('Moderator');
-
-    expect(screen.getByText(/Editing: Moderator/)).toBeInTheDocument();
-    expect(screen.getByText('Save Override')).toBeInTheDocument();
-    expect(screen.getByText('Cancel')).toBeInTheDocument();
-    expect(screen.getByTestId('permission-grid')).toBeInTheDocument();
+  it('opens on the first override and shows its pane with the grid', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    expect(screen.getByRole('heading', { name: 'Moderator' })).toBeInTheDocument();
+    expect(screen.getByTestId('permission-grid')).toHaveAttribute('data-mode', 'override');
+    expect(saveButton()).toBeDisabled();
   });
 
-  it('saves override when Save Override is clicked', async () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
+  it('feeds the grid the category catalog', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    expect(screen.getByTestId('permission-grid').getAttribute('data-categories')).toMatch(
+      /^General/
     );
+  });
 
-    clickOverrideItem('Moderator');
-
+  it('saves the changed bits against the category', async () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    fireEvent.click(screen.getByTestId('set-allow'));
     await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
 
-    // handleSelectOverride populates editAllow/editDeny from the override's existing values
     expect(mockUpsertCategoryOverride).toHaveBeenCalledWith('cat-1', {
       target_type: 'role',
       target_id: 'role-1',
-      allow: '8',
-      deny: '2048',
+      allow: ((1n << 10n) | ALLOW_BIT).toString(),
+      deny: (1n << 11n).toString(),
     });
   });
 
-  it('deselects override when Cancel is clicked in editor', () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
+  it('Discard changes drops the draft and disables Save again', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    fireEvent.click(screen.getByTestId('set-deny'));
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
 
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    clickOverrideItem('Moderator');
-    expect(screen.getByText(/Editing: Moderator/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText('Cancel'));
-    expect(screen.queryByText(/Editing: Moderator/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
   });
 
-  it('deletes an override when delete button is clicked', async () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const deleteBtn = screen.getByLabelText('Delete override');
-
+  it('removes an override from its pane footer', async () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
     await act(async () => {
-      fireEvent.click(deleteBtn);
+      fireEvent.click(removeButton());
     });
-
     expect(mockDeleteCategoryOverride).toHaveBeenCalledWith('cat-1', 'override-1');
   });
 
-  it('clears selection when the selected override is deleted', async () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
+  it('clears the selection when the selected override is deleted', async () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    // Like the real store, a delete that lands takes the row out of the list.
+    mockDeleteCategoryOverride.mockImplementation(async () => {
+      usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [] } });
+      return { ok: true };
     });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    clickOverrideItem('Moderator');
-    expect(screen.getByText(/Editing: Moderator/)).toBeInTheDocument();
-
+    renderModal();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
-
-    expect(mockDeleteCategoryOverride).toHaveBeenCalledWith('cat-1', 'override-1');
+    // The row is gone from the rail and the pane has nothing selected.
+    expect(screen.queryByRole('heading', { name: 'Moderator' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^Remove overrides for / })
+    ).not.toBeInTheDocument();
   });
 
-  // --- Add Override Section ---
+  // --- Add flow ---
 
-  it('shows Add Override section when no override is selected', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const addSection = document.querySelector('.add-override-section');
-    expect(addSection).toBeInTheDocument();
-    const addBtn = addSection!.querySelector('button.add-override-btn');
-    expect(addBtn).toBeDisabled();
+  it('offers roles and members in the add select', () => {
+    renderModal();
+    const select = openAdd();
+    expect(within(select).getByRole('option', { name: 'Moderator' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'Admin' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'Test User' })).toBeInTheDocument();
   });
 
-  it('hides Add Override section when an override is selected', () => {
-    usePermissionStore.setState({
-      channelOverrides: { 'category:cat-1': [mockRoleOverride] },
-    });
-
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    clickOverrideItem('Moderator');
-    expect(document.querySelector('.add-override-section')).not.toBeInTheDocument();
+  it('leaves out targets that already have an override', () => {
+    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [mockRoleOverride] } });
+    renderModal();
+    const select = openAdd();
+    expect(within(select).queryByRole('option', { name: 'Moderator' })).not.toBeInTheDocument();
   });
 
-  it('shows role options in target dropdown', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
+  it('adds a role as an unsaved draft and writes nothing until a change is saved', async () => {
+    renderModal();
+    fireEvent.change(openAdd(), { target: { value: 'role:role-1' } });
 
-    expect(screen.getByText('Select a role...')).toBeInTheDocument();
-    expect(screen.getByText('Moderator', { selector: 'option' })).toBeInTheDocument();
-    expect(screen.getByText('Admin', { selector: 'option' })).toBeInTheDocument();
-  });
+    expect(mockUpsertCategoryOverride).not.toHaveBeenCalled();
+    expect(railItem('Moderator')).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
 
-  it('switches to user options when target type changed', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const typeSelect = screen.getAllByRole('combobox')[0];
-    fireEvent.change(typeSelect, { target: { value: 'user' } });
-
-    expect(screen.getByText('Select a user...')).toBeInTheDocument();
-    expect(screen.getByText('Test User', { selector: 'option' })).toBeInTheDocument();
-    expect(screen.getByText('Another User', { selector: 'option' })).toBeInTheDocument();
-  });
-
-  it('enables Add Override button when a target is selected', () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const addBtn = document.querySelector('.add-override-section button.add-override-btn');
-    expect(addBtn).toBeDisabled();
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-
-    expect(addBtn).not.toBeDisabled();
-  });
-
-  it('adds an override when Add Override button is clicked', async () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-
-    const addBtn = document.querySelector('.add-override-section button.add-override-btn')!;
+    fireEvent.click(screen.getByTestId('set-deny'));
     await act(async () => {
-      fireEvent.click(addBtn);
+      fireEvent.click(saveButton());
     });
-
     expect(mockUpsertCategoryOverride).toHaveBeenCalledWith('cat-1', {
       target_type: 'role',
       target_id: 'role-1',
       allow: '0',
-      deny: '0',
+      deny: DENY_BIT.toString(),
     });
   });
 
-  it('does not call upsert when no target is selected', async () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-
-    const addBtn = document.querySelector('.add-override-section button.add-override-btn')!;
-    await act(async () => {
-      fireEvent.click(addBtn);
-    });
-
+  it('does not call upsert when the add select is cancelled', () => {
+    renderModal();
+    openAdd();
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Cancel' }));
+    expect(addButton()).toBeInTheDocument();
     expect(mockUpsertCategoryOverride).not.toHaveBeenCalled();
   });
 
-  it('resets add form after successful add', async () => {
-    render(
-      <CategorySettingsModal
-        isOpen={true}
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
+  // --- Catalog and accepted bits (#326 D2) ---
 
-    const targetSelect = screen.getAllByRole('combobox')[1];
-    fireEvent.change(targetSelect, { target: { value: 'role-1' } });
-
-    const addBtn = document.querySelector('.add-override-section button.add-override-btn')!;
-    await act(async () => {
-      fireEvent.click(addBtn);
+  it('falls back to the pinned category mask and flags a bit outside it as stale', () => {
+    usePermissionStore.setState({
+      channelOverrides: { 'category:cat-1': [{ ...mockRoleOverride, allow: '1' }] },
     });
+    renderModal();
+    expect(screen.getByText('Settings that no longer apply here (1)')).toBeInTheDocument();
+  });
 
-    expect(targetSelect).toHaveValue('');
+  it('uses the server-advertised mask under the category key when the store has one', () => {
+    usePermissionStore.setState({
+      channelOverrides: { 'category:cat-1': [{ ...mockRoleOverride, allow: '1' }] },
+      overrideCatalog: { 'category:cat-1': 1n | (1n << 10n) | (1n << 11n) },
+    });
+    renderModal();
+    expect(screen.queryByText(/Settings that no longer apply here/)).not.toBeInTheDocument();
+  });
+
+  it('ignores a mask advertised under the bare category id', () => {
+    usePermissionStore.setState({
+      channelOverrides: { 'category:cat-1': [{ ...mockRoleOverride, allow: '1' }] },
+      overrideCatalog: { 'cat-1': 1n | (1n << 10n) | (1n << 11n) },
+    });
+    renderModal();
+    expect(screen.getByText('Settings that no longer apply here (1)')).toBeInTheDocument();
   });
 });
 
 /**
  * V6-V7 (#3406 regression): real store actions against a mocked network, not
- * `setState` stubs. `handleUpsert`/`handleDelete` hand the store's boolean to
- * `OverridePanel`; before #3406 they discarded it, as `ChannelSettingsModal` did.
+ * `setState` stubs. `handleUpsert`/`handleDelete` hand the store's write
+ * outcome to `OverridePanel`; before #3406 they discarded it.
  */
 describe('CategorySettingsModal — V6-V7 regression (#3406)', () => {
-  const mockOnClose = vi.fn();
   beforeAll(() => server.listen({ onUnhandledFrame: 'bypass' }));
   afterAll(() => server.close());
   afterEach(() => server.resetHandlers());
@@ -645,13 +443,16 @@ describe('CategorySettingsModal — V6-V7 regression (#3406)', () => {
     });
   });
 
-  it('V6: a rejected PUT removes an unsupported high bit, keeps the editor open with the alert, and a retry closes it', async () => {
-    const bigOverride: ChannelOverride = {
-      ...mockRoleOverride,
-      allow: '4611686018427387904',
-      deny: '0',
-    };
-    usePermissionStore.setState({ channelOverrides: { 'category:cat-1': [bigOverride] } });
+  it('V6: a rejected PUT sends decimal-string bits and keeps the editor open with the alert; a retry the server accepts closes it', async () => {
+    // Bit 61 is past 2^53, so a number round trip would corrupt it. The server
+    // advertises a mask wide enough to keep it, so it is not stripped as stale.
+    const big = 1n << 61n;
+    const advertised = ((1n << 62n) - 1n).toString();
+    const bigOverride: ChannelOverride = { ...mockRoleOverride, allow: big.toString(), deny: '0' };
+    usePermissionStore.setState({
+      channelOverrides: { 'category:cat-1': [bigOverride] },
+      overrideCatalog: { 'category:cat-1': (1n << 62n) - 1n },
+    });
 
     let call = 0;
     const bodies: Array<{ allow: unknown; deny: unknown }> = [];
@@ -663,40 +464,32 @@ describe('CategorySettingsModal — V6-V7 regression (#3406)', () => {
         return HttpResponse.json({});
       }),
       http.get(`${API_BASE}/api/v1/categories/cat-1/overrides`, () =>
-        HttpResponse.json({ overrides: [bigOverride] })
+        HttpResponse.json({ overrides: [bigOverride], overridable_permissions: advertised })
       )
     );
 
-    render(
-      <CategorySettingsModal
-        isOpen
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-    clickOverrideItem('Moderator');
+    renderModal();
     fireEvent.click(screen.getByTestId('set-allow'));
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
 
-    // MSW 3 answers several turns after the click, so the alert gates the reads.
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Failed to save permission override. Your changes are still here — try again.'
-    );
-    // The legal edit survives while the legacy Administrator bit is removed.
-    expect(bodies[0]).toMatchObject({ allow: '2048', deny: '0' });
-    expect(screen.getByText('Editing: Moderator')).toBeInTheDocument();
+    // MSW answers several turns after the click, so the alert gates the reads.
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(SAVE_RETRY);
+    expect(alert.closest('.override-pane-footer')).not.toBeNull();
+    expect(bodies[0]).toMatchObject({ allow: (big | ALLOW_BIT).toString(), deny: '0' });
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(saveButton()).not.toBeDisabled();
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Save Override'));
+      fireEvent.click(saveButton());
     });
 
-    // Present until the accepted retry lands, so waiting for its removal is a real gate.
-    await waitFor(() => expect(screen.queryByText('Editing: Moderator')).not.toBeInTheDocument());
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+    expect(call).toBe(2);
   });
 
   it('V7: a DELETE returning 500 leaves the row with the delete alert; a 200 removes it', async () => {
@@ -704,6 +497,9 @@ describe('CategorySettingsModal — V6-V7 regression (#3406)', () => {
 
     let call = 0;
     server.use(
+      http.get(`${API_BASE}/api/v1/categories/cat-1/overrides`, () =>
+        HttpResponse.json({ overrides: call < 2 ? [mockRoleOverride] : [] })
+      ),
       http.delete(`${API_BASE}/api/v1/categories/cat-1/overrides/override-1`, () => {
         call += 1;
         if (call === 1) return new HttpResponse(null, { status: 500 });
@@ -711,35 +507,21 @@ describe('CategorySettingsModal — V6-V7 regression (#3406)', () => {
       })
     );
 
-    render(
-      <CategorySettingsModal
-        isOpen
-        category={mockCategory}
-        serverId="server-1"
-        onClose={mockOnClose}
-      />
-    );
-    clickOverrideItem('Moderator');
+    renderModal();
 
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Failed to remove permission override. Try again.'
-    );
-    expect(
-      screen.getByText('Moderator', { selector: '.override-target-name' })
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(DELETE_RETRY);
+    expect(railItem('Moderator')).toBeInTheDocument();
 
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Delete override'));
+      fireEvent.click(removeButton());
     });
 
-    await waitFor(() =>
-      expect(
-        screen.queryByText('Moderator', { selector: '.override-target-name' })
-      ).not.toBeInTheDocument()
-    );
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(within(rail()).queryByRole('button', { name: /^Moderator/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

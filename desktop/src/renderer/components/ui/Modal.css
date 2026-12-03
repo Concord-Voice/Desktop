@@ -50,6 +50,11 @@
   width: 660px;
 }
 
+/* Two-pane editors such as the channel override editor (#326). */
+.modal-wide {
+  width: min(880px, 92vw);
+}
+
 .modal-header {
   display: flex;
   align-items: center;

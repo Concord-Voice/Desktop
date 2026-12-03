@@ -306,6 +306,34 @@ describe('ContextMenu', () => {
       expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
     });
 
+    it('places the menu again when it grows after opening', () => {
+      // Mutation: place the menu only when `position` changes.
+      let resized: (() => void) | undefined;
+      const original = globalThis.ResizeObserver;
+      // setup.ts makes ResizeObserver writable but not configurable.
+      globalThis.ResizeObserver = class {
+        constructor(private readonly cb: () => void) {}
+        observe() {
+          resized = this.cb;
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+      setViewport(1024, 600);
+      boxes = { 'ctx-menu': { width: 200, height: 100 } };
+      render(
+        <ContextMenu position={{ x: 100, y: 450 }} onClose={mockOnClose}>
+          <ContextMenu.Item label="Pin" onClick={() => {}} />
+        </ContextMenu>
+      );
+      const menu = document.querySelector('.ctx-menu') as HTMLElement;
+      expect(menu.style.top).toBe('450px');
+      boxes['ctx-menu'].height = 300;
+      act(() => resized?.());
+      expect(menu.style.top).toBe('150px');
+      globalThis.ResizeObserver = original;
+    });
+
     it('caps a menu taller than the viewport and lets it scroll', () => {
       setViewport(1024, 600);
       boxes = { 'ctx-menu': { width: 200, height: 700 } };

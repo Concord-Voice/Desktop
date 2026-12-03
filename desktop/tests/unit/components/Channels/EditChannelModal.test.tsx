@@ -8,6 +8,7 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { mockChannel, mockServer, mockUser } from '../../../mocks/fixtures';
 import { deferred } from '../../../helpers/deferred';
 import { Permissions } from '@/renderer/utils/policy/permissions';
+import { ANY_RANK_ADMIN_COPY } from '@/renderer/components/Permissions/anyRankRefusal';
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: vi.fn(),
@@ -30,6 +31,10 @@ describe('EditChannelModal', () => {
     resetAllStores();
     vi.clearAllMocks();
     useChannelStore.getState().addChannel(mockChannel);
+    // A server-scope manager; the delegated cases set their own permissions.
+    usePermissionStore.setState({
+      serverPermissions: { [mockChannel.server_id]: Permissions.MANAGE_CHANNELS },
+    });
   });
 
   it('renders nothing when closed', () => {
@@ -151,6 +156,77 @@ describe('EditChannelModal', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Not allowed')).toBeInTheDocument();
+    });
+  });
+
+  it('shows the move copy, not the server text, for a PATCH refused over "any rank"', async () => {
+    // Mutation: the PATCH error path throws data.error instead of the admin refusal copy.
+    mockedApiFetch.mockResolvedValue({
+      ok: false,
+      json: async () => ({
+        error: 'Only the server owner or an Administrator can change "any rank" permissions',
+        any_rank_requires_administrator: true,
+        invalid_bits: '8589934592',
+      }),
+    } as Response);
+
+    render(
+      <EditChannelModal
+        isOpen={true}
+        channel={mockChannel}
+        onClose={mockOnClose}
+        onSuccess={mockOnSuccess}
+      />
+    );
+
+    fireEvent.change(screen.getByDisplayValue('general'), {
+      target: { value: 'new-name' },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Save Changes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(ANY_RANK_ADMIN_COPY.move)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/server owner/)).not.toBeInTheDocument();
+    expect(mockOnSuccess).not.toHaveBeenCalled();
+  });
+
+  describe('an error response whose body is not usable', () => {
+    const failWith = async (response: Partial<Response>) => {
+      mockedApiFetch.mockResolvedValue({ ok: false, status: 500, ...response } as Response);
+      render(
+        <EditChannelModal
+          isOpen={true}
+          channel={mockChannel}
+          onClose={mockOnClose}
+          onSuccess={mockOnSuccess}
+        />
+      );
+      fireEvent.change(screen.getByDisplayValue('general'), { target: { value: 'new-name' } });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Save Changes'));
+      });
+      await waitFor(() => expect(mockedApiFetch).toHaveBeenCalled());
+    };
+
+    it.each([
+      ['a non-JSON body', () => Promise.reject(new SyntaxError('Unexpected token < in JSON'))],
+      ['a null body', () => Promise.resolve(null)],
+    ])('shows the generic copy for %s, never a parse or type error', async (_n, json) => {
+      // Mutation: the body is read with a bare response.json() (or `data.error` on null).
+      await failWith({ json });
+      expect(await screen.findByText('Failed to update channel')).toBeInTheDocument();
+      expect(screen.queryByText(/SyntaxError|TypeError|Unexpected token|Cannot read/)).toBeNull();
+      expect(mockOnSuccess).not.toHaveBeenCalled();
+    });
+
+    it('still shows the server error string when the body carries one', async () => {
+      // Mutation: the server text is dropped for the generic copy.
+      await failWith({ json: () => Promise.resolve({ error: 'Name already taken' }) });
+      expect(await screen.findByText('Name already taken')).toBeInTheDocument();
     });
   });
 
@@ -312,5 +388,64 @@ describe('EditChannelModal', () => {
     expect(screen.getAllByText('Personal').length).toBeGreaterThanOrEqual(1);
     // Old box-select "Each user uses their own quality setting" button is gone
     expect(screen.queryByRole('button', { name: /Each user uses their own quality/i })).toBeNull();
+  });
+});
+
+describe('EditChannelModal — category select for a delegated manager (#326)', () => {
+  const DELEGATED_HINT = 'Only a server manager can move this channel to another category.';
+  const group = {
+    id: 'group-1',
+    server_id: 'server-1',
+    name: 'Text Channels',
+    position: 0,
+    created_at: '2025-01-01T00:00:00Z',
+    updated_at: '2025-01-01T00:00:00Z',
+  };
+
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+    useChannelStore.getState().addChannel(mockChannel);
+    useChannelStore.setState({ channelGroups: [group] });
+  });
+
+  const renderModal = () =>
+    render(<EditChannelModal isOpen channel={mockChannel} onClose={vi.fn()} onSuccess={vi.fn()} />);
+
+  const categorySelect = () => screen.getByDisplayValue('Uncategorized');
+
+  it('disables the category select and explains why for a delegated manager', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': 0n },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: { 'server-1': true },
+    });
+    renderModal();
+    expect(categorySelect()).toBeDisabled();
+    expect(screen.getByText(DELEGATED_HINT)).toBeInTheDocument();
+    expect(screen.queryByText('Move this channel to a different group')).not.toBeInTheDocument();
+  });
+
+  it('leaves the category select enabled for a server-scope manager', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': Permissions.MANAGE_CHANNELS },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: { 'server-1': true },
+    });
+    renderModal();
+    expect(categorySelect()).not.toBeDisabled();
+    expect(screen.getByText('Move this channel to a different group')).toBeInTheDocument();
+    expect(screen.queryByText(DELEGATED_HINT)).not.toBeInTheDocument();
+  });
+
+  it('disables the select without server-scope Manage Channels, even without the capability', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': 0n },
+      channelPermissions: { [mockChannel.id]: Permissions.MANAGE_CHANNELS },
+      channelScopedManagement: {},
+    });
+    renderModal();
+    expect(categorySelect()).toBeDisabled();
+    expect(screen.getByText(DELEGATED_HINT)).toBeInTheDocument();
   });
 });

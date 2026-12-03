@@ -542,6 +542,19 @@
   align-items: center;
 }
 
+/* A role change the server refused (Security#71), on its own line under that
+   member's role controls. The .ctx-enforcement-alert pair, declared so the
+   contrast ratchet measures it; --bg-tertiary falls below 4.5:1 in foxden. */
+.member-role-alert {
+  flex-basis: 100%;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--text-error-strong);
+  background: var(--bg-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+}
+
 .member-avatar {
   width: 32px;
   height: 32px;

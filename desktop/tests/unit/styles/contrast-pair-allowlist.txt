@@ -77,7 +77,6 @@ src/renderer/components/Members/MemberProfileCard.css	.send-friend-request-btn	2
 src/renderer/components/Members/MemberProfileCard.css	.send-friend-request-btn--error	2.96
 src/renderer/components/Members/MemberProfileCard.css	.send-friend-request-btn:hover:not(:disabled)	2.14
 src/renderer/components/Members/UserProfileModal.css	.user-profile-modal-role-badge.role-owner	2.68
-src/renderer/components/Permissions/OverridePanel.css	.override-delete-btn:hover	3.45
 src/renderer/components/Permissions/PermissionGrid.css	.permission-tristate-btn.deny-active	3.83
 src/renderer/components/Purge/purgeMessages.css	.purge-modal__confirm	3.83
 src/renderer/components/Purge/purgeMessages.css	.purge-modal__confirm:hover:not(:disabled)	4.04

@@ -27,6 +27,33 @@
   color: var(--text-secondary);
 }
 
+/* A sync the server refused because it would change "any rank" (Security#71),
+   under the sync row. Styled like the override editor's write alert. */
+.sync-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -8px 0 16px;
+  padding: 8px 12px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.sync-error svg {
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+/* A delegated manager sees the sync state as text (#326 spec §6). */
+.sync-state {
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 .sync-toggle {
   position: relative;
   width: 40px;

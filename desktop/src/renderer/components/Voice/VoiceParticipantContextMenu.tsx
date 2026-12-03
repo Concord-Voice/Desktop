@@ -2,13 +2,19 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { PhoneOff, MoveRight } from 'lucide-react';
 import ContextMenu from '../ui/ContextMenu';
-import { EnforcementMenuItems } from '../ui/EnforcementMenuItems';
+import {
+  EnforcementMenuItems,
+  VoiceRankAlert,
+  isVoiceRankRefusal,
+  type VoiceRankRefusal,
+} from '../ui/EnforcementMenuItems';
 import { ParticipantVolumeRow } from './ParticipantVolumeRow';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendRequestState } from '../../hooks/messaging/useFriendRequestState';
+import { useVoiceMenuReach } from '../../hooks/voice/useVoiceMenuReach';
 import {
   Permissions,
   MUTE_MEMBERS,
@@ -140,7 +146,13 @@ export function VoiceParticipantContextMenu({
   const friendReq = useFriendRequestState(participant.userId, { freezeAtOpen: true });
   const { isFriend, hasPendingRequest } = friendReq;
 
+  // Security#71: rank-aware voice items, frozen at open; null keeps today's gating.
+  const reach = useVoiceMenuReach({ serverId, targetId: participant.userId, channelId });
+
   const [showMoveTargets, setShowMoveTargets] = useState(false);
+  // Spec D9: which target the server last refused on rank, and how often, so a
+  // repeat is announced again and a menu moved to another target does not show it.
+  const [rankRefusal, setRankRefusal] = useState<VoiceRankRefusal | null>(null);
 
   const isSelf = participant.userId === currentUserId;
   const targetIsOwner = !!ownerUserId && participant.userId === ownerUserId;
@@ -150,6 +162,10 @@ export function VoiceParticipantContextMenu({
   const canMute = hasServerPerm(serverId, MUTE_MEMBERS) && !isSelf;
   const canDeafen = hasServerPerm(serverId, DEAFEN_MEMBERS) && !isSelf;
   const canMove = hasServerPerm(serverId, MOVE_MEMBERS) && !isSelf;
+  // With the reach, EnforcementMenuItems decides each of its items itself.
+  const showEnforcement = reach !== null || canMute || canDeafen;
+  const showMove = reach ? reach.move === 'show' : canMove;
+  const showDisconnect = reach ? reach.disconnect === 'show' : canMove;
   const canKick =
     !!onKick && hasServerPerm(serverId, Permissions.KICK) && !isSelf && !targetIsOwner;
   const canBan = !!onBan && hasServerPerm(serverId, Permissions.BAN) && !isSelf && !targetIsOwner;
@@ -174,9 +190,17 @@ export function VoiceParticipantContextMenu({
     onClose();
   };
 
+  const targetId = participant.userId;
+  const noteRankRefusal = () =>
+    setRankRefusal((prev) => ({ targetId, count: (prev?.count ?? 0) + 1 }));
+
   const handleDisconnect = async () => {
     try {
-      await disconnectVoiceParticipant(serverId, participant.userId);
+      const res = await disconnectVoiceParticipant(serverId, targetId);
+      if (await isVoiceRankRefusal(res)) {
+        noteRankRefusal();
+        return;
+      }
     } catch (error) {
       console.error('Disconnect participant failed:', errorMessage(error));
     }
@@ -185,7 +209,11 @@ export function VoiceParticipantContextMenu({
 
   const handleMove = async (targetChannelId: string) => {
     try {
-      await moveVoiceParticipant(serverId, participant.userId, targetChannelId);
+      const res = await moveVoiceParticipant(serverId, targetId, targetChannelId);
+      if (await isVoiceRankRefusal(res)) {
+        noteRankRefusal();
+        return;
+      }
     } catch (error) {
       console.error('Move participant failed:', errorMessage(error));
     }
@@ -226,7 +254,7 @@ export function VoiceParticipantContextMenu({
       )}
 
       {/* Voice enforcement — mute/deafen (already voice-aware) */}
-      {(canMute || canDeafen) && (
+      {showEnforcement && (
         <EnforcementMenuItems
           targetUserId={participant.userId}
           targetServerMuted={participant.serverMuted}
@@ -240,51 +268,61 @@ export function VoiceParticipantContextMenu({
             canDeafen,
             canModerate: !targetIsOwner,
           }}
+          reach={reach}
+          onRankRefused={noteRankRefusal}
           onClose={onClose}
         />
       )}
 
-      {/* Move-to submenu + Disconnect — gated on MOVE_MEMBERS */}
-      {canMove && (
+      {/* Move-to submenu + Disconnect — gated on MOVE_MEMBERS, or on the reach.
+          The submenu lists every other voice channel; the server checks the
+          destination (spec D14). */}
+      {(showMove || showDisconnect) && (
         <>
           <ContextMenu.Separator />
-          <div className="ctx-menu-item-wrapper">
-            <ContextMenu.Item
-              icon={<MoveRight size={16} />}
-              label="Move to"
-              hasSubMenu
-              onClick={() => setShowMoveTargets((v) => !v)}
-            />
-            {showMoveTargets && (
-              <ContextMenu.SubMenu>
-                {moveTargets.length === 0 ? (
-                  <ContextMenu.Item
-                    icon={<span style={{ width: 16 }} />}
-                    label="No other voice channels"
-                    disabled
-                    onClick={() => {}}
-                  />
-                ) : (
-                  moveTargets.map((c) => (
+          {showMove && (
+            <div className="ctx-menu-item-wrapper">
+              <ContextMenu.Item
+                icon={<MoveRight size={16} />}
+                label="Move to"
+                hasSubMenu
+                onClick={() => setShowMoveTargets((v) => !v)}
+              />
+              {showMoveTargets && (
+                <ContextMenu.SubMenu>
+                  {moveTargets.length === 0 ? (
                     <ContextMenu.Item
-                      key={c.id}
                       icon={<span style={{ width: 16 }} />}
-                      label={c.name}
-                      onClick={() => handleMove(c.id)}
+                      label="No other voice channels"
+                      disabled
+                      onClick={() => {}}
                     />
-                  ))
-                )}
-              </ContextMenu.SubMenu>
-            )}
-          </div>
-          <ContextMenu.Item
-            icon={<PhoneOff size={16} />}
-            label="Disconnect"
-            danger
-            onClick={handleDisconnect}
-          />
+                  ) : (
+                    moveTargets.map((c) => (
+                      <ContextMenu.Item
+                        key={c.id}
+                        icon={<span style={{ width: 16 }} />}
+                        label={c.name}
+                        onClick={() => handleMove(c.id)}
+                      />
+                    ))
+                  )}
+                </ContextMenu.SubMenu>
+              )}
+            </div>
+          )}
+          {showDisconnect && (
+            <ContextMenu.Item
+              icon={<PhoneOff size={16} />}
+              label="Disconnect"
+              danger
+              onClick={handleDisconnect}
+            />
+          )}
         </>
       )}
+
+      {rankRefusal?.targetId === participant.userId && <VoiceRankAlert key={rankRefusal.count} />}
 
       {/* Danger zone — kick/ban (only when host supplies handlers + perms) */}
       {(canKick || canBan) && <ContextMenu.Separator />}

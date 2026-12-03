@@ -1,8 +1,10 @@
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { useMemberStore } from '@/renderer/stores/chat/memberStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 // Mock side-effecting services so the hook mounts cleanly (mirrors the
@@ -43,7 +45,10 @@ vi.mock('@/renderer/services/system/notificationSoundService', () => ({
   },
 }));
 
-import { useWebSocketMessages } from '@/renderer/hooks/messaging/useWebSocketMessages';
+import {
+  useWebSocketMessages,
+  MEMBER_REFETCH_DEBOUNCE_MS,
+} from '@/renderer/hooks/messaging/useWebSocketMessages';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { createMockWsService, requireHandler } from '../../helpers/wsServiceMock';
 
@@ -251,5 +256,138 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
 
     expect(ws.handlers.get('role_created')).toBeUndefined();
     expect(ws.handlers.get('role_deleted')).toBeUndefined();
+  });
+});
+
+describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)', () => {
+  // The voice menus compare the viewer's rank (`max_role_position` from the
+  // roles GET) with a target's, so the viewer's own role change must refetch.
+  const SELF = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const OTHER = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+  beforeEach(() => {
+    useUserStore.setState({ user: { id: SELF } as never });
+  });
+
+  it.each(['role_assigned', 'role_unassigned'])(
+    '%s naming the viewer refetches that server’s roles',
+    async (type) => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, type, { server_id: OTHER_SERVER, user_id: SELF, role_id: ROLE_A });
+
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+      expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
+    }
+  );
+
+  it.each(['role_assigned', 'role_unassigned'])(
+    '%s naming another member makes no request',
+    async (type) => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, type, { server_id: ACTIVE_SERVER, user_id: OTHER, role_id: ROLE_A });
+
+      expect(apiFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  describe('member list refetch', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      useMemberStore.setState({ membersServerId: ACTIVE_SERVER });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const settleDebounce = () =>
+      act(() => {
+        vi.advanceTimersByTime(MEMBER_REFETCH_DEBOUNCE_MS);
+      });
+    const membersCalls = () =>
+      vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).endsWith('/members'));
+    const event = (serverId = ACTIVE_SERVER) => ({
+      server_id: serverId,
+      user_id: OTHER,
+      role_id: ROLE_A,
+    });
+
+    it.each(['role_assigned', 'role_unassigned'])(
+      '%s for any member refetches the member list of the server in view, after the burst',
+      async (type) => {
+        // Mutation: no member refetch, or one with no trailing wait.
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+
+        await dispatchEvent(ws, type, event());
+        expect(apiFetch).not.toHaveBeenCalled();
+        settleDebounce();
+
+        expect(apiFetch).toHaveBeenCalledTimes(1);
+        expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/members`);
+      }
+    );
+
+    it('refetches once for a burst of role events', async () => {
+      // Mutation: each event schedules its own fetch (the timer is not cleared).
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, 'role_assigned', event());
+      await dispatchEvent(ws, 'role_unassigned', event());
+      await dispatchEvent(ws, 'role_assigned', event());
+      settleDebounce();
+
+      expect(membersCalls()).toHaveLength(1);
+    });
+
+    it('refetches nothing when the server left view before the wait ended', async () => {
+      // Mutation: the in-view check runs only when the event arrives.
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, 'role_assigned', event());
+      useServerStore.setState({ activeServerId: OTHER_SERVER });
+      settleDebounce();
+
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('leaves a member list alone when it is another server’s, or that server is not in view', async () => {
+      // Mutation: either half of the in-view check is dropped.
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      useMemberStore.setState({ membersServerId: OTHER_SERVER });
+      await dispatchEvent(ws, 'role_assigned', event(ACTIVE_SERVER));
+      await dispatchEvent(ws, 'role_assigned', event(OTHER_SERVER));
+      settleDebounce();
+
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('cancels a waiting refetch on unmount', async () => {
+      // Mutation: cleanup does not clear the timer.
+      const ws = createMockWsService();
+      const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+
+      await dispatchEvent(ws, 'role_assigned', event());
+      unmount();
+      settleDebounce();
+
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('unregisters both handlers on unmount', () => {
+    const ws = createMockWsService();
+    const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+
+    unmount();
+
+    expect(ws.handlers.get('role_assigned')).toBeUndefined();
+    expect(ws.handlers.get('role_unassigned')).toBeUndefined();
   });
 });
