@@ -126,6 +126,20 @@
       "reason": "node-tar crashes the process with an uncaught exception on a 4-byte zstd magic header when the Node runtime lacks native zstd (>=7.5.22 <8.0.0). No compatible fixed release: the advisory is patched only in tar 8.x, a rewrite whose Pack/Unpack are no longer Node streams. All three consumers declare ^7.5.7 (node-gyp 13.1.0 and 12.4.0, app-builder-lib 26.18.0) and none has a tar-8 release; node-gyp pipes its header download into tar.extract(), which tar 8 breaks. Dev-only (npm audit --omit=dev is clean): build tooling extracting the Node/Electron header tarball and electron-builder toolsets from pinned release URLs, never user-supplied archives. Held at tar 7.5.24, the newest 7.x. Accepted by maintainer decision 2026-12-02 (Desktop #354). Re-check by review_by for a node-gyp or app-builder-lib release that accepts tar 8, then override to ^8 and drop this entry.",
       "review_by": "2026-12-31",
       "scope": "dev"
+    },
+    {
+      "id": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "reason": "Temporary maintainer-approved build-tooling exception for Desktop PR #355. Both installed node-gyp versions and app-builder-lib still depend on tar 7. Tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
+      "review_by": "2026-12-09",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "reason": "Temporary maintainer-approved build-tooling exception for Desktop PR #355. Both installed node-gyp versions and app-builder-lib still depend on tar 7. Tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
+      "review_by": "2026-12-09",
+      "scope": "dev"
     }
   ]
 }
