@@ -2,9 +2,9 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** December 2, 2026
+**Last Updated:** December 3, 2026
 
-**Version:** 1.1
+**Version:** 1.2
 
 ---
 
@@ -666,9 +666,9 @@ functions on our behalf:
 | Service Provider | Purpose | Privacy Policy |
 | --- | --- | --- |
 | **OVHcloud** | Server hosting for the Services in the United States | [us.ovhcloud.com/legal/privacy-policy](https://us.ovhcloud.com/legal/privacy-policy/) |
-| **Cloudflare** | Website delivery, network security, and object storage for end-to-end encrypted attachments and for profile and community images | [cloudflare.com/privacypolicy](https://www.cloudflare.com/privacypolicy/) |
+| **Cloudflare** | Website delivery, network security (including the bot check on our privacy request form), and object storage for end-to-end encrypted attachments and for profile and community images | [cloudflare.com/privacypolicy](https://www.cloudflare.com/privacypolicy/) |
 | **Stripe** | Payment processing for paid subscriptions (receives your payment details directly, plus your email address and an account reference from us) | [stripe.com/privacy](https://stripe.com/privacy) |
-| **Resend** | Transactional email delivery (account verification, password reset, security alerts) | [resend.com/legal/privacy-policy](https://resend.com/legal/privacy-policy) |
+| **Resend** | Transactional email delivery (account verification, password reset, security alerts), and delivery of requests sent through our privacy request form to our privacy team, with an acknowledgement to the requester | [resend.com/legal/privacy-policy](https://resend.com/legal/privacy-policy) |
 | **KLIPY** | GIF search and delivery through our privacy proxy. KLIPY receives your search terms from our servers, not from your device, so it does not receive your IP address. If you turn on GIF personalization, KLIPY also receives a pseudonymous identifier that we derive for that purpose | [KLIPY privacy policy](https://klipy.com/support/privacy-policy) |
 | **GitHub** | Hosts application downloads and updates (GitHub receives your IP address when the application checks for or downloads an update) and our feedback issue tracker | [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) |
 | **Google** | Single Sign-On, if you use Google to sign in | [policies.google.com/privacy](https://policies.google.com/privacy) |
@@ -677,7 +677,6 @@ functions on our behalf:
 | **Proton** | Hosts our company email. Receives the messages you send to our support, privacy, and security addresses, and our replies | [proton.me/legal/privacy](https://proton.me/legal/privacy) |
 | **Anthropic** | AI assistant (Claude) that our staff use. It can read the bug reports and feedback in our issue tracker, to help us sort and group them. Those reports are scrubbed of email addresses, account identifiers, and credentials before they are filed. The issue tracker is the only place where it can read what users send us. It has no access to our email or to any other private channel that we use to correspond with you. We have turned off model training on our conversations in our account with this provider. It does not receive your messages, attachments, or calls, which are end-to-end encrypted and which we cannot read | [anthropic.com/legal/privacy](https://www.anthropic.com/legal/privacy) |
 | **OpenAI** | AI assistant (ChatGPT and Codex) that our staff use. It can read the bug reports and feedback in our issue tracker, to help us sort and group them. Those reports are scrubbed of email addresses, account identifiers, and credentials before they are filed. The issue tracker is the only place where it can read what users send us. It has no access to our email or to any other private channel that we use to correspond with you. We have turned off model training on our conversations in our account with this provider. It does not receive your messages, attachments, or calls, which are end-to-end encrypted and which we cannot read | [openai.com/policies/privacy-policy](https://openai.com/policies/privacy-policy/) |
-| **Termly** | Hosts our privacy rights request form | [termly.io/our-privacy-policy](https://termly.io/our-privacy-policy/) |
 
 ### 5.2 Business Transfers
 
@@ -1004,8 +1003,8 @@ for your additional rights and how to appeal a decision.
 
 You can make a request by:
 
-- **Submitting our privacy rights request form** at
-  [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e), or
+- **Submitting our privacy request form** at
+  [https://concordvoice.com/privacy-request](https://concordvoice.com/privacy-request), or
 - **Contacting our privacy team** at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 We will consider and act upon any request in accordance with applicable
@@ -1067,8 +1066,8 @@ your account or terminate your account, you can:
   we first send a confirmation link to that address.
 - If you cannot erase your account in the app, including if you only use
   the mobile application or cannot sign in, contact us through our privacy
-  rights request form at
-  [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e),
+  request form at
+  [https://concordvoice.com/privacy-request](https://concordvoice.com/privacy-request),
   or by using the contact details in
   [Section 20](#20-how-can-you-contact-us-about-this-notice). For accounts we
   host, we verify that the request comes from the account holder before we
@@ -1491,8 +1490,8 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 **Document control**
 
-- **Version:** 1.1
+- **Version:** 1.2
 - **Effective Date:** November 30, 2026
-- **Last Updated:** December 2, 2026
+- **Last Updated:** December 3, 2026
 - **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
-- **Approval date:** December 2, 2026
+- **Approval date:** December 3, 2026
