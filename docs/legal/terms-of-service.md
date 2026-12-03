@@ -2,9 +2,9 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** November 30, 2026
+**Last Updated:** December 3, 2026
 
-**Version:** 1.0
+**Version:** 1.0.1
 
 **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
 
@@ -856,8 +856,8 @@ the Hosted Service, wherever they live. We offer them as our own policy.
 
 **15.3** To make a request, contact us at
 [privacy@concordvoice.com](mailto:privacy@concordvoice.com),
-or use our self-serve request portal at
-[https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce](https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce).
+or use our privacy request form at
+[https://concordvoice.com/privacy-request](https://concordvoice.com/privacy-request).
 We will respond within 30 days. If we need more time, we will tell you
 why and how long.
 
@@ -889,8 +889,8 @@ Consumer Privacy Act, as amended by the California Privacy Rights Act
 
 To exercise any of these rights, contact us at
 [privacy@concordvoice.com](mailto:privacy@concordvoice.com) or use our
-self-serve data-subject-request portal at
-[https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce](https://app.termly.io/dsar/ca286c6c-69cc-471c-8d5b-0e52ce73b3ce).
+privacy request form at
+[https://concordvoice.com/privacy-request](https://concordvoice.com/privacy-request).
 We will respond as required under applicable law.
 
 If any complaint with us is not satisfactorily resolved, you can contact
