@@ -46,7 +46,7 @@ vi.mock('../../../src/main/billing/billingWindow', () => ({
 
 import {
   _resetConnectionSessionForTesting,
-  applySelfHostedConnectPolicy,
+  applySelfHostedDocumentPolicy,
   assertDefaultSessionIsSaas,
   captureArbiter,
   configureConnectionSession,
@@ -184,32 +184,39 @@ describe('configureConnectionSession', () => {
     expect(secondHtml).toContain(
       "connect-src 'self' https://second.example:8443 wss://second.example:8443;"
     );
+    const sourcesFor = (html: string, name: 'img-src' | 'media-src') =>
+      new RegExp(`\\b${name}\\s+([^;]+);`).exec(html)?.[1].trim().split(/\s+/);
+    for (const name of ['img-src', 'media-src'] as const) {
+      expect(sourcesFor(firstHtml, name)).toContain(firstOrigin);
+      expect(sourcesFor(firstHtml, name)).not.toContain('https://media.first.example');
+      expect(sourcesFor(secondHtml, name)).toContain(secondOrigin);
+      expect(sourcesFor(secondHtml, name)).not.toContain('https://second.example');
+    }
     expect(secondHtml).not.toContain('first.example');
     expect(await rootResponse.text()).toContain(
       "connect-src 'self' https://first.example wss://first.example"
     );
   });
 
-  it('fails closed when the bundled CSP tag or its connect-src directive is ambiguous', () => {
+  it('fails closed when the bundled CSP tag or its target directives are missing or ambiguous', () => {
+    const apiOrigin = 'https://api.example';
     const source = "'self' https://api.example wss://api.example";
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'self\';" />',
-        source
-      )
-    ).toBeNull();
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\'; connect-src https://old.example;" />',
-        source
-      )
-    ).toBeNull();
-    expect(
-      applySelfHostedConnectPolicy(
-        '<meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" /><meta http-equiv="Content-Security-Policy" content="connect-src \'self\';" />',
-        source
-      )
-    ).toBeNull();
+    const tag = (policy: string) =>
+      `<meta http-equiv="Content-Security-Policy" content="${policy}" />`;
+    const complete = "connect-src 'self'; img-src 'self'; media-src 'self';";
+    const invalidHtml = [
+      '',
+      tag(complete) + tag(complete),
+      tag("img-src 'self'; media-src 'self';"),
+      tag("connect-src 'self'; media-src 'self';"),
+      tag("connect-src 'self'; img-src 'self';"),
+      tag(`${complete} connect-src https://old.example;`),
+      tag(`${complete} IMG-SRC https://old.example;`),
+      tag(`${complete} media-src https://old.example;`),
+    ];
+    for (const html of invalidHtml) {
+      expect(applySelfHostedDocumentPolicy(html, source, apiOrigin)).toBeNull();
+    }
   });
 
   it('keeps the API usable without media consent and rejects a retired snapshot', async () => {

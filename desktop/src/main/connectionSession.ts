@@ -336,9 +336,13 @@ export function selfHostedConnectSrc(apiOrigin: string, mediaOrigin: string | nu
 
 /**
  * Rewrite the one authoritative bundled CSP tag, never a matching word in a comment.
- * Template drift (zero/multiple CSP tags or connect-src directives) fails closed.
+ * Template drift (missing or duplicate CSP tags or target directives) fails closed.
  */
-export function applySelfHostedConnectPolicy(html: string, connectSrc: string): string | null {
+export function applySelfHostedDocumentPolicy(
+  html: string,
+  connectSrc: string,
+  apiOrigin: string
+): string | null {
   const cspMetaTags: Array<{ start: number; tag: string }> = [];
   const metaTag = /<meta\b[^>]*>/gi;
   for (let match = metaTag.exec(html); match; match = metaTag.exec(html)) {
@@ -355,13 +359,21 @@ export function applySelfHostedConnectPolicy(html: string, connectSrc: string): 
   if (content?.index === undefined) return null;
 
   const directives = content[1].split(';');
-  const matches = directives
-    .map((directive, index) => ({ directive, index }))
-    .filter(({ directive }) => /^\s*connect-src(?:\s|$)/i.test(directive));
-  if (matches.length !== 1) return null;
-  const [{ directive, index }] = matches;
-  const whitespace = /^\s*/.exec(directive)?.[0] ?? '';
-  directives[index] = `${whitespace}connect-src ${connectSrc}`;
+  const directiveNames = directives.map((directive) =>
+    directive.trimStart().split(/\s/, 1)[0].toLowerCase()
+  );
+  for (const name of ['connect-src', 'img-src', 'media-src']) {
+    const index = directiveNames.indexOf(name);
+    if (index === -1 || index !== directiveNames.lastIndexOf(name)) return null;
+    const directive = directives[index];
+    if (name === 'connect-src') {
+      const whitespace = /^\s*/.exec(directive)?.[0] ?? '';
+      directives[index] = `${whitespace}connect-src ${connectSrc}`;
+    } else if (!directive.trim().split(/\s+/).includes(apiOrigin)) {
+      // KLIPY previews are direct image and video requests to the selected API.
+      directives[index] = `${directive.trimEnd()} ${apiOrigin}`;
+    }
+  }
 
   const contentStart = content.index + content[0].indexOf('"') + 1;
   const contentEnd = contentStart + content[1].length;
@@ -400,14 +412,15 @@ async function serveBundledIndex(
   // A retired or replaced route cannot grant a document policy when a read resumes.
   if (selfHostedSessionRouteFor(ses) !== route) return new Response(null, { status: 403 });
   const mediaOrigin = route.selectedMediaOrigin;
-  const transformed = applySelfHostedConnectPolicy(
+  const transformed = applySelfHostedDocumentPolicy(
     html,
     selfHostedConnectSrc(
       apiOrigin,
       mediaOrigin !== null && isSelfHostedSessionOriginCurrent(ses, mediaOrigin)
         ? mediaOrigin
         : null
-    )
+    ),
+    apiOrigin
   );
   if (transformed === null) return new Response(null, { status: 500 });
 
