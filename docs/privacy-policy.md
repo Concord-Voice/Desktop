@@ -2,9 +2,9 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** November 30, 2026
+**Last Updated:** December 2, 2026
 
-**Version:** 1.0
+**Version:** 1.1
 
 ---
 
@@ -1059,11 +1059,22 @@ your account or terminate your account, you can:
 
 - Log into the application, select **Settings → Account**, and update
   your user account.
-- Ask us to delete your account by submitting our privacy rights request
-  form at [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e),
+- If in-app erasure is available, open **Settings → Account → Danger Zone →
+  Erase account** in the desktop application. We ask for your password and,
+  if you use two-factor authentication, for an authenticator app code, an
+  available backup code, a security key or a passkey. If your email address
+  is unverified and your server supports erasure before email verification,
+  we first send a confirmation link to that address.
+- If you cannot erase your account in the app, including if you only use
+  the mobile application or cannot sign in, contact us through our privacy
+  rights request form at
+  [https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e](https://app.termly.io/dsar/6c18ae61-d3db-46b7-957f-73e31995238e),
   or by using the contact details in
-  [Section 20](#20-how-can-you-contact-us-about-this-notice). We verify
-  that the request comes from the account holder before we act on it.
+  [Section 20](#20-how-can-you-contact-us-about-this-notice). For accounts we
+  host, we verify that the request comes from the account holder before we
+  act on it.
+- If you cannot erase an account on a self-hosted instance in the app,
+  contact the instance operator. See [Section 18](#18-source-code-self-hosted-instances).
 
 Upon your request to terminate your account, we will deactivate or
 delete your account and information from our active databases within
@@ -1480,7 +1491,8 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 **Document control**
 
-- **Version:** 1.0
+- **Version:** 1.1
 - **Effective Date:** November 30, 2026
+- **Last Updated:** December 2, 2026
 - **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
-- **Approval date:** November 30, 2026
+- **Approval date:** December 2, 2026

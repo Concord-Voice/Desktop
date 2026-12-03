@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+The Privacy Policy, version 1.1, explains how to erase your account in the app.
+
+### Changed
+
+- **Legal:** The Privacy Policy, version 1.1 dated December 2, 2026, explains in-app erasure under Settings → Account → Danger Zone → Erase account. The privacy rights request form remains available whenever in-app erasure is unavailable.
+
 ## [0.4.2] - 2026-12-03
 
 Packaged Desktop can now sign in to approved custom Self-Hosted servers and join calls through their approved media endpoints. Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
