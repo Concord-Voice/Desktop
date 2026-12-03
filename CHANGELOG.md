@@ -29,14 +29,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-## [0.4.2] - 2026-12-03
-
-Packaged Desktop can now sign in to approved custom Self-Hosted servers and join calls through their approved media endpoints. Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
-
-### Added
-
-- **Settings:** About & Updates › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
-- **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
+On servers that support it, a role can manage one channel's permissions, and voice moderators can be allowed to mute, deafen and move members ranked above them. The channel permission editor shows only the permissions that apply there and says why a change was refused.
 
 ### Added
 
@@ -47,6 +40,15 @@ Packaged Desktop can now sign in to approved custom Self-Hosted servers and join
 
 - **Servers:** The channel and category permission editor shows only the permissions that apply there, lists who has overrides beside one editing pane, and says in plain language why a change was refused. Allow, Inherit and Deny now work with the arrow keys ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
 - **Servers:** On servers that support it, the channel and category permission editor shows what each permission would be without the override. A channel move the server refuses now puts the channel back instead of leaving it in the new place, and a role that cannot be added or removed now says why ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
+
+## [0.4.2] - 2026-12-03
+
+Packaged Desktop can now sign in to approved custom Self-Hosted servers and join calls through their approved media endpoints. Settings › About & Updates now shows the Contributor License Agreement and the Add-on and Integration Permission, and the Third-Party Software Disclosure, renamed Third-Party Attribution and Disclosure, gains a Third-Party Services section. Voice override editing now shows and saves only permissions valid for that channel type.
+
+### Added
+
+- **Settings:** About & Updates › Developer lists the Contributor License Agreement and the Add-on and Integration Permission, readable in the app.
+- **Legal:** The Third-Party Software Disclosure is renamed Third-Party Attribution and Disclosure and has a Third-Party Services section covering KLIPY attribution, copyright in GIFs, trademarks and non-endorsement.
 
 ### Fixed
 
