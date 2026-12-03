@@ -184,6 +184,14 @@ describe('configureConnectionSession', () => {
     expect(secondHtml).toContain(
       "connect-src 'self' https://second.example:8443 wss://second.example:8443;"
     );
+    const sourcesFor = (html: string, name: 'img-src' | 'media-src') =>
+      new RegExp(`\\b${name}\\s+([^;]+);`).exec(html)?.[1].trim().split(/\s+/);
+    for (const name of ['img-src', 'media-src'] as const) {
+      expect(sourcesFor(firstHtml, name)).toContain(firstOrigin);
+      expect(sourcesFor(firstHtml, name)).not.toContain('https://media.first.example');
+      expect(sourcesFor(secondHtml, name)).toContain(secondOrigin);
+      expect(sourcesFor(secondHtml, name)).not.toContain('https://second.example');
+    }
     expect(secondHtml).not.toContain('first.example');
     expect(await rootResponse.text()).toContain(
       "connect-src 'self' https://first.example wss://first.example"
