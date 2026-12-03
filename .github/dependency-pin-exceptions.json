@@ -89,6 +89,18 @@
       "authority": "#1486 (client-driven Apple OAuth with local JWKS verification); internal-reference",
       "recorded": "2026-08-15",
       "review_by": "2027-08-15"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "semgrep",
+      "pinned": "1.186.0",
+      "available": "1.188.0",
+      "reason": "Semgrep is bumped by hand with SEMGREP_VERSION in .github/workflows/semgrep.yml, and the install step fails if requirements-semgrep.txt disagrees. The dependabot ignore: rule stops version-update PRs that would change only one of the two. Security updates still apply.",
+      "authority": ".github/dependabot.yml pip entry; .github/workflows/semgrep.yml",
+      "recorded": "2026-12-03",
+      "review_by": "2027-03-03"
     }
   ]
 }

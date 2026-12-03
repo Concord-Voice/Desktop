@@ -1,7 +1,20 @@
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# https://docs.github.com/code-security/reference/supply-chain-security/dependabot-options-reference
 
-# Weekly runs on 2026-10-27/28 hit startup_failure (a GitHub billing problem,
-# not this file). Any merged edit here makes Dependabot re-check every entry.
+# Noise policy (Mark, 2026-12-03):
+# - npm, Go, GitHub Actions and pip run weekly. Each entry folds every minor and
+#   patch bump into ONE PR; majors arrive on their own. Docker runs monthly.
+# - Every entry has a 7-day cooldown: a release is not proposed until it is 7
+#   days old. Cooldown applies to version updates only.
+# - Security updates ignore the schedule and the cooldown: Dependabot opens them
+#   when an advisory lands, at any severity. Dependabot has no per-severity
+#   delay, so there is no 24-hour hold for Medium and lower. Each entry's
+#   `security` group folds a run's security fixes into one PR. Docker has no
+#   Dependabot security updates at all.
+#
+# Group order matters: a dependency joins the FIRST group it matches, and a
+# group without `applies-to` is version-updates only.
+#
+# Any merged edit here makes Dependabot re-check every entry.
 version: 2
 updates:
   # ─── GitHub Actions ────────────────────────────────────────────────
@@ -20,9 +33,16 @@ updates:
       - "area: deps"
       - "area: ci-cd"
     groups:
+      # Actions are independent of each other, so majors share one PR too.
       actions:
-        patterns:
-          - "*"
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      actions-major:
+        update-types: ["major"]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ─── CI license-checking tool ─────────────────────────────────────
   - package-ecosystem: "npm"
@@ -39,6 +59,13 @@ updates:
     labels:
       - "area: deps"
       - "area: ci-cd"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ─── Sonar caller-proof CI tool ───────────────────────────────────
   - package-ecosystem: "gomod"
@@ -55,6 +82,13 @@ updates:
     labels:
       - "area: deps"
       - "area: ci-cd"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ─── Concord Bridge MCP Server ─────────────────────────────────────
   - package-ecosystem: "npm"
@@ -72,20 +106,18 @@ updates:
       - "area: deps"
       - "area: dev-tooling"
     groups:
+      # See `vitest-pair` in the Desktop entry below.
       vitest-pair:
-        dependency-type: "development"
+        update-types: ["major"]
         patterns:
           - "vitest"
           - "@vitest/*"
-      vitest-pair-security:
-        # Required beside the group above: see the `vitest-pair-security`
-        # comment in the Desktop entry below. A one-sided advisory still splits
-        # the pair; the Vitest Pair workflow fails that PR and names the fix.
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      security:
         applies-to: security-updates
-        dependency-type: "development"
-        patterns:
-          - "vitest"
-          - "@vitest/*"
+        patterns: ["*"]
 
   # ─── Desktop Client (Electron + React) ─────────────────────────────
   - package-ecosystem: "npm"
@@ -105,123 +137,36 @@ updates:
     labels:
       - "area: deps"
       - "area: desktop"
-    open-pull-requests-limit: 10
+    # Caps open version-update PRs (the weekly batch plus majors). Security
+    # updates have their own separate limit.
+    open-pull-requests-limit: 5
     groups:
+      # Pairs that cannot merge apart. Their minors and patches already ride in
+      # `minor-and-patch`; these groups keep their MAJORS together.
       electron-forge:
+        update-types: ["major"]
         patterns:
           - "@electron-forge/*"
           - "@reforged/*"
-          # plugin-fuses peers on @electron/fuses; listed here, ahead of
-          # electron-core's "@electron/*", so a fuses major arrives with it
-          # rather than alone and failing ERESOLVE (#3165).
+          # plugin-fuses peers on @electron/fuses, so a fuses major must
+          # arrive with it rather than alone and fail ERESOLVE (#3165).
           - "@electron/fuses"
-      electron-core:
+      vitest-pair:
+        # `@vitest/coverage-istanbul` pins an EXACT peer on `vitest`, so a
+        # split is unmergeable. The Vitest Pair workflow
+        # (`.github/workflows/vitest-pair.yml`) still fails a one-sided PR,
+        # which a security run can produce when only one half has an advisory
+        # (#3293); the `security` group below covers the co-vulnerable case.
+        update-types: ["major"]
         patterns:
-          - "electron"
-          - "electron-updater"
-          - "electron-squirrel-startup"
-          - "@electron/*"
-      react:
-        patterns:
-          - "react"
-          - "react-dom"
-          - "react-router*"
-          - "@types/react"
-          - "@types/react-dom"
-          - "use-sync-external-store"
-      state:
-        patterns:
-          - "zustand"
-      media:
-        patterns:
-          - "mediasoup-client"
-          - "socket.io-client"
-      desktop-prod:
-        patterns:
-          - "lucide-react"
-          - "minisearch"
-          - "qrcode"
-          - "@msgpack/msgpack"
-          - "hash-wasm"
-      validation:
-        # Runtime payload validators (#709 introduced zod at the WebSocket
-        # dispatch boundary). Grouped so a zod bump rolls as one PR rather
-        # than fanning out across unrelated batches.
-        patterns:
-          - "zod"
-          - "valibot"
-          - "@valibot/*"
-      dev-tooling:
-        dependency-type: "development"
-        patterns:
-          - "eslint*"
-          - "@eslint/*"
-          - "@eslint-react/*"
-          - "@typescript-eslint/*"
-          - "typescript-eslint"
-          - "eslint-config-prettier"
-          - "eslint-plugin-*"
-          - "prettier"
-          - "typescript"
-          - "globals"
-      build-tooling:
-        dependency-type: "development"
-        patterns:
-          - "vite"
-          - "@vitejs/*"
           - "vitest"
           - "@vitest/*"
-          - "concurrently"
-      vitest-pair-security:
-        # A group without `applies-to` does not merely DEFAULT to version
-        # updates — dependabot FILTERS by it. `dependency_group_engine.rb`
-        # (`from_job_config`) keeps only `security-updates` groups on a security
-        # run and only `version-updates` groups otherwise, so on a security run
-        # the group above does not exist at all. Raised by Codex on PR #3284.
-        #
-        # WHAT THIS DOES AND DOES NOT FIX — the narrower claim, after a Codex
-        # follow-up on the same PR corrected an overstatement that stood here. A
-        # security run is ADVISORY-DRIVEN: only dependencies carrying an advisory
-        # are eligible, and a group AGGREGATES eligible updates rather than opting
-        # a healthy package into the run. So this group covers the case where BOTH
-        # halves are vulnerable (which would otherwise be two PRs), and it does
-        # NOT rescue the case where only one half has an advisory whose patched
-        # release crosses the exact-peer boundary — that still yields a one-sided
-        # PR that fails `npm ci`, and no grouping syntax can fix it. Closing that
-        # needs automation advancing both manifest entries together, or an upstream
-        # end to the exact-peer coupling — tracked in #3293, which carries the three
-        # candidate mechanisms. Keep this group regardless: it costs nothing and it
-        # does close the co-vulnerable case.
-        #
-        # The Vitest Pair workflow (`.github/workflows/vitest-pair.yml`) now fails
-        # such a one-sided PR with the half that is behind and the fix. It does
-        # not push the fix: CI never writes to a Dependabot branch.
-        #
-        # Deliberately scoped to the vitest pair and NOT mirrored for every
-        # other group: `@vitest/coverage-istanbul` declares an EXACT peer pin on
-        # `vitest`, so a split there is UNMERGEABLE. A split in a convenience
-        # group (react, electron-core, …) is merely noisy, and mirroring all of
-        # them would double this file to guard against untidiness. Add a sibling
-        # here only for a pair whose split cannot be merged.
-        #
-        # This group is REQUIRED in every npm entry that groups the pair; the
-        # tools/concord-bridge entry carries a pointer back to this comment.
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      security:
         applies-to: security-updates
-        dependency-type: "development"
-        patterns:
-          - "vitest"
-          - "@vitest/*"
-      testing:
-        dependency-type: "development"
-        patterns:
-          - "@testing-library/*"
-          - "jsdom"
-          - "msw"
-      types:
-        dependency-type: "development"
-        patterns:
-          - "@types/node"
-          - "@types/qrcode"
+        patterns: ["*"]
     versioning-strategy: increase
 
   # ─── Python (pre-commit / workflow tooling) ────────────────────────
@@ -258,18 +203,21 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       python-tooling:
-        patterns:
-          - "*"
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ─── Docker (the utility-process probe's base image) ───────────────
   # desktop/scripts/utility-process-probe/Dockerfile is a hand-run, container-only
   # measurement probe (not shipped, not built in CI). Its base image is pinned by
-  # digest, so this is what keeps that digest from going stale.
+  # digest, so this is what keeps that digest from going stale. Monthly: Docker
+  # has no Dependabot security updates, so nothing arrives sooner.
   - package-ecosystem: "docker"
     directory: "/desktop/scripts/utility-process-probe"
     schedule:
-      interval: "weekly"
-      day: "tuesday"
+      interval: "monthly"
       time: "05:00"
       timezone: "Etc/UTC"
     commit-message:
