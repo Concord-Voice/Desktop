@@ -227,6 +227,17 @@ updates:
       # Version updates only: update-types never filters security updates.
       - dependency-name: "semgrep"
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # Capped by Semgrep 1.186.0's declared ranges (click~=8.4.2,
+      # exceptiongroup~=1.2.0, jsonschema~=4.25.1, tomli~=2.4.0). Lift these caps
+      # when Semgrep is bumped, then regenerate the lock with uv.
+      - dependency-name: "click"
+        versions: [">=8.5"]
+      - dependency-name: "exceptiongroup"
+        versions: [">=1.3"]
+      - dependency-name: "jsonschema"
+        versions: [">=4.26"]
+      - dependency-name: "tomli"
+        versions: [">=2.5"]
     groups:
       python-tooling:
         update-types: ["minor", "patch"]
