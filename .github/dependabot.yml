@@ -165,7 +165,7 @@ updates:
         # split is unmergeable. The Vitest Pair workflow
         # (`.github/workflows/vitest-pair.yml`) still fails a one-sided PR,
         # which a security run can produce when only one half has an advisory
-        # (#3293); the `security` group below covers the co-vulnerable case.
+        # (#3293); `vitest-pair-security` below covers the co-vulnerable case.
         update-types: ["major"]
         patterns:
           - "vitest"
