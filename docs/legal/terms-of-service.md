@@ -2,7 +2,7 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** December 3, 2026
+**Last Updated:** December 4, 2026
 
 **Version:** 1.0.1
 
@@ -427,11 +427,12 @@ with that subscription when you change plan or billing period. While the
 lock applies, the fee changes described in Section 7.7 do not raise the
 price of that subscription. Taxes may still change.
 
-If a renewal payment fails, you have 28 days to fix it and keep your
-founders price. The founders price ends, and does not come back, if:
+If a renewal payment fails, you have at least 28 days to fix it and keep
+your founders price. We retry the payment for one calendar month. The
+founders price ends, and does not come back, if:
 
 - your subscription ends, including after you cancel it;
-- a failed payment is still unresolved 28 days after it was due; or
+- a failed payment is still unresolved when that retry period ends; or
 - your account is deleted, or we suspend or terminate it for a breach of
   these Legal Terms.
 
