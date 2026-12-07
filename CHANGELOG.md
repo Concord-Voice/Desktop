@@ -29,10 +29,13 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-On servers that support it, a role can manage one channel's permissions, and voice moderators can be allowed to mute, deafen and move members ranked above them. The channel permission editor shows only the permissions that apply there and says why a change was refused. The Privacy Policy, version 1.1, explains how to erase your account in the app. GIF previews load from approved custom Self-Hosted servers.
+## [0.4.3] - 2026-12-07
+
+Windows 11 screen sharing now captures per-process application audio directly, isolating the shared window's audio from other apps. On servers that support it, a role can manage one channel's permissions, and voice moderators can be allowed to mute, deafen and move members ranked above them. The Privacy Policy, version 1.1, explains how to erase your account in the app, and GIF previews load from approved custom Self-Hosted servers.
 
 ### Added
 
+- **Screen Share:** Windows 11 (`>= 10.0.20348`) now captures per-process application audio via WASAPI ProcessLoopback, isolating audio to the shared app's process tree while excluding Concord's own audio to prevent echo loops ([#375](https://github.com/Concord-Voice/Desktop/pull/375)).
 - **Servers:** Roles have a new Manage Permissions permission. On servers that support it, a member can then change one channel's permission overrides without managing the whole server ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
 - **Voice:** On servers that support it, roles and voice channel overrides can grant Mute, Deafen and Move "any rank", which also reaches members ranked above the holder, including the Owner. Only the Owner or an Administrator can turn it on or off, and it takes effect only while its Mute, Deafen or Move permission is on. The voice menus then show only the actions that can work on each member, and say so when a member is ranked above you ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
 
