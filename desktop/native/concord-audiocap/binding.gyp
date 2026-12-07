@@ -102,8 +102,9 @@
   },
 
   # The SHIPPED addon. It contains no synthetic code at all: with the macro
-  # undefined, rt/synthetic_source.h compiles to nothing and start() returns
-  # { ok: false, reason: 'NoBackend' }.
+  # undefined, rt/synthetic_source.h compiles to nothing and start() dispatches
+  # to rt::platformBackend() (NoTarget without targetPids on macOS 14.4+ and
+  # Windows 10.0.20348+, NoBackend on Linux or below either OS floor).
   'targets': [
     {
       'target_name': 'concord_audiocap'

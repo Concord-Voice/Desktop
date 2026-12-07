@@ -115,9 +115,9 @@ start(
   onQuantumAvailable
 );
 // { ok: true }  in a CI/test build
-// RELEASE build, and it is PLATFORM-DEPENDENT since #3197 PR 2:
-//   macOS 14.4+ -> { ok: false, reason: 'NoTarget' }  (a real backend refused
-//                  this target -- the options above carry no targetPids)
+// RELEASE build, and it is PLATFORM-DEPENDENT since #3197 PR 2 & Desktop #74:
+//   macOS 14.4+ / Windows 10.0.20348+ -> { ok: false, reason: 'NoTarget' }
+//                  (a real backend refused this target -- no targetPids supplied)
 //   elsewhere   -> { ok: false, reason: 'NoBackend' } (no producer compiled in)
 // -- see below
 ```
@@ -280,8 +280,9 @@ obvious workaround, `shell: true`, is precisely what that CVE was about.
 which a sandboxed local shell can refuse — the runtime then hangs or segfaults with
 no diagnostic, which looks like a test failure and is not one. `native-audiocap.yml`
 runs two sanitizer configurations on Linux runners — `address+undefined` and
-`thread`, each compiling and running BOTH `test/quantum_ring_test.cc` and
-`test/rt_contract_test.cc` under the same flags — plus a libFuzzer smoke leg of two
+`thread`, each compiling and running all four `rt/` suites (`test/quantum_ring_test.cc`,
+`test/rt_contract_test.cc`, `test/macos_tap_test.cc`, and `test/windows_loopback_test.cc`)
+under the same flags — plus a libFuzzer smoke leg of two
 targets at 60 seconds each, `fuzz_quantum_ring` and `fuzz_quantum_pump`. That budget
 was **split, not doubled**: adding the pump target did not lengthen the job.
 

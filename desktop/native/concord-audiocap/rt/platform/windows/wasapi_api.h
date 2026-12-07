@@ -40,12 +40,9 @@ constexpr u32 kAudclntE_InvalidDevicePeriod = 0x88890020u;
 constexpr u32 kAudclntS_BufferEmpty         = 0x08890001u;
 
 constexpr u32 kStatusActivateTimeout        = 0x00000102u;  // WAIT_TIMEOUT
-constexpr u32 kStatusWaitFailed             = 0xFFFFFFFFu;  // WAIT_FAILED
 
 // AUDCLNT_BUFFERFLAGS bit values (from AudioClient.h).
-constexpr u32 kBufferFlagDataDiscontinuity  = 0x1u;
 constexpr u32 kBufferFlagSilent             = 0x2u;
-constexpr u32 kBufferFlagTimestampError     = 0x4u;
 
 /// Which float32 wire format header the Initialize ladder asks WASAPI for.
 /// Both encode 48 kHz interleaved binary32 stereo matching rt::acceptsSourceFormat.
@@ -113,7 +110,8 @@ struct WasapiApi {
   /// before timeoutMs elapsed; false on timeout or wait error.
   bool (*waitSingle)(void* handle, u32 timeoutMs) noexcept;
 
-  // ── Optional target-exit handle (worker thread only) ──────────────────────
+  // ── Optional target-exit / PID-pinning handle (opened on JS thread before
+  // snapshot, transferred to worker thread on spawn) ────────────────────────
   /// Best-effort OpenProcess(SYNCHRONIZE, FALSE, pid). Returns nullptr on
   /// ERROR_ACCESS_DENIED (elevated / PPL / anti-cheat processes); callers
   /// degrade cleanly to 2-handle wait {stopEvent, packetEvent}.

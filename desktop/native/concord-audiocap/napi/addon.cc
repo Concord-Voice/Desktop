@@ -517,8 +517,9 @@ const rt::HostServices kHostServices = {&hostSpawn, &hostJoin, &hostNowNs, &host
 // struct is the contract and it does not change shape between builds; a backend
 // that wants a thread reads the null and returns kDeviceError, which is the
 // fail-closed answer and the one SyntheticBackend already gives for it. There is
-// no such backend on this path today: the one platformBackend() can return, the
-// macOS Core Audio tap, is callback-driven.
+// no such backend on this path today: macOS Core Audio taps are callback-driven
+// and Windows WASAPI ProcessLoopback manages its own Win32 MTA worker thread
+// with a bounded WaitForSingleObject join (uv_thread_join is unbounded).
 //
 // sleepMs IS SUPPLIED IN BOTH BUILDS, unlike spawn/join: it is what a
 // callback-driven backend uses to prove its own quiescence, so a shipped binary

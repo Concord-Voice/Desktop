@@ -2663,10 +2663,20 @@ static void test_stop_preStartNoOpDoubleStopIdempotentAndPostStartRefused() {
     CHECK(b.start(oneTarget(40u), sink.pump, fakeHost()) == rt::BackendStart::kOk);
 
     // 2. Second start() while running -> kAlreadyRunning with zero OS calls.
-    const rt::u32 callsBefore = g_state.totalOsCalls;
+    // Wait until the worker has parked in waitCaptureEvent so totalOsCalls is
+    // quiescent, and read it under g_state.mtx for TSAN cleanliness.
+    CHECK(waitUntilCondition([]() { return g_state.waitCaptureEventCalls >= 1u; }));
+    rt::u32 callsBefore = 0u;
+    {
+      std::lock_guard<std::mutex> lk(g_state.mtx);
+      callsBefore = g_state.totalOsCalls;
+    }
     CHECK(b.start(oneTarget(40u), sink.pump, fakeHost()) ==
           rt::BackendStart::kAlreadyRunning);
-    CHECK(g_state.totalOsCalls == callsBefore);
+    {
+      std::lock_guard<std::mutex> lk(g_state.mtx);
+      CHECK(g_state.totalOsCalls == callsBefore);
+    }
 
     // 3. Double stop() is idempotent.
     b.stop();

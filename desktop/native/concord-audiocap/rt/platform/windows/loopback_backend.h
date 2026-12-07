@@ -90,7 +90,6 @@ class LoopbackBackend final : public CaptureBackend {
         failStatus_(kS_Ok),
         startResult_(static_cast<u8>(BackendStart::kDeviceError)),
         targetPid_(0u),
-        admittedChannels_(0u),
         launch_({nullptr, nullptr}),
         running_(false),
         armed_(false),
@@ -176,7 +175,6 @@ class LoopbackBackend final : public CaptureBackend {
     host_       = host;
     targetPid_  = targetPid;
     targetProc_ = pinnedTargetProc;
-    admittedChannels_ = 0u;
     stopRequested_.store(false, std::memory_order_release);
     startResult_.store(static_cast<u8>(BackendStart::kDeviceError),
                        std::memory_order_release);
@@ -202,8 +200,10 @@ class LoopbackBackend final : public CaptureBackend {
     const bool signaled = wasapi_.waitSingle(startDoneEvent_, kStartWaitTimeoutMs);
     if (!signaled) {
       // Worker is wedged during startup (e.g. hung ActivateAudioInterfaceAsync).
-      // Record timeout, then teardown() closes the gate, signals stopEvent_,
-      // and either joins cleanly or abandons live handles safely (Q5).
+      // Latch stopRequested_ first so a racing worker does not clobber the
+      // timeout stage/status, then teardown() closes the gate, signals
+      // stopEvent_, and either joins cleanly or abandons live handles safely (Q5).
+      stopRequested_.store(true, std::memory_order_release);
       (void)recordFail(StartStage::kActivateTimeout, kStatusActivateTimeout);
       teardown();
       return BackendStart::kDeviceError;
@@ -361,6 +361,14 @@ class LoopbackBackend final : public CaptureBackend {
                         snapSt != kS_Ok ? snapSt : kE_Fail);
     }
 
+    // This backend executes inside Electron's utilityProcess capture child
+    // (selfPid = audiocapChild), whose parent (hostRootPid) is Electron main.
+    // An exited launcher/updater only makes parent(hostRootPid) return
+    // kChainRoot, which chainClearOf(snap, hostRootPid, ...) admits. If
+    // lookupParent(selfPid) is not kFound, Electron main itself is gone or
+    // unknown; fail closed rather than falling back to selfPid-only, matching
+    // macOS tap_backend.mm + process_tree.h ("host unknown: capture nothing")
+    // so sibling Concord renderer/audio processes can never be captured.
     u32 hostRootPid = 0u;
     const ParentLookup hostRes = wasapi_.lookupParent(snap, selfPid, &hostRootPid);
     BackendStart verdict = BackendStart::kNoTarget;
@@ -399,8 +407,10 @@ class LoopbackBackend final : public CaptureBackend {
 
   /// Activates a fresh IAudioClient per rung across the 4 float32 48 kHz stereo
   /// rungs (Rung 0 = S2-measured Rung 1). On kOk, *outClient holds the
-  /// initialized IAudioClient and admittedChannels_ is set.
+  /// initialized IAudioClient.
   BackendStart activateAndInit(void** outClient) noexcept {
+    static_assert(kSampleRate == 48000u && kChannels == 2u,
+                  "Windows loopback rungs match QuantumPump's 48 kHz stereo float32 contract");
     *outClient = nullptr;
     const InitRung rungs[kInitLadderCount] = {
       {FormatEncoding::kFloat32Extensible, kSampleRate, kChannels, 0ull,      0ull},
@@ -459,22 +469,12 @@ class LoopbackBackend final : public CaptureBackend {
         return BackendStart::kDeviceError;
       }
 
-      const SourceFormat fmt = {
-        rungs[i].sampleRate, rungs[i].channelCount, true, true
-      };
-      if (!acceptsSourceFormat(fmt)) {
-        wasapi_.releaseAudioClient(client);
-        recordStageStatus(StartStage::kInitialize, kAudclntE_UnsupportedFormat);
-        return BackendStart::kUnsupportedFormat;
-      }
-
       const u32 initHr = wasapi_.initializeClient(client, rungs[i]);
       if (stopRequested_.load(std::memory_order_acquire)) {
         wasapi_.releaseAudioClient(client);
         return BackendStart::kDeviceError;
       }
       if (initHr == kS_Ok) {
-        admittedChannels_ = rungs[i].channelCount;
         *outClient = client;
         return BackendStart::kOk;
       }
@@ -515,7 +515,7 @@ class LoopbackBackend final : public CaptureBackend {
       if (chunk > static_cast<u32>(kFrameCount)) {
         chunk = static_cast<u32>(kFrameCount);
       }
-      (void)pump.submit(planes, admittedChannels_, true, chunk,
+      (void)pump.submit(planes, kChannels, true, chunk,
                         baseStampNs + framesToNs(done));
       done = done + chunk;
     }
@@ -563,7 +563,7 @@ class LoopbackBackend final : public CaptureBackend {
             (void)pump->submit(nullptr, 0u, true, 0u, stamp);
           } else {
             const u8* planes[1] = {data};
-            (void)pump->submit(planes, admittedChannels_, true, frames, stamp);
+            (void)pump->submit(planes, kChannels, true, frames, stamp);
           }
         }
         gate_.leave();
@@ -761,7 +761,6 @@ class LoopbackBackend final : public CaptureBackend {
   std::atomic<u32>        failStatus_;
   std::atomic<u8>         startResult_;
   u32                     targetPid_;
-  u16                     admittedChannels_;
   ThreadStartBlock        launch_;
 
   // JS-thread-only control state.

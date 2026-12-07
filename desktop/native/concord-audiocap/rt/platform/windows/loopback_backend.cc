@@ -461,40 +461,35 @@ struct MmcssApi {
   typedef HANDLE(WINAPI* SetFn)(LPCWSTR, LPDWORD);
   typedef BOOL(WINAPI* RevertFn)(HANDLE);
 
-  std::atomic<u32> state{0u};  // 0 = uninit, 1 = loading, 2 = ready
-  SetFn            setFn{nullptr};
-  RevertFn         revertFn{nullptr};
+  SetFn    setFn{nullptr};
+  RevertFn revertFn{nullptr};
 };
 
-MmcssApi& cachedMmcss() noexcept {
-  static MmcssApi api;
-  u32 expected = 0u;
-  if (api.state.compare_exchange_strong(
-          expected, 1u, std::memory_order_acq_rel, std::memory_order_acquire)) {
-    // LOAD_LIBRARY_SEARCH_SYSTEM32 prevents DLL search-order hijacking (CWE-427).
-    // The module remains loaded for process lifetime so function pointers stay valid.
-    HMODULE mod = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (mod != nullptr) {
-      const MmcssApi::SetFn setFn = reinterpret_cast<MmcssApi::SetFn>(
-          reinterpret_cast<void*>(GetProcAddress(mod, "AvSetMmThreadCharacteristicsW")));
-      const MmcssApi::RevertFn revertFn = reinterpret_cast<MmcssApi::RevertFn>(
-          reinterpret_cast<void*>(GetProcAddress(mod, "AvRevertMmThreadCharacteristics")));
-      if (setFn != nullptr && revertFn != nullptr) {
-        api.setFn    = setFn;
-        api.revertFn = revertFn;
-      }
-    }
-    api.state.store(2u, std::memory_order_release);
-  } else {
-    while (api.state.load(std::memory_order_acquire) != 2u) {
-      Sleep(0u);
+MmcssApi loadMmcss() noexcept {
+  MmcssApi api;
+  // LOAD_LIBRARY_SEARCH_SYSTEM32 prevents DLL search-order hijacking (CWE-427).
+  // The module remains loaded for process lifetime so function pointers stay valid.
+  HMODULE mod = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (mod != nullptr) {
+    const MmcssApi::SetFn setFn = reinterpret_cast<MmcssApi::SetFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "AvSetMmThreadCharacteristicsW")));
+    const MmcssApi::RevertFn revertFn = reinterpret_cast<MmcssApi::RevertFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "AvRevertMmThreadCharacteristics")));
+    if (setFn != nullptr && revertFn != nullptr) {
+      api.setFn    = setFn;
+      api.revertFn = revertFn;
     }
   }
   return api;
 }
 
+const MmcssApi& cachedMmcss() noexcept {
+  static const MmcssApi api = loadMmcss();
+  return api;
+}
+
 void* winEnterMmcss() noexcept {
-  MmcssApi& api = cachedMmcss();
+  const MmcssApi& api = cachedMmcss();
   if (api.setFn == nullptr) { return nullptr; }
   DWORD taskIndex = 0u;
   HANDLE h = api.setFn(L"Pro Audio", &taskIndex);
@@ -503,7 +498,7 @@ void* winEnterMmcss() noexcept {
 
 void winLeaveMmcss(void* mmcssHandle) noexcept {
   if (mmcssHandle == nullptr) { return; }
-  MmcssApi& api = cachedMmcss();
+  const MmcssApi& api = cachedMmcss();
   if (api.revertFn != nullptr) {
     (void)api.revertFn(static_cast<HANDLE>(mmcssHandle));
   }

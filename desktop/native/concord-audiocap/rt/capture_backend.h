@@ -13,7 +13,7 @@
 // macOS cannot -- CATapDescription takes an explicit process-object list, so
 // since #3394 PR 2 the macOS backend expands ONE owner into that list itself
 // (rt/process_tree.h). `allowDescendants` therefore means "the app's process
-// tree" (macOS today; the Windows backend, #3196, is not built), and
+// tree" (macOS Core Audio taps and Windows WASAPI ProcessLoopback), and
 // buildTarget admits it with exactly one PID. A
 // single-u32 field would force one of the two backends to reopen this contract,
 // and not reopening it is what the rollout ordering exists to protect.
