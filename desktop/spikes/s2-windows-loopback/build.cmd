@@ -18,7 +18,7 @@ if errorlevel 1 (
 )
 
 cl /nologo /EHsc /std:c++17 /W4 /O2 s2probe.cpp /Fe:s2probe.exe ^
-   /link ole32.lib mmdevapi.lib user32.lib
+   /link ole32.lib mmdevapi.lib user32.lib shell32.lib
 
 if errorlevel 1 (
   echo.
@@ -32,6 +32,7 @@ del /q s2probe.obj 2>nul
 echo.
 echo   Built s2probe.exe
 echo.
-echo   Next:  s2probe.exe --list
-echo          s2probe.exe --hwnd 0x00000000000A1B2C --seconds 8
+echo   Next:  s2probe.exe                (guided 6-app matrix -> writes s2-results\ bundle)
+echo          s2probe.exe --list         (non-interactive window list)
+echo          s2probe.exe --hwnd 0x... --seconds 8 --out-dir s2-results
 echo.

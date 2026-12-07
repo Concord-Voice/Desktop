@@ -1,33 +1,27 @@
 // S2 — Windows Application Loopback capture probe (ADR-0043 § Verification).
 //
-// STANDALONE. No Node, no Electron, no Concord code. Build it in a Visual Studio
-// Developer Command Prompt with build.cmd, run it against a real window on a real
-// Windows box, and read the numbers it prints. It exists to settle two questions
-// that documentation disagrees about and that would each invalidate ADR-0043's
-// design if answered the wrong way:
+// STANDALONE. No Node, no Electron, no Concord code. Cross-compiles statically on
+// macOS via MinGW-w64 (zero non-OS DLLs) or builds natively in a Visual Studio
+// Developer Command Prompt with build.cmd.
 //
-//   RISK 2 — is the PID that owns a window the PID that renders its audio?
-//            Modern apps render from a helper process. PROCESS_LOOPBACK_MODE_
-//            INCLUDE_TARGET_PROCESS_TREE is supposed to cover that. "Supposed to."
+// Double-click s2probe.exe (or run with no arguments / --matrix) for the guided
+// 6-app hardware matrix that writes a self-contained intake bundle under
+// s2-results\s2-<build>-<timestamp>\ (results.jsonl, summary.md, s2probe.log, wavs\).
 //
-//   RISK 3 — is build 20348 an SDK floor or a RUNTIME floor? If runtime, consumer
-//            Windows 10 22H2 (19045) gets nothing and that is a product decision.
+// THIS FILE DELIBERATELY DOES NOT INCLUDE <audioclientactivationparams.h> or <ksmedia.h>.
+// Activation structs and KSDATAFORMAT_SUBFORMAT_IEEE_FLOAT are declared locally so
+// the build machine's SDK version never gates a measurement about the target OS runtime.
 //
-// THIS FILE DELIBERATELY DOES NOT INCLUDE <audioclientactivationparams.h>.
-// That header ships in Windows SDK 10.0.20348.0 and later. Including it would make
-// the *build machine's SDK version* a gate on a measurement whose entire subject is
-// the *target machine's runtime*. So the three structures are declared locally,
-// byte-compatible with the SDK's, and the probe compiles against any SDK back to
-// ~10.0.17763 and finds out what the running OS actually does.
-//
-// JSF++ NOTE: this is a throwaway spike and lives OUTSIDE desktop/native/,
-// so internal-reference does not bind it. It uses <stdio.h> (AV 22
-// forbids it in rt/) precisely because printing is its whole job.
+// PRIVACY INVARIANT: Window titles are displayed on live stdout ONLY during window
+// selection (consoleOnlyPrintf) and are NEVER written to results.jsonl, summary.md,
+// or s2probe.log. Usernames, hostnames, and absolute user-profile paths are omitted
+// from structured files.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <mmreg.h>
 #include <objbase.h>
 #include <objidl.h>
 #include <propidl.h>
@@ -35,16 +29,31 @@
 #include <audioclient.h>
 #include <tlhelp32.h>
 #include <psapi.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
-#include <errno.h>
+#include <shellapi.h>
+#include <share.h>
+#include <io.h>
+
+#include <cctype>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <algorithm>
+#include <queue>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include "verdict.h"
+#include "report.h"
 
 // ---------------------------------------------------------------------------
-// Local declarations of the process-loopback activation ABI.
-// Mirrors <audioclientactivationparams.h> from SDK 10.0.20348.0. See the header
-// comment for why this is copied rather than included.
+// Local declarations of the process-loopback activation ABI and float32 GUID.
+// Mirrors <audioclientactivationparams.h> (SDK 10.0.20348.0) and <ksmedia.h>
+// without pulling either header into the build.
 // ---------------------------------------------------------------------------
 
 typedef enum PROCESS_LOOPBACK_MODE_LOCAL {
@@ -69,144 +78,544 @@ typedef struct AUDIOCLIENT_ACTIVATION_PARAMS_LOCAL {
     };
 } AUDIOCLIENT_ACTIVATION_PARAMS_LOCAL;
 
-// mmdeviceapi.h defines this only in newer SDKs.
 static const wchar_t* const kProcessLoopbackDeviceId = L"VAD\\Process_Loopback";
 
+// KSDATAFORMAT_SUBFORMAT_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
+static constexpr GUID kSubformatIeeeFloat = {
+    0x00000003u, 0x0000u, 0x0010u,
+    { 0x80u, 0x00u, 0x00u, 0xAAu, 0x00u, 0x38u, 0x9Bu, 0x71u }
+};
+static constexpr DWORD kSpeakerMaskStereo = 0x00000003u;  // FRONT_LEFT | FRONT_RIGHT
+static constexpr DWORD kSpeakerMaskMono   = 0x00000004u;  // FRONT_CENTER
+
+static_assert(sizeof(WAVEFORMATEX) == 18, "WAVEFORMATEX ABI packing mismatch");
+static_assert(sizeof(WAVEFORMATEXTENSIBLE) == 40, "WAVEFORMATEXTENSIBLE ABI packing mismatch");
+
 // ---------------------------------------------------------------------------
-// Small helpers
+// Logging & privacy-separated console output
 // ---------------------------------------------------------------------------
 
-static void utf8Print(const wchar_t* w) {
-    if (w == nullptr) { printf("(null)"); return; }
-    char buf[1024];
-    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)sizeof(buf), nullptr, nullptr);
-    if (n <= 0) { printf("(unprintable)"); return; }
-    printf("%s", buf);
+static FILE* g_logFile = nullptr;
+
+#if defined(__GNUC__) || defined(__clang__)
+#  define S2_PRINTF_ATTR(fmtIdx, argIdx) __attribute__((format(printf, fmtIdx, argIdx)))
+#else
+#  define S2_PRINTF_ATTR(fmtIdx, argIdx)
+#endif
+
+static std::string vformatString(const char* fmt, va_list ap) {
+    char stackBuf[2048];
+    va_list copy;
+    va_copy(copy, ap);
+    int n = std::vsnprintf(stackBuf, sizeof(stackBuf), fmt, ap);
+    if (n < 0) {
+        va_end(copy);
+        return std::string();
+    }
+    if (static_cast<size_t>(n) < sizeof(stackBuf)) {
+        va_end(copy);
+        return std::string(stackBuf, static_cast<size_t>(n));
+    }
+    std::string heap(static_cast<size_t>(n) + 1u, '\0');
+    std::vsnprintf(&heap[0], heap.size(), fmt, copy);
+    va_end(copy);
+    heap.resize(static_cast<size_t>(n));
+    return heap;
 }
 
-// The name of an HRESULT we care about, so a failure reads as a diagnosis rather
-// than a hex number the reader has to go look up.
+// Writes ONLY to stdout. Used for window titles in the interactive picker,
+// absolute on-disk paths (which contain usernames), and interactive prompts.
+static void S2_PRINTF_ATTR(1, 2) consoleOnlyPrintf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::string text = vformatString(fmt, ap);
+    va_end(ap);
+    if (!text.empty()) {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fflush(stdout);
+    }
+}
+
+// Writes to stdout AND tees to s2probe.log (when a bundle is open).
+// NEVER pass window titles, usernames, hostnames, or absolute user paths here.
+static void S2_PRINTF_ATTR(1, 2) logPrintf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::string text = vformatString(fmt, ap);
+    va_end(ap);
+    if (!text.empty()) {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fflush(stdout);
+        if (g_logFile != nullptr) {
+            std::fwrite(text.data(), 1, text.size(), g_logFile);
+            std::fflush(g_logFile);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 / UTF-16 & filesystem helpers (wide Win32 APIs throughout)
+// ---------------------------------------------------------------------------
+
+static std::string utf16ToUtf8(const wchar_t* w) {
+    if (w == nullptr || w[0] == L'\0') return std::string();
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return std::string();
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], n, nullptr, nullptr);
+    out.resize(static_cast<size_t>(n - 1));
+    return out;
+}
+
+static std::wstring utf8ToUtf16(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 1) return std::wstring();
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &out[0], n);
+    out.resize(static_cast<size_t>(n - 1));
+    return out;
+}
+
+static std::wstring getExeDir() {
+    std::wstring buf(512, L'\0');
+    for (;;) {
+        DWORD got = GetModuleFileNameW(nullptr, &buf[0], static_cast<DWORD>(buf.size()));
+        if (got == 0) return L".";
+        if (got < buf.size() - 1) {
+            buf.resize(got);
+            break;
+        }
+        if (buf.size() >= 32768u) return L".";
+        buf.resize(buf.size() * 2u);
+    }
+    size_t pos = buf.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) return L".";
+    return buf.substr(0, pos);
+}
+
+static std::wstring getEnvWide(const wchar_t* name) {
+    DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) return std::wstring();
+    std::wstring out(needed, L'\0');
+    DWORD got = GetEnvironmentVariableW(name, &out[0], needed);
+    if (got == 0 || got >= needed) return std::wstring();
+    out.resize(got);
+    return out;
+}
+
+static bool isDirectoryW(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static bool ensureDirRecursiveW(const std::wstring& dir) {
+    if (dir.empty()) return false;
+    std::wstring norm = dir;
+    for (wchar_t& ch : norm) {
+        if (ch == L'/') ch = L'\\';
+    }
+    while (norm.size() > 3u && norm.back() == L'\\') {
+        norm.pop_back();
+    }
+    if (isDirectoryW(norm)) return true;
+
+    size_t start = 0;
+    if (norm.size() >= 2u && norm[1] == L':') {
+        start = (norm.size() >= 3u && norm[2] == L'\\') ? 3u : 2u;
+    } else if (norm.size() >= 2u && norm[0] == L'\\' && norm[1] == L'\\') {
+        // UNC \\server\share\...
+        size_t s1 = norm.find(L'\\', 2u);
+        if (s1 == std::wstring::npos) return false;
+        size_t s2 = norm.find(L'\\', s1 + 1u);
+        if (s2 == std::wstring::npos) return isDirectoryW(norm);
+        start = s2 + 1u;
+    }
+
+    for (size_t i = start; i <= norm.size(); ++i) {
+        if (i == norm.size() || norm[i] == L'\\') {
+            std::wstring sub = norm.substr(0, i);
+            if (!sub.empty() && !isDirectoryW(sub)) {
+                if (!CreateDirectoryW(sub.c_str(), nullptr)) {
+                    DWORD err = GetLastError();
+                    if (err != ERROR_ALREADY_EXISTS || !isDirectoryW(sub)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return isDirectoryW(norm);
+}
+
+static std::string utcIsoNow() {
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02uZ",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return std::string(buf);
+}
+
+static std::string utcStampNow() {
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04u%02u%02u-%02u%02u%02u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return std::string(buf);
+}
+
+static std::string sanitizeFileToken(const std::string& s) {
+    std::string out;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '_' || c == '-') {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        } else if (c == ' ' || c == '.') {
+            out.push_back('-');
+        }
+    }
+    if (out.empty()) out = "custom";
+    if (out.size() > 32u) out.resize(32u);
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Bundle Writer (crash-safe results.jsonl, atomic summary.md, flushed log)
+// ---------------------------------------------------------------------------
+
+struct BundleWriter {
+    bool         active = false;
+    std::wstring bundleDir;
+    std::wstring wavsDir;
+    std::wstring jsonlPath;
+    std::wstring summaryPath;
+    std::wstring summaryTmpPath;
+    std::wstring logPath;
+    std::string  bundleName;
+
+    bool open(const std::wstring& explicitOutDir, DWORD osBuild) {
+        std::wstring baseDir;
+        if (!explicitOutDir.empty()) {
+            baseDir = explicitOutDir;
+            if (!ensureDirRecursiveW(baseDir)) {
+                consoleOnlyPrintf("FATAL: cannot create --out-dir (Win32 error %lu).\n",
+                                  static_cast<unsigned long>(GetLastError()));
+                return false;
+            }
+        } else {
+            baseDir = getExeDir() + L"\\s2-results";
+            if (!ensureDirRecursiveW(baseDir)) {
+                std::wstring profile = getEnvWide(L"USERPROFILE");
+                if (!profile.empty()) {
+                    std::wstring fallback = profile + L"\\Desktop\\s2-results";
+                    consoleOnlyPrintf("WARNING: directory next to s2probe.exe is not writable; "
+                                      "falling back to Desktop\\s2-results.\n");
+                    if (ensureDirRecursiveW(fallback)) {
+                        baseDir = fallback;
+                    } else {
+                        consoleOnlyPrintf("FATAL: cannot create results folder (Win32 error %lu).\n",
+                                          static_cast<unsigned long>(GetLastError()));
+                        return false;
+                    }
+                } else {
+                    consoleOnlyPrintf("FATAL: cannot create results folder (Win32 error %lu).\n",
+                                      static_cast<unsigned long>(GetLastError()));
+                    return false;
+                }
+            }
+        }
+
+        const std::string stamp = utcStampNow();
+        char baseNameBuf[64];
+        std::snprintf(baseNameBuf, sizeof(baseNameBuf), "s2-%lu-%s",
+                      static_cast<unsigned long>(osBuild), stamp.c_str());
+
+        bool created = false;
+        for (int suffix = 1; suffix <= 99; ++suffix) {
+            std::string candidate = (suffix == 1)
+                ? std::string(baseNameBuf)
+                : (std::string(baseNameBuf) + "-" + std::to_string(suffix));
+            std::wstring candW = baseDir + L"\\" + utf8ToUtf16(candidate);
+            if (CreateDirectoryW(candW.c_str(), nullptr)) {
+                bundleDir = candW;
+                bundleName = candidate;
+                created = true;
+                break;
+            }
+            DWORD err = GetLastError();
+            if (err != ERROR_ALREADY_EXISTS) {
+                consoleOnlyPrintf("FATAL: could not create bundle folder (Win32 error %lu).\n",
+                                  static_cast<unsigned long>(err));
+                return false;
+            }
+        }
+        if (!created) {
+            consoleOnlyPrintf("FATAL: could not allocate a unique bundle directory name.\n");
+            return false;
+        }
+
+        wavsDir = bundleDir + L"\\wavs";
+        if (!CreateDirectoryW(wavsDir.c_str(), nullptr)) {
+            consoleOnlyPrintf("FATAL: could not create wavs/ directory (Win32 error %lu).\n",
+                              static_cast<unsigned long>(GetLastError()));
+            return false;
+        }
+
+        jsonlPath      = bundleDir + L"\\results.jsonl";
+        summaryPath    = bundleDir + L"\\summary.md";
+        summaryTmpPath = bundleDir + L"\\summary.md.tmp";
+        logPath        = bundleDir + L"\\s2probe.log";
+
+        g_logFile = _wfsopen(logPath.c_str(), L"ab", _SH_DENYNO);
+        if (g_logFile == nullptr) {
+            consoleOnlyPrintf("WARNING: could not open s2probe.log for writing.\n");
+        }
+        active = true;
+        return true;
+    }
+
+    void close() {
+        if (g_logFile != nullptr) {
+            std::fflush(g_logFile);
+            std::fclose(g_logFile);
+            g_logFile = nullptr;
+        }
+        active = false;
+    }
+
+    bool appendJsonl(const std::string& line) const {
+        if (!active) return false;
+        FILE* f = _wfsopen(jsonlPath.c_str(), L"ab", _SH_DENYWR);
+        if (f == nullptr) {
+            logPrintf("  WARNING: failed to open results.jsonl for append.\n");
+            return false;
+        }
+        bool ok = (std::fwrite(line.data(), 1, line.size(), f) == line.size())
+               && (std::fwrite("\n", 1, 1, f) == 1u)
+               && (std::fflush(f) == 0);
+        bool closed = (std::fclose(f) == 0);
+        if (!ok || !closed) {
+            logPrintf("  WARNING: failed to write/flush results.jsonl.\n");
+            return false;
+        }
+        return true;
+    }
+
+    bool writeSummary(const std::string& md) const {
+        if (!active) return false;
+        FILE* f = _wfsopen(summaryTmpPath.c_str(), L"wb", _SH_DENYRW);
+        if (f == nullptr) {
+            logPrintf("  WARNING: failed to open summary.md.tmp for write.\n");
+            return false;
+        }
+        bool ok = (md.empty() || std::fwrite(md.data(), 1, md.size(), f) == md.size())
+               && (std::fflush(f) == 0);
+        bool closed = (std::fclose(f) == 0);
+        if (!ok || !closed) {
+            _wremove(summaryTmpPath.c_str());
+            logPrintf("  WARNING: failed to flush summary.md.tmp.\n");
+            return false;
+        }
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (MoveFileExW(summaryTmpPath.c_str(), summaryPath.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                return true;
+            }
+            Sleep(50);
+        }
+        logPrintf("  WARNING: could not atomically replace summary.md; latest draft kept in summary.md.tmp.\n");
+        return false;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Diagnostics & OS / Process helpers
+// ---------------------------------------------------------------------------
+
 static const char* hrName(HRESULT hr) {
     switch (hr) {
-        case S_OK:                              return "S_OK";
-        // E_INVALIDARG is 0x80070057, which is exactly
-        // HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER). Do not add that as a
-        // second case -- it is the same value and will not compile.
-        case E_INVALIDARG:                      return "E_INVALIDARG / ERROR_INVALID_PARAMETER";
-        case E_NOTIMPL:                         return "E_NOTIMPL";
-        case E_ACCESSDENIED:                    return "E_ACCESSDENIED";
-        case E_OUTOFMEMORY:                     return "E_OUTOFMEMORY";
-        case E_POINTER:                         return "E_POINTER";
-        case AUDCLNT_E_UNSUPPORTED_FORMAT:      return "AUDCLNT_E_UNSUPPORTED_FORMAT";
-        case AUDCLNT_E_DEVICE_INVALIDATED:      return "AUDCLNT_E_DEVICE_INVALIDATED";
-        case AUDCLNT_E_INVALID_DEVICE_PERIOD:   return "AUDCLNT_E_INVALID_DEVICE_PERIOD";
-        case AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED: return "AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED";
-        case AUDCLNT_E_ENDPOINT_CREATE_FAILED:  return "AUDCLNT_E_ENDPOINT_CREATE_FAILED";
-        case AUDCLNT_E_SERVICE_NOT_RUNNING:     return "AUDCLNT_E_SERVICE_NOT_RUNNING";
-        case AUDCLNT_E_NOT_INITIALIZED:         return "AUDCLNT_E_NOT_INITIALIZED";
-        case AUDCLNT_E_WRONG_ENDPOINT_TYPE:     return "AUDCLNT_E_WRONG_ENDPOINT_TYPE";
-        case AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED: return "AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED";
+        case S_OK:                                  return "S_OK";
+        // E_INVALIDARG (0x80070057) == HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER).
+        case E_INVALIDARG:                          return "E_INVALIDARG / ERROR_INVALID_PARAMETER";
+        case E_NOTIMPL:                             return "E_NOTIMPL";
+        case E_ACCESSDENIED:                        return "E_ACCESSDENIED";
+        case E_OUTOFMEMORY:                         return "E_OUTOFMEMORY";
+        case E_POINTER:                             return "E_POINTER";
+        case AUDCLNT_E_UNSUPPORTED_FORMAT:          return "AUDCLNT_E_UNSUPPORTED_FORMAT";
+        case AUDCLNT_E_DEVICE_INVALIDATED:          return "AUDCLNT_E_DEVICE_INVALIDATED";
+        case AUDCLNT_E_INVALID_DEVICE_PERIOD:       return "AUDCLNT_E_INVALID_DEVICE_PERIOD";
+        case AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED:     return "AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED";
+        case AUDCLNT_E_ENDPOINT_CREATE_FAILED:      return "AUDCLNT_E_ENDPOINT_CREATE_FAILED";
+        case AUDCLNT_E_SERVICE_NOT_RUNNING:         return "AUDCLNT_E_SERVICE_NOT_RUNNING";
+        case AUDCLNT_E_NOT_INITIALIZED:             return "AUDCLNT_E_NOT_INITIALIZED";
+        case AUDCLNT_E_WRONG_ENDPOINT_TYPE:         return "AUDCLNT_E_WRONG_ENDPOINT_TYPE";
+        case AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED:  return "AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED";
         case HRESULT_FROM_WIN32(ERROR_NOT_FOUND):   return "ERROR_NOT_FOUND";
         case HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED): return "ERROR_NOT_SUPPORTED";
         case HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): return "ERROR_FILE_NOT_FOUND";
-        default:                                return "(unrecognised)";
+        case HRESULT_FROM_WIN32(WAIT_TIMEOUT):      return "WAIT_TIMEOUT";
+        default:                                    return "(unrecognised)";
     }
 }
 
 static void reportHr(const char* what, HRESULT hr) {
-    printf("  %-42s hr=0x%08lX  %s\n", what, (unsigned long)hr, hrName(hr));
+    logPrintf("  %-42s hr=0x%08lX  %s\n", what,
+              static_cast<unsigned long>(static_cast<uint32_t>(hr)), hrName(hr));
 }
 
-// RtlGetVersion, not GetVersionEx. GetVersionEx reports 6.2 for an unmanifested
-// binary on every OS since Windows 8, which would make this probe report a
-// fabricated build number for the one question it exists to answer.
-static void printOsVersion(DWORD* outBuild) {
+// RtlGetVersion (NOT GetVersionEx, which lies and reports 6.2 on unmanifested binaries).
+static void queryOsVersion(DWORD* outMajor, DWORD* outMinor, DWORD* outBuild) {
     typedef LONG (WINAPI *RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
-    *outBuild = 0;
+    *outMajor = 0; *outMinor = 0; *outBuild = 0;
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-    if (nt == nullptr) { printf("OS build      : UNKNOWN (no ntdll)\n"); return; }
+    if (nt == nullptr) return;
     RtlGetVersionFn fn = reinterpret_cast<RtlGetVersionFn>(
         reinterpret_cast<void*>(GetProcAddress(nt, "RtlGetVersion")));
-    if (fn == nullptr) { printf("OS build      : UNKNOWN (no RtlGetVersion)\n"); return; }
+    if (fn == nullptr) return;
     RTL_OSVERSIONINFOW vi;
     ZeroMemory(&vi, sizeof(vi));
     vi.dwOSVersionInfoSize = sizeof(vi);
-    if (fn(&vi) != 0) { printf("OS build      : UNKNOWN (RtlGetVersion failed)\n"); return; }
+    if (fn(&vi) != 0) return;
+    *outMajor = vi.dwMajorVersion;
+    *outMinor = vi.dwMinorVersion;
     *outBuild = vi.dwBuildNumber;
-    printf("OS build      : %lu.%lu.%lu   <-- RISK 3: the API is documented at 20348\n",
-           (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion,
-           (unsigned long)vi.dwBuildNumber);
-    if (vi.dwBuildNumber < 20348) {
-        printf("                (BELOW the documented floor. If capture works anyway,\n"
-               "                 20348 is an SDK floor, not a runtime one. That is the\n"
-               "                 single most valuable thing this probe can discover.)\n");
+}
+
+static void logOsVersion(DWORD major, DWORD minor, DWORD build) {
+    if (build == 0) {
+        logPrintf("OS build      : UNKNOWN (RtlGetVersion unavailable)\n");
+        return;
+    }
+    logPrintf("OS build      : %lu.%lu.%lu   <-- RISK 3: documented floor is 20348\n",
+              static_cast<unsigned long>(major),
+              static_cast<unsigned long>(minor),
+              static_cast<unsigned long>(build));
+    if (build < 20348u) {
+        logPrintf("                (BELOW the documented floor. If capture reaches a conclusive\n"
+                  "                 verdict here, 20348 is an SDK floor rather than a runtime floor.)\n");
     }
 }
 
-static bool imageNameForPid(DWORD pid, wchar_t* out, DWORD cch) {
-    out[0] = L'\0';
+static bool imageNameForPid(DWORD pid, std::string* outLeaf) {
+    outLeaf->clear();
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (h == nullptr) return false;
-    DWORD n = cch;
-    BOOL ok = QueryFullProcessImageNameW(h, 0, out, &n);
+    wchar_t buf[1024];
+    DWORD n = static_cast<DWORD>(ARRAYSIZE(buf));
+    BOOL ok = QueryFullProcessImageNameW(h, 0, buf, &n);
     CloseHandle(h);
     if (!ok) return false;
-    // Keep only the leaf; the full path is noise in a table.
-    wchar_t* slash = wcsrchr(out, L'\\');
-    if (slash != nullptr) memmove(out, slash + 1, (wcslen(slash + 1) + 1) * sizeof(wchar_t));
+    const wchar_t* slash = std::wcsrchr(buf, L'\\');
+    *outLeaf = utf16ToUtf8(slash != nullptr ? slash + 1 : buf);
     return true;
 }
 
-// RISK 2 lives here. INCLUDE_TARGET_PROCESS_TREE captures the target and its
-// DESCENDANTS. If an app renders audio from a SIBLING or from a service (Chrome's
-// audio service is a child of the browser process; some apps use a system service
-// that is not), the tree will not contain it and the tap comes back silent.
-// Printing the tree makes that visible instead of leaving it to be inferred.
-static void printProcessTree(DWORD rootPid) {
+// Bounded BFS over a single Toolhelp snapshot (cap 64 descendants, visited-PID set)
+// so grandchildren (e.g. launcher -> engine -> audio helper) are recorded for Risk 2.
+static void collectDescendants(DWORD rootPid,
+                               std::vector<DescendantProc>* out,
+                               bool* truncated) {
+    out->clear();
+    *truncated = false;
+    static constexpr size_t kMaxDescendants = 64u;
+
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) { printf("  (process snapshot unavailable)\n"); return; }
+    if (snap == INVALID_HANDLE_VALUE) {
+        logPrintf("  (process snapshot unavailable)\n");
+        return;
+    }
+    struct ProcSnap { DWORD pid; DWORD parentPid; std::string image; };
+    std::vector<ProcSnap> all;
     PROCESSENTRY32W pe;
     pe.dwSize = sizeof(pe);
-    int found = 0;
     if (Process32FirstW(snap, &pe)) {
         do {
-            if (pe.th32ParentProcessID == rootPid) {
-                printf("    child pid=%-7lu  ", (unsigned long)pe.th32ProcessID);
-                utf8Print(pe.szExeFile);
-                printf("\n");
-                found++;
-            }
+            all.push_back({ pe.th32ProcessID, pe.th32ParentProcessID, utf16ToUtf8(pe.szExeFile) });
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
-    if (found == 0) printf("    (no direct children)\n");
+
+    std::unordered_set<DWORD> visited;
+    visited.insert(rootPid);
+    std::queue<std::pair<DWORD, uint32_t>> q;
+    q.push({ rootPid, 0u });
+
+    while (!q.empty()) {
+        auto cur = q.front();
+        q.pop();
+        for (const ProcSnap& p : all) {
+            if (p.parentPid != cur.first) continue;
+            if (visited.count(p.pid) != 0u) continue;
+            if (out->size() >= kMaxDescendants) {
+                *truncated = true;
+                return;
+            }
+            visited.insert(p.pid);
+            DescendantProc dp;
+            dp.pid       = static_cast<uint32_t>(p.pid);
+            dp.parentPid = static_cast<uint32_t>(p.parentPid);
+            dp.depth     = cur.second + 1u;
+            dp.image     = p.image;
+            out->push_back(dp);
+            q.push({ p.pid, dp.depth });
+        }
+    }
+}
+
+static void logProcessTree(const std::vector<DescendantProc>& descendants, bool truncated) {
+    if (descendants.empty()) {
+        logPrintf("    (no descendant processes)\n");
+        return;
+    }
+    for (const DescendantProc& d : descendants) {
+        logPrintf("    depth=%u  pid=%-7lu  parent=%-7lu  %s\n",
+                  static_cast<unsigned int>(d.depth),
+                  static_cast<unsigned long>(d.pid),
+                  static_cast<unsigned long>(d.parentPid),
+                  d.image.c_str());
+    }
+    if (truncated) {
+        logPrintf("    (descendant list truncated at %llu entries)\n",
+                  static_cast<unsigned long long>(descendants.size()));
+    }
 }
 
 // ---------------------------------------------------------------------------
-// --list : enumerate visible top-level windows so no second tool is needed
+// Visible top-level window enumeration (live console ONLY — never logged)
 // ---------------------------------------------------------------------------
 
-static BOOL CALLBACK enumProc(HWND hwnd, LPARAM) {
+struct WindowEntry {
+    HWND        hwnd;
+    DWORD       pid;
+    std::string image;
+    std::string title;  // Displayed in console picker ONLY; never written to disk.
+};
+
+static BOOL CALLBACK collectWindowProc(HWND hwnd, LPARAM lparam) {
+    auto* list = reinterpret_cast<std::vector<WindowEntry>*>(lparam);
     if (!IsWindowVisible(hwnd)) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
-    wchar_t title[256];
-    int len = GetWindowTextW(hwnd, title, 256);
+    wchar_t titleBuf[256];
+    int len = GetWindowTextW(hwnd, titleBuf, 256);
     if (len == 0) return TRUE;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    wchar_t image[MAX_PATH];
-    if (!imageNameForPid(pid, image, MAX_PATH)) wcscpy_s(image, MAX_PATH, L"(access denied)");
-    printf("  hwnd=0x%p  pid=%-7lu  ", (void*)hwnd, (unsigned long)pid);
-    utf8Print(image);
-    printf("  |  ");
-    utf8Print(title);
-    printf("\n");
+    if (pid == GetCurrentProcessId()) return TRUE;  // skip our own probe console
+    std::string image;
+    if (!imageNameForPid(pid, &image)) image = "(access denied)";
+    list->push_back({ hwnd, pid, image, utf16ToUtf8(titleBuf) });
     return TRUE;
 }
 
+static std::vector<WindowEntry> listVisibleWindows() {
+    std::vector<WindowEntry> list;
+    EnumWindows(collectWindowProc, reinterpret_cast<LPARAM>(&list));
+    return list;
+}
+
 // ---------------------------------------------------------------------------
-// Activation completion handler. Hand-rolled COM rather than WRL so the build is
-// one cl.exe invocation with no extra dependency.
+// Activation completion handler (hand-rolled COM, zero WRL dependency)
 // ---------------------------------------------------------------------------
 
 class ActivateHandler : public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
@@ -235,9 +644,8 @@ public:
     STDMETHODIMP_(ULONG) Release() override {
         LONG r = InterlockedDecrement(&refs_);
         if (r == 0) delete this;
-        return (ULONG)r;
+        return static_cast<ULONG>(r);
     }
-
     STDMETHODIMP ActivateCompleted(IActivateAudioInterfaceAsyncOperation*) override {
         SetEvent(done_);
         return S_OK;
@@ -249,70 +657,71 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// WAV
+// Universal 16-bit PCM WAV writer (wide path, full error checking)
 // ---------------------------------------------------------------------------
 
-static bool writeWav(const char* path, const unsigned char* pcm, size_t bytes,
-                     uint32_t rate, uint16_t channels, uint16_t bits) {
+static bool writeWavPcm16W(const std::wstring& path,
+                           const int16_t* pcm,
+                           size_t sampleCount,
+                           uint32_t rate,
+                           uint16_t channels) {
+    const size_t bytes = sampleCount * sizeof(int16_t);
+    if (bytes > static_cast<size_t>(UINT32_MAX - 36u)) return false;
+
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "wb") != 0 || f == nullptr) return false;
-    const uint32_t byteRate   = rate * channels * (bits / 8u);
-    const uint16_t blockAlign = (uint16_t)(channels * (bits / 8u));
-    const uint32_t dataSize   = (uint32_t)bytes;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || f == nullptr) return false;
+
+    const uint16_t bits       = 16u;
+    const uint16_t blockAlign = static_cast<uint16_t>(channels * 2u);
+    const uint32_t byteRate   = rate * blockAlign;
+    const uint32_t dataSize   = static_cast<uint32_t>(bytes);
     const uint32_t riffSize   = 36u + dataSize;
-    // EVERY write is checked, and so is the close. A full disk or a failing
-    // removable/network destination otherwise yields a truncated file that this
-    // function reports as written -- and an ambiguous EXCLUDE result is settled by
-    // LISTENING to that artifact, so a silently corrupt WAV is not a cosmetic
-    // failure here, it is a wrong answer. Found by Codex on PR #3154.
+    const uint32_t fmtSize    = 16u;
+    const uint16_t pcmTag     = 1u;
+
     bool ok = true;
-    ok = ok && (fwrite("RIFF", 1, 4, f) == 4);
-    ok = ok && (fwrite(&riffSize, 4, 1, f) == 1);
-    ok = ok && (fwrite("WAVEfmt ", 1, 8, f) == 8);
-    const uint32_t fmtSize = 16u; const uint16_t pcmTag = 1u;
-    ok = ok && (fwrite(&fmtSize, 4, 1, f) == 1);
-    ok = ok && (fwrite(&pcmTag, 2, 1, f) == 1);
-    ok = ok && (fwrite(&channels, 2, 1, f) == 1);
-    ok = ok && (fwrite(&rate, 4, 1, f) == 1);
-    ok = ok && (fwrite(&byteRate, 4, 1, f) == 1);
-    ok = ok && (fwrite(&blockAlign, 2, 1, f) == 1);
-    ok = ok && (fwrite(&bits, 2, 1, f) == 1);
-    ok = ok && (fwrite("data", 1, 4, f) == 4);
-    ok = ok && (fwrite(&dataSize, 4, 1, f) == 1);
-    ok = ok && (bytes == 0u || fwrite(pcm, 1, bytes, f) == bytes);
-    // fclose flushes; a write can fail HERE and nowhere earlier.
-    const bool closed = (fclose(f) == 0);
+    ok = ok && (std::fwrite("RIFF", 1, 4, f) == 4u);
+    ok = ok && (std::fwrite(&riffSize, 4, 1, f) == 1u);
+    ok = ok && (std::fwrite("WAVEfmt ", 1, 8, f) == 8u);
+    ok = ok && (std::fwrite(&fmtSize, 4, 1, f) == 1u);
+    ok = ok && (std::fwrite(&pcmTag, 2, 1, f) == 1u);
+    ok = ok && (std::fwrite(&channels, 2, 1, f) == 1u);
+    ok = ok && (std::fwrite(&rate, 4, 1, f) == 1u);
+    ok = ok && (std::fwrite(&byteRate, 4, 1, f) == 1u);
+    ok = ok && (std::fwrite(&blockAlign, 2, 1, f) == 1u);
+    ok = ok && (std::fwrite(&bits, 2, 1, f) == 1u);
+    ok = ok && (std::fwrite("data", 1, 4, f) == 4u);
+    ok = ok && (std::fwrite(&dataSize, 4, 1, f) == 1u);
+    ok = ok && (bytes == 0u || std::fwrite(pcm, 1, bytes, f) == bytes);
+
+    const bool closed = (std::fclose(f) == 0);
     if (!ok || !closed) {
-        // Do not leave a truncated file wearing the name of a good one.
-        remove(path);
+        _wremove(path.c_str());
         return false;
     }
     return true;
 }
 
 // ---------------------------------------------------------------------------
-// The capture itself
+// WASAPI Process Loopback activation + format ladder + capture
 // ---------------------------------------------------------------------------
 
-struct FormatCandidate { uint32_t rate; uint16_t channels; uint16_t bits; };
-struct TimingCandidate { REFERENCE_TIME buffer; REFERENCE_TIME periodicity; };
+struct FormatCandidate {
+    SampleFormat format;
+    uint32_t     rate;
+    uint16_t     channels;
+    uint16_t     bits;
+};
 
-// CaptureResult, PassOutcome, classify() and conclusive() live in verdict.h so
-// they can be executed by a native test — see that file's header comment.
-#include "verdict.h"
+struct TimingCandidate {
+    REFERENCE_TIME buffer;
+    REFERENCE_TIME periodicity;
+};
 
-
-// Activate a FRESH process-loopback IAudioClient. A fresh one per Initialize
-// attempt is deliberate: IAudioClient has no documented contract for retrying
-// Initialize with different parameters after a failure, so a poisoned client would
-// make the format ladder below report "no format works" -- an expensive and wrong
-// conclusion about the platform.
-// `verbose` gates the SUCCESS-path chatter only. A FAILURE always prints, whichever
-// attempt it is: the ladder re-activates per rung, and with failures gated on the
-// first attempt a retry that could not activate produced no output at all -- the run
-// simply ended. Found by Codex on PR #3154.
-static IAudioClient* activateLoopbackClient(DWORD pid, PROCESS_LOOPBACK_MODE_LOCAL mode,
-                                            bool verbose, HRESULT* outHr) {
+static IAudioClient* activateLoopbackClient(DWORD pid,
+                                            PROCESS_LOOPBACK_MODE_LOCAL mode,
+                                            bool verbose,
+                                            HRESULT* outHr) {
     *outHr = E_FAIL;
 
     AUDIOCLIENT_ACTIVATION_PARAMS_LOCAL params;
@@ -321,8 +730,7 @@ static IAudioClient* activateLoopbackClient(DWORD pid, PROCESS_LOOPBACK_MODE_LOC
     params.ProcessLoopbackParams.TargetProcessId     = pid;
     params.ProcessLoopbackParams.ProcessLoopbackMode = mode;
 
-    // Never PropVariantClear this one: pBlobData points at the stack struct above,
-    // which the PROPVARIANT does not own. Clearing it would free a stack address.
+    // Never PropVariantClear this one: pBlobData points at stack memory.
     PROPVARIANT pv;
     PropVariantInit(&pv);
     pv.vt             = VT_BLOB;
@@ -336,11 +744,10 @@ static IAudioClient* activateLoopbackClient(DWORD pid, PROCESS_LOOPBACK_MODE_LOC
                                              __uuidof(IAudioClient), &pv, handler, &op);
     if (verbose || FAILED(hr)) reportHr("ActivateAudioInterfaceAsync (dispatch)", hr);
     if (FAILED(hr)) { *outHr = hr; handler->Release(); return nullptr; }
+    if (op == nullptr) { *outHr = E_POINTER; handler->Release(); return nullptr; }
 
-    // The completion arrives on an MTA worker thread; this program has no message
-    // pump, which is why main() initialises COM as MTA. An STA would deadlock here.
     if (WaitForSingleObject(handler->event(), 5000) != WAIT_OBJECT_0) {
-        printf("  ActivateAudioInterfaceAsync never completed within 5s\n");
+        logPrintf("  ActivateAudioInterfaceAsync never completed within 5s\n");
         if (op != nullptr) op->Release();
         handler->Release();
         *outHr = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
@@ -356,9 +763,9 @@ static IAudioClient* activateLoopbackClient(DWORD pid, PROCESS_LOOPBACK_MODE_LOC
     }
     op->Release();
     handler->Release();
-    if (FAILED(getHr))     { *outHr = getHr;     return nullptr; }
-    if (FAILED(activateHr)){ *outHr = activateHr; return nullptr; }
-    if (punk == nullptr)   { *outHr = E_POINTER;  return nullptr; }
+    if (FAILED(getHr))      { *outHr = getHr;      return nullptr; }
+    if (FAILED(activateHr)) { *outHr = activateHr; return nullptr; }
+    if (punk == nullptr)    { *outHr = E_POINTER;  return nullptr; }
 
     IAudioClient* client = nullptr;
     hr = punk->QueryInterface(__uuidof(IAudioClient), reinterpret_cast<void**>(&client));
@@ -368,56 +775,33 @@ static IAudioClient* activateLoopbackClient(DWORD pid, PROCESS_LOOPBACK_MODE_LOC
     return SUCCEEDED(hr) ? client : nullptr;
 }
 
-static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mode,
-                                int seconds, const char* wavPath) {
+static CaptureResult runCapture(DWORD targetPid,
+                                PROCESS_LOOPBACK_MODE_LOCAL mode,
+                                int seconds,
+                                const std::wstring& wavPathW,
+                                const std::string& wavDisplayRel,
+                                std::vector<LadderAttempt>* outLadder) {
     CaptureResult res;
+    if (outLadder != nullptr) outLadder->clear();
 
-    // Remove the destination FIRST. A pass that fails before capture writes no file,
-    // so on a re-run with the same prefix and PID an EARLIER run's WAV would sit
-    // under this run's expected name while the program still says "listen to both
-    // WAVs" -- offering stale audio as evidence from a pass that produced none.
-    // Found by Codex on PR #3154.
-    if (wavPath != nullptr) {
-        // A pass that writes nothing must not leave the PREVIOUS run's audio sitting
-        // under this run's name, so the destination goes first.
-        //
-        // THE VERDICT IS ERRNO, NOT A SECOND PROBE. An earlier version confirmed
-        // survival by reopening the file, which fails for the single most likely
-        // cause of the removal failing: another process holding it WITHOUT read
-        // sharing. Both calls are denied, the flag stays clear, and the warning
-        // never fires in exactly the case it was written for -- the check needed the
-        // access that was being denied. Found by Codex on PR #3154.
-        //
-        // errno needs no further syscall, so nothing else can fail: ENOENT means
-        // there was nothing to delete, which is the ordinary case, and ANY other
-        // failure is treated as "it is still there". That is deliberately
-        // conservative -- a spurious caution costs the operator a glance, a missed
-        // one hands them a stale recording as evidence.
+    if (!wavPathW.empty()) {
         errno = 0;
-        if (remove(wavPath) != 0 && errno != ENOENT) {
-            res.staleWavPath = wavPath;
-            printf("  WARNING: could not delete %s (errno %d).\n"
-                   "           Assume it is STILL THERE and from an EARLIER RUN. If\n"
-                   "           this pass writes no audio, that file is not evidence.\n"
-                   "           Close any player holding it, clear the read-only flag,\n"
-                   "           and re-run before trusting it.\n",
-                   wavPath, errno);
+        if (_wremove(wavPathW.c_str()) != 0 && errno != ENOENT) {
+            res.staleWavPresent = true;
+            logPrintf("  WARNING: could not delete prior WAV %s (errno %d).\n"
+                      "           Assume it is STILL THERE from an earlier run.\n",
+                      wavDisplayRel.c_str(), errno);
         }
     }
 
-    // GetMixFormat is NOT supported on a process-loopback client, so the format has
-    // to be asserted rather than asked for -- and which formats and which
-    // buffer/periodicity pairs the engine accepts is itself an unknown the addon
-    // needs answered. Walk a ladder and report the HRESULT for every rung.
-    //
-    // {0, 0} leads because that is the documented shared-mode event-driven form
-    // (both durations zero, engine picks). The non-zero rungs follow because
-    // Microsoft's own ApplicationLoopback sample passes an explicit 20 ms buffer,
-    // and the two cannot both be the only correct answer.
+    // Probe 48 kHz stereo float32 FIRST (matching rt::acceptsSourceFormat for #74),
+    // then fall back to the original 16-bit PCM ladder.
     const FormatCandidate formats[] = {
-        { 48000u, 2u, 16u },
-        { 44100u, 2u, 16u },
-        { 48000u, 1u, 16u },
+        { SampleFormat::Float32Extensible, 48000u, 2u, 32u },
+        { SampleFormat::Float32,           48000u, 2u, 32u },
+        { SampleFormat::Pcm16,             48000u, 2u, 16u },
+        { SampleFormat::Pcm16,             44100u, 2u, 16u },
+        { SampleFormat::Pcm16,             48000u, 1u, 16u },
     };
     const TimingCandidate timings[] = {
         { 0,       0      },
@@ -435,52 +819,87 @@ static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mod
             IAudioClient* c = activateLoopbackClient(targetPid, mode, first, &hr);
             first = false;
             if (c == nullptr) {
-                // Activation, not format, is what failed. Retrying other formats
-                // would only reprint the same error. ladderComplete stays false, so
-                // classify() reports this as an activation failure rather than
-                // claiming every format was rejected on the strength of the rungs
-                // that happened to run before it.
                 res.lastHr = hr;
                 return res;
             }
             res.activated = true;
 
-            WAVEFORMATEX wf;
-            ZeroMemory(&wf, sizeof(wf));
-            wf.wFormatTag      = WAVE_FORMAT_PCM;
-            wf.nChannels       = formats[fi].channels;
-            wf.nSamplesPerSec  = formats[fi].rate;
-            wf.wBitsPerSample  = formats[fi].bits;
-            wf.nBlockAlign     = (WORD)(wf.nChannels * wf.wBitsPerSample / 8u);
-            wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
-            wf.cbSize          = 0;
+            WAVEFORMATEXTENSIBLE wfe;
+            ZeroMemory(&wfe, sizeof(wfe));
+            WAVEFORMATEX* wfPtr = &wfe.Format;
+            wfe.Format.nChannels       = formats[fi].channels;
+            wfe.Format.nSamplesPerSec  = formats[fi].rate;
+            wfe.Format.wBitsPerSample  = formats[fi].bits;
+            wfe.Format.nBlockAlign     = static_cast<WORD>(wfe.Format.nChannels * wfe.Format.wBitsPerSample / 8u);
+            wfe.Format.nAvgBytesPerSec = wfe.Format.nSamplesPerSec * wfe.Format.nBlockAlign;
+
+            if (formats[fi].format == SampleFormat::Float32Extensible) {
+                wfe.Format.wFormatTag           = WAVE_FORMAT_EXTENSIBLE;
+                wfe.Format.cbSize               = static_cast<WORD>(sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX));
+                wfe.Samples.wValidBitsPerSample = 32u;
+                wfe.dwChannelMask               = (formats[fi].channels == 1u) ? kSpeakerMaskMono : kSpeakerMaskStereo;
+                wfe.SubFormat                   = kSubformatIeeeFloat;
+            } else if (formats[fi].format == SampleFormat::Float32) {
+                wfe.Format.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+                wfe.Format.cbSize     = 0;
+            } else {
+                wfe.Format.wFormatTag = WAVE_FORMAT_PCM;
+                wfe.Format.cbSize     = 0;
+            }
 
             hr = c->Initialize(AUDCLNT_SHAREMODE_SHARED,
                                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                               timings[ti].buffer, timings[ti].periodicity, &wf, nullptr);
-            printf("  Initialize %5lu Hz %uch %ub  buf=%lld per=%lld  ->  hr=0x%08lX %s\n",
-                   (unsigned long)formats[fi].rate, formats[fi].channels, formats[fi].bits,
-                   (long long)timings[ti].buffer, (long long)timings[ti].periodicity,
-                   (unsigned long)hr, hrName(hr));
+                               timings[ti].buffer, timings[ti].periodicity, wfPtr, nullptr);
+            logPrintf("  Initialize %-18s %5lu Hz %uch %ub  buf=%lld per=%lld  ->  hr=0x%08lX %s\n",
+                      sampleFormatName(formats[fi].format),
+                      static_cast<unsigned long>(formats[fi].rate),
+                      static_cast<unsigned int>(formats[fi].channels),
+                      static_cast<unsigned int>(formats[fi].bits),
+                      static_cast<long long>(timings[ti].buffer),
+                      static_cast<long long>(timings[ti].periodicity),
+                      static_cast<unsigned long>(static_cast<uint32_t>(hr)),
+                      hrName(hr));
+
+            if (outLadder != nullptr) {
+                LadderAttempt att;
+                att.format    = formats[fi].format;
+                att.rate      = formats[fi].rate;
+                att.channels  = formats[fi].channels;
+                att.bits      = formats[fi].bits;
+                att.bufHns    = static_cast<int64_t>(timings[ti].buffer);
+                att.perHns    = static_cast<int64_t>(timings[ti].periodicity);
+                att.hr        = hr;
+                att.hrName    = hrName(hr);
+                att.succeeded = SUCCEEDED(hr);
+                outLadder->push_back(att);
+            }
 
             if (SUCCEEDED(hr)) {
-                client       = c;
-                res.rate     = formats[fi].rate;
-                res.channels = formats[fi].channels;
-                res.bits     = formats[fi].bits;
+                client             = c;
+                res.sampleFormat   = formats[fi].format;
+                res.rate           = formats[fi].rate;
+                res.channels       = formats[fi].channels;
+                res.bits           = formats[fi].bits;
+                res.acceptedBufHns = static_cast<int64_t>(timings[ti].buffer);
+                res.acceptedPerHns = static_cast<int64_t>(timings[ti].periodicity);
             } else {
                 c->Release();
             }
         }
     }
 
-    // Falling out of both loops means every rung was tried.
     res.ladderComplete = true;
     res.lastHr = hr;
     if (client == nullptr) return res;
     res.initialized = true;
 
     HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (evt == nullptr) {
+        res.lastHr = HRESULT_FROM_WIN32(GetLastError());
+        reportHr("CreateEventW", res.lastHr);
+        client->Release();
+        return res;
+    }
     hr = client->SetEventHandle(evt);
     reportHr("SetEventHandle", hr);
     if (FAILED(hr)) { res.lastHr = hr; CloseHandle(evt); client->Release(); return res; }
@@ -496,23 +915,25 @@ static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mod
         res.lastHr = hr; capture->Release(); CloseHandle(evt); client->Release(); return res;
     }
 
-    res.framesExpected = (uint64_t)res.rate * (uint64_t)seconds;
-    const size_t   cap = (size_t)res.rate * res.channels * (res.bits / 8u) * (size_t)(seconds + 1);
-    unsigned char* pcm = (unsigned char*)malloc(cap);
-    size_t         used = 0;
+    // Single 16-bit PCM capture buffer: float32 packets are converted on the fly so peak
+    // RAM is halved and written WAVs play universally on Windows Media Player / QuickTime.
+    res.framesExpected       = static_cast<uint64_t>(res.rate) * static_cast<uint64_t>(seconds);
+    const size_t capSamples  = static_cast<size_t>(res.rate) * res.channels * static_cast<size_t>(seconds + 1);
+    const size_t capBytes    = capSamples * sizeof(int16_t);
+    int16_t*     pcm         = static_cast<int16_t*>(std::malloc(capBytes));
+    size_t       usedSamples = 0;
 
-    // Latched on the first packet actually handed back by GetBuffer, NOT on the
-    // first loop iteration -- the loop can spin on WaitForSingleObject timeouts
-    // and on zero-length packets before any data arrives.
     bool sawFirstPacket = false;
+    const bool isFloat  = (res.sampleFormat == SampleFormat::Float32
+                        || res.sampleFormat == SampleFormat::Float32Extensible);
 
-    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)seconds * 1000ull;
-    while (GetTickCount64() < deadline) {
-        if (WaitForSingleObject(evt, 500) != WAIT_OBJECT_0) continue;
+    const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000ull;
+    for (;;) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(500ull, deadline - now));
+        if (WaitForSingleObject(evt, waitMs) != WAIT_OBJECT_0) continue;
 
-        // GetNextPacketSize drives the loop rather than interpreting GetBuffer's
-        // AUDCLNT_S_BUFFER_EMPTY, which is a SUCCESS code and therefore easy to
-        // mishandle as data. This is the documented shape.
         UINT32 packet = 0;
         hr = capture->GetNextPacketSize(&packet);
         if (FAILED(hr)) { res.captureError = hr; break; }
@@ -525,40 +946,37 @@ static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mod
 
             res.framesSeen += frames;
             if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) {
-                // The first packet is recorded, not counted. Start() is a stream
-                // state transition and the first packet has no predecessor to be
-                // correlated with, so the flag here may mean nothing at all --
-                // and counting it would make every silent pass Discontinuous,
-                // which is exactly the verdict this probe needs to be able to
-                // reach. See CaptureResult::firstPacketDiscontinuity.
                 if (sawFirstPacket) { res.discontinuities += 1u; }
                 else                { res.firstPacketDiscontinuity = true; }
             }
             sawFirstPacket = true;
-            const bool silentFlag = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-            if (silentFlag) {
-                res.framesSilentFlag += frames;
-            } else if (res.bits == 16u && data != nullptr) {
+
+            const bool   silentFlag = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+            const size_t nSamples   = static_cast<size_t>(frames) * res.channels;
+
+            if (silentFlag || data == nullptr) {
+                if (silentFlag) res.framesSilentFlag += frames;
+                if (pcm != nullptr && usedSamples < capSamples) {
+                    const size_t toZero = std::min(nSamples, capSamples - usedSamples);
+                    std::memset(pcm + usedSamples, 0, toZero * sizeof(int16_t));
+                    usedSamples += toZero;
+                }
+            } else if (isFloat) {
+                accumulateFloat32Samples(reinterpret_cast<const float*>(data),
+                                         nSamples, pcm, capSamples, &usedSamples, &res);
+            } else {
                 const int16_t* s = reinterpret_cast<const int16_t*>(data);
-                const size_t   n = (size_t)frames * res.channels;
-                for (size_t i = 0; i < n; ++i) {
-                    const int32_t a = s[i] < 0 ? -(int32_t)s[i] : (int32_t)s[i];
+                for (size_t i = 0; i < nSamples; ++i) {
+                    const int32_t a = s[i] < 0 ? -static_cast<int32_t>(s[i]) : static_cast<int32_t>(s[i]);
                     if (a > res.peakAbs) res.peakAbs = a;
+                }
+                if (pcm != nullptr && usedSamples < capSamples) {
+                    const size_t toCopy = std::min(nSamples, capSamples - usedSamples);
+                    std::memcpy(pcm + usedSamples, s, toCopy * sizeof(int16_t));
+                    usedSamples += toCopy;
                 }
             }
 
-            const size_t bytes = (size_t)frames * res.channels * (res.bits / 8u);
-            if (pcm != nullptr && used + bytes <= cap) {
-                if (silentFlag || data == nullptr) memset(pcm + used, 0, bytes);
-                else                               memcpy(pcm + used, data, bytes);
-                used += bytes;
-            }
-
-            // ReleaseBuffer can fail on an invalidated device, and a failure on the
-            // LAST packet before the deadline may never be surfaced by another
-            // GetNextPacketSize -- so discarding it lets a shortened stream be
-            // marked captured and classified as conclusive. Found by Codex on
-            // PR #3154.
             const HRESULT relHr = capture->ReleaseBuffer(frames);
             if (FAILED(relHr)) { res.captureError = relHr; break; }
             hr = capture->GetNextPacketSize(&packet);
@@ -570,29 +988,23 @@ static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mod
     client->Stop();
     res.captured = true;
 
-    if (wavPath == nullptr) {
-        // Nothing was asked for.
+    if (wavPathW.empty()) {
+        // No WAV requested.
     } else if (pcm == nullptr) {
-        // This was previously SILENT: the allocation failed, no file was written,
-        // and the pass still went on to classify and be listened for.
-        printf("  NO WAV: could not allocate %zu bytes for the capture buffer.\n"
-               "          The sample counters below are still valid, but there is no\n"
-               "          recording to listen to.\n", cap);
-    } else if (used == 0u) {
-        printf("  NO WAV: this pass captured no audio, so nothing was written.\n");
-    } else if (writeWav(wavPath, pcm, used, res.rate, res.channels, res.bits)) {
-        res.wavWritten = true;
-        // The file at this path is now THIS run's. Whatever happened to its
-        // predecessor stopped mattering the moment we overwrote it -- leaving the
-        // flag set would have the report warn that a complete, current recording is
-        // prior-run evidence, which is the original defect pointing the wrong way.
-        // Found by CodeRabbit on PR #3154.
-        res.staleWavPath = nullptr;
-        printf("  wrote %s (%zu bytes PCM)\n", wavPath, used);
+        logPrintf("  NO WAV: could not allocate %llu bytes for capture buffer.\n",
+                  static_cast<unsigned long long>(capBytes));
+    } else if (usedSamples == 0u) {
+        logPrintf("  NO WAV: this pass captured no audio, so nothing was written.\n");
+    } else if (writeWavPcm16W(wavPathW, pcm, usedSamples, res.rate, res.channels)) {
+        res.wavWritten      = true;
+        res.staleWavPresent = false;
+        logPrintf("  wrote %s (%llu bytes 16-bit PCM)\n",
+                  wavDisplayRel.c_str(),
+                  static_cast<unsigned long long>(usedSamples * sizeof(int16_t)));
     } else {
-        printf("  NO WAV: FAILED to write %s — the partial file was removed.\n", wavPath);
+        logPrintf("  NO WAV: FAILED to write %s — partial file removed.\n", wavDisplayRel.c_str());
     }
-    free(pcm);
+    std::free(pcm);
 
     capture->Release();
     CloseHandle(evt);
@@ -600,369 +1012,726 @@ static CaptureResult runCapture(DWORD targetPid, PROCESS_LOOPBACK_MODE_LOCAL mod
     return res;
 }
 
-static void summarise(const char* label, const CaptureResult& r) {
-    printf("\n  [%s]\n", label);
-    printf("    activated        : %s\n", r.activated   ? "yes" : "NO");
-    printf("    initialized      : %s", r.initialized ? "yes" : "NO");
-    if (r.initialized) printf("  (%lu Hz, %u ch, %u bit)", (unsigned long)r.rate, r.channels, r.bits);
-    printf("\n");
-    printf("    frames captured  : %llu\n", (unsigned long long)r.framesSeen);
-    printf("    frames flagged silent by the engine : %llu\n",
-           (unsigned long long)r.framesSilentFlag);
-    printf("    packets flagged DISCONTINUOUS       : %llu%s\n",
-           (unsigned long long)r.discontinuities,
-           r.discontinuities > 0u ? "  (excludes the first packet)" : "");
-    // Shown, but deliberately NOT added to the count above and NOT part of any
-    // verdict. Start() is a stream state transition, so the flag on the very first
-    // packet may carry no information at all; suppressing it entirely would hide
-    // that from the operator, and counting it would make every silent pass
-    // inconclusive. See CaptureResult::firstPacketDiscontinuity.
+// ---------------------------------------------------------------------------
+// Console/log summaries (shared with verdict.h / report.h)
+// ---------------------------------------------------------------------------
+
+static void summarisePass(const char* label, const CaptureResult& r) {
+    logPrintf("\n  [%s]\n", label);
+    logPrintf("    activated        : %s\n", r.activated ? "yes" : "NO");
+    logPrintf("    initialized      : %s", r.initialized ? "yes" : "NO");
+    if (r.initialized) {
+        logPrintf("  (%s, %lu Hz, %u ch, %u bit, buf=%lld per=%lld, rtFloat32=%s)",
+                  sampleFormatName(r.sampleFormat),
+                  static_cast<unsigned long>(r.rate),
+                  static_cast<unsigned int>(r.channels),
+                  static_cast<unsigned int>(r.bits),
+                  static_cast<long long>(r.acceptedBufHns),
+                  static_cast<long long>(r.acceptedPerHns),
+                  isRtFormatCompatible(r) ? "YES" : "no");
+    }
+    logPrintf("\n");
+    logPrintf("    frames captured  : %llu\n", static_cast<unsigned long long>(r.framesSeen));
+    logPrintf("    frames silentflg : %llu\n", static_cast<unsigned long long>(r.framesSilentFlag));
+    logPrintf("    discontinuities  : %llu%s\n",
+              static_cast<unsigned long long>(r.discontinuities),
+              r.discontinuities > 0u ? "  (excludes first packet)" : "");
     if (r.firstPacketDiscontinuity) {
-        printf("    first packet also carried DATA_DISCONTINUITY — expected after\n"
-               "      Start() and NOT counted above, so it does not affect the verdict\n");
+        logPrintf("    first packet carried DATA_DISCONTINUITY (expected after Start(); not counted)\n");
     }
     if (r.framesExpected > 0u) {
-        printf("    coverage                            : %llu of ~%llu frames (%.0f%%)\n",
-               (unsigned long long)r.framesSeen, (unsigned long long)r.framesExpected,
-               100.0 * (double)r.framesSeen / (double)r.framesExpected);
+        logPrintf("    coverage         : %llu of ~%llu frames (%.0f%%)\n",
+                  static_cast<unsigned long long>(r.framesSeen),
+                  static_cast<unsigned long long>(r.framesExpected),
+                  100.0 * static_cast<double>(r.framesSeen) / static_cast<double>(r.framesExpected));
     }
-    printf("    peak |sample|    : %ld  (of 32767)\n", (long)r.peakAbs);
+    if (r.sampleFormat == SampleFormat::Float32 || r.sampleFormat == SampleFormat::Float32Extensible) {
+        logPrintf("    peak |sample|    : %ld / 32767  (peakFloat=%s, nonFinite=%llu)\n",
+                  static_cast<long>(r.peakAbs),
+                  formatFiniteFloat(static_cast<double>(r.peakFloat)).c_str(),
+                  static_cast<unsigned long long>(r.nonFiniteSamples));
+    } else {
+        logPrintf("    peak |sample|    : %ld / 32767\n", static_cast<long>(r.peakAbs));
+    }
 
-    switch (classify(r)) {
+    const PassOutcome o = classify(r);
+    switch (o) {
         case PassOutcome::ActivationFailed:
-            printf("    VERDICT          : ACTIVATION FAILED (hr=0x%08lX %s)\n"
-                   "                       No process-loopback client could be opened. If this\n"
-                   "                       machine's build is >= 20348 the OS floor is NOT the\n"
-                   "                       cause and the hr above is.\n",
-                   (unsigned long)r.lastHr, hrName(r.lastHr));
+            logPrintf("    VERDICT          : ACTIVATION FAILED (hr=0x%08lX %s)\n",
+                      static_cast<unsigned long>(static_cast<uint32_t>(r.lastHr)), hrName(r.lastHr));
             break;
         case PassOutcome::InitializeFailed:
-            printf("    VERDICT          : INITIALIZE FAILED (hr=0x%08lX %s)\n"
-                   "                       Activation succeeded and EVERY rung of the format\n"
-                   "                       ladder was rejected. This says nothing about the\n"
-                   "                       target's audio; it says the engine accepted none of\n"
-                   "                       the formats tried. Report the ladder above verbatim.\n",
-                   (unsigned long)r.lastHr, hrName(r.lastHr));
+            logPrintf("    VERDICT          : INITIALIZE FAILED (hr=0x%08lX %s) — every ladder rung rejected\n",
+                      static_cast<unsigned long>(static_cast<uint32_t>(r.lastHr)), hrName(r.lastHr));
             break;
         case PassOutcome::SetupFailed:
-            printf("    VERDICT          : CAPTURE SETUP FAILED (hr=0x%08lX %s)\n"
-                   "                       A format was accepted, but SetEventHandle,\n"
-                   "                       GetService or Start did not take, so the stream\n"
-                   "                       NEVER RAN. Not silence, and not a format problem\n"
-                   "                       either -- the hr above is the whole diagnosis.\n",
-                   (unsigned long)r.lastHr, hrName(r.lastHr));
+            logPrintf("    VERDICT          : CAPTURE SETUP FAILED (hr=0x%08lX %s)\n",
+                      static_cast<unsigned long>(static_cast<uint32_t>(r.lastHr)), hrName(r.lastHr));
             break;
         case PassOutcome::CaptureError:
-            printf("    VERDICT          : CAPTURE FAILED MID-STREAM (hr=0x%08lX %s)\n"
-                   "                       The stream started and then a read failed, so this\n"
-                   "                       pass is INCOMPLETE. Its silence is not evidence of\n"
-                   "                       anything. Re-run it.\n",
-                   (unsigned long)r.captureError, hrName(r.captureError));
+            logPrintf("    VERDICT          : CAPTURE FAILED MID-STREAM (hr=0x%08lX %s)\n",
+                      static_cast<unsigned long>(static_cast<uint32_t>(r.captureError)), hrName(r.captureError));
             break;
         case PassOutcome::NoData:
-            printf("    VERDICT          : NO DATA — the stream started and not one packet\n"
-                   "                       ever arrived. This is NOT silence: nothing was\n"
-                   "                       captured to be silent. Re-run it; if it repeats,\n"
-                   "                       record it as a finding with the Initialize rung\n"
-                   "                       that was accepted above.\n");
+            logPrintf("    VERDICT          : NO DATA — stream started, zero packets arrived\n");
             break;
         case PassOutcome::Truncated:
-            printf("    VERDICT          : TRUNCATED — the stream delivered %llu of the\n"
-                   "                       ~%llu frames the %d-second request implies, then\n"
-                   "                       stopped signalling. A fraction of a capture is\n"
-                   "                       not a capture: it cannot settle the app matrix\n"
-                   "                       or the Windows floor. Re-run. If it repeats,\n"
-                   "                       that is a finding about how the engine paces a\n"
-                   "                       silent target — report it.\n",
-                   (unsigned long long)r.framesSeen, (unsigned long long)r.framesExpected,
-                   (int)(r.framesExpected / (r.rate ? r.rate : 1u)));
+            logPrintf("    VERDICT          : TRUNCATED — delivered <50%% of requested frames\n");
+            break;
+        case PassOutcome::CorruptSamples:
+            logPrintf("    VERDICT          : CORRUPT SAMPLES — %llu non-finite float32 samples, zero finite audio\n",
+                      static_cast<unsigned long long>(r.nonFiniteSamples));
             break;
         case PassOutcome::Discontinuous:
-            printf("    VERDICT          : INCONCLUSIVE — %llu packet(s) arrived flagged\n"
-                   "                       DATA_DISCONTINUITY, meaning frames were LOST, and\n"
-                   "                       what did arrive was silent. The target's audible\n"
-                   "                       interval may have been in the gap. Re-run it.\n",
-                   (unsigned long long)r.discontinuities);
+            logPrintf("    VERDICT          : INCONCLUSIVE — %llu mid-stream DATA_DISCONTINUITY packet(s), remainder silent\n",
+                      static_cast<unsigned long long>(r.discontinuities));
             break;
         case PassOutcome::Silent:
-            printf("    VERDICT          : LIVE BUT SILENT — the stream exists and delivered\n"
-                   "                       %llu frames, and every sample is zero. This is the\n"
-                   "                       failure shape ADR-0043 D7 found on macOS. Compare\n"
-                   "                       against the control pass before concluding anything.\n",
-                   (unsigned long long)r.framesSeen);
+            logPrintf("    VERDICT          : LIVE BUT SILENT (%llu finite zero frames)\n",
+                      static_cast<unsigned long long>(r.framesSeen));
             break;
         case PassOutcome::Audio:
-            printf("    VERDICT          : AUDIO PRESENT\n");
+            logPrintf("    VERDICT          : AUDIO PRESENT\n");
             break;
+    }
+}
+
+static void summarisePair(PairVerdict pv,
+                          const CaptureResult& inc,
+                          const CaptureResult& exc,
+                          DWORD build) {
+    logPrintf("\n  PAIR VERDICT: %s\n", pairVerdictName(pv));
+    switch (pv) {
+        case PairVerdict::NoVerdictInclude:
+            logPrintf("    Include pass was not conclusive on build %lu. Do not read as silence.\n",
+                      static_cast<unsigned long>(build));
+            break;
+        case PairVerdict::NoVerdictExclude:
+            logPrintf("    Exclude control pass was not conclusive; pair cannot be read.\n");
+            break;
+        case PairVerdict::WorksConditional:
+            logPrintf("    Include carried audio and exclude control was silent on build %lu.\n"
+                      "    Confirm target kept playing throughout the ENTIRE exclude pass.\n",
+                      static_cast<unsigned long>(build));
+            break;
+        case PairVerdict::Risk2Suspected:
+            logPrintf("    Include was silent while exclude carried audio.\n"
+                      "    Listen to the exclude WAV to check whether it is the target app or unrelated sound.\n");
+            break;
+        case PairVerdict::AmbiguousBothSilent:
+            logPrintf("    Both passes were silent. Either nothing was playing, or include is live-but-silent.\n");
+            break;
+        case PairVerdict::NotNarrowingOrContaminated:
+            logPrintf("    Both passes carried audio. Listen to the exclude WAV to distinguish system-mix vs background noise.\n");
+            break;
+    }
+    if (inc.staleWavPresent || exc.staleWavPresent) {
+        logPrintf("    CAUTION: a prior WAV could not be deleted before capture; do not trust stale audio.\n");
     }
 }
 
 // ---------------------------------------------------------------------------
+// Interactive input helpers
+// ---------------------------------------------------------------------------
 
-static void usage(void) {
-    printf(
+static bool readPromptLine(std::string* out) {
+    out->clear();
+    char chunk[256];
+    bool gotAny = false;
+    while (std::fgets(chunk, sizeof(chunk), stdin) != nullptr) {
+        gotAny = true;
+        size_t len = std::strlen(chunk);
+        bool hasNl = (len > 0u && chunk[len - 1u] == '\n');
+        if (out->size() < 256u) {
+            size_t take = std::min(len, 256u - out->size());
+            out->append(chunk, take);
+        }
+        if (hasNl) break;
+    }
+    if (!gotAny) return false;
+    while (!out->empty() && (out->back() == '\n' || out->back() == '\r'
+                             || out->back() == ' ' || out->back() == '\t')) {
+        out->pop_back();
+    }
+    size_t lead = 0;
+    while (lead < out->size() && (out->at(lead) == ' ' || out->at(lead) == '\t')) {
+        ++lead;
+    }
+    if (lead > 0u) out->erase(0, lead);
+    return true;
+}
+
+static bool parseStrictUint(const std::string& s, unsigned long* outVal) {
+    if (s.empty()) return false;
+    for (unsigned char c : s) {
+        if (!std::isdigit(c)) return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    unsigned long v = std::strtoul(s.c_str(), &end, 10);
+    if (errno != 0 || end == nullptr || *end != '\0') return false;
+    *outVal = v;
+    return true;
+}
+
+static bool shouldPauseBeforeExit(bool matrixMode) {
+    if (!_isatty(_fileno(stdin))) return false;
+    DWORD mode = 0;
+    if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode)) return false;
+    if (matrixMode) return true;
+    DWORD pids[2] = { 0, 0 };
+    DWORD count = GetConsoleProcessList(pids, 2);
+    return count == 1u;
+}
+
+static void pauseIfInteractive(bool matrixMode) {
+    if (!shouldPauseBeforeExit(matrixMode)) return;
+    consoleOnlyPrintf("\nPress Enter to close...");
+    std::string dummy;
+    readPromptLine(&dummy);
+}
+
+static char promptChoice(const char* question, const char* validLower, char defaultChar) {
+    for (;;) {
+        consoleOnlyPrintf("%s ", question);
+        std::string line;
+        if (!readPromptLine(&line)) return defaultChar;
+        if (line.empty() && defaultChar != '\0') return defaultChar;
+        if (line.size() == 1u) {
+            char c = static_cast<char>(std::tolower(static_cast<unsigned char>(line[0])));
+            if (std::strchr(validLower, c) != nullptr) return c;
+        }
+        consoleOnlyPrintf("  Please enter one of [%s].\n", validLower);
+    }
+}
+
+static OperatorCheck runOperatorCheck(PairVerdict pv,
+                                      const CaptureResult& exc,
+                                      const std::wstring& incWavFull,
+                                      const std::wstring& excWavFull) {
+    OperatorCheck chk;
+    consoleOnlyPrintf("\n  WAV files for ear check:\n");
+    if (!incWavFull.empty()) consoleOnlyPrintf("    include: %s\n", utf16ToUtf8(incWavFull.c_str()).c_str());
+    if (!excWavFull.empty()) consoleOnlyPrintf("    exclude: %s\n", utf16ToUtf8(excWavFull.c_str()).c_str());
+
+    if (pv == PairVerdict::WorksConditional) {
+        char c = promptChoice(
+            "\n  Was the target app STILL playing audio throughout the ENTIRE exclude pass? [y/n/u]:",
+            "ynu", 'u');
+        chk.targetStillPlayingInExclude = (c == 'y') ? "yes" : (c == 'n' ? "no" : "unsure");
+    } else if (pv == PairVerdict::AmbiguousBothSilent) {
+        char c = promptChoice(
+            "\n  Was the target app audible to your ears while this ran? [y/n/u]:",
+            "ynu", 'u');
+        chk.targetAudibleDuringRun = (c == 'y') ? "yes" : (c == 'n' ? "no" : "unsure");
+    } else if ((pv == PairVerdict::Risk2Suspected || pv == PairVerdict::NotNarrowingOrContaminated)
+               && exc.wavWritten) {
+        char c = promptChoice(
+            "\n  Listen to the EXCLUDE WAV above. Did it contain the target app's audio? [y/n/u/s(kip)]:",
+            "ynus", 'u');
+        chk.excludeWavHeardTarget = (c == 'y') ? "yes"
+                                  : (c == 'n' ? "no" : (c == 's' ? "skipped" : "unsure"));
+    }
+
+    consoleOnlyPrintf("  Optional 1-line note saved to report (Enter to skip): ");
+    std::string note;
+    if (readPromptLine(&note)) {
+        chk.notes = note;
+    }
+    return chk;
+}
+
+// ---------------------------------------------------------------------------
+// Single target execution (shared by --matrix and CLI --hwnd/--pid)
+// ---------------------------------------------------------------------------
+
+static AppRunRecord executeTargetRun(const std::string& slot,
+                                     uint32_t runIndex,
+                                     HWND hwnd,
+                                     DWORD pid,
+                                     int seconds,
+                                     DWORD build,
+                                     const BundleWriter* bundle,
+                                     const std::string& legacyPrefix) {
+    AppRunRecord rec;
+    rec.slot         = slot;
+    rec.runIndex     = runIndex;
+    rec.timestampUtc = utcIsoNow();
+    rec.hwnd         = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
+    rec.pid          = static_cast<uint32_t>(pid);
+    rec.seconds      = seconds;
+
+    logPrintf("\n=====================================================================\n");
+    logPrintf("SLOT: %s (run #%lu)  |  target pid %lu\n",
+              slot.c_str(), static_cast<unsigned long>(runIndex), static_cast<unsigned long>(pid));
+    logPrintf("=====================================================================\n");
+
+    if (imageNameForPid(pid, &rec.image)) {
+        logPrintf("Target image  : %s\n", rec.image.c_str());
+    } else {
+        rec.imageAccessDenied = true;
+        rec.image = "(access denied)";
+        logPrintf("Target image  : (could not open process — elevated? try an admin prompt)\n");
+    }
+
+    logPrintf("Descendant process tree (BFS cap 64):\n");
+    collectDescendants(pid, &rec.descendants, &rec.processTreeTruncated);
+    logProcessTree(rec.descendants, rec.processTreeTruncated);
+
+    std::wstring wavIncFull;
+    std::wstring wavExcFull;
+    if (bundle != nullptr && bundle->active) {
+        const std::string tok = sanitizeFileToken(slot);
+        char relInc[160];
+        char relExc[160];
+        std::snprintf(relInc, sizeof(relInc), "wavs/%s-run%lu-include-pid%lu.wav",
+                      tok.c_str(), static_cast<unsigned long>(runIndex), static_cast<unsigned long>(pid));
+        std::snprintf(relExc, sizeof(relExc), "wavs/%s-run%lu-exclude-pid%lu.wav",
+                      tok.c_str(), static_cast<unsigned long>(runIndex), static_cast<unsigned long>(pid));
+        rec.incWavRelPath = relInc;
+        rec.excWavRelPath = relExc;
+        wavIncFull = bundle->bundleDir + L"\\" + utf8ToUtf16(relInc);
+        wavExcFull = bundle->bundleDir + L"\\" + utf8ToUtf16(relExc);
+        std::replace(wavIncFull.begin(), wavIncFull.end(), L'/', L'\\');
+        std::replace(wavExcFull.begin(), wavExcFull.end(), L'/', L'\\');
+    } else {
+        char relInc[256];
+        char relExc[256];
+        std::snprintf(relInc, sizeof(relInc), "%s-include-pid%lu.wav",
+                      legacyPrefix.c_str(), static_cast<unsigned long>(pid));
+        std::snprintf(relExc, sizeof(relExc), "%s-exclude-pid%lu.wav",
+                      legacyPrefix.c_str(), static_cast<unsigned long>(pid));
+        rec.incWavRelPath = relInc;
+        rec.excWavRelPath = relExc;
+        wavIncFull = utf8ToUtf16(relInc);
+        wavExcFull = utf8ToUtf16(relExc);
+    }
+
+    logPrintf("\n--- RUN 1 of 2: INCLUDE_TARGET_PROCESS_TREE (%d s) ---\n", seconds);
+    rec.inc = runCapture(pid, PLM_INCLUDE_TARGET_PROCESS_TREE, seconds,
+                         wavIncFull, rec.incWavRelPath, &rec.incLadder);
+    rec.incLastHrName       = hrName(rec.inc.lastHr);
+    rec.incCaptureErrorName = hrName(rec.inc.captureError);
+
+    logPrintf("\n--- RUN 2 of 2: EXCLUDE_TARGET_PROCESS_TREE (%d s) — positive control ---\n", seconds);
+    rec.exc = runCapture(pid, PLM_EXCLUDE_TARGET_PROCESS_TREE, seconds,
+                         wavExcFull, rec.excWavRelPath, &rec.excLadder);
+    rec.excLastHrName       = hrName(rec.exc.lastHr);
+    rec.excCaptureErrorName = hrName(rec.exc.captureError);
+
+    rec.incOutcome  = classify(rec.inc);
+    rec.excOutcome  = classify(rec.exc);
+    rec.pairVerdict = classifyPair(rec.incOutcome, rec.excOutcome);
+
+    summarisePass("include target process tree", rec.inc);
+    summarisePass("exclude target process tree (control)", rec.exc);
+    summarisePair(rec.pairVerdict, rec.inc, rec.exc, build);
+    return rec;
+}
+
+// ---------------------------------------------------------------------------
+// Guided interactive --matrix mode
+// ---------------------------------------------------------------------------
+
+struct MatrixSlot {
+    const char* id;
+    const char* prompt;
+};
+
+static const MatrixSlot kCanonicalSlots[] = {
+    { "chrome",   "Chrome (e.g. a YouTube tab playing continuous audio)" },
+    { "electron", "An Electron app (e.g. VS Code, Discord, Slack, or Concord playing audio)" },
+    { "spotify",  "Spotify desktop (playing a track)" },
+    { "vlc",      "VLC media player (playing a video or audio file)" },
+    { "game_3d",  "A 3D game (in-game audio or menu music)" },
+    { "java",     "A Java app (e.g. Minecraft or another JVM app playing audio)" },
+};
+
+static int runMatrixInteractive(const SessionMeta& meta,
+                                BundleWriter* bundle,
+                                DWORD build,
+                                int seconds) {
+    std::vector<AppRunRecord>      runs;
+    std::vector<SlotSkippedRecord> skips;
+
+    bundle->appendJsonl(formatSessionStartJsonl(meta));
+    bundle->writeSummary(formatSummaryMarkdown(meta, runs, skips));
+
+    consoleOnlyPrintf("\nOutput bundle directory:\n  %s\n",
+                      utf16ToUtf8(bundle->bundleDir.c_str()).c_str());
+    consoleOnlyPrintf("Results flush after EVERY app, so closing early keeps all completed runs.\n");
+    consoleOnlyPrintf("Privacy: window titles are shown ONLY here and never written to disk.\n");
+
+    auto runOneSlot = [&](const std::string& slotId, const std::string& description) -> bool {
+        uint32_t runIndex = 1u;
+        for (const AppRunRecord& prev : runs) {
+            if (prev.slot == slotId && prev.runIndex >= runIndex) {
+                runIndex = prev.runIndex + 1u;
+            }
+        }
+
+        for (;;) {
+            consoleOnlyPrintf("\n---------------------------------------------------------------------\n");
+            consoleOnlyPrintf("NEXT SLOT: [%s] — %s\n", slotId.c_str(), description.c_str());
+            consoleOnlyPrintf("---------------------------------------------------------------------\n");
+
+            HWND  pickedHwnd = nullptr;
+            DWORD pickedPid  = 0;
+
+            for (;;) {
+                std::vector<WindowEntry> wins = listVisibleWindows();
+                consoleOnlyPrintf("\nVisible windows (titles shown live only, never logged):\n");
+                for (size_t i = 0; i < wins.size(); ++i) {
+                    consoleOnlyPrintf("  [%2llu] %-24s (pid %-6lu) | %s\n",
+                                      static_cast<unsigned long long>(i + 1u),
+                                      wins[i].image.c_str(),
+                                      static_cast<unsigned long>(wins[i].pid),
+                                      wins[i].title.c_str());
+                }
+                consoleOnlyPrintf("\nEnter window #, [R]efresh, [M]anual PID, [S]kip slot, or [Q]uit: ");
+                std::string ans;
+                if (!readPromptLine(&ans)) return false;
+                if (ans.empty()) continue;
+
+                if (ans.size() == 1u) {
+                    char c = static_cast<char>(std::tolower(static_cast<unsigned char>(ans[0])));
+                    if (c == 'r') continue;
+                    if (c == 'q') return false;
+                    if (c == 's') {
+                        consoleOnlyPrintf("  Optional skip reason (e.g. 'not installed', Enter to skip): ");
+                        std::string reason;
+                        readPromptLine(&reason);
+                        SlotSkippedRecord sk;
+                        sk.slot         = slotId;
+                        sk.timestampUtc = utcIsoNow();
+                        sk.reason       = reason.empty() ? "operator_skipped" : reason;
+                        skips.push_back(sk);
+                        bundle->appendJsonl(formatSlotSkippedJsonl(sk));
+                        bundle->writeSummary(formatSummaryMarkdown(meta, runs, skips));
+                        logPrintf("Slot [%s] skipped.\n", slotId.c_str());
+                        return true;
+                    }
+                    if (c == 'm') {
+                        consoleOnlyPrintf("  Enter target PID (decimal): ");
+                        std::string pidStr;
+                        if (!readPromptLine(&pidStr)) return false;
+                        unsigned long parsedPid = 0;
+                        if (!parseStrictUint(pidStr, &parsedPid) || parsedPid == 0u) {
+                            consoleOnlyPrintf("  Invalid PID.\n");
+                            continue;
+                        }
+                        pickedHwnd = nullptr;
+                        pickedPid  = static_cast<DWORD>(parsedPid);
+                        break;
+                    }
+                }
+
+                unsigned long choice = 0;
+                if (!parseStrictUint(ans, &choice) || choice < 1u || choice > wins.size()) {
+                    consoleOnlyPrintf("  Invalid selection. Choose 1..%llu, r, m, s, or q.\n",
+                                      static_cast<unsigned long long>(wins.size()));
+                    continue;
+                }
+                const WindowEntry& w = wins[choice - 1u];
+                // Re-validate window/PID immediately to close window-to-PID TOCTOU.
+                DWORD livePid = 0;
+                if (!IsWindow(w.hwnd)) {
+                    consoleOnlyPrintf("  That window closed before capture started; refreshing list.\n");
+                    continue;
+                }
+                GetWindowThreadProcessId(w.hwnd, &livePid);
+                if (livePid == 0 || livePid != w.pid) {
+                    consoleOnlyPrintf("  That window's PID changed (%lu -> %lu); refreshing list.\n",
+                                      static_cast<unsigned long>(w.pid),
+                                      static_cast<unsigned long>(livePid));
+                    continue;
+                }
+                pickedHwnd = w.hwnd;
+                pickedPid  = livePid;
+                break;
+            }
+
+            consoleOnlyPrintf("\nMake sure the target app is playing continuous audio, then press Enter to capture (%ds include + %ds exclude)...",
+                              seconds, seconds);
+            std::string go;
+            if (!readPromptLine(&go)) return false;
+
+            if (pickedHwnd != nullptr) {
+                DWORD livePid = 0;
+                if (!IsWindow(pickedHwnd)) {
+                    consoleOnlyPrintf("  That window closed while waiting to start; re-picking.\n");
+                    continue;
+                }
+                GetWindowThreadProcessId(pickedHwnd, &livePid);
+                if (livePid == 0 || livePid != pickedPid) {
+                    consoleOnlyPrintf("  That window's PID changed (%lu -> %lu) while waiting; re-picking.\n",
+                                      static_cast<unsigned long>(pickedPid),
+                                      static_cast<unsigned long>(livePid));
+                    continue;
+                }
+            }
+
+            AppRunRecord rec = executeTargetRun(slotId, runIndex, pickedHwnd, pickedPid,
+                                                seconds, build, bundle, "");
+
+            std::wstring incFull = rec.inc.wavWritten
+                ? (bundle->bundleDir + L"\\" + utf8ToUtf16(rec.incWavRelPath)) : std::wstring();
+            std::wstring excFull = rec.exc.wavWritten
+                ? (bundle->bundleDir + L"\\" + utf8ToUtf16(rec.excWavRelPath)) : std::wstring();
+            std::replace(incFull.begin(), incFull.end(), L'/', L'\\');
+            std::replace(excFull.begin(), excFull.end(), L'/', L'\\');
+
+            rec.operatorCheck = runOperatorCheck(rec.pairVerdict, rec.exc, incFull, excFull);
+            runs.push_back(rec);
+            bundle->appendJsonl(formatAppRunJsonl(rec));
+            bundle->writeSummary(formatSummaryMarkdown(meta, runs, skips));
+
+            char next = promptChoice("\n[N]ext slot (default) / [T]ry this slot again / [Q]uit:", "ntq", 'n');
+            if (next == 't') {
+                ++runIndex;
+                continue;
+            }
+            if (next == 'q') return false;
+            return true;
+        }
+    };
+
+    bool keepGoing = true;
+    for (size_t i = 0; i < ARRAYSIZE(kCanonicalSlots) && keepGoing; ++i) {
+        keepGoing = runOneSlot(kCanonicalSlots[i].id, kCanonicalSlots[i].prompt);
+    }
+
+    while (keepGoing) {
+        char more = promptChoice("\nAll canonical slots visited. [F]inish (default) or [A]dd custom/follow-up run?",
+                                 "fa", 'f');
+        if (more != 'a') break;
+        consoleOnlyPrintf("  Enter short label for this run (e.g. 'chrome-helper', 'game-pid'): ");
+        std::string label;
+        if (!readPromptLine(&label)) break;
+        std::string clean = sanitizeFileToken(label);
+        keepGoing = runOneSlot(clean, "Custom / follow-up run");
+    }
+
+    bundle->appendJsonl(formatSessionEndJsonl(meta, runs.size(), skips.size(), utcIsoNow()));
+    bundle->writeSummary(formatSummaryMarkdown(meta, runs, skips));
+
+    consoleOnlyPrintf("\n=====================================================================\n");
+    consoleOnlyPrintf("DONE — %llu measured run(s), %llu skipped slot(s)\n",
+                      static_cast<unsigned long long>(runs.size()),
+                      static_cast<unsigned long long>(skips.size()));
+    consoleOnlyPrintf("Bundle folder:\n  %s\n", utf16ToUtf8(bundle->bundleDir.c_str()).c_str());
+    consoleOnlyPrintf("Copy these 3 files back to macOS for intake:\n");
+    consoleOnlyPrintf("  - results.jsonl\n  - summary.md\n  - s2probe.log\n");
+    consoleOnlyPrintf("=====================================================================\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Usage & main
+// ---------------------------------------------------------------------------
+
+static void usage() {
+    consoleOnlyPrintf(
       "S2 Windows Application Loopback probe (ADR-0043)\n"
+      "\n"
+      "  s2probe                          (or double-click s2probe.exe)\n"
+      "  s2probe --matrix [--seconds N] [--out-dir DIR]\n"
+      "        Guided 6-app hardware matrix with numbered window picker.\n"
+      "        Writes self-contained intake bundle under s2-results\\s2-<build>-<timestamp>\\.\n"
       "\n"
       "  s2probe --list\n"
       "        Enumerate visible top-level windows: HWND, PID, image, title.\n"
       "\n"
-      "  s2probe --hwnd <0xHANDLE|decimal> [--seconds N] [--out PREFIX]\n"
-      "  s2probe --pid  <PID>              [--seconds N] [--out PREFIX]\n"
-      "        Resolve the target, print its process tree, then capture TWICE:\n"
-      "        once INCLUDE_TARGET_PROCESS_TREE and once EXCLUDE_TARGET_PROCESS_TREE.\n"
-      "\n"
-      "  The exclude run is a POSITIVE CONTROL and is not optional. Silence from an\n"
-      "  include-mode tap does not prove the tap works -- the app may simply not have\n"
-      "  been playing. Read the pair:\n"
-      "\n"
-      "     include audio,  exclude silent  -> WORKS, but only if the target kept\n"
-      "                                        playing: the passes run BACK TO BACK,\n"
-      "                                        so a track ending in between gives the\n"
-      "                                        same pair from a whole-system tap.\n"
-      "     include silent, exclude audio   -> RISK 2 SUSPECTED, not confirmed. The\n"
-      "                                        control only proves SOMETHING outside\n"
-      "                                        the tree made sound -- a notification\n"
-      "                                        looks identical. Listen to the WAV.\n"
-      "     include silent, exclude silent  -> AMBIGUOUS. Either nothing was playing,\n"
-      "                                        OR the include tap is live-but-silent\n"
-      "                                        and nothing else made a sound. Was the\n"
-      "                                        target audible? If yes, that is the\n"
-      "                                        finding S2 exists to catch, NOT an\n"
-      "                                        invalid run.\n"
-      "     include audio,  exclude audio   -> not narrowing, OR unrelated audio\n"
-      "                                        contaminated the control. Listen to tell.\n"
-      "\n"
-      "  A CAPTURE CAN YIELD NO USABLE AUDIO FOR SEVEN REASONS AND ONLY ONE IS\n"
-      "  SILENCE. Activation failure,\n"
-      "  an exhausted format ladder, a capture that never started, a stream that\n"
-      "  delivered only a sliver, a mid-stream read\n"
-      "  failure, a stream that never\n"
-      "  delivered a packet, and a stream that LOST frames each get their own\n"
-      "  verdict plus the responsible HRESULT, and the pair comparison refuses to\n"
-      "  run. Every one of them yields zero frames or zero peak, byte-identical to\n"
-      "  a working tap on a quiet app -- reading any as silence is what blames the\n"
-      "  process tree for a capture that produced nothing.\n"
+      "  s2probe --hwnd <0xHANDLE|decimal> [--seconds N] [--out PREFIX] [--out-dir DIR] [--slot NAME]\n"
+      "  s2probe --pid  <PID>              [--seconds N] [--out PREFIX] [--out-dir DIR] [--slot NAME]\n"
+      "        Run a single non-interactive INCLUDE + EXCLUDE capture pair.\n"
+      "        Pass --out-dir DIR to write a full JSONL/summary/log/wavs bundle.\n"
       "\n"
       "  Defaults: --seconds 8, --out s2\n");
 }
 
-int main(int argc, char** argv) {
+int main() {
     SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
 
-    if (argc < 2) { usage(); return 2; }
+    int argc = 0;
+    LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argvW == nullptr) {
+        consoleOnlyPrintf("FATAL: CommandLineToArgvW failed.\n");
+        return 1;
+    }
 
-    bool     listMode = false;
-    HWND     hwnd     = nullptr;
-    DWORD    pid      = 0;
-    int      seconds  = 8;
-    const char* prefix = "s2";
+    bool         matrixMode = (argc <= 1);
+    bool         listMode   = false;
+    bool         helpMode   = false;
+    HWND         hwnd       = nullptr;
+    DWORD        pid        = 0;
+    int          seconds    = 8;
+    std::string  prefix     = "s2";
+    std::string  slotName   = "single";
+    std::wstring outDirW;
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--list") == 0) {
+        std::string arg = utf16ToUtf8(argvW[i]);
+        if (arg == "--help" || arg == "-h") {
+            helpMode = true;
+        } else if (arg == "--matrix") {
+            matrixMode = true;
+        } else if (arg == "--list") {
             listMode = true;
-        } else if (strcmp(argv[i], "--hwnd") == 0 && i + 1 < argc) {
-            hwnd = (HWND)(uintptr_t)_strtoui64(argv[++i], nullptr, 0);
-        } else if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
-            pid = (DWORD)strtoul(argv[++i], nullptr, 0);
-        } else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
-            seconds = atoi(argv[++i]);
+        } else if (arg == "--hwnd" && i + 1 < argc) {
+            std::string v = utf16ToUtf8(argvW[++i]);
+            hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(_strtoui64(v.c_str(), nullptr, 0)));
+        } else if (arg == "--pid" && i + 1 < argc) {
+            std::string v = utf16ToUtf8(argvW[++i]);
+            pid = static_cast<DWORD>(std::strtoul(v.c_str(), nullptr, 0));
+        } else if (arg == "--seconds" && i + 1 < argc) {
+            std::string v = utf16ToUtf8(argvW[++i]);
+            seconds = std::atoi(v.c_str());
             if (seconds < 1)  seconds = 1;
             if (seconds > 60) seconds = 60;
-        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
-            prefix = argv[++i];
+        } else if (arg == "--out" && i + 1 < argc) {
+            prefix = utf16ToUtf8(argvW[++i]);
+        } else if (arg == "--out-dir" && i + 1 < argc) {
+            outDirW = argvW[++i];
+        } else if (arg == "--slot" && i + 1 < argc) {
+            slotName = sanitizeFileToken(utf16ToUtf8(argvW[++i]));
         } else {
-            printf("unrecognised argument: %s\n\n", argv[i]);
+            consoleOnlyPrintf("unrecognised argument: %s\n\n", arg.c_str());
             usage();
+            LocalFree(argvW);
             return 2;
         }
     }
+    LocalFree(argvW);
 
-    printf("=====================================================================\n");
-    printf("S2 probe — Windows Application Loopback (ADR-0043 risks 2 and 3)\n");
-    printf("=====================================================================\n");
-    DWORD build = 0;
-    printOsVersion(&build);
+    if (helpMode) {
+        usage();
+        return 0;
+    }
 
-    // MTA. ActivateAudioInterfaceAsync delivers its completion on a worker thread
-    // and this program has no message pump, so an STA would deadlock the wait.
+    DWORD osMajor = 0, osMinor = 0, osBuild = 0;
+    queryOsVersion(&osMajor, &osMinor, &osBuild);
+
+    // MTA required so ActivateAudioInterfaceAsync completion delivers cleanly.
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(hr)) { reportHr("CoInitializeEx(MTA)", hr); return 1; }
+    if (FAILED(hr)) {
+        reportHr("CoInitializeEx(MTA)", hr);
+        pauseIfInteractive(matrixMode);
+        return 1;
+    }
 
     if (listMode) {
-        printf("\nVisible top-level windows:\n");
-        EnumWindows(enumProc, 0);
+        consoleOnlyPrintf("OS build: %lu.%lu.%lu\n\nVisible top-level windows:\n",
+                          static_cast<unsigned long>(osMajor),
+                          static_cast<unsigned long>(osMinor),
+                          static_cast<unsigned long>(osBuild));
+        std::vector<WindowEntry> wins = listVisibleWindows();
+        for (const WindowEntry& w : wins) {
+            consoleOnlyPrintf("  hwnd=0x%p  pid=%-7lu  %s  |  %s\n",
+                              reinterpret_cast<void*>(w.hwnd),
+                              static_cast<unsigned long>(w.pid),
+                              w.image.c_str(),
+                              w.title.c_str());
+        }
         CoUninitialize();
         return 0;
     }
 
+    if (matrixMode) {
+        BundleWriter bundle;
+        if (!bundle.open(outDirW, osBuild)) {
+            CoUninitialize();
+            pauseIfInteractive(true);
+            return 1;
+        }
+        logPrintf("=====================================================================\n");
+        logPrintf("S2 probe — Windows Application Loopback (ADR-0043 risks 2 and 3)\n");
+        logPrintf("=====================================================================\n");
+        logOsVersion(osMajor, osMinor, osBuild);
+
+        SessionMeta meta;
+        meta.schemaVersion  = 1;
+        meta.osMajor        = static_cast<uint32_t>(osMajor);
+        meta.osMinor        = static_cast<uint32_t>(osMinor);
+        meta.osBuild        = static_cast<uint32_t>(osBuild);
+        meta.arch           = "x64";
+        meta.mode           = "matrix";
+        meta.startedUtc     = utcIsoNow();
+        meta.defaultSeconds = seconds;
+        meta.bundleName     = bundle.bundleName;
+
+        int rc = runMatrixInteractive(meta, &bundle, osBuild, seconds);
+        bundle.close();
+        CoUninitialize();
+        pauseIfInteractive(true);
+        return rc;
+    }
+
+    // Single non-interactive run (--hwnd or --pid)
     if (hwnd != nullptr) {
         if (!IsWindow(hwnd)) {
-            printf("\nHWND 0x%p is not a live window. Re-run --list.\n", (void*)hwnd);
+            consoleOnlyPrintf("\nHWND 0x%p is not a live window. Re-run --list.\n",
+                              reinterpret_cast<void*>(hwnd));
             CoUninitialize();
             return 1;
         }
         DWORD owner = 0;
         GetWindowThreadProcessId(hwnd, &owner);
+        if (owner == 0) {
+            consoleOnlyPrintf("\nHWND 0x%p closed before PID could be resolved. Re-run --list.\n",
+                              reinterpret_cast<void*>(hwnd));
+            CoUninitialize();
+            return 1;
+        }
         pid = owner;
-        printf("\nTarget from HWND 0x%p  ->  pid %lu\n", (void*)hwnd, (unsigned long)pid);
     } else if (pid == 0) {
-        printf("\nGive --hwnd or --pid (or --list).\n");
+        consoleOnlyPrintf("\nGive --hwnd, --pid, --list, or --matrix.\n");
         CoUninitialize();
         return 2;
-    } else {
-        printf("\nTarget pid %lu\n", (unsigned long)pid);
     }
 
-    wchar_t image[MAX_PATH];
-    if (imageNameForPid(pid, image, MAX_PATH)) {
-        printf("Target image  : ");
-        utf8Print(image);
-        printf("\n");
-    } else {
-        printf("Target image  : (could not open process — elevated? try an admin prompt)\n");
+    BundleWriter bundle;
+    const bool useBundle = !outDirW.empty();
+    if (useBundle && !bundle.open(outDirW, osBuild)) {
+        CoUninitialize();
+        return 1;
     }
 
-    printf("Process tree (INCLUDE_TARGET_PROCESS_TREE reaches these and their descendants):\n");
-    printProcessTree(pid);
+    logPrintf("=====================================================================\n");
+    logPrintf("S2 probe — Windows Application Loopback (ADR-0043 risks 2 and 3)\n");
+    logPrintf("=====================================================================\n");
+    logOsVersion(osMajor, osMinor, osBuild);
 
-    char wavInc[512];
-    char wavExc[512];
-    sprintf_s(wavInc, sizeof(wavInc), "%s-include-pid%lu.wav", prefix, (unsigned long)pid);
-    sprintf_s(wavExc, sizeof(wavExc), "%s-exclude-pid%lu.wav", prefix, (unsigned long)pid);
+    SessionMeta meta;
+    meta.schemaVersion  = 1;
+    meta.osMajor        = static_cast<uint32_t>(osMajor);
+    meta.osMinor        = static_cast<uint32_t>(osMinor);
+    meta.osBuild        = static_cast<uint32_t>(osBuild);
+    meta.arch           = "x64";
+    meta.mode           = "single";
+    meta.startedUtc     = utcIsoNow();
+    meta.defaultSeconds = seconds;
+    meta.bundleName     = useBundle ? bundle.bundleName : std::string("single-cli");
 
-    printf("\n--- RUN 1 of 2: INCLUDE_TARGET_PROCESS_TREE (%d s) ---\n", seconds);
-    printf("    Make the target app play audio NOW.\n");
-    CaptureResult inc = runCapture(pid, PLM_INCLUDE_TARGET_PROCESS_TREE, seconds, wavInc);
-
-    printf("\n--- RUN 2 of 2: EXCLUDE_TARGET_PROCESS_TREE (%d s) — positive control ---\n", seconds);
-    printf("    Keep the target playing. This run captures EVERYTHING ELSE.\n");
-    CaptureResult exc = runCapture(pid, PLM_EXCLUDE_TARGET_PROCESS_TREE, seconds, wavExc);
-
-    printf("\n=====================================================================\n");
-    printf("RESULTS\n");
-    printf("=====================================================================\n");
-    summarise("include target process tree", inc);
-    summarise("exclude target process tree (control)", exc);
-
-    // The comparison is only meaningful when BOTH passes ran to completion. An
-    // earlier version compared incAudio/excAudio directly, which silently treated
-    // "no format was accepted" and "the app was quiet" as the same observation.
-    const PassOutcome io = classify(inc);
-    const PassOutcome eo = classify(exc);
-
-    printf("\n  READ THE PAIR:\n");
-    if (!conclusive(io)) {
-        printf("    NO VERDICT. The include pass did not produce a usable observation\n"
-               "    (see its line above): activation failed, no format was accepted,\n"
-               "    capture setup failed (SetEventHandle / GetService / Start), a read\n"
-               "    failed, no packet arrived, or frames were lost. NONE of those\n"
-               "    is silence, and treating them as silence is what would blame the\n"
-               "    process tree for a capture that yielded nothing. Fix the reported\n"
-               "    condition and run it again on build %lu.\n",
-               (unsigned long)build);
-    } else if (!conclusive(eo)) {
-        printf("    NO VERDICT. The include pass %s, but the EXCLUDE control did not\n"
-               "    produce a usable observation, so the pair cannot be read. The control is not\n"
-               "    optional: without it, silence and 'wrong process' are the same\n"
-               "    observation. Fix the control's reported hr and run it again.\n",
-               io == PassOutcome::Audio ? "carried audio" : "was silent");
-    } else if (io == PassOutcome::Audio && eo == PassOutcome::Silent) {
-        // "at the same time" was impossible by construction and is gone: the two
-        // passes run BACK TO BACK, never together. If the target stopped playing
-        // between them -- a track ending during the include pass is enough -- then a
-        // whole-system tap produces this identical pair. Found by Codex on PR #3154.
-        printf("    WORKS — CONDITIONAL ON ONE THING ONLY YOU KNOW. Include carried\n"
-               "    audio and the exclude control did not, on build %lu.\n"
-               "\n"
-               "    THE TWO PASSES RAN BACK TO BACK, NOT TOGETHER. So this is proof of\n"
-               "    isolation ONLY IF the target was still playing throughout the\n"
-               "    EXCLUDE pass. If playback ended in between — a track finishing is\n"
-               "    enough — a whole-system tap gives exactly this pair.\n"
-               "\n"
-               "    Was the target still audible for the whole second capture? If yes,\n"
-               "    per-process capture works for this app. If no, or you are unsure,\n"
-               "    re-run with continuous audio before recording it.\n",
-               (unsigned long)build);
-    } else if (io == PassOutcome::Silent && eo == PassOutcome::Audio) {
-        // Deliberately SUSPECTED, not CONFIRMED. excAudio only proves that SOME
-        // process outside the target tree emitted samples -- a notification chime
-        // or a background player produces this exact signature. The program cannot
-        // tell whose audio it captured; only the operator listening to the WAV can.
-        printf("    RISK 2 SUSPECTED — NOT confirmed, and the difference matters.\n"
-               "    The include pass was silent while the control carried audio. That\n"
-               "    is consistent with the target rendering audio OUTSIDE its process\n"
-               "    tree — but it is equally consistent with any UNRELATED process\n"
-               "    (a notification, a background player) having made the only sound.\n"
-               "    %s\n", exc.wavWritten
-            ? "LISTEN TO the exclude WAV. If it is the target app, risk 2 is real\n"
-              "    for this app — and the renderer is OUTSIDE the target's tree by\n"
-              "    definition, because exclude mode suppressed the target AND its\n"
-              "    descendants and you still heard it. So do NOT retry the child\n"
-              "    PIDs listed above: every one of them is inside the tree that was\n"
-              "    just proven not to be the source. Look OUTWARD instead — the\n"
-              "    target's parent, its siblings under that parent, and any separate\n"
-              "    audio or media host the app spawns outside its own tree. Open the\n"
-              "    Windows Volume Mixer while the sound is playing: it names the\n"
-              "    process actually holding the audio session, which is the PID to\n"
-              "    re-run against. If it is something else, silence the machine and\n"
-              "    run this again."
-            : "AND YOU CANNOT SETTLE IT FROM THIS RUN: the exclude pass wrote NO\n"
-              "    WAV (see its line above), so there is nothing to listen to and the\n"
-              "    source cannot be identified. Fix that and re-run before recording\n"
-              "    anything about risk 2.");
-    } else if (io == PassOutcome::Silent && eo == PassOutcome::Silent) {
-        // NOT "nothing was playing". A BROKEN include tap delivers valid,
-        // zero-filled packets, and if nothing outside the target tree happened to
-        // make sound the control is silent too -- producing this exact pair while
-        // the target was audible the whole time. That is the live-but-silent
-        // failure S2 exists to find, and asserting "nothing was playing" would
-        // hide it. The program cannot tell the two apart; only the operator can.
-        // Found by Codex on PR #3154.
-        printf("    AMBIGUOUS — and ONLY YOU CAN SETTLE IT. Both taps were silent,\n"
-               "    which has two completely different explanations:\n"
-               "\n"
-               "      (a) nothing was actually playing — re-run with audio, or\n"
-               "      (b) the INCLUDE tap is LIVE BUT SILENT while nothing outside\n"
-               "          the target's tree happened to make a sound.\n"
-               "\n"
-               "    WAS THE TARGET AUDIBLE while this ran? If NO, it is (a): start\n"
-               "    audio and repeat. If YES, it is (b) — and that is a FINDING, the\n"
-               "    same live-but-silent shape ADR-0043 D7 found on macOS. Record it\n"
-               "    with the accepted Initialize rung printed above.\n");
-    } else {
-        printf("    NOT NARROWING — or unrelated audio contaminated the control.\n"
-               "    Both passes carried audio. Either the tap is behaving like a\n"
-               "    whole-system mix, or something other than the target was audible\n"
-               "    during the control. %s\n", exc.wavWritten
-            ? "LISTEN TO the exclude WAV to tell those\n    apart; only the first is a finding."
-            : "The exclude pass wrote NO WAV, so\n    those two cannot be told apart from this run. Re-run before\n    recording either.");
+    if (useBundle) {
+        bundle.appendJsonl(formatSessionStartJsonl(meta));
     }
-    if (inc.wavWritten && exc.wavWritten) {
-        printf("\n  Listen to both WAVs either way. The counters say non-zero samples\n"
-               "  arrived; only your ears say they were the right app.\n");
-    } else {
-        printf("\n  AUDIO IDENTITY CANNOT BE VERIFIED FROM THIS RUN.\n");
-        if (!inc.wavWritten) printf("    include pass: no WAV was written\n");
-        if (!exc.wavWritten) printf("    exclude pass: no WAV was written\n");
-        printf("  The counters above stand on their own, but only listening says the\n"
-               "  samples came from the right app -- and there is nothing here to\n"
-               "  listen to. Do not treat any file at these paths as evidence from\n"
-               "  this run.\n");
+
+    AppRunRecord rec = executeTargetRun(slotName, 1u, hwnd, pid, seconds, osBuild,
+                                        useBundle ? &bundle : nullptr, prefix);
+
+    if (useBundle) {
+        std::vector<AppRunRecord> runs = { rec };
+        std::vector<SlotSkippedRecord> skips;
+        bundle.appendJsonl(formatAppRunJsonl(rec));
+        bundle.appendJsonl(formatSessionEndJsonl(meta, 1u, 0u, utcIsoNow()));
+        bundle.writeSummary(formatSummaryMarkdown(meta, runs, skips));
+        consoleOnlyPrintf("\nBundle written to:\n  %s\n", utf16ToUtf8(bundle.bundleDir.c_str()).c_str());
+        bundle.close();
     }
-    // Qualify that advice when a previous run's file could not be cleared: telling
-    // the operator to listen to a WAV this run may never have written is how stale
-    // audio becomes current evidence.
-    if (inc.staleWavPath != nullptr || exc.staleWavPath != nullptr) {
-        printf("\n  CAUTION — a previous run's WAV could not be deleted and is still on\n"
-               "  disk:\n");
-        if (inc.staleWavPath != nullptr) printf("    %s  (include)\n", inc.staleWavPath);
-        if (exc.staleWavPath != nullptr) printf("    %s  (exclude)\n", exc.staleWavPath);
-        printf("  If the matching pass above reported NO DATA, CAPTURE SETUP FAILED or\n"
-               "  any other non-conclusive verdict, that file is NOT from this run. Do\n"
-               "  not listen to it as evidence.\n");
-    }
-    printf("\n");
 
     CoUninitialize();
+    pauseIfInteractive(false);
     return 0;
 }

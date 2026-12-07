@@ -21,7 +21,7 @@ succeeding.
 Open **x64 Native Tools Command Prompt for VS 2022**, then:
 
 ```
-cd client\desktop\spikes\s2-windows-loopback
+cd desktop\spikes\s2-windows-loopback
 build.cmd
 ```
 
@@ -30,36 +30,36 @@ activation structs locally, byte-compatible with the SDK's. That is not a shortc
 the header would make the *build machine's SDK* a gate on a measurement about the *target
 machine's runtime*, which is precisely the confusion risk 3 is about.
 
-### Verifying the build without Windows
+### Cross-compiling a standalone Windows binary on macOS
 
-The probe cross-compiles cleanly, which is how it was checked before ever reaching a
-Windows box:
+The probe cross-compiles statically with MinGW-w64 (zero non-OS DLL imports — only stock Windows 10/11 system DLLs + UCRT), so it can be copied to a Windows machine without Visual Studio installed:
 
 ```bash
 brew install mingw-w64
-x86_64-w64-mingw32-g++ -std=c++17 -Wall -Wextra s2probe.cpp -o s2probe.exe \
-    -lole32 -lmmdevapi -luser32
+x86_64-w64-mingw32-g++ -std=c++17 -Wall -Wextra -Werror -O2 \
+    -static -static-libgcc -static-libstdc++ \
+    s2probe.cpp -o s2probe.exe -lole32 -lmmdevapi -luser32 -lshell32
+x86_64-w64-mingw32-objdump -p s2probe.exe | grep "DLL Name:"
 ```
 
-Zero warnings under `-Wall -Wextra`, and `mmdevapi` resolves `ActivateAudioInterfaceAsync`,
-so the activation ABI declared locally at the top of the file is the one the linker agrees
-with. That check caught one build-breaking bug (`HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER)`
-and `E_INVALIDARG` are the same value, `0x80070057`, so they cannot both be `case` labels).
+If Windows SmartScreen warns on the unsigned binary, click **More info -> Run anyway** (or build locally with `build.cmd`).
 
-It proves the program *builds*. It proves nothing about what the API *does* — that is
-the whole point of running it on hardware.
+## Run (Turnkey Guided Matrix)
 
-## Run
+Double-click `s2probe.exe` (or run `s2probe.exe --matrix` with no arguments). It walks through the 6 canonical app slots (`chrome`, `electron`, `spotify`, `vlc`, `game_3d`, `java`) plus optional custom/retry runs using a numbered window picker (no hex HWNDs to copy) and writes a self-contained bundle under `s2-results\s2-<build>-<YYYYMMDD-HHMMSS>\`:
+
+- `results.jsonl` — crash-safe, flushed per slot (`schemaVersion: 1`), recording OS build, every `Initialize()` format/timing rung (48 kHz float32 extensible, 48 kHz float32, and 16-bit PCM fallbacks), bounded BFS descendant PIDs/images, pass/pair verdicts, and 1-key operator listening confirmations.
+- `summary.md` — atomically regenerated ADR-0043 matrix table + Risk 3 floor assessment + `#74` RT float32 compatibility readout.
+- `s2probe.log` — flushed execution transcript.
+- `wavs/` — universal 16-bit PCM WAV pairs (`<slot>-run<N>-{include,exclude}-pid<PID>.wav`).
+
+**Privacy:** Window titles are printed on live stdout only during window selection and are never written to `results.jsonl`, `summary.md`, or `s2probe.log`. Usernames and absolute profile paths are omitted from structured files.
+
+### Non-interactive CLI mode (still supported)
 
 ```
 s2probe.exe --list
-```
-
-Prints every visible top-level window with its `HWND`, PID, image name, and title. Pick the
-target's `HWND` from that list.
-
-```
-s2probe.exe --hwnd 0x00000000000A1B2C --seconds 8
+s2probe.exe --hwnd 0x00000000000A1B2C --seconds 8 --out-dir s2-results
 ```
 
 Each run does **two** captures back to back and writes two WAVs:
@@ -195,11 +195,12 @@ reasoned about. Eight review findings landed inside these few functions, every o
 state that **looked like silence and was not**: a ladder abandoned mid-way, a stream
 that never started, a stream that lost frames, a stream that delivered no packet.
 
-Beyond one case per outcome, it sweeps all **256** combinations of the result fields
+Beyond one case per outcome, it sweeps all **1024** combinations of the result fields
 and asserts the invariant the whole design rests on: **`conclusive()` can only ever
 admit a pass that genuinely ran to completion.** Every false "risk 2" in review came
 from a non-completed pass being treated as an observation, so that is checked
-exhaustively rather than by example.
+exhaustively rather than by example. It also tests `report.h` RFC-8259 JSONL escaping
+and Risk 3 summary generation (`--dump-sample-jsonl`).
 
 The first run earned its keep immediately — it failed, on a bug in its own portability
 shim. `HRESULT` was typedef'd as `long`; that is 32 bits on Windows, where
@@ -241,9 +242,10 @@ Also record, once:
 
 ## Reporting back
 
-Paste the probe's full stdout for each app plus the filled table above. A partial result is a
-fine outcome and directly sizes the capability ladder in ADR-0043 D6 — it is not a failure to
-be worked around.
+Copy `results.jsonl`, `summary.md`, and `s2probe.log` from your `s2-results\s2-<build>-<timestamp>\`
+bundle folder back to macOS for Stage 2 intake (WAV files under `wavs\` can stay local on Windows
+after ear verification). A partial or single-machine result is a fine outcome and directly sizes
+the capability ladder in ADR-0043 D6 — it is not a failure to be worked around.
 
 ## Scope
 
