@@ -210,7 +210,10 @@ jobs:
         run: npm ci
       - name: Build the addon
         working-directory: desktop
-        run: node scripts/build-native.mjs --arch ${{ matrix.arch }}
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node scripts/build-native.mjs --arch "$TARGET_ARCH"
       # Loading it is the only proof the build produced something usable. The addon
       # is N-API (NAPI_VERSION=8), which is ABI-stable across runtimes, so the
       # Electron-targeted artifact loads under plain Node here and this job needs no
@@ -284,13 +287,16 @@ jobs:
       # avoid. Both are documented in build-native.mjs; do not inline it here.
       - name: Build the synthetic target
         working-directory: desktop
-        run: node scripts/build-native.mjs --arch ${{ matrix.arch }} --synthetic
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node scripts/build-native.mjs --arch "$TARGET_ARCH" --synthetic
 
       # The load-bearing assertion, and it proves BOTH halves of the compile gate
       # in one step rather than merely that something compiled:
-      #   - the SHIPPED target refuses a start that names no target: NoBackend off
-      #     darwin (no producer is compiled in), NoTarget on darwin (the process-tap
-      #     backend is present and refuses for want of a target)
+      #   - the SHIPPED target refuses a start that names no target: NoTarget on
+      #     darwin (Core Audio tap) and win32 (WASAPI ProcessLoopback), NoBackend
+      #     on linux (no producer compiled in yet)
       #   - the SYNTHETIC target starts anyway -> ok:true (its producer needs no
       #     target), so the define really took effect
       # A release build that started emitting a test tone, or a synthetic build
