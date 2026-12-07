@@ -2,7 +2,7 @@
 
 **Issue:** Concord-Voice/Desktop#72 (Parent Epic: #71; Blocks: #74)
 **Date:** 2026-12-06
-**Status:** Reconciled (Phase 2 panel: `architect` Mode 2 -> `system-engineer` -> `architect` Mode 3)
+**Status:** Complete (Stage 1 built & executed on Windows `10.0.26300`; Stage 2 recorded in ADR-0043 and spike retired)
 **Scope:** Throwaway hardware probe in `desktop/spikes/s2-windows-loopback/` only (no production code changes).
 
 ---

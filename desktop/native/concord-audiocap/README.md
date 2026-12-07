@@ -175,11 +175,11 @@ a release build there has a real producer: `platformBackend()` returns it and
 supplied rather than `NoBackend`. Below the 14.4 product floor `platformBackend()`
 returns `nullptr` and `NoBackend` is still the answer. Nothing is reachable from
 the UI on either platform until #3198 wires the ladder rung that supplies a
-target. The Windows floor constant in
-[`napi/addon.cc`](napi/addon.cc) is **provisional** and is the single line spike S2
-changes; it is written alone and named so that settling risk 3 on hardware is a
-one-line edit rather than a hunt. The probe that settles it is in
-[`../../spikes/s2-windows-loopback/`](../../spikes/s2-windows-loopback/).
+target. The Windows floor constant in [`napi/addon.cc`](napi/addon.cc) is settled at build
+`20348` per `docs/adr/0043-per-process-screen-share-audio-capture.md`
+(`§ D4 — RESULT of spike S2`: 6/6 app-matrix isolation and 48 kHz float32 extensible
+capture confirmed on Windows 11 `10.0.26300`; Windows 10 22H2 `19045` unmeasured, so
+the fail-closed floor stays at `20348` and the throwaway S2 spike was retired).
 
 ## Build
 
