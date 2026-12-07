@@ -140,6 +140,13 @@
       "reason": "Temporary maintainer-approved build-tooling exception for Desktop PR #355. Both installed node-gyp versions and app-builder-lib still depend on tar 7. Tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
       "review_by": "2026-12-09",
       "scope": "dev"
+    },
+    {
+      "id": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "reason": "node-tar: Denial of service via unbounded memory allocation bypassing maxDecompressionRatio (<8.x). Temporary maintainer-approved build-tooling exception on 2026-12-06 (Desktop PR #374). Both installed node-gyp versions and app-builder-lib still depend on tar 7; tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
+      "review_by": "2026-12-09",
+      "scope": "dev"
     }
   ]
 }
