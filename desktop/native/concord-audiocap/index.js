@@ -143,10 +143,11 @@ function capability() {
  * COALESCED, so a signal means "there may be something to drain" and never "there
  * is exactly one thing to drain".
  *
- * On macOS 14.4 and above a release build has the Core Audio tap compiled in, so a
+ * On macOS 14.4+ (Core Audio tap) and Windows 10.0.20348+ (WASAPI
+ * ProcessLoopback) a release build has a platform backend compiled in, so a
  * start() with no target answers `{ ok: false, reason: 'NoTarget' }` (see
- * `targetPids` below). Where there is no producer (Windows and Linux today, and
- * macOS below the 14.4 floor) start() returns `{ ok: false, reason: 'NoBackend' }`.
+ * `targetPids` below). Where there is no producer (Linux today, and macOS or
+ * Windows below their OS floors) start() returns `{ ok: false, reason: 'NoBackend' }`.
  * That resolves to video-only with a reason — never to a system mix.
  *
  * ONCE PER PROCESS: the sink gate is armed at the first start() and never replaced,

@@ -40,6 +40,7 @@
 #  define WIN32_LEAN_AND_MEAN
 #  define NOMINMAX
 #  include <windows.h>
+#  include "../rt/platform/windows/loopback_floor.h"
 #elif defined(__APPLE__)
 #  include <sys/sysctl.h>
 #  include "../rt/platform/macos/tap_floor.h"
@@ -55,22 +56,12 @@ namespace {
 // "is per-process capture available here", and this is where it comes from.
 // ---------------------------------------------------------------------------
 
-// Settled floor for the Windows Application Loopback API: build 20348
-// (ADR-0043 § D4 — RESULT of spike S2, 2026-12-07).
-//
-// Spike S2 confirmed 6/6 app-matrix isolation and 48 kHz stereo float32
-// capture on Windows 11 (build 10.0.26300). Consumer Windows 10 22H2 (19045)
-// was unmeasured, so per D6's fail-closed policy the floor stays at 20348.
-// Do not lower this constant without a conclusive hardware capture below 20348.
-#if defined(_WIN32)
-constexpr unsigned long kWindowsProcessLoopbackFloorBuild = 20348ul;
-#endif
-
-// THE macOS FLOOR IS NOT DECLARED HERE ANY MORE. It lives in
-// rt/platform/macos/tap_floor.h as a pure predicate, because after #3197 PR 2
-// there are TWO readers -- this probe, and rt::platformBackend(), which is the
-// actual enforcement point -- and two copies of a version comparison are two
-// chances to disagree about which machines may capture. Design section 9.3.
+// THE WINDOWS AND macOS FLOORS ARE NOT DECLARED HERE ANY MORE. They live in
+// rt/platform/windows/loopback_floor.h and rt/platform/macos/tap_floor.h as
+// pure predicates, because each platform has TWO readers -- this probe, and
+// rt::platformBackend(), which is the actual enforcement point -- and two
+// copies of a version comparison are two chances to disagree about which
+// machines may capture.
 
 struct Capability {
   const char*   platform;
@@ -80,21 +71,29 @@ struct Capability {
 };
 
 #if defined(_WIN32)
+struct WindowsVersion {
+  std::uint32_t major;
+  std::uint32_t build;
+};
+
 // RtlGetVersion, not GetVersionEx. GetVersionEx reports 6.2 for an unmanifested
 // binary on every OS since Windows 8, which would make this probe report a
 // fabricated build number for the one question it exists to answer.
-unsigned long windowsBuildNumber() {
+WindowsVersion windowsOsVersion() {
+  WindowsVersion out = {0u, 0u};
   typedef LONG(WINAPI * RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
   HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-  if (nt == nullptr) { return 0ul; }
+  if (nt == nullptr) { return out; }
   RtlGetVersionFn fn = reinterpret_cast<RtlGetVersionFn>(
       reinterpret_cast<void*>(GetProcAddress(nt, "RtlGetVersion")));
-  if (fn == nullptr) { return 0ul; }
+  if (fn == nullptr) { return out; }
   RTL_OSVERSIONINFOW vi;
   ZeroMemory(&vi, sizeof(vi));
   vi.dwOSVersionInfoSize = sizeof(vi);
-  if (fn(&vi) != 0) { return 0ul; }
-  return vi.dwBuildNumber;
+  if (fn(&vi) != 0) { return out; }
+  out.major = static_cast<std::uint32_t>(vi.dwMajorVersion);
+  out.build = static_cast<std::uint32_t>(vi.dwBuildNumber);
+  return out;
 }
 #endif
 
@@ -111,16 +110,19 @@ Capability probeCapability() {
 
 #if defined(_WIN32)
   cap.platform = "win32";
-  const unsigned long build = windowsBuildNumber();
-  std::snprintf(cap.osVersion, sizeof(cap.osVersion), "%lu", build);
-  if (build == 0ul) {
-    cap.reason = "could not read the OS build number";
-  } else if (build < kWindowsProcessLoopbackFloorBuild) {
-    cap.perProcessAudio = false;
-    cap.reason          = "Windows build is below the Application Loopback floor";
+  const WindowsVersion ver = windowsOsVersion();
+  if (ver.major == 0u || ver.build == 0u) {
+    cap.osVersion[0] = '\0';
+    cap.reason       = "could not read the OS build number";
   } else {
-    cap.perProcessAudio = true;
-    cap.reason          = "";
+    std::snprintf(cap.osVersion, sizeof(cap.osVersion), "%u", ver.build);
+    if (!concord::audiocap::rt::windows::meetsLoopbackFloor(ver.major, ver.build)) {
+      cap.perProcessAudio = false;
+      cap.reason          = "Windows build is below the Application Loopback floor";
+    } else {
+      cap.perProcessAudio = true;
+      cap.reason          = "";
+    }
   }
 
 #elif defined(__APPLE__)
@@ -515,8 +517,9 @@ const rt::HostServices kHostServices = {&hostSpawn, &hostJoin, &hostNowNs, &host
 // struct is the contract and it does not change shape between builds; a backend
 // that wants a thread reads the null and returns kDeviceError, which is the
 // fail-closed answer and the one SyntheticBackend already gives for it. There is
-// no such backend on this path today: the one platformBackend() can return, the
-// macOS Core Audio tap, is callback-driven.
+// no such backend on this path today: macOS Core Audio taps are callback-driven
+// and Windows WASAPI ProcessLoopback manages its own Win32 MTA worker thread
+// with a bounded WaitForSingleObject join (uv_thread_join is unbounded).
 //
 // sleepMs IS SUPPLIED IN BOTH BUILDS, unlike spawn/join: it is what a
 // callback-driven backend uses to prove its own quiescence, so a shipped binary
@@ -627,10 +630,10 @@ SyntheticBackend g_syntheticBackend;
 
 // THE ONE PLACE A BACKEND IS CHOSEN, and there is exactly one candidate in each
 // binary: the synthetic target has the generator above, and every other build has
-// whatever rt::platformBackend() returns. On macOS 14.4 and above that is the Core
-// Audio tap, so a release build's start() with no target answers NoTarget. Below
-// that floor, and on Windows and Linux, it is nullptr: no producer, so start()
-// answers NoBackend.
+// whatever rt::platformBackend() returns. On macOS 14.4+ that is the Core Audio
+// tap, and on Windows 10.0.20348+ that is WASAPI ProcessLoopback, so a release
+// build's start() with no target answers NoTarget. Below those floors, and on
+// Linux, it is nullptr: no producer, so start() answers NoBackend.
 rt::CaptureBackend* selectBackend() noexcept {
 #ifdef CONCORD_AUDIOCAP_SYNTHETIC
   return &g_syntheticBackend;
@@ -1161,11 +1164,11 @@ napi_value Start_JS(napi_env env, napi_callback_info info) {
   }
 
   // THE RELEASE ANSWER, and it is a RUNTIME test rather than an #ifdef: on macOS
-  // 14.4 and above rt::platformBackend() is the Core Audio tap, and a start
-  // with no target answers NoTarget. Below that floor, and on Windows and Linux,
-  // it is nullptr and a release build answers NoBackend here. A backend added
-  // for another platform does not touch this arm. The host resolves NoBackend to
-  // video-only with a reason — never to a system mix, which is constraint C9.
+  // 14.4+ and Windows 10.0.20348+ rt::platformBackend() returns the platform
+  // backend, and a start with no target answers NoTarget. Below either floor,
+  // and on Linux, it is nullptr and a release build answers NoBackend here.
+  // The host resolves NoBackend to video-only with a reason — never to a system
+  // mix, which is constraint C9.
   rt::CaptureBackend* const backend = selectBackend();
   if (backend == nullptr) {
     NAPI_CALL(env, makeStartResult(env, false, "NoBackend", &result));

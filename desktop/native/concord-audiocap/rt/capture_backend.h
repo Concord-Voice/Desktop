@@ -13,7 +13,7 @@
 // macOS cannot -- CATapDescription takes an explicit process-object list, so
 // since #3394 PR 2 the macOS backend expands ONE owner into that list itself
 // (rt/process_tree.h). `allowDescendants` therefore means "the app's process
-// tree" (macOS today; the Windows backend, #3196, is not built), and
+// tree" (macOS Core Audio taps and Windows WASAPI ProcessLoopback), and
 // buildTarget admits it with exactly one PID. A
 // single-u32 field would force one of the two backends to reopen this contract,
 // and not reopening it is what the rollout ordering exists to protect.
@@ -333,17 +333,18 @@ class CaptureBackend {
 
 /// nullptr on a platform with no backend compiled in -> start() = "NoBackend".
 ///
-/// ONE PLATFORM BACKEND IS COMPILED IN, the macOS Core Audio tap, so a release
-/// build's start() with no target answers NoTarget at or above macOS 14.4 and
-/// NoBackend below that floor and on Windows and Linux. The shipped-vs-synthetic
-/// probe in native-audiocap.yml asserts that split per OS. A backend for another
-/// platform replaces the #else body with its own statically-stored singleton;
-/// nothing here is ever heap-allocated (AV 206).
-#if defined(__APPLE__)
-/// DEFINED IN rt/platform/macos/tap_backend.mm. Returns the Core Audio tap
-/// backend at or above macOS 14.4 and nullptr below it -- which Start_JS
-/// resolves to "NoBackend" through the existing selectBackend() null check, so
-/// the below-floor case needs no new failure member.
+/// TWO PLATFORM BACKENDS ARE COMPILED IN: macOS Core Audio taps (14.4+) and
+/// Windows WASAPI ProcessLoopback (10.0.20348+), so a release build's start()
+/// with no target answers NoTarget on capable macOS/Windows machines and
+/// NoBackend below either floor and on Linux. The shipped-vs-synthetic probe
+/// in native-audiocap.yml asserts that split per OS. Nothing here is ever
+/// heap-allocated (AV 206).
+#if defined(__APPLE__) || defined(_WIN32)
+/// DEFINED IN rt/platform/macos/tap_backend.mm (macOS 14.4+) and
+/// rt/platform/windows/loopback_backend.cc (Windows 10.0.20348+). Returns the
+/// platform backend at or above the OS floor and nullptr below it -- which
+/// Start_JS resolves to "NoBackend" through the existing selectBackend() null
+/// check, so the below-floor case needs no new failure member.
 CaptureBackend* platformBackend() noexcept;
 #else
 inline CaptureBackend* platformBackend() noexcept { return nullptr; }

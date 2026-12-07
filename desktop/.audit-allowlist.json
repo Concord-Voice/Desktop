@@ -147,6 +147,20 @@
       "reason": "node-tar: Denial of service via unbounded memory allocation bypassing maxDecompressionRatio (<8.x). Temporary maintainer-approved build-tooling exception on 2026-12-06 (Desktop PR #374). Both installed node-gyp versions and app-builder-lib still depend on tar 7; tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
       "review_by": "2026-12-09",
       "scope": "dev"
+    },
+    {
+      "id": "GHSA-5qxq-cgm8-6j7r",
+      "package": "tar",
+      "reason": "node-tar async extract: deep symlink linkpath reaches quadratic getDirs, causing uncatchable heap-exhaustion DoS (<8.x). Temporary maintainer-approved build-tooling exception on 2026-12-07 (Desktop PR #375). Both installed node-gyp versions and app-builder-lib still depend on tar 7; tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
+      "review_by": "2026-12-09",
+      "scope": "dev"
+    },
+    {
+      "id": "GHSA-343g-5v7x-x325",
+      "package": "tar",
+      "reason": "node-tar: Uncapped linkpath drives quadratic getDirs in async path reservation causing uncatchable OOM DoS (<8.x). Temporary maintainer-approved build-tooling exception on 2026-12-07 (Desktop PR #375). Both installed node-gyp versions and app-builder-lib still depend on tar 7; tar 8 contains the fix and requires node-gyp's updated streaming extraction integration. The production-only audit is clean. Recheck https://github.com/nodejs/node-gyp/pull/3396 and https://github.com/electron-userland/electron-builder/pull/10687 by the review date.",
+      "review_by": "2026-12-09",
+      "scope": "dev"
     }
   ]
 }
