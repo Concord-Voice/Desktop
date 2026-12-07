@@ -2221,3 +2221,25 @@ Electron major bump.
 
 Detaching the fork-time `message`, `exit` and `error` listeners is out of scope: they are
 collected with the child for the same reason.
+
+## As-built addendum: Windows ProcessLoopback backend (Desktop#74, 2026-12-06)
+
+`rt/platform/windows/` shipped in `Concord-Voice/Desktop` PR #375 (`feature/74-windows-process-loopback`), bringing Windows 11 (`>= 10.0.20348`) to full feature, JSF++, and hardening parity with macOS Core Audio Process Taps (`rt/platform/macos/`).
+
+### Implementation Summary
+
+- **Single-source OS floor (`rt/platform/windows/loopback_floor.h`):** Pure `meetsLoopbackFloor(major, build)` (`>= 10.0.20348`, fail-closed on `major < 10` or `build == 0`) shared by `napi/addon.cc::probeCapability()` and `rt::platformBackend()`.
+- **Win32-free state machine (`rt/platform/windows/wasapi_api.h`, `loopback_backend.h`):** Zero JSF++ deviations; runs under Linux ASAN+UBSAN (`-fno-sanitize-recover=all`, 521,198 checks) and TSAN (336,526 checks, 0 races) in `test/windows_loopback_test.cc`. Enforces pre-OS target admission (single-root `kProcessList`, `allowDescendants == true`, `pid >= 5`; `EXCLUDE_TARGET_PROCESS_TREE` structurally unrepresentable), pre-snapshot `SYNCHRONIZE` PID pinning with bidirectional host-subtree exclusion (`GetProcessTimes` PID-reuse detection), a 4-rung float32 48 kHz stereo `Initialize` ladder inside a bounded cumulative 3000 ms activation budget, allocation-free packet draining with `AUDCLNT_BUFFERFLAGS_SILENT` fixed-zero synthesis and `kMaxPacketFrames` capping, and Q5-safe idempotent teardown (`kBackendQuiesceMs = 80 ms`).
+- **Win32/COM/WASAPI TU (`rt/platform/windows/loopback_backend.cc`):** Pre-approved TU-scoped `AV 206`/`AV 207` deviations only (immortal static `IAgileObject` `ActivationHandler`, cached `LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)` MMCSS, local `constexpr GUID`s and `static_assert`-checked ABI layouts, zero `new`/`delete`). Compiles and passes the release-vs-synthetic `NoTarget` probe on `windows-latest x64`, and packages cleanly in unsigned `windows-x64` and `windows-arm64` Electron builds.
+
+### Pre-Merge Hardware Verification (Windows 11 `10.0.26300` x64)
+
+Verified on physical Windows 11 (`10.0.26300` x64) using the unsigned CI desktop build (`concord-voice-windows-x64-v0.4.2`, PR #375) streaming E2EE screen video + per-process audio to a separate receiving client:
+
+| Gate | Scenario | Result | Observed Evidence |
+| --- | --- | --- | --- |
+| **W1** | Isolation & 48 kHz stereo fidelity | **PASS** | Remote receiver decrypted `screen-audio` over `RTCRtpScriptTransform` (`250/250` packets verified per 5 s window, 0 drops); background app audio did not leak into the shared stream. |
+| **W2** | Silence banner (`> 10 s` muted/paused target) | **PASS** | Silence indicator surfaced after 10 s without faulting the share and cleared cleanly when playback resumed. |
+| **W3** | Target process exit mid-share | **PASS** | Closing the shared target exited cleanly without crash or stuck capture state. |
+| **W4** | Clean teardown, source switch, & restart | **PASS** | Verified across consecutive `switchScreenSource` (`249/249` packets), stop-and-restart share (`250/250` packets), and leave/rejoin channel + fresh share (`250/250` packets). |
+| **W5** | Concord self-window / ancestor refusal | **PASS** | Attempting to capture Concord's own process or ancestor tree was refused cleanly (`NoTarget`) with zero echo loop. |

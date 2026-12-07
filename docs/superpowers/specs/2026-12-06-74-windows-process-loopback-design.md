@@ -2,7 +2,7 @@
 
 **Issue:** Concord-Voice/Desktop#74 (formerly Alpha #3196; Parent Epic: #71; Unblocked by: #72 / PR #374, #73 / PR #204)
 **Date:** 2026-12-06
-**Status:** Approved (2026-12-06) — implementing Phase 3
+**Status:** Complete (2026-12-06) — implemented and W1–W5 hardware verified on Windows 11 `10.0.26300` x64 (PR #375)
 **Branch:** `feature/74-windows-process-loopback`
 **Scope:** Single PR implementing `desktop/native/concord-audiocap/rt/platform/windows/`, Linux ASAN/UBSAN/TSAN coverage, CI wiring, and lockstep JSF++/ADR-0043 documentation.
 

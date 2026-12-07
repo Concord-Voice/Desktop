@@ -1,7 +1,7 @@
 # Implementation Plan: Concord-Voice/Desktop#74 — Windows ProcessLoopback Backend
 
 **Spec:** `docs/superpowers/specs/2026-12-06-74-windows-process-loopback-design.md`
-**Status:** Approved (2026-12-06) — implementing Phase 3
+**Status:** Complete (2026-12-06) — Tasks 1–7 complete, W1–W5 hardware verified on Windows 11 `10.0.26300` x64 (PR #375)
 **Branch:** `feature/74-windows-process-loopback`
 **Checkout root:** repository root (`git rev-parse --show-toplevel`)
 
