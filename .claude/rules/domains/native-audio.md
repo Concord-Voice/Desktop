@@ -75,6 +75,7 @@ exception.
 | C++11-and-later constructs: `constexpr`, `enum class`, `std::atomic`, `= delete` | `rt/` | JSF++ Rev C predates C++11 entirely. Each of these STRENGTHENS what its rules protect. `std::atomic` in particular is how a lock-free ring buffer is written correctly; the 2005 standard had no vocabulary for it |
 | AV 206 and AV 208 | `napi/` only | N-API must allocate to create JS values |
 | AV 206, AV 207, AV 208 and AV 215 | `rt/platform/macos/tap_backend.mm` **only** — not the header, not any other file under `rt/platform/` | The one file that names Core Audio, and every one of these is forced by the SDK rather than chosen. **AV 206:** `CATapDescription`, `NSUUID`, `NSMutableArray` and the aggregate-device `NSDictionary` are the only way to construct a tap; there is no allocation-free C entry point. Confined to the START path — never the audio callback, which is the property AV 206 exists to protect and which `ioProcThunk` still honours. **AV 208:** an Objective-C message send can raise `NSException`, and these functions are `noexcept`. The containment is that this file has **no `@try`/`@catch` anywhere**, so an uncaught `NSException` reaches the Objective-C runtime and terminates the process — a bounded abort, never an unwind through a `noexcept` frame. `GCC_ENABLE_CPP_EXCEPTIONS: 'NO'` is NOT what provides that: it governs **C++** exceptions, and `NSException` is a separate mechanism whose syntax is controlled by `GCC_ENABLE_OBJC_EXCEPTIONS` (which this build does not set). An earlier revision of this row cited the C++ setting as the reason and was wrong about the mechanism while right about the outcome. **AV 207:** the two IOProc slots (`g_ioProcFn`, `g_ioProcCtx`), because `AudioDeviceCreateIOProcID` takes a C function pointer with no usable client-data channel through this wrapper shape; both are `std::atomic` and are the reason that sub-deviation is safe. **AV 215:** walking `AudioBufferList::mBuffers`, a C flexible-array member. Approved 2026-09-11 on PR #3265 review; #3196's Windows backend must raise its own rather than inherit this one |
+| AV 206 and AV 207 | `rt/platform/windows/loopback_backend.cc` **only** — not `loopback_floor.h`, not `wasapi_api.h`, not `loopback_backend.h`, not any other file under `rt/platform/` | The sole file that names Win32/COM/WASAPI, added by Desktop #74 (formerly Alpha #3196). **AV 206:** Windows process-loopback activation and worker lifecycle (`CoInitializeEx`, `ActivateAudioInterfaceAsync`, `IAudioClient::Initialize`, `GetService`, `CreateThread`, `CreateEventW`, `CreateToolhelp32Snapshot`, and best-effort `LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)`) allocate internally inside OS/COM libraries; there is no allocation-free Win32 entry point. Confined strictly to the start/teardown path — never the steady-state capture drain loop, which allocates nothing and honours AV 206 in full. The file itself uses no `new`, `delete`, `malloc`, or `free` (the `IActivateAudioInterfaceCompletionHandler`/`IAgileObject` is statically allocated with a non-deleting `Release()`), so `scripts/check-native-jsf-profile.sh` requires no exemption. **AV 207:** file-scope static storage for the immortal `ActivationHandler` singleton and cached `avrt.dll` MMCSS function pointers (all cross-thread state is `std::atomic`; single capture per process is enforced by `spent_` and `g_captureArmed`), required because COM's async activation callback may fire on an OS MTA threadpool thread after an activation timeout and must never touch stack or freed storage. No AV 208, AV 209, or AV 215 deviation is taken (MSVC compiles with `ExceptionHandling: 0`, COM reports errors via `HRESULT`, all types use Win32/fixed-width typedefs, and packet buffers use array subscripting). Pre-approved 2026-12-06 on Desktop #74 Phase 2 design gate before code authoring |
 | Every rule, as applied to platform SDK headers | both | Rules bind code we author, not `audioclientactivationparams.h` or `CoreAudio.h` |
 
 Anything not on this list is a deviation that has not been approved. Raise it, get it added here
@@ -95,7 +96,8 @@ that actually renders an app's audio — the window owner's own process is frequ
 descendant of it. `buildTarget` (`rt/capture_backend.h`) admits `allowDescendants` only paired
 with exactly one PID; more than one is refused (`BadOptions`), because a tree expansion takes a
 single root — macOS's own walk below, and `INCLUDE_TARGET_PROCESS_TREE` for the Windows backend
-(#3196), which is not built yet.
+(Desktop #74, formerly Alpha #3196), which enforces bidirectional host-subtree exclusion via
+`rt/platform/windows/loopback_backend.h` before activation.
 
 **The walk.** `inTree(pid, root, excludeRoot, parentOf, ctx)` climbs `pid`'s parent chain, testing
 `excludeRoot` before `root` on every hop — so a share of a window belonging to the host itself
@@ -224,11 +226,11 @@ without a real capture source, and it is **opt-in at `binding.gyp` CONFIGURE tim
 runtime flag: `npm run build:native -- --synthetic` builds a *second*, separately-named target
 (`concord_audiocap_synthetic.node`). Do not call `node-gyp` directly. `desktop/scripts/build-native.mjs`
 passes `-Daudiocap_synthetic=1` itself, and a raw call drops the Electron runtime headers. The
-default target — what `npm run build:native` ships — never defines the macro. On darwin it has a
-producer, the Core Audio tap backend, and a `start()` with no target returns
-`{ ok: false, reason: 'NoTarget' }`; below the macOS 14.4 floor it has none and returns
-`NoBackend`. Elsewhere it has no producer and `start()` returns `{ ok: false, reason: 'NoBackend' }`,
-which the host resolves to video-only with a reason, never to a system mix (C9, ADR-0043 D6).
+default target — what `npm run build:native` ships — never defines the macro. On darwin (macOS
+14.4+) and win32 (Windows build 20348+) it has a real platform backend, and a `start()` with no
+target returns `{ ok: false, reason: 'NoTarget' }`; below either platform's floor, and on Linux,
+it has none and returns `NoBackend`, which the host resolves to video-only with a reason, never to
+a system mix (C9, ADR-0043 D6).
 CI asserts this split per OS (`.github/workflows/native-audiocap.yml`, shipped-vs-synthetic probe).
 `index.js` can only ever `require`-resolve `concord_audiocap.node`,
 so the synthetic binary is unreachable through the shipped loader even in a dev tree where both

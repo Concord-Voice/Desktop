@@ -150,6 +150,7 @@ advisory, and record every deviation in-tree rather than silently.
 | Platform SDK headers violate many rules | both | Rules bind code we author, not `audioclientactivationparams.h` or `CoreAudio.h` |
 | No STL container that allocates, in `rt/` | `rt/` | Follows from AV 206; stated explicitly because it is the rule most likely to be violated by reflex |
 | AV 206, AV 207, AV 208, AV 215 | `rt/platform/macos/tap_backend.mm` **only** | The single file that names Core Audio, added by #3197 PR 2. Each is forced by the SDK, not chosen: a tap cannot be constructed without `CATapDescription` / `NSUUID` / `NSMutableArray` / an `NSDictionary` (AV 206), an Objective-C message send can raise `NSException` (AV 208) — contained because the file has no `@try`/`@catch`, so an uncaught raise terminates the process rather than unwinding through a `noexcept` frame; note this is NOT provided by `GCC_ENABLE_CPP_EXCEPTIONS: 'NO'`, which governs C++ exceptions only, `AudioDeviceCreateIOProcID` takes a bare C function pointer so the IOProc slots are file-scope (AV 207, both `std::atomic`), and `AudioBufferList::mBuffers` is a C flexible-array member (AV 215). **The allocation is confined to the start path and never the audio callback** — which is the property AV 206 is defending, and `ioProcThunk` still honours it in full. Approved 2026-09-11 during PR #3265 review. **Scoped deliberately to this one file:** #3196's Windows backend raises its own rather than inheriting these, because WASAPI's constraints are not Core Audio's |
+| AV 206, AV 207 | `rt/platform/windows/loopback_backend.cc` **only** | The sole file that names Win32/COM/WASAPI, added by Desktop #74 (formerly Alpha #3196). **AV 206:** Windows process-loopback activation and worker lifecycle (`CoInitializeEx`, `ActivateAudioInterfaceAsync`, `IAudioClient::Initialize`, `GetService`, `CreateThread`, `CreateEventW`, `CreateToolhelp32Snapshot`, and best-effort `LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)`) allocate internally inside OS/COM libraries; there is no allocation-free Win32 entry point. Confined strictly to the start/teardown path — never the steady-state capture drain loop, which allocates nothing and honours AV 206 in full. The file itself uses no `new`, `delete`, `malloc`, or `free` (the `IActivateAudioInterfaceCompletionHandler`/`IAgileObject` is statically allocated with a non-deleting `Release()`), so `scripts/check-native-jsf-profile.sh` requires no exemption. **AV 207:** file-scope static storage for the immortal `ActivationHandler` singleton and cached `avrt.dll` MMCSS function pointers (all cross-thread state is `std::atomic`; single capture per process is enforced by `spent_` and `g_captureArmed`), required because COM's async activation callback may fire on an OS MTA threadpool thread after an activation timeout and must never touch stack or freed storage. No AV 208, AV 209, or AV 215 deviation is taken (MSVC compiles with `ExceptionHandling: 0`, COM reports errors via `HRESULT`, all types use Win32/fixed-width typedefs, and packet buffers use array subscripting). Pre-approved 2026-12-06 on Desktop #74 Phase 2 design gate before code authoring |
 
 The profile lives in `.claude/rules/native-audio.md` so it routes by path glob to anyone editing
 `rt/`, and so the deviation list has one authoring site rather than being restated per review.
@@ -1774,16 +1775,21 @@ an M3 finding (see below): before this PR's fix the reason was stored and never 
 audio renders through a launchd-parented XPC service shares this limitation; one whose window owner
 does hold a process object would take the silent shape instead, and none has been observed.
 
-### Windows parity — #3196 is not built
+### Windows parity — delivered by Desktop #74 (formerly Alpha #3196)
 
-The rule is stated to mean the same thing on both platforms — "the app's process tree" — but only
-the macOS half exists in this PR. #3196 owes `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` on
-the single owner PID, expanded natively by the OS exactly as macOS's tree is expanded natively
-here, plus an equivalent of the host-subtree exclusion before it can ship — without it, a Windows
-share of Concord's own window would tap Concord's own audio output the same way an unguarded macOS
-walk would. Two differences are recorded rather than left implicit: Windows' tree mode is **live**,
-where macOS's is a start-time **snapshot**, and the host-subtree exclusion is a macOS-backend rule
-that #3196 must add rather than inherit.
+The rule means the same thing on both platforms — "the app's process tree" — and Desktop #74
+delivers the Windows half in `rt/platform/windows/` using
+`PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` on the single owner PID (expanded live by
+WASAPI), paired with bidirectional host-subtree exclusion before activation: both Concord's own
+subtree (target descending from `hostRootPid` or `selfPid`) and any ancestor of Concord's
+`hostRootPid` (e.g. `explorer.exe` or a launching terminal whose process tree includes Concord)
+are refused fail-closed (`kNoTarget` -> `'target-unresolved'`), while sibling desktop apps
+launched by `explorer.exe` pass cleanly via Windows 3-state `ParentLookup` (`kFound` /
+`kChainRoot` / `kError`) with `GetProcessTimes` PID-reuse detection. Two platform differences
+remain explicit: Windows' tree mode is **live** whereas macOS's is a start-time **snapshot**, and
+if an intermediate launcher between a target process and `hostRootPid` exited before share start,
+neither snapshot walk nor parent PID links can traverse across the dead intermediate (analogous to
+macOS's detached-daemon residual).
 
 ### `audiocap:interrupted` (contract 30), and why the trigger is a watch
 
