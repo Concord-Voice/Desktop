@@ -34,11 +34,13 @@ If a linked artifact is wanted after the fact, a one-line comment from Mark on
 PR #3145 is enough, and its URL
 belongs in this section.
 
-**What this sign-off does NOT cover.** Spike **S2** (the Windows Application Loopback probe) is
-still outstanding — § Verification lists it as a gate on the implementing PRs, not on this
-decision, and approving D1/D2/D4 does not retire it. A negative S2 result does not reopen D1; it
-would change what the Windows capture layer inside `rt/` is built on, and that belongs in a
-follow-up ADR rather than here.
+**What this sign-off does NOT cover.** At initial sign-off, spike **S2** (the Windows Application
+Loopback probe) was still outstanding — § Verification listed it as a gate on the implementing PRs,
+not on this decision, and approving D1/D2/D4 did not retire it. *(Update 2026-12-07: S2 has since
+been executed on Windows `10.0.26300` and retired; see `§ D4 — RESULT of spike S2` below —
+`kWindowsProcessLoopbackFloorBuild` is settled at `20348` with Windows 10 22H2 unmeasured.)* A
+negative S2 result does not reopen D1; it would change what the Windows capture layer inside `rt/`
+is built on, and that belongs in a follow-up ADR rather than here.
 
 ## Context
 
@@ -494,7 +496,7 @@ measured Windows 11 (`10.0.26300`) with Windows 10 22H2 (`19045`) unmeasured; se
 
 Measured on physical Windows 11 hardware (`10.0.26300`, `x64`; bundle `s2-26300-20261207-001019`,
 `2026-12-07T00:10:19Z`–`00:33:51Z`) using the standalone Win32 probe (deleted on closeout per
-the spike README). Each matrix row ran two back-to-back 8 s passes — `INCLUDE_TARGET_PROCESS_TREE`
+`docs/superpowers/specs/2026-12-06-72-s2-windows-loopback-probe-design.md`). Each matrix row ran two back-to-back 8 s passes — `INCLUDE_TARGET_PROCESS_TREE`
 followed by `EXCLUDE_TARGET_PROCESS_TREE` as the positive control — for 12 passes (96 s total).
 
 **1. Risk 2 is retired on Windows 11 (`10.0.26300`): 6 of 6 matrix apps isolated cleanly.**
@@ -514,7 +516,7 @@ Across all 12 passes: `discontinuities = 0`, `firstPacketDiscontinuity = false`,
 `nonFiniteSamples = 0`, and frame coverage was 99.9–100% (`383520`–`384000` of `384000` expected
 frames, 480-frame / 10 ms WASAPI cadence).
 
-**2. Accepted `IAudioClient::Initialize` rung (direct input for #74):** Rung 1 succeeded (`S_OK`)
+**2. Accepted `IAudioClient::Initialize` rung (direct input for Desktop #74, formerly Alpha #3196):** Rung 1 succeeded (`S_OK`)
 on the first attempt on all 12 passes:
 
 - `WAVE_FORMAT_EXTENSIBLE` with `KSDATAFORMAT_SUBFORMAT_IEEE_FLOAT`, `SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT`

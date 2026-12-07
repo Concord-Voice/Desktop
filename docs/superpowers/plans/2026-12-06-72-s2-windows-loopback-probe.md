@@ -1,9 +1,10 @@
 # Implementation Plan: Concord-Voice/Desktop#72 (Stage 1) — Turnkey File-Output S2 Probe
 
 **Spec:** `docs/superpowers/specs/2026-12-06-72-s2-windows-loopback-probe-design.md`
+**Status:** Complete (Stage 1 executed on Windows `10.0.26300`; Stage 2 recorded in ADR-0043 and spike retired)
 **Branch:** `feature/72-s2-windows-loopback`
-**Checkout root:** `/Users/markd/.gemini/antigravity/worktrees/Desktop/issue71_dynamic_loop`
-**Scratch directory for compiled test/handoff binaries:** `mktemp -d ~/AgentScratch/tmp/s2probe.XXXXXX` (never leave binaries in the repo tree).
+**Checkout root:** repository root (`git rev-parse --show-toplevel`)
+**Scratch directory for compiled test/handoff binaries:** `mktemp -d <out-of-tree-scratch-dir>/s2probe.XXXXXX` (never leave binaries in the repo tree).
 
 ---
 
@@ -34,7 +35,7 @@
 1. Include `"report.h"` alongside `"verdict.h"`.
 2. Add tests for all 10 `PassOutcome` arms (including `CorruptSamples`), 1024-state exhaustive sweep, `floatToPcm16()`, `accumulateFloat32Samples()`, `isRtFormatCompatible()`, all 6 `PairVerdict` arms, `jsonEscape()`/`mdEscapeCell()`, emitted JSONL records, privacy checks, and all 3 Risk 3 summary states.
 3. Add `--dump-sample-jsonl` mode so verification pipes emitted JSONL directly into Python `json.loads`.
-4. Compile & run into `~/AgentScratch/tmp/...` with `clang++ -std=c++17 -Wall -Wextra -Werror`.
+4. Compile & run into `<out-of-tree-scratch-dir>/...` with `clang++ -std=c++17 -Wall -Wextra -Werror`.
 
 ### Task 4: Upgrade `s2probe.cpp` for float32 ladder, privacy-safe bundle output, and turnkey `--matrix` mode
 **File:** `desktop/spikes/s2-windows-loopback/s2probe.cpp`
@@ -49,9 +50,9 @@
 **Files:** `desktop/spikes/s2-windows-loopback/build.cmd`, `desktop/spikes/s2-windows-loopback/README.md`
 1. Add `shell32.lib` to `build.cmd` `/link` line.
 2. Update `desktop/spikes/s2-windows-loopback/README.md` (fix stale `client\desktop\...` path, document double-click `--matrix` workflow, privacy guarantees, bundle layout, and static MinGW cross-compile command).
-3. Run full Stage 1 verification in `mktemp -d ~/AgentScratch/tmp/s2probe.XXXXXX`:
+3. Run full Stage 1 verification in `mktemp -d <out-of-tree-scratch-dir>/s2probe.XXXXXX`:
    - Native macOS `clang++ -std=c++17 -Wall -Wextra -Werror verdict_test.cc` + Python `json.loads` validation on `--dump-sample-jsonl`.
    - MinGW cross-compile of `verdict_test.cc`.
    - Static MinGW cross-compile of `s2probe.cpp` (`-Wall -Wextra -Werror -static -static-libgcc -static-libstdc++ -lole32 -lmmdevapi -luser32 -lshell32`).
    - `x86_64-w64-mingw32-objdump -p` verifying stock Windows OS DLLs only.
-   - Stage clean `s2probe.exe` in `~/AgentScratch/s2probe-handoff/s2probe.exe` for operator transfer; confirm zero binaries in `git status`.
+   - Stage clean `s2probe.exe` in `<out-of-tree-scratch-dir>/s2probe-handoff/s2probe.exe` for operator transfer; confirm zero binaries in `git status`.

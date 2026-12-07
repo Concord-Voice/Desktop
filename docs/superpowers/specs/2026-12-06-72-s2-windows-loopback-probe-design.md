@@ -1,9 +1,9 @@
-# Design Spec: Concord-Voice/Desktop#72 (Stage 1) — Turnkey File-Output S2 Windows Application Loopback Probe
+# Design Spec: Concord-Voice/Desktop#72 — Turnkey File-Output S2 Windows Application Loopback Probe & Closeout
 
 **Issue:** Concord-Voice/Desktop#72 (Parent Epic: #71; Blocks: #74)
 **Date:** 2026-12-06
 **Status:** Complete (Stage 1 built & executed on Windows `10.0.26300`; Stage 2 recorded in ADR-0043 and spike retired)
-**Scope:** Throwaway hardware probe in `desktop/spikes/s2-windows-loopback/` only (no production code changes).
+**Scope:** Stage 1 throwaway hardware probe in `desktop/spikes/s2-windows-loopback/` and Stage 2 ADR-0043 / `concord-audiocap` closeout + spike retirement (no production behavior changes).
 
 ---
 
@@ -11,8 +11,8 @@
 
 | Stage | Scope | Deliverable | Git / PR Surface |
 |---|---|---|---|
-| **Stage 1** *(this spec)* | Upgrade `desktop/spikes/s2-windows-loopback/` into a turnkey, single-binary, privacy-safe hardware probe; unit-test pure logic on macOS; cross-compile static `s2probe.exe`. | Static `s2probe.exe` built into `~/AgentScratch/` (never committed) and handed to the operator for execution on their Windows machine. | Local feature branch `feature/72-s2-windows-loopback` under `desktop/spikes/s2-windows-loopback/` (no PR opened yet; no edits to `desktop/src/**`, `desktop/native/**`, `desktop/forge.config.ts`, or `docs/adr/**`). |
-| **Stage 2** *(post-hardware intake)* | Ingest operator's returned `s2-<build>-<timestamp>/` bundle (`results.jsonl`, `summary.md`, `s2probe.log`). | Record `### D4 — RESULT of spike S2` in `docs/adr/0043-per-process-screen-share-audio-capture.md`; settle `kWindowsProcessLoopbackFloorBuild` + comment in `desktop/native/concord-audiocap/napi/addon.cc` per measured build; update `desktop/native/concord-audiocap/README.md`; delete `desktop/spikes/s2-windows-loopback/`. | Clean PR closing #72. |
+| **Stage 1** *(this spec)* | Upgrade `desktop/spikes/s2-windows-loopback/` into a turnkey, single-binary, privacy-safe hardware probe; unit-test pure logic on macOS; cross-compile static `s2probe.exe`. | Static `s2probe.exe` built into `<out-of-tree-scratch-dir>/` (never committed) and handed to the operator for execution on their Windows machine. | Local feature branch `feature/72-s2-windows-loopback` under `desktop/spikes/s2-windows-loopback/` (no PR opened yet; no edits to `desktop/src/**`, `desktop/native/**`, `desktop/forge.config.ts`, or `docs/adr/**`). |
+| **Stage 2** *(post-hardware intake)* | Ingest operator's returned `s2-<build>-<timestamp>/` bundle (`results.jsonl`, `summary.md`, `s2probe.log`). | Record `### D4 — RESULT of spike S2` in `docs/adr/0043-per-process-screen-share-audio-capture.md`; settle `kWindowsProcessLoopbackFloorBuild` + comment in `desktop/native/concord-audiocap/napi/addon.cc` per measured build; update `desktop/native/concord-audiocap/README.md`; delete `desktop/spikes/s2-windows-loopback/`. | Clean PR closing #72 (PR #374 also carries the maintainer-approved dev-only `tar` advisory waiver in `desktop/.audit-allowlist.json` and `desktop/osv-scanner.toml`). |
 
 **Single-machine partial-result rule:** The operator has one physical Windows machine. If it runs Windows 10 22H2 (build 19045) and produces at least one conclusive pass, both Risk 2 and Risk 3 are settled. If it runs Windows 11 (>= 22621), Risk 2 is settled while Risk 3 (Win 10 22H2) remains honestly recorded as unmeasured and `kWindowsProcessLoopbackFloorBuild` stays at `20348` (per ADR-0043's explicit allowance for partial results).
 
@@ -168,5 +168,5 @@ Zero Windows headers; pure C++17 stdlib (`<cstdint>`, `<cstdio>`, `<string>`, `<
   2. Static MinGW cross-compile of `s2probe.cpp` (`-Wall -Wextra -Werror -static -static-libgcc -static-libstdc++ -lole32 -lmmdevapi -luser32 -lshell32`) and `verdict_test.cc` succeed with zero warnings.
   3. `x86_64-w64-mingw32-objdump -p s2probe.exe | grep "DLL Name:"` lists only stock Windows 10/11 OS DLLs (zero `libgcc`, `libstdc++`, or `libwinpthread` imports).
   4. `build.cmd` updated with `shell32.lib` for MSVC parity.
-  5. Compiled `s2probe.exe` staged in `~/AgentScratch/` (never committed inside the git checkout).
+  5. Compiled `s2probe.exe` staged in `<out-of-tree-scratch-dir>/` (never committed inside the git checkout).
   6. **Docs to update:** Stage 1 updates `desktop/spikes/s2-windows-loopback/README.md`. Stage 2 updates `docs/adr/0043-per-process-screen-share-audio-capture.md`, `desktop/native/concord-audiocap/napi/addon.cc`, and `desktop/native/concord-audiocap/README.md`, and deletes `desktop/spikes/s2-windows-loopback/`.
