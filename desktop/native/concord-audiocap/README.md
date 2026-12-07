@@ -164,22 +164,20 @@ stereo by a byte shuffle, never mixed or resampled. Neither file does
 floating-point arithmetic on a sample, which keeps both inside the JSF++ profile
 with no new deviation.
 
-**Windows has no real backend yet; macOS does.** On Windows and Linux a release
-build has no producer at all and `start()` returns `NoBackend`, which the host
-resolves to video-only with a reason — never to a system mix (#2161). Windows
-ProcessLoopback is #3196.
+**macOS (14.4+) and Windows (10.0.20348+) both ship real platform backends; Linux does not.**
+On Linux (and below either OS floor) a release build has no producer and `start()` returns
+`NoBackend`, which the host resolves to video-only with a reason — never to a system mix (#2161).
 
-On **macOS 14.4 and above** the Core Audio process tap shipped with #3197 PR 2, so
-a release build there has a real producer: `platformBackend()` returns it and
-`start()` reaches target validation, answering `NoTarget` when no target is
-supplied rather than `NoBackend`. Below the 14.4 product floor `platformBackend()`
-returns `nullptr` and `NoBackend` is still the answer. Nothing is reachable from
-the UI on either platform until #3198 wires the ladder rung that supplies a
-target. The Windows floor constant in [`napi/addon.cc`](napi/addon.cc) is settled at build
-`20348` per `docs/adr/0043-per-process-screen-share-audio-capture.md`
-(`§ D4 — RESULT of spike S2`: 6/6 app-matrix isolation and 48 kHz float32 extensible
-capture confirmed on Windows 11 `10.0.26300`; Windows 10 22H2 `19045` unmeasured, so
-the fail-closed floor stays at `20348` and the throwaway S2 spike was retired).
+On **macOS 14.4 and above** (`rt/platform/macos/`, shipped with #3197 PR 2) and **Windows
+10.0.20348 and above** (`rt/platform/windows/`, shipped with Desktop #74 / formerly Alpha #3196),
+`platformBackend()` returns the platform singleton and `start()` reaches target validation,
+answering `NoTarget` when no target is supplied rather than `NoBackend`. Below either product floor
+(`rt/platform/macos/tap_floor.h` / `rt/platform/windows/loopback_floor.h`), `platformBackend()`
+returns `nullptr` and `NoBackend` is still the answer. The Windows floor is settled at build
+`20348` per `docs/adr/0043-per-process-screen-share-audio-capture.md` (`§ D4 — RESULT of spike S2`:
+6/6 app-matrix isolation and 48 kHz float32 extensible capture confirmed on Windows 11
+`10.0.26300`; Windows 10 22H2 `19045` unmeasured, so the fail-closed floor stays at `20348` and
+the throwaway S2 spike was retired).
 
 ## Build
 
@@ -236,6 +234,10 @@ clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread \
     test/quantum_ring_test.cc -o /tmp/quantum_ring_test && /tmp/quantum_ring_test
 clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread \
     test/rt_contract_test.cc -o /tmp/rt_contract_test && /tmp/rt_contract_test
+clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread -I. \
+    test/macos_tap_test.cc -o /tmp/macos_tap_test && /tmp/macos_tap_test
+clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread -I. \
+    test/windows_loopback_test.cc -o /tmp/windows_loopback_test && /tmp/windows_loopback_test
 ```
 
 The macOS adapter regression test is local-only. It substitutes Core Audio calls, so it checks

@@ -78,14 +78,16 @@ export interface AudioCapStartOptions {
   targetPids?: number[];
 
   /**
-   * OPTIONAL, default false. Honoured NATIVELY on macOS. The Windows backend
-   * (#3196) is not built yet; its planned mechanism is
-   * `INCLUDE_TARGET_PROCESS_TREE` on the one target PID. `CATapDescription` has no
-   * equivalent flag, so since #3394 PR 2 the macOS backend expands the owner
-   * itself (`rt/process_tree.h`): it snapshots the HAL's process-object list at
-   * start and targets the owner plus every descendant that holds a process
-   * object, excluding the host's own subtree — under-capture is the only failure
-   * direction.
+   * OPTIONAL, default false. Honoured NATIVELY on both macOS and Windows.
+   * On Windows (Desktop #74, formerly Alpha #3196), `rt/platform/windows/`
+   * passes `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` on the single
+   * target PID and enforces bidirectional host-subtree exclusion before
+   * activation (`allowDescendants: false` is refused fail-closed on Windows).
+   * On macOS (`CATapDescription` has no tree flag), since #3394 PR 2 the
+   * backend expands the owner itself (`rt/process_tree.h`): it snapshots the
+   * HAL's process-object list at start and targets the owner plus every
+   * descendant that holds a process object, excluding the host's own subtree —
+   * under-capture is the only failure direction.
    *
    * REQUIRES EXACTLY ONE PID. Only meaningful alongside `targetPids`, and
    * supplying it without one — or with more than one PID, which a tree
@@ -109,11 +111,12 @@ export interface AudioCapStartOptions {
  * degrades a real outcome into "no recognised reason" at the moment a user's
  * share loses its audio.
  *
- * - `NoBackend`      — no producer for this platform: Windows and Linux builds
- *                      have none compiled in, and on macOS the tap backend is
- *                      withheld below the 14.4 floor. (On macOS 14.4 and above a
- *                      release build has the Core Audio tap, and a start() with
- *                      no target answers `NoTarget`.) The host resolves this to
+ * - `NoBackend`      — no producer for this platform: Linux builds have none
+ *                      compiled in, and on macOS (< 14.4) and Windows
+ *                      (< 10.0.20348) the platform backend is withheld below
+ *                      the OS floor. (On macOS 14.4+ and Windows 10.0.20348+, a
+ *                      release build has a real backend and a start() with no
+ *                      target answers `NoTarget`.) The host resolves this to
  *                      video-only WITH A REASON; it never means fall back to a
  *                      system mix (C9). From the caller's side the causes are
  *                      identical, and `capability()` is where the difference is
