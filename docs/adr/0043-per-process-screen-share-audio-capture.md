@@ -34,11 +34,13 @@ If a linked artifact is wanted after the fact, a one-line comment from Mark on
 PR #3145 is enough, and its URL
 belongs in this section.
 
-**What this sign-off does NOT cover.** Spike **S2** (the Windows Application Loopback probe) is
-still outstanding — § Verification lists it as a gate on the implementing PRs, not on this
-decision, and approving D1/D2/D4 does not retire it. A negative S2 result does not reopen D1; it
-would change what the Windows capture layer inside `rt/` is built on, and that belongs in a
-follow-up ADR rather than here.
+**What this sign-off does NOT cover.** At initial sign-off, spike **S2** (the Windows Application
+Loopback probe) was still outstanding — § Verification listed it as a gate on the implementing PRs,
+not on this decision, and approving D1/D2/D4 did not retire it. *(Update 2026-12-07: S2 has since
+been executed on Windows `10.0.26300` and retired; see `§ D4 — RESULT of spike S2` below —
+`kWindowsProcessLoopbackFloorBuild` is settled at `20348` with Windows 10 22H2 unmeasured.)* A
+negative S2 result does not reopen D1; it would change what the Windows capture layer inside `rt/`
+is built on, and that belongs in a follow-up ADR rather than here.
 
 ## Context
 
@@ -485,11 +487,60 @@ local signed `npm run package` on darwin settles the signing half; notarization 
 first `release-build` after merge. Do **not** reach for `optionsForFile` — it caused a silent
 codesign hang (#403).
 
-**The Windows floor constant is PROVISIONAL and remains S2's to settle.**
-`kWindowsProcessLoopbackFloorBuild = 20348` is written alone and named in
-`napi/addon.cc` precisely so that a hardware result is a one-line edit rather than a
-hunt. The standalone probe that produces that result is in
-`client/desktop/spikes/s2-windows-loopback/` and needs no live client.
+**The Windows floor constant was provisional at PR 5 and is now settled by S2 (below).**
+`kWindowsProcessLoopbackFloorBuild = 20348` remains `20348` in `napi/addon.cc` after S2
+measured Windows 11 (`10.0.26300`) with Windows 10 22H2 (`19045`) unmeasured; see
+`§ D4 — RESULT of spike S2` immediately below.
+
+### D4 — RESULT of spike S2 (measured 2026-12-07, Windows 10.0.26300 x64)
+
+Measured on physical Windows 11 hardware (`10.0.26300`, `x64`; bundle `s2-26300-20261207-001019`,
+`2026-12-07T00:10:19Z`–`00:33:51Z`) using the standalone Win32 probe (deleted on closeout per
+`docs/superpowers/specs/2026-12-06-72-s2-windows-loopback-probe-design.md`). Each matrix row ran two back-to-back 8 s passes — `INCLUDE_TARGET_PROCESS_TREE`
+followed by `EXCLUDE_TARGET_PROCESS_TREE` as the positive control — for 12 passes (96 s total).
+
+**1. Risk 2 is retired on Windows 11 (`10.0.26300`): 6 of 6 matrix apps isolated cleanly.**
+Every target yielded audible signal in include mode and exact finite zero in exclude mode, with
+the operator confirming continuous playback throughout all six exclude passes:
+
+| Slot | Target image | Descendants (BFS) | Include (`peakFloat` / `peakAbs`, frames) | Exclude (frames, peak) | Verdict | Operator check |
+|---|---|---|---|---|---|---|
+| Chrome | `chrome.exe` | 13 (`chrome.exe`) | Audio (`0.898814` / 29451, 383520/384000) | Silent (384000/384000, 0) | Works | Playing throughout exclude |
+| Electron | `Concord Voice.exe` | 5 (`Concord Voice.exe`) | Audio (`0.357096` / 11701, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| Spotify | `Spotify.exe` | 8 (`Spotify.exe`, `SpotifyLauncher.exe`, depth-2 `crashpad_handler.exe`) | Audio (`0.447201` / 14653, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| VLC | `vlc.exe` | 0 | Audio (`0.279862` / 9170, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| 3D game | `WardogsClient-Win64-Shipping.exe` | 1 (`crashpad_handler.exe`) | Audio (`0.0333668` / 1093, 384000/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| Java | `javaw.exe` | 0 | Audio (`0.125664` / 4118, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+
+Across all 12 passes: `discontinuities = 0`, `firstPacketDiscontinuity = false`,
+`nonFiniteSamples = 0`, and frame coverage was 99.9–100% (`383520`–`384000` of `384000` expected
+frames, 480-frame / 10 ms WASAPI cadence).
+
+**2. Accepted `IAudioClient::Initialize` rung (direct input for Desktop #74, formerly Alpha #3196):** Rung 1 succeeded (`S_OK`)
+on the first attempt on all 12 passes:
+
+- `WAVE_FORMAT_EXTENSIBLE` with `KSDATAFORMAT_SUBFORMAT_IEEE_FLOAT`, `SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT`
+- `48000 Hz`, `2 ch`, `32-bit float`
+- `AUDCLNT_SHAREMODE_SHARED`, `AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK`
+- `hnsBufferDuration = 0`, `hnsPeriodicity = 0`
+
+This matches `rt::acceptsSourceFormat` directly (48 kHz stereo float32), so #74 does **not** need
+int16→float32 conversion on Windows.
+
+**3. Runtime note for #74 — silent buffers did not set `AUDCLNT_BUFFERFLAGS_SILENT`.**
+On all six silent exclude passes, `framesSilentFlag` was `0`: WASAPI delivered 383,520–384,000
+finite zero-filled frames without setting `AUDCLNT_BUFFERFLAGS_SILENT`. #74 must handle both
+flagged and zero-filled unflagged packets.
+
+**4. Risk 3 — floor settled conservatively at `20348` (partial hardware result: Windows 10 22H2 unmeasured).**
+Only one physical Windows machine was available (`10.0.26300`, Windows 11). Consumer Windows 10
+22H2 (`19045`) was **not** probed. Per D6's fail-closed posture and this ADR's explicit allowance
+for partial results, `kWindowsProcessLoopbackFloorBuild` in `desktop/native/concord-audiocap/napi/addon.cc`
+is settled at **`20348`** (no longer marked provisional). Consumer Windows 10 remains out of scope
+unless a future Windows 10 22H2 hardware run proves conclusive capture below `20348`.
+
+**5. Spike retirement.** `desktop/spikes/s2-windows-loopback/` is removed in the closeout PR for
+Desktop#72 once these measurements are recorded.
 
 ### D4a — Resolving a picked source to a target process (gap closed 2026-09-07)
 
@@ -542,8 +593,8 @@ risk with no retirement plan is a wish.
 | # | Risk | Why it is the risk it is | Retired by |
 |---|---|---|---|
 | **1** | **The PCM→`MediaStreamTrack` bridge** | Capture is the easy half. The bytes land in a native process and mediasoup wants a track in the renderer; there is no direct seam, and the wrong choice here costs latency on every share | **S1.** Build both candidates against a synthetic source and measure. Non-negotiably first |
-| **2** | **The window's PID is not the process rendering the audio** | Modern apps render audio from a helper. Chrome's audio service is a child of the browser process, so `INCLUDE_TARGET_PROCESS_TREE` from the window's PID should cover it — *should*, unverified. This is the single most likely cause of "shares video, no audio", and it is why OBS still ships theirs as BETA and why one major comms platform's is a perennial support topic | **S2**, against a fixed app matrix (Chrome, Electron app, Spotify, VLC, a game, a Java app), plus D6's fail-closed ladder so a miss degrades to an explained silence rather than a lie |
-| **3** | **The Windows floor may be Windows 11, not Windows 10** | Microsoft's sample states build **20348**, which is Server 2022 — *above* Win10 22H2 (19045). If that is a runtime floor rather than an SDK floor, consumer Windows 10 gets nothing, which changes who this feature is for. Sources disagree; some place the API at 20H1 (19041) | **S2** must probe at RUNTIME on a real Win10 22H2 box. Do not settle this from documentation |
+| **2** | **The window's PID is not the process rendering the audio** | Modern apps render audio from a helper. Chrome's audio service is a child of the browser process, so `INCLUDE_TARGET_PROCESS_TREE` from the window's PID should cover it — *should*, unverified. This is the single most likely cause of "shares video, no audio", and it is why OBS still ships theirs as BETA and why one major comms platform's is a perennial support topic | **SETTLED on Windows 11 (`10.0.26300`) by S2** — 6/6 matrix apps isolated cleanly (see § D4 — RESULT of spike S2). macOS remains governed by the tree-targeting addendum below, plus D6's fail-closed ladder |
+| **3** | **The Windows floor may be Windows 11, not Windows 10** | Microsoft's sample states build **20348**, which is Server 2022 — *above* Win10 22H2 (19045). If that is a runtime floor rather than an SDK floor, consumer Windows 10 gets nothing, which changes who this feature is for. Sources disagree; some place the API at 20H1 (19041) | **SETTLED conservatively at `20348` (partial result)** — S2 probed Windows 11 (`10.0.26300`) only; Win 10 22H2 (`19045`) was unmeasured, so the fail-closed floor remains `20348` (see § D4 — RESULT of spike S2) |
 | 4 | Memory-safety bug becomes RCE in an E2EE client | New attack surface that did not exist in the desktop client | D5 isolation, D3's rule profile, fuzzing the ring buffer, ASAN/UBSAN gating merges |
 | 5 | Signing, notarization, packaging route, per-arch CI | First native toolchain in this repo; a packed `.node` cannot load, so the binary must reach disk some other way | **SETTLED by PR 5 / #3194** — route 2 (`extraResource`), CI native-build step on both packaging jobs, macOS signing verified locally. `asar.unpackDir` stays `undefined` permanently. Notarization (R5) remains unverified until the first release build; Windows signing is transitive via the NSIS installer (R4). See § D4 — RESULT of PR 5 |
 | 6 | Long maintenance tail | Every prior implementation of this has one | Accepted deliberately; the fallback ladder means a regression degrades rather than breaks |
@@ -717,7 +768,7 @@ routes, and measure rather than reason:
 Deliverable: a recommendation with numbers, and a throwaway branch. No addon code starts
 until this lands, because the answer changes the addon's output contract.
 
-**S2 — Capture spike. Blocks D1's cost estimate and settles risks 2 and 3.**
+**S2 — Capture spike. Blocks D1's cost estimate and settles risks 2 and 3.** *(Recorded 2026-12-07 on Windows `10.0.26300` — see `§ D4 — RESULT of spike S2`: 6/6 app matrix passed, 48 kHz float32 extensible accepted on rung 1, floor settled conservatively at `20348` with Win 10 22H2 unmeasured.)*
 Per-process capture on Windows first (it has the older, better-documented API), then macOS.
 Two questions matter more than "does it work":
 

@@ -55,13 +55,13 @@ namespace {
 // "is per-process capture available here", and this is where it comes from.
 // ---------------------------------------------------------------------------
 
-// Documented floor for the Windows Application Loopback API: build 20348
-// (Server 2022), which is ABOVE Windows 10 22H2 (19045). Sources disagree, some
-// placing it at 19041.
+// Settled floor for the Windows Application Loopback API: build 20348
+// (ADR-0043 § D4 — RESULT of spike S2, 2026-12-07).
 //
-// THIS CONSTANT IS PROVISIONAL AND IS THE ONE LINE SPIKE S2 CHANGES. It is written
-// here, alone and named, precisely so that settling risk 3 on hardware is a
-// one-line edit rather than a hunt. Do not scatter the number.
+// Spike S2 confirmed 6/6 app-matrix isolation and 48 kHz stereo float32
+// capture on Windows 11 (build 10.0.26300). Consumer Windows 10 22H2 (19045)
+// was unmeasured, so per D6's fail-closed policy the floor stays at 20348.
+// Do not lower this constant without a conclusive hardware capture below 20348.
 #if defined(_WIN32)
 constexpr unsigned long kWindowsProcessLoopbackFloorBuild = 20348ul;
 #endif
