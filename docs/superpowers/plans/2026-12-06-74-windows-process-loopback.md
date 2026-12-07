@@ -30,7 +30,7 @@
 
 ### Task 4: Linux ASAN/UBSAN/TSAN Test Suite
 **File:** `desktop/native/concord-audiocap/test/windows_loopback_test.cc`
-1. Implement 51 unit and concurrency tests (Groups A–G) against a scripted fake `WasapiApi` covering:
+1. Implement 53 unit and concurrency tests (Groups A–G) against a scripted fake `WasapiApi` covering:
    - Floor boundary matrix (`major < 10`, `10.0`, `10.19045`, `10.20347`, `10.20348`, `10.26300`, `11.1`, `0.26300`).
    - All pre-OS refusals (zero OS calls asserted).
    - Bidirectional host-subtree exclusion (Explorer sibling admitted via `kChainRoot`, self, host, host descendant, host parent/grandparent, target missing `kError`, dead/recycled host, cycle/depth > 32, snapshot error).

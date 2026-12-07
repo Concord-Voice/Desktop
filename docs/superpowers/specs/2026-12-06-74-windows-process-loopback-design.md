@@ -44,7 +44,7 @@ Spike S2 (`ADR-0043 § D4 — RESULT of spike S2`, measured on Windows 11 `10.0.
 | `desktop/native/concord-audiocap/rt/platform/windows/wasapi_api.h` | `rt/` — **zero deviations** | Pure C++17 POD seam (`WasapiApi`, `InitRung`, `FormatEncoding`, `ParentLookup`, `WakeReason`, `ThreadStartBlock`, `u32` HRESULT/flag constants). Zero Win32/COM headers. `EXCLUDE_TARGET_PROCESS_TREE` is structurally unrepresentable. |
 | `desktop/native/concord-audiocap/rt/platform/windows/loopback_backend.h` | `rt/` — **zero deviations** | Header-only `LoopbackBackend final : public CaptureBackend`, compiled and executed on Linux ASAN/UBSAN/TSAN. Owns pre-OS refusal ordering, bidirectional host-subtree exclusion, 4-rung float32 `Initialize` ladder, packet-drain loop, flagged + unflagged silence handling, `PumpFault::kDeviceLost` latching, atomic evidence getters, and bounded Q5-safe `teardown()`. |
 | `desktop/native/concord-audiocap/rt/platform/windows/loopback_backend.cc` | `rt/` — **narrow named deviation (AV 206 start/teardown OS alloc + AV 207 static immortal handler/MMCSS cache)** | Sole file under `rt/platform/windows/` naming Win32/COM/WASAPI headers. Local `constexpr GUID`s + ABI `static_assert`s (no `<audioclientactivationparams.h>`, `<ksmedia.h>`, `<initguid.h>`, or `-luuid.lib`). Immortal static `IAgileObject` `ActivationHandler` (5-state atomic protocol, non-deleting `Release()`, zero `new`/`delete`). `CreateToolhelp32Snapshot` + `GetProcessTimes` parent resolver. Dynamic `avrt.dll` MMCSS. `RtlGetVersion` + `rt::platformBackend()` singleton. |
-| `desktop/native/concord-audiocap/test/windows_loopback_test.cc` | `test/` | Linux ASAN/UBSAN/TSAN suite (51 cases across Groups A–G) exercising all state-machine branches, Phase 4 regressions, Q5 timeout/abandonment, and live 1 s `status()` concurrency under TSAN. |
+| `desktop/native/concord-audiocap/test/windows_loopback_test.cc` | `test/` | Linux ASAN/UBSAN/TSAN suite (53 cases across Groups A–G) exercising all state-machine branches, Phase 4/8 regressions, Q5 timeout/abandonment, and live 1 s `status()` concurrency under TSAN. |
 
 ### 3.2 Modified Files (6 + Docs)
 
@@ -108,7 +108,7 @@ All 4 rungs share a cumulative `kActivateTimeoutMs` (`3000 ms`) activation budge
 ## 6. Acceptance Criteria & Hardware Verification
 
 - **JSF++ profile:** `./scripts/test-check-native-jsf-profile.sh` and `./scripts/check-native-jsf-profile.sh` green with zero edits to the guard script.
-- **Sanitizers:** `test/windows_loopback_test.cc` (51 cases across Groups A–G) + `quantum_ring_test.cc` + `rt_contract_test.cc` + `macos_tap_test.cc` green on Linux ASAN+UBSAN (`-fno-sanitize-recover=all`) and TSAN.
+- **Sanitizers:** `test/windows_loopback_test.cc` (53 cases across Groups A–G) + `quantum_ring_test.cc` + `rt_contract_test.cc` + `macos_tap_test.cc` green on Linux ASAN+UBSAN (`-fno-sanitize-recover=all`) and TSAN.
 - **Windows builds & probes:** `native-audiocap.yml` (`windows-latest x64`, shipped `NoTarget` vs synthetic `ok: true`) and `build-desktop.yml` (`windows-x64` + `windows-arm64` unsigned builds + `verify-asar-payload.sh`) green; `workflow-lint` + `check-native-ioc-gate.sh` green.
 - **Pre-merge Windows 11 hardware verification (W1–W5 on physical Windows 11 `10.0.26300` x64):**
   - **W1 (Positive control):** Share Chrome / Spotify / VLC / 3D game -> remote audio clean, `signalTotal > 0`, `quiesceProved: true`, `destroyFailures: 0`.

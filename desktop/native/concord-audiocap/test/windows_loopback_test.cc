@@ -2988,6 +2988,91 @@ static void test_drain_zeroFramePacketAdvancesSilenceDeadline() {
   assertNoOsLeaks();
 }
 
+static void test_drain_backToBackMultiQuantumBurstTimestampsStayStrictlyMonotonic() {
+  resetFake(true);
+  setupValidDesktopTree();
+  constexpr rt::u64 kBaseStamp = 3000000000ull;
+  g_nowNs.store(kBaseStamp, std::memory_order_relaxed);
+  g_nowStepNs.store(1000ull, std::memory_order_relaxed);  // +1 us per nowNs() call
+
+  ScriptedPacket p0;
+  p0.peekFrames = 960u;
+  p0.getFrames = 960u;
+  p0.data = makeFloat32StereoBytes(960u, 0.25f);
+
+  ScriptedPacket p1;
+  p1.peekFrames = 960u;
+  p1.getFrames = 960u;
+  p1.data = makeFloat32StereoBytes(960u, 0.50f);
+
+  ScriptedWake w;
+  w.reason = win::WakeReason::kAudio;
+  w.packets.push_back(p0);
+  w.packets.push_back(p1);
+  pushWake(w);
+
+  Sink sink;
+  win::LoopbackBackend backend(fakeWasapi(), 10u, 26300u);
+  CHECK(backend.start(oneTarget(40u), sink.pump, fakeHost()) == rt::BackendStart::kOk);
+  CHECK(waitUntilCondition([]() { return g_state.releaseBufferCalls >= 2u; }));
+  backend.stop();
+
+  const rt::PumpCounters c = sink.pump.counters();
+  CHECK(c.quantaTotal == 4u);
+  rt::u64 prevStamp = 0ull;
+  for (rt::u32 q = 0u; q < 4u; ++q) {
+    rt::u8 quantum[rt::kQuantumBytes]{};
+    rt::u32 bytes = 0u;
+    CHECK(sink.ring.pop(quantum, sizeof(quantum), &bytes) == rt::RingResult::kOk);
+    CHECK(bytes == rt::kQuantumBytes);
+    CHECK(readU32LE(quantum, rt::kOffSeq) == q);
+    const rt::u64 ts = readU64LE(quantum, rt::kOffCaptureTimestampNs);
+    CHECK(ts == kBaseStamp + 1000ull + static_cast<rt::u64>(q) * 10000000ull);
+    if (q > 0u) {
+      CHECK(ts > prevStamp);
+    }
+    prevStamp = ts;
+  }
+  assertNoOsLeaks();
+}
+
+static void test_drain_repeatedEmptyAudioWakesAdvanceSilenceDeadline() {
+  resetFake(true);
+  setupValidDesktopTree();
+  g_nowStepNs.store(0ull, std::memory_order_relaxed);
+  g_nowNs.store(5000000000ull, std::memory_order_relaxed);
+
+  Sink sink;
+  sink.pump.reset(1000000000ull);  // captureStartNs = 1 s; budget elapsed at 11 s
+  win::LoopbackBackend backend(fakeWasapi(), 10u, 26300u);
+  CHECK(backend.start(oneTarget(40u), sink.pump, fakeHost()) == rt::BackendStart::kOk);
+
+  // Empty wake 1 (nextFrames == 0) before deadline
+  ScriptedWake w0;
+  w0.reason = win::WakeReason::kAudio;
+  pushWake(w0);
+  CHECK(waitUntilCondition([]() { return g_state.getNextPacketSizeCalls >= 1u; }));
+  CHECK(sink.pump.counters().silentSinceStart == false);
+
+  // Advance past 10 s silence budget; empty wake 2 (AUDCLNT_S_BUFFER_EMPTY)
+  g_nowNs.store(12000000000ull, std::memory_order_relaxed);
+  ScriptedPacket emptyBuf;
+  emptyBuf.peekFrames = 480u;
+  emptyBuf.getStatus = win::kAudclntS_BufferEmpty;
+  ScriptedWake w1;
+  w1.reason = win::WakeReason::kAudio;
+  w1.packets.push_back(emptyBuf);
+  pushWake(w1);
+  CHECK(waitUntilCondition([]() { return g_state.getBufferCalls >= 1u; }));
+
+  backend.stop();
+  const rt::PumpCounters c = sink.pump.counters();
+  CHECK(c.silentSinceStart == true);
+  CHECK(c.faulted == false);
+  CHECK(c.callbackTotal == 0u);
+  assertNoOsLeaks();
+}
+
 int main() {
   // Group A: Floor predicate & below-floor enforcement
   test_floor_predicateMatrix();
@@ -3053,6 +3138,8 @@ int main() {
   test_target_pinnedSyncHandleAlreadyExitedFailsClosed();
   test_drain_oversizeSilentPacketFaultsDeviceLostAndReleasesBuffer();
   test_drain_zeroFramePacketAdvancesSilenceDeadline();
+  test_drain_backToBackMultiQuantumBurstTimestampsStayStrictlyMonotonic();
+  test_drain_repeatedEmptyAudioWakesAdvanceSilenceDeadline();
 
   unblockWedgedHooksAndJoin();
   std::printf("windows_loopback_test: %d checks passed\n", g_checks.load());

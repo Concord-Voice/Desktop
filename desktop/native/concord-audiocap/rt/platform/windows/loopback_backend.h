@@ -521,9 +521,19 @@ class LoopbackBackend final : public CaptureBackend {
     }
   }
 
+  void advanceSilenceDeadline() noexcept {
+    if (!gate_.tryEnter()) { return; }
+    QuantumPump* pump = pump_.load(std::memory_order_acquire);
+    if (pump != nullptr) {
+      const u64 stamp = (host_.nowNs != nullptr) ? host_.nowNs() : 0ull;
+      pump->noteSilenceDeadline(stamp);
+    }
+    gate_.leave();
+  }
+
   /// Drains up to kMaxPacketsPerWake queued WASAPI packets. Returns false if a
   /// fatal WASAPI error occurred (after latching PumpFault::kDeviceLost).
-  bool drainPackets(void* capture) noexcept {
+  bool drainPackets(void* capture, u64* nextFrameStampNs) noexcept {
     for (u32 pkt = 0u; pkt < kMaxPacketsPerWake; ++pkt) {
       if (stopRequested_.load(std::memory_order_acquire) || gate_.closed()) {
         return true;
@@ -535,20 +545,30 @@ class LoopbackBackend final : public CaptureBackend {
         latchPumpFault(PumpFault::kDeviceLost);
         return false;
       }
-      if (nextFrames == 0u) { return true; }
+      if (nextFrames == 0u) {
+        if (pkt == 0u) { advanceSilenceDeadline(); }
+        return true;
+      }
 
       const u8* data   = nullptr;
       u32       frames = 0u;
       u32       flags  = 0u;
       const u32 getHr  = wasapi_.getBuffer(capture, &data, &frames, &flags);
-      if (getHr == kAudclntS_BufferEmpty) { return true; }
+      if (getHr == kAudclntS_BufferEmpty) {
+        if (pkt == 0u) { advanceSilenceDeadline(); }
+        return true;
+      }
       if (getHr != kS_Ok) {
         latchPumpFault(PumpFault::kDeviceLost);
         return false;
       }
 
       const bool oversize = (frames > kMaxPacketFrames);
-      const u64 stamp = (host_.nowNs != nullptr) ? host_.nowNs() : 0ull;
+      const u64  now      = (host_.nowNs != nullptr) ? host_.nowNs() : 0ull;
+      // Keep emitted quantum timestamps strictly monotonic across queued
+      // multi-packet bursts while tracking host_.nowNs() in steady state.
+      const u64  stamp    = (now >= *nextFrameStampNs) ? now : *nextFrameStampNs;
+      bool       submittedFrames = false;
       if (!oversize && gate_.tryEnter()) {
         QuantumPump* pump = pump_.load(std::memory_order_acquire);
         if (pump != nullptr) {
@@ -559,14 +579,19 @@ class LoopbackBackend final : public CaptureBackend {
             // MSDN: when AUDCLNT_BUFFERFLAGS_SILENT is set, pData may hold
             // uninitialized bytes or nullptr; never read pData.
             submitSilentFrames(*pump, frames, stamp);
+            submittedFrames = true;
           } else if (data == nullptr) {
             (void)pump->submit(nullptr, 0u, true, 0u, stamp);
           } else {
             const u8* planes[1] = {data};
             (void)pump->submit(planes, kChannels, true, frames, stamp);
+            submittedFrames = true;
           }
         }
         gate_.leave();
+      }
+      if (submittedFrames) {
+        *nextFrameStampNs = stamp + framesToNs(frames);
       }
 
       const u32 relHr = wasapi_.releaseBuffer(capture, frames);
@@ -658,6 +683,7 @@ class LoopbackBackend final : public CaptureBackend {
 
     // Steady-state capture drain loop (zero allocations).
     if (res == BackendStart::kOk) {
+      u64 nextFrameStampNs = 0ull;
       while (!stopRequested_.load(std::memory_order_acquire) && !gate_.closed()) {
         const WakeReason wake = wasapi_.waitCaptureEvent(
             stopEvent_, packetEvent, targetProc, kCaptureWaitTimeoutMs);
@@ -667,17 +693,10 @@ class LoopbackBackend final : public CaptureBackend {
           break;
         }
         if (wake == WakeReason::kTimeout) {
-          if (gate_.tryEnter()) {
-            QuantumPump* pump = pump_.load(std::memory_order_acquire);
-            if (pump != nullptr) {
-              const u64 stamp = (host_.nowNs != nullptr) ? host_.nowNs() : 0ull;
-              pump->noteSilenceDeadline(stamp);
-            }
-            gate_.leave();
-          }
+          advanceSilenceDeadline();
           continue;
         }
-        if (!drainPackets(capture)) { break; }
+        if (!drainPackets(capture, &nextFrameStampNs)) { break; }
       }
     }
 

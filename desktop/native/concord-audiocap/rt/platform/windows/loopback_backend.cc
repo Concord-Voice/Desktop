@@ -179,7 +179,18 @@ class ActivationHandler final : public IActivateAudioInterfaceCompletionHandler 
     }
     resultHr_  = hr;
     resultUnk_ = unk;
-    state_.store(kStateCompleted, std::memory_order_release);
+    u32 compExpected = kStateCompleting;
+    if (!state_.compare_exchange_strong(
+            compExpected, kStateCompleted,
+            std::memory_order_acq_rel, std::memory_order_acquire)) {
+      // Worker's 50 ms abandonment wait expired before GetActivateResult
+      // finished; worker will not touch resultUnk_, so release unk here.
+      resultUnk_ = nullptr;
+      if (unk != nullptr) {
+        (void)unk->Release();
+      }
+      return S_OK;
+    }
     if (doneEvent_ != nullptr) {
       (void)SetEvent(doneEvent_);
     }
@@ -258,10 +269,19 @@ class ActivationHandler final : public IActivateAudioInterfaceCompletionHandler 
     if (!state_.compare_exchange_strong(
             expected, kStateAbandoned,
             std::memory_order_acq_rel, std::memory_order_acquire)) {
-      // Callback already entered kCompleting/kCompleted: wait briefly so we
-      // can release any IUnknown* it stored.
-      if (WaitForSingleObject(doneEvent_, 50u) == WAIT_OBJECT_0 &&
-          state_.load(std::memory_order_acquire) == kStateCompleted) {
+      // Callback already entered kCompleting or kCompleted: wait briefly so it
+      // can finish, then atomically claim cleanup ownership. If we win the
+      // kCompleting -> kStateAbandoned CAS, the callback will see its own CAS
+      // fail and release unk itself; if it already reached kStateCompleted, we
+      // own releasing resultUnk_.
+      if (expected == kStateCompleting) {
+        (void)WaitForSingleObject(doneEvent_, 50u);
+      }
+      u32 compExpected = kStateCompleting;
+      if (!state_.compare_exchange_strong(
+              compExpected, kStateAbandoned,
+              std::memory_order_acq_rel, std::memory_order_acquire) &&
+          compExpected == kStateCompleted) {
         if (resultUnk_ != nullptr) {
           (void)resultUnk_->Release();
           resultUnk_ = nullptr;
