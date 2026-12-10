@@ -54,10 +54,17 @@ interface SettingsOverlayState {
    * `clearMfaNoticeDismissals`.
    */
   dismissedMfaNotices: Record<string, true>;
+  /**
+   * Live `<dialog>` element rendered by `SettingsOverlayHost` while open so
+   * non-modal overlays (e.g. `VoiceRejoinPrompt`) can portal inside the top
+   * layer without calling `showModal()`. Non-persisted; cleared on close.
+   */
+  dialogElement: HTMLDialogElement | null;
   openSettings: (kind: SettingsOverlayKind, payload?: SettingsOverlayPayload) => void;
   close: () => void;
   /** Logout ends the visit even when an applying draft blocks ordinary dismissal. */
   closeForLogout: () => void;
+  setDialogElement: (dialogElement: HTMLDialogElement | null) => void;
   setVerificationReturn: (target: VerificationReturn) => void;
   /** Reads the pending return and clears it, so it is acted on at most once. */
   takeVerificationReturn: () => VerificationReturn | null;
@@ -71,6 +78,7 @@ export const useSettingsOverlayStore = createStore<SettingsOverlayState>()((set,
   payload: null,
   verificationReturn: null,
   dismissedMfaNotices: {},
+  dialogElement: null,
   openSettings: (kind, payload) => {
     const previous = get().open;
     if (previous === 'app' && kind !== 'app') useSettingsCollapsibleStore.getState().endVisit();
@@ -81,12 +89,13 @@ export const useSettingsOverlayStore = createStore<SettingsOverlayState>()((set,
     const state = get();
     if (isSettingsOverlayDismissBlocked(state.open)) return;
     if (state.open === 'app') useSettingsCollapsibleStore.getState().endVisit();
-    set({ open: null, payload: null, verificationReturn: null });
+    set({ open: null, payload: null, verificationReturn: null, dialogElement: null });
   },
   closeForLogout: () => {
     useSettingsCollapsibleStore.getState().endVisit();
-    set({ open: null, payload: null, verificationReturn: null });
+    set({ open: null, payload: null, verificationReturn: null, dialogElement: null });
   },
+  setDialogElement: (dialogElement) => set({ dialogElement }),
   setVerificationReturn: (target) => set({ verificationReturn: target }),
   takeVerificationReturn: () => {
     const target = get().verificationReturn;

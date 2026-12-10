@@ -308,6 +308,67 @@ describe('resetService', () => {
       expect(useVoiceStore.getState().captureMovedNotice).toBe(false);
     });
 
+    it('gracefulReset clears voice rosters, softDisconnectPrompt, snapshot flag, and event cursor so Account B never sees Account A state', () => {
+      const voice = useVoiceStore.getState();
+      voice.setChannelVoiceMembers('ch-1', [
+        {
+          userId: 'u-1',
+          username: 'alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+        },
+      ]);
+      voice.seedActiveDMCall('dm-1', ['u-2'], 2);
+      voice.setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: 'srv-1',
+        serverName: 'Ops',
+        channelId: 'ch-1',
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+      voice.setHasVoiceRosterSnapshot(true);
+      voice.recordVoiceEventCursor('ch-1', 'u-1', 123_456, 1);
+
+      gracefulReset();
+
+      const after = useVoiceStore.getState();
+      expect(after.channelVoiceMembers).toEqual({});
+      expect(after.activeDMCalls).toEqual({});
+      expect(after.softDisconnectPrompt).toBeNull();
+      expect(after.hasVoiceRosterSnapshot).toBe(false);
+      expect(after.voiceEventCursor).toEqual({});
+    });
+
+    it('settingsOverlayStore.setDialogElement tracks the dialog element and close/closeForLogout clear it to null', () => {
+      const dialog = document.createElement('dialog');
+      useSettingsOverlayStore.getState().openSettings('app');
+      useSettingsOverlayStore.getState().setDialogElement(dialog);
+      expect(useSettingsOverlayStore.getState().dialogElement).toBe(dialog);
+
+      useSettingsOverlayStore.getState().close();
+      expect(useSettingsOverlayStore.getState().dialogElement).toBeNull();
+
+      useSettingsOverlayStore.getState().openSettings('app');
+      useSettingsOverlayStore.getState().setDialogElement(dialog);
+      useDraftSettingsStore.setState({ contentProtectionApplying: true });
+
+      // Blocked ordinary close preserves the open dialog element
+      useSettingsOverlayStore.getState().close();
+      expect(useSettingsOverlayStore.getState().dialogElement).toBe(dialog);
+
+      // closeForLogout (and gracefulReset) clears dialogElement even when blocked
+      useSettingsOverlayStore.getState().closeForLogout();
+      expect(useSettingsOverlayStore.getState().dialogElement).toBeNull();
+    });
+
     it('clears every rich-presence category while preserving no self state on account reset', () => {
       const store = useRichPresenceStore.getState() as unknown as {
         replaceOtherPresence?: (next: Record<string, Record<string, unknown>>) => void;
