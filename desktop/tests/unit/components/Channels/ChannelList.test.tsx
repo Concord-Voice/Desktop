@@ -891,6 +891,193 @@ describe('ChannelList', () => {
     // Linked text channels are rendered alongside their voice channel
     expect(screen.getByText('General Voice')).toBeInTheDocument();
   });
+
+  // ── Realtime voice soft-disconnect & server-switch persistence ──
+
+  it('propagates soft-disconnected state from both cached and live voice participants', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      activeChannelId: null,
+      connectionState: 'idle',
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+            disconnectExpiresAt: '2026-12-10T20:58:00Z',
+          },
+        ],
+      },
+    });
+    const { container, rerender } = renderChannelList();
+
+    expect(container.querySelector('.voice-channel-participant--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-avatar--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+
+    // Now test live connected voiceParticipants branch with isSpeaking: true suppressed
+    act(() => {
+      useVoiceStore.setState({
+        activeChannelId: 'voice-1',
+        connectionState: 'connected',
+        participants: {
+          'user-2': {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            isVideoOn: false,
+            isScreenSharing: false,
+            isSpeaking: true,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+            disconnectExpiresAt: '2026-12-10T20:58:00Z',
+          },
+        },
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    const row = container.querySelector('.voice-channel-participant');
+    expect(row).toHaveClass('voice-channel-participant--disconnected');
+    expect(row).not.toHaveClass('speaking');
+  });
+
+  it('renders disconnect overlay and tooltip on CollapsedVoiceAvatars', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [{ ...mockVoiceChannel, group_id: 'group-2' }],
+      channelGroups: [mockChannelGroup2],
+      collapsedGroups: ['group-2'],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'u1',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+          },
+          {
+            userId: 'u2',
+            username: 'bob',
+            displayName: 'Bob',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+            disconnectedAt: null,
+          },
+        ],
+      },
+    });
+    const { container } = renderChannelList();
+
+    const avatars = container.querySelectorAll('.channel-group-header__avatar');
+    expect(avatars).toHaveLength(2);
+    expect(avatars[0]).toHaveClass('voice-disconnect-avatar--disconnected');
+    expect(avatars[0]).toHaveAttribute('title', 'Alice — Disconnected');
+    expect(avatars[0].querySelector('.lucide-wifi-off')).toBeInTheDocument();
+    expect(avatars[1]).not.toHaveClass('voice-disconnect-avatar--disconnected');
+    expect(avatars[1]).toHaveAttribute('title', 'Bob');
+  });
+
+  it('preserves channelVoiceMembers across server switches and skips REST fetch when hasVoiceRosterSnapshot is true', () => {
+    vi.mocked(apiFetch).mockReset();
+    vi.mocked(apiFetch).mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ participants: [] }),
+    } as unknown as Response);
+
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'u1',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+            disconnectedAt: null,
+          },
+        ],
+      },
+    });
+
+    const { rerender } = renderChannelList();
+
+    // REST participant fetch must NOT fire when global snapshot already hydrated
+    expect(
+      vi
+        .mocked(apiFetch)
+        .mock.calls.filter(([path]) => String(path).includes('/voice/participants'))
+    ).toHaveLength(0);
+
+    // Switch to another server
+    act(() => {
+      useServerStore.setState({ activeServerId: 'server-2' });
+      useChannelStore.setState({
+        channels: [{ ...mockVoiceChannel, id: 'voice-2', server_id: 'server-2' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    // channelVoiceMembers from server-1 must survive the switch
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']).toHaveLength(1);
+    expect(
+      vi
+        .mocked(apiFetch)
+        .mock.calls.filter(([path]) => String(path).includes('/voice/participants'))
+    ).toHaveLength(0);
+  });
 });
 
 // ── Drag-drop helper function unit tests ──────────────────────────────

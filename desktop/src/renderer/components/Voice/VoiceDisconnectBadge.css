@@ -1,0 +1,219 @@
+/* Shared soft-disconnect avatar overlay & name chip primitives.
+   Zero hardcoded color literals; zero new CSS custom properties.
+   #3514 contrast invariant: desaturation filter applies ONLY to <img>
+   (.voice-disconnect-avatar__img), NEVER to initial-fallback circles,
+   containers, or text nodes. */
+
+.voice-disconnect-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  box-sizing: border-box;
+}
+
+.voice-disconnect-avatar--16 {
+  width: 16px;
+  height: 16px;
+}
+
+.voice-disconnect-avatar--18 {
+  width: 18px;
+  height: 18px;
+}
+
+.voice-disconnect-avatar--24 {
+  width: 24px;
+  height: 24px;
+}
+
+.voice-disconnect-avatar--36 {
+  width: 36px;
+  height: 36px;
+}
+
+.voice-disconnect-avatar--44 {
+  width: 44px;
+  height: 44px;
+}
+
+.voice-disconnect-avatar--56 {
+  width: 56px;
+  height: 56px;
+}
+
+.voice-disconnect-avatar__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+  transition: filter var(--motion-duration-fast) var(--motion-curve-base);
+}
+
+/* #3514 invariant: desaturate ONLY <img>, never initial-fallback circles or text. */
+.voice-disconnect-avatar--disconnected .voice-disconnect-avatar__img {
+  filter: grayscale(0.85) brightness(0.75);
+}
+
+.voice-disconnect-avatar__initial {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.voice-disconnect-avatar--16 .voice-disconnect-avatar__initial {
+  font-size: 8px;
+}
+
+.voice-disconnect-avatar--18 .voice-disconnect-avatar__initial {
+  font-size: calc(10px * var(--font-scale, 1));
+}
+
+.voice-disconnect-avatar--24 .voice-disconnect-avatar__initial {
+  font-size: calc(11px * var(--font-scale, 1));
+}
+
+.voice-disconnect-avatar--36 .voice-disconnect-avatar__initial {
+  font-size: calc(14px * var(--font-scale, 1));
+}
+
+.voice-disconnect-avatar--44 .voice-disconnect-avatar__initial {
+  font-size: calc(18px * var(--font-scale, 1));
+}
+
+.voice-disconnect-avatar--56 .voice-disconnect-avatar__initial {
+  font-size: calc(22px * var(--font-scale, 1));
+}
+
+/* Dashed warning perimeter ring uses outline so row height never jitters. */
+.voice-disconnect-avatar--small.voice-disconnect-avatar--disconnected {
+  outline: 1.5px dashed var(--text-warning-strong);
+  outline-offset: 0;
+}
+
+.voice-disconnect-avatar--large.voice-disconnect-avatar--disconnected {
+  outline: 2px dashed var(--text-warning-strong);
+  outline-offset: 0;
+}
+
+.voice-disconnect-avatar__overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.voice-disconnect-avatar--small .voice-disconnect-avatar__overlay {
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  color: var(--text-warning-strong);
+}
+
+.voice-disconnect-avatar--large .voice-disconnect-avatar__overlay {
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
+}
+
+.voice-disconnect-avatar__disc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bg-secondary);
+  border: 1.5px solid var(--text-warning-strong);
+  color: var(--text-warning-strong);
+  box-sizing: border-box;
+}
+
+.voice-disconnect-avatar--36 .voice-disconnect-avatar__disc {
+  width: 20px;
+  height: 20px;
+}
+
+.voice-disconnect-avatar--44 .voice-disconnect-avatar__disc {
+  width: 22px;
+  height: 22px;
+}
+
+.voice-disconnect-avatar--56 .voice-disconnect-avatar__disc {
+  width: 26px;
+  height: 26px;
+}
+
+/* ── Non-occluding disconnected name chip ── */
+
+.voice-disconnect-name-plain {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-disconnect-name-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 5px;
+  border-radius: var(--radius-base);
+  border: 1px dashed color-mix(in srgb, var(--text-warning-strong) 55%, transparent);
+  background: color-mix(in srgb, var(--text-warning-strong) 12%, transparent);
+  color: var(--text-primary);
+  box-sizing: border-box;
+  line-height: 1.25;
+}
+
+.voice-disconnect-name-chip--compact {
+  gap: 3px;
+  padding: 0 4px;
+}
+
+.voice-disconnect-name-chip__icon {
+  color: var(--text-warning-strong);
+  flex-shrink: 0;
+}
+
+.voice-disconnect-name-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.voice-disconnect-name-chip .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-disconnect-avatar__img {
+    transition: none;
+  }
+}
+
+[data-reduce-animations='true'] .voice-disconnect-avatar__img {
+  transition: none;
+}

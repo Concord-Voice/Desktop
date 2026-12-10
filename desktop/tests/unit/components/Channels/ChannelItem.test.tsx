@@ -812,4 +812,83 @@ describe('ChannelItem', () => {
       slots[1].querySelectorAll('.voice-channel-participant__icon--server-enforced')
     ).toHaveLength(1);
   });
+
+  // -- Soft-disconnected voice participants --
+
+  describe('soft-disconnected voice participants', () => {
+    it('renders disconnect avatar overlay, name chip, WifiOff status, suppresses speaking, and sets tooltip', () => {
+      const voiceMembers: VoiceMemberInfo[] = [
+        {
+          userId: 'u1',
+          username: 'alice',
+          displayName: 'Alice',
+          avatarUrl: '/api/v1/media/avatars/u1.png',
+          isMuted: false,
+          isSpeaking: true,
+          serverMuted: false,
+          serverDeafened: false,
+          isDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+        },
+      ];
+      const { container } = render(
+        <ChannelItem {...defaultProps} channel={mockVoiceChannel} voiceMembers={voiceMembers} />
+      );
+
+      const row = container.querySelector('.voice-channel-participant');
+      expect(row).toBeInTheDocument();
+      expect(row).toHaveClass('voice-channel-participant--disconnected');
+      expect(row).not.toHaveClass('speaking');
+      expect(row).toHaveAttribute('title', 'Alice — Disconnected — waiting to reconnect…');
+
+      // Status slot replaces live mic icon with WifiOff
+      const statusSlot = row?.querySelector('.voice-channel-participant__status');
+      expect(statusSlot?.querySelector('.lucide-wifi-off')).toBeInTheDocument();
+      expect(statusSlot?.querySelector('.lucide-mic')).not.toBeInTheDocument();
+
+      // Avatar carries disconnect overlay
+      const avatar = row?.querySelector('.voice-channel-participant__avatar');
+      expect(avatar).toHaveClass('voice-disconnect-avatar--disconnected');
+      expect(avatar?.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
+
+      // Name chip carries sr-only disconnected label and WifiOff
+      const chip = row?.querySelector('.voice-disconnect-name-chip');
+      expect(chip).toBeInTheDocument();
+      expect(chip?.querySelector('.sr-only')?.textContent).toBe(' (disconnected)');
+    });
+
+    it('disables drag-to-move with tooltip when participant is soft-disconnected', () => {
+      const onParticipantDragStart = vi.fn();
+      const onParticipantClick = vi.fn();
+      const voiceMembers: VoiceMemberInfo[] = [
+        {
+          userId: 'u1',
+          username: 'alice',
+          displayName: 'Alice',
+          isMuted: false,
+          isSpeaking: false,
+          serverMuted: false,
+          serverDeafened: false,
+          isDeafened: false,
+          disconnectedAt: '2026-12-10T20:57:00Z',
+        },
+      ];
+      render(
+        <ChannelItem
+          {...defaultProps}
+          channel={mockVoiceChannel}
+          voiceMembers={voiceMembers}
+          onParticipantClick={onParticipantClick}
+          onParticipantDragStart={onParticipantDragStart}
+        />
+      );
+
+      const button = screen.getByRole('button', { name: 'Alice (disconnected)' });
+      expect(button).toHaveAttribute('draggable', 'false');
+      expect(button).toHaveAttribute('title', "Can't move while disconnected");
+      fireEvent.dragStart(button);
+      expect(onParticipantDragStart).not.toHaveBeenCalled();
+    });
+  });
 });

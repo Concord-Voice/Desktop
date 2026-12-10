@@ -120,6 +120,16 @@
   letter-spacing: 0;
 }
 
+.channel-group-header__avatar.voice-disconnect-avatar--disconnected {
+  outline: 1.5px dashed var(--text-warning-strong);
+  outline-offset: 0;
+  z-index: 1;
+}
+
+.channel-group-header__avatar .voice-disconnect-avatar__overlay {
+  color: var(--text-warning-strong);
+}
+
 .channel-group-header__avatar-overflow {
   font-size: calc(9px * var(--font-scale, 1));
   font-weight: 600;
@@ -734,6 +744,18 @@
 
 .voice-channel-participant__icon--muted {
   color: var(--danger);
+}
+
+.voice-channel-participant__icon--disconnected {
+  color: var(--text-warning-strong);
+}
+
+.voice-channel-participant-name--disconnected {
+  display: inline-flex;
+  align-items: center;
+  overflow: visible;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* ── Drag-and-drop ── */
