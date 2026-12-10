@@ -4641,16 +4641,60 @@ class VoiceService {
     if (cooldown) store.setMediaPolicyInterrupt(cooldown);
   }
 
+  /**
+   * Immediately remove local user from voice rosters and advance the
+   * monotonic `(event_ts_us, rank)` cursor BEFORE awaiting async cleanup
+   * so rapid join->leave transitions cannot be ghosted back in by a late
+   * in-flight `joined` delta or legacy REST response (Review Focus #1).
+   */
+  private recordOptimisticLocalLeave(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    channelId: string | null,
+    isDMCall: boolean,
+    dmConversationId: string | null,
+    localUserId: string
+  ): void {
+    const leaveTsUs = Date.now() * 1000;
+    if (isDMCall) {
+      const scopeId = dmConversationId ?? channelId;
+      if (!scopeId) return;
+      store.recordVoiceEventCursor(scopeId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+      const existingTotal = store.activeDMCalls[scopeId]?.total ?? 0;
+      store.applyDMVoiceState(scopeId, 'left', localUserId, existingTotal);
+      return;
+    }
+    if (!channelId) return;
+    store.recordVoiceEventCursor(channelId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+    store.removeChannelVoiceMember(channelId, localUserId);
+  }
+
+  private resetStoreAfterLeave(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    isInternalRebuild: boolean
+  ): void {
+    if (!isInternalRebuild) {
+      store.reset();
+      return;
+    }
+    // Internal rebuilds can wait on producer close. Read privacy at the last
+    // possible moment so a mute/deafen during that await survives the reset.
+    const { isMuted, isDeafened } = useVoiceStore.getState();
+    store.reset();
+    store.setMuted(isMuted);
+    store.setDeafened(isDeafened);
+  }
+
   /** Leave the current voice channel */
   async leaveChannel(opts?: {
     internalRebuild?: boolean;
     /** Only a join's leave-before-join: that join already holds the lease. */
     keepCaptureLease?: boolean;
   }): Promise<void> {
+    const isInternalRebuild = opts?.internalRebuild === true;
     // Any user-initiated leave cancels a pending legacy-fallback rebuild —
     // rejoining a call the user explicitly left is never acceptable
     // (CodeRabbit, PR #2866). The rebuild's own leave passes internalRebuild.
-    if (!opts?.internalRebuild) {
+    if (!isInternalRebuild) {
       advanceVoiceActionGeneration();
       this.legacyRebuildIntent = null;
     }
@@ -4660,37 +4704,24 @@ class VoiceService {
     const dmConversationId = store.dmConversationId;
     const localUserId = useUserStore.getState().user?.id;
 
-    // Immediately remove local user from voice rosters and advance the
-    // monotonic `(event_ts_us, rank)` cursor BEFORE awaiting async cleanup
-    // so rapid join->leave transitions cannot be ghosted back in by a late
-    // in-flight `joined` delta or legacy REST response (Review Focus #1).
-    if (!opts?.internalRebuild && localUserId) {
-      const leaveTsUs = Date.now() * 1000;
-      if (isDMCall) {
-        const scopeId = dmConversationId ?? channelId;
-        if (scopeId) {
-          store.recordVoiceEventCursor(scopeId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
-          const existingTotal = store.activeDMCalls[scopeId]?.total ?? 0;
-          store.applyDMVoiceState(scopeId, 'left', localUserId, existingTotal);
-        }
-      } else if (channelId) {
-        store.recordVoiceEventCursor(channelId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
-        store.removeChannelVoiceMember(channelId, localUserId);
-      }
+    if (!isInternalRebuild && localUserId) {
+      this.recordOptimisticLocalLeave(store, channelId, isDMCall, dmConversationId, localUserId);
     }
 
     if (this.socket?.connected) {
       this.socket.emit('leave-room');
     }
-    await this.cleanup(opts?.internalRebuild === true);
+    await this.cleanup(isInternalRebuild);
     // #87 §3.8: the tracks are stopped, so the lease can go. A rebuild re-joins at once
     // and keeps it. Fire-and-forget: release never rejects.
-    if (!opts?.internalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    if (!isInternalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
 
     notificationSoundService.stopAllLoops();
+    const leaveSound = isDMCall ? 'call-ended' : 'voice-leave';
     // Silent during the legacy-fallback rebuild — the user is not leaving.
-    if (!opts?.internalRebuild)
-      notificationSoundService.play(isDMCall ? 'call-ended' : 'voice-leave');
+    if (!isInternalRebuild) {
+      notificationSoundService.play(leaveSound);
+    }
 
     // Remove local user from channel voice members immediately so the
     // channel sidebar updates without waiting for the server roundtrip.
@@ -4698,17 +4729,7 @@ class VoiceService {
       store.removeChannelVoiceMember(channelId, localUserId);
     }
 
-    // Internal rebuilds can wait on producer close. Read privacy at the last
-    // possible moment so a mute/deafen during that await survives the reset.
-    const currentPrivacy = useVoiceStore.getState();
-    const rebuildPrivacy = opts?.internalRebuild
-      ? { isMuted: currentPrivacy.isMuted, isDeafened: currentPrivacy.isDeafened }
-      : null;
-    store.reset();
-    if (rebuildPrivacy) {
-      store.setMuted(rebuildPrivacy.isMuted);
-      store.setDeafened(rebuildPrivacy.isDeafened);
-    }
+    this.resetStoreAfterLeave(store, isInternalRebuild);
   }
 
   /**
@@ -11581,32 +11602,37 @@ class VoiceService {
     }
   }
 
-  /** Close every remote mediasoup consumer and screen-share entry owned by `userId`. */
-  private closeRemotePeerConsumers(userId: string): void {
-    const store = useVoiceStore.getState();
-    for (const [consumerId, meta] of [...this.consumerMeta.entries()]) {
-      if (meta.producerUserId !== userId) continue;
-      const consumer = this.consumers.get(consumerId);
-      if (consumer) {
-        try {
-          consumer.close();
-        } catch {
-          /* consumer may already be closed */
-        }
-        this.consumers.delete(consumerId);
+  private closeRemoteConsumer(
+    consumerId: string,
+    producerId: string | undefined,
+    store: ReturnType<typeof useVoiceStore.getState>
+  ): void {
+    const consumer = this.consumers.get(consumerId);
+    if (consumer) {
+      try {
+        consumer.close();
+      } catch {
+        /* consumer may already be closed */
       }
-      if (meta.producerId && meta.producerId in store.tunedInScreenShares) {
-        store.tuneOut(meta.producerId);
-      }
-      if (meta.producerId) {
-        store.removeAvailableScreenShare(meta.producerId);
-        store.unregisterActiveScreenShare(meta.producerId);
-      }
-      this.decoderBudgetSampler.deleteConsumer(consumerId);
-      this.consumerMeta.delete(consumerId);
-      this.lastPreferredLayerKeyByConsumer.delete(consumerId);
-      this.pauseCoordinator.clearConsumer(consumerId);
+      this.consumers.delete(consumerId);
     }
+    if (producerId) {
+      if (producerId in store.tunedInScreenShares) {
+        store.tuneOut(producerId);
+      }
+      store.removeAvailableScreenShare(producerId);
+      store.unregisterActiveScreenShare(producerId);
+    }
+    this.decoderBudgetSampler.deleteConsumer(consumerId);
+    this.consumerMeta.delete(consumerId);
+    this.lastPreferredLayerKeyByConsumer.delete(consumerId);
+    this.pauseCoordinator.clearConsumer(consumerId);
+  }
+
+  private clearRemotePeerScreenShares(
+    userId: string,
+    store: ReturnType<typeof useVoiceStore.getState>
+  ): void {
     for (const share of store.availableScreenShares) {
       if (share.userId === userId) {
         store.removeAvailableScreenShare(share.producerId);
@@ -11618,6 +11644,17 @@ class VoiceService {
       }
     }
     this.pendingScreenAudioProducers.delete(userId);
+  }
+
+  /** Close every remote mediasoup consumer and screen-share entry owned by `userId`. */
+  private closeRemotePeerConsumers(userId: string): void {
+    const store = useVoiceStore.getState();
+    for (const [consumerId, meta] of this.consumerMeta) {
+      if (meta.producerUserId === userId) {
+        this.closeRemoteConsumer(consumerId, meta.producerId, store);
+      }
+    }
+    this.clearRemotePeerScreenShares(userId, store);
   }
 
   private async handleUserLeft({

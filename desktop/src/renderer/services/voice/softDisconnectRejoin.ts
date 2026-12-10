@@ -59,22 +59,7 @@ export function releaseAbandonedRejoinLease(): void {
   releaseVoiceJoinWhenCapturesSettle();
 }
 
-/**
- * Rejoin the soft-disconnected Server VC or DM call represented by `softDisconnectPrompt`.
- */
-export async function executeSoftDisconnectRejoin(): Promise<void> {
-  const voiceStore = useVoiceStore.getState();
-  const prompt = voiceStore.softDisconnectPrompt;
-  if (!prompt || prompt.mode === 'rejoining') return;
-
-  const authSnapshot = captureAuthLifecycle();
-  if (authSnapshot.authGeneration !== prompt.authGeneration) return;
-
-  const voiceActionGeneration = getVoiceActionGeneration();
-  const declinedSeqBefore = voiceStore.captureDeclinedSeq;
-
-  voiceStore.updateSoftDisconnectPrompt({ mode: 'rejoining', errorMessage: undefined });
-
+function prepareUIForSoftDisconnectRejoin(prompt: SoftDisconnectPromptState): void {
   if (prompt.scope === 'server_channel') {
     useNotificationNavigationStore.getState().setPendingNavigation({
       type: 'channel',
@@ -92,12 +77,55 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
   if (settingsOverlay.open !== null && !isSettingsOverlayDismissBlocked(settingsOverlay.open)) {
     settingsOverlay.close();
   }
+}
 
-  const targetId = prompt.scope === 'server_channel' ? prompt.channelId : prompt.conversationId;
-  const joinType = prompt.scope === 'server_channel' ? 'channel' : 'dm';
-  const privacyIntent = prompt.coldStart
-    ? COLD_START_PRIVACY_INTENT
-    : (prompt.privacyIntent ?? COLD_START_PRIVACY_INTENT);
+function resolveRejoinTarget(prompt: SoftDisconnectPromptState): {
+  targetId: string;
+  joinType: 'channel' | 'dm';
+  privacyIntent: { isMuted: boolean; isDeafened: boolean };
+} {
+  const isServerChannel = prompt.scope === 'server_channel';
+  return {
+    targetId: isServerChannel ? prompt.channelId : prompt.conversationId,
+    joinType: isServerChannel ? 'channel' : 'dm',
+    privacyIntent: prompt.coldStart
+      ? COLD_START_PRIVACY_INTENT
+      : (prompt.privacyIntent ?? COLD_START_PRIVACY_INTENT),
+  };
+}
+
+function isRejoinFenceStale(
+  authSnapshot: ReturnType<typeof captureAuthLifecycle>,
+  voiceActionGeneration: number
+): boolean {
+  return !isSameAuthLifecycle(authSnapshot) || getVoiceActionGeneration() !== voiceActionGeneration;
+}
+
+function formatRejoinErrorMessage(prompt: SoftDisconnectPromptState, err: unknown): string {
+  const name = promptDisplayName(prompt);
+  return isAccessDeniedError(err)
+    ? `Couldn't rejoin ${name} — access is no longer available.`
+    : "Couldn't rejoin — connection lost.";
+}
+
+/**
+ * Rejoin the soft-disconnected Server VC or DM call represented by `softDisconnectPrompt`.
+ */
+export async function executeSoftDisconnectRejoin(): Promise<void> {
+  const voiceStore = useVoiceStore.getState();
+  const prompt = voiceStore.softDisconnectPrompt;
+  if (!prompt || prompt.mode === 'rejoining') return;
+
+  const authSnapshot = captureAuthLifecycle();
+  if (authSnapshot.authGeneration !== prompt.authGeneration) return;
+
+  const voiceActionGeneration = getVoiceActionGeneration();
+  const declinedSeqBefore = voiceStore.captureDeclinedSeq;
+
+  voiceStore.updateSoftDisconnectPrompt({ mode: 'rejoining', errorMessage: undefined });
+  prepareUIForSoftDisconnectRejoin(prompt);
+
+  const { targetId, joinType, privacyIntent } = resolveRejoinTarget(prompt);
 
   try {
     await voiceService.joinChannel(targetId, joinType, {
@@ -105,10 +133,7 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
       expectedAuthGeneration: prompt.authGeneration,
     });
 
-    if (
-      !isSameAuthLifecycle(authSnapshot) ||
-      getVoiceActionGeneration() !== voiceActionGeneration
-    ) {
+    if (isRejoinFenceStale(authSnapshot, voiceActionGeneration)) {
       return;
     }
 
@@ -120,21 +145,13 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
 
     afterJoin.clearSoftDisconnectPrompt();
   } catch (err: unknown) {
-    if (
-      !isSameAuthLifecycle(authSnapshot) ||
-      getVoiceActionGeneration() !== voiceActionGeneration
-    ) {
+    if (isRejoinFenceStale(authSnapshot, voiceActionGeneration)) {
       return;
     }
 
-    const name = promptDisplayName(prompt);
-    const errorMessage = isAccessDeniedError(err)
-      ? `Couldn't rejoin ${name} — access is no longer available.`
-      : "Couldn't rejoin — connection lost.";
-
     useVoiceStore.getState().updateSoftDisconnectPrompt({
       mode: 'error',
-      errorMessage,
+      errorMessage: formatRejoinErrorMessage(prompt, err),
     });
   }
 }

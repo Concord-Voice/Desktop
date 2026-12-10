@@ -263,17 +263,125 @@ function ParticipantTileContent({
   );
 }
 
-const ParticipantTile: React.FC<ParticipantTileProps> = ({
-  participant,
-  isLocal = false,
-  compact = false,
-  magnificationScale = 1,
-  activeSpeaker = false,
-  dimmed = false,
-}) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const tileRef = useRef<HTMLDivElement>(null);
+function useAttachVideoStream(
+  videoRef: React.RefObject<HTMLVideoElement | null>,
+  attachedVideoStream: MediaStream | undefined
+): void {
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el && attachedVideoStream) {
+      el.srcObject = attachedVideoStream;
+      el.play().catch(() => {});
+    }
+    return () => {
+      // Copy ref value to a local so cleanup acts on the element from setup,
+      // not whatever videoRef.current might point at when cleanup runs.
+      if (el) {
+        el.srcObject = null;
+      }
+    };
+  }, [videoRef, attachedVideoStream]);
+}
 
+function getProfileCardAnchor(e: React.MouseEvent | React.KeyboardEvent): {
+  x: number;
+  y: number;
+} {
+  // Mouse activation positions the card at the cursor; keyboard activation
+  // (Enter/Space) has no clientX/Y, so anchor to the activated element.
+  if ('clientX' in e) {
+    return { x: e.clientX, y: e.clientY };
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom };
+}
+
+function buildParticipantTileClassName(flags: {
+  hasVideo: boolean;
+  compact: boolean;
+  isActiveSpeaker: boolean;
+  dimmed: boolean;
+  isDisconnected: boolean;
+}): string {
+  return [
+    'participant-tile',
+    flags.hasVideo ? 'participant-tile--video' : '',
+    flags.compact ? 'participant-tile--compact' : '',
+    flags.isActiveSpeaker ? 'participant-tile--active-speaker' : '',
+    flags.dimmed ? 'participant-tile--inactive' : '',
+    flags.isDisconnected ? 'participant-tile--disconnected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+interface ParticipantTileOverlaysProps {
+  participant: VoiceParticipant;
+  isLocal: boolean;
+  compact: boolean;
+  displayName: string;
+  mutedByMe: boolean;
+  onToggleMute: () => void;
+}
+
+function ParticipantTileOverlays({
+  participant,
+  isLocal,
+  compact,
+  displayName,
+  mutedByMe,
+  onToggleMute,
+}: Readonly<ParticipantTileOverlaysProps>) {
+  const iconSize = compact ? 10 : 14;
+  return (
+    <div className="participant-tile__overlays">
+      {!isLocal && (
+        <button
+          type="button"
+          className={`participant-tile__mute-toggle${mutedByMe ? ' participant-tile__mute-toggle--on' : ''}`}
+          onClick={onToggleMute}
+          aria-label={`${mutedByMe ? 'Unmute' : 'Mute'} ${displayName}`}
+        >
+          {mutedByMe ? (
+            <VolumeX size={14} aria-hidden="true" />
+          ) : (
+            <Volume2 size={14} aria-hidden="true" />
+          )}
+        </button>
+      )}
+      <ParticipantStatusOverlay participant={participant} compact={compact} />
+      {participant.isTesting && (
+        <div
+          className="participant-tile__status participant-tile__status--testing"
+          title="Testing audio devices"
+        >
+          <Wrench size={iconSize} />
+        </div>
+      )}
+      {participant.isScreenSharing && (
+        <div className="participant-tile__status participant-tile__status--screen">
+          <Monitor size={iconSize} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function deriveParticipantTilePresentation(params: {
+  participant: VoiceParticipant;
+  compact: boolean;
+  activeSpeaker: boolean;
+  dimmed: boolean;
+  magnificationScale: number;
+}): {
+  isDisconnected: boolean;
+  hasVideo: boolean;
+  attachedVideoStream: MediaStream | undefined;
+  displayName: string;
+  scaleStyle: React.CSSProperties | undefined;
+  tileClassName: string;
+} {
+  const { participant, compact, activeSpeaker, dimmed, magnificationScale } = params;
   const isDisconnected =
     participant.connectionState === 'soft_disconnected' || Boolean(participant.disconnectedAt);
 
@@ -292,24 +400,53 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
   // stream would never re-run on resume and the freshly-mounted <video> (gated on
   // hasVideo below) would attach nothing (#2153).
   const attachedVideoStream = hasVideo ? participant.videoStream : undefined;
+  const displayName = participant.displayName || participant.username;
+  const scaleStyle =
+    hasVideo || isDisconnected || magnificationScale === 1
+      ? undefined
+      : { transform: `scale(${magnificationScale})`, zIndex: 2 };
+  const isActiveSpeaker =
+    !isDisconnected && (activeSpeaker || (hasVideo && participant.isSpeaking));
+  const tileClassName = buildParticipantTileClassName({
+    hasVideo,
+    compact,
+    isActiveSpeaker,
+    dimmed,
+    isDisconnected,
+  });
+
+  return {
+    isDisconnected,
+    hasVideo,
+    attachedVideoStream,
+    displayName,
+    scaleStyle,
+    tileClassName,
+  };
+}
+
+const ParticipantTile: React.FC<ParticipantTileProps> = ({
+  participant,
+  isLocal = false,
+  compact = false,
+  magnificationScale = 1,
+  activeSpeaker = false,
+  dimmed = false,
+}) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const tileRef = useRef<HTMLDivElement>(null);
+
+  const { isDisconnected, hasVideo, attachedVideoStream, displayName, scaleStyle, tileClassName } =
+    deriveParticipantTilePresentation({
+      participant,
+      compact,
+      activeSpeaker,
+      dimmed,
+      magnificationScale,
+    });
 
   // Attach video stream to video element
-  useEffect(() => {
-    const el = videoRef.current;
-    if (el && attachedVideoStream) {
-      el.srcObject = attachedVideoStream;
-      el.play().catch(() => {});
-    }
-    return () => {
-      // Copy ref value to a local so cleanup acts on the element from setup,
-      // not whatever videoRef.current might point at when cleanup runs.
-      if (el) {
-        el.srcObject = null;
-      }
-    };
-  }, [attachedVideoStream]);
-
-  const displayName = participant.displayName || participant.username;
+  useAttachVideoStream(videoRef, attachedVideoStream);
 
   // The VOICE axis (perParticipantVolume), never perScreenShareVolume — a
   // participant's mic and their screen's audio are independent, and muting a
@@ -360,11 +497,6 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
     [userColors, participant.userId]
   );
 
-  const scaleStyle =
-    hasVideo || isDisconnected || magnificationScale === 1
-      ? undefined
-      : { transform: `scale(${magnificationScale})`, zIndex: 2 };
-
   // Voice channel/server context for the participant menu's move/disconnect
   // actions. Both come from the active call (voiceStore), not props.
   const activeServerId = useVoiceStore((s) => s.activeServerId);
@@ -383,14 +515,7 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
   const handleNameClick = (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
     if (isLocal) return;
-    // Mouse activation positions the card at the cursor; keyboard activation
-    // (Enter/Space) has no clientX/Y, so anchor to the activated element.
-    if ('clientX' in e) {
-      setProfileCard({ x: e.clientX, y: e.clientY });
-    } else {
-      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      setProfileCard({ x: rect.left, y: rect.bottom });
-    }
+    setProfileCard(getProfileCardAnchor(e));
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -418,13 +543,10 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
     setCtxMenu({ x: rect.left, y: rect.bottom });
   };
 
-  const isActiveSpeaker =
-    !isDisconnected && (activeSpeaker || (hasVideo && participant.isSpeaking));
-
   return (
     <div
       ref={tileRef}
-      className={`participant-tile${hasVideo ? ' participant-tile--video' : ''}${compact ? ' participant-tile--compact' : ''}${isActiveSpeaker ? ' participant-tile--active-speaker' : ''}${dimmed ? ' participant-tile--inactive' : ''}${isDisconnected ? ' participant-tile--disconnected' : ''}`}
+      className={tileClassName}
       {...scopeProps}
       style={{ ...scopeProps.style, ...scaleStyle }}
       onContextMenu={handleContextMenu}
@@ -447,36 +569,14 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
           stacking level above it, hid every badge behind it whenever visible.
           As a flex item it cannot overlap them, and since the reveal is opacity
           rather than display, the badges do not shift when it appears. */}
-      <div className="participant-tile__overlays">
-        {!isLocal && (
-          <button
-            type="button"
-            className={`participant-tile__mute-toggle${mutedByMe ? ' participant-tile__mute-toggle--on' : ''}`}
-            onClick={handleToggleMute}
-            aria-label={`${mutedByMe ? 'Unmute' : 'Mute'} ${displayName}`}
-          >
-            {mutedByMe ? (
-              <VolumeX size={14} aria-hidden="true" />
-            ) : (
-              <Volume2 size={14} aria-hidden="true" />
-            )}
-          </button>
-        )}
-        <ParticipantStatusOverlay participant={participant} compact={compact} />
-        {participant.isTesting && (
-          <div
-            className="participant-tile__status participant-tile__status--testing"
-            title="Testing audio devices"
-          >
-            <Wrench size={compact ? 10 : 14} />
-          </div>
-        )}
-        {participant.isScreenSharing && (
-          <div className="participant-tile__status participant-tile__status--screen">
-            <Monitor size={compact ? 10 : 14} />
-          </div>
-        )}
-      </div>
+      <ParticipantTileOverlays
+        participant={participant}
+        isLocal={isLocal}
+        compact={compact}
+        displayName={displayName}
+        mutedByMe={mutedByMe}
+        onToggleMute={handleToggleMute}
+      />
       {/* Not on your own tile: muting yourself locally would silence a stream
           nobody else is affected by, and the bar's Mute is the real control. */}
       {!isLocal && (

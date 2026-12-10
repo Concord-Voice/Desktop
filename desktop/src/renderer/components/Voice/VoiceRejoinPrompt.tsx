@@ -232,7 +232,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     setIsFocusWithin(true);
   };
 
-  const handleBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+  const handleBlur = (event: React.FocusEvent<HTMLElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
       setIsFocusWithin(false);
     }
@@ -257,10 +257,11 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     ? 'voice-rejoin-prompt voice-rejoin-prompt--in-settings'
     : 'voice-rejoin-prompt';
 
+  const countdownStatusText = getCountdownStatusText(isRejoining, isPaused, displaySeconds);
+
   return createPortal(
-    <div
+    <section
       className={rootClassName}
-      role="region"
       aria-label="Voice reconnect prompt"
       data-testid="voice-rejoin-prompt"
       onFocus={handleFocus}
@@ -312,9 +313,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
                     </span>
                   </>
                 )}
-                <span className="voice-rejoin-prompt__countdown">
-                  {isRejoining ? 'Rejoining…' : isPaused ? 'Paused' : `${displaySeconds}s`}
-                </span>
+                <span className="voice-rejoin-prompt__countdown">{countdownStatusText}</span>
               </div>
             </div>
 
@@ -381,10 +380,20 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
           </div>
         </>
       )}
-    </div>,
+    </section>,
     portalTarget
   );
 };
+
+function getCountdownStatusText(
+  isRejoining: boolean,
+  isPaused: boolean,
+  displaySeconds: number
+): string {
+  if (isRejoining) return 'Rejoining…';
+  if (isPaused) return 'Paused';
+  return `${displaySeconds}s`;
+}
 
 const VoiceRejoinPrompt: React.FC = () => {
   const prompt = useVoiceStore((s) => s.softDisconnectPrompt);
@@ -406,8 +415,7 @@ const VoiceRejoinPrompt: React.FC = () => {
       lastPrompt = state.softDisconnectPrompt;
 
       if (
-        prev &&
-        prev.mode === 'rejoining' &&
+        prev?.mode === 'rejoining' &&
         prev.coldStart &&
         state.softDisconnectPrompt === null &&
         state.connectionState === 'connected' &&

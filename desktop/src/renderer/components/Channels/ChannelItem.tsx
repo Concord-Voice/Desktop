@@ -137,6 +137,135 @@ function VoiceStatusIcon({
   return <Mic size={12} />;
 }
 
+interface VoiceParticipantRowProps {
+  channelId: string;
+  p: VoiceMemberInfo;
+  interactive: boolean;
+  isDragging: boolean;
+  onParticipantClick?: (e: React.MouseEvent, channelId: string, p: VoiceMemberInfo) => void;
+  onParticipantContextMenu?: (e: React.MouseEvent, channelId: string, p: VoiceMemberInfo) => void;
+  onParticipantDragStart?: (e: React.DragEvent, channelId: string, p: VoiceMemberInfo) => void;
+  onParticipantDragEnd?: () => void;
+}
+
+function VoiceParticipantNameButton({
+  channelId,
+  p,
+  displayName,
+  isDisconnected,
+  isDragging,
+  onParticipantClick,
+  onParticipantContextMenu,
+  onParticipantDragStart,
+  onParticipantDragEnd,
+}: Readonly<
+  Omit<VoiceParticipantRowProps, 'interactive'> & {
+    displayName: string;
+    isDisconnected: boolean;
+  }
+>) {
+  const canDragParticipant = !isDisconnected && !!onParticipantDragStart;
+  const buttonClasses = [
+    'voice-channel-participant-name',
+    'voice-participant-name--interactive',
+    isDragging ? 'voice-participant-name--dragging' : '',
+    isDisconnected ? 'voice-channel-participant-name--disconnected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  // Native <button> for the interactive participant name — gives
+  // keyboard activation (Enter/Space), focusability, and button
+  // semantics natively, so no role/tabIndex/onKeyDown is needed
+  // (resolves S6819/S6845/S6848). Button-reset styling lives in CSS.
+  // A native button is fully draggable in Chromium (HTML5 DnD).
+  return (
+    <button
+      type="button"
+      className={buttonClasses}
+      draggable={canDragParticipant}
+      title={isDisconnected && onParticipantDragStart ? "Can't move while disconnected" : undefined}
+      onClick={onParticipantClick ? (e) => onParticipantClick(e, channelId, p) : undefined}
+      onContextMenu={
+        onParticipantContextMenu ? (e) => onParticipantContextMenu(e, channelId, p) : undefined
+      }
+      onDragStart={
+        canDragParticipant ? (e) => onParticipantDragStart?.(e, channelId, p) : undefined
+      }
+      onDragEnd={canDragParticipant ? onParticipantDragEnd : undefined}
+    >
+      {isDisconnected ? (
+        <VoiceDisconnectNameChip displayName={displayName} disconnected compact />
+      ) : (
+        displayName
+      )}
+    </button>
+  );
+}
+
+function VoiceParticipantRow({
+  channelId,
+  p,
+  interactive,
+  isDragging,
+  onParticipantClick,
+  onParticipantContextMenu,
+  onParticipantDragStart,
+  onParticipantDragEnd,
+}: Readonly<VoiceParticipantRowProps>) {
+  const isDisconnected = p.connectionState === 'soft_disconnected' || Boolean(p.disconnectedAt);
+  const displayName = p.displayName || p.username;
+  const rowClasses = [
+    'voice-channel-participant',
+    !isDisconnected && p.isSpeaking ? 'speaking' : '',
+    isDisconnected ? 'voice-channel-participant--disconnected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div
+      className={rowClasses}
+      title={isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : undefined}
+    >
+      <span className="voice-channel-participant__status">
+        <VoiceStatusIcon p={p} isDisconnected={isDisconnected} />
+      </span>
+      {/* #2360. Sibling of the name, never a child of it - an avatar inside the
+          interactive <button> would join its accessible name (D1). */}
+      <VoiceDisconnectAvatar
+        size={18}
+        avatarUrl={p.avatarUrl}
+        displayName={displayName}
+        disconnected={isDisconnected}
+        className="voice-channel-participant__avatar"
+        imgClassName="voice-channel-participant__avatar-img"
+        initialClassName="voice-channel-participant__avatar-initial"
+      />
+      {interactive ? (
+        <VoiceParticipantNameButton
+          channelId={channelId}
+          p={p}
+          displayName={displayName}
+          isDisconnected={isDisconnected}
+          isDragging={isDragging}
+          onParticipantClick={onParticipantClick}
+          onParticipantContextMenu={onParticipantContextMenu}
+          onParticipantDragStart={onParticipantDragStart}
+          onParticipantDragEnd={onParticipantDragEnd}
+        />
+      ) : (
+        <VoiceDisconnectNameChip
+          displayName={displayName}
+          disconnected={isDisconnected}
+          compact
+          className="voice-channel-participant-name"
+        />
+      )}
+    </div>
+  );
+}
+
 function VoiceSubItems({
   channel,
   isGrouped,
@@ -183,98 +312,19 @@ function VoiceSubItems({
         <div
           className={`voice-channel-participants ${isGrouped ? 'voice-channel-participants--grouped' : ''}`}
         >
-          {voiceMembers.map((p) => {
-            const isDisconnected =
-              p.connectionState === 'soft_disconnected' || Boolean(p.disconnectedAt);
-            const displayName = p.displayName || p.username;
-            const canDragParticipant = !isDisconnected && !!onParticipantDragStart;
-            const rowClasses = [
-              'voice-channel-participant',
-              !isDisconnected && p.isSpeaking ? 'speaking' : '',
-              isDisconnected ? 'voice-channel-participant--disconnected' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
-            const buttonClasses = [
-              'voice-channel-participant-name',
-              'voice-participant-name--interactive',
-              draggingParticipantUserId === p.userId ? 'voice-participant-name--dragging' : '',
-              isDisconnected ? 'voice-channel-participant-name--disconnected' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
-
-            return (
-              <div
-                key={p.userId}
-                className={rowClasses}
-                title={
-                  isDisconnected
-                    ? `${displayName} — Disconnected — waiting to reconnect…`
-                    : undefined
-                }
-              >
-                <span className="voice-channel-participant__status">
-                  <VoiceStatusIcon p={p} isDisconnected={isDisconnected} />
-                </span>
-                {/* #2360. Sibling of the name, never a child of it - an avatar inside the
-                    interactive <button> would join its accessible name (D1). */}
-                <VoiceDisconnectAvatar
-                  size={18}
-                  avatarUrl={p.avatarUrl}
-                  displayName={displayName}
-                  disconnected={isDisconnected}
-                  className="voice-channel-participant__avatar"
-                  imgClassName="voice-channel-participant__avatar-img"
-                  initialClassName="voice-channel-participant__avatar-initial"
-                />
-                {interactive ? (
-                  // Native <button> for the interactive participant name — gives
-                  // keyboard activation (Enter/Space), focusability, and button
-                  // semantics natively, so no role/tabIndex/onKeyDown is needed
-                  // (resolves S6819/S6845/S6848). Button-reset styling lives in CSS.
-                  // A native button is fully draggable in Chromium (HTML5 DnD).
-                  <button
-                    type="button"
-                    className={buttonClasses}
-                    draggable={canDragParticipant}
-                    title={
-                      isDisconnected && onParticipantDragStart
-                        ? "Can't move while disconnected"
-                        : undefined
-                    }
-                    onClick={
-                      onParticipantClick ? (e) => onParticipantClick(e, channel.id, p) : undefined
-                    }
-                    onContextMenu={
-                      onParticipantContextMenu
-                        ? (e) => onParticipantContextMenu(e, channel.id, p)
-                        : undefined
-                    }
-                    onDragStart={
-                      canDragParticipant && onParticipantDragStart
-                        ? (e) => onParticipantDragStart(e, channel.id, p)
-                        : undefined
-                    }
-                    onDragEnd={canDragParticipant ? onParticipantDragEnd : undefined}
-                  >
-                    {isDisconnected ? (
-                      <VoiceDisconnectNameChip displayName={displayName} disconnected compact />
-                    ) : (
-                      displayName
-                    )}
-                  </button>
-                ) : (
-                  <VoiceDisconnectNameChip
-                    displayName={displayName}
-                    disconnected={isDisconnected}
-                    compact
-                    className="voice-channel-participant-name"
-                  />
-                )}
-              </div>
-            );
-          })}
+          {voiceMembers.map((p) => (
+            <VoiceParticipantRow
+              key={p.userId}
+              channelId={channel.id}
+              p={p}
+              interactive={interactive}
+              isDragging={draggingParticipantUserId === p.userId}
+              onParticipantClick={onParticipantClick}
+              onParticipantContextMenu={onParticipantContextMenu}
+              onParticipantDragStart={onParticipantDragStart}
+              onParticipantDragEnd={onParticipantDragEnd}
+            />
+          ))}
         </div>
       )}
     </div>
