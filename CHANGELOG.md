@@ -33,6 +33,7 @@ On servers that support it, a role can manage one channel's permissions, and voi
 
 ### Added
 
+- **Voice:** Voice channel lists, 1:1 and Group DM call lists and headers, pre-join voice views, and in-call participant tiles now update voice participation in real time without waiting for a channel or server to load. Unclean drops show a soft-disconnect overlay over both the participant's avatar and name during the server's 60-second reconnect grace window, and returning clients see a non-interfering 10-second prompt to rejoin or leave ([#383](https://github.com/Concord-Voice/Desktop/pull/383)).
 - **Servers:** Roles have a new Manage Permissions permission. On servers that support it, a member can then change one channel's permission overrides without managing the whole server ([#327](https://github.com/Concord-Voice/Desktop/pull/327)).
 - **Voice:** On servers that support it, roles and voice channel overrides can grant Mute, Deafen and Move "any rank", which also reaches members ranked above the holder, including the Owner. Only the Owner or an Administrator can turn it on or off, and it takes effect only while its Mute, Deafen or Move permission is on. The voice menus then show only the actions that can work on each member, and say so when a member is ranked above you ([#330](https://github.com/Concord-Voice/Desktop/pull/330)).
 

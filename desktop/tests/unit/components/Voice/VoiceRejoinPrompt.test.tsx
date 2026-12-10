@@ -24,9 +24,10 @@ function setMockAcquirePending(pending: boolean): void {
   }
 }
 
+type CaptureLeaseClientModule = typeof import('@/renderer/services/voice/captureLeaseClient');
+
 vi.mock('@/renderer/services/voice/captureLeaseClient', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@/renderer/services/voice/captureLeaseClient')>();
+  const actual = (await importOriginal()) as CaptureLeaseClientModule;
   return {
     ...actual,
     isAcquirePending: () => mockAcquirePending,
