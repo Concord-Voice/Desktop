@@ -9,6 +9,7 @@ import { removeScope } from '../../services/messaging/searchService';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
+import { useVoiceStore } from '../voice/voiceStore';
 import type { CallEventPayload } from '../../types/chat';
 import {
   hasMalformedExpirationPolicyListRow,
@@ -35,6 +36,7 @@ import {
 function discardConversationViewState(conversationId: string): void {
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
+  useVoiceStore.getState().pruneDMVoiceState(conversationId);
   removeScope(conversationId);
 }
 
@@ -42,6 +44,7 @@ function discardConversationViewState(conversationId: string): void {
 function purgeConversationAccessState(conversationId: string): void {
   e2eeService.revokeChannelAccess(conversationId);
   useChatStore.getState().clearMessages(conversationId);
+  useVoiceStore.getState().pruneDMVoiceState(conversationId);
   removeScope(conversationId);
 }
 

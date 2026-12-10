@@ -11656,6 +11656,16 @@ class VoiceService {
       store.removeParticipant(userId);
     }
 
+    // Revoke the departed / soft-disconnected peer's decrypt keys on BOTH the
+    // main-thread MediaEncryption instance and the E2EE Worker BEFORE ratcheting
+    // to the next epoch, so rotateKeysOnce()/deriveRatchetedKey() cannot carry
+    // forward a departed peer's decrypt chain into the new epoch.
+    this.mediaEncryption?.removeDecryptKeysForUser(userId);
+    if (this.e2eeWorker) {
+      const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
+      this.e2eeWorker.postMessage(workerMessage);
+    }
+
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
   }

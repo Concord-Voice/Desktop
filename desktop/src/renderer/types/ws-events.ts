@@ -219,8 +219,8 @@ export const VoiceConnectionStateSchema = z.enum(['connected', 'soft_disconnecte
 /** Canonical voice participant wire shape (snapshot & v2 rosters). */
 export const VoiceRosterParticipantSchema = z.object({
   user_id: UUID,
-  username: z.string(),
-  display_name: z.string().nullable().optional(),
+  username: z.string().max(128),
+  display_name: z.string().max(128).nullable().optional(),
   avatar_url: MediaURL.nullable().optional(),
   is_muted: z.boolean(),
   is_deafened: z.boolean(),
@@ -240,16 +240,16 @@ export const SelfSoftDisconnectSchema = z.discriminatedUnion('scope', [
   z.object({
     scope: z.literal('server_channel'),
     server_id: UUID,
-    server_name: z.string(),
+    server_name: z.string().max(200),
     channel_id: UUID,
-    channel_name: z.string(),
+    channel_name: z.string().max(200),
     disconnected_at: ISOTimestamp,
     disconnect_expires_at: ISOTimestamp,
   }),
   z.object({
     scope: z.literal('dm_call'),
     conversation_id: UUID,
-    conversation_name: z.string().nullable().optional(),
+    conversation_name: z.string().max(200).nullable().optional(),
     is_group: z.boolean(),
     call_id: UUID.nullable().optional(),
     disconnected_at: ISOTimestamp,
@@ -1000,8 +1000,8 @@ export const VoiceStateUpdateSchema = z.object({
     action: VoiceActionSchema,
     server_id: UUID.optional(),
     user_id: UUID.optional(),
-    username: z.string().optional(),
-    display_name: z.string().optional(),
+    username: z.string().max(128).optional(),
+    display_name: z.string().max(128).nullable().optional(),
     ...VoiceStateUpdateAdditiveFields,
   }),
 });
@@ -1055,8 +1055,8 @@ export const DMVoiceStateUpdateSchema = z.object({
     conversation_id: UUID,
     action: VoiceActionSchema,
     user_id: UUID.optional(),
-    username: z.string().optional(),
-    display_name: z.string().optional(),
+    username: z.string().max(128).optional(),
+    display_name: z.string().max(128).nullable().optional(),
     /** #4179: the call a `left` / `room_empty` belongs to; absent when unknown or from older servers. */
     call_id: UUID.optional(),
     ...VoiceStateUpdateAdditiveFields,
@@ -1151,7 +1151,7 @@ export const VoiceRosterSnapshotSchema = z.object({
       UUID,
       z.object({
         server_id: UUID,
-        participants: z.array(VoiceRosterParticipantSchema),
+        participants: z.array(VoiceRosterParticipantSchema).max(500),
       })
     ),
     dm_calls: z.record(
@@ -1159,7 +1159,7 @@ export const VoiceRosterSnapshotSchema = z.object({
       z.object({
         call_id: UUID.nullable().optional(),
         is_group: z.boolean(),
-        participants: z.array(VoiceRosterParticipantSchema),
+        participants: z.array(VoiceRosterParticipantSchema).max(500),
       })
     ),
     self_soft_disconnect: SelfSoftDisconnectSchema.nullable().optional(),

@@ -64,6 +64,7 @@ export async function dismissSoftPresence(opts?: DismissSoftPresenceOptions): Pr
         body: JSON.stringify(body),
       },
       {
+        authoritative: false,
         assertBeforeDispatch: () => {
           if (!isSameAuthLifecycle(expectedLifecycle)) {
             throw new DOMException(
@@ -111,6 +112,9 @@ export function dismissSupersededSoftDisconnectPrompt(
 ): void {
   const prompt = useVoiceStore.getState().softDisconnectPrompt;
   if (!prompt) return;
+
+  // Fence against a stale prompt from a superseded auth lifecycle.
+  if (prompt.authGeneration !== captureAuthLifecycle().authGeneration) return;
 
   const isSameTarget =
     joinType === 'channel'

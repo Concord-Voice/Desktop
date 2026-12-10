@@ -19,6 +19,7 @@ import { useAttestationFailureStore } from '../../stores/auth/attestationFailure
 import { useChatStore } from '../../stores/chat/chatStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
+import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
 import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
 import { e2eeService, type E2EEChannelOperationGuard } from '../../services/e2ee/e2eeService';
@@ -148,9 +149,10 @@ export function useWebSocket() {
 
       // The server returns inaccessible and unknown submitted UUIDs alike,
       // allowing this client-side purge without creating a channel oracle.
-      (data.access_lost || []).forEach((channelId) =>
-        useChannelStore.getState().removeChannel(channelId)
-      );
+      (data.access_lost || []).forEach((channelId) => {
+        useChannelStore.getState().removeChannel(channelId);
+        useVoiceStore.getState().pruneChannelVoiceState(channelId);
+      });
     }
   }, []);
 

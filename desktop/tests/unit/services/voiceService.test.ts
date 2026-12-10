@@ -150,6 +150,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     addDecryptKeyAtVersion = vi.fn().mockResolvedValue({} as CryptoKey);
     addDecryptKeyDirect = vi.fn();
     addDecryptKeyDirectV3 = vi.fn();
+    removeDecryptKeysForUser = vi.fn();
     debouncedRotateKeys = vi.fn();
     catchUpToEpoch = vi.fn().mockResolvedValue(undefined);
   },
@@ -9088,6 +9089,53 @@ describe('VoiceService', () => {
       expect(addKeySpy).not.toHaveBeenCalledWith(expect.any(String), 'user-2', 6);
       addKeySpy.mockRestore();
     });
+
+    it.each(['explicit', 'unclean'] as const)(
+      'user-left (%s) revokes departed peer decrypt keys on main thread and E2EE worker BEFORE ratcheting epoch (H-2)',
+      async (disconnectKind) => {
+        await joinVoiceChannel();
+        const svc = voiceService as any;
+
+        const joinHandler = socketListeners['user-joined']?.[0];
+        await joinHandler?.({ userId: 'user-2', username: 'other' });
+
+        const callOrder: string[] = [];
+        const removeSpy = vi
+          .spyOn(svc.mediaEncryption, 'removeDecryptKeysForUser')
+          .mockImplementation((uid: string) => {
+            callOrder.push(`main:remove:${uid}`);
+          });
+        const catchUpSpy = vi
+          .spyOn(svc.mediaEncryption, 'catchUpToEpoch')
+          .mockImplementation(async (epoch: number) => {
+            callOrder.push(`main:catchUp:${epoch}`);
+          });
+        const workerPostSpy = vi.fn((msg: { type: string; userId?: string; targetEpoch?: number }) => {
+          if (msg.type === 'removeDecryptKeys') {
+            callOrder.push(`worker:remove:${msg.userId}`);
+          } else if (msg.type === 'catchUpToEpoch') {
+            callOrder.push(`worker:catchUp:${msg.targetEpoch}`);
+          }
+        });
+        svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
+
+        const leaveHandler = socketListeners['user-left']?.[0];
+        await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 7, disconnectKind });
+
+        expect(removeSpy).toHaveBeenCalledWith('user-2');
+        expect(workerPostSpy).toHaveBeenCalledWith({ type: 'removeDecryptKeys', userId: 'user-2' });
+        expect(catchUpSpy).toHaveBeenCalledWith(7);
+        expect(workerPostSpy).toHaveBeenCalledWith({ type: 'catchUpToEpoch', targetEpoch: 7 });
+        expect(callOrder.indexOf('main:remove:user-2')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('worker:remove:user-2')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('main:remove:user-2')).toBeLessThan(
+          callOrder.indexOf('main:catchUp:7')
+        );
+        expect(callOrder.indexOf('worker:remove:user-2')).toBeLessThan(
+          callOrder.indexOf('worker:catchUp:7')
+        );
+      }
+    );
   });
 
   // ===== produceVideo — constraint fallback =====

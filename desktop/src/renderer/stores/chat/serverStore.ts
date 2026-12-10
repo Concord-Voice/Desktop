@@ -9,6 +9,7 @@ import {
 } from '../../services/system/postLoginHydrationLifecycle';
 import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
+import { useVoiceStore } from '../voice/voiceStore';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -71,6 +72,7 @@ function purgeMissingServerState(
   for (const server of currentServers) {
     if (fetchedServerIds.has(server.id)) continue;
     useChannelStore.getState().removeServerChannels(server.id);
+    useVoiceStore.getState().pruneServerVoiceState(server.id);
     useUnreadStore.getState().clearServerUnread(server.id);
     // Must follow removeServerChannels: once the channels are gone no read
     // recorder can reach them, so their cross-server counts would sit on the
@@ -262,6 +264,7 @@ const serverStore = create<ServerState>()(
           for (const journal of serverFetchJournals) journal.removedIds.add(serverId);
           const { activeServerId } = get();
           useChannelStore.getState().removeServerChannels(serverId);
+          useVoiceStore.getState().pruneServerVoiceState(serverId);
 
           // Clear server-level unread
           useUnreadStore.getState().clearServerUnread(serverId);

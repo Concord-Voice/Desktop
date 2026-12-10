@@ -461,6 +461,26 @@ export class MediaEncryption {
     return key;
   }
 
+  /**
+   * Revoke all cached decrypt keys for a departed or soft-disconnected peer so
+   * neither subsequent epoch rotations (`rotateKeysOnce`) nor self-healing
+   * ratchets (`deriveRatchetedKey`) can carry forward that peer's decrypt chain.
+   */
+  removeDecryptKeysForUser(userId: string): void {
+    if (!userId) return;
+    const prefix = `${userId}:`;
+    for (const id of this.decryptKeys.keys()) {
+      if (id.startsWith(prefix)) {
+        this.decryptKeys.delete(id);
+      }
+    }
+    for (const id of this.ratchetKeyAttempts.keys()) {
+      if (id.startsWith(prefix)) {
+        this.ratchetKeyAttempts.delete(id);
+      }
+    }
+  }
+
   /** Rotate keys (new epoch) — ratchet forward, keep old keys for overlap */
   async rotateKeys(): Promise<void> {
     const run = this.rotationChain.then(

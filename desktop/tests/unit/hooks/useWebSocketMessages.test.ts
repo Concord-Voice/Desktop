@@ -1481,5 +1481,170 @@ describe('useWebSocketMessages', () => {
 
       expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
     });
+
+    it('prunes channel, server, and DM voice rosters/cursors/counts/prompts on revocation, deletion, removal, and hide (H-1)', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const channelDeletedHandler = ws.handlers.get('channel_deleted');
+      const serverDeletedHandler = ws.handlers.get('server_deleted');
+      const memberRemovedHandler = ws.handlers.get('member_removed');
+      const dmRemovedHandler = ws.handlers.get('dm_participant_removed');
+      const dmGroupDeletedHandler = ws.handlers.get('dm_group_deleted');
+      const dmHiddenHandler = ws.handlers.get('dm_conversation_hidden');
+
+      const CH_2 = '99999999-9999-4999-8999-999999999999';
+      const SRV_2 = '88888888-8888-4888-8888-888888888888';
+      const CH_SRV2 = '77777777-7777-4777-8777-777777777777';
+      const DM_2 = '66666666-6666-4666-8666-666666666666';
+      const DM_3 = '55555555-5555-4555-8555-555555555555';
+
+      // 1. voice_state_update with server_id indexes channelServerById; channel_deleted prunes it
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 1000,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().channelServerById[CH_1]).toBe(SRV_1);
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        channelDeletedHandler?.({ type: 'channel_deleted', data: { channel_id: CH_1 } });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().channelServerById[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      // 2. self member_removed prunes all channels belonging to SRV_1 (even unviewed) + serverVoiceCounts + prompt
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_2,
+            server_id: SRV_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 2000,
+          },
+        });
+      });
+      useVoiceStore.getState().setServerVoiceCounts({ [SRV_1]: 1, [SRV_2]: 1 });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_2,
+        channelName: 'Unviewed VC',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        memberRemovedHandler?.({
+          type: 'member_removed',
+          data: { server_id: SRV_1, user_id: USER_SELF },
+        });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().channelServerById[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_1]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_2]).toBe(1);
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      // 3. server_deleted prunes SRV_2
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_SRV2,
+            server_id: SRV_2,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 3000,
+          },
+        });
+      });
+      act(() => {
+        serverDeletedHandler?.({ type: 'server_deleted', data: { server_id: SRV_2 } });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_SRV2]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_2]).toBeUndefined();
+
+      // 4. self dm_participant_removed, dm_group_deleted, dm_conversation_hidden all prune DM voice state
+      useVoiceStore.getState().seedActiveDMCall(DM_1, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_1, USER_BOB, 100, 1);
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'dm_call',
+        conversationId: DM_1,
+        conversationName: 'Group 1',
+        isGroup: true,
+        callId: null,
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        dmRemovedHandler?.({
+          type: 'dm_participant_removed',
+          data: { conversation_id: DM_1, user_id: USER_SELF },
+        });
+      });
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[DM_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      useVoiceStore.getState().seedActiveDMCall(DM_2, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_2, USER_BOB, 200, 1);
+      act(() => {
+        dmGroupDeletedHandler?.({
+          type: 'dm_group_deleted',
+          data: { conversation_id: DM_2 },
+        });
+      });
+      expect(useVoiceStore.getState().activeDMCalls[DM_2]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[DM_2]).toBeUndefined();
+
+      useVoiceStore.getState().seedActiveDMCall(DM_3, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_3, USER_BOB, 300, 1);
+      act(() => {
+        dmHiddenHandler?.({
+          type: 'dm_conversation_hidden',
+          data: { conversation_id: DM_3, hidden_at: '2026-12-10T20:57:00.000Z' },
+        });
+      });
+      expect(useVoiceStore.getState().activeDMCalls[DM_3]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[DM_3]).toBeUndefined();
+    });
   });
 });

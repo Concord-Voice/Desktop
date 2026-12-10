@@ -2041,3 +2041,59 @@ describe('mixed-codec room (per-sender codec isolation)', () => {
     expect(new Uint8Array(vp9Frame.data)).toEqual(vp9Orig);
   });
 });
+
+// ---------------------------------------------------------------------------
+// H-2: Revoke departed / soft-disconnected peer decrypt keys before ratchet
+// ---------------------------------------------------------------------------
+
+describe('removeDecryptKeysForUser (H-2)', () => {
+  it('revokes a departed peer before rotateKeys so neither epoch 0 nor ratcheted epoch 1 decrypts, while active peers continue working', async () => {
+    const csk = await generateTestCSK();
+    const departedSender = new MediaEncryption();
+    const activeSender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+
+    await departedSender.init(csk, 'departed-user');
+    await activeSender.init(csk, 'active-user');
+    await receiver.init(csk, 'receiver-user');
+    await receiver.addDecryptKey(csk, 'departed-user', 0);
+    await receiver.addDecryptKey(csk, 'active-user', 0);
+
+    // Sanity check: both senders decrypt at epoch 0 before revocation
+    const preFrame = fakeAudioFrame(64);
+    const preOrig = new Uint8Array(preFrame.data).slice();
+    await departedSender.encryptFrame(preFrame, 'opus');
+    await receiver.decryptFrame(preFrame, 'departed-user', 'opus');
+    expect(new Uint8Array(preFrame.data)).toEqual(preOrig);
+
+    // Revoke departed-user BEFORE rotating to epoch 1
+    receiver.removeDecryptKeysForUser('departed-user');
+    await receiver.rotateKeys();
+    await activeSender.rotateKeys();
+    await departedSender.rotateKeys();
+
+    // Departed sender's epoch 1 frame MUST fail closed with FrameKeyMissError
+    // (neither ratcheted during rotateKeysOnce nor self-healed by deriveRatchetedKey)
+    const departedPostFrame = fakeAudioFrame(64);
+    await departedSender.encryptFrame(departedPostFrame, 'opus');
+    await expect(
+      receiver.decryptFrame(departedPostFrame, 'departed-user', 'opus')
+    ).rejects.toBeInstanceOf(FrameKeyMissError);
+
+    // Departed sender's replayed epoch 0 frame MUST also fail closed
+    const departedEpoch0Sender = new MediaEncryption();
+    await departedEpoch0Sender.init(csk, 'departed-user');
+    const replayFrame = fakeAudioFrame(64);
+    await departedEpoch0Sender.encryptFrame(replayFrame, 'opus');
+    await expect(receiver.decryptFrame(replayFrame, 'departed-user', 'opus')).rejects.toBeInstanceOf(
+      FrameKeyMissError
+    );
+
+    // Active peer's epoch 1 frame STILL decrypts cleanly
+    const activePostFrame = fakeAudioFrame(64);
+    const activeOrig = new Uint8Array(activePostFrame.data).slice();
+    await activeSender.encryptFrame(activePostFrame, 'opus');
+    await receiver.decryptFrame(activePostFrame, 'active-user', 'opus');
+    expect(new Uint8Array(activePostFrame.data)).toEqual(activeOrig);
+  });
+});

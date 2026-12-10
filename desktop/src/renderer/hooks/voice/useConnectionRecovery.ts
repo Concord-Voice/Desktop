@@ -86,6 +86,7 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
   const voiceState = useVoiceStore.getState();
   const generation = voiceRecoveryGeneration;
   const authGeneration = useAuthStore.getState().authGeneration;
+  const snapshotSeq = voiceState.voiceRosterSnapshotSeq;
   if (voiceState.connectionState !== 'disconnected') {
     const expectedChannelId = voiceState.activeChannelId;
     const expectedVoiceActionGeneration = getVoiceActionGeneration();
@@ -181,7 +182,12 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
         return null;
       });
     if (expectedChannelId) {
-      store.setPendingVoiceRejoin({ channelId: expectedChannelId, authGeneration, cleanup });
+      store.setPendingVoiceRejoin({
+        channelId: expectedChannelId,
+        authGeneration,
+        snapshotSeq,
+        cleanup,
+      });
     }
   }
 
@@ -261,12 +267,16 @@ const SOFT_DISCONNECT_COUNTDOWN_MIN_MS = 3_000;
 /**
  * Populate or merge `softDisconnectPrompt` from an in-process outage recovery ticket.
  * If `voice_roster_snapshot` already seeded the same slot with authoritative server
- * timestamps/names, merge `coldStart: false` and `privacyIntent` into it; otherwise
- * seed a fallback 60s prompt that a subsequent snapshot will refine.
+ * timestamps/names, merge `coldStart: false` and `privacyIntent` into it; if an
+ * authoritative `voice_roster_snapshot` already arrived since teardown WITHOUT this
+ * slot (access revoked, grace expired, or rejoined/dismissed on another device),
+ * do NOT resurrect a local fallback prompt and release any held capture lease.
+ * Otherwise seed a fallback 60s prompt that a subsequent snapshot will refine.
  */
 function publishRecoveredSoftDisconnectPrompt(
   channelId: string,
   authGeneration: number,
+  snapshotSeq: number | undefined,
   cleanupResult: {
     privacyIntent: VoiceRejoinState;
     serverId?: string | null;
@@ -293,6 +303,14 @@ function publishRecoveredSoftDisconnectPrompt(
       coldStart: false,
       privacyIntent,
     });
+    return;
+  }
+
+  // An authoritative voice_roster_snapshot already arrived for this reconnect
+  // and did not retain this slot (self_soft_disconnect was null or named a
+  // different authoritative slot). Refuse to resurrect a local fallback prompt.
+  if (snapshotSeq !== undefined && voiceStore.voiceRosterSnapshotSeq > snapshotSeq) {
+    releaseAbandonedRejoinLease();
     return;
   }
 
@@ -393,6 +411,7 @@ function schedulePendingVoiceRejoin(): void {
         publishRecoveredSoftDisconnectPrompt(
           voiceRejoin.channelId,
           voiceRejoin.authGeneration,
+          voiceRejoin.snapshotSeq,
           cleanupResult
         );
       });

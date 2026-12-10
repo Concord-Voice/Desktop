@@ -25,6 +25,7 @@ export interface VoiceRejoinState {
 export interface PendingVoiceRejoin {
   readonly channelId: string;
   readonly authGeneration: number;
+  readonly snapshotSeq?: number;
   readonly cleanup: Promise<{
     privacyIntent: VoiceRejoinState;
     voiceActionGeneration: number;

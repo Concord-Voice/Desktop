@@ -3098,4 +3098,77 @@ describe('VoiceRosterSnapshotSchema', () => {
     });
     expect(badScope.success).toBe(false);
   });
+
+  it('aligns display_name nullable+optional on voice_state_update and dm_voice_state_update and enforces string/collection max bounds (L-1)', () => {
+    const nullDisplayServer = WebSocketEventSchema.safeParse({
+      type: 'voice_state_update',
+      data: {
+        channel_id: UUID_C,
+        action: 'joined',
+        user_id: UUID_B,
+        username: 'bob',
+        display_name: null,
+      },
+    });
+    expect(nullDisplayServer.success).toBe(true);
+
+    const nullDisplayDM = WebSocketEventSchema.safeParse({
+      type: 'dm_voice_state_update',
+      data: {
+        conversation_id: UUID_C,
+        action: 'joined',
+        user_id: UUID_B,
+        username: 'bob',
+        display_name: null,
+      },
+    });
+    expect(nullDisplayDM.success).toBe(true);
+
+    const oversizedDisplayName = WebSocketEventSchema.safeParse({
+      type: 'voice_state_update',
+      data: {
+        channel_id: UUID_C,
+        action: 'joined',
+        user_id: UUID_B,
+        username: 'bob',
+        display_name: 'x'.repeat(129),
+      },
+    });
+    expect(oversizedDisplayName.success).toBe(false);
+
+    const oversizedServerName = VoiceRosterSnapshotSchema.safeParse({
+      type: 'voice_roster_snapshot',
+      data: {
+        snapshot_ts_us: 1796936224123456,
+        server_channels: {},
+        dm_calls: {},
+        self_soft_disconnect: {
+          scope: 'server_channel',
+          server_id: UUID_A,
+          server_name: 'S'.repeat(201),
+          channel_id: UUID_C,
+          channel_name: 'Voice',
+          disconnected_at: '2026-12-10T20:57:00.123456Z',
+          disconnect_expires_at: '2026-12-10T20:58:00.123456Z',
+        },
+      },
+    });
+    expect(oversizedServerName.success).toBe(false);
+
+    const tooManyParticipants = VoiceRosterSnapshotSchema.safeParse({
+      type: 'voice_roster_snapshot',
+      data: {
+        snapshot_ts_us: 1796936224123456,
+        server_channels: {
+          [UUID_C]: {
+            server_id: UUID_A,
+            participants: Array.from({ length: 501 }, () => CONNECTED_PARTICIPANT),
+          },
+        },
+        dm_calls: {},
+        self_soft_disconnect: null,
+      },
+    });
+    expect(tooManyParticipants.success).toBe(false);
+  });
 });

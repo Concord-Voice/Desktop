@@ -23,7 +23,10 @@ vi.mock('@/renderer/services/voice/captureLeaseClient', () => ({
   releaseVoiceJoinWhenCapturesSettle: (...args: unknown[]) => mockReleaseVoiceJoin(...args),
 }));
 
-import { dismissSoftPresence } from '@/renderer/services/voice/softPresenceApi';
+import {
+  dismissSoftPresence,
+  dismissSupersededSoftDisconnectPrompt,
+} from '@/renderer/services/voice/softPresenceApi';
 import {
   executeSoftDisconnectRejoin,
   dismissSoftDisconnectSlot,
@@ -108,6 +111,7 @@ describe('dismissSoftPresence (softPresenceApi)', () => {
         body: JSON.stringify({ scope: 'server_channel', channel_id: CHANNEL_ID }),
       }),
       expect.objectContaining({
+        authoritative: false,
         assertBeforeDispatch: expect.any(Function),
       })
     );
@@ -159,6 +163,42 @@ describe('dismissSoftPresence (softPresenceApi)', () => {
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const loggedArgs = warnSpy.mock.calls[0].map(String).join(' ');
     expect(loggedArgs).not.toContain('sensitive-token-leak-body');
+  });
+});
+
+describe('dismissSupersededSoftDisconnectPrompt (L-3)', () => {
+  it('refuses to clear prompt or call /dismiss when prompt.authGeneration is stale (adversarial auth fence)', () => {
+    const staleGen = useAuthStore.getState().authGeneration;
+    useVoiceStore.getState().setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: staleGen }));
+    // Account transitions to a newer auth lifecycle
+    useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+
+    dismissSupersededSoftDisconnectPrompt('99999999-9999-4999-8999-999999999999', 'channel');
+
+    expect(useVoiceStore.getState().softDisconnectPrompt).not.toBeNull();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+  });
+
+  it('clears prompt and calls /dismiss with authoritative: false when authGeneration matches and target differs', () => {
+    const currentGen = useAuthStore.getState().authGeneration;
+    useVoiceStore
+      .getState()
+      .setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: currentGen }));
+
+    dismissSupersededSoftDisconnectPrompt('99999999-9999-4999-8999-999999999999', 'channel');
+
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/v1/voice/soft-presence/dismiss',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ scope: 'server_channel', channel_id: CHANNEL_ID }),
+      }),
+      expect.objectContaining({
+        authoritative: false,
+        assertBeforeDispatch: expect.any(Function),
+      })
+    );
   });
 });
 

@@ -540,7 +540,9 @@ interface VoiceState {
 
   // Voice roster v2 bootstrap state & soft-presence prompt (preserved across
   // ordinary call leaves in reset(); cleared on logout/account switch in resetService).
+  channelServerById: Record<string, string>;
   hasVoiceRosterSnapshot: boolean;
+  voiceRosterSnapshotSeq: number;
   voiceEventCursor: Record<string, Record<string, VoiceEventCursorEntry>>;
   softDisconnectPrompt: SoftDisconnectPromptState | null;
 
@@ -728,6 +730,10 @@ interface VoiceState {
   clearSoftDisconnectPrompt: () => void;
   setHasVoiceRosterSnapshot: (hasSnapshot: boolean) => void;
   clearVoiceEventCursor: () => void;
+  recordChannelServer: (channelId: string, serverId: string) => void;
+  pruneChannelVoiceState: (channelId: string) => void;
+  pruneServerVoiceState: (serverId: string, knownChannelIds?: string[]) => void;
+  pruneDMVoiceState: (conversationId: string) => void;
   pruneServerVoiceMembers: (channelIdsToDrop: string[]) => void;
 
   // Solo bandwidth saving
@@ -876,7 +882,9 @@ const initialState = {
   effectivePermissions: 0n,
   callState: { kind: 'idle' } as CallState,
   activeDMCalls: {} as Record<string, ActiveDMCallEntry>,
+  channelServerById: {} as Record<string, string>,
   hasVoiceRosterSnapshot: false,
+  voiceRosterSnapshotSeq: 0,
   voiceEventCursor: {} as Record<string, Record<string, VoiceEventCursorEntry>>,
   softDisconnectPrompt: null as SoftDisconnectPromptState | null,
   isSoloBandwidthSaving: false,
@@ -989,11 +997,14 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
 
   setConnectionState: (connectionState) => set({ connectionState }),
   setActiveChannel: (channelId, channelName, serverId) =>
-    set({
+    set((state) => ({
       activeChannelId: channelId,
       activeChannelName: channelName ?? null,
       activeServerId: serverId ?? null,
-    }),
+      ...(channelId && serverId && state.channelServerById[channelId] !== serverId
+        ? { channelServerById: { ...state.channelServerById, [channelId]: serverId } }
+        : {}),
+    })),
   setMuted: (isMuted) => set({ isMuted }),
   setDeafened: (isDeafened) => set({ isDeafened }),
   setVideoOn: (isVideoOn) => set({ isVideoOn }),
@@ -1206,7 +1217,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         },
       };
     }),
-  clearAllChannelVoiceMembers: () => set({ channelVoiceMembers: {} }),
+  clearAllChannelVoiceMembers: () => set({ channelVoiceMembers: {}, channelServerById: {} }),
 
   // Voice text chat
   setShowVoiceTextChat: (show) => set({ showVoiceTextChat: show }),
@@ -1514,10 +1525,12 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
   applyVoiceRosterSnapshot: (snapshot, authGeneration) =>
     set((state) => {
       const nextChannelVoiceMembers: Record<string, ChannelVoiceMember[]> = {};
+      const nextChannelServerById: Record<string, string> = {};
       const nextActiveDMCalls: Record<string, ActiveDMCallEntry> = {};
       const nextCursor: Record<string, Record<string, VoiceEventCursorEntry>> = {};
 
       for (const [channelId, entry] of Object.entries(snapshot.server_channels)) {
+        nextChannelServerById[channelId] = entry.server_id;
         const members = entry.participants.map(channelVoiceMemberFromApi);
         if (members.length > 0) {
           nextChannelVoiceMembers[channelId] = members;
@@ -1576,9 +1589,11 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
 
       return {
         channelVoiceMembers: nextChannelVoiceMembers,
+        channelServerById: nextChannelServerById,
         activeDMCalls: nextActiveDMCalls,
         voiceEventCursor: nextCursor,
         hasVoiceRosterSnapshot: true,
+        voiceRosterSnapshotSeq: state.voiceRosterSnapshotSeq + 1,
         softDisconnectPrompt: nextPrompt,
       };
     }),
@@ -1728,8 +1743,138 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
     }),
 
   clearSoftDisconnectPrompt: () => set({ softDisconnectPrompt: null }),
-  setHasVoiceRosterSnapshot: (hasVoiceRosterSnapshot) => set({ hasVoiceRosterSnapshot }),
+  setHasVoiceRosterSnapshot: (hasVoiceRosterSnapshot) =>
+    set((state) => ({
+      hasVoiceRosterSnapshot,
+      voiceRosterSnapshotSeq: hasVoiceRosterSnapshot ? state.voiceRosterSnapshotSeq : 0,
+    })),
   clearVoiceEventCursor: () => set({ voiceEventCursor: {} }),
+
+  recordChannelServer: (channelId, serverId) =>
+    set((state) => {
+      if (!channelId || !serverId || state.channelServerById[channelId] === serverId) {
+        return state;
+      }
+      return {
+        channelServerById: { ...state.channelServerById, [channelId]: serverId },
+      };
+    }),
+
+  pruneChannelVoiceState: (channelId) =>
+    set((state) => {
+      const hasMembers = channelId in state.channelVoiceMembers;
+      const hasCursor = channelId in state.voiceEventCursor;
+      const hasIndex = channelId in state.channelServerById;
+      const clearPrompt =
+        state.softDisconnectPrompt?.scope === 'server_channel' &&
+        state.softDisconnectPrompt.channelId === channelId;
+
+      if (!hasMembers && !hasCursor && !hasIndex && !clearPrompt) return state;
+
+      const patch: Partial<VoiceState> = {};
+      if (hasMembers) {
+        const { [channelId]: _, ...rest } = state.channelVoiceMembers;
+        patch.channelVoiceMembers = rest;
+      }
+      if (hasCursor) {
+        const { [channelId]: _, ...rest } = state.voiceEventCursor;
+        patch.voiceEventCursor = rest;
+      }
+      if (hasIndex) {
+        const { [channelId]: _, ...rest } = state.channelServerById;
+        patch.channelServerById = rest;
+      }
+      if (clearPrompt) {
+        patch.softDisconnectPrompt = null;
+      }
+      return patch;
+    }),
+
+  pruneServerVoiceState: (serverId, knownChannelIds) =>
+    set((state) => {
+      const prunedChannelIds = new Set<string>(knownChannelIds ?? []);
+      for (const [channelId, mappedServerId] of Object.entries(state.channelServerById)) {
+        if (mappedServerId === serverId) {
+          prunedChannelIds.add(channelId);
+        }
+      }
+
+      let changedMembers = false;
+      const nextMembers: Record<string, ChannelVoiceMember[]> = {};
+      for (const [channelId, members] of Object.entries(state.channelVoiceMembers)) {
+        if (prunedChannelIds.has(channelId)) {
+          changedMembers = true;
+        } else {
+          nextMembers[channelId] = members;
+        }
+      }
+
+      let changedCursor = false;
+      const nextCursor: Record<string, Record<string, VoiceEventCursorEntry>> = {};
+      for (const [scopeId, entries] of Object.entries(state.voiceEventCursor)) {
+        if (prunedChannelIds.has(scopeId)) {
+          changedCursor = true;
+        } else {
+          nextCursor[scopeId] = entries;
+        }
+      }
+
+      let changedIndex = false;
+      const nextIndex: Record<string, string> = {};
+      for (const [channelId, mappedServerId] of Object.entries(state.channelServerById)) {
+        if (mappedServerId === serverId || prunedChannelIds.has(channelId)) {
+          changedIndex = true;
+        } else {
+          nextIndex[channelId] = mappedServerId;
+        }
+      }
+
+      const hasServerCount = serverId in state.serverVoiceCounts;
+      const clearPrompt =
+        state.softDisconnectPrompt?.scope === 'server_channel' &&
+        (state.softDisconnectPrompt.serverId === serverId ||
+          prunedChannelIds.has(state.softDisconnectPrompt.channelId));
+
+      if (!changedMembers && !changedCursor && !changedIndex && !hasServerCount && !clearPrompt) {
+        return state;
+      }
+
+      const patch: Partial<VoiceState> = {};
+      if (changedMembers) patch.channelVoiceMembers = nextMembers;
+      if (changedCursor) patch.voiceEventCursor = nextCursor;
+      if (changedIndex) patch.channelServerById = nextIndex;
+      if (hasServerCount) {
+        const { [serverId]: _, ...restCounts } = state.serverVoiceCounts;
+        patch.serverVoiceCounts = restCounts;
+      }
+      if (clearPrompt) patch.softDisconnectPrompt = null;
+      return patch;
+    }),
+
+  pruneDMVoiceState: (conversationId) =>
+    set((state) => {
+      const hasCall = conversationId in state.activeDMCalls;
+      const hasCursor = conversationId in state.voiceEventCursor;
+      const clearPrompt =
+        state.softDisconnectPrompt?.scope === 'dm_call' &&
+        state.softDisconnectPrompt.conversationId === conversationId;
+
+      if (!hasCall && !hasCursor && !clearPrompt) return state;
+
+      const patch: Partial<VoiceState> = {};
+      if (hasCall) {
+        const { [conversationId]: _, ...rest } = state.activeDMCalls;
+        patch.activeDMCalls = rest;
+      }
+      if (hasCursor) {
+        const { [conversationId]: _, ...rest } = state.voiceEventCursor;
+        patch.voiceEventCursor = rest;
+      }
+      if (clearPrompt) {
+        patch.softDisconnectPrompt = null;
+      }
+      return patch;
+    }),
 
   pruneServerVoiceMembers: (channelIdsToDrop) =>
     set((state) => {
@@ -1755,14 +1900,25 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         }
       }
 
+      let changedIndex = false;
+      const nextIndex: Record<string, string> = {};
+      for (const [channelId, mappedServerId] of Object.entries(state.channelServerById)) {
+        if (dropSet.has(channelId)) {
+          changedIndex = true;
+        } else {
+          nextIndex[channelId] = mappedServerId;
+        }
+      }
+
       const clearPrompt =
         state.softDisconnectPrompt?.scope === 'server_channel' &&
         dropSet.has(state.softDisconnectPrompt.channelId);
 
-      if (!changedMembers && !changedCursor && !clearPrompt) return state;
+      if (!changedMembers && !changedCursor && !changedIndex && !clearPrompt) return state;
       return {
         ...(changedMembers ? { channelVoiceMembers: nextMembers } : {}),
         ...(changedCursor ? { voiceEventCursor: nextCursor } : {}),
+        ...(changedIndex ? { channelServerById: nextIndex } : {}),
         ...(clearPrompt ? { softDisconnectPrompt: null } : {}),
       };
     }),
@@ -1780,11 +1936,13 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       // Preserve server-wide voice member data, active DM call rosters,
       // soft-disconnect prompt, snapshot bootstrap state, and event cursors
       // across ordinary call join/leave. resetService.gracefulReset() clears
-      // all five on logout / account switch.
+      // all of these on logout / account switch.
       channelVoiceMembers: state.channelVoiceMembers,
+      channelServerById: state.channelServerById,
       activeDMCalls: state.activeDMCalls,
       softDisconnectPrompt: state.softDisconnectPrompt,
       hasVoiceRosterSnapshot: state.hasVoiceRosterSnapshot,
+      voiceRosterSnapshotSeq: state.voiceRosterSnapshotSeq,
       voiceEventCursor: state.voiceEventCursor,
       // Preserve the machine's per-process-audio claim (#3198). It is a per-SESSION
       // machine fact, not call state: main pushes it once on handshake settle and on

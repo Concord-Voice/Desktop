@@ -7,12 +7,14 @@ const {
   mockInitFromKey,
   mockSetKeyVersion,
   mockAddDecryptKeyDirectV3,
+  mockRemoveDecryptKeysForUser,
 } = vi.hoisted(() => ({
   mockDecryptFrame: vi.fn(),
   mockEncryptFrame: vi.fn(),
   mockInitFromKey: vi.fn(),
   mockSetKeyVersion: vi.fn(),
   mockAddDecryptKeyDirectV3: vi.fn(),
+  mockRemoveDecryptKeysForUser: vi.fn(),
 }));
 
 vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
@@ -26,6 +28,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     });
     getKeyVersion = vi.fn(() => this.keyVersion);
     addDecryptKeyDirectV3 = mockAddDecryptKeyDirectV3;
+    removeDecryptKeysForUser = mockRemoveDecryptKeysForUser;
     rotateKeys = vi.fn().mockResolvedValue(undefined);
     catchUpToEpoch = vi.fn().mockResolvedValue(undefined);
     getCurrentKeyId = vi.fn().mockReturnValue(0);
@@ -84,6 +87,10 @@ describe('e2eeWorker keyframe recovery', () => {
       data: { type: 'addDecryptKey', senderUserId: 'sender', keyVersion: 7, keyId: 3, key },
     });
     expect(mockAddDecryptKeyDirectV3).toHaveBeenCalledWith('sender', 7, 3, key);
+    onmessage({
+      data: { type: 'removeDecryptKeys', userId: 'sender' },
+    });
+    expect(mockRemoveDecryptKeysForUser).toHaveBeenCalledWith('sender');
   });
 
   it('advances decrypt-only authority and refuses stale or mismatched key installs', () => {

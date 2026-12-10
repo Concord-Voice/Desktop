@@ -17,6 +17,7 @@ import { createQuotaSafeStorage } from '../../utils/runtime/quotaSafeStorage';
 import { isSameAuthLifecycle } from '../../services/system/postLoginHydrationLifecycle';
 import { useChatStore } from './chatStore';
 import { useUnreadStore } from './unreadStore';
+import { useVoiceStore } from '../voice/voiceStore';
 
 function invalidateChannelAccessState(channelId: string): void {
   // Fence pending decrypts before purging searchable plaintext so a stale
@@ -29,6 +30,7 @@ function purgeChannelAccessState(channelId: string): void {
   invalidateChannelAccessState(channelId);
   useChatStore.getState().clearMessages(channelId);
   useUnreadStore.getState().clearUnread(channelId);
+  useVoiceStore.getState().pruneChannelVoiceState(channelId);
 }
 
 interface ChannelFetchJournal {
@@ -463,6 +465,7 @@ export const useChannelStore = wrapStore(
               if (channel.server_id === serverId) channelIds.add(channel.id);
             }
             for (const channelId of channelIds) purgeChannelAccessState(channelId);
+            useVoiceStore.getState().pruneServerVoiceState(serverId, Array.from(channelIds));
 
             const channelIdsByServer = { ...state.channelIdsByServer };
             delete channelIdsByServer[serverId];

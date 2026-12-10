@@ -1,6 +1,7 @@
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
+import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { clearIndex, indexMessage, isIndexed } from '@/renderer/services/messaging/searchService';
@@ -900,5 +901,48 @@ describe('channelStore expiration policy contract', () => {
     } finally {
       release.resolve();
     }
+  });
+
+  it('prunes channel and server voice state on removeChannel and removeServerChannels (H-1)', () => {
+    useChannelStore.setState({
+      channels: [mockChannel],
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+      currentServerId: 'server-1',
+    });
+    const voice = useVoiceStore.getState();
+    voice.recordChannelServer('channel-1', 'server-1');
+    voice.recordChannelServer('unviewed-ch', 'server-1');
+    voice.setChannelVoiceMembers('channel-1', [
+      {
+        userId: 'u-1',
+        username: 'alice',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      },
+    ]);
+    voice.setChannelVoiceMembers('unviewed-ch', [
+      {
+        userId: 'u-2',
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      },
+    ]);
+    voice.setServerVoiceCounts({ 'server-1': 2, 'server-2': 1 });
+
+    useChannelStore.getState().removeChannel('channel-1');
+    expect(useVoiceStore.getState().channelVoiceMembers['channel-1']).toBeUndefined();
+    expect(useVoiceStore.getState().channelServerById['channel-1']).toBeUndefined();
+    expect(useVoiceStore.getState().channelVoiceMembers['unviewed-ch']).toHaveLength(1);
+
+    useChannelStore.getState().removeServerChannels('server-1');
+    expect(useVoiceStore.getState().channelVoiceMembers['unviewed-ch']).toBeUndefined();
+    expect(useVoiceStore.getState().channelServerById['unviewed-ch']).toBeUndefined();
+    expect(useVoiceStore.getState().serverVoiceCounts['server-1']).toBeUndefined();
+    expect(useVoiceStore.getState().serverVoiceCounts['server-2']).toBe(1);
   });
 });

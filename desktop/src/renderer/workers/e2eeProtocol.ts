@@ -32,6 +32,7 @@ export type E2EEWorkerMessage =
       keyId: number;
       key: CryptoKey;
     }
+  | { type: 'removeDecryptKeys'; userId: string }
   | { type: 'rotateKeys' }
   | { type: 'catchUpToEpoch'; targetEpoch: number }
   // Transform-bypass probe: ask the worker how many frames have ENTERED the

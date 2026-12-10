@@ -12,6 +12,7 @@ import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
+import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { E2EEEpochClaimStaleError } from '@/renderer/services/e2ee/e2eeErrors';
 import {
   resetRuntimeServerBase,
@@ -1290,5 +1291,68 @@ describe('useWebSocket — pending rewrap queue on ready + connected', () => {
     });
 
     await waitFor(() => expect(e2eeService.processPendingKeyRequests).toHaveBeenCalledTimes(1));
+  });
+
+  it('prunes channel voice rosters, cursors, index, and prompt on validate-epochs access_lost (H-1)', async () => {
+    const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
+    (e2eeService as unknown as { isInitialized: boolean }).isInitialized = true;
+    const [lostChannel, keptChannel] = seedEpochChannels(2);
+
+    const voice = useVoiceStore.getState();
+    voice.recordChannelServer(lostChannel.id, 'server-1');
+    voice.recordChannelServer(keptChannel.id, 'server-1');
+    voice.setChannelVoiceMembers(lostChannel.id, [
+      {
+        userId: 'u-1',
+        username: 'alice',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      },
+    ]);
+    voice.setChannelVoiceMembers(keptChannel.id, [
+      {
+        userId: 'u-2',
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      },
+    ]);
+    voice.recordVoiceEventCursor(lostChannel.id, 'u-1', 100, 1);
+    voice.setSoftDisconnectPrompt({
+      scope: 'server_channel',
+      serverId: 'server-1',
+      serverName: 'Ops',
+      channelId: lostChannel.id,
+      channelName: 'Secret',
+      disconnectedAt: '2026-12-10T21:00:00.000Z',
+      disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+      coldStart: true,
+      privacyIntent: null,
+      authGeneration: useAuthStore.getState().authGeneration,
+      mode: 'countdown',
+    });
+
+    mockApiFetch.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/e2ee/validate-epochs') {
+        return successfulEpochResponse([], [lostChannel.id]);
+      }
+      return defaultApiResponse();
+    });
+
+    useAuthStore.getState().setAccessToken('test-token');
+    renderHook(() => useWebSocket());
+    triggerEpochValidation();
+
+    await waitFor(() => {
+      expect(useVoiceStore.getState().channelVoiceMembers[lostChannel.id]).toBeUndefined();
+    });
+    expect(useVoiceStore.getState().voiceEventCursor[lostChannel.id]).toBeUndefined();
+    expect(useVoiceStore.getState().channelServerById[lostChannel.id]).toBeUndefined();
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(useVoiceStore.getState().channelVoiceMembers[keptChannel.id]).toHaveLength(1);
   });
 });

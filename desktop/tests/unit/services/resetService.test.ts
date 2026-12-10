@@ -335,15 +335,21 @@ describe('resetService', () => {
         mode: 'countdown',
       });
       voice.setHasVoiceRosterSnapshot(true);
+      voice.recordChannelServer('ch-1', 'srv-1');
+      voice.setServerVoiceCounts({ 'srv-1': 2 });
       voice.recordVoiceEventCursor('ch-1', 'u-1', 123_456, 1);
+      useVoiceStore.setState({ voiceRosterSnapshotSeq: 3 });
 
       gracefulReset();
 
       const after = useVoiceStore.getState();
       expect(after.channelVoiceMembers).toEqual({});
+      expect(after.channelServerById).toEqual({});
+      expect(after.serverVoiceCounts).toEqual({});
       expect(after.activeDMCalls).toEqual({});
       expect(after.softDisconnectPrompt).toBeNull();
       expect(after.hasVoiceRosterSnapshot).toBe(false);
+      expect(after.voiceRosterSnapshotSeq).toBe(0);
       expect(after.voiceEventCursor).toEqual({});
     });
 

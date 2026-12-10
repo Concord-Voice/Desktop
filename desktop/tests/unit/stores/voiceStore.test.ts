@@ -1509,6 +1509,145 @@ describe('voiceStore', () => {
         }
       );
     });
+
+    it('applyVoiceRosterSnapshot populates channelServerById and increments voiceRosterSnapshotSeq; reset() preserves both', () => {
+      const s = useVoiceStore.getState();
+      expect(s.voiceRosterSnapshotSeq).toBe(0);
+      expect(s.channelServerById).toEqual({});
+
+      s.applyVoiceRosterSnapshot(buildSnapshot(null), 5);
+      const afterSnap = useVoiceStore.getState();
+      expect(afterSnap.channelServerById[serverChannelId]).toBe(serverId);
+      expect(afterSnap.voiceRosterSnapshotSeq).toBe(1);
+
+      afterSnap.reset();
+      const afterReset = useVoiceStore.getState();
+      expect(afterReset.channelServerById[serverChannelId]).toBe(serverId);
+      expect(afterReset.voiceRosterSnapshotSeq).toBe(1);
+    });
+
+    it('pruneChannelVoiceState removes channelVoiceMembers, voiceEventCursor, channelServerById, and matching server_channel prompt while preserving others', () => {
+      const otherChannelId = '99999999-9999-4999-8999-999999999999';
+      const s = useVoiceStore.getState();
+      s.recordChannelServer(serverChannelId, serverId);
+      s.recordChannelServer(otherChannelId, serverId);
+      s.setChannelVoiceMembers(serverChannelId, [
+        channelVoiceMemberFromApi({ user_id: aliceId, username: 'alice' }),
+      ]);
+      s.setChannelVoiceMembers(otherChannelId, [
+        channelVoiceMemberFromApi({ user_id: bobId, username: 'bob' }),
+      ]);
+      s.recordVoiceEventCursor(serverChannelId, aliceId, 100, VOICE_EVENT_RANK.joined);
+      s.recordVoiceEventCursor(otherChannelId, bobId, 200, VOICE_EVENT_RANK.joined);
+      s.setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId,
+        serverName: 'Ops',
+        channelId: serverChannelId,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+
+      s.pruneChannelVoiceState(serverChannelId);
+
+      const after = useVoiceStore.getState();
+      expect(after.channelVoiceMembers[serverChannelId]).toBeUndefined();
+      expect(after.voiceEventCursor[serverChannelId]).toBeUndefined();
+      expect(after.channelServerById[serverChannelId]).toBeUndefined();
+      expect(after.softDisconnectPrompt).toBeNull();
+      // Sibling channel preserved
+      expect(after.channelVoiceMembers[otherChannelId]).toHaveLength(1);
+      expect(after.voiceEventCursor[otherChannelId]?.[bobId]).toBeDefined();
+      expect(after.channelServerById[otherChannelId]).toBe(serverId);
+    });
+
+    it('pruneServerVoiceState prunes channels from both channelServerById and knownChannelIds, serverVoiceCounts, and matching prompt', () => {
+      const unviewedChannelId = '77777777-7777-4777-8777-777777777777';
+      const knownOnlyChannelId = '88888888-8888-4888-8888-888888888888';
+      const otherServerId = '66666666-6666-4666-8666-666666666666';
+      const otherChannelId = '99999999-9999-4999-8999-999999999999';
+      const s = useVoiceStore.getState();
+
+      s.recordChannelServer(unviewedChannelId, serverId);
+      s.recordChannelServer(otherChannelId, otherServerId);
+      s.setChannelVoiceMembers(unviewedChannelId, [
+        channelVoiceMemberFromApi({ user_id: aliceId, username: 'alice' }),
+      ]);
+      s.setChannelVoiceMembers(knownOnlyChannelId, [
+        channelVoiceMemberFromApi({ user_id: bobId, username: 'bob' }),
+      ]);
+      s.setChannelVoiceMembers(otherChannelId, [
+        channelVoiceMemberFromApi({ user_id: bobId, username: 'bob' }),
+      ]);
+      s.recordVoiceEventCursor(unviewedChannelId, aliceId, 100, VOICE_EVENT_RANK.joined);
+      s.recordVoiceEventCursor(knownOnlyChannelId, bobId, 150, VOICE_EVENT_RANK.joined);
+      s.recordVoiceEventCursor(otherChannelId, bobId, 200, VOICE_EVENT_RANK.joined);
+      s.setServerVoiceCounts({ [serverId]: 2, [otherServerId]: 1 });
+      s.setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId,
+        serverName: 'Ops',
+        channelId: unviewedChannelId,
+        channelName: 'Secret Room',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+
+      s.pruneServerVoiceState(serverId, [knownOnlyChannelId]);
+
+      const after = useVoiceStore.getState();
+      expect(after.channelVoiceMembers[unviewedChannelId]).toBeUndefined();
+      expect(after.channelVoiceMembers[knownOnlyChannelId]).toBeUndefined();
+      expect(after.voiceEventCursor[unviewedChannelId]).toBeUndefined();
+      expect(after.voiceEventCursor[knownOnlyChannelId]).toBeUndefined();
+      expect(after.channelServerById[unviewedChannelId]).toBeUndefined();
+      expect(after.serverVoiceCounts[serverId]).toBeUndefined();
+      expect(after.softDisconnectPrompt).toBeNull();
+      // Other server preserved
+      expect(after.channelVoiceMembers[otherChannelId]).toHaveLength(1);
+      expect(after.channelServerById[otherChannelId]).toBe(otherServerId);
+      expect(after.serverVoiceCounts[otherServerId]).toBe(1);
+    });
+
+    it('pruneDMVoiceState drops activeDMCalls, voiceEventCursor, and matching dm_call prompt while preserving others', () => {
+      const otherDmId = '77777777-7777-4777-8777-777777777777';
+      const s = useVoiceStore.getState();
+      s.seedActiveDMCall(dmConvId, [aliceId], 2);
+      s.seedActiveDMCall(otherDmId, [bobId], 2);
+      s.recordVoiceEventCursor(dmConvId, aliceId, 300, VOICE_EVENT_RANK.joined);
+      s.recordVoiceEventCursor(otherDmId, bobId, 400, VOICE_EVENT_RANK.joined);
+      s.setSoftDisconnectPrompt({
+        scope: 'dm_call',
+        conversationId: dmConvId,
+        conversationName: 'Alice',
+        isGroup: false,
+        callId: dmCallId,
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+
+      s.pruneDMVoiceState(dmConvId);
+
+      const after = useVoiceStore.getState();
+      expect(after.activeDMCalls[dmConvId]).toBeUndefined();
+      expect(after.voiceEventCursor[dmConvId]).toBeUndefined();
+      expect(after.softDisconnectPrompt).toBeNull();
+      expect(after.activeDMCalls[otherDmId]?.participantIds).toEqual([bobId]);
+      expect(after.voiceEventCursor[otherDmId]?.[bobId]).toBeDefined();
+    });
   });
 });
 

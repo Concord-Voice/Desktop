@@ -536,7 +536,7 @@ function handleServerVoiceSoftDisconnected(ctx: VoiceMembershipContext): void {
     voiceStore.addChannelVoiceMember(channelId, {
       userId,
       username: data.username,
-      displayName: data.display_name,
+      displayName: data.display_name ?? undefined,
       avatarUrl: data.avatar_url ?? undefined,
       isMuted: data.is_muted ?? false,
       isDeafened: data.is_deafened ?? false,
@@ -648,6 +648,10 @@ function handleVoiceStateUpdate(
     return;
   }
 
+  if (data.server_id) {
+    voiceStore.recordChannelServer(channelId, data.server_id);
+  }
+
   const localUserId = useUserStore.getState().user?.id;
 
   // Update channel voice members (sidebar display)
@@ -720,8 +724,8 @@ function handleChannelAccessRevoked(
   // Purge cached messages for the now-inaccessible channel.
   useChatStore.getState().clearMessages(channelId);
 
-  // Prune channel voice roster, event cursor, and any matching soft-disconnect prompt.
-  useVoiceStore.getState().pruneServerVoiceMembers([channelId]);
+  // Prune channel voice roster, event cursor, channel-server index, and matching soft-disconnect prompt.
+  useVoiceStore.getState().pruneChannelVoiceState(channelId);
 
   // If currently in this channel's voice, leave it (the server also
   // force-disconnects the live peer via voice.enforce.disconnect; this is the
@@ -1700,6 +1704,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // conversation, so a terminal E2EE access-revocation marker would make
         // the next legitimate message fail as NOT_MEMBER.
         useDMStore.getState().discardConversationView(msg.data.conversation_id);
+        useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
       }
       void useDMStore.getState().fetchConversations();
     });
@@ -1989,6 +1994,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Channel deleted — msg.data narrowed to ChannelDeletedPayload.
     const unsubChannelDeleted = wsService.on('channel_deleted', (msg) => {
       useChannelStore.getState().removeChannel(msg.data.channel_id);
+      useVoiceStore.getState().pruneChannelVoiceState(msg.data.channel_id);
     });
 
     // Channel group created — msg.data narrowed to ChannelGroupCreatedPayload.
@@ -2107,6 +2113,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Server deleted — msg.data narrowed to ServerDeletedPayload.
     const unsubServerDeleted = wsService.on('server_deleted', (msg) => {
       useServerStore.getState().removeServer(msg.data.server_id);
+      useVoiceStore.getState().pruneServerVoiceState(msg.data.server_id);
     });
 
     // Member removed — msg.data narrowed to MemberRemovedPayload.
@@ -2117,6 +2124,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       if (removedUserId === selfId) {
         // Current user was removed/left — purge server data entirely
         useServerStore.getState().removeServer(serverId);
+        useVoiceStore.getState().pruneServerVoiceState(serverId);
       } else {
         // Another member was removed — update the member list
         const activeServerId = useServerStore.getState().activeServerId;
@@ -2695,6 +2703,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const currentUser = useUserStore.getState().user;
       if (removedUserId === currentUser?.id) {
         useDMStore.getState().removeConversation(conversationId);
+        useVoiceStore.getState().pruneDMVoiceState(conversationId);
         return;
       }
 
@@ -2725,6 +2734,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // DM group deleted — msg.data narrowed to DMGroupDeletedPayload.
     const unsubDMGroupDeleted = wsService.on('dm_group_deleted', (msg) => {
       useDMStore.getState().removeConversation(msg.data.conversation_id);
+      useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
     });
 
     // DM subscribed confirmation

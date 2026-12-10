@@ -134,6 +134,21 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
       clearFrameKeyRequest(msg.senderUserId, msg.keyVersion, msg.keyId);
       break;
 
+    case 'removeDecryptKeys': {
+      encryption.removeDecryptKeysForUser(msg.userId);
+      recoveryState.delete(msg.userId);
+      const prefix = `${msg.userId}:`;
+      for (const key of frameKeyRequests.keys()) {
+        if (key.startsWith(prefix)) {
+          frameKeyRequests.delete(key);
+        }
+      }
+      log('debug', 'E2EE Worker: decrypt keys removed for user', {
+        userId: msg.userId,
+      });
+      break;
+    }
+
     case 'rotateKeys':
       encryption
         .rotateKeys()

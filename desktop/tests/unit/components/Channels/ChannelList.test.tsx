@@ -1078,6 +1078,55 @@ describe('ChannelList', () => {
         .mock.calls.filter(([path]) => String(path).includes('/voice/participants'))
     ).toHaveLength(0);
   });
+
+  it('fences legacy REST voice-participants fallback on AbortSignal, authGeneration, and snapshot arrival (M-1)', async () => {
+    vi.mocked(apiFetch).mockReset();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFetch!: (value: Response) => void;
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (String(path).includes('/voice/participants')) {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as unknown as Response);
+    });
+
+    useAuthStore.getState().beginAuthLifecycle('token-a', 'session-a');
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({ hasVoiceRosterSnapshot: false, channelVoiceMembers: {} });
+
+    const { unmount } = renderChannelList();
+
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Account switches while the legacy REST fetch is in flight
+    useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+
+    await act(async () => {
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-leaked', username: 'leaked', is_muted: false }],
+        }),
+      } as unknown as Response);
+      await Promise.resolve();
+    });
+
+    // Account A's delayed REST response MUST NOT populate Account B's channelVoiceMembers
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']).toBeUndefined();
+
+    // Unmounting aborts the AbortController signal
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });
 
 // ── Drag-drop helper function unit tests ──────────────────────────────

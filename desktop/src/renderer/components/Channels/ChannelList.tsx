@@ -551,24 +551,49 @@ const ChannelList: React.FC<ChannelListProps> = ({
     if (fetchedServerRef.current === activeServerId) return;
     fetchedServerRef.current = activeServerId;
 
+    const captured = captureAuthLifecycle();
+    const controller = new AbortController();
+    let cancelled = false;
+
     // Fetch per-channel voice members for sidebar display.
     // Server-wide voice counts are now provided by the backend via
     // the server_voice_counts WebSocket broadcast.
     voiceChans.forEach(async (channel) => {
       try {
-        const res = await apiFetch(`/api/v1/channels/${channel.id}/voice/participants`);
-        if (!res.ok || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+        const res = await apiFetch(`/api/v1/channels/${channel.id}/voice/participants`, {
+          signal: controller.signal,
+        });
+        if (
+          cancelled ||
+          !res.ok ||
+          !isSameAuthLifecycle(captured) ||
+          useVoiceStore.getState().hasVoiceRosterSnapshot
+        ) {
+          return;
+        }
         const data = await res.json();
+        if (
+          cancelled ||
+          !isSameAuthLifecycle(captured) ||
+          useVoiceStore.getState().hasVoiceRosterSnapshot
+        ) {
+          return;
+        }
         const members: ChannelVoiceMember[] = (data.participants || []).map(
           channelVoiceMemberFromApi
         );
-        if (members.length > 0 && !useVoiceStore.getState().hasVoiceRosterSnapshot) {
+        if (members.length > 0) {
           setChannelVoiceMembers(channel.id, members);
         }
       } catch {
         // Non-critical — voice participants just won't show
       }
     });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [channels, activeServerId, setChannelVoiceMembers]);
 
   // Reset legacy REST fetch guard when server changes while preserving global

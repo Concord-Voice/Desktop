@@ -118,6 +118,7 @@ const mockSetCurrentKeyId = vi.fn();
 const mockAddDecryptKeyDirect = vi.fn();
 const mockAddDecryptKeyAtEpoch = vi.fn().mockResolvedValue(undefined);
 const mockAddDecryptKeyAtVersion = vi.fn().mockResolvedValue(undefined);
+const mockRemoveDecryptKeysForUser = vi.fn();
 const mockDebouncedRotateKeys = vi.fn();
 const mockCatchUpToEpoch = vi.fn().mockResolvedValue(undefined);
 
@@ -142,6 +143,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     addDecryptKeyDirectV3 = vi.fn();
     addDecryptKeyAtEpoch = mockAddDecryptKeyAtEpoch;
     addDecryptKeyAtVersion = mockAddDecryptKeyAtVersion;
+    removeDecryptKeysForUser = mockRemoveDecryptKeysForUser;
     debouncedRotateKeys = mockDebouncedRotateKeys;
     catchUpToEpoch = mockCatchUpToEpoch;
   },

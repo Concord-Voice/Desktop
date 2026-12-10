@@ -118,6 +118,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     addDecryptKeyAtVersion = vi.fn().mockResolvedValue({} as CryptoKey);
     addDecryptKeyDirect = vi.fn();
     addDecryptKeyDirectV3 = vi.fn();
+    removeDecryptKeysForUser = vi.fn();
     debouncedRotateKeys = vi.fn();
     catchUpToEpoch = vi.fn().mockResolvedValue(undefined);
   },

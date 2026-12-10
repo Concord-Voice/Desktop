@@ -94,9 +94,11 @@ export function resetAllStores(): void {
   // never order-depend on a prior toggle, eviction or revocation.
   useVoiceStore.setState({
     channelVoiceMembers: {},
+    channelServerById: {},
     activeDMCalls: {},
     softDisconnectPrompt: null,
     hasVoiceRosterSnapshot: false,
+    voiceRosterSnapshotSeq: 0,
     voiceEventCursor: {},
     serverVoiceCounts: {},
     voiceViewMode: 'front-center',

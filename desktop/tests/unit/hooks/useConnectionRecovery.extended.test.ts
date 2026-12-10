@@ -735,6 +735,85 @@ describe('useConnectionRecovery — extended', () => {
       expect(mockJoinChannel).not.toHaveBeenCalled();
     });
 
+    it('does NOT resurrect a fallback soft-disconnect prompt after an authoritative voice_roster_snapshot with self_soft_disconnect: null (M-2)', async () => {
+      mockGetState.mockReturnValue('DISCONNECTED');
+      useVoiceStore.setState({ activeChannelId: 'revoked-voice', connectionState: 'connected' });
+      mockEmergencyCleanup.mockImplementationOnce(() => useVoiceStore.getState().reset());
+      const { result } = renderHook(() => useConnectionRecovery(mockWsService as never, vi.fn()));
+
+      result.current('RECONNECTING' as never);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.dynamicImportSettled();
+      expect(useConnectionStore.getState().pendingVoiceRejoin?.channelId).toBe('revoked-voice');
+
+      // Reconnect fires, and the server delivers an authoritative snapshot with
+      // self_soft_disconnect: null (access revoked / expired / dismissed elsewhere)
+      // BEFORE schedulePendingVoiceRejoin()'s async import finishes.
+      result.current('CONNECTED' as never);
+      useVoiceStore.getState().applyVoiceRosterSnapshot(
+        {
+          snapshot_ts_us: 999_000,
+          server_channels: {},
+          dm_calls: {},
+          self_soft_disconnect: null,
+        },
+        useAuthStore.getState().authGeneration
+      );
+      await vi.dynamicImportSettled();
+
+      expect(useConnectionStore.getState().pendingVoiceRejoin).toBeNull();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    });
+
+    it('merges in-process privacyIntent when an authoritative snapshot arrives with a matching self_soft_disconnect slot (M-2)', async () => {
+      mockGetState.mockReturnValue('DISCONNECTED');
+      const now = Date.now();
+      const chId = '11111111-1111-4111-8111-111111111111';
+      const srvId = '22222222-2222-4222-8222-222222222222';
+      useVoiceStore.setState({
+        activeChannelId: chId,
+        activeServerId: srvId,
+        connectionState: 'connected',
+        isMuted: true,
+        isDeafened: false,
+      });
+      mockEmergencyCleanup.mockImplementationOnce(() => useVoiceStore.getState().reset());
+      const { result } = renderHook(() => useConnectionRecovery(mockWsService as never, vi.fn()));
+
+      result.current('RECONNECTING' as never);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.dynamicImportSettled();
+
+      result.current('CONNECTED' as never);
+      useVoiceStore.getState().applyVoiceRosterSnapshot(
+        {
+          snapshot_ts_us: 999_001,
+          server_channels: {},
+          dm_calls: {},
+          self_soft_disconnect: {
+            scope: 'server_channel',
+            server_id: srvId,
+            server_name: 'Ops',
+            channel_id: chId,
+            channel_name: 'Standup',
+            disconnected_at: new Date(now - 2_000).toISOString(),
+            disconnect_expires_at: new Date(now + 58_000).toISOString(),
+          },
+        },
+        useAuthStore.getState().authGeneration
+      );
+      await vi.dynamicImportSettled();
+
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: chId,
+        serverName: 'Ops',
+        channelName: 'Standup',
+        coldStart: false,
+        privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
+      });
+    });
+
     it('performs recovery reset and fetches user', async () => {
       useConnectionStore.getState().enterRecoveryA();
 
