@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+The role editor now shows Manage Permissions only on servers that support it.
+
+### Fixed
+
+- **Servers:** The role editor shows Manage Permissions only when the server supports channel-scoped management. On other servers the switch is hidden, and saving a role keeps the permission as it was.
+
 ## [0.4.3] - 2026-12-07
 
 Windows 11 screen sharing now captures per-process application audio directly, isolating the shared window's audio from other apps. On servers that support it, a role can manage one channel's permissions, and voice moderators can be allowed to mute, deafen and move members ranked above them. The Privacy Policy, version 1.1, explains how to erase your account in the app, and GIF previews load from approved custom Self-Hosted servers.
