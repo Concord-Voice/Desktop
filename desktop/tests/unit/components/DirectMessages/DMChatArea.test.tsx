@@ -2589,9 +2589,7 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     expect(rosterBar).not.toHaveAttribute('aria-live');
     expect(within(rosterBar).getByText('2 in call · 1 disconnected')).toBeInTheDocument();
 
-    expect(
-      rosterBar.querySelectorAll('.voice-disconnect-avatar[data-size="24"]')
-    ).toHaveLength(2);
+    expect(rosterBar.querySelectorAll('.voice-disconnect-avatar[data-size="24"]')).toHaveLength(2);
     expect(
       rosterBar.querySelector('.voice-disconnect-avatar[data-size="24"][data-disconnected="true"]')
     ).toBeInTheDocument();
@@ -2710,8 +2708,8 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
       String(url).includes('/voice/participants')
     );
     expect(participantProbeCalls).toHaveLength(0);
-    expect(useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState).toBe(
-      'soft_disconnected'
-    );
+    expect(
+      useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState
+    ).toBe('soft_disconnected');
   });
 });

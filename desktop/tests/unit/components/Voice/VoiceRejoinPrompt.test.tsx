@@ -1,9 +1,6 @@
 import { render, screen, fireEvent, act } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
-import {
-  useVoiceStore,
-  type SoftDisconnectPromptState,
-} from '@/renderer/stores/voice/voiceStore';
+import { useVoiceStore, type SoftDisconnectPromptState } from '@/renderer/stores/voice/voiceStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 

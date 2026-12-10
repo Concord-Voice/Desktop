@@ -506,9 +506,7 @@ describe('serverStore', () => {
       });
 
       server.use(
-        http.get(`${API_BASE}/api/v1/servers`, () =>
-          HttpResponse.json({ servers: [mockServer2] })
-        )
+        http.get(`${API_BASE}/api/v1/servers`, () => HttpResponse.json({ servers: [mockServer2] }))
       );
 
       await useServerStore.getState().fetchServers();

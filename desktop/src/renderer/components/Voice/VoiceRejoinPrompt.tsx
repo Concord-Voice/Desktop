@@ -4,10 +4,7 @@ import { AlertCircle, Loader2, RotateCcw, WifiOff } from 'lucide-react';
 import { useVoiceStore, type SoftDisconnectPromptState } from '../../stores/voice/voiceStore';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useAuthStore } from '../../stores/auth/authStore';
-import {
-  isAcquirePending,
-  subscribeAcquirePending,
-} from '../../services/voice/captureLeaseClient';
+import { isAcquirePending, subscribeAcquirePending } from '../../services/voice/captureLeaseClient';
 import {
   dismissSoftDisconnectSlot,
   executeSoftDisconnectRejoin,
@@ -97,7 +94,8 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
 
   const isRejoining = prompt.mode === 'rejoining';
   const isError = prompt.mode === 'error';
-  const isPaused = !isPassiveNotice && !isRejoining && !isError && (isFocusWithin || acquirePending);
+  const isPaused =
+    !isPassiveNotice && !isRejoining && !isError && (isFocusWithin || acquirePending);
 
   const pausedRef = useRef(isPaused);
   const focusWithinRef = useRef(isFocusWithin);
@@ -332,7 +330,11 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
               >
                 {isRejoining ? (
                   <>
-                    <Loader2 size={13} aria-hidden="true" className="voice-rejoin-prompt__spinner" />
+                    <Loader2
+                      size={13}
+                      aria-hidden="true"
+                      className="voice-rejoin-prompt__spinner"
+                    />
                     Rejoining…
                   </>
                 ) : (

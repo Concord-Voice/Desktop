@@ -9110,13 +9110,15 @@ describe('VoiceService', () => {
           .mockImplementation(async (epoch: number) => {
             callOrder.push(`main:catchUp:${epoch}`);
           });
-        const workerPostSpy = vi.fn((msg: { type: string; userId?: string; targetEpoch?: number }) => {
-          if (msg.type === 'removeDecryptKeys') {
-            callOrder.push(`worker:remove:${msg.userId}`);
-          } else if (msg.type === 'catchUpToEpoch') {
-            callOrder.push(`worker:catchUp:${msg.targetEpoch}`);
+        const workerPostSpy = vi.fn(
+          (msg: { type: string; userId?: string; targetEpoch?: number }) => {
+            if (msg.type === 'removeDecryptKeys') {
+              callOrder.push(`worker:remove:${msg.userId}`);
+            } else if (msg.type === 'catchUpToEpoch') {
+              callOrder.push(`worker:catchUp:${msg.targetEpoch}`);
+            }
           }
-        });
+        );
         svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
 
         const leaveHandler = socketListeners['user-left']?.[0];

@@ -209,7 +209,9 @@ function VoiceSubItems({
                 key={p.userId}
                 className={rowClasses}
                 title={
-                  isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : undefined
+                  isDisconnected
+                    ? `${displayName} — Disconnected — waiting to reconnect…`
+                    : undefined
                 }
               >
                 <span className="voice-channel-participant__status">

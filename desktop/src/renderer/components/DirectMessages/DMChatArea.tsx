@@ -168,9 +168,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
   const allDisconnected = participants.length > 0 && disconnectedCount === participants.length;
   const hasOverflow = participants.length > DM_CALL_ROSTER_BAR_MAX_VISIBLE;
   const visibleParticipants =
-    expanded || !hasOverflow
-      ? participants
-      : participants.slice(0, DM_CALL_ROSTER_BAR_MAX_VISIBLE);
+    expanded || !hasOverflow ? participants : participants.slice(0, DM_CALL_ROSTER_BAR_MAX_VISIBLE);
   const hiddenCount = participants.length - DM_CALL_ROSTER_BAR_MAX_VISIBLE;
   const countText =
     disconnectedCount > 0
@@ -433,9 +431,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
 
   const callParticipants = useMemo(
     () =>
-      activeConv && !activeConv.isPersonal
-        ? resolveDMCallParticipants(activeConv, activeCall)
-        : [],
+      activeConv && !activeConv.isPersonal ? resolveDMCallParticipants(activeConv, activeCall) : [],
     [activeConv, activeCall]
   );
 

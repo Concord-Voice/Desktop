@@ -122,7 +122,9 @@ describe('VoiceDisconnectAvatar', () => {
       />
     );
     expect(container.querySelector('img')).not.toBeInTheDocument();
-    const updatedInitial = container.querySelector<HTMLElement>('.voice-disconnect-avatar__initial');
+    const updatedInitial = container.querySelector<HTMLElement>(
+      '.voice-disconnect-avatar__initial'
+    );
     expect(updatedInitial?.textContent).toBe('A');
     expect(updatedInitial?.style.background).toBe('var(--brand-fill)');
     expect(updatedInitial?.style.color).toBe('var(--on-brand)');

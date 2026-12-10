@@ -2085,9 +2085,9 @@ describe('removeDecryptKeysForUser (H-2)', () => {
     await departedEpoch0Sender.init(csk, 'departed-user');
     const replayFrame = fakeAudioFrame(64);
     await departedEpoch0Sender.encryptFrame(replayFrame, 'opus');
-    await expect(receiver.decryptFrame(replayFrame, 'departed-user', 'opus')).rejects.toBeInstanceOf(
-      FrameKeyMissError
-    );
+    await expect(
+      receiver.decryptFrame(replayFrame, 'departed-user', 'opus')
+    ).rejects.toBeInstanceOf(FrameKeyMissError);
 
     // Active peer's epoch 1 frame STILL decrypts cleanly
     const activePostFrame = fakeAudioFrame(64);

@@ -13,10 +13,7 @@ import { releaseVoiceJoinWhenCapturesSettle } from '../../services/voice/capture
 import { useConnectionStore, type VoiceRejoinState } from '../../stores/ui/connectionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
-import {
-  useVoiceStore,
-  type SoftDisconnectPromptState,
-} from '../../stores/voice/voiceStore';
+import { useVoiceStore, type SoftDisconnectPromptState } from '../../stores/voice/voiceStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';

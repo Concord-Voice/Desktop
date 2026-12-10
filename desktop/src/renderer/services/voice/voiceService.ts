@@ -11910,8 +11910,7 @@ class VoiceService {
     const selfId = useUserStore.getState().user?.id;
     const participants = useVoiceStore.getState().participants;
     const userIds = Object.keys(participants).filter(
-      (userId) =>
-        userId !== selfId && participants[userId]?.connectionState !== 'soft_disconnected'
+      (userId) => userId !== selfId && participants[userId]?.connectionState !== 'soft_disconnected'
     );
     await Promise.all(
       userIds.map((userId) => this.addDecryptKeyForUser(channelId, userId, targetEpoch))

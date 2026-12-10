@@ -169,7 +169,9 @@ describe('dismissSoftPresence (softPresenceApi)', () => {
 describe('dismissSupersededSoftDisconnectPrompt (L-3)', () => {
   it('refuses to clear prompt or call /dismiss when prompt.authGeneration is stale (adversarial auth fence)', () => {
     const staleGen = useAuthStore.getState().authGeneration;
-    useVoiceStore.getState().setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: staleGen }));
+    useVoiceStore
+      .getState()
+      .setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: staleGen }));
     // Account transitions to a newer auth lifecycle
     useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
 
@@ -291,7 +293,9 @@ describe('executeSoftDisconnectRejoin', () => {
 
   it('aborts without joining if authGeneration changed before execution (adversarial E2 fence)', async () => {
     const staleGen = useAuthStore.getState().authGeneration;
-    useVoiceStore.getState().setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: staleGen }));
+    useVoiceStore
+      .getState()
+      .setSoftDisconnectPrompt(makeServerPrompt({ authGeneration: staleGen }));
     useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
 
     await executeSoftDisconnectRejoin();

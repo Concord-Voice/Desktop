@@ -477,9 +477,7 @@ function handleServerVoiceJoined(ctx: VoiceMembershipContext): void {
     username: data.username || existingMember?.username || 'Unknown',
     displayName: data.display_name ?? existingMember?.displayName,
     avatarUrl:
-      data.avatar_url !== undefined
-        ? (data.avatar_url ?? undefined)
-        : existingMember?.avatarUrl,
+      data.avatar_url !== undefined ? (data.avatar_url ?? undefined) : existingMember?.avatarUrl,
     isMuted: data.is_muted ?? existingMember?.isMuted ?? false,
     isDeafened: data.is_deafened ?? existingMember?.isDeafened ?? false,
     serverMuted: data.server_muted ?? existingMember?.serverMuted ?? false,
@@ -571,7 +569,10 @@ function handleVoiceMembershipChange(ctx: VoiceMembershipContext): void {
       (member) => member.userId === userId
     );
     voiceStore.removeChannelVoiceMember(channelId, userId);
-    if (isLocalUserInChannel && voiceStore.participants[userId]?.connectionState === 'soft_disconnected') {
+    if (
+      isLocalUserInChannel &&
+      voiceStore.participants[userId]?.connectionState === 'soft_disconnected'
+    ) {
       voiceStore.removeParticipant(userId);
     }
     if (wasMember) {
@@ -1180,7 +1181,8 @@ function handleDMVoiceStateUpdate(
   const existingCall = voiceStore.activeDMCalls[conversationId];
   const existingMember = userId ? existingCall?.participants?.[userId] : undefined;
   const isInThisDMCall = voiceStore.isDMCall && voiceStore.dmConversationId === conversationId;
-  const existingParticipant = userId && isInThisDMCall ? voiceStore.participants[userId] : undefined;
+  const existingParticipant =
+    userId && isInThisDMCall ? voiceStore.participants[userId] : undefined;
   const wasSoftDisconnected =
     existingMember?.connectionState === 'soft_disconnected' ||
     existingParticipant?.connectionState === 'soft_disconnected';
@@ -1198,9 +1200,7 @@ function handleDMVoiceStateUpdate(
   }
 
   const conv = useDMStore.getState().conversations.find((c) => c.id === conversationId);
-  const convParticipant = userId
-    ? conv?.participants.find((p) => p.userId === userId)
-    : undefined;
+  const convParticipant = userId ? conv?.participants.find((p) => p.userId === userId) : undefined;
   const participant = buildDMVoiceParticipant(data, existingMember, convParticipant);
 
   // Active DM-call roster reducer (#1219 R4, voice roster v2).

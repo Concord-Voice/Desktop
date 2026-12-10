@@ -563,10 +563,7 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
 };
 
 const ConversationCallBadge: React.FC<
-  Pick<
-    ConversationItemViewProps,
-    'conv' | 'callParticipantCount' | 'callLabel' | 'allDisconnected'
-  >
+  Pick<ConversationItemViewProps, 'conv' | 'callParticipantCount' | 'callLabel' | 'allDisconnected'>
 > = ({ conv, callParticipantCount, callLabel, allDisconnected }) => {
   const badgeClasses = [
     'conversation-in-call-badge',

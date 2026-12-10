@@ -12,10 +12,7 @@ import {
   useSettingsOverlayStore,
   isSettingsOverlayDismissBlocked,
 } from '../../stores/ui/settingsOverlayStore';
-import {
-  captureAuthLifecycle,
-  isSameAuthLifecycle,
-} from '../system/postLoginHydrationLifecycle';
+import { captureAuthLifecycle, isSameAuthLifecycle } from '../system/postLoginHydrationLifecycle';
 import { getVoiceActionGeneration } from './voiceActionGeneration';
 import { releaseVoiceJoinWhenCapturesSettle } from './captureLeaseClient';
 import { dismissSoftPresence } from './softPresenceApi';

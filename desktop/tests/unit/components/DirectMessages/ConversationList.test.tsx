@@ -2450,7 +2450,9 @@ describe('ConversationList', () => {
         'Alice — Disconnected — waiting to reconnect…'
       );
       expect(
-        participantBtn.querySelector('.voice-disconnect-avatar[data-size="18"][data-disconnected="true"]')
+        participantBtn.querySelector(
+          '.voice-disconnect-avatar[data-size="18"][data-disconnected="true"]'
+        )
       ).toBeInTheDocument();
       expect(participantBtn.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
 

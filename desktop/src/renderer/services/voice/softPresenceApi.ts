@@ -6,10 +6,7 @@
  * NEVER dismiss Account B's soft-presence slot across logout or account switch.
  */
 import { apiFetch } from '../system/apiClient';
-import {
-  captureAuthLifecycle,
-  isSameAuthLifecycle,
-} from '../system/postLoginHydrationLifecycle';
+import { captureAuthLifecycle, isSameAuthLifecycle } from '../system/postLoginHydrationLifecycle';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 
 export interface DismissSoftPresenceOptions {
