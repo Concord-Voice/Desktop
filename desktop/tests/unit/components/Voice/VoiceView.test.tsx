@@ -71,6 +71,8 @@ describe('VoiceView', () => {
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
+    mockJoinChannel.mockReset();
+    mockJoinChannel.mockResolvedValue(undefined);
     // Reset all fields touched by these tests so state never leaks between cases
     useVoiceStore.setState({
       activeChannelId: null,
@@ -496,6 +498,207 @@ describe('VoiceView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Join Voice' }));
     });
     expect(mockJoinChannel).toHaveBeenCalledTimes(2);
+  });
+
+  // ── Pre-join avatar roster & channel-switch CTA ──────────────────────────────
+
+  describe('pre-join avatar roster and channel switch CTA', () => {
+    const makeChannelMember = (
+      index: number,
+      overrides: Partial<{
+        userId: string;
+        username: string;
+        displayName: string;
+        avatarUrl: string;
+        connectionState: 'connected' | 'soft_disconnected';
+        disconnectedAt: string | null;
+        disconnectExpiresAt: string | null;
+      }> = {}
+    ) => ({
+      userId: `u${index}`,
+      username: `user${index}`,
+      displayName: `User ${index}`,
+      avatarUrl: undefined,
+      isMuted: false,
+      isDeafened: false,
+      serverMuted: false,
+      serverDeafened: false,
+      ...overrides,
+    });
+
+    it('renders empty state with no roster grid when 0 members are present', () => {
+      const { container } = render(
+        <VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />
+      );
+      expect(screen.getByText('No one is in this voice channel yet.')).toBeInTheDocument();
+      expect(container.querySelector('.voice-view__join-roster')).toBeNull();
+    });
+
+    it('renders mini-cards, disconnect overlays, live count without aria-live, and opens MemberProfileCard on click', () => {
+      useVoiceStore.setState({
+        channelVoiceMembers: {
+          [VOICE_CHANNEL_ID]: [
+            makeChannelMember(1, {
+              userId: 'u1',
+              username: 'alice',
+              displayName: 'Alice',
+              avatarUrl: '/api/v1/media/avatars/u1',
+              connectionState: 'connected',
+            }),
+            makeChannelMember(2, {
+              userId: 'u2',
+              username: 'bob',
+              displayName: 'Bob',
+              connectionState: 'soft_disconnected',
+              disconnectedAt: '2026-12-10T20:57:00Z',
+              disconnectExpiresAt: '2026-12-10T20:58:00Z',
+            }),
+            makeChannelMember(3, {
+              userId: 'u3',
+              username: 'charlie',
+              displayName: 'Charlie',
+              connectionState: 'connected',
+            }),
+          ],
+        },
+      });
+
+      const { container } = render(
+        <VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />
+      );
+
+      const roster = container.querySelector('.voice-view__join-roster');
+      expect(roster).toBeInTheDocument();
+      expect(roster).not.toHaveAttribute('aria-live');
+
+      const cards = container.querySelectorAll('.voice-view__join-card');
+      expect(cards).toHaveLength(3);
+
+      // All pre-join avatars use 44px VoiceDisconnectAvatar
+      const avatars = container.querySelectorAll('.voice-disconnect-avatar[data-size="44"]');
+      expect(avatars).toHaveLength(3);
+
+      // Only the soft-disconnected member has the disconnect overlay and name chip
+      expect(container.querySelectorAll('.voice-disconnect-avatar--disconnected')).toHaveLength(1);
+      expect(container.querySelectorAll('.voice-disconnect-avatar__overlay')).toHaveLength(1);
+      expect(container.querySelectorAll('.voice-disconnect-name-chip')).toHaveLength(1);
+      expect(screen.getByText('Alice')).toBeInTheDocument();
+      expect(screen.getByText('Bob')).toBeInTheDocument();
+      expect(screen.getByText('Charlie')).toBeInTheDocument();
+
+      // Live count includes disconnected tally and has NO aria-live attribute
+      const subtitle = screen.getByText('3 users in this channel · 1 disconnected');
+      expect(subtitle).toBeInTheDocument();
+      expect(subtitle).not.toHaveAttribute('aria-live');
+
+      // Clicking a participant card opens MemberProfileCard
+      fireEvent.click(cards[0]);
+      expect(screen.getByText('@alice')).toBeInTheDocument();
+    });
+
+    it('updates pre-join roster and count string in real time when channelVoiceMembers changes', () => {
+      const { container } = render(
+        <VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />
+      );
+      expect(screen.getByText('No one is in this voice channel yet.')).toBeInTheDocument();
+
+      act(() => {
+        useVoiceStore.setState({
+          channelVoiceMembers: {
+            [VOICE_CHANNEL_ID]: [
+              makeChannelMember(1, {
+                userId: 'u1',
+                username: 'alice',
+                displayName: 'Alice',
+                connectionState: 'soft_disconnected',
+                disconnectedAt: '2026-12-10T20:57:00Z',
+              }),
+            ],
+          },
+        });
+      });
+
+      expect(container.querySelectorAll('.voice-view__join-card')).toHaveLength(1);
+      expect(screen.getByText('1 user in this channel · 1 disconnected')).toBeInTheDocument();
+    });
+
+    it('renders all 8 cards with no overflow button when exactly 8 members are present', () => {
+      useVoiceStore.setState({
+        channelVoiceMembers: {
+          [VOICE_CHANNEL_ID]: Array.from({ length: 8 }, (_, idx) => makeChannelMember(idx + 1)),
+        },
+      });
+
+      const { container } = render(
+        <VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />
+      );
+      expect(container.querySelectorAll('.voice-view__join-card')).toHaveLength(8);
+      expect(container.querySelector('.voice-view__join-overflow')).toBeNull();
+    });
+
+    it('renders 7 cards plus inline +3 toggle for 10 members, expanding to all 10 and collapsing back', () => {
+      useVoiceStore.setState({
+        channelVoiceMembers: {
+          [VOICE_CHANNEL_ID]: Array.from({ length: 10 }, (_, idx) => makeChannelMember(idx + 1)),
+        },
+      });
+
+      const { container } = render(
+        <VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />
+      );
+      expect(container.querySelectorAll('.voice-view__join-card')).toHaveLength(7);
+
+      const expandBtn = screen.getByRole('button', { name: '+3' });
+      expect(expandBtn).toHaveAttribute('type', 'button');
+      expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(expandBtn);
+      expect(container.querySelectorAll('.voice-view__join-card')).toHaveLength(10);
+
+      const collapseBtn = screen.getByRole('button', { name: 'Show less' });
+      expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+
+      fireEvent.click(collapseBtn);
+      expect(container.querySelectorAll('.voice-view__join-card')).toHaveLength(7);
+      expect(screen.getByRole('button', { name: '+3' })).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('adapts CTA to Switch to Voice with aria-describedby hint when already in another voice channel', async () => {
+      useVoiceStore.setState({
+        activeChannelId: 'voice-other',
+        activeChannelName: 'Standup',
+        connectionState: 'connected',
+      });
+
+      render(<VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />);
+
+      const switchBtn = screen.getByRole('button', { name: 'Switch to Voice' });
+      expect(switchBtn).toBeInTheDocument();
+      expect(switchBtn).toHaveAccessibleDescription("You'll leave Standup");
+      expect(screen.getByText("You'll leave Standup")).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(switchBtn);
+      });
+      expect(mockJoinChannel).toHaveBeenCalledWith(VOICE_CHANNEL_ID, 'channel', {
+        requestNativeMediaEndpointConsent: true,
+      });
+    });
+
+    it('falls back to DM call label in switch hint when activeChannelName is missing for a DM call', () => {
+      useVoiceStore.setState({
+        activeChannelId: 'dm-conv-1',
+        activeChannelName: null,
+        isDMCall: true,
+        isGroupDM: false,
+        connectionState: 'connected',
+      });
+
+      render(<VoiceView channelId={VOICE_CHANNEL_ID} channelName="General" />);
+
+      const switchBtn = screen.getByRole('button', { name: 'Switch to Voice' });
+      expect(switchBtn).toHaveAccessibleDescription("You'll leave Direct message call");
+    });
   });
 
   // ── Chat resize (horizontal layout) ──

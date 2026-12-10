@@ -805,3 +805,115 @@ describe('#2153 paused camera', () => {
     expect(screen.getByRole('img', { name })).toBeInTheDocument();
   });
 });
+
+describe('ParticipantTile soft-disconnected state', () => {
+  const stream = { id: 'stream-disconnect', active: true } as unknown as MediaStream;
+
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+    useVoiceStore.setState({ activeServerId: 'server-1', activeChannelId: 'voice-1' });
+    vi.spyOn(HTMLVideoElement.prototype, 'play').mockResolvedValue(undefined);
+  });
+
+  it('forces avatar frame (no video), suppresses active-speaker ring, and renders disconnect avatar, chip, and caption in full mode', () => {
+    const { container } = render(
+      <ParticipantTile
+        participant={makeParticipant({
+          isVideoOn: true,
+          videoStream: stream,
+          isSpeaking: true,
+          avatarUrl: '/api/v1/media/avatars/user-1',
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00Z',
+        })}
+        activeSpeaker
+      />
+    );
+
+    const tile = container.querySelector('.participant-tile');
+    expect(tile).toHaveClass('participant-tile--disconnected');
+    expect(tile).not.toHaveClass('participant-tile--video');
+    expect(tile).not.toHaveClass('participant-tile--active-speaker');
+    expect(container.querySelector('video')).toBeNull();
+
+    const avatar = container.querySelector('.voice-disconnect-avatar');
+    expect(avatar).toHaveAttribute('data-size', '56');
+    expect(avatar).toHaveAttribute('data-disconnected', 'true');
+    expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
+
+    const chip = container.querySelector('.voice-disconnect-name-chip');
+    expect(chip).toBeInTheDocument();
+    expect(chip).toHaveTextContent('Test User (disconnected)');
+
+    const caption = container.querySelector('.participant-tile__disconnect-caption');
+    expect(caption).toBeInTheDocument();
+    expect(caption).toHaveTextContent('Disconnected');
+  });
+
+  it('uses 36px avatar and omits disconnect caption in compact mode', () => {
+    const { container } = render(
+      <ParticipantTile
+        participant={makeParticipant({
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+        })}
+        compact
+      />
+    );
+
+    const avatar = container.querySelector('.voice-disconnect-avatar');
+    expect(avatar).toHaveAttribute('data-size', '36');
+    expect(avatar).toHaveAttribute('data-disconnected', 'true');
+    expect(container.querySelector('.voice-disconnect-name-chip--compact')).toBeInTheDocument();
+    expect(container.querySelector('.participant-tile__disconnect-caption')).toBeNull();
+  });
+
+  it('treats non-null disconnectedAt as soft-disconnected even if connectionState is omitted', () => {
+    const { container } = render(
+      <ParticipantTile
+        participant={makeParticipant({
+          disconnectedAt: '2026-12-10T20:57:00Z',
+          isVideoOn: true,
+          videoStream: stream,
+        })}
+      />
+    );
+
+    expect(container.querySelector('.participant-tile--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('video')).toBeNull();
+    expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
+  });
+
+  it('still opens MemberProfileCard when clicking a remote soft-disconnected participant name', () => {
+    render(
+      <ParticipantTile
+        participant={makeParticipant({
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+        })}
+        isLocal={false}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Test User'));
+    expect(screen.getByText('@testuser')).toBeInTheDocument();
+  });
+
+  it('does not render disconnect state for connected participants', () => {
+    const { container } = render(
+      <ParticipantTile
+        participant={makeParticipant({
+          connectionState: 'connected',
+          disconnectedAt: null,
+        })}
+      />
+    );
+
+    expect(container.querySelector('.participant-tile--disconnected')).toBeNull();
+    expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeNull();
+    expect(container.querySelector('.voice-disconnect-name-chip')).toBeNull();
+    expect(container.querySelector('.participant-tile__disconnect-caption')).toBeNull();
+  });
+});

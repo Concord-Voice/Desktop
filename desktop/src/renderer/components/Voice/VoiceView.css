@@ -263,6 +263,98 @@
   margin: 0;
 }
 
+.voice-view__join-roster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: center;
+  gap: calc(8px * var(--sp, 1));
+  max-width: 360px;
+  padding: calc(4px * var(--sp, 1)) 0;
+}
+
+.voice-view__join-card {
+  width: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: calc(6px * var(--sp, 1));
+  padding: calc(8px * var(--sp, 1)) calc(6px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-base);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-curve-base),
+    border-color var(--motion-duration-fast) var(--motion-curve-base);
+}
+
+.voice-view__join-card:hover {
+  background: var(--bg-tertiary);
+}
+
+.voice-view__join-card:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.voice-view__join-card--disconnected {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text-warning-strong) 55%, transparent);
+}
+
+.voice-view__join-card-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voice-view__join-card-name {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.voice-view__join-overflow {
+  min-width: 76px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(8px * var(--sp, 1)) calc(10px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-base);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast) var(--motion-curve-base);
+}
+
+.voice-view__join-overflow:hover {
+  background: var(--bg-secondary);
+}
+
+.voice-view__join-overflow:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.voice-view__join-switch-hint {
+  font-size: calc(12px * var(--font-scale, 1));
+  color: var(--text-secondary);
+  margin: 0;
+}
+
 .voice-view__join-btn {
   margin-top: calc(8px * var(--sp, 1));
   padding: 10px 32px;
@@ -276,6 +368,11 @@
   transition:
     transform 0.15s ease,
     box-shadow 0.15s ease;
+}
+
+.voice-view__join-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
 }
 
 /* Lift rather than fade: the fill and label are tuned to hold 4.5:1, and an
