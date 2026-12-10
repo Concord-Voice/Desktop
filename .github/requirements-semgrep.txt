@@ -3,7 +3,7 @@
 # Every Semgrep release pins a vulnerable opentelemetry-api (and 1.186.0 a vulnerable mcp).
 # Semgrep 1.186.0 also requires wcmatch~=8.3, but GHSA-53pm-wgxf-c6qf is fixed in
 # wcmatch 11.2. The lock overrides these constraints to fixed versions; `pip check`
-# reports the override by design. PR CI tests Semgrep compatibility with wcmatch 11.2.
+# reports the override by design. PR CI tests Semgrep compatibility with wcmatch 12.0.4.
 # Regenerate (keeps this header; run from the repo root):
 #   d=$(mktemp -d) && echo "semgrep==<version>" > "$d/semgrep.in" && printf "%s\n" \
 #   'opentelemetry-api>=1.45.2' 'opentelemetry-sdk>=1.45.2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2' \

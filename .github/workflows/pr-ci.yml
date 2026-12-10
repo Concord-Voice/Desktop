@@ -177,8 +177,8 @@ jobs:
           lock=.github/requirements-semgrep.txt
           grep -Eq '^semgrep==1\.186\.0( |$)' "$lock" \
             || { echo '::error::Candidate lock must pin semgrep==1.186.0'; exit 1; }
-          grep -Eq '^wcmatch==11\.2( |$)' "$lock" \
-            || { echo '::error::Candidate lock must pin wcmatch==11.2'; exit 1; }
+          grep -Eq '^wcmatch==12\.0\.4( |$)' "$lock" \
+            || { echo '::error::Candidate lock must pin wcmatch==12.0.4'; exit 1; }
           python3.12 -m venv "$RUNNER_TEMP/semgrep-candidate"
           source "$RUNNER_TEMP/semgrep-candidate/bin/activate"
           python -m pip install --disable-pip-version-check --no-cache-dir \
