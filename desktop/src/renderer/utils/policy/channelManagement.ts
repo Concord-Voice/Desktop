@@ -61,6 +61,11 @@ export const ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE: PermissionCategory[] = PERMISSI
   })
 );
 
+/** The role grid's groups: `undefined` keeps the grid's full default catalog. */
+export function roleCatalog(capability: boolean): PermissionCategory[] | undefined {
+  return capability ? undefined : ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE;
+}
+
 /**
  * What a role save sends: the draft, except that a hidden bit goes back exactly
  * as loaded. An edit can then neither add nor drop a bit the user cannot see.

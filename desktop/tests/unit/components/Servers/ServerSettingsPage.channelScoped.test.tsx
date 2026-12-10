@@ -170,6 +170,21 @@ describe('the role editor Manage Permissions row', () => {
   });
 });
 
+describe('the saved bitfield with the row shown', () => {
+  // Mutant: the bit is pinned to the stored value even with the capability, so a toggle is dropped.
+  it('sends bit 30 when Manage Permissions is turned on', async () => {
+    seed(true);
+    const bodies = serveRole(SEND_MESSAGES);
+    await openRole();
+
+    await toggle(SWITCH_NAME);
+    await saveRole();
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].permissions).toBe(SEND_AND_BIT_30);
+  });
+});
+
 describe('the saved bitfield with the row hidden', () => {
   // Mutant: a hidden row's bit is dropped from the request, silently stripping bit 30 from the role.
   it('keeps a stored bit 30 when only the name is edited', async () => {

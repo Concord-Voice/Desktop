@@ -25,11 +25,7 @@ import {
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
 import { parsePermissions } from '../../utils/policy/permissions';
-import {
-  ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE,
-  roleHiddenBits,
-  roleRequestBits,
-} from '../../utils/policy/channelManagement';
+import { roleCatalog, roleHiddenBits, roleRequestBits } from '../../utils/policy/channelManagement';
 import { describeRoleRefusal } from './roleRefusal';
 import { ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from '../Permissions/anyRankRefusal';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
@@ -522,9 +518,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
                   value={editRolePermissions}
                   onChange={handlePermChange}
                   mode="role"
-                  categories={
-                    channelScopedManagement ? undefined : ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE
-                  }
+                  categories={roleCatalog(channelScopedManagement)}
                   invalidBits={invalidBits}
                   anyRankEnabled={anyRankEnabled}
                   anyRankEditable={anyRankEditable}

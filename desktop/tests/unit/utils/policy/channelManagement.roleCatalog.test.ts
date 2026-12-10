@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE,
+  roleCatalog,
   roleHiddenBits,
   roleRequestBits,
 } from '@/renderer/utils/policy/channelManagement';
@@ -71,5 +72,13 @@ describe('roleRequestBits', () => {
     expect(
       roleRequestBits(SEND_MESSAGES | MANAGE_CHANNEL_PERMISSIONS, 0n, MANAGE_CHANNEL_PERMISSIONS)
     ).toBe(SEND_MESSAGES);
+  });
+});
+
+describe('roleCatalog', () => {
+  // Mutant: the polarity is inverted, or the capability is ignored.
+  it('keeps the full catalog with the capability and drops the row without it', () => {
+    expect(roleCatalog(true)).toBeUndefined();
+    expect(roleCatalog(false)).toBe(ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE);
   });
 });
