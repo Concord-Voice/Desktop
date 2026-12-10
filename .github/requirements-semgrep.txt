@@ -10,7 +10,7 @@
 #   'opentelemetry-api>=1.45.2' 'opentelemetry-sdk>=1.45.2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2' \
 #   'opentelemetry-exporter-otlp-proto-common>=1.45.2' 'opentelemetry-proto>=1.45.2' \
 #   'opentelemetry-instrumentation>=0.50b0' 'opentelemetry-instrumentation-requests>=0.50b0' \
-#   'opentelemetry-semantic-conventions>=0.50b0' 'opentelemetry-util-http>=0.50b0' 'mcp>=1.30.0,<2' \
+#   'opentelemetry-semantic-conventions>=0.50b0' 'opentelemetry-util-http>=0.50b0' 'mcp==1.30.0' \
 #   'wcmatch==13.0' > "$d/overrides.txt" &&
 #   (cd "$d" && uv pip compile semgrep.in --universal --generate-hashes --python-version 3.12 --no-header \
 #   --override overrides.txt -o lock.txt) && { sed '/^[^#]/,$d' .github/requirements-semgrep.txt; cat "$d/lock.txt"; } \
