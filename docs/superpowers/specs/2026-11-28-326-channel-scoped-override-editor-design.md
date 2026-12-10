@@ -83,7 +83,7 @@ Rows a catalog does not hold are left out. Rows are listed in display order.
 | Text or bulletin channel | **General:** View Channel (bit 10), Manage Channel, Manage Permissions. **Text:** Send Messages, Read Message History, Attach Files, Pin Messages, Manage Own Messages, Manage All Messages, Mention All and Here, Mention Roles, Mention Users. |
 | Voice channel | **General:** View Channel (bit 9), Manage Channel, Manage Permissions. **Voice:** Join Voice, Speak, Video, Screen Share, Mute Members, Deafen Members, Move Members. **Voice Chat** (note: "Voice channels include a text chat, so these apply here too."): the Text rows. |
 | Category | Note: "Applies to every channel in this category unless a channel overrides it." **General:** View Text Channels, View Voice Channels, Manage Channel, Manage Permissions. **Text** (note: "Also applies to the chat in voice channels."): the Text rows. **Voice:** the Voice rows. |
-| Role editor | As today, plus Manage Permissions after Manage Channels in General. |
+| Role editor | As today, plus Manage Permissions after Manage Channels in General, only when the server advertises `channel_scoped_management`. Without it the row is hidden and a stored bit 30 is saved back unchanged. |
 
 Channel copy:
 

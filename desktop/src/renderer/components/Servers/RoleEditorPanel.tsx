@@ -25,6 +25,11 @@ import {
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
 import { parsePermissions } from '../../utils/policy/permissions';
+import {
+  ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE,
+  roleHiddenBits,
+  roleRequestBits,
+} from '../../utils/policy/channelManagement';
 import { describeRoleRefusal } from './roleRefusal';
 import { ANY_RANK_STEP_UP_INTRO, grantsAnyRankOnly } from '../Permissions/anyRankRefusal';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
@@ -75,6 +80,12 @@ interface RoleEditorPanelProps {
    * bits, so the panel marks the ones this save grants beyond these (spec D8).
    */
   viewerPermissions?: bigint;
+  /**
+   * The server advertised `channel_scoped_management`. Without it the grid has
+   * no Manage Permissions row, and a save sends the role's stored bit 30 back
+   * unchanged.
+   */
+  channelScopedManagement?: boolean;
 }
 
 type RoleWritePurpose = Extract<StepUpPurpose, 'roles.create' | 'roles.update'>;
@@ -160,6 +171,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   anyRankEnabled = false,
   anyRankEditable = false,
   viewerPermissions,
+  channelScopedManagement = false,
 }) => {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
@@ -183,6 +195,13 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || null;
   const isRoleSaving = inFlight === 'roles.update';
   const invalidBits = refusalMark?.roleId === selectedRoleId ? refusalMark.bits : 0n;
+  const storedPermissions = parsePermissions(selectedRole?.permissions);
+  // What a save sends: a bit whose row is hidden goes back as loaded.
+  const requestPermissions = roleRequestBits(
+    editRolePermissions,
+    storedPermissions,
+    roleHiddenBits(channelScopedManagement)
+  );
 
   useEffect(() => {
     if (selectedRole) {
@@ -228,7 +247,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
       editRoleEmoji !== (selectedRole.emoji || '') ||
       editRoleDisplaySeparately !== selectedRole.display_separately ||
       editRoleMentionable !== selectedRole.mentionable ||
-      editRolePermissions !== parsePermissions(selectedRole.permissions));
+      requestPermissions !== storedPermissions);
   const { confirmDiscard, prompt: discardPrompt } = useDiscardPrompt(
     () => formIsDirty() || pageIsDirty?.() === true
   );
@@ -300,14 +319,14 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
       name: editRoleName,
       color: editRoleColor,
       emoji: editRoleEmoji || '',
-      permissions: editRolePermissions.toString(),
+      permissions: requestPermissions.toString(),
       display_separately: editRoleDisplaySeparately,
       mentionable: editRoleMentionable,
     };
     await startWrite({
       purpose: 'roles.update',
       roleId,
-      newlyGranted: editRolePermissions & ~parsePermissions(selectedRole?.permissions),
+      newlyGranted: requestPermissions & ~storedPermissions,
       send: (confirmation) =>
         confirmation ? onSaveRole(roleId, data, confirmation) : onSaveRole(roleId, data),
     });
@@ -503,6 +522,9 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
                   value={editRolePermissions}
                   onChange={handlePermChange}
                   mode="role"
+                  categories={
+                    channelScopedManagement ? undefined : ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE
+                  }
                   invalidBits={invalidBits}
                   anyRankEnabled={anyRankEnabled}
                   anyRankEditable={anyRankEditable}

@@ -169,6 +169,14 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
   `canManageChannelPermissions` also allows the capability and channel-scope bit 30. Server-scope
   bit 30 is never checked. The hook that reads the store is `hooks/messaging/useChannelManagement.ts`.
   The server re-authorizes every write.
+- **The role editor hides Manage Permissions (bit 30) without the capability.** `ServerSettingsPage`
+  reads `channelScopedManagement[serverId]` and passes it to `RoleEditorPanel`. Without it the grid
+  gets `ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE`, and a save sends `roleRequestBits`: the role's stored
+  bit 30 goes back as loaded, so an unrelated edit never adds or drops it. The dirty check and the
+  escalation delta use the same value. `GET /servers/{id}/roles` carries no capability on either
+  server, so do not record the flag from it: that would clear the flag a channel GET recorded. The
+  store cannot tell unknown from absent, so Settings opened before any channel GET for that server
+  hides the row until one lands.
 - **A delegated manager lacks server-scope Manage Channels (bit 3).** It does not depend on the
   channel's cached permissions. They see the sync state as text ("On" or "Off", with "Only a server
   manager can change this.") and a disabled category select in Edit Channel ("Only a server
