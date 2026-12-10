@@ -2,15 +2,16 @@
 # Keep semgrep== in step with SEMGREP_VERSION there; the workflow fails if they differ.
 # Every Semgrep release pins a vulnerable opentelemetry-api (and 1.186.0 a vulnerable mcp).
 # Semgrep 1.186.0 also requires wcmatch~=8.3, but GHSA-53pm-wgxf-c6qf is fixed in
-# wcmatch 11.2. The lock overrides these constraints to fixed versions; `pip check`
-# reports the override by design. PR CI tests Semgrep compatibility with wcmatch 11.2.
+# wcmatch 11.2 and GHSA-5fhc-4v76-7q52 (<= 12.0.4) in wcmatch 13.0. The lock overrides
+# these constraints to fixed versions; `pip check` reports the override by design.
+# PR CI tests Semgrep compatibility with wcmatch 13.0.
 # Regenerate (keeps this header; run from the repo root):
 #   d=$(mktemp -d) && echo "semgrep==<version>" > "$d/semgrep.in" && printf "%s\n" \
 #   'opentelemetry-api>=1.45.2' 'opentelemetry-sdk>=1.45.2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2' \
 #   'opentelemetry-exporter-otlp-proto-common>=1.45.2' 'opentelemetry-proto>=1.45.2' \
 #   'opentelemetry-instrumentation>=0.50b0' 'opentelemetry-instrumentation-requests>=0.50b0' \
 #   'opentelemetry-semantic-conventions>=0.50b0' 'opentelemetry-util-http>=0.50b0' 'mcp>=1.30.0,<2' \
-#   'wcmatch==12.0.4' > "$d/overrides.txt" &&
+#   'wcmatch==13.0' > "$d/overrides.txt" &&
 #   (cd "$d" && uv pip compile semgrep.in --universal --generate-hashes --python-version 3.12 --no-header \
 #   --override overrides.txt -o lock.txt) && { sed '/^[^#]/,$d' .github/requirements-semgrep.txt; cat "$d/lock.txt"; } \
 #   > "$d/new.txt" && mv "$d/new.txt" .github/requirements-semgrep.txt
@@ -462,9 +463,9 @@ markdown-it-py==4.3.0 \
     --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa \
     --hash=sha256:91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa
     # via rich
-mcp==2.3.0 \
-    --hash=sha256:8b147a50441cf059dc88c684e0aeed3687f0aa0f39c6cde7b90330effd2b34d8 \
-    --hash=sha256:dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377
+mcp==1.30.0 \
+    --hash=sha256:445414625fce5c295faa505bb11bacece661ab6f4028d57c935db57820b7a3e4 \
+    --hash=sha256:666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0
     # via
     #   --override overrides.txt
     #   semgrep
@@ -1098,9 +1099,9 @@ uvicorn==0.54.0 ; sys_platform != 'emscripten' \
     --hash=sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf \
     --hash=sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620
     # via mcp
-wcmatch==12.0.4 \
-    --hash=sha256:1605bde546fbde4c063628c7d89eda486909fd4337e51d73a873987fbcb2554c \
-    --hash=sha256:952bab83c75c233836007a69550a3a8753cf06964c1eb3b84ff11ad5bff1c272
+wcmatch==13.0 \
+    --hash=sha256:361b2da2edc9bc70dc0ca2ac4b7c5b7d2739f922b6e340e711a53dfdd3f89822 \
+    --hash=sha256:ca57423a80aed39b7fb7f8b5def379df1eeab7b7a9c413e34f5a45c8a119e70c
     # via
     #   --override overrides.txt
     #   semgrep
