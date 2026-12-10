@@ -293,9 +293,17 @@ describe('WebSocketService', () => {
 
       const ws = (runtimeService as any).ws as MockWebSocket;
       expect(ws.url).toBe(
-        'wss://homelab.lan:8443/api/v1/ws?ticket=mock-ticket&activity_rich_presence=1'
+        'wss://homelab.lan:8443/api/v1/ws?ticket=mock-ticket&activity_rich_presence=1&voice_roster_v2=1'
       );
       runtimeService.disconnect();
+    });
+
+    it('includes voice_roster_v2=1 alongside activity_rich_presence=1 on the WebSocket URL', async () => {
+      const ws = await connectAndWaitForOpen(service);
+      const parsed = new URL(ws.url);
+
+      expect(parsed.searchParams.get('activity_rich_presence')).toBe('1');
+      expect(parsed.searchParams.get('voice_roster_v2')).toBe('1');
     });
 
     it('recreates the singleton when the runtime WebSocket base changes', async () => {
@@ -311,7 +319,7 @@ describe('WebSocketService', () => {
 
       const ws = (selfHostedService as any).ws as MockWebSocket;
       expect(ws.url).toBe(
-        'wss://homelab.lan:8443/api/v1/ws?ticket=mock-ticket&activity_rich_presence=1'
+        'wss://homelab.lan:8443/api/v1/ws?ticket=mock-ticket&activity_rich_presence=1&voice_roster_v2=1'
       );
       saasService.disconnect();
       selfHostedService.disconnect();
