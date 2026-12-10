@@ -127,6 +127,15 @@ jobs:
             "${sanitizer_flags[@]}" -fno-omit-frame-pointer -I. \
             test/macos_tap_test.cc -o macos_tap_test
           ./macos_tap_test
+          # The Windows backend's state machine (#74). Same split:
+          # rt/platform/windows/wasapi_api.h names no Win32/COM type, so the
+          # full state machine, 4-rung Initialize ladder, bidirectional
+          # host-subtree exclusion, silence handling, and Q5 teardown barrier
+          # get full Linux ASAN/UBSAN/TSAN coverage.
+          clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread \
+            "${sanitizer_flags[@]}" -fno-omit-frame-pointer -I. \
+            test/windows_loopback_test.cc -o windows_loopback_test
+          ./windows_loopback_test
 
   fuzz-smoke:
     name: Fuzz the ring buffer
@@ -187,7 +196,7 @@ jobs:
             loadable: 'no'   # cross-compiled from the arm64 runner
           - os: windows-latest
             arch: x64
-            loadable: 'yes'
+            loadable: 'yes'  # windows-arm64 is compiled & packaged per PR in build-desktop.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -201,7 +210,10 @@ jobs:
         run: npm ci
       - name: Build the addon
         working-directory: desktop
-        run: node scripts/build-native.mjs --arch ${{ matrix.arch }}
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node scripts/build-native.mjs --arch "$TARGET_ARCH"
       # Loading it is the only proof the build produced something usable. The addon
       # is N-API (NAPI_VERSION=8), which is ABI-stable across runtimes, so the
       # Electron-targeted artifact loads under plain Node here and this job needs no
@@ -275,13 +287,16 @@ jobs:
       # avoid. Both are documented in build-native.mjs; do not inline it here.
       - name: Build the synthetic target
         working-directory: desktop
-        run: node scripts/build-native.mjs --arch ${{ matrix.arch }} --synthetic
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node scripts/build-native.mjs --arch "$TARGET_ARCH" --synthetic
 
       # The load-bearing assertion, and it proves BOTH halves of the compile gate
       # in one step rather than merely that something compiled:
-      #   - the SHIPPED target refuses a start that names no target: NoBackend off
-      #     darwin (no producer is compiled in), NoTarget on darwin (the process-tap
-      #     backend is present and refuses for want of a target)
+      #   - the SHIPPED target refuses a start that names no target: NoTarget on
+      #     darwin (Core Audio tap) and win32 (WASAPI ProcessLoopback), NoBackend
+      #     on linux (no producer compiled in yet)
       #   - the SYNTHETIC target starts anyway -> ok:true (its producer needs no
       #     target), so the define really took effect
       # A release build that started emitting a test tone, or a synthetic build
@@ -289,10 +304,15 @@ jobs:
       # The floor check below can fail for two reasons and names both. This is
       # what lets a reader settle which one in a glance instead of guessing --
       # the message points at this output, so it has to actually exist.
-      - name: Record the runner's OS version
+      - name: Record the runner's OS version (macOS)
         if: matrix.loadable == 'yes' && runner.os == 'macOS'
         shell: bash
         run: sw_vers
+
+      - name: Record the runner's OS version (Windows)
+        if: matrix.loadable == 'yes' && runner.os == 'Windows'
+        shell: bash
+        run: node -e "const os = require('node:os'); console.log(os.type(), os.release(), process.arch);"
 
       - name: Prove the define separates the two binaries
         if: matrix.loadable == 'yes'
@@ -310,35 +330,26 @@ jobs:
             };
             const shipped = probe('concord_audiocap.node');
             const synth = probe('concord_audiocap_synthetic.node');
-            // PER-OS SINCE #3197 PR 2. macOS now HAS a platform backend, so the
-            // shipped binary no longer answers NoBackend there. The probe passes
-            // no target, so a present backend refuses with NoTarget -- and that
-            // is itself the assertion that the refusal happens BEFORE any OS
-            // call. ubuntu and windows still have no backend compiled in.
-            const expected = process.platform === 'darwin' ? 'NoTarget' : 'NoBackend';
+            // PER-OS: macOS (#3197 PR 2) and Windows (#74) both ship real
+            // platform backends above their OS floors (macOS 14.4+, Windows
+            // 10.0.20348+). The probe passes no target, so a present backend
+            // refuses with NoTarget BEFORE any OS call. Linux still has no
+            // backend compiled in and answers NoBackend.
+            const expected = (process.platform === 'darwin' || process.platform === 'win32')
+              ? 'NoTarget'
+              : 'NoBackend';
             console.log('shipped  ', JSON.stringify(shipped), '(expected', expected + ')');
             console.log('synthetic', JSON.stringify(synth));
-            // A darwin NoBackend has TWO causes and this check cannot tell them
-            // apart, so it names both instead of asserting one.
-            //
-            // Either the runner is below the 14.4 product floor, so
-            // platformBackend() returned nullptr -- a runner-image fact -- or the
-            // floor gate itself broke on a perfectly capable machine: a
-            // productVersion() read that came back empty, an inverted
-            // availableForThisOs(), or kUnsupportedOs becoming reachable, all of
-            // which also stringify to NoBackend.
-            //
-            // WHICH ONE IS LIKELIER MATTERS. GitHub's macos-latest sits well above
-            // 14.4, so in practice every NoBackend this job will actually see is
-            // the second cause -- and the message used to assert the first,
-            // sending the engineer to check a runner image that was never the
-            // problem. sw_vers is printed so the reader can settle it in one look.
             if (process.platform === 'darwin' && shipped.reason === 'NoBackend') {
               console.error('::error::macOS reported NoBackend. Either this runner is below the macOS 14.4 product floor (check the sw_vers output above -- platformBackend() returns nullptr there), or the floor gate is broken on a capable machine. Settle which before changing the backend.');
               process.exit(1);
             }
+            if (process.platform === 'win32' && shipped.reason === 'NoBackend') {
+              console.error('::error::Windows reported NoBackend. Either this runner is below the Windows 10.0.20348 floor (check the OS version output above -- platformBackend() returns nullptr there), or the floor gate is broken on a capable machine. Settle which before changing the backend.');
+              process.exit(1);
+            }
             if (shipped.ok !== false || shipped.reason !== expected) {
-              console.error('::error::The SHIPPED addon did not refuse as expected (' + expected + '). On a non-darwin runner this means a producer is compiled in, and a reachable test tone in a signed binary is the #2161 class of defect.');
+              console.error('::error::The SHIPPED addon did not refuse as expected (' + expected + '). On Linux this means a producer is compiled in, and a reachable test tone in a signed binary is the #2161 class of defect.');
               process.exit(1);
             }
             if (synth.ok !== true) {

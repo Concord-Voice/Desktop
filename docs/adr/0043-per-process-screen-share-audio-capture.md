@@ -34,11 +34,13 @@ If a linked artifact is wanted after the fact, a one-line comment from Mark on
 PR #3145 is enough, and its URL
 belongs in this section.
 
-**What this sign-off does NOT cover.** Spike **S2** (the Windows Application Loopback probe) is
-still outstanding — § Verification lists it as a gate on the implementing PRs, not on this
-decision, and approving D1/D2/D4 does not retire it. A negative S2 result does not reopen D1; it
-would change what the Windows capture layer inside `rt/` is built on, and that belongs in a
-follow-up ADR rather than here.
+**What this sign-off does NOT cover.** At initial sign-off, spike **S2** (the Windows Application
+Loopback probe) was still outstanding — § Verification listed it as a gate on the implementing PRs,
+not on this decision, and approving D1/D2/D4 did not retire it. *(Update 2026-12-07: S2 has since
+been executed on Windows `10.0.26300` and retired; see `§ D4 — RESULT of spike S2` below —
+`kWindowsProcessLoopbackFloorBuild` is settled at `20348` with Windows 10 22H2 unmeasured.)* A
+negative S2 result does not reopen D1; it would change what the Windows capture layer inside `rt/`
+is built on, and that belongs in a follow-up ADR rather than here.
 
 ## Context
 
@@ -148,6 +150,7 @@ advisory, and record every deviation in-tree rather than silently.
 | Platform SDK headers violate many rules | both | Rules bind code we author, not `audioclientactivationparams.h` or `CoreAudio.h` |
 | No STL container that allocates, in `rt/` | `rt/` | Follows from AV 206; stated explicitly because it is the rule most likely to be violated by reflex |
 | AV 206, AV 207, AV 208, AV 215 | `rt/platform/macos/tap_backend.mm` **only** | The single file that names Core Audio, added by #3197 PR 2. Each is forced by the SDK, not chosen: a tap cannot be constructed without `CATapDescription` / `NSUUID` / `NSMutableArray` / an `NSDictionary` (AV 206), an Objective-C message send can raise `NSException` (AV 208) — contained because the file has no `@try`/`@catch`, so an uncaught raise terminates the process rather than unwinding through a `noexcept` frame; note this is NOT provided by `GCC_ENABLE_CPP_EXCEPTIONS: 'NO'`, which governs C++ exceptions only, `AudioDeviceCreateIOProcID` takes a bare C function pointer so the IOProc slots are file-scope (AV 207, both `std::atomic`), and `AudioBufferList::mBuffers` is a C flexible-array member (AV 215). **The allocation is confined to the start path and never the audio callback** — which is the property AV 206 is defending, and `ioProcThunk` still honours it in full. Approved 2026-09-11 during PR #3265 review. **Scoped deliberately to this one file:** #3196's Windows backend raises its own rather than inheriting these, because WASAPI's constraints are not Core Audio's |
+| AV 206, AV 207 | `rt/platform/windows/loopback_backend.cc` **only** | The sole file that names Win32/COM/WASAPI, added by Desktop #74 (formerly Alpha #3196). **AV 206:** Windows process-loopback activation and worker lifecycle (`CoInitializeEx`, `ActivateAudioInterfaceAsync`, `IAudioClient::Initialize`, `GetService`, `CreateThread`, `CreateEventW`, `CreateToolhelp32Snapshot`, and best-effort `LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)`) allocate internally inside OS/COM libraries; there is no allocation-free Win32 entry point. Confined strictly to the start/teardown path — never the steady-state capture drain loop, which allocates nothing and honours AV 206 in full. The file itself uses no `new`, `delete`, `malloc`, or `free` (the `IActivateAudioInterfaceCompletionHandler`/`IAgileObject` is statically allocated with a non-deleting `Release()`), so `scripts/check-native-jsf-profile.sh` requires no exemption. **AV 207:** static storage (function-local static singletons) for the immortal `ActivationHandler`, cached `avrt.dll` MMCSS function pointers, and `platformBackend()` (cross-thread state is synchronized via `std::atomic` state latches and C++17 thread-safe static initialization; single capture per process is enforced by `spent_` and `g_captureArmed`), required because COM's async activation callback may fire on an OS MTA threadpool thread after an activation timeout and must never touch stack or freed storage. No AV 208, AV 209, or AV 215 deviation is taken (MSVC compiles with `ExceptionHandling: 0`, COM reports errors via `HRESULT`, all types use Win32/fixed-width typedefs, and packet buffers use array subscripting). Pre-approved 2026-12-06 on Desktop #74 Phase 2 design gate before code authoring (AV 207 wording amended 2026-12-06 at PR #375 Phase 8 review for function-local static precision; deviation scope unchanged) |
 
 The profile lives in `.claude/rules/native-audio.md` so it routes by path glob to anyone editing
 `rt/`, and so the deviation list has one authoring site rather than being restated per review.
@@ -485,11 +488,62 @@ local signed `npm run package` on darwin settles the signing half; notarization 
 first `release-build` after merge. Do **not** reach for `optionsForFile` — it caused a silent
 codesign hang (#403).
 
-**The Windows floor constant is PROVISIONAL and remains S2's to settle.**
-`kWindowsProcessLoopbackFloorBuild = 20348` is written alone and named in
-`napi/addon.cc` precisely so that a hardware result is a one-line edit rather than a
-hunt. The standalone probe that produces that result is in
-`client/desktop/spikes/s2-windows-loopback/` and needs no live client.
+**The Windows floor constant was provisional at PR 5 and is now settled by S2 (below).**
+`kWindowsProcessLoopbackFloorBuild = 20348` remained `20348` in `napi/addon.cc` after S2
+measured Windows 11 (`10.0.26300`) with Windows 10 22H2 (`19045`) unmeasured (later unified
+onto `kLoopbackFloorBuild` in `rt/platform/windows/loopback_floor.h` in Desktop #74); see
+`§ D4 — RESULT of spike S2` immediately below.
+
+### D4 — RESULT of spike S2 (measured 2026-12-07, Windows 10.0.26300 x64)
+
+Measured on physical Windows 11 hardware (`10.0.26300`, `x64`; bundle `s2-26300-20261207-001019`,
+`2026-12-07T00:10:19Z`–`00:33:51Z`) using the standalone Win32 probe (deleted on closeout per
+`docs/superpowers/specs/2026-12-06-72-s2-windows-loopback-probe-design.md`). Each matrix row ran two back-to-back 8 s passes — `INCLUDE_TARGET_PROCESS_TREE`
+followed by `EXCLUDE_TARGET_PROCESS_TREE` as the positive control — for 12 passes (96 s total).
+
+**1. Risk 2 is retired on Windows 11 (`10.0.26300`): 6 of 6 matrix apps isolated cleanly.**
+Every target yielded audible signal in include mode and exact finite zero in exclude mode, with
+the operator confirming continuous playback throughout all six exclude passes:
+
+| Slot | Target image | Descendants (BFS) | Include (`peakFloat` / `peakAbs`, frames) | Exclude (frames, peak) | Verdict | Operator check |
+|---|---|---|---|---|---|---|
+| Chrome | `chrome.exe` | 13 (`chrome.exe`) | Audio (`0.898814` / 29451, 383520/384000) | Silent (384000/384000, 0) | Works | Playing throughout exclude |
+| Electron | `Concord Voice.exe` | 5 (`Concord Voice.exe`) | Audio (`0.357096` / 11701, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| Spotify | `Spotify.exe` | 8 (`Spotify.exe`, `SpotifyLauncher.exe`, depth-2 `crashpad_handler.exe`) | Audio (`0.447201` / 14653, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| VLC | `vlc.exe` | 0 | Audio (`0.279862` / 9170, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| 3D game | `WardogsClient-Win64-Shipping.exe` | 1 (`crashpad_handler.exe`) | Audio (`0.0333668` / 1093, 384000/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+| Java | `javaw.exe` | 0 | Audio (`0.125664` / 4118, 383520/384000) | Silent (383520/384000, 0) | Works | Playing throughout exclude |
+
+Across all 12 passes: `discontinuities = 0`, `firstPacketDiscontinuity = false`,
+`nonFiniteSamples = 0`, and frame coverage was 99.9–100% (`383520`–`384000` of `384000` expected
+frames, 480-frame / 10 ms WASAPI cadence).
+
+**2. Accepted `IAudioClient::Initialize` rung (direct input for Desktop #74, formerly Alpha #3196):** Rung 1 succeeded (`S_OK`)
+on the first attempt on all 12 passes:
+
+- `WAVE_FORMAT_EXTENSIBLE` with `KSDATAFORMAT_SUBFORMAT_IEEE_FLOAT`, `SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT`
+- `48000 Hz`, `2 ch`, `32-bit float`
+- `AUDCLNT_SHAREMODE_SHARED`, `AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK`
+- `hnsBufferDuration = 0`, `hnsPeriodicity = 0`
+
+This matches `rt::acceptsSourceFormat` directly (48 kHz stereo float32), so #74 does **not** need
+int16→float32 conversion on Windows.
+
+**3. Runtime note for #74 — silent buffers did not set `AUDCLNT_BUFFERFLAGS_SILENT`.**
+On all six silent exclude passes, `framesSilentFlag` was `0`: WASAPI delivered 383,520–384,000
+finite zero-filled frames without setting `AUDCLNT_BUFFERFLAGS_SILENT`. #74 must handle both
+flagged and zero-filled unflagged packets.
+
+**4. Risk 3 — floor settled conservatively at `20348` (partial hardware result: Windows 10 22H2 unmeasured).**
+Only one physical Windows machine was available (`10.0.26300`, Windows 11). Consumer Windows 10
+22H2 (`19045`) was **not** probed. Per D6's fail-closed posture and this ADR's explicit allowance
+for partial results, `kWindowsProcessLoopbackFloorBuild` in `desktop/native/concord-audiocap/napi/addon.cc`
+(unified onto `kLoopbackFloorBuild` in `rt/platform/windows/loopback_floor.h` in Desktop #74)
+is settled at **`20348`** (no longer marked provisional). Consumer Windows 10 remains out of scope
+unless a future Windows 10 22H2 hardware run proves conclusive capture below `20348`.
+
+**5. Spike retirement.** `desktop/spikes/s2-windows-loopback/` is removed in the closeout PR for
+Desktop#72 once these measurements are recorded.
 
 ### D4a — Resolving a picked source to a target process (gap closed 2026-09-07)
 
@@ -542,8 +596,8 @@ risk with no retirement plan is a wish.
 | # | Risk | Why it is the risk it is | Retired by |
 |---|---|---|---|
 | **1** | **The PCM→`MediaStreamTrack` bridge** | Capture is the easy half. The bytes land in a native process and mediasoup wants a track in the renderer; there is no direct seam, and the wrong choice here costs latency on every share | **S1.** Build both candidates against a synthetic source and measure. Non-negotiably first |
-| **2** | **The window's PID is not the process rendering the audio** | Modern apps render audio from a helper. Chrome's audio service is a child of the browser process, so `INCLUDE_TARGET_PROCESS_TREE` from the window's PID should cover it — *should*, unverified. This is the single most likely cause of "shares video, no audio", and it is why OBS still ships theirs as BETA and why one major comms platform's is a perennial support topic | **S2**, against a fixed app matrix (Chrome, Electron app, Spotify, VLC, a game, a Java app), plus D6's fail-closed ladder so a miss degrades to an explained silence rather than a lie |
-| **3** | **The Windows floor may be Windows 11, not Windows 10** | Microsoft's sample states build **20348**, which is Server 2022 — *above* Win10 22H2 (19045). If that is a runtime floor rather than an SDK floor, consumer Windows 10 gets nothing, which changes who this feature is for. Sources disagree; some place the API at 20H1 (19041) | **S2** must probe at RUNTIME on a real Win10 22H2 box. Do not settle this from documentation |
+| **2** | **The window's PID is not the process rendering the audio** | Modern apps render audio from a helper. Chrome's audio service is a child of the browser process, so `INCLUDE_TARGET_PROCESS_TREE` from the window's PID should cover it — *should*, unverified. This is the single most likely cause of "shares video, no audio", and it is why OBS still ships theirs as BETA and why one major comms platform's is a perennial support topic | **SETTLED on Windows 11 (`10.0.26300`) by S2** — 6/6 matrix apps isolated cleanly (see § D4 — RESULT of spike S2). macOS remains governed by the tree-targeting addendum below, plus D6's fail-closed ladder |
+| **3** | **The Windows floor may be Windows 11, not Windows 10** | Microsoft's sample states build **20348**, which is Server 2022 — *above* Win10 22H2 (19045). If that is a runtime floor rather than an SDK floor, consumer Windows 10 gets nothing, which changes who this feature is for. Sources disagree; some place the API at 20H1 (19041) | **SETTLED conservatively at `20348` (partial result)** — S2 probed Windows 11 (`10.0.26300`) only; Win 10 22H2 (`19045`) was unmeasured, so the fail-closed floor remains `20348` (see § D4 — RESULT of spike S2) |
 | 4 | Memory-safety bug becomes RCE in an E2EE client | New attack surface that did not exist in the desktop client | D5 isolation, D3's rule profile, fuzzing the ring buffer, ASAN/UBSAN gating merges |
 | 5 | Signing, notarization, packaging route, per-arch CI | First native toolchain in this repo; a packed `.node` cannot load, so the binary must reach disk some other way | **SETTLED by PR 5 / #3194** — route 2 (`extraResource`), CI native-build step on both packaging jobs, macOS signing verified locally. `asar.unpackDir` stays `undefined` permanently. Notarization (R5) remains unverified until the first release build; Windows signing is transitive via the NSIS installer (R4). See § D4 — RESULT of PR 5 |
 | 6 | Long maintenance tail | Every prior implementation of this has one | Accepted deliberately; the fallback ladder means a regression degrades rather than breaks |
@@ -717,7 +771,7 @@ routes, and measure rather than reason:
 Deliverable: a recommendation with numbers, and a throwaway branch. No addon code starts
 until this lands, because the answer changes the addon's output contract.
 
-**S2 — Capture spike. Blocks D1's cost estimate and settles risks 2 and 3.**
+**S2 — Capture spike. Blocks D1's cost estimate and settles risks 2 and 3.** *(Recorded 2026-12-07 on Windows `10.0.26300` — see `§ D4 — RESULT of spike S2`: 6/6 app matrix passed, 48 kHz float32 extensible accepted on rung 1, floor settled conservatively at `20348` with Win 10 22H2 unmeasured.)*
 Per-process capture on Windows first (it has the older, better-documented API), then macOS.
 Two questions matter more than "does it work":
 
@@ -1723,16 +1777,21 @@ an M3 finding (see below): before this PR's fix the reason was stored and never 
 audio renders through a launchd-parented XPC service shares this limitation; one whose window owner
 does hold a process object would take the silent shape instead, and none has been observed.
 
-### Windows parity — #3196 is not built
+### Windows parity — delivered by Desktop #74 (formerly Alpha #3196)
 
-The rule is stated to mean the same thing on both platforms — "the app's process tree" — but only
-the macOS half exists in this PR. #3196 owes `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` on
-the single owner PID, expanded natively by the OS exactly as macOS's tree is expanded natively
-here, plus an equivalent of the host-subtree exclusion before it can ship — without it, a Windows
-share of Concord's own window would tap Concord's own audio output the same way an unguarded macOS
-walk would. Two differences are recorded rather than left implicit: Windows' tree mode is **live**,
-where macOS's is a start-time **snapshot**, and the host-subtree exclusion is a macOS-backend rule
-that #3196 must add rather than inherit.
+The rule means the same thing on both platforms — "the app's process tree" — and Desktop #74
+delivers the Windows half in `rt/platform/windows/` using
+`PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` on the single owner PID (expanded live by
+WASAPI), paired with bidirectional host-subtree exclusion before activation: both Concord's own
+subtree (target descending from `hostRootPid` or `selfPid`) and any ancestor of Concord's
+`hostRootPid` (e.g. `explorer.exe` or a launching terminal whose process tree includes Concord)
+are refused fail-closed (`kNoTarget` -> `'target-unresolved'`), while sibling desktop apps
+launched by `explorer.exe` pass cleanly via Windows 3-state `ParentLookup` (`kFound` /
+`kChainRoot` / `kError`) with `GetProcessTimes` PID-reuse detection. Two platform differences
+remain explicit: Windows' tree mode is **live** whereas macOS's is a start-time **snapshot**, and
+if an intermediate launcher between a target process and `hostRootPid` exited before share start,
+neither snapshot walk nor parent PID links can traverse across the dead intermediate (analogous to
+macOS's detached-daemon residual).
 
 ### `audiocap:interrupted` (contract 30), and why the trigger is a watch
 
@@ -2164,3 +2223,25 @@ Electron major bump.
 
 Detaching the fork-time `message`, `exit` and `error` listeners is out of scope: they are
 collected with the child for the same reason.
+
+## As-built addendum: Windows ProcessLoopback backend (Desktop#74, 2026-12-06)
+
+`rt/platform/windows/` shipped in `Concord-Voice/Desktop` PR #375 (`feature/74-windows-process-loopback`), bringing Windows 11 (`>= 10.0.20348`) to full feature, JSF++, and hardening parity with macOS Core Audio Process Taps (`rt/platform/macos/`).
+
+### Implementation Summary
+
+- **Single-source OS floor (`rt/platform/windows/loopback_floor.h`):** Pure `meetsLoopbackFloor(major, build)` (`>= 10.0.20348`, fail-closed on `major < 10` or `build == 0`) shared by `napi/addon.cc::probeCapability()` and `rt::platformBackend()`.
+- **Win32-free state machine (`rt/platform/windows/wasapi_api.h`, `loopback_backend.h`):** Zero JSF++ deviations; runs under Linux ASAN+UBSAN (`-fno-sanitize-recover=all`, 521,198 checks) and TSAN (336,526 checks, 0 races) in `test/windows_loopback_test.cc`. Enforces pre-OS target admission (single-root `kProcessList`, `allowDescendants == true`, `pid >= 5`; `EXCLUDE_TARGET_PROCESS_TREE` structurally unrepresentable), pre-snapshot `SYNCHRONIZE` PID pinning with bidirectional host-subtree exclusion (`GetProcessTimes` PID-reuse detection), a 4-rung float32 48 kHz stereo `Initialize` ladder inside a bounded cumulative 3000 ms activation budget, allocation-free packet draining with `AUDCLNT_BUFFERFLAGS_SILENT` fixed-zero synthesis and `kMaxPacketFrames` capping, and Q5-safe idempotent teardown (`kBackendQuiesceMs = 80 ms`).
+- **Win32/COM/WASAPI TU (`rt/platform/windows/loopback_backend.cc`):** Pre-approved TU-scoped `AV 206`/`AV 207` deviations only (immortal static `IAgileObject` `ActivationHandler`, cached `LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)` MMCSS, local `constexpr GUID`s and `static_assert`-checked ABI layouts, zero `new`/`delete`). Compiles and passes the release-vs-synthetic `NoTarget` probe on `windows-latest x64`, and packages cleanly in unsigned `windows-x64` and `windows-arm64` Electron builds.
+
+### Pre-Merge Hardware Verification (Windows 11 `10.0.26300` x64)
+
+Verified on physical Windows 11 (`10.0.26300` x64, 2026-12-06) using the unsigned CI desktop build (`concord-voice-windows-x64-v0.4.2`, PR #375 run `47734601242`) streaming E2EE screen video + per-process audio to a separate receiving client. Gate numbering follows the Design Spec (`docs/superpowers/specs/2026-12-06-74-windows-process-loopback-design.md` §6); all 5 gates were executed and confirmed passing by the operator, accompanied by transmitter and receiver renderer logs:
+
+| Gate | Scenario (Design Spec §6) | Result | Observed Evidence |
+| --- | --- | --- | --- |
+| **W1** | Isolation & 48 kHz stereo fidelity | **PASS** | Operator confirmed clean shared-app audio with zero background-app leakage; receiver logs verified E2EE `screen-audio` decryption over `RTCRtpScriptTransform` (`250/250` packets per 5 s window, 0 drops). |
+| **W2** | Paused / muted target (`> 10 s` silent capture) | **PASS** | Operator confirmed paused/muted capture stayed fault-free past 10 s and resumed audio cleanly on unpause (consistent with `silentSinceStart` post-mortem liveness; no mid-share silence banner exists in shipped UI per § D4). |
+| **W3** | Host-subtree exclusion (Concord window / ancestor) | **PASS** | Operator confirmed attempting to share Concord's own window / ancestor tree refused audio capture cleanly with zero echo loop. |
+| **W4** | Clean teardown, source switch, & restart | **PASS** | Operator confirmed clean stop and restart; receiver logs verified uninterrupted E2EE `screen-audio` delivery across `switchScreenSource` (`249/249` packets), stop-and-restart share (`250/250` packets), and leave/rejoin channel + fresh share (`250/250` packets). |
+| **W5** | Mid-share target exit / interrupt | **PASS** | Operator confirmed closing the shared target app mid-share terminated audio capture cleanly without crashing or wedging subsequent shares. |

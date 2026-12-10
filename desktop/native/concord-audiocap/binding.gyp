@@ -75,30 +75,36 @@
         }
       } ],
       [ "OS=='win'", {
+        # The Windows WASAPI ProcessLoopback backend (#74). Thin by design --
+        # the state machine, 4-rung Initialize ladder, bidirectional host-subtree
+        # exclusion, packet drain, and teardown barrier live in
+        # rt/platform/windows/loopback_backend.h and compile on the Linux
+        # ASAN/UBSAN/TSAN legs against a fake WasapiApi.
+        'sources': [ 'rt/platform/windows/loopback_backend.cc' ],
         'msvs_settings': {
           'VCCLCompilerTool': {
             'ExceptionHandling': 0,
+            'RuntimeTypeInfo': 'false',
             'AdditionalOptions': [ '/std:c++17' ]
           }
         },
         'link_settings': {
-          # GetWindowThreadProcessId. (IsWindow was dropped in the #3198 PR 2
-          # review -- it refused nothing the call above does not, and the gap
-          # between the two was a live HWND-recycling window.) R12 flagged the
-          # `-luser32.lib` spelling as an assumption; it is now MEASURED -- the
-          # windows-latest x64 row of native-audiocap.yml links green on this head,
-          # so node-gyp accepts this form under MSVC. Left as-is rather than
-          # "corrected" to a bare `user32.lib` on style grounds: a green link is
-          # evidence, a spelling preference is not.
-          'libraries': [ '-luser32.lib' ]
+          # user32.lib: GetWindowThreadProcessId (napi/window_owner.cc).
+          # ole32.lib: CoInitializeEx / CoUninitialize.
+          # mmdevapi.lib: ActivateAudioInterfaceAsync.
+          # avrt.dll (MMCSS) is loaded dynamically via LoadLibraryExW(...,
+          # LOAD_LIBRARY_SEARCH_SYSTEM32) rather than linked, so stripped
+          # Windows Server SKUs lacking avrt.dll still load the addon cleanly.
+          'libraries': [ '-luser32.lib', '-lole32.lib', '-lmmdevapi.lib' ]
         }
       } ]
     ]
   },
 
   # The SHIPPED addon. It contains no synthetic code at all: with the macro
-  # undefined, rt/synthetic_source.h compiles to nothing and start() returns
-  # { ok: false, reason: 'NoBackend' }.
+  # undefined, rt/synthetic_source.h compiles to nothing and start() dispatches
+  # to rt::platformBackend() (NoTarget without targetPids on macOS 14.4+ and
+  # Windows 10.0.20348+, NoBackend on Linux or below either OS floor).
   'targets': [
     {
       'target_name': 'concord_audiocap'
