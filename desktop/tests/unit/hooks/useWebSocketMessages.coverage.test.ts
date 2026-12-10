@@ -3067,15 +3067,21 @@ describe('useWebSocketMessages — coverage boost', () => {
         });
       });
 
-      expect(addSpy).toHaveBeenCalledWith('ch-voice', {
-        userId: 'user-2',
-        username: 'alice',
-        displayName: 'Alice',
-        isMuted: false,
-        isDeafened: false,
-        serverMuted: false,
-        serverDeafened: false,
-      });
+      expect(addSpy).toHaveBeenCalledWith(
+        'ch-voice',
+        expect.objectContaining({
+          userId: 'user-2',
+          username: 'alice',
+          displayName: 'Alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
+        })
+      );
     });
 
     it('preserves a server count received before a joined frame', () => {
@@ -3274,10 +3280,11 @@ describe('useWebSocketMessages — coverage boost', () => {
     });
   });
 
-  describe('voice_state_update — scheduleVoiceRefetch', () => {
-    it('calls apiFetch after debounce on joined action', async () => {
+  describe('voice_state_update — legacy REST fallback (no 2s scheduleVoiceRefetch)', () => {
+    it('does NOT refetch on enriched joined action with username', async () => {
       vi.useFakeTimers();
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();
 
       const { handler } = setupHandler('voice_state_update');
 
@@ -3293,24 +3300,21 @@ describe('useWebSocketMessages — coverage boost', () => {
         });
       });
 
-      // Before debounce fires
+      await act(async () => {
+        vi.advanceTimersByTime(2500);
+      });
+
       expect(mockApiFetch).not.toHaveBeenCalledWith(
         '/api/v1/channels/ch-refetch/voice/participants'
       );
 
-      // Advance past the 2000ms debounce
-      await act(async () => {
-        vi.advanceTimersByTime(2100);
-      });
-
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-refetch/voice/participants');
-
       vi.useRealTimers();
     });
 
-    it('calls apiFetch after debounce on left action', async () => {
+    it('does NOT refetch on left action', async () => {
       vi.useFakeTimers();
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();
 
       const { handler } = setupHandler('voice_state_update');
 
@@ -3332,16 +3336,17 @@ describe('useWebSocketMessages — coverage boost', () => {
       });
 
       await act(async () => {
-        vi.advanceTimersByTime(2100);
+        vi.advanceTimersByTime(2500);
       });
 
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-refetch/voice/participants');
+      expect(mockApiFetch).not.toHaveBeenCalledWith(
+        '/api/v1/channels/ch-refetch/voice/participants'
+      );
 
       vi.useRealTimers();
     });
 
-    it('maps server_muted and server_deafened fields from API response', async () => {
-      vi.useFakeTimers();
+    it('falls back to single-channel REST fetch ONLY when legacy joined omits username and maps fields', async () => {
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
       (mockApiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: true,
@@ -3363,112 +3368,60 @@ describe('useWebSocketMessages — coverage boost', () => {
 
       const { handler } = setupHandler('voice_state_update');
 
-      act(() => {
+      await act(async () => {
         handler({
           type: 'voice_state_update',
           data: {
             channel_id: 'ch-refetch-map',
             action: 'joined',
             user_id: 'user-2',
-            username: 'alice',
           },
         });
-      });
-
-      await act(async () => {
-        vi.advanceTimersByTime(2100);
-      });
-
-      // Wait for the async response to be processed
-      await act(async () => {
+        await Promise.resolve();
         await Promise.resolve();
       });
 
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/channels/ch-refetch-map/voice/participants'
+      );
       const members = useVoiceStore.getState().channelVoiceMembers['ch-refetch-map'];
       expect(members).toBeDefined();
-      if (members && members.length > 0) {
-        expect(members[0]).toEqual(
-          expect.objectContaining({
-            userId: 'user-2',
-            username: 'alice',
-            displayName: 'Alice',
-            avatarUrl: 'https://example.com/a.png',
-            isMuted: true,
-            serverMuted: true,
-            serverDeafened: false,
-          })
-        );
-      }
-
-      vi.useRealTimers();
-    });
-
-    it('coalesces rapid bursts into a single API call', async () => {
-      vi.useFakeTimers();
-      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
-      (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();
-
-      const { handler } = setupHandler('voice_state_update');
-
-      // Simulate 3 rapid joins
-      for (const uid of ['user-3', 'user-4', 'user-5']) {
-        act(() => {
-          handler({
-            type: 'voice_state_update',
-            data: {
-              channel_id: 'ch-burst',
-              action: 'joined',
-              user_id: uid,
-              username: uid,
-            },
-          });
-        });
-      }
-
-      await act(async () => {
-        vi.advanceTimersByTime(2100);
-      });
-
-      // Only one API call despite 3 events
-      const calls = (mockApiFetch as ReturnType<typeof vi.fn>).mock.calls.filter(
-        (c: string[]) => c[0] === '/api/v1/channels/ch-burst/voice/participants'
+      expect(members?.[0]).toEqual(
+        expect.objectContaining({
+          userId: 'user-2',
+          username: 'alice',
+          displayName: 'Alice',
+          avatarUrl: 'https://example.com/a.png',
+          isMuted: true,
+          serverMuted: true,
+          serverDeafened: false,
+        })
       );
-      expect(calls).toHaveLength(1);
-
-      vi.useRealTimers();
     });
 
-    it('handles API fetch failure gracefully', async () => {
-      vi.useFakeTimers();
+    it('handles legacy fallback API fetch failure gracefully', async () => {
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
       (mockApiFetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Network error'));
 
       const { handler } = setupHandler('voice_state_update');
 
-      act(() => {
+      await act(async () => {
         handler({
           type: 'voice_state_update',
           data: {
             channel_id: 'ch-fail',
             action: 'joined',
             user_id: 'user-2',
-            username: 'alice',
           },
         });
-      });
-
-      await act(async () => {
-        vi.advanceTimersByTime(2100);
+        await Promise.resolve();
       });
 
       // Should not crash — error is swallowed
       expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-fail/voice/participants');
-
-      vi.useRealTimers();
     });
 
-    it('handles non-ok API response gracefully', async () => {
-      vi.useFakeTimers();
+    it('handles non-ok legacy fallback API response gracefully', async () => {
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
       (mockApiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         ok: false,
@@ -3477,30 +3430,22 @@ describe('useWebSocketMessages — coverage boost', () => {
 
       const { handler } = setupHandler('voice_state_update');
 
-      act(() => {
+      await act(async () => {
         handler({
           type: 'voice_state_update',
           data: {
             channel_id: 'ch-500',
-            action: 'left',
+            action: 'joined',
             user_id: 'user-2',
           },
         });
+        await Promise.resolve();
       });
 
-      await act(async () => {
-        vi.advanceTimersByTime(2100);
-      });
-
-      // Should not crash — early return on !res.ok
-      const members = useVoiceStore.getState().channelVoiceMembers['ch-500'];
-      // Members should not be overwritten on failure
-      expect(members).toBeUndefined();
-
-      vi.useRealTimers();
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-500/voice/participants');
     });
 
-    it('does not schedule refetch for non-joined/left actions', async () => {
+    it('does not fetch for non-joined/left actions', async () => {
       vi.useFakeTimers();
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
       (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();

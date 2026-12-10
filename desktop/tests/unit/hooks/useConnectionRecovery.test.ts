@@ -211,5 +211,48 @@ describe('useConnectionRecovery', () => {
       );
       expect(validateEpochs).toHaveBeenCalledTimes(1);
     });
+
+    it('populates softDisconnectPrompt with captured privacyIntent instead of silently calling voiceService.joinChannel', async () => {
+      vi.useFakeTimers();
+      try {
+        useVoiceStore.setState({
+          activeChannelId: 'voice-rejoin-1',
+          activeChannelName: 'Standup',
+          activeServerId: 'server-1',
+          connectionState: 'connected',
+          isDMCall: false,
+          isMuted: true,
+          isDeafened: false,
+        });
+        vi.mocked(voiceService.emergencyCleanup).mockImplementationOnce(() => {
+          useVoiceStore.getState().reset();
+        });
+        Object.assign(voiceService, { getVoiceActionGeneration: vi.fn(() => 0) });
+
+        const { result } = renderHook(() =>
+          useConnectionRecovery(mockWsService as never, validateEpochs)
+        );
+
+        result.current('RECONNECTING' as never);
+        await vi.advanceTimersByTimeAsync(15_000);
+        await vi.dynamicImportSettled();
+
+        expect(voiceService.emergencyCleanup).toHaveBeenCalledTimes(1);
+        result.current('CONNECTED' as never);
+        await vi.dynamicImportSettled();
+
+        expect(voiceService.joinChannel).not.toHaveBeenCalled();
+        expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+          scope: 'server_channel',
+          channelId: 'voice-rejoin-1',
+          channelName: 'Standup',
+          coldStart: false,
+          privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
+          mode: 'countdown',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

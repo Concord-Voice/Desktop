@@ -13,9 +13,14 @@ import { releaseVoiceJoinWhenCapturesSettle } from '../../services/voice/capture
 import { useConnectionStore, type VoiceRejoinState } from '../../stores/ui/connectionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
-import { useVoiceStore } from '../../stores/voice/voiceStore';
+import {
+  useVoiceStore,
+  type SoftDisconnectPromptState,
+} from '../../stores/voice/voiceStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useServerStore } from '../../stores/chat/serverStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
+import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { runRecoveryModule } from '../../utils/runtime/runRecoveryModule';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
@@ -129,12 +134,23 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
           useConnectionStore.getState().setPendingVoiceRejoin(null);
         }
         // The user can mute during the lazy import. Capture the last choice
-        // immediately before cleanup resets the store.
+        // and display metadata immediately before cleanup resets the store.
         const privacyIntent: VoiceRejoinState = {
           joinType: currentVoice.isDMCall ? 'dm' : 'channel',
           isMuted: currentVoice.isMuted,
           isDeafened: currentVoice.isDeafened,
         };
+        const serverId = currentVoice.activeServerId;
+        const serverName = serverId
+          ? (useServerStore.getState().servers.find((s) => s.id === serverId)?.name ?? '')
+          : '';
+        const channelName = currentVoice.activeChannelName;
+        const isGroupDM = currentVoice.isGroupDM;
+        const callId =
+          currentVoice.isDMCall && expectedChannelId
+            ? (currentVoice.activeDMCalls[expectedChannelId]?.callId ?? null)
+            : null;
+        const disconnectedAt = new Date().toISOString();
         const voiceActionGeneration = voiceService.getVoiceActionGeneration();
         // #87 §3.8: keep the capture lease only while this teardown's rejoin ticket is
         // still pending. The rejoin re-acquires as the holder; with no ticket, nothing
@@ -142,7 +158,16 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
         const keepCaptureLease =
           useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup;
         voiceService.emergencyCleanup({ keepCaptureLease });
-        return { privacyIntent, voiceActionGeneration };
+        return {
+          privacyIntent,
+          voiceActionGeneration,
+          serverId,
+          serverName,
+          channelName,
+          isGroupDM,
+          callId,
+          disconnectedAt,
+        };
       })
       .catch(() => {
         // Voice module never loaded — no teardown happened, so the session is
@@ -230,7 +255,100 @@ function handleConnectionLoss(wsService: ReturnType<typeof getWebSocketService>)
   }, 15_000);
 }
 
-/** Resume a torn-down call only for the current outage, account, and voice owner. */
+const SOFT_DISCONNECT_FALLBACK_GRACE_MS = 60_000;
+const SOFT_DISCONNECT_COUNTDOWN_MIN_MS = 3_000;
+
+/**
+ * Populate or merge `softDisconnectPrompt` from an in-process outage recovery ticket.
+ * If `voice_roster_snapshot` already seeded the same slot with authoritative server
+ * timestamps/names, merge `coldStart: false` and `privacyIntent` into it; otherwise
+ * seed a fallback 60s prompt that a subsequent snapshot will refine.
+ */
+function publishRecoveredSoftDisconnectPrompt(
+  channelId: string,
+  authGeneration: number,
+  cleanupResult: {
+    privacyIntent: VoiceRejoinState;
+    serverId?: string | null;
+    serverName?: string;
+    channelName?: string | null;
+    isGroupDM?: boolean;
+    callId?: string | null;
+    disconnectedAt?: string;
+  }
+): void {
+  const voiceStore = useVoiceStore.getState();
+  const { privacyIntent } = cleanupResult;
+  const existing = voiceStore.softDisconnectPrompt;
+
+  const matchesExisting =
+    existing !== null &&
+    existing.authGeneration === authGeneration &&
+    (privacyIntent.joinType === 'channel'
+      ? existing.scope === 'server_channel' && existing.channelId === channelId
+      : existing.scope === 'dm_call' && existing.conversationId === channelId);
+
+  if (matchesExisting) {
+    voiceStore.updateSoftDisconnectPrompt({
+      coldStart: false,
+      privacyIntent,
+    });
+    return;
+  }
+
+  const disconnectedAt = cleanupResult.disconnectedAt ?? new Date().toISOString();
+  const disconnectedMs = Date.parse(disconnectedAt);
+  const expiresMs =
+    (Number.isFinite(disconnectedMs) ? disconnectedMs : Date.now()) +
+    SOFT_DISCONNECT_FALLBACK_GRACE_MS;
+  const disconnectExpiresAt = new Date(expiresMs).toISOString();
+  const mode =
+    expiresMs - Date.now() >= SOFT_DISCONNECT_COUNTDOWN_MIN_MS ? 'countdown' : 'expired_notice';
+
+  let nextPrompt: SoftDisconnectPromptState;
+  if (privacyIntent.joinType === 'dm') {
+    const conv = useDMStore.getState().conversations.find((c) => c.id === channelId);
+    nextPrompt = {
+      scope: 'dm_call',
+      conversationId: channelId,
+      conversationName: cleanupResult.channelName ?? conv?.name ?? null,
+      isGroup: cleanupResult.isGroupDM ?? conv?.isGroup ?? false,
+      callId: cleanupResult.callId ?? voiceStore.activeDMCalls[channelId]?.callId ?? null,
+      disconnectedAt,
+      disconnectExpiresAt,
+      coldStart: false,
+      privacyIntent,
+      authGeneration,
+      mode,
+    };
+  } else {
+    const channelRecord = useChannelStore.getState().channels.find((c) => c.id === channelId);
+    const serverId = cleanupResult.serverId ?? channelRecord?.server_id ?? '';
+    const serverName =
+      cleanupResult.serverName ||
+      (serverId
+        ? (useServerStore.getState().servers.find((s) => s.id === serverId)?.name ?? '')
+        : '');
+    const channelName = cleanupResult.channelName ?? channelRecord?.name ?? 'Voice Channel';
+    nextPrompt = {
+      scope: 'server_channel',
+      serverId,
+      serverName,
+      channelId,
+      channelName,
+      disconnectedAt,
+      disconnectExpiresAt,
+      coldStart: false,
+      privacyIntent,
+      authGeneration,
+      mode,
+    };
+  }
+
+  voiceStore.setSoftDisconnectPrompt(nextPrompt);
+}
+
+/** Surface the soft-disconnect rejoin prompt only for the current outage, account, and voice owner. */
 function schedulePendingVoiceRejoin(): void {
   const voiceRejoin = useConnectionStore.getState().pendingVoiceRejoin;
   if (!voiceRejoin) return;
@@ -271,14 +389,12 @@ function schedulePendingVoiceRejoin(): void {
           useConnectionStore.getState().setPendingVoiceRejoin(null);
           return;
         }
-        const { privacyIntent } = cleanupResult;
-        currentVoice.setMuted(privacyIntent.isMuted);
-        currentVoice.setDeafened(privacyIntent.isDeafened);
         useConnectionStore.getState().setPendingVoiceRejoin(null);
-        return voiceService.joinChannel(voiceRejoin.channelId, privacyIntent.joinType, {
-          privacyIntent,
-          expectedAuthGeneration: voiceRejoin.authGeneration,
-        });
+        publishRecoveredSoftDisconnectPrompt(
+          voiceRejoin.channelId,
+          voiceRejoin.authGeneration,
+          cleanupResult
+        );
       });
     })
     .catch(() => {

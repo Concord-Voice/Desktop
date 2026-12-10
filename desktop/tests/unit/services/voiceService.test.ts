@@ -8944,6 +8944,150 @@ describe('VoiceService', () => {
       expect(Object.keys(useVoiceStore.getState().participants)).toHaveLength(2);
       expect(useVoiceStore.getState().participants['user-3']).toBeUndefined();
     });
+
+    it('user-left with disconnectKind=unclean closes remote consumers, rotates E2EE epoch, and preserves soft_disconnected participant (Review Focus #3)', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other', displayName: 'Other' });
+      useVoiceStore.getState().updateParticipant('user-2', {
+        isSpeaking: true,
+        isVideoOn: true,
+        videoStream: {} as MediaStream,
+        audioStream: {} as MediaStream,
+      });
+      useVoiceStore.getState().setActiveSpeaker('user-2');
+
+      const consumer = createMockConsumer('cons-audio-2', 'audio', 'prod-audio-2');
+      svc.consumers.set('cons-audio-2', consumer);
+      svc.consumerMeta.set('cons-audio-2', {
+        source: 'mic',
+        producerUserId: 'user-2',
+        producerId: 'prod-audio-2',
+      });
+      const catchUpSpy = vi.spyOn(svc.mediaEncryption, 'catchUpToEpoch');
+
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 5, disconnectKind: 'unclean' });
+
+      expect(consumer.close).toHaveBeenCalledTimes(1);
+      expect(svc.consumers.has('cons-audio-2')).toBe(false);
+      expect(catchUpSpy).toHaveBeenCalledWith(5);
+
+      const peer = useVoiceStore.getState().participants['user-2'];
+      expect(peer).toBeDefined();
+      expect(peer?.connectionState).toBe('soft_disconnected');
+      expect(peer?.isSpeaking).toBe(false);
+      expect(peer?.isVideoOn).toBe(false);
+      expect(peer?.videoStream).toBeUndefined();
+      expect(peer?.audioStream).toBeUndefined();
+      expect(useVoiceStore.getState().activeSpeakerId).toBeNull();
+    });
+
+    it('user-left with disconnectKind=explicit deletes participant immediately', async () => {
+      await joinVoiceChannel();
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other' });
+
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 4, disconnectKind: 'explicit' });
+
+      expect(useVoiceStore.getState().participants['user-2']).toBeUndefined();
+    });
+
+    it('leaveChannel advances voiceEventCursor to left so a stale joined event cannot ghost self back in (Review Focus #1)', async () => {
+      await joinVoiceChannel();
+      const chId = useVoiceStore.getState().activeChannelId!;
+      const selfId = useUserStore.getState().user!.id;
+      const beforeLeaveUs = Date.now() * 1000 - 1_000;
+
+      useVoiceStore.getState().addChannelVoiceMember(chId, {
+        userId: selfId,
+        username: 'me',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      await voiceService.leaveChannel();
+
+      expect(useVoiceStore.getState().channelVoiceMembers[chId]).toBeUndefined();
+      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, beforeLeaveUs, 1)).toBe(
+        false
+      );
+    });
+
+    it('manual joinChannel on channel B clears softDisconnectPrompt for channel A and fires background /dismiss (Review Focus #4)', async () => {
+      setupAuth();
+      const authGen = useAuthStore.getState().authGeneration;
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: 'server-1',
+        serverName: 'Ops',
+        channelId: 'ch-old-slot',
+        channelName: 'Old Room',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: authGen,
+        mode: 'countdown',
+      });
+
+      mockApiFetch.mockImplementation(async (url: string) => {
+        if (url === '/api/v1/voice/soft-presence/dismiss') {
+          return { ok: true, status: 200, json: async () => ({ dismissed: true }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeJoinResponse(),
+        };
+      });
+      mockSocket.connected = true;
+      const sendTransport = makeSendTransport();
+      sendTransport.produce.mockResolvedValue(createMockProducer('prod-mic', 'mic'));
+      mockCreateSendTransport.mockReturnValue(sendTransport);
+      mockCreateRecvTransport.mockReturnValue(makeRecvTransport());
+      setupEmitResponses({
+        'join-room': makeRoomJoined(),
+        'create-transport': makeTransportOpts(),
+        produce: { id: 'prod-mic' },
+      });
+      mockGetUserMedia.mockResolvedValue(createMockMediaStream([{ kind: 'audio', id: 'mic-1' }]));
+
+      await voiceService.joinChannel('ch-new-target', 'channel');
+
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+      const dismissCalls = mockApiFetch.mock.calls.filter(
+        (c) => c[0] === '/api/v1/voice/soft-presence/dismiss'
+      );
+      expect(dismissCalls).toHaveLength(1);
+      expect(dismissCalls[0]?.[1]).toMatchObject({
+        method: 'POST',
+        body: JSON.stringify({ scope: 'server_channel', channel_id: 'ch-old-slot' }),
+      });
+    });
+
+    it('user-left with disconnectKind=unclean does NOT provision post-leave E2EE decrypt keys for the soft-disconnected peer', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other' });
+      await joinHandler?.({ userId: 'user-3', username: 'third' });
+
+      const addKeySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 6, disconnectKind: 'unclean' });
+
+      // Active peer user-3 receives the post-leave epoch key; dropped peer user-2 MUST NOT.
+      expect(addKeySpy).toHaveBeenCalledWith(expect.any(String), 'user-3', 6);
+      expect(addKeySpy).not.toHaveBeenCalledWith(expect.any(String), 'user-2', 6);
+      addKeySpy.mockRestore();
+    });
   });
 
   // ===== produceVideo — constraint fallback =====

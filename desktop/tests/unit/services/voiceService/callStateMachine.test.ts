@@ -931,6 +931,85 @@ describe('acceptIncomingCall', () => {
     await accepting;
     expect(useVoiceStore.getState().callState).toEqual({ kind: 'in-call' });
   });
+
+  it('clears softDisconnectPrompt and fires background /dismiss when accepting a different DM call (Review Focus #4)', async () => {
+    const authGen = useAuthStore.getState().authGeneration;
+    useVoiceStore.getState().setSoftDisconnectPrompt({
+      scope: 'server_channel',
+      serverId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      serverName: 'Ops',
+      channelId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      channelName: 'Standup',
+      disconnectedAt: '2026-12-10T20:57:00.000Z',
+      disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+      coldStart: true,
+      privacyIntent: null,
+      authGeneration: authGen,
+      mode: 'countdown',
+    });
+    useVoiceStore.getState().setCallState({
+      kind: 'incoming-ringing',
+      conversationId: CONVERSATION_ID,
+      ringId: RING_ID,
+      caller: { userId: 'caller-id', username: 'caller' },
+      expiresAt: Date.now() + 30000,
+    });
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ dismissed: true }),
+    } as Response);
+    mockJoinChannel.mockResolvedValueOnce(undefined as never);
+
+    await acceptIncomingCall();
+
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/v1/voice/soft-presence/dismiss',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          scope: 'server_channel',
+          channel_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        }),
+      }),
+      expect.any(Object)
+    );
+  });
+
+  it('clears softDisconnectPrompt WITHOUT calling /dismiss when accepting the same DM conversation', async () => {
+    const authGen = useAuthStore.getState().authGeneration;
+    useVoiceStore.getState().setSoftDisconnectPrompt({
+      scope: 'dm_call',
+      conversationId: CONVERSATION_ID,
+      conversationName: 'Alice',
+      isGroup: false,
+      callId: null,
+      disconnectedAt: '2026-12-10T20:57:00.000Z',
+      disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+      coldStart: true,
+      privacyIntent: null,
+      authGeneration: authGen,
+      mode: 'countdown',
+    });
+    useVoiceStore.getState().setCallState({
+      kind: 'incoming-ringing',
+      conversationId: CONVERSATION_ID,
+      ringId: RING_ID,
+      caller: { userId: 'caller-id', username: 'caller' },
+      expiresAt: Date.now() + 30000,
+    });
+    mockJoinChannel.mockResolvedValueOnce(undefined as never);
+
+    await acceptIncomingCall();
+
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(mockApiFetch).not.toHaveBeenCalledWith(
+      '/api/v1/voice/soft-presence/dismiss',
+      expect.anything(),
+      expect.anything()
+    );
+  });
 });
 
 // ── declineIncomingCall ───────────────────────────────────────────────────

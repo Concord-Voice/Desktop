@@ -908,17 +908,18 @@ describe('useWebSocketMessages — extended handlers', () => {
       });
       await act(async () => vi.advanceTimersByTime(2100));
 
-      expect(useVoiceStore.getState().channelVoiceMembers['ch-1']).toEqual([]);
+      expect(useVoiceStore.getState().channelVoiceMembers['ch-1']).toBeUndefined();
       expect(useVoiceStore.getState().serverVoiceCounts['server-1']).toBe(4);
       expect(notificationSoundService.play).toHaveBeenCalledTimes(1);
       expect(notificationSoundService.play).toHaveBeenCalledWith('user-leave');
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-1/voice/participants');
+      expect(mockApiFetch).not.toHaveBeenCalledWith('/api/v1/channels/ch-1/voice/participants');
       vi.useRealTimers();
     });
 
-    it('refetches an unhydrated leave without sound or inferred count change', async () => {
+    it('ignores an unhydrated leave without sound, count change, or REST refetch', async () => {
       vi.useFakeTimers();
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();
       useVoiceStore.setState({ activeChannelId: 'ch-1' });
       useVoiceStore.getState().setServerVoiceCounts({ 'server-1': 2 });
       const ws = createMockWsService();
@@ -935,7 +936,7 @@ describe('useWebSocketMessages — extended handlers', () => {
 
       expect(notificationSoundService.play).not.toHaveBeenCalledWith('user-leave');
       expect(useVoiceStore.getState().serverVoiceCounts['server-1']).toBe(2);
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-1/voice/participants');
+      expect(mockApiFetch).not.toHaveBeenCalledWith('/api/v1/channels/ch-1/voice/participants');
       vi.useRealTimers();
     });
 

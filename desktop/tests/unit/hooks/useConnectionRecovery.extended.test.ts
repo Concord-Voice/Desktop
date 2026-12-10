@@ -86,6 +86,7 @@ beforeEach(() => {
   useVoiceStore.setState({
     activeChannelId: null,
     connectionState: 'disconnected',
+    softDisconnectPrompt: null,
   });
   useUserStore.getState().clearUser();
   useAuthStore.getState().clearAccessToken();
@@ -418,23 +419,19 @@ describe('useConnectionRecovery — extended', () => {
   });
 
   describe('CONNECTED during recovery_a', () => {
-    it('restores DM kind and self-mute/deafen at rejoin after preflight cleanup', async () => {
+    it('populates softDisconnectPrompt with DM kind and self-mute/deafen after preflight cleanup instead of silent auto-rejoin', async () => {
       mockGetState.mockReturnValue('DISCONNECTED');
       useVoiceStore.setState({
         activeChannelId: 'dm-123',
+        activeChannelName: 'Alice',
         connectionState: 'connected',
         isDMCall: true,
         isMuted: true,
         isDeafened: true,
       });
       // emergencyCleanup resets the voice store in production. Keep that effect
-      // here so the rejoin observes the state after teardown, not the setup state.
+      // here so recovery observes the state after teardown, not the setup state.
       mockEmergencyCleanup.mockImplementationOnce(() => useVoiceStore.getState().reset());
-      let privacyAtRejoin: { isMuted: boolean; isDeafened: boolean } | undefined;
-      mockJoinChannel.mockImplementationOnce(async () => {
-        const { isMuted, isDeafened } = useVoiceStore.getState();
-        privacyAtRejoin = { isMuted, isDeafened };
-      });
 
       const { result } = renderHook(() => useConnectionRecovery(mockWsService as never, vi.fn()));
       result.current('RECONNECTING' as never);
@@ -446,18 +443,15 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       await vi.dynamicImportSettled();
 
-      expect(mockJoinChannel).toHaveBeenCalledOnce();
-      expect.soft(mockJoinChannel).toHaveBeenCalledWith(
-        'dm-123',
-        'dm',
-        expect.objectContaining({
-          privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: true },
-        })
-      );
-      const recoveryOptions = mockJoinChannel.mock.calls[0]?.[2] as
-        Record<string, unknown> | undefined;
-      expect(recoveryOptions?.requestNativeMediaEndpointConsent).toBeUndefined();
-      expect.soft(privacyAtRejoin).toEqual({ isMuted: true, isDeafened: true });
+      expect(mockJoinChannel).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'dm_call',
+        conversationId: 'dm-123',
+        conversationName: 'Alice',
+        coldStart: false,
+        privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: true },
+        mode: 'countdown',
+      });
     });
 
     it('uses a mute made during the voice import before emergency cleanup', async () => {
@@ -479,16 +473,16 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       await vi.dynamicImportSettled();
 
-      expect(mockJoinChannel).toHaveBeenCalledWith(
-        'voice-123',
-        'channel',
-        expect.objectContaining({
-          privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: true },
-        })
-      );
+      expect(mockJoinChannel).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: 'voice-123',
+        coldStart: false,
+        privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: true },
+      });
     });
 
-    it('does not rejoin the old call after the user joins and leaves another call', async () => {
+    it('does not prompt to rejoin the old call after the user joins and leaves another call', async () => {
       mockGetState.mockReturnValue('DISCONNECTED');
       useVoiceStore.setState({ activeChannelId: 'old-voice', connectionState: 'connected' });
       mockEmergencyCleanup.mockImplementationOnce(() => useVoiceStore.getState().reset());
@@ -499,7 +493,7 @@ describe('useConnectionRecovery — extended', () => {
       await vi.dynamicImportSettled();
       expect(mockEmergencyCleanup).toHaveBeenCalledOnce();
 
-      // Reconnect schedules a rejoin through an async continuation. Before it
+      // Reconnect schedules prompt publication through an async continuation. Before it
       // runs, the user makes a different call and explicitly leaves it. Merely
       // checking "disconnected" mistakes that final state for untouched voice.
       result.current('CONNECTED' as never);
@@ -516,11 +510,7 @@ describe('useConnectionRecovery — extended', () => {
       await vi.dynamicImportSettled();
 
       expect(mockJoinChannel).toHaveBeenCalledTimes(1);
-      expect(mockJoinChannel).not.toHaveBeenCalledWith(
-        'old-voice',
-        expect.anything(),
-        expect.anything()
-      );
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
     });
 
     it('does not rejoin under a successor auth lifecycle', async () => {
@@ -638,7 +628,7 @@ describe('useConnectionRecovery — extended', () => {
       expect(mockJoinChannel).not.toHaveBeenCalled();
     });
 
-    it('rejoins only the latest call after another outage supersedes a queued rejoin', async () => {
+    it('prompts only for the latest call after another outage supersedes a queued rejoin', async () => {
       mockGetState.mockReturnValue('DISCONNECTED');
       useVoiceStore.setState({ activeChannelId: 'old-voice', connectionState: 'connected' });
       mockEmergencyCleanup.mockImplementation(() => useVoiceStore.getState().reset());
@@ -656,17 +646,16 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       await vi.dynamicImportSettled();
 
-      expect(mockJoinChannel).toHaveBeenCalledTimes(1);
-      expect(mockJoinChannel).toHaveBeenCalledWith(
-        'new-voice',
-        'channel',
-        expect.objectContaining({
-          privacyIntent: { joinType: 'channel', isMuted: false, isDeafened: false },
-        })
-      );
+      expect(mockJoinChannel).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: 'new-voice',
+        coldStart: false,
+        privacyIntent: { joinType: 'channel', isMuted: false, isDeafened: false },
+      });
     });
 
-    it('keeps a torn-down call pending through a second outage before rejoin', async () => {
+    it('keeps a torn-down call pending through a second outage before surfacing the rejoin prompt', async () => {
       mockGetState.mockReturnValue('DISCONNECTED');
       useVoiceStore.setState({ activeChannelId: 'old-voice', connectionState: 'connected' });
       mockEmergencyCleanup.mockImplementationOnce(() => useVoiceStore.getState().reset());
@@ -685,17 +674,16 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       await vi.dynamicImportSettled();
 
-      expect(mockJoinChannel).toHaveBeenCalledOnce();
-      expect(mockJoinChannel).toHaveBeenCalledWith(
-        'old-voice',
-        'channel',
-        expect.objectContaining({
-          expectedAuthGeneration: expect.any(Number),
-        })
-      );
+      expect(mockJoinChannel).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: 'old-voice',
+        coldStart: false,
+        authGeneration: expect.any(Number),
+      });
     });
 
-    it('rejoins a torn-down call on the second grace reconnect without another outage', async () => {
+    it('surfaces the rejoin prompt on the second grace reconnect without another outage', async () => {
       mockGetState.mockReturnValue('DISCONNECTED');
       useVoiceStore.setState({
         activeChannelId: 'dm-queued',
@@ -712,7 +700,7 @@ describe('useConnectionRecovery — extended', () => {
       await vi.dynamicImportSettled();
       expect(mockEmergencyCleanup).toHaveBeenCalledOnce();
 
-      // The first reconnect queues its async rejoin. A fresh, short outage
+      // The first reconnect queues its async prompt publication. A fresh, short outage
       // supersedes that callback before it runs, but has no new voice session
       // to tear down. Its grace reconnect must consume the existing ticket.
       result.current('CONNECTED' as never);
@@ -720,14 +708,13 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       await vi.dynamicImportSettled();
 
-      expect(mockJoinChannel).toHaveBeenCalledOnce();
-      expect(mockJoinChannel).toHaveBeenCalledWith(
-        'dm-queued',
-        'dm',
-        expect.objectContaining({
-          privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: true },
-        })
-      );
+      expect(mockJoinChannel).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toMatchObject({
+        scope: 'dm_call',
+        conversationId: 'dm-queued',
+        coldStart: false,
+        privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: true },
+      });
       expect(useConnectionStore.getState().phase).toBe('stable');
     });
 

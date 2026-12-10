@@ -34,11 +34,13 @@ import {
   useVoiceStore,
   AUDIO_QUALITY_TIERS,
   MAX_TUNED_SCREEN_SHARES,
+  VOICE_EVENT_RANK,
   type ActiveScreenShare,
   type AudioQualityTier,
   type MediaPolicyInterrupt,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
+import { dismissSupersededSoftDisconnectPrompt } from './softPresenceApi';
 import {
   effectiveMicLevelPercent,
   useAudioSettingsStore,
@@ -734,6 +736,7 @@ interface RoomJoinedResponse {
 interface UserLeftEvent {
   userId: string;
   e2eeEpoch?: number;
+  disconnectKind?: 'explicit' | 'forced' | 'unclean';
 }
 
 interface TransportOptions {
@@ -4145,6 +4148,9 @@ class VoiceService {
     // harmless for it and decisive against a racing user join.
     this.legacyRebuildIntent = null;
     if (this.joinInFlight) throw new Error('Another voice call is already in progress');
+    if (!opts?.internalRebuild) {
+      dismissSupersededSoftDisconnectPrompt(channelId, joinType);
+    }
     this.joinInFlight = true;
     let shouldRecoverJoinFailure = false;
     let connectingStarted = false;
@@ -4651,7 +4657,27 @@ class VoiceService {
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     const isDMCall = store.isDMCall;
+    const dmConversationId = store.dmConversationId;
     const localUserId = useUserStore.getState().user?.id;
+
+    // Immediately remove local user from voice rosters and advance the
+    // monotonic `(event_ts_us, rank)` cursor BEFORE awaiting async cleanup
+    // so rapid join->leave transitions cannot be ghosted back in by a late
+    // in-flight `joined` delta or legacy REST response (Review Focus #1).
+    if (!opts?.internalRebuild && localUserId) {
+      const leaveTsUs = Date.now() * 1000;
+      if (isDMCall) {
+        const scopeId = dmConversationId ?? channelId;
+        if (scopeId) {
+          store.recordVoiceEventCursor(scopeId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+          const existingTotal = store.activeDMCalls[scopeId]?.total ?? 0;
+          store.applyDMVoiceState(scopeId, 'left', localUserId, existingTotal);
+        }
+      } else if (channelId) {
+        store.recordVoiceEventCursor(channelId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+        store.removeChannelVoiceMember(channelId, localUserId);
+      }
+    }
 
     if (this.socket?.connected) {
       this.socket.emit('leave-room');
@@ -4745,9 +4771,10 @@ class VoiceService {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      const error: Error & { code?: string } = new Error(
+      const error: Error & { code?: string; status?: number } = new Error(
         err.error || `Voice join failed: ${res.status}`
       );
+      error.status = res.status;
       // Only the maintenance pause is surfaced by code; other refusals keep
       // their existing generic handling.
       if (err.code === VOICE_JOINS_PAUSED_CODE) error.code = VOICE_JOINS_PAUSED_CODE;
@@ -7824,7 +7851,9 @@ class VoiceService {
     const store = useVoiceStore.getState();
     const localUserId = useUserStore.getState().user?.id;
     if (!localUserId || !store.participants[localUserId]) return;
-    const participantCount = Object.keys(store.participants).length;
+    const participantCount = Object.values(store.participants).filter(
+      (participant) => participant.connectionState !== 'soft_disconnected'
+    ).length;
     const wasSolo = store.isSoloBandwidthSaving;
 
     if (participantCount <= 1 && !wasSolo) {
@@ -10281,6 +10310,9 @@ class VoiceService {
           username,
           displayName,
           avatarUrl: avatarUrl ?? undefined,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
           ...(typeof isDeafened === 'boolean' ? { isDeafened } : {}),
           ...(typeof isTesting === 'boolean' ? { isTesting } : {}),
         });
@@ -11549,11 +11581,81 @@ class VoiceService {
     }
   }
 
-  private async handleUserLeft({ userId, e2eeEpoch }: UserLeftEvent): Promise<void> {
+  /** Close every remote mediasoup consumer and screen-share entry owned by `userId`. */
+  private closeRemotePeerConsumers(userId: string): void {
+    const store = useVoiceStore.getState();
+    for (const [consumerId, meta] of [...this.consumerMeta.entries()]) {
+      if (meta.producerUserId !== userId) continue;
+      const consumer = this.consumers.get(consumerId);
+      if (consumer) {
+        try {
+          consumer.close();
+        } catch {
+          /* consumer may already be closed */
+        }
+        this.consumers.delete(consumerId);
+      }
+      if (meta.producerId && meta.producerId in store.tunedInScreenShares) {
+        store.tuneOut(meta.producerId);
+      }
+      if (meta.producerId) {
+        store.removeAvailableScreenShare(meta.producerId);
+        store.unregisterActiveScreenShare(meta.producerId);
+      }
+      this.decoderBudgetSampler.deleteConsumer(consumerId);
+      this.consumerMeta.delete(consumerId);
+      this.lastPreferredLayerKeyByConsumer.delete(consumerId);
+      this.pauseCoordinator.clearConsumer(consumerId);
+    }
+    for (const share of store.availableScreenShares) {
+      if (share.userId === userId) {
+        store.removeAvailableScreenShare(share.producerId);
+      }
+    }
+    for (const [producerId, share] of Object.entries(store.activeScreenShares)) {
+      if (share.userId === userId) {
+        store.unregisterActiveScreenShare(producerId);
+      }
+    }
+    this.pendingScreenAudioProducers.delete(userId);
+  }
+
+  private async handleUserLeft({
+    userId,
+    e2eeEpoch,
+    disconnectKind,
+  }: UserLeftEvent): Promise<void> {
     for (const token of this.pendingConsumes) {
       if (token.userId === userId) token.cancelled = true;
     }
-    useVoiceStore.getState().removeParticipant(userId);
+    this.closeRemotePeerConsumers(userId);
+
+    const store = useVoiceStore.getState();
+    if (disconnectKind === 'unclean') {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const expiresIso = new Date(now + 60_000).toISOString();
+      const scopeId = store.isDMCall ? store.dmConversationId : store.activeChannelId;
+      if (scopeId) {
+        store.markParticipantSoftDisconnected(scopeId, userId, nowIso, expiresIso, store.isDMCall);
+      } else {
+        store.updateParticipant(userId, {
+          connectionState: 'soft_disconnected',
+          disconnectedAt: nowIso,
+          disconnectExpiresAt: expiresIso,
+          isSpeaking: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          audioStream: undefined,
+          videoStream: undefined,
+          screenStream: undefined,
+          screenAudioStream: undefined,
+        });
+      }
+    } else {
+      store.removeParticipant(userId);
+    }
+
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
   }
@@ -11796,8 +11898,10 @@ class VoiceService {
     targetEpoch: number
   ): Promise<void> {
     const selfId = useUserStore.getState().user?.id;
-    const userIds = Object.keys(useVoiceStore.getState().participants).filter(
-      (userId) => userId !== selfId
+    const participants = useVoiceStore.getState().participants;
+    const userIds = Object.keys(participants).filter(
+      (userId) =>
+        userId !== selfId && participants[userId]?.connectionState !== 'soft_disconnected'
     );
     await Promise.all(
       userIds.map((userId) => this.addDecryptKeyForUser(channelId, userId, targetEpoch))

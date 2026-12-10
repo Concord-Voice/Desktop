@@ -1147,4 +1147,339 @@ describe('useWebSocketMessages', () => {
       }
     });
   });
+
+  describe('voice roster v2, rapid join->leave fencing & soft-presence', () => {
+    const CH_1 = '11111111-1111-4111-8111-111111111111';
+    const SRV_1 = '22222222-2222-4222-8222-222222222222';
+    const DM_1 = '33333333-3333-4333-8333-333333333333';
+    const USER_SELF = '44444444-4444-4444-8444-444444444444';
+    const USER_BOB = '55555555-5555-4555-8555-555555555555';
+
+    it('hydrates channelVoiceMembers, activeDMCalls, and softDisconnectPrompt from voice_roster_snapshot', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_roster_snapshot');
+      expect(handler).toBeDefined();
+
+      const futureExpiry = new Date(Date.now() + 45_000).toISOString();
+      act(() => {
+        handler?.({
+          type: 'voice_roster_snapshot',
+          data: {
+            snapshot_ts_us: 1_796_936_224_123_456,
+            server_channels: {
+              [CH_1]: {
+                server_id: SRV_1,
+                participants: [
+                  {
+                    user_id: USER_BOB,
+                    username: 'bob',
+                    display_name: 'Bob',
+                    avatar_url: '/api/v1/media/avatars/bob',
+                    is_muted: true,
+                    is_deafened: false,
+                    is_video_on: false,
+                    is_screen_sharing: false,
+                    server_muted: false,
+                    server_deafened: false,
+                    joined_at: '2026-12-10T20:55:00.000000Z',
+                    connection_state: 'connected',
+                    disconnected_at: null,
+                    disconnect_expires_at: null,
+                    event_ts_us: 1_000,
+                  },
+                ],
+              },
+            },
+            dm_calls: {
+              [DM_1]: {
+                call_id: null,
+                is_group: false,
+                participants: [
+                  {
+                    user_id: USER_BOB,
+                    username: 'bob',
+                    display_name: 'Bob',
+                    avatar_url: null,
+                    is_muted: false,
+                    is_deafened: false,
+                    is_video_on: false,
+                    is_screen_sharing: false,
+                    server_muted: false,
+                    server_deafened: false,
+                    joined_at: '2026-12-10T20:55:00.000000Z',
+                    connection_state: 'soft_disconnected',
+                    disconnected_at: '2026-12-10T20:57:00.000000Z',
+                    disconnect_expires_at: futureExpiry,
+                    event_ts_us: 2_000,
+                  },
+                ],
+              },
+            },
+            self_soft_disconnect: {
+              scope: 'server_channel',
+              server_id: SRV_1,
+              server_name: 'Ops',
+              channel_id: CH_1,
+              channel_name: 'Standup',
+              disconnected_at: '2026-12-10T20:57:00.000000Z',
+              disconnect_expires_at: futureExpiry,
+            },
+          },
+        });
+      });
+
+      const voice = useVoiceStore.getState();
+      expect(voice.hasVoiceRosterSnapshot).toBe(true);
+      expect(voice.channelVoiceMembers[CH_1]).toHaveLength(1);
+      expect(voice.channelVoiceMembers[CH_1]?.[0]?.avatarUrl).toBe('/api/v1/media/avatars/bob');
+      expect(voice.activeDMCalls[DM_1]?.participants[USER_BOB]?.connectionState).toBe(
+        'soft_disconnected'
+      );
+      expect(voice.softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: CH_1,
+        channelName: 'Standup',
+        serverName: 'Ops',
+        coldStart: true,
+        authGeneration: useAuthStore.getState().authGeneration,
+      });
+    });
+
+    it('populates enriched fields on voice_state_update(joined) with ZERO 2s REST refetch timer', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockClear();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_BOB,
+              username: 'bob',
+              display_name: 'Bob',
+              avatar_url: '/api/v1/media/avatars/bob',
+              is_muted: true,
+              is_deafened: false,
+              server_muted: true,
+              server_deafened: false,
+              connection_state: 'connected',
+              event_ts_us: 5_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          vi.advanceTimersByTime(5_000);
+        });
+
+        expect(mockApiFetch).not.toHaveBeenCalled();
+        expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+          userId: USER_BOB,
+          username: 'bob',
+          displayName: 'Bob',
+          avatarUrl: '/api/v1/media/avatars/bob',
+          isMuted: true,
+          isDeafened: false,
+          serverMuted: true,
+          serverDeafened: false,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
+          eventTsUs: 5_000,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('drops stale joined frame after left at higher or equal event_ts_us (Review Focus #1)', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'left',
+            user_id: USER_SELF,
+            event_ts_us: 200,
+          },
+        });
+        // Late joined with older tsUs
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            event_ts_us: 100,
+          },
+        });
+        // Same-microsecond tie: joined (rank 1) < left (rank 3)
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            event_ts_us: 200,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+    });
+
+    it('marks participant soft_disconnected without chime and suppresses join chime on reclaim', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.setState({ activeChannelId: CH_1 });
+      useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+        userId: USER_BOB,
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'soft_disconnected',
+            user_id: USER_BOB,
+            disconnected_at: '2026-12-10T20:57:00.000Z',
+            disconnect_expires_at: '2026-12-10T20:58:00.000Z',
+            event_ts_us: 300,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+      });
+      expect(mockPlay).not.toHaveBeenCalled();
+
+      // Reclaim with reclaimed: true -> clears disconnect, no user-join chime
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            reclaimed: true,
+            event_ts_us: 400,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        connectionState: 'connected',
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+      });
+      expect(mockPlay).not.toHaveBeenCalled();
+    });
+
+    it('prunes channelVoiceMembers and clears matching softDisconnectPrompt on channel_access_revoked', () => {
+      const ws = createMockWsService();
+      useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+        userId: USER_BOB,
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('channel_access_revoked');
+
+      act(() => {
+        handler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    });
+
+    it('clears softDisconnectPrompt on multi-device joined/left for selfId', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            reclaimed: true,
+            event_ts_us: 500,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    });
+  });
 });

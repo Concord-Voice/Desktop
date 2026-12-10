@@ -28,6 +28,12 @@ export interface PendingVoiceRejoin {
   readonly cleanup: Promise<{
     privacyIntent: VoiceRejoinState;
     voiceActionGeneration: number;
+    serverId?: string | null;
+    serverName?: string;
+    channelName?: string | null;
+    isGroupDM?: boolean;
+    callId?: string | null;
+    disconnectedAt?: string;
   } | null>;
 }
 
