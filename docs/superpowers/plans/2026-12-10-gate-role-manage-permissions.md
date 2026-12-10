@@ -24,8 +24,9 @@ Pure test for the new helpers in `channelManagement.ts`.
 
 ## Task 2: implementation (inline)
 
-- `utils/policy/channelManagement.ts`: `roleHiddenBits(capability)` and
-  `ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE` (filtered by key, built once).
+- `utils/policy/channelManagement.ts`: `roleHiddenBits(capability)`,
+  `ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE` (filtered by key, built once),
+  `roleCatalog(capability)` and `roleRequestBits(draft, stored, hidden)`.
 - `RoleEditorPanel.tsx`: prop `channelScopedManagement?: boolean` (default
   false); pass the catalog; compute the request value once and use it for the
   PATCH body, `newlyGranted` and `formIsDirty`.

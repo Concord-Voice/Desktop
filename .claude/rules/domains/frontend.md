@@ -170,9 +170,10 @@ Spec: `docs/superpowers/specs/2026-11-28-326-channel-scoped-override-editor-desi
   bit 30 is never checked. The hook that reads the store is `hooks/messaging/useChannelManagement.ts`.
   The server re-authorizes every write.
 - **The role editor hides Manage Permissions (bit 30) without the capability.** `ServerSettingsPage`
-  reads `channelScopedManagement[serverId]` and passes it to `RoleEditorPanel`. Without it the grid
-  gets `ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE`, and a save sends `roleRequestBits`: the role's stored
-  bit 30 goes back as loaded, so an unrelated edit never adds or drops it. The dirty check and the
+  reads `channelScopedManagement[serverId]` and passes it to `RoleEditorPanel`. The grid gets
+  `roleCatalog(capability)` (`ROLE_CATALOG_WITHOUT_CHANNEL_SCOPE` when absent), and a save sends
+  `roleRequestBits(draft, stored, roleHiddenBits(capability))`: the role's stored bit 30 goes back
+  as loaded, so an unrelated edit never adds or drops it. The dirty check and the
   escalation delta use the same value. `GET /servers/{id}/roles` carries no capability on either
   server, so do not record the flag from it: that would clear the flag a channel GET recorded. The
   store cannot tell unknown from absent, so Settings opened before any channel GET for that server
