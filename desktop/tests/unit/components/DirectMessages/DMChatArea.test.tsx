@@ -2505,3 +2505,213 @@ describe('DMChatArea — jump routing (#3894)', () => {
     expect(urls.filter((u) => u.includes('before='))).toHaveLength(0);
   });
 });
+
+// ── DMCallRosterBar & soft-presence REST hydration (Task 5) ───────────────────
+
+describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () => {
+  const makeGroupConv = (overrides: Partial<DMConversation> = {}): DMConversation =>
+    makeConversation({
+      id: 'grp-1',
+      isGroup: true,
+      name: 'Squad',
+      participants: [
+        { userId: 'user-1', username: 'me', displayName: 'Me', status: 'online' },
+        { userId: 'user-2', username: 'alice', displayName: 'Alice', status: 'online' },
+        { userId: 'user-3', username: 'bob', displayName: 'Bob', status: 'online' },
+        { userId: 'user-4', username: 'carol', displayName: 'Carol', status: 'online' },
+        { userId: 'user-5', username: 'dan', displayName: 'Dan', status: 'online' },
+        { userId: 'user-6', username: 'erin', displayName: 'Erin', status: 'online' },
+        { userId: 'user-7', username: 'frank', displayName: 'Frank', status: 'online' },
+        { userId: 'user-8', username: 'grace', displayName: 'Grace', status: 'online' },
+      ],
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+    mockGetPins.mockReset();
+    mockGetPins.mockResolvedValue([]);
+    mockApiFetch.mockReset();
+    mockApiFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ messages: [] }),
+    });
+    useUserStore.setState({ user: mockUser });
+    useChatStore.setState({
+      messagesByChannel: new Map(),
+      isConnected: true,
+      addMessage: vi.fn(),
+      updateMessageStatus: vi.fn(),
+      updateMessage: vi.fn(),
+      deleteMessage: vi.fn(),
+    });
+  });
+
+  it('renders DMCallRosterBar directly beneath .dm-chat-header with 24px avatars, disconnect chip, and live count', () => {
+    useDMStore.setState({ conversations: [makeGroupConv()] });
+    useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
+    useVoiceStore.getState().seedActiveDMCall('grp-1', ['user-2', 'user-3'], 8, {
+      isGroup: true,
+      participants: [
+        {
+          userId: 'user-2',
+          username: 'alice',
+          displayName: 'Alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'connected',
+        },
+        {
+          userId: 'user-3',
+          username: 'bob',
+          displayName: 'Bob',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T21:00:00Z',
+          disconnectExpiresAt: '2026-12-10T21:01:00Z',
+        },
+      ],
+    });
+
+    const { container } = render(<DMChatArea selectedThreadId="grp-1" />);
+
+    const header = container.querySelector('.dm-chat-header');
+    const rosterBar = container.querySelector('.dm-call-roster-bar') as HTMLElement;
+    expect(header).toBeInTheDocument();
+    expect(rosterBar).toBeInTheDocument();
+    expect(header?.nextElementSibling).toBe(rosterBar);
+    expect(rosterBar).not.toHaveAttribute('aria-live');
+    expect(within(rosterBar).getByText('2 in call · 1 disconnected')).toBeInTheDocument();
+
+    expect(
+      rosterBar.querySelectorAll('.voice-disconnect-avatar[data-size="24"]')
+    ).toHaveLength(2);
+    expect(
+      rosterBar.querySelector('.voice-disconnect-avatar[data-size="24"][data-disconnected="true"]')
+    ).toBeInTheDocument();
+    expect(rosterBar.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+
+    const aliceChip = within(rosterBar).getByRole('button', { name: 'Alice' });
+    fireEvent.click(aliceChip);
+    expect(screen.getByText('@alice')).toBeInTheDocument();
+  });
+
+  it('caps DMCallRosterBar at 5 chips and expands via +N toggle when more than 5 participants are in call', () => {
+    useDMStore.setState({ conversations: [makeGroupConv()] });
+    useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
+    useVoiceStore
+      .getState()
+      .seedActiveDMCall(
+        'grp-1',
+        ['user-2', 'user-3', 'user-4', 'user-5', 'user-6', 'user-7', 'user-8'],
+        8,
+        { isGroup: true }
+      );
+
+    const { container } = render(<DMChatArea selectedThreadId="grp-1" />);
+    const rosterBar = container.querySelector('.dm-call-roster-bar') as HTMLElement;
+    expect(rosterBar).toBeInTheDocument();
+    expect(within(rosterBar).getByText('7 in call')).toBeInTheDocument();
+    expect(rosterBar.querySelectorAll('.dm-call-roster-bar__chip')).toHaveLength(5);
+
+    const expandBtn = within(rosterBar).getByRole('button', { name: '+2' });
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(expandBtn);
+    expect(rosterBar.querySelectorAll('.dm-call-roster-bar__chip')).toHaveLength(7);
+    expect(within(rosterBar).getByRole('button', { name: 'Show less' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+  });
+
+  it('preserves connection_state, disconnected_at, and disconnect_expires_at from the open-time REST probe', async () => {
+    useDMStore.setState({ conversations: [makeConversation()] });
+    mockApiFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/voice/participants')) {
+        return {
+          ok: true,
+          json: async () => ({
+            participants: [
+              {
+                user_id: 'user-2',
+                username: 'alice',
+                display_name: 'Alice',
+                avatar_url: '/api/v1/media/avatars/user-2.png',
+                is_muted: false,
+                is_deafened: false,
+                server_muted: false,
+                server_deafened: false,
+                connection_state: 'soft_disconnected',
+                disconnected_at: '2026-12-10T21:00:00Z',
+                disconnect_expires_at: '2026-12-10T21:01:00Z',
+                event_ts_us: 1796936400000000,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ messages: [] }) };
+    });
+
+    const { container } = render(<DMChatArea selectedThreadId="conv-1" />);
+
+    await waitFor(() => {
+      const entry = useVoiceStore.getState().activeDMCalls['conv-1'];
+      expect(entry?.participants['user-2']).toMatchObject({
+        userId: 'user-2',
+        username: 'alice',
+        displayName: 'Alice',
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T21:00:00Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00Z',
+      });
+    });
+
+    const rosterBar = container.querySelector('.dm-call-roster-bar') as HTMLElement;
+    expect(rosterBar).toBeInTheDocument();
+    expect(within(rosterBar).getByText('1 in call · 1 disconnected')).toBeInTheDocument();
+    expect(
+      rosterBar.querySelector('.voice-disconnect-avatar[data-size="24"][data-disconnected="true"]')
+    ).toBeInTheDocument();
+  });
+
+  it('skips the open-time REST probe when hasVoiceRosterSnapshot already hydrated activeDMCalls', async () => {
+    useDMStore.setState({ conversations: [makeConversation()] });
+    useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
+    useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
+      isGroup: false,
+      participants: [
+        {
+          userId: 'user-2',
+          username: 'alice',
+          displayName: 'Alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T21:00:00Z',
+          disconnectExpiresAt: '2026-12-10T21:01:00Z',
+        },
+      ],
+    });
+
+    render(<DMChatArea selectedThreadId="conv-1" />);
+    await act(async () => {});
+
+    const participantProbeCalls = mockApiFetch.mock.calls.filter(([url]) =>
+      String(url).includes('/voice/participants')
+    );
+    expect(participantProbeCalls).toHaveLength(0);
+    expect(useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState).toBe(
+      'soft_disconnected'
+    );
+  });
+});

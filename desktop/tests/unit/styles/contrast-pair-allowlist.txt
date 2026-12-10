@@ -56,7 +56,6 @@ src/renderer/components/DirectMessages/DirectMessages.css	.conversation-unread-b
 src/renderer/components/DirectMessages/DirectMessages.css	.create-group-add-btn:hover:not(:disabled)	2.46
 src/renderer/components/DirectMessages/DirectMessages.css	.create-group-btn:hover	2.46
 src/renderer/components/DirectMessages/DirectMessages.css	.create-group-create-btn	2.46
-src/renderer/components/DirectMessages/DirectMessages.css	.dm-chat-header-join-call-btn	1.14
 src/renderer/components/DirectMessages/DirectMessages.css	.friend-category-drag-handle[aria-pressed='true']	2.19
 src/renderer/components/DirectMessages/DirectMessages.css	.friend-request-accept:hover:not(:disabled)	3.04
 src/renderer/components/DirectMessages/DirectMessages.css	.friend-request-decline:hover:not(:disabled)	3.23

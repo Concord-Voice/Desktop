@@ -234,12 +234,11 @@
   align-items: center;
 }
 
-/* In-call indicator (#1209 F5 + #1219 R6). The base class styles the 1:1 🔊
-   badge; the `.group` modifier styles the multi-participant "N of M in call"
-   tally as a small, muted, theme-aware pill. */
+/* In-call indicator (#1209 F5 + #1219 R6 + voice roster v2). */
 .conversation-in-call-badge {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  gap: calc(4px * var(--sp, 1));
   flex-shrink: 0;
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
@@ -252,6 +251,67 @@
   color: var(--text-secondary);
   white-space: nowrap;
   font-weight: 600;
+}
+
+.conversation-in-call-badge--disconnected {
+  color: var(--text-warning-strong);
+}
+
+.conversation-in-call-badge.group.conversation-in-call-badge--disconnected {
+  color: var(--text-warning-strong);
+}
+
+.conversation-row-group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.conversation-call-participants {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--sp, 1));
+  padding: 0 calc(8px * var(--sp, 1)) calc(4px * var(--sp, 1)) calc(28px * var(--sp, 1));
+}
+
+.conversation-call-participant {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--sp, 1));
+  padding: calc(3px * var(--sp, 1)) calc(6px * var(--sp, 1));
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  width: 100%;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.conversation-call-participant:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.conversation-call-participant:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: -2px;
+}
+
+.conversation-call-participant__avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.conversation-call-participant__name {
+  min-width: 0;
+  flex: 1;
 }
 
 /* Empty state */
@@ -323,6 +383,102 @@
 .dm-chat-header-status {
   font-size: calc(12px * var(--font-scale, 1));
   color: var(--text-secondary);
+}
+
+/* Live DM call participant roster bar beneath .dm-chat-header */
+.dm-call-roster-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--sp, 1));
+  padding: calc(6px * var(--sp, 1)) calc(16px * var(--sp, 1));
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.dm-call-roster-bar__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--sp, 1));
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.dm-call-roster-bar__icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.dm-call-roster-bar__icon--disconnected {
+  color: var(--text-warning-strong);
+}
+
+.dm-call-roster-bar__chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--sp, 1));
+  min-width: 0;
+}
+
+.dm-call-roster-bar__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--sp, 1));
+  max-width: 180px;
+  padding: calc(2px * var(--sp, 1)) calc(8px * var(--sp, 1)) calc(2px * var(--sp, 1))
+    calc(3px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.dm-call-roster-bar__chip:hover {
+  background: var(--bg-primary);
+}
+
+.dm-call-roster-bar__chip:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.dm-call-roster-bar__avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.dm-call-roster-bar__overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 calc(8px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.dm-call-roster-bar__overflow:hover {
+  background: var(--bg-primary);
+}
+
+.dm-call-roster-bar__overflow:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
 }
 
 /* DM chat placeholder body */
@@ -849,6 +1005,29 @@
   border-radius: 50%;
   background: var(--bg-secondary);
   color: var(--text-secondary);
+}
+
+.conversation-compact-call-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.conversation-compact-call-badge--disconnected {
+  background: var(--bg-secondary);
+  color: var(--text-warning-strong);
+  border: 1px dashed var(--text-warning-strong);
 }
 
 /* ─── Add Friend Modal ──────────────────────────────────────────────── */
@@ -1701,19 +1880,19 @@
   color: var(--text-primary);
 }
 
-/* Join voice call header affordance (#1219 R5). Accent-styled pill so an
-   active group call the user isn't in reads as an invitation, not a passive
-   icon. Theme-aware via CSS custom properties. */
+/* Join voice call header affordance (#1219 R5). Brand-filled pill so an
+   active call the user isn't in reads as an invitation, not a passive
+   icon. Theme-aware via verified CSS custom properties. */
 .dm-chat-header-join-call-btn {
   display: flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 12px;
-  background: var(--accent, var(--bg-tertiary));
+  background: var(--brand-fill);
   border: none;
   border-radius: 16px;
-  color: var(--text-on-accent, #fff);
+  color: var(--on-brand);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -1725,6 +1904,11 @@
 
 .dm-chat-header-join-call-btn:hover {
   opacity: 0.85;
+}
+
+.dm-chat-header-join-call-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
 }
 
 /* #87: waiting on the capture prompt. Focusable (aria-disabled), so no native :disabled. */

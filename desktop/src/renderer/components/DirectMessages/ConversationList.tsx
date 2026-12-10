@@ -1,5 +1,14 @@
 import { useState, useEffect, useRef, useCallback, useId, useSyncExternalStore } from 'react';
-import { MessageSquare, Users, BookOpen, MessagesSquare, PenLine, Search } from 'lucide-react';
+import {
+  MessageSquare,
+  Users,
+  BookOpen,
+  MessagesSquare,
+  PenLine,
+  Search,
+  Volume2,
+  WifiOff,
+} from 'lucide-react';
 import {
   useDMStore,
   type DMConversation,
@@ -14,6 +23,7 @@ import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useFriendStore, type Friend } from '../../stores/chat/friendStore';
+import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../../services/e2ee/e2eeErrors';
 import { subscribeSearchScopeInvalidations } from '../../services/messaging/searchService';
@@ -44,6 +54,13 @@ import Modal from '../ui/Modal';
 import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { AttributedPopover } from '../Layout/AttributedPopover';
+import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
+import {
+  resolveDMCallParticipants,
+  toProfileCardMember,
+  type ResolvedDMCallParticipant,
+} from './dmCallRoster';
 import './DirectMessages.css';
 
 interface ConversationListProps {
@@ -314,8 +331,6 @@ interface ConversationItemProps {
   friends: Friend[];
   muted: boolean;
   hasDraft: boolean;
-  activeCallParticipantIds?: string[];
-  isInOwnCall: boolean;
   decryptedPreview?: DecryptedPreview;
   selected: boolean;
   onSelectThread: (id: string) => void;
@@ -323,6 +338,10 @@ interface ConversationItemProps {
     conversation: DMConversation;
     position: { x: number; y: number };
   }) => void;
+  onParticipantClick: (
+    event: React.MouseEvent<HTMLButtonElement>,
+    participant: ResolvedDMCallParticipant
+  ) => void;
 }
 
 interface ConversationItemViewProps {
@@ -335,7 +354,9 @@ interface ConversationItemViewProps {
   hasDraft: boolean;
   boundedUnread: string | number;
   callLabel: string | null;
-  activeCallParticipantIds?: string[];
+  callParticipantCount: number;
+  disconnectedCount: number;
+  allDisconnected: boolean;
   selected: boolean;
   onSelect: () => void;
   onContextMenu: (event: React.MouseEvent) => void;
@@ -343,11 +364,17 @@ interface ConversationItemViewProps {
 
 function getConversationCallLabel(
   conv: DMConversation,
-  activeCallParticipantIds: string[] | undefined,
+  participantCount: number,
+  disconnectedCount: number,
   isInOwnCall: boolean
 ): string | null {
-  if (conv.isGroup && activeCallParticipantIds) {
-    return `${activeCallParticipantIds.length} of ${conv.participants.length} in call`;
+  if (conv.isGroup && participantCount > 0) {
+    const base = `${participantCount} of ${conv.participants.length} in call`;
+    return disconnectedCount > 0 ? `${base}, ${disconnectedCount} disconnected` : base;
+  }
+  if (participantCount > 0) {
+    const base = `${participantCount} in call`;
+    return disconnectedCount > 0 ? `${base}, ${disconnectedCount} disconnected` : base;
   }
   if (isInOwnCall) return 'In voice call';
   return null;
@@ -485,6 +512,7 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
   hasDraft,
   boundedUnread,
   callLabel,
+  disconnectedCount,
   selected,
   onSelect,
   onContextMenu,
@@ -497,6 +525,8 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
   ]
     .filter(Boolean)
     .join(', ');
+  const hasCallIndicator = callLabel !== null;
+  const hasDisconnected = disconnectedCount > 0;
 
   return (
     <button
@@ -504,12 +534,25 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
       className={`conversation-item conversation-item--compact${selected ? ' active' : ''}${showUnread ? ' unread' : ''}`}
       data-conversation-id={conv.id}
       aria-label={ariaLabel}
-      title={name}
+      title={callLabel ? `${name} — ${callLabel}` : name}
       onClick={onSelect}
       onContextMenu={onContextMenu}
     >
       <ConversationAvatar conv={conv} currentUserId={currentUserId} other={other} status={status} />
       {hasDraft && <PenLine className="conversation-compact-draft" size={12} aria-hidden="true" />}
+      {hasCallIndicator && (
+        <span
+          className={`conversation-compact-call-badge${hasDisconnected ? ' conversation-compact-call-badge--disconnected' : ''}`}
+          data-disconnected={hasDisconnected ? 'true' : undefined}
+          aria-hidden="true"
+        >
+          {hasDisconnected ? (
+            <WifiOff size={10} aria-hidden="true" />
+          ) : (
+            <Volume2 size={10} aria-hidden="true" />
+          )}
+        </span>
+      )}
       {showUnread && (
         <span className="conversation-unread-badge" aria-hidden="true">
           {boundedUnread}
@@ -520,26 +563,94 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
 };
 
 const ConversationCallBadge: React.FC<
-  Pick<ConversationItemViewProps, 'conv' | 'activeCallParticipantIds' | 'callLabel'>
-> = ({ conv, activeCallParticipantIds, callLabel }) => {
-  if (conv.isGroup && activeCallParticipantIds) {
+  Pick<
+    ConversationItemViewProps,
+    'conv' | 'callParticipantCount' | 'callLabel' | 'allDisconnected'
+  >
+> = ({ conv, callParticipantCount, callLabel, allDisconnected }) => {
+  const badgeClasses = [
+    'conversation-in-call-badge',
+    conv.isGroup && callParticipantCount > 0 ? 'group' : '',
+    allDisconnected ? 'conversation-in-call-badge--disconnected' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const icon = allDisconnected ? (
+    <WifiOff size={12} aria-hidden="true" />
+  ) : (
+    <Volume2 size={12} aria-hidden="true" />
+  );
+
+  if (conv.isGroup && callParticipantCount > 0) {
     return (
       <span
-        className="conversation-in-call-badge group"
+        className={badgeClasses}
         title={callLabel ?? undefined}
         aria-label={callLabel ?? undefined}
       >
-        {activeCallParticipantIds.length} of {conv.participants.length} in call
+        {icon}
+        {callParticipantCount} of {conv.participants.length} in call
       </span>
     );
   }
   if (!callLabel) return null;
   return (
-    <span className="conversation-in-call-badge" title={callLabel} aria-label={callLabel}>
-      🔊
+    <span className={badgeClasses} title={callLabel} aria-label={callLabel}>
+      {icon}
     </span>
   );
 };
+
+interface ConversationCallParticipantsProps {
+  conversationId: string;
+  participants: ResolvedDMCallParticipant[];
+  currentUserId: string;
+  onParticipantClick: (
+    event: React.MouseEvent<HTMLButtonElement>,
+    participant: ResolvedDMCallParticipant
+  ) => void;
+}
+
+const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> = ({
+  conversationId,
+  participants,
+  currentUserId,
+  onParticipantClick,
+}) => (
+  <div className="conversation-call-participants" data-conversation-id={conversationId}>
+    {participants.map((p) => {
+      const tooltip = p.isDisconnected
+        ? `${p.displayName} — Disconnected — waiting to reconnect…`
+        : undefined;
+      return (
+        <button
+          key={p.userId}
+          type="button"
+          className={`conversation-call-participant${p.isDisconnected ? ' conversation-call-participant--disconnected' : ''}`}
+          title={tooltip}
+          onClick={(event) => onParticipantClick(event, p)}
+        >
+          <span className="conversation-call-participant__avatar" aria-hidden="true">
+            <VoiceDisconnectAvatar
+              size={18}
+              avatarUrl={p.avatarUrl}
+              displayName={p.displayName}
+              userColors={resolveUserAccentColors(p.colorScheme)}
+              disconnected={p.isDisconnected}
+            />
+          </span>
+          <VoiceDisconnectNameChip
+            displayName={p.displayName}
+            disconnected={p.isDisconnected}
+            isLocal={p.userId === currentUserId}
+            compact
+            className="conversation-call-participant__name"
+          />
+        </button>
+      );
+    })}
+  </div>
+);
 
 interface StandardConversationItemProps extends ConversationItemViewProps {
   preview: PreviewParts;
@@ -556,7 +667,8 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
   hasDraft,
   boundedUnread,
   callLabel,
-  activeCallParticipantIds,
+  callParticipantCount,
+  allDisconnected,
   selected,
   preview,
   lastTime,
@@ -606,12 +718,11 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
             {preview.body}
           </span>
           <div className="conversation-badges">
-            {/* Group conversations surface joinable calls even when the local user has not joined;
-                1:1 conversations keep the local in-call indicator. */}
             <ConversationCallBadge
               conv={conv}
-              activeCallParticipantIds={activeCallParticipantIds}
+              callParticipantCount={callParticipantCount}
               callLabel={callLabel}
+              allDisconnected={allDisconnected}
             />
             {hasDraft && (
               <span className="conversation-draft-indicator" title="Draft message">
@@ -633,13 +744,23 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   friends,
   muted,
   hasDraft,
-  activeCallParticipantIds,
-  isInOwnCall,
   decryptedPreview,
   selected,
   onSelectThread,
   onOpenContextMenu,
+  onParticipantClick,
 }) => {
+  // Per-row selective subscriptions so unrelated conversation rows do not
+  // re-render when another thread's call roster changes.
+  const activeCall = useVoiceStore((s) => s.activeDMCalls[conv.id]);
+  const isInOwnCall = useVoiceStore(
+    (s) => s.callState.kind === 'in-call' && s.isDMCall && s.dmConversationId === conv.id
+  );
+  const callParticipants = conv.isPersonal ? [] : resolveDMCallParticipants(conv, activeCall);
+  const callParticipantCount = callParticipants.length;
+  const disconnectedCount = callParticipants.filter((p) => p.isDisconnected).length;
+  const allDisconnected = callParticipantCount > 0 && disconnectedCount === callParticipantCount;
+
   const name = getConversationName(conv, currentUserId);
   const other = conv.isGroup
     ? undefined
@@ -650,7 +771,12 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   const status = friendStatus ?? other?.status ?? 'offline';
   const showUnread = conv.unreadCount > 0 && !muted;
   const boundedUnread = conv.unreadCount > 99 ? '99+' : conv.unreadCount;
-  const callLabel = getConversationCallLabel(conv, activeCallParticipantIds, isInOwnCall);
+  const callLabel = getConversationCallLabel(
+    conv,
+    callParticipantCount,
+    disconnectedCount,
+    isInOwnCall
+  );
   const onSelect = () => onSelectThread(conv.id);
   const onContextMenu = (event: React.MouseEvent) => {
     event.preventDefault();
@@ -679,7 +805,9 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
     hasDraft,
     boundedUnread,
     callLabel,
-    activeCallParticipantIds,
+    callParticipantCount,
+    disconnectedCount,
+    allDisconnected,
     selected,
     onSelect,
     onContextMenu,
@@ -687,11 +815,21 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
 
   if (compact) return <CompactConversationItem {...sharedProps} />;
   return (
-    <StandardConversationItem
-      {...sharedProps}
-      preview={getConversationPreview(conv, currentUserId, decryptedPreview)}
-      lastTime={conv.lastMessage?.createdAt || conv.createdAt}
-    />
+    <div className="conversation-row-group">
+      <StandardConversationItem
+        {...sharedProps}
+        preview={getConversationPreview(conv, currentUserId, decryptedPreview)}
+        lastTime={conv.lastMessage?.createdAt || conv.createdAt}
+      />
+      {callParticipants.length > 0 && (
+        <ConversationCallParticipants
+          conversationId={conv.id}
+          participants={callParticipants}
+          currentUserId={currentUserId}
+          onParticipantClick={onParticipantClick}
+        />
+      )}
+    </div>
   );
 };
 
@@ -791,19 +929,32 @@ const ConversationList: React.FC<ConversationListProps> = ({
     setExpirationTarget(null);
   }, [authGeneration, selectedThreadId]);
 
-  // In-call indicator (#1209 plan task F5): returns the convId IF the
-  // local user is currently in a DM voice call, else null. The selector
-  // returns a string|null so the comparison `inCallForThisConv === conv.id`
-  // re-renders only the matching list item when state transitions. Used for
-  // the 1:1 🔊 badge.
-  const inCallForThisConv = useVoiceStore((s) =>
-    s.callState.kind === 'in-call' && s.isDMCall ? s.dmConversationId : null
+  const [callParticipantCard, setCallParticipantCard] = useState<{
+    member: ProfileCardMember;
+    status?: PresenceStatus;
+    position: { x: number; y: number };
+  } | null>(null);
+
+  useEffect(() => {
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- close an open profile popover when the auth owner changes
+    setCallParticipantCard(null);
+  }, [authGeneration]);
+
+  const handleCallParticipantClick = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>, participant: ResolvedDMCallParticipant) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setCallParticipantCard({
+        member: toProfileCardMember(participant),
+        status: participant.status,
+        position: {
+          x: event.clientX > 0 ? event.clientX : rect.right,
+          y: event.clientY > 0 ? event.clientY : rect.top,
+        },
+      });
+    },
+    []
   );
-  // Multi-participant in-call rosters (#1219 R6). Unlike `inCallForThisConv`
-  // (which only fires when the LOCAL user is in the call), this surfaces the
-  // "N of M in call" indicator for any group call — including ones the user
-  // has not joined — so the list advertises joinable calls.
-  const activeDMCalls = useVoiceStore((s) => s.activeDMCalls);
+
   const drafts = useDraftMessageStore((s) => s.drafts);
 
   // Tri-state cache of decrypted last message previews (conversationId → entry).
@@ -1153,12 +1304,11 @@ const ConversationList: React.FC<ConversationListProps> = ({
               friends={friends}
               muted={isEntryCurrentlyMuted(mutedDMs.get(conv.id))}
               hasDraft={Boolean(drafts[conv.id])}
-              activeCallParticipantIds={activeDMCalls[conv.id]?.participantIds}
-              isInOwnCall={inCallForThisConv === conv.id}
               decryptedPreview={decryptedPreviews[conv.id]}
               selected={selectedThreadId === conv.id}
               onSelectThread={onSelectThread}
               onOpenContextMenu={setContextMenu}
+              onParticipantClick={handleCallParticipantClick}
             />
           ))}
       <CreateGroupModal isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} />
@@ -1284,6 +1434,14 @@ const ConversationList: React.FC<ConversationListProps> = ({
             />
           );
         })()}
+      {callParticipantCard && (
+        <MemberProfileCard
+          member={callParticipantCard.member}
+          status={callParticipantCard.status}
+          position={callParticipantCard.position}
+          onClose={() => setCallParticipantCard(null)}
+        />
+      )}
     </div>
   );
 };

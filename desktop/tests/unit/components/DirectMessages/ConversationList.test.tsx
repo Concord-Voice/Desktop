@@ -2376,7 +2376,7 @@ describe('ConversationList', () => {
       expect(screen.queryByText(/in call/)).not.toBeInTheDocument();
     });
 
-    it('keeps the 1:1 🔊 badge when locally in a 1:1 call', () => {
+    it('renders lucide Volume2 icon (not raw emoji) on 1:1 badge when locally in a 1:1 call', () => {
       useDMStore.setState({
         conversations: [makeConversation()],
         fetchConversations: vi.fn().mockResolvedValue(undefined),
@@ -2388,7 +2388,8 @@ describe('ConversationList', () => {
       );
       const badge = container.querySelector('.conversation-in-call-badge');
       expect(badge).toBeInTheDocument();
-      expect(badge?.textContent).toBe('🔊');
+      expect(badge?.textContent).not.toContain('🔊');
+      expect(badge?.querySelector('svg')).toBeInTheDocument();
     });
 
     it('shows "N of M in call" even on a group call I AM in (group always shows roster)', () => {
@@ -2401,6 +2402,184 @@ describe('ConversationList', () => {
       useVoiceStore.getState().setCallState({ kind: 'in-call' });
       render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
       expect(screen.getByText('2 of 5 in call')).toBeInTheDocument();
+    });
+
+    it('renders inline call participants for a 1:1 DM immediately with disconnect overlay and zero nested buttons', () => {
+      useDMStore.setState({
+        conversations: [makeConversation()],
+        fetchConversations: vi.fn().mockResolvedValue(undefined),
+      });
+      useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
+        isGroup: false,
+        participants: [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            avatarUrl: '/api/v1/media/avatars/user-2.png',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T21:00:00Z',
+            disconnectExpiresAt: '2026-12-10T21:01:00Z',
+          },
+        ],
+      });
+
+      const { container } = render(
+        <ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />
+      );
+
+      const rowGroup = container.querySelector('.conversation-row-group');
+      expect(rowGroup).toBeInTheDocument();
+      const callRoster = container.querySelector('.conversation-call-participants');
+      expect(callRoster).toBeInTheDocument();
+      expect(callRoster?.closest('button')).toBeNull();
+      // Verify zero nested <button> elements anywhere in the row group
+      rowGroup?.querySelectorAll('button').forEach((btn) => {
+        expect(btn.querySelector('button')).toBeNull();
+      });
+
+      const participantBtn = within(callRoster as HTMLElement).getByRole('button', {
+        name: /Alice.*disconnected/i,
+      });
+      expect(participantBtn).toHaveAttribute(
+        'title',
+        'Alice — Disconnected — waiting to reconnect…'
+      );
+      expect(
+        participantBtn.querySelector('.voice-disconnect-avatar[data-size="18"][data-disconnected="true"]')
+      ).toBeInTheDocument();
+      expect(participantBtn.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+
+      // Badge switches to WifiOff disconnected style when all participants are soft-disconnected
+      const badge = container.querySelector('.conversation-in-call-badge');
+      expect(badge).toHaveClass('conversation-in-call-badge--disconnected');
+      expect(badge?.textContent).not.toContain('🔊');
+      expect(badge?.querySelector('svg')).toBeInTheDocument();
+    });
+
+    it('renders inline call participants for a Group DM with fallback metadata and opens MemberProfileCard on click', () => {
+      useDMStore.setState({
+        conversations: [groupConv],
+        fetchConversations: vi.fn().mockResolvedValue(undefined),
+      });
+      useVoiceStore.getState().seedActiveDMCall('grp-1', ['user-2', 'user-3', 'user-unknown'], 5, {
+        isGroup: true,
+        participants: [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+          },
+          {
+            userId: 'user-3',
+            username: 'bob',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T21:00:00Z',
+            disconnectExpiresAt: '2026-12-10T21:01:00Z',
+          },
+        ],
+      });
+
+      const { container } = render(
+        <ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />
+      );
+
+      const callRoster = container.querySelector('.conversation-call-participants') as HTMLElement;
+      expect(callRoster).toBeInTheDocument();
+
+      const aliceBtn = within(callRoster).getByRole('button', { name: 'Alice' });
+      const bobBtn = within(callRoster).getByRole('button', { name: /Bob.*disconnected/i });
+      const unknownBtn = within(callRoster).getByRole('button', { name: 'Unknown' });
+      expect(aliceBtn).toBeInTheDocument();
+      expect(bobBtn).toHaveAttribute('title', 'Bob — Disconnected — waiting to reconnect…');
+      expect(unknownBtn).toBeInTheDocument();
+
+      fireEvent.click(aliceBtn);
+      expect(mockOnSelectThread).not.toHaveBeenCalled();
+      expect(screen.getByText('@alice')).toBeInTheDocument();
+    });
+
+    it('renders disconnect-aware call indicator badge and aria-label in compact mode', () => {
+      useDMStore.setState({
+        conversations: [makeConversation(), groupConv],
+        fetchConversations: vi.fn().mockResolvedValue(undefined),
+      });
+      useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
+        isGroup: false,
+        participants: [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+          },
+        ],
+      });
+      useVoiceStore.getState().seedActiveDMCall('grp-1', ['user-2', 'user-3'], 5, {
+        isGroup: true,
+        participants: [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+          },
+          {
+            userId: 'user-3',
+            username: 'bob',
+            displayName: 'Bob',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T21:00:00Z',
+            disconnectExpiresAt: '2026-12-10T21:01:00Z',
+          },
+        ],
+      });
+
+      render(
+        <ConversationList compact selectedThreadId={null} onSelectThread={mockOnSelectThread} />
+      );
+
+      const dmRow = screen.getByRole('button', { name: 'Alice, 1 in call' });
+      expect(dmRow).toBeInTheDocument();
+      const dmBadge = dmRow.querySelector('.conversation-compact-call-badge');
+      expect(dmBadge).toBeInTheDocument();
+      expect(dmBadge).not.toHaveClass('conversation-compact-call-badge--disconnected');
+      expect(dmBadge?.querySelector('svg')).toBeInTheDocument();
+
+      const groupRow = screen.getByRole('button', {
+        name: 'Squad, 2 of 5 in call, 1 disconnected',
+      });
+      expect(groupRow).toBeInTheDocument();
+      const groupBadge = groupRow.querySelector(
+        '.conversation-compact-call-badge.conversation-compact-call-badge--disconnected'
+      );
+      expect(groupBadge).toBeInTheDocument();
+      expect(groupBadge?.querySelector('svg')).toBeInTheDocument();
     });
   });
 
