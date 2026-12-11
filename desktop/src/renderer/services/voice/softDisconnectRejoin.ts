@@ -30,24 +30,36 @@ function promptDisplayName(prompt: SoftDisconnectPromptState): string {
   return prompt.isGroup ? 'Group voice call' : 'Direct message call';
 }
 
-function isAccessDeniedError(err: unknown): boolean {
-  if (typeof err === 'object' && err !== null) {
-    const withStatus = err as { status?: unknown; statusCode?: unknown };
-    if (withStatus.status === 403 || withStatus.statusCode === 403) {
-      return true;
-    }
+function formatMicrophoneErrorMessage(name: string, err: unknown): string | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const info = err as { code?: unknown; name?: unknown; captureErrorName?: unknown };
+  const isMicPermissionDenied =
+    info.name === 'NotAllowedError' ||
+    info.name === 'SecurityError' ||
+    (info.code === 'microphone_capture_failed' &&
+      (info.captureErrorName === 'NotAllowedError' || info.captureErrorName === 'SecurityError'));
+  if (isMicPermissionDenied) {
+    return `Couldn't rejoin ${name} — microphone permission was denied.`;
   }
-  if (err instanceof Error) {
-    const msg = err.message.toLowerCase();
-    return (
-      msg.includes('403') ||
-      msg.includes('forbidden') ||
-      msg.includes('not allowed') ||
-      msg.includes('access denied') ||
-      msg.includes('permission')
-    );
+  const isMicUnavailable =
+    info.code === 'microphone_capture_failed' ||
+    info.code === 'microphone_processing_failed' ||
+    info.name === 'CaptureLeaseError';
+  if (isMicUnavailable) {
+    return `Couldn't rejoin ${name} — microphone access is unavailable.`;
   }
-  return false;
+  return null;
+}
+
+function isChannelAccessDeniedError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const withStatus = err as { status?: unknown; statusCode?: unknown };
+  return (
+    withStatus.status === 403 ||
+    withStatus.statusCode === 403 ||
+    withStatus.status === 404 ||
+    withStatus.statusCode === 404
+  );
 }
 
 /**
@@ -103,7 +115,9 @@ function isRejoinFenceStale(
 
 function formatRejoinErrorMessage(prompt: SoftDisconnectPromptState, err: unknown): string {
   const name = promptDisplayName(prompt);
-  return isAccessDeniedError(err)
+  const micMessage = formatMicrophoneErrorMessage(name, err);
+  if (micMessage) return micMessage;
+  return isChannelAccessDeniedError(err)
     ? `Couldn't rejoin ${name} — access is no longer available.`
     : "Couldn't rejoin — connection lost.";
 }
@@ -171,7 +185,6 @@ export async function dismissSoftDisconnectSlot(): Promise<void> {
   }
 
   useVoiceStore.getState().clearSoftDisconnectPrompt();
-  releaseAbandonedRejoinLease();
 
   await dismissSoftPresence(
     prompt.scope === 'server_channel'

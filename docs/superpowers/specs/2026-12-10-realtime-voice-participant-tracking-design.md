@@ -248,7 +248,9 @@ Checked against `.claude/repo-config.json` `hooks.protected_patterns` in both ta
 | `Self-Hosted` | `services/control-plane/internal/rbac/voice_visibility.go` | Create | `"/rbac/"` | Adds two read-only batched visibility helpers (`FilterVisibleChannelIDsForUser`, `FilterVisibleUsersForChannelsFresh`) reusing existing `PermViewVoiceChannels` RBAC/SBAC SQL predicates verbatim. Zero permission-bit, hierarchy, or cache-invalidation edits. |
 | `Self-Hosted` | `services/control-plane/internal/rbac/voice_visibility_test.go` | Create | `"/rbac/"` | Unit/integration tests for the two batched visibility helpers. |
 | `Self-Hosted` | `services/control-plane/migrations/000215_voice_soft_presence.up.sql` & `.down.sql` | Create | `migrations.dir` *(schema governance)* | Zero-downtime PG 16 nullable columns, CHECK constraints, and partial indexes. |
-| `Desktop` | **None** | N/A | N/A | All Desktop edits live in `desktop/src/renderer/**` and `desktop/tests/**` (no `/crypto`, `/e2ee`, `/auth/`, `/rbac/`, `preload/`, or `main/` changes). |
+| `Desktop` | `desktop/src/renderer/services/e2ee/mediaEncryption.ts` | Modify | `"/e2ee"`, `"mediaEncryption"` | Phase 4 H-2 E2EE remediation: adds `removeDecryptKeysForUser(userId)` to purge cached decrypt keys and ratchet attempts for departed/soft-disconnected peers so epoch rotations and self-healing ratchets cannot carry forward their decrypt chain. |
+| `Desktop` | `desktop/src/renderer/workers/e2eeProtocol.ts` | Modify | `"/e2ee"` | Phase 4 H-2 E2EE remediation: adds `{ type: 'removeDecryptKeys'; userId: string }` worker protocol message. |
+| `Desktop` | `desktop/src/renderer/workers/e2eeWorker.ts` | Modify | `"/e2ee"` | Phase 4 H-2 E2EE remediation: handles `removeDecryptKeys` in the E2EE worker by invoking `removeDecryptKeysForUser` and clearing peer recovery state and pending frame-key requests. |
 
 ---
 

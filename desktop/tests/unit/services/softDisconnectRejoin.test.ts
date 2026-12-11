@@ -263,7 +263,7 @@ describe('executeSoftDisconnectRejoin', () => {
     expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });
 
-  it('sets mode: error with access copy on 403 error and does NOT clear prompt silently', async () => {
+  it('sets mode: error with access copy on HTTP 403 or 404 error and does NOT clear prompt silently', async () => {
     const prompt = makeServerPrompt({ channelName: 'Secret Room' });
     useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
     const forbidden = Object.assign(new Error('Forbidden'), { status: 403 });
@@ -271,11 +271,96 @@ describe('executeSoftDisconnectRejoin', () => {
 
     await executeSoftDisconnectRejoin();
 
-    const updated = useVoiceStore.getState().softDisconnectPrompt;
-    expect(updated).not.toBeNull();
-    expect(updated?.mode).toBe('error');
-    expect(updated?.errorMessage).toBe(
+    const updated403 = useVoiceStore.getState().softDisconnectPrompt;
+    expect(updated403).not.toBeNull();
+    expect(updated403?.mode).toBe('error');
+    expect(updated403?.errorMessage).toBe(
       "Couldn't rejoin Secret Room — access is no longer available."
+    );
+
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    const notFound = Object.assign(new Error('Not Found'), { statusCode: 404 });
+    mockJoinChannel.mockRejectedValueOnce(notFound);
+
+    await executeSoftDisconnectRejoin();
+
+    const updated404 = useVoiceStore.getState().softDisconnectPrompt;
+    expect(updated404?.mode).toBe('error');
+    expect(updated404?.errorMessage).toBe(
+      "Couldn't rejoin Secret Room — access is no longer available."
+    );
+  });
+
+  it('classifies NotAllowedError, microphone_capture_failed, microphone_processing_failed, and CaptureLeaseError as microphone errors, NOT channel access denial (D-2)', async () => {
+    const prompt = makeServerPrompt({ channelName: 'Standup' });
+
+    // 1. Browser DOMException NotAllowedError ("Permission denied")
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    mockJoinChannel.mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError'));
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin Standup — microphone permission was denied."
+    );
+
+    // 2. Tagged microphone_capture_failed with NotAllowedError
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    const micDenied = Object.assign(new Error('NotAllowedError'), {
+      name: 'microphone_capture_failed',
+      code: 'microphone_capture_failed',
+      captureErrorName: 'NotAllowedError',
+    });
+    mockJoinChannel.mockRejectedValueOnce(micDenied);
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin Standup — microphone permission was denied."
+    );
+
+    // 3. Tagged microphone_capture_failed (device unavailable)
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    const micUnavailable = Object.assign(new Error('NotFoundError'), {
+      name: 'microphone_capture_failed',
+      code: 'microphone_capture_failed',
+      captureErrorName: 'NotFoundError',
+    });
+    mockJoinChannel.mockRejectedValueOnce(micUnavailable);
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin Standup — microphone access is unavailable."
+    );
+
+    // 4. Tagged microphone_processing_failed
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    const micProcessing = Object.assign(new Error('Microphone processing failed'), {
+      code: 'microphone_processing_failed',
+    });
+    mockJoinChannel.mockRejectedValueOnce(micProcessing);
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin Standup — microphone access is unavailable."
+    );
+
+    // 5. CaptureLeaseError
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    const leaseErr = Object.assign(
+      new Error('Your microphone is in a call on another connection.'),
+      {
+        name: 'CaptureLeaseError',
+        reason: 'held',
+      }
+    );
+    mockJoinChannel.mockRejectedValueOnce(leaseErr);
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin Standup — microphone access is unavailable."
+    );
+
+    // 6. Adversarial negative case: arbitrary error message mentioning "permission" / "not allowed"
+    // without HTTP 403/404 status must NOT be misclassified as channel access denial.
+    useVoiceStore.getState().setSoftDisconnectPrompt(prompt);
+    mockJoinChannel.mockRejectedValueOnce(new Error('Transport permission negotiation failed'));
+    await executeSoftDisconnectRejoin();
+    expect(useVoiceStore.getState().softDisconnectPrompt?.errorMessage).toBe(
+      "Couldn't rejoin — connection lost."
     );
   });
 

@@ -50,7 +50,8 @@ function getPromptFullLabel(prompt: SoftDisconnectPromptState): string {
 
 function getPromptIdentity(prompt: SoftDisconnectPromptState): string {
   const scopeId = prompt.scope === 'server_channel' ? prompt.channelId : prompt.conversationId;
-  return `${prompt.authGeneration}:${prompt.scope}:${scopeId}`;
+  const phase = prompt.mode === 'expired_notice' ? 'expired_notice' : 'active';
+  return `${prompt.authGeneration}:${prompt.scope}:${scopeId}:${phase}`;
 }
 
 function computeRemainingServerMs(disconnectExpiresAt: string, now: number): number {
@@ -183,7 +184,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
         if (currentRemainingMs <= 0) {
           firedRef.current = true;
           globalThis.clearInterval(timer);
-          useVoiceStore.getState().clearSoftDisconnectPrompt();
+          useVoiceStore.getState().clearSoftDisconnectPrompt({ keepCaptureLease: true });
           releaseAbandonedRejoinLease();
         }
         return;
@@ -241,7 +242,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
   const handleClosePassiveNotice = () => {
     if (firedRef.current) return;
     firedRef.current = true;
-    useVoiceStore.getState().clearSoftDisconnectPrompt();
+    useVoiceStore.getState().clearSoftDisconnectPrompt({ keepCaptureLease: true });
     releaseAbandonedRejoinLease();
   };
 

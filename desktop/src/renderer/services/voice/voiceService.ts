@@ -4642,10 +4642,28 @@ class VoiceService {
   }
 
   /**
-   * Immediately remove local user from voice rosters and advance the
-   * monotonic `(event_ts_us, rank)` cursor BEFORE awaiting async cleanup
+   * Advance the local user's existing server cursor rank to `left` without ever
+   * writing client wall-clock time (`Date.now()`) into `voiceEventCursor`.
+   * If a real server cursor exists, advancing rank on that same `tsUs` fences
+   * duplicate/stale `joined` or `soft_disconnected` deltas at `<= existing.tsUs`
+   * while still accepting any newer server `joined` regardless of clock skew.
+   */
+  private advanceOptimisticLeaveCursor(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    scopeId: string,
+    localUserId: string
+  ): void {
+    const existing = store.voiceEventCursor[scopeId]?.[localUserId];
+    if (existing) {
+      store.recordVoiceEventCursor(scopeId, localUserId, existing.tsUs, VOICE_EVENT_RANK.left);
+    }
+  }
+
+  /**
+   * Immediately remove local user from voice rosters and advance any existing
+   * server `(event_ts_us, rank)` cursor to `left` BEFORE awaiting async cleanup
    * so rapid join->leave transitions cannot be ghosted back in by a late
-   * in-flight `joined` delta or legacy REST response (Review Focus #1).
+   * in-flight `joined` delta (Review Focus #1).
    */
   private recordOptimisticLocalLeave(
     store: ReturnType<typeof useVoiceStore.getState>,
@@ -4654,17 +4672,16 @@ class VoiceService {
     dmConversationId: string | null,
     localUserId: string
   ): void {
-    const leaveTsUs = Date.now() * 1000;
     if (isDMCall) {
       const scopeId = dmConversationId ?? channelId;
       if (!scopeId) return;
-      store.recordVoiceEventCursor(scopeId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+      this.advanceOptimisticLeaveCursor(store, scopeId, localUserId);
       const existingTotal = store.activeDMCalls[scopeId]?.total ?? 0;
       store.applyDMVoiceState(scopeId, 'left', localUserId, existingTotal);
       return;
     }
     if (!channelId) return;
-    store.recordVoiceEventCursor(channelId, localUserId, leaveTsUs, VOICE_EVENT_RANK.left);
+    this.advanceOptimisticLeaveCursor(store, channelId, localUserId);
     store.removeChannelVoiceMember(channelId, localUserId);
   }
 

@@ -787,7 +787,7 @@ describe('useConnectionRecovery — extended', () => {
       result.current('CONNECTED' as never);
       useVoiceStore.getState().applyVoiceRosterSnapshot(
         {
-          snapshot_ts_us: 999_001,
+          snapshot_ts_us: now * 1000,
           server_channels: {},
           dm_calls: {},
           self_soft_disconnect: {

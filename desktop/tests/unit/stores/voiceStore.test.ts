@@ -1,3 +1,8 @@
+const mockReleaseVoiceJoin = vi.fn();
+vi.mock('@/renderer/services/voice/captureLeaseClient', () => ({
+  releaseVoiceJoinWhenCapturesSettle: (...args: unknown[]) => mockReleaseVoiceJoin(...args),
+}));
+
 import {
   useVoiceStore,
   MAX_TUNED_SCREEN_SHARES,
@@ -10,6 +15,7 @@ import type { VoiceRosterSnapshotPayload } from '@/renderer/types/ws-events';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 beforeEach(() => {
+  mockReleaseVoiceJoin.mockReset();
   resetAllStores();
   useVoiceStore.getState().reset();
   // Clear fields that reset() preserves (device IDs, layout prefs)
@@ -1002,9 +1008,10 @@ describe('voiceStore', () => {
     const bobId = '550e8400-e29b-41d4-a716-446655440002';
 
     const buildSnapshot = (
-      selfSoftDisconnect: VoiceRosterSnapshotPayload['self_soft_disconnect']
+      selfSoftDisconnect: VoiceRosterSnapshotPayload['self_soft_disconnect'],
+      snapshotTsUs = Date.now() * 1000
     ): VoiceRosterSnapshotPayload => ({
-      snapshot_ts_us: 1_796_936_224_123_456,
+      snapshot_ts_us: snapshotTsUs,
       server_channels: {
         [serverChannelId]: {
           server_id: serverId,
@@ -1075,121 +1082,139 @@ describe('voiceStore', () => {
     });
 
     it('applyVoiceRosterSnapshot seeds channelVoiceMembers, activeDMCalls, voiceEventCursor, hasVoiceRosterSnapshot, and countdown prompt', () => {
-      const now = Date.now();
-      const disconnectedAt = new Date(now - 5_000).toISOString();
-      const disconnectExpiresAt = new Date(now + 55_000).toISOString();
+      vi.useFakeTimers();
+      try {
+        const now = new Date('2026-12-10T20:57:04.000Z').getTime();
+        vi.setSystemTime(now);
+        const disconnectedAt = new Date(now - 5_000).toISOString();
+        const disconnectExpiresAt = new Date(now + 55_000).toISOString();
 
-      useVoiceStore.getState().applyVoiceRosterSnapshot(
-        buildSnapshot({
+        useVoiceStore.getState().applyVoiceRosterSnapshot(
+          buildSnapshot(
+            {
+              scope: 'server_channel',
+              server_id: serverId,
+              server_name: 'Ops',
+              channel_id: serverChannelId,
+              channel_name: 'Standup',
+              disconnected_at: disconnectedAt,
+              disconnect_expires_at: disconnectExpiresAt,
+            },
+            now * 1000
+          ),
+          7
+        );
+
+        const state = useVoiceStore.getState();
+        expect(state.hasVoiceRosterSnapshot).toBe(true);
+
+        const chMembers = state.channelVoiceMembers[serverChannelId];
+        expect(chMembers).toHaveLength(2);
+        expect(chMembers?.[0]).toMatchObject({
+          userId: aliceId,
+          username: 'alice',
+          displayName: 'Alice',
+          avatarUrl: '/api/v1/media/avatars/alice',
+          isMuted: true,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
+          eventTsUs: 1_796_936_100_000_000,
+        });
+        expect(chMembers?.[1]).toMatchObject({
+          userId: bobId,
+          username: 'bob',
+          isDeafened: true,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00.000000Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00.000000Z',
+          eventTsUs: 1_796_936_200_000_000,
+        });
+
+        const dmCall = state.activeDMCalls[dmConvId];
+        expect(dmCall).toMatchObject({
+          callId: dmCallId,
+          isGroup: true,
+          participantIds: [aliceId],
+          total: 1,
+        });
+        expect(dmCall?.participants[aliceId]).toMatchObject({
+          userId: aliceId,
+          username: 'alice',
+          connectionState: 'connected',
+        });
+
+        expect(state.voiceEventCursor[serverChannelId]?.[aliceId]).toEqual({
+          tsUs: 1_796_936_100_000_000,
+          rank: VOICE_EVENT_RANK.joined,
+        });
+        expect(state.voiceEventCursor[serverChannelId]?.[bobId]).toEqual({
+          tsUs: 1_796_936_200_000_000,
+          rank: VOICE_EVENT_RANK.soft_disconnected,
+        });
+        expect(state.voiceEventCursor[dmConvId]?.[aliceId]).toEqual({
+          tsUs: 1_796_936_150_000_000,
+          rank: VOICE_EVENT_RANK.joined,
+        });
+
+        expect(state.softDisconnectPrompt).toEqual({
           scope: 'server_channel',
-          server_id: serverId,
-          server_name: 'Ops',
-          channel_id: serverChannelId,
-          channel_name: 'Standup',
-          disconnected_at: disconnectedAt,
-          disconnect_expires_at: disconnectExpiresAt,
-        }),
-        7
-      );
-
-      const state = useVoiceStore.getState();
-      expect(state.hasVoiceRosterSnapshot).toBe(true);
-
-      const chMembers = state.channelVoiceMembers[serverChannelId];
-      expect(chMembers).toHaveLength(2);
-      expect(chMembers?.[0]).toMatchObject({
-        userId: aliceId,
-        username: 'alice',
-        displayName: 'Alice',
-        avatarUrl: '/api/v1/media/avatars/alice',
-        isMuted: true,
-        connectionState: 'connected',
-        disconnectedAt: null,
-        disconnectExpiresAt: null,
-        eventTsUs: 1_796_936_100_000_000,
-      });
-      expect(chMembers?.[1]).toMatchObject({
-        userId: bobId,
-        username: 'bob',
-        isDeafened: true,
-        connectionState: 'soft_disconnected',
-        disconnectedAt: '2026-12-10T20:57:00.000000Z',
-        disconnectExpiresAt: '2026-12-10T20:58:00.000000Z',
-        eventTsUs: 1_796_936_200_000_000,
-      });
-
-      const dmCall = state.activeDMCalls[dmConvId];
-      expect(dmCall).toMatchObject({
-        callId: dmCallId,
-        isGroup: true,
-        participantIds: [aliceId],
-        total: 1,
-      });
-      expect(dmCall?.participants[aliceId]).toMatchObject({
-        userId: aliceId,
-        username: 'alice',
-        connectionState: 'connected',
-      });
-
-      expect(state.voiceEventCursor[serverChannelId]?.[aliceId]).toEqual({
-        tsUs: 1_796_936_100_000_000,
-        rank: VOICE_EVENT_RANK.joined,
-      });
-      expect(state.voiceEventCursor[serverChannelId]?.[bobId]).toEqual({
-        tsUs: 1_796_936_200_000_000,
-        rank: VOICE_EVENT_RANK.soft_disconnected,
-      });
-      expect(state.voiceEventCursor[dmConvId]?.[aliceId]).toEqual({
-        tsUs: 1_796_936_150_000_000,
-        rank: VOICE_EVENT_RANK.joined,
-      });
-
-      expect(state.softDisconnectPrompt).toEqual({
-        scope: 'server_channel',
-        serverId,
-        serverName: 'Ops',
-        channelId: serverChannelId,
-        channelName: 'Standup',
-        disconnectedAt,
-        disconnectExpiresAt,
-        coldStart: true,
-        privacyIntent: null,
-        authGeneration: 7,
-        mode: 'countdown',
-      });
+          serverId,
+          serverName: 'Ops',
+          channelId: serverChannelId,
+          channelName: 'Standup',
+          disconnectedAt,
+          disconnectExpiresAt,
+          coldStart: true,
+          privacyIntent: null,
+          authGeneration: 7,
+          mode: 'countdown',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('applyVoiceRosterSnapshot sets expired_notice mode when < 3s of server grace remains', () => {
-      const now = Date.now();
-      const disconnectedAt = new Date(now - 58_000).toISOString();
-      const disconnectExpiresAt = new Date(now + 2_000).toISOString();
+      vi.useFakeTimers();
+      try {
+        const now = new Date('2026-12-10T20:57:04.000Z').getTime();
+        vi.setSystemTime(now);
+        const disconnectedAt = new Date(now - 58_000).toISOString();
+        const disconnectExpiresAt = new Date(now + 2_000).toISOString();
 
-      useVoiceStore.getState().applyVoiceRosterSnapshot(
-        buildSnapshot({
+        useVoiceStore.getState().applyVoiceRosterSnapshot(
+          buildSnapshot(
+            {
+              scope: 'dm_call',
+              conversation_id: dmConvId,
+              conversation_name: 'Design Sync',
+              is_group: true,
+              call_id: dmCallId,
+              disconnected_at: disconnectedAt,
+              disconnect_expires_at: disconnectExpiresAt,
+            },
+            now * 1000
+          ),
+          9
+        );
+
+        expect(useVoiceStore.getState().softDisconnectPrompt).toEqual({
           scope: 'dm_call',
-          conversation_id: dmConvId,
-          conversation_name: 'Design Sync',
-          is_group: true,
-          call_id: dmCallId,
-          disconnected_at: disconnectedAt,
-          disconnect_expires_at: disconnectExpiresAt,
-        }),
-        9
-      );
-
-      expect(useVoiceStore.getState().softDisconnectPrompt).toEqual({
-        scope: 'dm_call',
-        conversationId: dmConvId,
-        conversationName: 'Design Sync',
-        isGroup: true,
-        callId: dmCallId,
-        disconnectedAt,
-        disconnectExpiresAt,
-        coldStart: true,
-        privacyIntent: null,
-        authGeneration: 9,
-        mode: 'expired_notice',
-      });
+          conversationId: dmConvId,
+          conversationName: 'Design Sync',
+          isGroup: true,
+          callId: dmCallId,
+          disconnectedAt,
+          disconnectExpiresAt,
+          coldStart: true,
+          privacyIntent: null,
+          authGeneration: 9,
+          mode: 'expired_notice',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('markParticipantSoftDisconnected updates participants, channelVoiceMembers, activeDMCalls, and clears speaking/activeSpeakerId', () => {
@@ -1336,50 +1361,59 @@ describe('voiceStore', () => {
     });
 
     it('applyVoiceRosterSnapshot preserves in-process privacyIntent when matching soft-disconnect arrives', () => {
-      const now = Date.now();
-      const disconnectedAt = new Date(now - 2_000).toISOString();
-      const disconnectExpiresAt = new Date(now + 58_000).toISOString();
+      vi.useFakeTimers();
+      try {
+        const now = new Date('2026-12-10T20:57:04.000Z').getTime();
+        vi.setSystemTime(now);
+        const disconnectedAt = new Date(now - 2_000).toISOString();
+        const disconnectExpiresAt = new Date(now + 58_000).toISOString();
 
-      useVoiceStore.getState().setSoftDisconnectPrompt({
-        scope: 'server_channel',
-        serverId,
-        serverName: '',
-        channelId: serverChannelId,
-        channelName: '',
-        disconnectedAt,
-        disconnectExpiresAt: new Date(now + 60_000).toISOString(),
-        coldStart: false,
-        privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
-        authGeneration: 12,
-        mode: 'countdown',
-      });
-
-      useVoiceStore.getState().applyVoiceRosterSnapshot(
-        buildSnapshot({
+        useVoiceStore.getState().setSoftDisconnectPrompt({
           scope: 'server_channel',
-          server_id: serverId,
-          server_name: 'Ops',
-          channel_id: serverChannelId,
-          channel_name: 'Standup',
-          disconnected_at: disconnectedAt,
-          disconnect_expires_at: disconnectExpiresAt,
-        }),
-        12
-      );
+          serverId,
+          serverName: '',
+          channelId: serverChannelId,
+          channelName: '',
+          disconnectedAt,
+          disconnectExpiresAt: new Date(now + 60_000).toISOString(),
+          coldStart: false,
+          privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
+          authGeneration: 12,
+          mode: 'countdown',
+        });
 
-      expect(useVoiceStore.getState().softDisconnectPrompt).toEqual({
-        scope: 'server_channel',
-        serverId,
-        serverName: 'Ops',
-        channelId: serverChannelId,
-        channelName: 'Standup',
-        disconnectedAt,
-        disconnectExpiresAt,
-        coldStart: false,
-        privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
-        authGeneration: 12,
-        mode: 'countdown',
-      });
+        useVoiceStore.getState().applyVoiceRosterSnapshot(
+          buildSnapshot(
+            {
+              scope: 'server_channel',
+              server_id: serverId,
+              server_name: 'Ops',
+              channel_id: serverChannelId,
+              channel_name: 'Standup',
+              disconnected_at: disconnectedAt,
+              disconnect_expires_at: disconnectExpiresAt,
+            },
+            now * 1000
+          ),
+          12
+        );
+
+        expect(useVoiceStore.getState().softDisconnectPrompt).toEqual({
+          scope: 'server_channel',
+          serverId,
+          serverName: 'Ops',
+          channelId: serverChannelId,
+          channelName: 'Standup',
+          disconnectedAt,
+          disconnectExpiresAt,
+          coldStart: false,
+          privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
+          authGeneration: 12,
+          mode: 'countdown',
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('pruneServerVoiceMembers drops revoked channels, cursors, and matching softDisconnectPrompt', () => {
@@ -1647,6 +1681,142 @@ describe('voiceStore', () => {
       expect(after.softDisconnectPrompt).toBeNull();
       expect(after.activeDMCalls[otherDmId]?.participantIds).toEqual([bobId]);
       expect(after.voiceEventCursor[otherDmId]?.[bobId]).toBeDefined();
+    });
+
+    it('reconciles active in-call participants on applyVoiceRosterSnapshot: prunes expired soft-disconnected peers and restores reconnected peers (D-4)', () => {
+      const expiredPeerId = '550e8400-e29b-41d4-a716-446655440099';
+      const s = useVoiceStore.getState();
+      s.setActiveChannel(serverChannelId, 'Standup', serverId);
+      s.setConnectionState('connected');
+      s.setParticipants([
+        {
+          ...mockParticipant,
+          userId: aliceId,
+          username: 'alice',
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:56:30.000Z',
+          disconnectExpiresAt: '2026-12-10T20:57:30.000Z',
+        },
+        {
+          ...mockParticipant,
+          userId: expiredPeerId,
+          username: 'expired',
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:55:00.000Z',
+          disconnectExpiresAt: '2026-12-10T20:56:00.000Z',
+        },
+      ]);
+      s.setActiveSpeaker(expiredPeerId);
+
+      // Snapshot contains alice as connected, bob as soft_disconnected, and does NOT contain expiredPeerId
+      s.applyVoiceRosterSnapshot(buildSnapshot(null), 1);
+
+      const after = useVoiceStore.getState();
+      expect(after.participants[expiredPeerId]).toBeUndefined();
+      expect(after.activeSpeakerId).toBeNull();
+      expect(after.participants[aliceId]).toMatchObject({
+        userId: aliceId,
+        connectionState: 'connected',
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+        isMuted: true,
+      });
+    });
+
+    it('releases retained capture lease when pruning or snapshot-clearing an open softDisconnectPrompt while disconnected, but NOT while in an active call (D-5)', () => {
+      const makePrompt = (): SoftDisconnectPromptState => ({
+        scope: 'server_channel',
+        serverId,
+        serverName: 'Ops',
+        channelId: serverChannelId,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: false,
+        privacyIntent: { joinType: 'channel', isMuted: false, isDeafened: false },
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+
+      // 1. pruneChannelVoiceState while disconnected -> releases lease
+      useVoiceStore.getState().setSoftDisconnectPrompt(makePrompt());
+      useVoiceStore.getState().pruneChannelVoiceState(serverChannelId);
+      expect(mockReleaseVoiceJoin).toHaveBeenCalledTimes(1);
+
+      // 2. pruneServerVoiceState while disconnected -> releases lease
+      mockReleaseVoiceJoin.mockClear();
+      useVoiceStore.getState().setSoftDisconnectPrompt(makePrompt());
+      useVoiceStore.getState().pruneServerVoiceState(serverId);
+      expect(mockReleaseVoiceJoin).toHaveBeenCalledTimes(1);
+
+      // 3. pruneDMVoiceState while disconnected -> releases lease
+      mockReleaseVoiceJoin.mockClear();
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'dm_call',
+        conversationId: dmConvId,
+        conversationName: 'Alice',
+        isGroup: false,
+        callId: dmCallId,
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: false,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+      useVoiceStore.getState().pruneDMVoiceState(dmConvId);
+      expect(mockReleaseVoiceJoin).toHaveBeenCalledTimes(1);
+
+      // 4. applyVoiceRosterSnapshot clearing existing prompt -> releases lease
+      mockReleaseVoiceJoin.mockClear();
+      useVoiceStore.getState().setSoftDisconnectPrompt(makePrompt());
+      useVoiceStore.getState().applyVoiceRosterSnapshot(buildSnapshot(null), 1);
+      expect(mockReleaseVoiceJoin).toHaveBeenCalledTimes(1);
+
+      // 5. While actively connected to a voice channel -> MUST NOT release lease
+      mockReleaseVoiceJoin.mockClear();
+      useVoiceStore.getState().setActiveChannel(serverChannelId, 'Standup', serverId);
+      useVoiceStore.getState().setConnectionState('connected');
+      useVoiceStore.getState().setSoftDisconnectPrompt(makePrompt());
+      useVoiceStore.getState().pruneChannelVoiceState(serverChannelId);
+      expect(mockReleaseVoiceJoin).not.toHaveBeenCalled();
+    });
+
+    it('offsets server clock skew via snapshot_ts_us so a +60s skewed client clock still enters countdown with full server grace (D-6)', () => {
+      vi.useFakeTimers();
+      try {
+        const serverNowMs = new Date('2026-12-10T20:57:00.000Z').getTime();
+        const clientNowMs = serverNowMs + 60_000; // Client clock is +60s ahead of server!
+        vi.setSystemTime(clientNowMs);
+
+        // Server says 55s of grace remains relative to serverNowMs
+        const serverDisconnectedAt = new Date(serverNowMs - 5_000).toISOString();
+        const serverExpiresAt = new Date(serverNowMs + 55_000).toISOString();
+
+        useVoiceStore.getState().applyVoiceRosterSnapshot(
+          buildSnapshot(
+            {
+              scope: 'server_channel',
+              server_id: serverId,
+              server_name: 'Ops',
+              channel_id: serverChannelId,
+              channel_name: 'Standup',
+              disconnected_at: serverDisconnectedAt,
+              disconnect_expires_at: serverExpiresAt,
+            },
+            serverNowMs * 1000
+          ),
+          5
+        );
+
+        const prompt = useVoiceStore.getState().softDisconnectPrompt;
+        expect(prompt).not.toBeNull();
+        expect(prompt?.mode).toBe('countdown');
+        // Adjusted local deadline must preserve the true 55s remaining grace in client Date.now() coordinates
+        expect(Date.parse(prompt!.disconnectExpiresAt) - clientNowMs).toBe(55_000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

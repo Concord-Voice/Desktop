@@ -122,7 +122,8 @@ export function dismissSupersededSoftDisconnectPrompt(
   // for the same target; executeSoftDisconnectRejoin clears on success or transitions to 'error'.
   if (isSameTarget && prompt.mode === 'rejoining') return;
 
-  useVoiceStore.getState().clearSoftDisconnectPrompt();
+  // Keep any retained capture lease because the caller is initiating a new voice join.
+  useVoiceStore.getState().clearSoftDisconnectPrompt({ keepCaptureLease: true });
 
   if (!isSameTarget) {
     void dismissSoftPresence(

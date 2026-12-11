@@ -44,6 +44,7 @@ import {
   VOICE_EVENT_RANK,
   type ApiVoiceParticipant,
   type ChannelVoiceMember,
+  type SoftDisconnectPromptState,
   type VoiceEventRank,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
@@ -441,6 +442,48 @@ function playVoicePresenceSound(
   notificationSoundService.play(action === 'joined' ? 'user-join' : 'user-leave');
 }
 
+function matchesSoftDisconnectPrompt(
+  prompt: SoftDisconnectPromptState,
+  scope: 'server_channel' | 'dm_call',
+  scopeId: string
+): boolean {
+  if (prompt.scope !== scope) return false;
+  return prompt.scope === 'server_channel'
+    ? prompt.channelId === scopeId
+    : prompt.conversationId === scopeId;
+}
+
+/**
+ * Clear soft-disconnect prompt when the local user joins/leaves/empties the slot.
+ * Preserves the prompt on matching `joined` while `mode === 'rejoining'` so
+ * `executeSoftDisconnectRejoin` can finish `joinChannel`, announce cold-start muted
+ * rejoin, or transition to `mode: 'error'` on post-join setup failure (D-3).
+ */
+function clearPromptForVoiceLifecycleEvent(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  scope: 'server_channel' | 'dm_call',
+  scopeId: string,
+  action: string,
+  userId: string | undefined,
+  localUserId: string | undefined
+): void {
+  const prompt = voiceStore.softDisconnectPrompt;
+  if (!prompt) return;
+
+  const isSameScope = matchesSoftDisconnectPrompt(prompt, scope, scopeId);
+  const isSelf = userId !== undefined && userId === localUserId;
+
+  if (isSelf && action === 'joined') {
+    if (isSameScope && prompt.mode === 'rejoining') return;
+    voiceStore.clearSoftDisconnectPrompt();
+    return;
+  }
+
+  if (isSameScope && (action === 'room_empty' || (isSelf && action === 'left'))) {
+    voiceStore.clearSoftDisconnectPrompt();
+  }
+}
+
 /** Clear matching soft-disconnect prompt on multi-device joined/left or room_empty. */
 function clearPromptForServerChannelEvent(
   voiceStore: ReturnType<typeof useVoiceStore.getState>,
@@ -449,14 +492,14 @@ function clearPromptForServerChannelEvent(
   userId: string | undefined,
   localUserId: string | undefined
 ): void {
-  const prompt = voiceStore.softDisconnectPrompt;
-  if (prompt?.scope !== 'server_channel' || prompt.channelId !== channelId) return;
-  if (
-    action === 'room_empty' ||
-    (userId !== undefined && userId === localUserId && (action === 'joined' || action === 'left'))
-  ) {
-    voiceStore.clearSoftDisconnectPrompt();
-  }
+  clearPromptForVoiceLifecycleEvent(
+    voiceStore,
+    'server_channel',
+    channelId,
+    action,
+    userId,
+    localUserId
+  );
 }
 
 /** Build a partial `VoiceParticipant` patch when a soft-disconnected or active peer joins/reclaims. */
@@ -765,14 +808,34 @@ function handleChannelAccessRevoked(
   }
 }
 
+function shouldAcceptLegacyParticipant(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  participant: ApiVoiceParticipant
+): boolean {
+  if (typeof participant.event_ts_us !== 'number') {
+    return voiceStore.voiceEventCursor[channelId]?.[participant.user_id] === undefined;
+  }
+  const rank =
+    participant.connection_state === 'soft_disconnected' || participant.disconnected_at
+      ? VOICE_EVENT_RANK.soft_disconnected
+      : VOICE_EVENT_RANK.joined;
+  return voiceStore.shouldAcceptVoiceEvent(
+    channelId,
+    participant.user_id,
+    participant.event_ts_us,
+    rank
+  );
+}
+
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
- * without `username`. Fenced on `authGeneration` and `(event_ts_us, rank)` so a
- * delayed response can never leak across accounts or ghost a recently-left user.
+ * without `username`. Fenced on `authGeneration` and `(event_ts_us, rank)` without
+ * ever falling back to client wall-clock time so skewed clocks cannot ghost a
+ * recently-left user back into the roster (D-1).
  */
 async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
   const authSnapshot = captureAuthLifecycle();
-  const startedAtUs = Date.now() * 1000;
   try {
     const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`);
     if (!res.ok || !isSameAuthLifecycle(authSnapshot)) return;
@@ -781,18 +844,7 @@ async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<v
     const voiceStore = useVoiceStore.getState();
     const raw = json.participants || [];
     const members = raw
-      .filter((p) => {
-        const rank =
-          p.connection_state === 'soft_disconnected' || p.disconnected_at
-            ? VOICE_EVENT_RANK.soft_disconnected
-            : VOICE_EVENT_RANK.joined;
-        return voiceStore.shouldAcceptVoiceEvent(
-          channelId,
-          p.user_id,
-          p.event_ts_us ?? startedAtUs,
-          rank
-        );
-      })
+      .filter((p) => shouldAcceptLegacyParticipant(voiceStore, channelId, p))
       .map(channelVoiceMemberFromApi);
     voiceStore.setChannelVoiceMembers(channelId, members);
   } catch {
@@ -1173,14 +1225,14 @@ function clearPromptForDMCallEvent(
   userId: string | undefined,
   localUserId: string | undefined
 ): void {
-  const prompt = voiceStore.softDisconnectPrompt;
-  if (prompt?.scope !== 'dm_call' || prompt.conversationId !== conversationId) return;
-  if (
-    action === 'room_empty' ||
-    (userId !== undefined && userId === localUserId && (action === 'joined' || action === 'left'))
-  ) {
-    voiceStore.clearSoftDisconnectPrompt();
-  }
+  clearPromptForVoiceLifecycleEvent(
+    voiceStore,
+    'dm_call',
+    conversationId,
+    action,
+    userId,
+    localUserId
+  );
 }
 
 function resolveExistingDMParticipant(

@@ -8997,11 +8997,44 @@ describe('VoiceService', () => {
       expect(useVoiceStore.getState().participants['user-2']).toBeUndefined();
     });
 
-    it('leaveChannel advances voiceEventCursor to left so a stale joined event cannot ghost self back in (Review Focus #1)', async () => {
+    it('leaveChannel advances existing server voiceEventCursor rank to left without using client wall-clock (Review Focus #1, D-1)', async () => {
       await joinVoiceChannel();
       const chId = useVoiceStore.getState().activeChannelId!;
       const selfId = useUserStore.getState().user!.id;
-      const beforeLeaveUs = Date.now() * 1000 - 1_000;
+
+      // Simulate client wall-clock being +60s ahead of server event_ts_us.
+      const serverJoinUs = (Date.now() - 60_000) * 1000;
+      useVoiceStore.getState().recordVoiceEventCursor(chId, selfId, serverJoinUs, 1);
+      useVoiceStore.getState().addChannelVoiceMember(chId, {
+        userId: selfId,
+        username: 'me',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      await voiceService.leaveChannel();
+
+      expect(useVoiceStore.getState().channelVoiceMembers[chId]).toBeUndefined();
+      // Duplicate/stale joined or soft_disconnected at <= serverJoinUs is rejected
+      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs, 1)).toBe(
+        false
+      );
+      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs, 2)).toBe(
+        false
+      );
+      // Immediate rejoin emits a new server joined at serverJoinUs + 1000 (still 60s behind client Date.now()):
+      // MUST be accepted regardless of client clock skew!
+      expect(
+        useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs + 1_000, 1)
+      ).toBe(true);
+    });
+
+    it('leaveChannel does not poison voiceEventCursor with client wall-clock when no server cursor exists yet (D-1)', async () => {
+      await joinVoiceChannel();
+      const chId = useVoiceStore.getState().activeChannelId!;
+      const selfId = useUserStore.getState().user!.id;
 
       useVoiceStore.getState().addChannelVoiceMember(chId, {
         userId: selfId,
@@ -9015,9 +9048,13 @@ describe('VoiceService', () => {
       await voiceService.leaveChannel();
 
       expect(useVoiceStore.getState().channelVoiceMembers[chId]).toBeUndefined();
-      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, beforeLeaveUs, 1)).toBe(
-        false
-      );
+      expect(useVoiceStore.getState().voiceEventCursor[chId]?.[selfId]).toBeUndefined();
+
+      // Rejoin server joined delta whose clock is 60s behind client Date.now() is accepted cleanly.
+      const skewedServerJoinUs = (Date.now() - 60_000) * 1000;
+      expect(
+        useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, skewedServerJoinUs, 1)
+      ).toBe(true);
     });
 
     it('manual joinChannel on channel B clears softDisconnectPrompt for channel A and fires background /dismiss (Review Focus #4)', async () => {

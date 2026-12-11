@@ -541,4 +541,44 @@ describe('VoiceRejoinPrompt', () => {
       rafSpy.mockRestore();
     }
   });
+
+  it('resets passive notice duration to 4s when transitioning from countdown to expired_notice (D-6)', () => {
+    useVoiceStore.getState().setSoftDisconnectPrompt(
+      makeServerPrompt({
+        disconnectExpiresAt: new Date(BASE_TIME + 60_000).toISOString(),
+        mode: 'countdown',
+      })
+    );
+    render(<VoiceRejoinPrompt />);
+    expect(screen.getByText('10s')).toBeInTheDocument();
+
+    // Advance 2s into the 10s countdown (8s remaining in countdown budget)
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.getByText('8s')).toBeInTheDocument();
+
+    // Server snapshot transitions the same prompt to expired_notice
+    act(() => {
+      useVoiceStore.getState().updateSoftDisconnectPrompt({
+        mode: 'expired_notice',
+        disconnectExpiresAt: new Date(BASE_TIME + 3_500).toISOString(),
+      });
+    });
+
+    expect(screen.getByText(/You were disconnected from Standup in Ops\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+    // Must run for PASSIVE_NOTICE_DURATION_MS (4_000ms), NOT leftover 8_000ms countdown budget
+    act(() => {
+      vi.advanceTimersByTime(3_900);
+    });
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(mockReleaseAbandonedRejoinLease).toHaveBeenCalledTimes(1);
+  });
 });
