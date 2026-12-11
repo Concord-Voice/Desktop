@@ -139,7 +139,7 @@ describe('useConnectionRecovery — capture lease across a sustained outage (#87
     expect(mockRelease).not.toHaveBeenCalled();
   });
 
-  it('a successful rejoin re-acquires through the join and releases nothing', async () => {
+  it('a recovered outage populates softDisconnectPrompt and keeps the capture lease until Rejoin or Leave/timeout', async () => {
     inCall();
     teardownResetsVoice();
 
@@ -147,7 +147,8 @@ describe('useConnectionRecovery — capture lease across a sustained outage (#87
     await vi.waitFor(() => expect(emergencyCleanup).toHaveBeenCalledTimes(1));
     onState('CONNECTED' as never);
 
-    await vi.waitFor(() => expect(joinChannel).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(useVoiceStore.getState().softDisconnectPrompt).not.toBeNull());
+    expect(joinChannel).not.toHaveBeenCalled();
     expect(mockRelease).not.toHaveBeenCalled();
   });
 

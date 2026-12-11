@@ -29,7 +29,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-The role editor now shows Manage Permissions only on servers that support it.
+Voice participation now updates in real time across channel lists, DM call views, pre-join voice views, and in-call tiles, with soft-disconnect overlays and a 10-second rejoin prompt on unclean drops. The role editor now shows Manage Permissions only on servers that support it.
+
+### Added
+
+- **Voice:** Voice channel lists, 1:1 and Group DM call lists and headers, pre-join voice views, and in-call participant tiles now update voice participation in real time without waiting for a channel or server to load. Unclean drops show a soft-disconnect overlay over both the participant's avatar and name during the server's 60-second reconnect grace window, and returning clients see a non-interfering 10-second prompt to rejoin or leave ([#383](https://github.com/Concord-Voice/Desktop/pull/383)).
 
 ### Fixed
 

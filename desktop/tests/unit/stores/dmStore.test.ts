@@ -5,6 +5,7 @@ import {
 } from '@/renderer/stores/chat/dmStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
+import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
 import { clearIndex, indexMessage, isIndexed } from '@/renderer/services/messaging/searchService';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -3203,5 +3204,55 @@ describe('dmStore expiration policy contract', () => {
         .getState()
         .fetchConversations({ targetId: 'conv-1', lifecycle: captureAuthLifecycle() })
     ).resolves.toEqual({ kind: 'missing' });
+  });
+
+  it('retains DM voice rosters on nonterminal discardConversationView (Hide) while pruning on terminal removeConversation (H-1, DS-2)', () => {
+    const voice = useVoiceStore.getState();
+    voice.seedActiveDMCall('conv-hide', ['user-2'], 2);
+    voice.recordVoiceEventCursor('conv-hide', 'user-2', 100, 1);
+    voice.setSoftDisconnectPrompt({
+      scope: 'dm_call',
+      conversationId: 'conv-hide',
+      conversationName: 'Alice',
+      isGroup: false,
+      callId: null,
+      disconnectedAt: '2026-12-10T21:00:00.000Z',
+      disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+      coldStart: true,
+      privacyIntent: null,
+      authGeneration: 1,
+      mode: 'countdown',
+    });
+
+    // Nonterminal Hide MUST retain activeDMCalls and voiceEventCursor so reopening the DM keeps the call roster
+    useDMStore.getState().discardConversationView('conv-hide');
+    expect(useVoiceStore.getState().activeDMCalls['conv-hide']?.participantIds).toEqual(['user-2']);
+    expect(useVoiceStore.getState().voiceEventCursor['conv-hide']?.['user-2']).toEqual({
+      tsUs: 100,
+      rank: 1,
+    });
+    expect(useVoiceStore.getState().softDisconnectPrompt?.scope).toBe('dm_call');
+
+    voice.seedActiveDMCall('conv-remove', ['user-3'], 2);
+    voice.recordVoiceEventCursor('conv-remove', 'user-3', 200, 1);
+    voice.setSoftDisconnectPrompt({
+      scope: 'dm_call',
+      conversationId: 'conv-remove',
+      conversationName: 'Group',
+      isGroup: true,
+      callId: null,
+      disconnectedAt: '2026-12-10T21:00:00.000Z',
+      disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+      coldStart: true,
+      privacyIntent: null,
+      authGeneration: 1,
+      mode: 'countdown',
+    });
+
+    // Terminal removal/leave/deletion MUST prune activeDMCalls, voiceEventCursor, and matching prompt
+    useDMStore.getState().removeConversation('conv-remove');
+    expect(useVoiceStore.getState().activeDMCalls['conv-remove']).toBeUndefined();
+    expect(useVoiceStore.getState().voiceEventCursor['conv-remove']).toBeUndefined();
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });
 });

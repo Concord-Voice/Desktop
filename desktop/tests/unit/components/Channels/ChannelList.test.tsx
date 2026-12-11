@@ -891,6 +891,386 @@ describe('ChannelList', () => {
     // Linked text channels are rendered alongside their voice channel
     expect(screen.getByText('General Voice')).toBeInTheDocument();
   });
+
+  // ── Realtime voice soft-disconnect & server-switch persistence ──
+
+  it('propagates soft-disconnected state from both cached and live voice participants', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      activeChannelId: null,
+      connectionState: 'idle',
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+            disconnectExpiresAt: '2026-12-10T20:58:00Z',
+          },
+        ],
+      },
+    });
+    const { container, rerender } = renderChannelList();
+
+    expect(container.querySelector('.voice-channel-participant--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-avatar--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+
+    // Now test live connected voiceParticipants branch with isSpeaking: true suppressed
+    act(() => {
+      useVoiceStore.setState({
+        activeChannelId: 'voice-1',
+        connectionState: 'connected',
+        participants: {
+          'user-2': {
+            userId: 'user-2',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            isVideoOn: false,
+            isScreenSharing: false,
+            isSpeaking: true,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+            disconnectExpiresAt: '2026-12-10T20:58:00Z',
+          },
+        },
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    const row = container.querySelector('.voice-channel-participant');
+    expect(row).toHaveClass('voice-channel-participant--disconnected');
+    expect(row).not.toHaveClass('speaking');
+  });
+
+  it('renders disconnect overlay and tooltip on CollapsedVoiceAvatars', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [{ ...mockVoiceChannel, group_id: 'group-2' }],
+      channelGroups: [mockChannelGroup2],
+      collapsedGroups: ['group-2'],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'u1',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:00Z',
+          },
+          {
+            userId: 'u2',
+            username: 'bob',
+            displayName: 'Bob',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+            disconnectedAt: null,
+          },
+        ],
+      },
+    });
+    const { container } = renderChannelList();
+
+    const avatars = container.querySelectorAll('.channel-group-header__avatar');
+    expect(avatars).toHaveLength(2);
+    expect(avatars[0]).toHaveClass('voice-disconnect-avatar--disconnected');
+    expect(avatars[0]).toHaveAttribute('title', 'Alice — Disconnected');
+    expect(avatars[0].querySelector('.lucide-wifi-off')).toBeInTheDocument();
+    expect(avatars[1]).not.toHaveClass('voice-disconnect-avatar--disconnected');
+    expect(avatars[1]).toHaveAttribute('title', 'Bob');
+  });
+
+  it('preserves channelVoiceMembers across server switches and skips REST fetch when hasVoiceRosterSnapshot is true', () => {
+    vi.mocked(apiFetch).mockReset();
+    vi.mocked(apiFetch).mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ participants: [] }),
+    } as unknown as Response);
+
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      hasVoiceRosterSnapshot: true,
+      channelVoiceMembers: {
+        'voice-1': [
+          {
+            userId: 'u1',
+            username: 'alice',
+            displayName: 'Alice',
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'connected',
+            disconnectedAt: null,
+          },
+        ],
+      },
+    });
+
+    const { rerender } = renderChannelList();
+
+    // REST participant fetch must NOT fire when global snapshot already hydrated
+    expect(
+      vi
+        .mocked(apiFetch)
+        .mock.calls.filter(([path]) => String(path).includes('/voice/participants'))
+    ).toHaveLength(0);
+
+    // Switch to another server
+    act(() => {
+      useServerStore.setState({ activeServerId: 'server-2' });
+      useChannelStore.setState({
+        channels: [{ ...mockVoiceChannel, id: 'voice-2', server_id: 'server-2' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    // channelVoiceMembers from server-1 must survive the switch
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']).toHaveLength(1);
+    expect(
+      vi
+        .mocked(apiFetch)
+        .mock.calls.filter(([path]) => String(path).includes('/voice/participants'))
+    ).toHaveLength(0);
+  });
+
+  it('fences legacy REST voice-participants fallback on AbortSignal, authGeneration, and snapshot arrival (M-1)', async () => {
+    vi.mocked(apiFetch).mockReset();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFetch!: (value: Response) => void;
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (String(path).includes('/voice/participants')) {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as unknown as Response);
+    });
+
+    useAuthStore.getState().beginAuthLifecycle('token-a', 'session-a');
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({ hasVoiceRosterSnapshot: false, channelVoiceMembers: {} });
+
+    const { unmount } = renderChannelList();
+
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Account switches while the legacy REST fetch is in flight
+    useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+
+    await act(async () => {
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-leaked', username: 'leaked', is_muted: false }],
+        }),
+      } as unknown as Response);
+      await Promise.resolve();
+    });
+
+    // Account A's delayed REST response MUST NOT populate Account B's channelVoiceMembers
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']).toBeUndefined();
+
+    // Unmounting aborts the AbortController signal
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('resets fetchedServerRef when channels changes while legacy fetch is pending so replacement effect hydrates (D-10)', async () => {
+    vi.mocked(apiFetch).mockReset();
+    const signals: Array<AbortSignal | undefined> = [];
+    const resolvers: Array<(value: Response) => void> = [];
+
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (String(path).includes('/voice/participants')) {
+        signals.push(init?.signal ?? undefined);
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as unknown as Response);
+    });
+
+    useAuthStore.getState().beginAuthLifecycle('token-a', 'session-a');
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({ hasVoiceRosterSnapshot: false, channelVoiceMembers: {} });
+
+    const { rerender } = renderChannelList();
+
+    // First legacy fetch is in-flight
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Update `channels` on the same server while the first fetch is still pending
+    act(() => {
+      useChannelStore.setState({
+        channels: [mockVoiceChannel, { ...mockVoiceChannel, id: 'voice-2', name: 'Lounge' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    // First attempt was aborted and replacement effect launched fresh fetches for both channels
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals).toHaveLength(3);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(signals[2]?.aborted).toBe(false);
+
+    // Resolving the replacement fetches hydrates channelVoiceMembers cleanly
+    await act(async () => {
+      resolvers[1]?.({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-alice', username: 'alice', is_muted: false }],
+        }),
+      } as unknown as Response);
+      resolvers[2]?.({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-bob', username: 'bob', is_muted: true }],
+        }),
+      } as unknown as Response);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']?.[0]).toMatchObject({
+      userId: 'u-alice',
+      username: 'alice',
+    });
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-2']?.[0]).toMatchObject({
+      userId: 'u-bob',
+      username: 'bob',
+    });
+
+    // Once completed, another channels update on the same server does NOT re-fetch
+    act(() => {
+      useChannelStore.setState({
+        channels: [mockVoiceChannel, { ...mockVoiceChannel, id: 'voice-2', name: 'Lounge 2' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+    expect(signals).toHaveLength(3);
+  });
+
+  it('renders preserved soft_disconnected peers alongside active peers when connected to the channel (DS-1)', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      activeChannelId: 'voice-1',
+      connectionState: 'connected',
+      hasVoiceRosterSnapshot: true,
+      participants: {
+        'user-self': {
+          userId: 'user-self',
+          username: 'me',
+          displayName: 'Me',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          isSpeaking: false,
+          connectionState: 'connected',
+        },
+        'soft-peer': {
+          userId: 'soft-peer',
+          username: 'ghost_peer',
+          displayName: 'Ghost Peer',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          isSpeaking: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00Z',
+        },
+      },
+    });
+
+    const { container } = renderChannelList();
+
+    expect(screen.getByText('Me')).toBeInTheDocument();
+    expect(screen.getByText('Ghost Peer')).toBeInTheDocument();
+    expect(container.querySelector('.voice-channel-participant--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-avatar--disconnected')).toBeInTheDocument();
+  });
 });
 
 // ── Drag-drop helper function unit tests ──────────────────────────────

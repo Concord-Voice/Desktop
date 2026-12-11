@@ -118,6 +118,7 @@ const mockSetCurrentKeyId = vi.fn();
 const mockAddDecryptKeyDirect = vi.fn();
 const mockAddDecryptKeyAtEpoch = vi.fn().mockResolvedValue(undefined);
 const mockAddDecryptKeyAtVersion = vi.fn().mockResolvedValue(undefined);
+const mockRemoveDecryptKeysForUser = vi.fn();
 const mockDebouncedRotateKeys = vi.fn();
 const mockCatchUpToEpoch = vi.fn().mockResolvedValue(undefined);
 
@@ -142,6 +143,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     addDecryptKeyDirectV3 = vi.fn();
     addDecryptKeyAtEpoch = mockAddDecryptKeyAtEpoch;
     addDecryptKeyAtVersion = mockAddDecryptKeyAtVersion;
+    removeDecryptKeysForUser = mockRemoveDecryptKeysForUser;
     debouncedRotateKeys = mockDebouncedRotateKeys;
     catchUpToEpoch = mockCatchUpToEpoch;
   },
@@ -3725,6 +3727,18 @@ describe('VoiceService Extended', () => {
       const { MediaEncryption } = await import('@/renderer/services/e2ee/mediaEncryption');
       svc.mediaEncryption = new MediaEncryption();
       useVoiceStore.getState().setActiveChannel('ch1', 'General', 'srv1');
+      useVoiceStore.getState().addParticipant({
+        userId: 'user-2',
+        username: 'user2',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'connected',
+      });
 
       svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'user-2' });
       expect(mockInvalidateChannelKey).toHaveBeenCalledWith('ch1');

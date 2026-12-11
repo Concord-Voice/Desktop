@@ -10,7 +10,12 @@ import type { ScreenAudioInterruptReason } from '../../../shared/audiocapProtoco
 import type { ScreenAudioVerdict } from '../../utils/policy/screenAudioCapability';
 import { AUDIO_QUALITY_TIERS, type AudioQualityTier } from './audioQualityTiers';
 import type { MediaPolicySource } from '../../services/voice/mediaPolicyEvents';
-import type { CaptureLeaseView } from '../../services/voice/captureLeaseClient';
+import {
+  releaseVoiceJoinWhenCapturesSettle,
+  type CaptureLeaseView,
+} from '../../services/voice/captureLeaseClient';
+import type { VoiceRosterSnapshotPayload } from '../../types/ws-events';
+import type { VoiceRejoinState } from '../ui/connectionStore';
 
 // ---------------------------------------------------------------------------
 // Persisted device settings (per-machine via localStorage)
@@ -118,6 +123,74 @@ export type ScreenAudioState =
     };
 
 // ---------------------------------------------------------------------------
+// Soft-presence & voice roster v2 types
+// ---------------------------------------------------------------------------
+export type VoiceConnectionStatus = 'connected' | 'soft_disconnected';
+
+/**
+ * Monotonic ordering rank for same-microsecond voice lifecycle ties:
+ * `joined (1) < soft_disconnected (2) < left (3)`.
+ * Mirrors the control-plane lifecycle tie-breaking contract.
+ */
+export type VoiceEventRank = 1 | 2 | 3;
+
+export const VOICE_EVENT_RANK = {
+  joined: 1,
+  soft_disconnected: 2,
+  left: 3,
+} as const satisfies Record<'joined' | 'soft_disconnected' | 'left', VoiceEventRank>;
+
+export interface VoiceEventCursorEntry {
+  tsUs: number;
+  rank: VoiceEventRank;
+}
+
+export type SoftDisconnectPromptMode = 'countdown' | 'expired_notice' | 'rejoining' | 'error';
+
+interface SoftDisconnectPromptBase {
+  disconnectedAt: string;
+  disconnectExpiresAt: string;
+  coldStart: boolean;
+  privacyIntent: VoiceRejoinState | null;
+  authGeneration: number;
+  mode: SoftDisconnectPromptMode;
+  errorMessage?: string;
+}
+
+export type SoftDisconnectPromptState =
+  | (SoftDisconnectPromptBase & {
+      scope: 'server_channel';
+      serverId: string;
+      serverName: string;
+      channelId: string;
+      channelName: string;
+    })
+  | (SoftDisconnectPromptBase & {
+      scope: 'dm_call';
+      conversationId: string;
+      conversationName: string | null;
+      isGroup: boolean;
+      callId: string | null;
+    });
+
+export type SoftDisconnectPromptUpdate = Partial<
+  Pick<
+    SoftDisconnectPromptBase,
+    | 'disconnectedAt'
+    | 'disconnectExpiresAt'
+    | 'coldStart'
+    | 'privacyIntent'
+    | 'mode'
+    | 'errorMessage'
+  >
+> & {
+  serverName?: string;
+  channelName?: string;
+  conversationName?: string | null;
+  callId?: string | null;
+};
+
+// ---------------------------------------------------------------------------
 // Voice participant state
 // ---------------------------------------------------------------------------
 export interface VoiceParticipant {
@@ -139,6 +212,11 @@ export interface VoiceParticipant {
    * so a glyph would reveal the cause (handoff T12).
    */
   isCameraPaused?: boolean;
+  /** Soft-presence connection state; omitted defaults to `'connected'`. */
+  connectionState?: VoiceConnectionStatus;
+  disconnectedAt?: string | null;
+  disconnectExpiresAt?: string | null;
+  eventTsUs?: number;
   audioStream?: MediaStream;
   videoStream?: MediaStream;
   screenStream?: MediaStream;
@@ -243,39 +321,61 @@ export interface ChannelVoiceMember {
   isDeafened: boolean;
   serverMuted: boolean;
   serverDeafened: boolean;
+  connectionState?: VoiceConnectionStatus;
+  disconnectedAt?: string | null;
+  disconnectExpiresAt?: string | null;
+  eventTsUs?: number;
+}
+
+export interface ActiveDMCallEntry {
+  callId: string | null;
+  isGroup: boolean;
+  participantIds: string[];
+  participants: Record<string, ChannelVoiceMember>;
+  total: number;
 }
 
 /**
  * Wire shape of a voice participant returned by the control-plane REST endpoints
- * (initial fetch + the WS-triggered refetch). snake_case per the API contract.
+ * (initial fetch + the WS-triggered refetch) and `voice_roster_snapshot`.
+ * snake_case per the API contract.
  */
 export interface ApiVoiceParticipant {
   user_id: string;
   username: string;
-  display_name?: string;
-  avatar_url?: string;
+  display_name?: string | null;
+  avatar_url?: string | null;
   is_muted?: boolean;
+  is_deafened?: boolean;
   server_muted?: boolean;
   server_deafened?: boolean;
+  connection_state?: VoiceConnectionStatus;
+  disconnected_at?: string | null;
+  disconnect_expires_at?: string | null;
+  event_ts_us?: number;
 }
 
 /**
- * Map a REST API participant to a sidebar {@link ChannelVoiceMember}. Shared by
- * the channel-list fetch and the WS refetch so the mapping lives in one place
- * (#685). Self-deafen is SFU-broadcast (room-scoped), NOT carried by these REST
- * endpoints, so it defaults false here; the live value flows through
- * `participants` for the active channel.
+ * Map a REST API or snapshot participant to a sidebar {@link ChannelVoiceMember}.
+ * Shared by the channel-list fetch, WS snapshot bootstrap, and fallback refetch so
+ * the mapping lives in one place (#685).
  */
 export function channelVoiceMemberFromApi(p: ApiVoiceParticipant): ChannelVoiceMember {
+  const connectionState: VoiceConnectionStatus =
+    p.connection_state ?? (p.disconnected_at ? 'soft_disconnected' : 'connected');
   return {
     userId: p.user_id,
     username: p.username,
-    displayName: p.display_name,
-    avatarUrl: p.avatar_url,
+    displayName: p.display_name ?? undefined,
+    avatarUrl: p.avatar_url ?? undefined,
     isMuted: p.is_muted || false,
-    isDeafened: false,
+    isDeafened: p.is_deafened || false,
     serverMuted: p.server_muted || false,
     serverDeafened: p.server_deafened || false,
+    connectionState,
+    disconnectedAt: p.disconnected_at ?? null,
+    disconnectExpiresAt: p.disconnect_expires_at ?? null,
+    eventTsUs: p.event_ts_us,
   };
 }
 
@@ -435,15 +535,21 @@ interface VoiceState {
   // state transitions via selective Zustand subscriptions. See spec §7.4.
   callState: CallState;
 
-  // Active DM-call rosters keyed by conversation ID (#1219 R4). Tracks who
-  // is currently in a DM voice call (for calls the local user may NOT be in)
-  // so the "Join voice call" header affordance (R5), the "N of M in call"
-  // list indicator (R6), and the ringtone-suppression gate (R9) can render
-  // multi-participant state. Fed by live `dm_voice_state_update` deltas and
-  // hydrated on conversation-open via GET /voice/participants. `total` is the
-  // group's member count (denominator for "N of M"); `participantIds` is the
-  // live roster (numerator).
-  activeDMCalls: Record<string, { participantIds: string[]; total: number }>;
+  // Active DM-call rosters keyed by conversation ID (#1219 R4, voice roster v2).
+  // Tracks who is currently in a DM/Group DM voice call (for calls the local user
+  // may NOT be in). Fed by `voice_roster_snapshot`, live `dm_voice_state_update`
+  // deltas, and legacy conversation-open REST hydration.
+  activeDMCalls: Record<string, ActiveDMCallEntry>;
+
+  // Voice roster v2 bootstrap state & soft-presence prompt (preserved across
+  // ordinary call leaves in reset(); cleared on logout/account switch in resetService).
+  channelServerById: Record<string, string>;
+  hasVoiceRosterSnapshot: boolean;
+  voiceRosterSnapshotSeq: number;
+  voicePruneGenerationByChannel: Record<string, number>;
+  voicePruneGenerationByServer: Record<string, number>;
+  voiceEventCursor: Record<string, Record<string, VoiceEventCursorEntry>>;
+  softDisconnectPrompt: SoftDisconnectPromptState | null;
 
   // Solo bandwidth saving (applies to both DM calls and server voice)
   isSoloBandwidthSaving: boolean;
@@ -578,15 +684,63 @@ interface VoiceState {
   // DM voice call ring state machine setter (#1209)
   setCallState: (state: CallState) => void;
 
-  // Active DM-call roster actions (#1219 R4)
+  // Active DM-call roster actions (#1219 R4, voice roster v2)
   applyDMVoiceState: (
     conversationId: string,
     action: string,
     userId: string | undefined,
-    total: number
+    total: number,
+    options?: {
+      callId?: string | null;
+      isGroup?: boolean;
+      participant?: ChannelVoiceMember;
+    }
   ) => void;
-  seedActiveDMCall: (conversationId: string, participantIds: string[], total: number) => void;
+  seedActiveDMCall: (
+    conversationId: string,
+    participantIds: string[],
+    total: number,
+    options?: {
+      callId?: string | null;
+      isGroup?: boolean;
+      participants?: ChannelVoiceMember[] | Record<string, ChannelVoiceMember>;
+    }
+  ) => void;
   clearActiveDMCall: (conversationId: string) => void;
+  clearAllActiveDMCalls: () => void;
+
+  // Voice roster v2 snapshot, soft-presence, & monotonic cursor fencing
+  applyVoiceRosterSnapshot: (snapshot: VoiceRosterSnapshotPayload, authGeneration: number) => void;
+  markParticipantSoftDisconnected: (
+    scopeId: string,
+    userId: string,
+    disconnectedAt: string | null,
+    disconnectExpiresAt: string | null,
+    isDM?: boolean
+  ) => void;
+  shouldAcceptVoiceEvent: (
+    scopeId: string,
+    userId: string,
+    tsUs: number,
+    rank: VoiceEventRank
+  ) => boolean;
+  recordVoiceEventCursor: (
+    scopeId: string,
+    userId: string,
+    tsUs: number,
+    rank: VoiceEventRank
+  ) => void;
+  setSoftDisconnectPrompt: (prompt: SoftDisconnectPromptState | null) => void;
+  updateSoftDisconnectPrompt: (update: SoftDisconnectPromptUpdate) => void;
+  clearSoftDisconnectPrompt: (options?: { keepCaptureLease?: boolean }) => void;
+  setHasVoiceRosterSnapshot: (hasSnapshot: boolean) => void;
+  resetVoicePruneGeneration: () => void;
+  clearVoiceEventCursor: () => void;
+  recordChannelServer: (channelId: string, serverId: string) => void;
+  pruneChannelVoiceState: (channelId: string) => void;
+  pruneServerVoiceState: (serverId: string, knownChannelIds?: string[]) => void;
+  pruneDMVoiceState: (conversationId: string) => void;
+  pruneServerVoiceMembers: (channelIdsToDrop: string[]) => void;
 
   // Solo bandwidth saving
   setSoloBandwidthSaving: (saving: boolean) => void;
@@ -733,7 +887,14 @@ const initialState = {
   callerDMRole: null as DMCallerRole,
   effectivePermissions: 0n,
   callState: { kind: 'idle' } as CallState,
-  activeDMCalls: {} as Record<string, { participantIds: string[]; total: number }>,
+  activeDMCalls: {} as Record<string, ActiveDMCallEntry>,
+  channelServerById: {} as Record<string, string>,
+  hasVoiceRosterSnapshot: false,
+  voiceRosterSnapshotSeq: 0,
+  voicePruneGenerationByChannel: {} as Record<string, number>,
+  voicePruneGenerationByServer: {} as Record<string, number>,
+  voiceEventCursor: {} as Record<string, Record<string, VoiceEventCursorEntry>>,
+  softDisconnectPrompt: null as SoftDisconnectPromptState | null,
   isSoloBandwidthSaving: false,
   soloBandwidthNotification: false,
   codecFloor: null as string[] | null,
@@ -771,16 +932,570 @@ function enterViewModePatch(state: VoiceState, mode: VoiceViewMode): Partial<Voi
   };
 }
 
-export const useVoiceStore = createStore<VoiceState>()((set) => ({
+function isNewerVoiceEvent(
+  existing: VoiceEventCursorEntry | undefined,
+  tsUs: number,
+  rank: VoiceEventRank
+): boolean {
+  if (!existing) return true;
+  if (tsUs !== existing.tsUs) return tsUs > existing.tsUs;
+  return rank > existing.rank;
+}
+
+const SOFT_DISCONNECT_COUNTDOWN_MIN_MS = 3_000;
+
+function isDisconnectedWithoutActiveCall(state: VoiceState): boolean {
+  return state.connectionState === 'disconnected' && !state.activeChannelId;
+}
+
+function computeRemainingAndAdjustedExpiry(
+  serverExpiresAt: string,
+  snapshotTsUs: number
+): { remainingMs: number; disconnectExpiresAt: string } {
+  const serverExpiresMs = Date.parse(serverExpiresAt);
+  const localNowMs = Date.now();
+  if (!Number.isFinite(serverExpiresMs)) {
+    return { remainingMs: 0, disconnectExpiresAt: serverExpiresAt };
+  }
+  if (!Number.isFinite(snapshotTsUs) || snapshotTsUs <= 0) {
+    return { remainingMs: serverExpiresMs - localNowMs, disconnectExpiresAt: serverExpiresAt };
+  }
+  const serverNowMs = snapshotTsUs / 1000;
+  const remainingMs = serverExpiresMs - serverNowMs;
+  const clockOffsetMs = serverNowMs - localNowMs;
+  return {
+    remainingMs,
+    disconnectExpiresAt: new Date(serverExpiresMs - clockOffsetMs).toISOString(),
+  };
+}
+
+function matchesExistingInProcessPrompt(
+  existing: SoftDisconnectPromptState | null,
+  slot: NonNullable<VoiceRosterSnapshotPayload['self_soft_disconnect']>,
+  authGeneration: number
+): existing is SoftDisconnectPromptState {
+  if (
+    existing === null ||
+    existing.coldStart !== false ||
+    existing.authGeneration !== authGeneration ||
+    existing.scope !== slot.scope
+  ) {
+    return false;
+  }
+  return slot.scope === 'server_channel'
+    ? existing.scope === 'server_channel' && existing.channelId === slot.channel_id
+    : existing.scope === 'dm_call' && existing.conversationId === slot.conversation_id;
+}
+
+function buildSoftDisconnectPromptFromSnapshot(
+  slot: NonNullable<VoiceRosterSnapshotPayload['self_soft_disconnect']>,
+  snapshotTsUs: number,
+  authGeneration: number,
+  existing: SoftDisconnectPromptState | null
+): SoftDisconnectPromptState {
+  const { remainingMs, disconnectExpiresAt } = computeRemainingAndAdjustedExpiry(
+    slot.disconnect_expires_at,
+    snapshotTsUs
+  );
+  const derivedMode: SoftDisconnectPromptMode =
+    Number.isFinite(remainingMs) && remainingMs >= SOFT_DISCONNECT_COUNTDOWN_MIN_MS
+      ? 'countdown'
+      : 'expired_notice';
+
+  const matchesExistingInProcess = matchesExistingInProcessPrompt(existing, slot, authGeneration);
+  const coldStart = !matchesExistingInProcess;
+  const privacyIntent = matchesExistingInProcess ? existing.privacyIntent : null;
+  const mode: SoftDisconnectPromptMode =
+    matchesExistingInProcess && existing.mode === 'rejoining' ? 'rejoining' : derivedMode;
+
+  if (slot.scope === 'server_channel') {
+    return {
+      scope: 'server_channel',
+      serverId: slot.server_id,
+      serverName: slot.server_name,
+      channelId: slot.channel_id,
+      channelName: slot.channel_name,
+      disconnectedAt: slot.disconnected_at,
+      disconnectExpiresAt,
+      coldStart,
+      privacyIntent,
+      authGeneration,
+      mode,
+    };
+  }
+
+  return {
+    scope: 'dm_call',
+    conversationId: slot.conversation_id,
+    conversationName: slot.conversation_name ?? null,
+    isGroup: slot.is_group,
+    callId: slot.call_id ?? null,
+    disconnectedAt: slot.disconnected_at,
+    disconnectExpiresAt,
+    coldStart,
+    privacyIntent,
+    authGeneration,
+    mode,
+  };
+}
+
+function getActiveScopeSnapshotMembers(
+  state: VoiceState,
+  serverMembers: Record<string, ChannelVoiceMember[]>,
+  dmCalls: Record<string, ActiveDMCallEntry>
+): Map<string, ChannelVoiceMember> | null {
+  if (state.isDMCall) {
+    const scopeId = state.dmConversationId ?? state.activeChannelId;
+    if (!scopeId) return null;
+    return new Map(Object.entries(dmCalls[scopeId]?.participants ?? {}));
+  }
+  if (!state.activeChannelId) return null;
+  return new Map((serverMembers[state.activeChannelId] ?? []).map((m) => [m.userId, m]));
+}
+
+function mergeReconciledParticipant(
+  participant: VoiceParticipant,
+  snapshotMember: ChannelVoiceMember
+): VoiceParticipant {
+  if (snapshotMember.connectionState === 'soft_disconnected') {
+    return {
+      ...participant,
+      connectionState: 'soft_disconnected',
+      disconnectedAt: snapshotMember.disconnectedAt ?? participant.disconnectedAt ?? null,
+      disconnectExpiresAt:
+        snapshotMember.disconnectExpiresAt ?? participant.disconnectExpiresAt ?? null,
+      ...(snapshotMember.eventTsUs !== undefined ? { eventTsUs: snapshotMember.eventTsUs } : {}),
+    };
+  }
+  return {
+    ...participant,
+    connectionState: 'connected',
+    disconnectedAt: null,
+    disconnectExpiresAt: null,
+    isMuted: snapshotMember.isMuted,
+    isDeafened: snapshotMember.isDeafened,
+    serverMuted: snapshotMember.serverMuted,
+    serverDeafened: snapshotMember.serverDeafened,
+    ...(snapshotMember.eventTsUs !== undefined ? { eventTsUs: snapshotMember.eventTsUs } : {}),
+  };
+}
+
+function isParticipantSoftDisconnected(participant: VoiceParticipant): boolean {
+  return participant.connectionState === 'soft_disconnected' || Boolean(participant.disconnectedAt);
+}
+
+function reconcileActiveCallParticipants(
+  state: VoiceState,
+  serverMembers: Record<string, ChannelVoiceMember[]>,
+  dmCalls: Record<string, ActiveDMCallEntry>
+): Pick<Partial<VoiceState>, 'participants' | 'activeSpeakerId'> {
+  const snapshotMembers = getActiveScopeSnapshotMembers(state, serverMembers, dmCalls);
+  if (!snapshotMembers) return {};
+
+  let changed = false;
+  let clearedSpeaker = false;
+  const nextParticipants: Record<string, VoiceParticipant> = {};
+
+  for (const [userId, participant] of Object.entries(state.participants)) {
+    if (!isParticipantSoftDisconnected(participant)) {
+      nextParticipants[userId] = participant;
+      continue;
+    }
+
+    const snapshotMember = snapshotMembers.get(userId);
+    changed = true;
+    if (!snapshotMember) {
+      clearedSpeaker = clearedSpeaker || state.activeSpeakerId === userId;
+      continue;
+    }
+
+    nextParticipants[userId] = mergeReconciledParticipant(participant, snapshotMember);
+  }
+
+  if (!changed) return {};
+  return clearedSpeaker
+    ? { participants: nextParticipants, activeSpeakerId: null }
+    : { participants: nextParticipants };
+}
+
+function appendUniqueId(ids: string[], id: string): string[] {
+  return ids.includes(id) ? ids : [...ids, id];
+}
+
+function mergeDMJoinedParticipant(
+  curParticipants: Record<string, ChannelVoiceMember>,
+  userId: string,
+  incomingParticipant: ChannelVoiceMember | undefined
+): Record<string, ChannelVoiceMember> {
+  const nextParticipants = { ...curParticipants };
+  if (incomingParticipant) {
+    nextParticipants[userId] = {
+      ...curParticipants[userId],
+      ...incomingParticipant,
+      connectionState: incomingParticipant.connectionState ?? 'connected',
+      disconnectedAt: incomingParticipant.disconnectedAt ?? null,
+      disconnectExpiresAt: incomingParticipant.disconnectExpiresAt ?? null,
+    };
+  } else if (curParticipants[userId]) {
+    nextParticipants[userId] = {
+      ...curParticipants[userId],
+      connectionState: 'connected',
+      disconnectedAt: null,
+      disconnectExpiresAt: null,
+    };
+  }
+  return nextParticipants;
+}
+
+function mergeDMSoftDisconnectedParticipant(
+  curParticipants: Record<string, ChannelVoiceMember>,
+  userId: string,
+  incomingParticipant: ChannelVoiceMember | undefined
+): Record<string, ChannelVoiceMember> {
+  const nextParticipants = { ...curParticipants };
+  const baseParticipant = incomingParticipant ?? curParticipants[userId];
+  if (baseParticipant) {
+    nextParticipants[userId] = {
+      ...curParticipants[userId],
+      ...baseParticipant,
+      connectionState: 'soft_disconnected',
+      disconnectedAt:
+        incomingParticipant?.disconnectedAt ?? curParticipants[userId]?.disconnectedAt ?? null,
+      disconnectExpiresAt:
+        incomingParticipant?.disconnectExpiresAt ??
+        curParticipants[userId]?.disconnectExpiresAt ??
+        null,
+    };
+  }
+  return nextParticipants;
+}
+
+function reduceDMCallEntry(
+  existing: ActiveDMCallEntry | undefined,
+  action: string,
+  userId: string,
+  total: number,
+  options?: {
+    callId?: string | null;
+    isGroup?: boolean;
+    participant?: ChannelVoiceMember;
+  }
+): { changed: boolean; entry?: ActiveDMCallEntry } {
+  const curIds = existing?.participantIds ?? [];
+  const curParticipants = existing?.participants ?? {};
+  const callId = options?.callId === undefined ? (existing?.callId ?? null) : options.callId;
+  const isGroup =
+    options?.isGroup === undefined ? (existing?.isGroup ?? total > 2) : options.isGroup;
+
+  if (action === 'joined') {
+    return {
+      changed: true,
+      entry: {
+        callId,
+        isGroup,
+        participantIds: appendUniqueId(curIds, userId),
+        participants: mergeDMJoinedParticipant(curParticipants, userId, options?.participant),
+        total,
+      },
+    };
+  }
+  if (action === 'soft_disconnected') {
+    return {
+      changed: true,
+      entry: {
+        callId,
+        isGroup,
+        participantIds: appendUniqueId(curIds, userId),
+        participants: mergeDMSoftDisconnectedParticipant(
+          curParticipants,
+          userId,
+          options?.participant
+        ),
+        total,
+      },
+    };
+  }
+  if (action === 'left') {
+    const remaining = curIds.filter((id) => id !== userId);
+    if (remaining.length === 0) return { changed: true, entry: undefined };
+    const { [userId]: _, ...restParticipants } = curParticipants;
+    return {
+      changed: true,
+      entry: {
+        callId,
+        isGroup,
+        participantIds: remaining,
+        participants: restParticipants,
+        total,
+      },
+    };
+  }
+  if (existing && options?.participant && curParticipants[userId]) {
+    return {
+      changed: true,
+      entry: {
+        ...existing,
+        callId,
+        isGroup,
+        total,
+        participants: {
+          ...curParticipants,
+          [userId]: { ...curParticipants[userId], ...options.participant },
+        },
+      },
+    };
+  }
+  return { changed: false };
+}
+
+function buildScopeCursorFromSnapshot(
+  participants: ReadonlyArray<{
+    user_id: string;
+    event_ts_us: number;
+    connection_state?: string;
+  }>
+): Record<string, VoiceEventCursorEntry> | null {
+  if (participants.length === 0) return null;
+  const scopeCursor: Record<string, VoiceEventCursorEntry> = {};
+  for (const p of participants) {
+    scopeCursor[p.user_id] = {
+      tsUs: p.event_ts_us,
+      rank:
+        p.connection_state === 'soft_disconnected'
+          ? VOICE_EVENT_RANK.soft_disconnected
+          : VOICE_EVENT_RANK.joined,
+    };
+  }
+  return scopeCursor;
+}
+
+function buildServerChannelSnapshotState(
+  serverChannels: VoiceRosterSnapshotPayload['server_channels']
+): {
+  channelVoiceMembers: Record<string, ChannelVoiceMember[]>;
+  channelServerById: Record<string, string>;
+  cursors: Record<string, Record<string, VoiceEventCursorEntry>>;
+} {
+  const channelVoiceMembers: Record<string, ChannelVoiceMember[]> = {};
+  const channelServerById: Record<string, string> = {};
+  const cursors: Record<string, Record<string, VoiceEventCursorEntry>> = {};
+
+  for (const [channelId, entry] of Object.entries(serverChannels)) {
+    channelServerById[channelId] = entry.server_id;
+    const members = entry.participants.map(channelVoiceMemberFromApi);
+    if (members.length > 0) {
+      channelVoiceMembers[channelId] = members;
+    }
+    const scopeCursor = buildScopeCursorFromSnapshot(entry.participants);
+    if (scopeCursor) {
+      cursors[channelId] = scopeCursor;
+    }
+  }
+  return { channelVoiceMembers, channelServerById, cursors };
+}
+
+function buildDMCallsSnapshotState(
+  dmCalls: VoiceRosterSnapshotPayload['dm_calls'],
+  existingActiveDMCalls: Record<string, ActiveDMCallEntry>
+): {
+  activeDMCalls: Record<string, ActiveDMCallEntry>;
+  cursors: Record<string, Record<string, VoiceEventCursorEntry>>;
+} {
+  const activeDMCalls: Record<string, ActiveDMCallEntry> = {};
+  const cursors: Record<string, Record<string, VoiceEventCursorEntry>> = {};
+
+  for (const [conversationId, entry] of Object.entries(dmCalls)) {
+    const members = entry.participants.map(channelVoiceMemberFromApi);
+    if (members.length > 0) {
+      const participantIds = members.map((m) => m.userId);
+      const participants = Object.fromEntries(members.map((m) => [m.userId, m]));
+      const existingTotal = existingActiveDMCalls[conversationId]?.total ?? 0;
+      activeDMCalls[conversationId] = {
+        callId: entry.call_id ?? null,
+        isGroup: entry.is_group,
+        participantIds,
+        participants,
+        total: Math.max(existingTotal, members.length),
+      };
+    }
+    const scopeCursor = buildScopeCursorFromSnapshot(entry.participants);
+    if (scopeCursor) {
+      cursors[conversationId] = scopeCursor;
+    }
+  }
+  return { activeDMCalls, cursors };
+}
+
+function applyActiveParticipantSoftDisconnect(
+  state: VoiceState,
+  scopeId: string,
+  userId: string,
+  disconnectedAt: string | null,
+  disconnectExpiresAt: string | null,
+  patch: Partial<VoiceState>
+): void {
+  const isMatchingActiveScope =
+    (state.activeChannelId === null && state.dmConversationId === null) ||
+    state.activeChannelId === scopeId ||
+    state.dmConversationId === scopeId;
+  if (!isMatchingActiveScope) return;
+
+  const existingParticipant = state.participants[userId];
+  if (existingParticipant) {
+    patch.participants = {
+      ...state.participants,
+      [userId]: {
+        ...existingParticipant,
+        connectionState: 'soft_disconnected',
+        disconnectedAt,
+        disconnectExpiresAt,
+        isSpeaking: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        audioStream: undefined,
+        videoStream: undefined,
+        screenStream: undefined,
+        screenAudioStream: undefined,
+      },
+    };
+  }
+  if (state.activeSpeakerId === userId) {
+    patch.activeSpeakerId = null;
+  }
+}
+
+function markChannelMemberSoftDisconnected(
+  channelVoiceMembers: Record<string, ChannelVoiceMember[]>,
+  scopeId: string,
+  userId: string,
+  disconnectedAt: string | null,
+  disconnectExpiresAt: string | null
+): Record<string, ChannelVoiceMember[]> | undefined {
+  const existingMembers = channelVoiceMembers[scopeId];
+  if (!existingMembers?.some((m) => m.userId === userId)) return undefined;
+  return {
+    ...channelVoiceMembers,
+    [scopeId]: existingMembers.map((m) =>
+      m.userId === userId
+        ? {
+            ...m,
+            connectionState: 'soft_disconnected',
+            disconnectedAt,
+            disconnectExpiresAt,
+          }
+        : m
+    ),
+  };
+}
+
+function markDMCallMemberSoftDisconnected(
+  activeDMCalls: Record<string, ActiveDMCallEntry>,
+  scopeId: string,
+  userId: string,
+  disconnectedAt: string | null,
+  disconnectExpiresAt: string | null
+): Record<string, ActiveDMCallEntry> | undefined {
+  const existingCall = activeDMCalls[scopeId];
+  const existingMember = existingCall?.participants[userId];
+  if (!existingCall || !existingMember) return undefined;
+  return {
+    ...activeDMCalls,
+    [scopeId]: {
+      ...existingCall,
+      participants: {
+        ...existingCall.participants,
+        [userId]: {
+          ...existingMember,
+          connectionState: 'soft_disconnected',
+          disconnectedAt,
+          disconnectExpiresAt,
+        },
+      },
+    },
+  };
+}
+
+function bumpGenerationKeys(
+  generations: Record<string, number>,
+  keys: Iterable<string>
+): Record<string, number> {
+  const next = { ...generations };
+  for (const key of keys) {
+    if (key) next[key] = (next[key] ?? 0) + 1;
+  }
+  return next;
+}
+
+function omitRecordKeys<T>(
+  record: Record<string, T>,
+  shouldDrop: (key: string, value: T) => boolean
+): { changed: boolean; next: Record<string, T> } {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (shouldDrop(key, value)) {
+      changed = true;
+    } else {
+      next[key] = value;
+    }
+  }
+  return { changed, next };
+}
+
+function collectServerChannelIds(
+  channelServerById: Record<string, string>,
+  serverId: string,
+  knownChannelIds?: string[]
+): Set<string> {
+  const prunedChannelIds = new Set<string>(knownChannelIds ?? []);
+  for (const [channelId, mappedServerId] of Object.entries(channelServerById)) {
+    if (mappedServerId === serverId) {
+      prunedChannelIds.add(channelId);
+    }
+  }
+  return prunedChannelIds;
+}
+
+function shouldPruneChannelPrompt(
+  prompt: SoftDisconnectPromptState | null,
+  dropSet: ReadonlySet<string>,
+  serverId?: string
+): boolean {
+  if (prompt?.scope !== 'server_channel') return false;
+  return dropSet.has(prompt.channelId) || (serverId !== undefined && prompt.serverId === serverId);
+}
+
+function buildPrunedChannelVoicePatch(
+  state: VoiceState,
+  dropSet: ReadonlySet<string>,
+  serverId?: string
+): Partial<VoiceState> | null {
+  const membersResult = omitRecordKeys(state.channelVoiceMembers, (id) => dropSet.has(id));
+  const cursorResult = omitRecordKeys(state.voiceEventCursor, (id) => dropSet.has(id));
+  const indexResult = omitRecordKeys(state.channelServerById, (id) => dropSet.has(id));
+  const clearPrompt = shouldPruneChannelPrompt(state.softDisconnectPrompt, dropSet, serverId);
+
+  const patch: Partial<VoiceState> = {};
+  if (membersResult.changed) patch.channelVoiceMembers = membersResult.next;
+  if (cursorResult.changed) patch.voiceEventCursor = cursorResult.next;
+  if (indexResult.changed) patch.channelServerById = indexResult.next;
+  if (clearPrompt) patch.softDisconnectPrompt = null;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
   ...initialState,
 
   setConnectionState: (connectionState) => set({ connectionState }),
   setActiveChannel: (channelId, channelName, serverId) =>
-    set({
+    set((state) => ({
       activeChannelId: channelId,
       activeChannelName: channelName ?? null,
       activeServerId: serverId ?? null,
-    }),
+      ...(channelId && serverId && state.channelServerById[channelId] !== serverId
+        ? { channelServerById: { ...state.channelServerById, [channelId]: serverId } }
+        : {}),
+    })),
   setMuted: (isMuted) => set({ isMuted }),
   setDeafened: (isDeafened) => set({ isDeafened }),
   setVideoOn: (isVideoOn) => set({ isVideoOn }),
@@ -993,7 +1708,7 @@ export const useVoiceStore = createStore<VoiceState>()((set) => ({
         },
       };
     }),
-  clearAllChannelVoiceMembers: () => set({ channelVoiceMembers: {} }),
+  clearAllChannelVoiceMembers: () => set({ channelVoiceMembers: {}, channelServerById: {} }),
 
   // Voice text chat
   setShowVoiceTextChat: (show) => set({ showVoiceTextChat: show }),
@@ -1162,47 +1877,352 @@ export const useVoiceStore = createStore<VoiceState>()((set) => ({
 
   setCallState: (callState) => set({ callState }),
 
-  // Active DM-call roster reducer (#1219 R4). Reduces live
+  // Active DM-call roster reducer (#1219 R4, voice roster v2). Reduces live
   // `dm_voice_state_update` deltas into the per-conversation roster.
-  applyDMVoiceState: (conversationId, action, userId, total) =>
+  applyDMVoiceState: (conversationId, action, userId, total, options) =>
     set((state) => {
-      const next = { ...state.activeDMCalls };
       if (action === 'room_empty') {
+        const next = { ...state.activeDMCalls };
         delete next[conversationId];
         return { activeDMCalls: next };
       }
-      // joined/left both require a userId — guard the optional field before
-      // mutating (the schema marks user_id optional for some voice actions).
+      // joined/left/soft_disconnected require a userId — guard the optional field
+      // before mutating (the schema marks user_id optional for some voice actions).
       if (!userId) return {};
-      const cur = next[conversationId]?.participantIds ?? [];
-      if (action === 'joined') {
-        next[conversationId] = {
-          participantIds: cur.includes(userId) ? cur : [...cur, userId],
-          total,
-        };
-      } else if (action === 'left') {
-        const remaining = cur.filter((id) => id !== userId);
-        if (remaining.length === 0) delete next[conversationId];
-        else next[conversationId] = { participantIds: remaining, total };
+      const result = reduceDMCallEntry(
+        state.activeDMCalls[conversationId],
+        action,
+        userId,
+        total,
+        options
+      );
+      if (!result.changed) return {};
+      const next = { ...state.activeDMCalls };
+      if (result.entry) {
+        next[conversationId] = result.entry;
       } else {
-        // Non-roster actions (mute/video/etc.) — no roster change.
-        return {};
+        delete next[conversationId];
       }
       return { activeDMCalls: next };
     }),
-  seedActiveDMCall: (conversationId, participantIds, total) =>
-    set((state) => ({
-      activeDMCalls: {
-        ...state.activeDMCalls,
-        [conversationId]: { participantIds, total },
-      },
-    })),
+  seedActiveDMCall: (conversationId, participantIds, total, options) =>
+    set((state) => {
+      const existing = state.activeDMCalls[conversationId];
+      const callId = options?.callId !== undefined ? options.callId : (existing?.callId ?? null);
+      const isGroup =
+        options?.isGroup !== undefined ? options.isGroup : (existing?.isGroup ?? total > 2);
+      let participants: Record<string, ChannelVoiceMember>;
+      if (Array.isArray(options?.participants)) {
+        participants = Object.fromEntries(options.participants.map((p) => [p.userId, p]));
+      } else if (options?.participants) {
+        participants = { ...options.participants };
+      } else if (existing?.participants) {
+        const idSet = new Set(participantIds);
+        participants = Object.fromEntries(
+          Object.entries(existing.participants).filter(([id]) => idSet.has(id))
+        );
+      } else {
+        participants = {};
+      }
+      return {
+        activeDMCalls: {
+          ...state.activeDMCalls,
+          [conversationId]: { callId, isGroup, participantIds, participants, total },
+        },
+      };
+    }),
   clearActiveDMCall: (conversationId) =>
     set((state) => {
       const next = { ...state.activeDMCalls };
       delete next[conversationId];
       return { activeDMCalls: next };
     }),
+  clearAllActiveDMCalls: () => set({ activeDMCalls: {} }),
+
+  applyVoiceRosterSnapshot: (snapshot, authGeneration) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      const serverSnapshot = buildServerChannelSnapshotState(snapshot.server_channels);
+      const dmSnapshot = buildDMCallsSnapshotState(snapshot.dm_calls, state.activeDMCalls);
+      const nextPrompt = snapshot.self_soft_disconnect
+        ? buildSoftDisconnectPromptFromSnapshot(
+            snapshot.self_soft_disconnect,
+            snapshot.snapshot_ts_us,
+            authGeneration,
+            state.softDisconnectPrompt
+          )
+        : null;
+      const activeParticipantPatch = reconcileActiveCallParticipants(
+        state,
+        serverSnapshot.channelVoiceMembers,
+        dmSnapshot.activeDMCalls
+      );
+
+      if (
+        state.softDisconnectPrompt !== null &&
+        nextPrompt === null &&
+        isDisconnectedWithoutActiveCall(state)
+      ) {
+        shouldReleaseLease = true;
+      }
+
+      return {
+        channelVoiceMembers: serverSnapshot.channelVoiceMembers,
+        channelServerById: serverSnapshot.channelServerById,
+        activeDMCalls: dmSnapshot.activeDMCalls,
+        voiceEventCursor: { ...serverSnapshot.cursors, ...dmSnapshot.cursors },
+        hasVoiceRosterSnapshot: true,
+        voiceRosterSnapshotSeq: state.voiceRosterSnapshotSeq + 1,
+        softDisconnectPrompt: nextPrompt,
+        ...activeParticipantPatch,
+      };
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
+
+  markParticipantSoftDisconnected: (scopeId, userId, disconnectedAt, disconnectExpiresAt, isDM) =>
+    set((state) => {
+      const patch: Partial<VoiceState> = {};
+
+      applyActiveParticipantSoftDisconnect(
+        state,
+        scopeId,
+        userId,
+        disconnectedAt,
+        disconnectExpiresAt,
+        patch
+      );
+
+      if (!isDM) {
+        const nextMembers = markChannelMemberSoftDisconnected(
+          state.channelVoiceMembers,
+          scopeId,
+          userId,
+          disconnectedAt,
+          disconnectExpiresAt
+        );
+        if (nextMembers) patch.channelVoiceMembers = nextMembers;
+      }
+
+      const shouldUpdateDM =
+        isDM === true || (isDM === undefined && scopeId in state.activeDMCalls);
+      if (shouldUpdateDM) {
+        const nextDMCalls = markDMCallMemberSoftDisconnected(
+          state.activeDMCalls,
+          scopeId,
+          userId,
+          disconnectedAt,
+          disconnectExpiresAt
+        );
+        if (nextDMCalls) patch.activeDMCalls = nextDMCalls;
+      }
+
+      return Object.keys(patch).length > 0 ? patch : state;
+    }),
+
+  shouldAcceptVoiceEvent: (scopeId, userId, tsUs, rank) => {
+    const existing = get().voiceEventCursor[scopeId]?.[userId];
+    return isNewerVoiceEvent(existing, tsUs, rank);
+  },
+
+  recordVoiceEventCursor: (scopeId, userId, tsUs, rank) =>
+    set((state) => {
+      const existingScope = state.voiceEventCursor[scopeId];
+      const existing = existingScope?.[userId];
+      if (!isNewerVoiceEvent(existing, tsUs, rank)) return state;
+      return {
+        voiceEventCursor: {
+          ...state.voiceEventCursor,
+          [scopeId]: {
+            ...existingScope,
+            [userId]: { tsUs, rank },
+          },
+        },
+      };
+    }),
+
+  setSoftDisconnectPrompt: (softDisconnectPrompt) => set({ softDisconnectPrompt }),
+
+  updateSoftDisconnectPrompt: (update) =>
+    set((state) => {
+      const current = state.softDisconnectPrompt;
+      if (!current) return state;
+      if (current.scope === 'server_channel') {
+        return {
+          softDisconnectPrompt: {
+            ...current,
+            disconnectedAt: update.disconnectedAt ?? current.disconnectedAt,
+            disconnectExpiresAt: update.disconnectExpiresAt ?? current.disconnectExpiresAt,
+            coldStart: update.coldStart ?? current.coldStart,
+            privacyIntent:
+              update.privacyIntent !== undefined ? update.privacyIntent : current.privacyIntent,
+            mode: update.mode ?? current.mode,
+            errorMessage: 'errorMessage' in update ? update.errorMessage : current.errorMessage,
+            serverName: update.serverName ?? current.serverName,
+            channelName: update.channelName ?? current.channelName,
+          },
+        };
+      }
+      return {
+        softDisconnectPrompt: {
+          ...current,
+          disconnectedAt: update.disconnectedAt ?? current.disconnectedAt,
+          disconnectExpiresAt: update.disconnectExpiresAt ?? current.disconnectExpiresAt,
+          coldStart: update.coldStart ?? current.coldStart,
+          privacyIntent:
+            update.privacyIntent !== undefined ? update.privacyIntent : current.privacyIntent,
+          mode: update.mode ?? current.mode,
+          errorMessage: 'errorMessage' in update ? update.errorMessage : current.errorMessage,
+          conversationName:
+            update.conversationName !== undefined
+              ? update.conversationName
+              : current.conversationName,
+          callId: update.callId !== undefined ? update.callId : current.callId,
+        },
+      };
+    }),
+
+  clearSoftDisconnectPrompt: (options) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      if (state.softDisconnectPrompt === null) return state;
+      if (!options?.keepCaptureLease && isDisconnectedWithoutActiveCall(state)) {
+        shouldReleaseLease = true;
+      }
+      return { softDisconnectPrompt: null };
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
+  setHasVoiceRosterSnapshot: (hasVoiceRosterSnapshot) =>
+    set((state) => ({
+      hasVoiceRosterSnapshot,
+      voiceRosterSnapshotSeq: hasVoiceRosterSnapshot ? state.voiceRosterSnapshotSeq : 0,
+    })),
+  resetVoicePruneGeneration: () =>
+    set({ voicePruneGenerationByChannel: {}, voicePruneGenerationByServer: {} }),
+  clearVoiceEventCursor: () => set({ voiceEventCursor: {} }),
+
+  recordChannelServer: (channelId, serverId) =>
+    set((state) => {
+      if (!channelId || !serverId || state.channelServerById[channelId] === serverId) {
+        return state;
+      }
+      return {
+        channelServerById: { ...state.channelServerById, [channelId]: serverId },
+      };
+    }),
+
+  pruneChannelVoiceState: (channelId) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      const hasMembers = channelId in state.channelVoiceMembers;
+      const hasCursor = channelId in state.voiceEventCursor;
+      const hasIndex = channelId in state.channelServerById;
+      const clearPrompt =
+        state.softDisconnectPrompt?.scope === 'server_channel' &&
+        state.softDisconnectPrompt.channelId === channelId;
+
+      const patch: Partial<VoiceState> = {
+        voicePruneGenerationByChannel: bumpGenerationKeys(state.voicePruneGenerationByChannel, [
+          channelId,
+        ]),
+      };
+      if (hasMembers) {
+        const { [channelId]: _, ...rest } = state.channelVoiceMembers;
+        patch.channelVoiceMembers = rest;
+      }
+      if (hasCursor) {
+        const { [channelId]: _, ...rest } = state.voiceEventCursor;
+        patch.voiceEventCursor = rest;
+      }
+      if (hasIndex) {
+        const { [channelId]: _, ...rest } = state.channelServerById;
+        patch.channelServerById = rest;
+      }
+      if (clearPrompt) {
+        patch.softDisconnectPrompt = null;
+        if (isDisconnectedWithoutActiveCall(state)) shouldReleaseLease = true;
+      }
+      return patch;
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
+
+  pruneServerVoiceState: (serverId, knownChannelIds) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      const prunedChannelIds = collectServerChannelIds(
+        state.channelServerById,
+        serverId,
+        knownChannelIds
+      );
+      const patch = buildPrunedChannelVoicePatch(state, prunedChannelIds, serverId) ?? {};
+      patch.voicePruneGenerationByServer = bumpGenerationKeys(state.voicePruneGenerationByServer, [
+        serverId,
+      ]);
+      if (prunedChannelIds.size > 0) {
+        patch.voicePruneGenerationByChannel = bumpGenerationKeys(
+          state.voicePruneGenerationByChannel,
+          prunedChannelIds
+        );
+      }
+      if (patch.softDisconnectPrompt === null && isDisconnectedWithoutActiveCall(state)) {
+        shouldReleaseLease = true;
+      }
+      if (serverId in state.serverVoiceCounts) {
+        const { [serverId]: _, ...restCounts } = state.serverVoiceCounts;
+        patch.serverVoiceCounts = restCounts;
+      }
+      return patch;
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
+
+  pruneDMVoiceState: (conversationId) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      const hasCall = conversationId in state.activeDMCalls;
+      const hasCursor = conversationId in state.voiceEventCursor;
+      const clearPrompt =
+        state.softDisconnectPrompt?.scope === 'dm_call' &&
+        state.softDisconnectPrompt.conversationId === conversationId;
+
+      if (!hasCall && !hasCursor && !clearPrompt) return state;
+
+      const patch: Partial<VoiceState> = {};
+      if (hasCall) {
+        const { [conversationId]: _, ...rest } = state.activeDMCalls;
+        patch.activeDMCalls = rest;
+      }
+      if (hasCursor) {
+        const { [conversationId]: _, ...rest } = state.voiceEventCursor;
+        patch.voiceEventCursor = rest;
+      }
+      if (clearPrompt) {
+        patch.softDisconnectPrompt = null;
+        if (isDisconnectedWithoutActiveCall(state)) shouldReleaseLease = true;
+      }
+      return patch;
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
+
+  pruneServerVoiceMembers: (channelIdsToDrop) => {
+    let shouldReleaseLease = false;
+    set((state) => {
+      if (channelIdsToDrop.length === 0) return state;
+      const patch = buildPrunedChannelVoicePatch(state, new Set(channelIdsToDrop)) ?? {};
+      patch.voicePruneGenerationByChannel = bumpGenerationKeys(
+        state.voicePruneGenerationByChannel,
+        channelIdsToDrop
+      );
+      if (patch.softDisconnectPrompt === null && isDisconnectedWithoutActiveCall(state)) {
+        shouldReleaseLease = true;
+      }
+      return patch;
+    });
+    if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
+  },
 
   setSoloBandwidthSaving: (isSoloBandwidthSaving) => set({ isSoloBandwidthSaving }),
   setSoloBandwidthNotification: (soloBandwidthNotification) => set({ soloBandwidthNotification }),
@@ -1214,8 +2234,19 @@ export const useVoiceStore = createStore<VoiceState>()((set) => ({
   reset: () =>
     set((state) => ({
       ...initialState,
-      // Preserve server-wide voice member data (sidebar display) across join/leave
+      // Preserve server-wide voice member data, active DM call rosters,
+      // soft-disconnect prompt, snapshot bootstrap state, and event cursors
+      // across ordinary call join/leave. resetService.gracefulReset() clears
+      // all of these on logout / account switch.
       channelVoiceMembers: state.channelVoiceMembers,
+      channelServerById: state.channelServerById,
+      activeDMCalls: state.activeDMCalls,
+      softDisconnectPrompt: state.softDisconnectPrompt,
+      hasVoiceRosterSnapshot: state.hasVoiceRosterSnapshot,
+      voiceRosterSnapshotSeq: state.voiceRosterSnapshotSeq,
+      voicePruneGenerationByChannel: state.voicePruneGenerationByChannel,
+      voicePruneGenerationByServer: state.voicePruneGenerationByServer,
+      voiceEventCursor: state.voiceEventCursor,
       // Preserve the machine's per-process-audio claim (#3198). It is a per-SESSION
       // machine fact, not call state: main pushes it once on handshake settle and on
       // `did-finish-load`, so wiping it here would leave the ladder on the pre-addon

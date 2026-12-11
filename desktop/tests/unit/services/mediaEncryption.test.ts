@@ -2041,3 +2041,165 @@ describe('mixed-codec room (per-sender codec isolation)', () => {
     expect(new Uint8Array(vp9Frame.data)).toEqual(vp9Orig);
   });
 });
+
+// ---------------------------------------------------------------------------
+// H-2: Revoke departed / soft-disconnected peer decrypt keys before ratchet
+// ---------------------------------------------------------------------------
+
+describe('removeDecryptKeysForUser (H-2)', () => {
+  it('revokes a departed peer before rotateKeys so neither epoch 0 nor ratcheted epoch 1 decrypts, while active peers continue working', async () => {
+    const csk = await generateTestCSK();
+    const departedSender = new MediaEncryption();
+    const activeSender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+
+    await departedSender.init(csk, 'departed-user');
+    await activeSender.init(csk, 'active-user');
+    await receiver.init(csk, 'receiver-user');
+    await receiver.addDecryptKey(csk, 'departed-user', 0);
+    await receiver.addDecryptKey(csk, 'active-user', 0);
+
+    // Sanity check: both senders decrypt at epoch 0 before revocation
+    const preFrame = fakeAudioFrame(64);
+    const preOrig = new Uint8Array(preFrame.data).slice();
+    await departedSender.encryptFrame(preFrame, 'opus');
+    await receiver.decryptFrame(preFrame, 'departed-user', 'opus');
+    expect(new Uint8Array(preFrame.data)).toEqual(preOrig);
+
+    // Revoke departed-user BEFORE rotating to epoch 1
+    receiver.removeDecryptKeysForUser('departed-user');
+    await receiver.rotateKeys();
+    await activeSender.rotateKeys();
+    await departedSender.rotateKeys();
+
+    // Departed sender's epoch 1 frame MUST fail closed with FrameKeyMissError
+    // (neither ratcheted during rotateKeysOnce nor self-healed by deriveRatchetedKey)
+    const departedPostFrame = fakeAudioFrame(64);
+    await departedSender.encryptFrame(departedPostFrame, 'opus');
+    await expect(
+      receiver.decryptFrame(departedPostFrame, 'departed-user', 'opus')
+    ).rejects.toBeInstanceOf(FrameKeyMissError);
+
+    // Departed sender's replayed epoch 0 frame MUST also fail closed
+    const departedEpoch0Sender = new MediaEncryption();
+    await departedEpoch0Sender.init(csk, 'departed-user');
+    const replayFrame = fakeAudioFrame(64);
+    await departedEpoch0Sender.encryptFrame(replayFrame, 'opus');
+    await expect(
+      receiver.decryptFrame(replayFrame, 'departed-user', 'opus')
+    ).rejects.toBeInstanceOf(FrameKeyMissError);
+
+    // Active peer's epoch 1 frame STILL decrypts cleanly
+    const activePostFrame = fakeAudioFrame(64);
+    const activeOrig = new Uint8Array(activePostFrame.data).slice();
+    await activeSender.encryptFrame(activePostFrame, 'opus');
+    await receiver.decryptFrame(activePostFrame, 'active-user', 'opus');
+    expect(new Uint8Array(activePostFrame.data)).toEqual(activeOrig);
+  });
+
+  it('fences an in-flight addDecryptKeyAtVersion when removeDecryptKeysForUser fires mid-derivation (D-9)', async () => {
+    const csk = await generateTestCSK();
+    const sender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+    await sender.init(csk, 'departed-user');
+    await receiver.init(csk, 'receiver-user');
+
+    const origDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+    let releaseDerive!: () => void;
+    let deriveStarted!: () => void;
+    const deriveStartedPromise = new Promise<void>((resolve) => {
+      deriveStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseDerive = resolve;
+    });
+
+    const deriveSpy = vi
+      .spyOn(crypto.subtle, 'deriveKey')
+      .mockImplementationOnce(async (...args) => {
+        deriveStarted();
+        await gatePromise;
+        return origDeriveKey(...args);
+      });
+
+    try {
+      const addPromise = receiver.addDecryptKeyAtVersion(csk, 'departed-user', 0, 0);
+      await deriveStartedPromise;
+
+      // Peer is revoked while addDecryptKeyAtVersion is awaiting WebCrypto
+      receiver.removeDecryptKeysForUser('departed-user');
+      releaseDerive();
+
+      await expect(addPromise).rejects.toThrow(/revoked during derivation/i);
+
+      // Key MUST NOT have been installed in cache — epoch 0 frame fails closed
+      const frame = fakeAudioFrame(64);
+      await sender.encryptFrame(frame, 'opus');
+      await expect(receiver.decryptFrame(frame, 'departed-user', 'opus')).rejects.toBeInstanceOf(
+        FrameKeyMissError
+      );
+    } finally {
+      deriveSpy.mockRestore();
+    }
+  });
+
+  it('fences an in-flight self-healing deriveRatchetedKey when removeDecryptKeysForUser fires mid-ratchet so epoch 2 fails closed (D-9)', async () => {
+    const csk = await generateTestCSK();
+    const sender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+    await sender.init(csk, 'departed-user');
+    await receiver.init(csk, 'receiver-user');
+    await receiver.addDecryptKeyAtVersion(csk, 'departed-user', 0, 0);
+
+    // Sender advances to epoch 1 and encrypts a frame (receiver only has epoch 0 -> triggers deriveRatchetedKey)
+    await sender.rotateKeys();
+    const epoch1Frame = fakeAudioFrame(64);
+    await sender.encryptFrame(epoch1Frame, 'opus');
+
+    // Sender advances to epoch 2 and encrypts a subsequent frame
+    await sender.rotateKeys();
+    const epoch2Frame = fakeAudioFrame(64);
+    await sender.encryptFrame(epoch2Frame, 'opus');
+
+    const origDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+    let releaseRatchet!: () => void;
+    let ratchetStarted!: () => void;
+    const ratchetStartedPromise = new Promise<void>((resolve) => {
+      ratchetStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseRatchet = resolve;
+    });
+
+    const deriveSpy = vi
+      .spyOn(crypto.subtle, 'deriveKey')
+      .mockImplementationOnce(async (...args) => {
+        ratchetStarted();
+        await gatePromise;
+        return origDeriveKey(...args);
+      });
+
+    try {
+      const decryptPromise = receiver.decryptFrame(epoch1Frame, 'departed-user', 'opus');
+      await ratchetStartedPromise;
+
+      // Peer is revoked while self-healing deriveRatchetedKey is awaiting ratchetKey()
+      receiver.removeDecryptKeysForUser('departed-user');
+      releaseRatchet();
+
+      // Mid-ratchet revocation throws a revocation error (NOT FrameKeyMissError) so
+      // callers do not trigger requestFrameKey for a revoked peer (HIGH 2a).
+      const decryptErr = await decryptPromise.catch((err: unknown) => err);
+      expect(decryptErr).toBeInstanceOf(Error);
+      expect(decryptErr).not.toBeInstanceOf(FrameKeyMissError);
+      expect((decryptErr as Error).message).toMatch(/revoked during derivation/i);
+
+      // Derived epoch-1 key MUST NOT be cached — epoch-2 frame fails closed without reprovisioning
+      await expect(
+        receiver.decryptFrame(epoch2Frame, 'departed-user', 'opus')
+      ).rejects.toBeInstanceOf(FrameKeyMissError);
+    } finally {
+      deriveSpy.mockRestore();
+    }
+  });
+});

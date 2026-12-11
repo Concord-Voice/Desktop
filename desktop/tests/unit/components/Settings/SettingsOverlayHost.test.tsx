@@ -510,4 +510,29 @@ describe('SettingsOverlayHost', () => {
     expect(child).toHaveAttribute('open');
     expect(showModalOrder).toEqual(['settings-overlay-host', 'presence-exception-dialog']);
   });
+
+  it('syncs dialogElement in settingsOverlayStore while open and clears to null on close and unmount', async () => {
+    const { unmount } = render(<SettingsOverlayHost />);
+    expect(useSettingsOverlayStore.getState().dialogElement).toBeNull();
+
+    act(() => {
+      useSettingsOverlayStore.getState().openSettings('app');
+    });
+    await screen.findByTestId('mock-settings-page');
+    expect(useSettingsOverlayStore.getState().dialogElement).toBe(getDialog());
+
+    act(() => {
+      useSettingsOverlayStore.getState().close();
+    });
+    expect(useSettingsOverlayStore.getState().dialogElement).toBeNull();
+
+    act(() => {
+      useSettingsOverlayStore.getState().openSettings('app');
+    });
+    await screen.findByTestId('mock-settings-page');
+    expect(useSettingsOverlayStore.getState().dialogElement).toBe(getDialog());
+
+    unmount();
+    expect(useSettingsOverlayStore.getState().dialogElement).toBeNull();
+  });
 });

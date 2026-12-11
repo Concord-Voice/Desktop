@@ -152,6 +152,17 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   usePermissionStore.getState().reset();
   useUnreadStore.getState().clearAll();
   useVoiceStore.getState().reset();
+  // Voice rosters, channel-server index, server voice counts, soft-disconnect
+  // prompt, snapshot flag/sequence, and event cursors are preserved by reset()
+  // across ordinary call leaves; an account transition must wipe all of them so
+  // the next account never sees the prior account's voice state.
+  useVoiceStore.getState().clearAllChannelVoiceMembers();
+  useVoiceStore.getState().clearAllActiveDMCalls();
+  useVoiceStore.getState().setServerVoiceCounts({});
+  useVoiceStore.getState().clearSoftDisconnectPrompt();
+  useVoiceStore.getState().setHasVoiceRosterSnapshot(false);
+  useVoiceStore.getState().resetVoicePruneGeneration();
+  useVoiceStore.getState().clearVoiceEventCursor();
   // #2153: reset() preserves the eviction/cooldown interrupt by design; an account
   // transition must not carry it into the next user's session.
   useVoiceStore.getState().clearMediaPolicyInterrupt();

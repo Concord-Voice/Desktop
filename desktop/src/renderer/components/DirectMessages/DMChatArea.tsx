@@ -7,7 +7,16 @@ import React, {
   useEffect,
   useSyncExternalStore,
 } from 'react';
-import { Ellipsis, MessageSquare, Users, Phone, Timer, Eraser } from 'lucide-react';
+import {
+  Ellipsis,
+  MessageSquare,
+  Users,
+  Phone,
+  Timer,
+  Eraser,
+  Volume2,
+  WifiOff,
+} from 'lucide-react';
 import MessageList, { type MessageListHandle } from '../Chat/MessageList';
 import DMPinnedMessagesPanel from './DMPinnedMessagesPanel';
 import { getPins } from '../../services/messaging/pinService';
@@ -26,7 +35,12 @@ import { useChatController } from '../../hooks/messaging/useChatController';
 import { useReadMarker } from '../../hooks/messaging/useReadMarker';
 import { useEditLastMessage } from '../../hooks/messaging/useEditLastMessage';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
-import { useVoiceStore } from '../../stores/voice/voiceStore';
+import {
+  useVoiceStore,
+  channelVoiceMemberFromApi,
+  type ApiVoiceParticipant,
+} from '../../stores/voice/voiceStore';
+import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { voiceService } from '../../services/voice/voiceService';
 import { isAcquirePending, subscribeAcquirePending } from '../../services/voice/captureLeaseClient';
 import { CaptureLeaseHint } from '../Voice/CaptureLeaseAnnouncer';
@@ -42,6 +56,13 @@ import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { expirationClause, expirationControlLabel } from '../Chat/MessageExpirationIndicator';
 import { useHoverIntent } from '../../hooks/ui/useHoverIntent';
+import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
+import {
+  resolveDMCallParticipants,
+  toProfileCardMember,
+  type ResolvedDMCallParticipant,
+} from './dmCallRoster';
 import type { AttachmentSummary, ChatContext } from '../../types/chat';
 import type { DMThreadRemovalTarget } from './DMThreadRemovalDialog';
 import './DirectMessages.css';
@@ -126,6 +147,93 @@ export const DMJoinCallButton: React.FC<DMJoinCallButtonProps> = ({
   );
 };
 
+const DM_CALL_ROSTER_BAR_MAX_VISIBLE = 5;
+
+interface DMCallRosterBarProps {
+  participants: ResolvedDMCallParticipant[];
+  currentUserId: string;
+  onParticipantClick: (
+    event: React.MouseEvent<HTMLButtonElement>,
+    participant: ResolvedDMCallParticipant
+  ) => void;
+}
+
+const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
+  participants,
+  currentUserId,
+  onParticipantClick,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const disconnectedCount = participants.filter((p) => p.isDisconnected).length;
+  const allDisconnected = participants.length > 0 && disconnectedCount === participants.length;
+  const hasOverflow = participants.length > DM_CALL_ROSTER_BAR_MAX_VISIBLE;
+  const visibleParticipants =
+    expanded || !hasOverflow ? participants : participants.slice(0, DM_CALL_ROSTER_BAR_MAX_VISIBLE);
+  const hiddenCount = participants.length - DM_CALL_ROSTER_BAR_MAX_VISIBLE;
+  const countText =
+    disconnectedCount > 0
+      ? `${participants.length} in call · ${disconnectedCount} disconnected`
+      : `${participants.length} in call`;
+
+  return (
+    <div className="dm-call-roster-bar">
+      <div className="dm-call-roster-bar__summary">
+        {allDisconnected ? (
+          <WifiOff
+            size={14}
+            aria-hidden="true"
+            className="dm-call-roster-bar__icon dm-call-roster-bar__icon--disconnected"
+          />
+        ) : (
+          <Volume2 size={14} aria-hidden="true" className="dm-call-roster-bar__icon" />
+        )}
+        <span>{countText}</span>
+      </div>
+      <div className="dm-call-roster-bar__chips">
+        {visibleParticipants.map((p) => (
+          <button
+            key={p.userId}
+            type="button"
+            className={`dm-call-roster-bar__chip${p.isDisconnected ? ' dm-call-roster-bar__chip--disconnected' : ''}`}
+            title={
+              p.isDisconnected
+                ? `${p.displayName} — Disconnected — waiting to reconnect…`
+                : p.displayName
+            }
+            onClick={(event) => onParticipantClick(event, p)}
+          >
+            <span className="dm-call-roster-bar__avatar" aria-hidden="true">
+              <VoiceDisconnectAvatar
+                size={24}
+                avatarUrl={p.avatarUrl}
+                displayName={p.displayName}
+                userColors={resolveUserAccentColors(p.colorScheme)}
+                disconnected={p.isDisconnected}
+              />
+            </span>
+            <VoiceDisconnectNameChip
+              displayName={p.displayName}
+              disconnected={p.isDisconnected}
+              isLocal={p.userId === currentUserId}
+              compact
+            />
+          </button>
+        ))}
+        {hasOverflow && (
+          <button
+            type="button"
+            className="dm-call-roster-bar__overflow"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? 'Show less' : `+${hiddenCount}`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemoval }) => {
   const [showGroupInfo, setShowGroupInfo] = useState(false);
   const [showThreadActions, setShowThreadActions] = useState(false);
@@ -134,6 +242,11 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   const [pinRefreshKey, setPinRefreshKey] = useState(0);
   const [showExpirationEditor, setShowExpirationEditor] = useState(false);
   const [purgeTarget, setPurgeTarget] = useState<DMPurgeTarget | null>(null);
+  const [callParticipantCard, setCallParticipantCard] = useState<{
+    member: ProfileCardMember;
+    status?: PresenceStatus;
+    position: { x: number; y: number };
+  } | null>(null);
   const pinGenerationRef = useRef(0);
   const messageListRef = useRef<MessageListHandle>(null);
 
@@ -227,6 +340,8 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
     setShowExpirationEditor(false);
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- close local controls when their conversation or auth owner changes
     setPurgeTarget(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- close local controls when their conversation or auth owner changes
+    setCallParticipantCard(null);
   }, [authGeneration, selectedThreadId]);
 
   useEffect(() => {
@@ -253,31 +368,39 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
    *  Shared with ChatView and the composer clause so the three cannot disagree. */
   const expirationControl = expirationControlLabel(expiration.policy, expiration.policyState);
 
-  // Hydrate the active-DM-call roster on conversation open (#1219 R4 / G4).
-  // Live `dm_voice_state_update` deltas only populate the roster for events
-  // that arrive while the conversation is open; a member who was offline at
-  // ring (or reconnecting) would otherwise see no "N of M in call" / "Join
-  // voice call" affordance. Best-effort: live deltas remain authoritative.
+  // Hydrate the active-DM-call roster on conversation open (#1219 R4 / G4) as
+  // a legacy fallback when the backend has not sent `voice_roster_snapshot`.
+  // Preserves full participant soft-presence fields (`connection_state`,
+  // `disconnected_at`, `disconnect_expires_at`) when seeding `activeDMCalls`.
   const activeConvId = activeConv?.id;
+  const activeConvIsGroup = activeConv?.isGroup;
   const activeConvMemberCount = activeConv?.participants.length ?? 0;
   useEffect(() => {
     if (!activeConvId) return;
+    if (useVoiceStore.getState().hasVoiceRosterSnapshot) return;
     let cancelled = false;
     void (async () => {
       // Snapshot the roster entry BEFORE the probe. applyDMVoiceState installs a
       // NEW entry object on every live delta, so a referential change after the
       // await means a join raced in while the probe was in flight (#1568 Gitar
-      // race fix) — never wipe a live roster on a racing empty probe response.
+      // race fix) — never wipe or clobber a live roster on a racing probe response.
       const before = useVoiceStore.getState().activeDMCalls[activeConvId];
       try {
         const res = await apiFetch(`/api/v1/dm/conversations/${activeConvId}/voice/participants`);
-        if (!res.ok || cancelled) return;
-        const body = await safeJson<{ participants?: { user_id: string }[] }>(res);
-        const ids = (body.participants ?? []).map((p) => p.user_id);
-        if (cancelled) return;
+        if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+        const body = await safeJson<{ participants?: ApiVoiceParticipant[] }>(res);
+        const members = (body.participants ?? []).map((p) =>
+          channelVoiceMemberFromApi({ ...p, username: p.username ?? '' })
+        );
+        const ids = members.map((m) => m.userId);
+        if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+        if (useVoiceStore.getState().activeDMCalls[activeConvId] !== before) return;
         if (ids.length > 0) {
-          useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, activeConvMemberCount);
-        } else if (useVoiceStore.getState().activeDMCalls[activeConvId] === before) {
+          useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, activeConvMemberCount, {
+            isGroup: activeConvIsGroup,
+            participants: members,
+          });
+        } else {
           // No live delta replaced the roster during the probe → safe to clear a
           // genuinely-ended call. If a join raced in, leave the live roster intact.
           useVoiceStore.getState().clearActiveDMCall(activeConvId);
@@ -289,7 +412,28 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
     return () => {
       cancelled = true;
     };
-  }, [activeConvId, activeConvMemberCount]);
+  }, [activeConvId, activeConvIsGroup, activeConvMemberCount]);
+
+  const handleCallParticipantClick = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>, participant: ResolvedDMCallParticipant) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setCallParticipantCard({
+        member: toProfileCardMember(participant),
+        status: participant.status,
+        position: {
+          x: event.clientX > 0 ? event.clientX : rect.right,
+          y: event.clientY > 0 ? event.clientY : rect.bottom,
+        },
+      });
+    },
+    []
+  );
+
+  const callParticipants = useMemo(
+    () =>
+      activeConv && !activeConv.isPersonal ? resolveDMCallParticipants(activeConv, activeCall) : [],
+    [activeConv, activeCall]
+  );
 
   // Chat controller — unified send/edit/delete/reply/pin/typing
   const ctx: ChatContext = useMemo(
@@ -594,6 +738,15 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
           </div>
         </div>
 
+        {activeConv && !activeConv.isPersonal && callParticipants.length > 0 && !isInThisCall && (
+          <DMCallRosterBar
+            key={activeConv.id}
+            participants={callParticipants}
+            currentUserId={currentUserId}
+            onParticipantClick={handleCallParticipantClick}
+          />
+        )}
+
         {error && <div className="chat-error">{error}</div>}
 
         <div className="chat-messages" style={{ flex: 1, minHeight: 0 }}>
@@ -753,6 +906,14 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
         onDismiss={dismissDeleteRefusal}
         purpose="dm.message_delete"
       />
+      {callParticipantCard && (
+        <MemberProfileCard
+          member={callParticipantCard.member}
+          status={callParticipantCard.status}
+          position={callParticipantCard.position}
+          onClose={() => setCallParticipantCard(null)}
+        />
+      )}
     </div>
   );
 };

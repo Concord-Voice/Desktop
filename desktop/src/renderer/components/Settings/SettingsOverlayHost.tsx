@@ -112,6 +112,17 @@ const SettingsOverlayHost: React.FC = () => {
     }
   }, [visibleOpen]);
 
+  // Publish the live top-layer <dialog> element while Settings is visibly open
+  // so non-modal overlays (e.g. VoiceRejoinPrompt) can portal inside it without
+  // calling showModal(). Always reset to null on close or unmount.
+  useEffect(() => {
+    const activeDialog = visibleOpen ? (dialogRef.current ?? portalHost) : null;
+    useSettingsOverlayStore.getState().setDialogElement(activeDialog);
+    return () => {
+      useSettingsOverlayStore.getState().setDialogElement(null);
+    };
+  }, [visibleOpen, portalHost]);
+
   // After every close, whatever path it took (the store, Escape, the backdrop):
   // the native dialog's own focus return has already run by now, so focus left
   // on <body> means its invoker is gone.

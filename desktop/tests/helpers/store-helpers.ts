@@ -94,6 +94,14 @@ export function resetAllStores(): void {
   // never order-depend on a prior toggle, eviction or revocation.
   useVoiceStore.setState({
     channelVoiceMembers: {},
+    channelServerById: {},
+    activeDMCalls: {},
+    softDisconnectPrompt: null,
+    hasVoiceRosterSnapshot: false,
+    voiceRosterSnapshotSeq: 0,
+    voicePruneGenerationByChannel: {},
+    voicePruneGenerationByServer: {},
+    voiceEventCursor: {},
     serverVoiceCounts: {},
     voiceViewMode: 'front-center',
     mediaPolicyInterrupt: null,
@@ -130,6 +138,7 @@ export function resetAllStores(): void {
   resetToInitialState(useSettingsCollapsibleStore);
   resetToInitialState(useSettingsNavStore);
   resetToInitialState(useSettingsOverlayStore);
+  useSettingsOverlayStore.getState().setDialogElement(null);
   resetToInitialState(useTTSSettingsStore);
   resetToInitialState(useVideoSettingsStore);
   useTotpAcceptedStore.getState().reset();

@@ -1,7 +1,21 @@
-import React, { useEffect, useRef, useCallback, useMemo, useId, useSyncExternalStore } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  useId,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Lock, Users, ChevronUp, ChevronDown } from 'lucide-react';
 import { createResizeKeyHandler } from '../../utils/ui/resizeKeyboard';
-import { useVoiceStore, MAX_TUNED_SCREEN_SHARES } from '../../stores/voice/voiceStore';
+import {
+  useVoiceStore,
+  MAX_TUNED_SCREEN_SHARES,
+  type ChannelVoiceMember,
+} from '../../stores/voice/voiceStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
+import { useMemberStore } from '../../stores/chat/memberStore';
 import { useHasVoiceTextTarget } from '../../hooks/voice/useVoiceTextChatTarget';
 // voiceService is loaded on-demand via dynamic import() — see voiceService.ts
 import { UserFrameGrid } from './ParticipantGrid';
@@ -13,6 +27,9 @@ import VoiceControls from './VoiceControls';
 import VoiceTextChat from './VoiceTextChat';
 import VoiceViewSwitch from './VoiceViewSwitch';
 import { CaptureLeaseHint } from './CaptureLeaseAnnouncer';
+import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from './VoiceDisconnectBadge';
+import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
+import { resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import { isAcquirePending, subscribeAcquirePending } from '../../services/voice/captureLeaseClient';
 import './VoiceView.css';
 
@@ -26,6 +43,8 @@ const MAX_CHAT_RATIO = 0.7;
 const MIN_CHAT_WIDTH = 250;
 const MAX_CHAT_WIDTH_RATIO = 0.5;
 const MIN_SECTION_HEIGHT = 80;
+const PREJOIN_MAX_VISIBLE = 8;
+const EMPTY_MEMBERS: ChannelVoiceMember[] = [];
 
 /** Compute new chat panel size during a drag resize. */
 function computeChatResizeValue(
@@ -47,27 +66,100 @@ function computeChatResizeValue(
 /* ── Extracted sub-components (reduces cognitive complexity — S3776) ── */
 
 /** Compute the join prompt subtitle text. */
-function getJoinSubtitle(isConnecting: boolean, memberCount: number): string {
+function getJoinSubtitle(
+  isConnecting: boolean,
+  memberCount: number,
+  disconnectedCount: number
+): string {
   if (isConnecting) return 'Connecting...';
   if (memberCount > 0) {
     const plural = memberCount === 1 ? '' : 's';
-    return `${memberCount} user${plural} in this channel`;
+    const base = `${memberCount} user${plural} in this channel`;
+    return disconnectedCount > 0 ? `${base} · ${disconnectedCount} disconnected` : base;
   }
   return 'No one is in this voice channel yet.';
 }
 
+/** Resolve the label of the voice channel the user would leave when switching. */
+function resolveSwitchChannelLabel(
+  activeChannelName: string | null,
+  fallbackChannelName: string | undefined,
+  isDMCall: boolean,
+  isGroupDM: boolean
+): string {
+  const named = activeChannelName?.trim() || fallbackChannelName?.trim();
+  if (named) return named;
+  if (isDMCall) return isGroupDM ? 'Group voice call' : 'Direct message call';
+  return 'your current voice channel';
+}
+
+function isMemberSoftDisconnected(member: ChannelVoiceMember): boolean {
+  return member.connectionState === 'soft_disconnected' || Boolean(member.disconnectedAt);
+}
+
+interface PreJoinParticipantCardProps {
+  member: ChannelVoiceMember;
+  onSelect: (event: React.MouseEvent<HTMLButtonElement>, member: ChannelVoiceMember) => void;
+}
+
+const PreJoinParticipantCard: React.FC<PreJoinParticipantCardProps> = ({ member, onSelect }) => {
+  const displayName = member.displayName || member.username;
+  const isDisconnected = isMemberSoftDisconnected(member);
+  const memberColorScheme = useMemberStore(
+    (s) => s.members.find((m) => m.user_id === member.userId)?.color_scheme
+  );
+  const userColors = useMemo(() => resolveUserAccentColors(memberColorScheme), [memberColorScheme]);
+
+  return (
+    <button
+      type="button"
+      className={`voice-view__join-card${isDisconnected ? ' voice-view__join-card--disconnected' : ''}`}
+      title={isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : displayName}
+      onClick={(e) => onSelect(e, member)}
+    >
+      <span className="voice-view__join-card-avatar" aria-hidden="true">
+        <VoiceDisconnectAvatar
+          size={44}
+          avatarUrl={member.avatarUrl}
+          displayName={displayName}
+          userColors={userColors}
+          disconnected={isDisconnected}
+        />
+      </span>
+      <span className="voice-view__join-card-name">
+        <VoiceDisconnectNameChip displayName={displayName} disconnected={isDisconnected} compact />
+      </span>
+    </button>
+  );
+};
+
 interface JoinPromptProps {
   channelName: string;
   isConnecting: boolean;
-  memberCount: number;
+  members: ChannelVoiceMember[];
+  activeChannelId: string | null;
+  activeChannelName: string | null;
+  isDMCall: boolean;
+  isGroupDM: boolean;
+  targetChannelId: string;
   onJoin: () => void;
+}
+
+function getJoinButtonLabel(showConnecting: boolean, isSwitching: boolean): string {
+  if (showConnecting) return 'Connecting...';
+  return isSwitching ? 'Switch to Voice' : 'Join Voice';
 }
 
 /** Displayed when the user is not connected to the voice channel. */
 const JoinPrompt: React.FC<JoinPromptProps> = ({
   channelName,
   isConnecting,
-  memberCount,
+  members,
+  activeChannelId,
+  activeChannelName,
+  isDMCall,
+  isGroupDM,
+  targetChannelId,
   onJoin,
 }) => {
   // #87: from the click until main answers the capture prompt, the control is busy but
@@ -75,17 +167,97 @@ const JoinPrompt: React.FC<JoinPromptProps> = ({
   // is still here when the user chooses Stay.
   const joinPending = useSyncExternalStore(subscribeAcquirePending, isAcquirePending);
   const leaseHeldElsewhere = useVoiceStore((s) => s.captureLease === 'other');
-  const hintId = useId();
+  const fallbackActiveChannelName = useChannelStore((s) =>
+    activeChannelId ? s.channels.find((c) => c.id === activeChannelId)?.name : undefined
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [profileCard, setProfileCard] = useState<{
+    member: ProfileCardMember;
+    position: { x: number; y: number };
+  } | null>(null);
+
+  const leaseHintId = useId();
+  const switchHintId = useId();
   const showConnecting = isConnecting || joinPending;
+  const isSwitching = Boolean(activeChannelId && activeChannelId !== targetChannelId);
+  const switchLabel = isSwitching
+    ? resolveSwitchChannelLabel(activeChannelName, fallbackActiveChannelName, isDMCall, isGroupDM)
+    : null;
+
+  const disconnectedCount = members.filter(isMemberSoftDisconnected).length;
+  const hasOverflow = members.length > PREJOIN_MAX_VISIBLE;
+  const visibleMembers =
+    !hasOverflow || expanded ? members : members.slice(0, PREJOIN_MAX_VISIBLE - 1);
+  const hiddenCount = members.length - (PREJOIN_MAX_VISIBLE - 1);
+
+  const describedBy =
+    [isSwitching ? switchHintId : null, leaseHeldElsewhere ? leaseHintId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
+
+  const handleCardSelect = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>, member: ChannelVoiceMember) => {
+      event.stopPropagation();
+      const serverMember = useMemberStore
+        .getState()
+        .members.find((m) => m.user_id === member.userId);
+      const rect = event.currentTarget.getBoundingClientRect();
+      setProfileCard({
+        member: {
+          user_id: member.userId,
+          username: member.username,
+          display_name: member.displayName ?? serverMember?.display_name ?? undefined,
+          avatar_url: member.avatarUrl ?? serverMember?.avatar_url ?? undefined,
+          bio: serverMember?.bio ?? undefined,
+          header_image_url: serverMember?.header_image_url ?? undefined,
+          color_scheme: serverMember?.color_scheme ?? undefined,
+          role: serverMember?.role,
+          joined_at: serverMember?.joined_at,
+        },
+        position: {
+          x: event.clientX > 0 ? event.clientX : rect.right,
+          y: event.clientY > 0 ? event.clientY : rect.bottom,
+        },
+      });
+    },
+    []
+  );
+
   return (
     <div className="voice-view">
       <div className="voice-view__join">
-        <div className="voice-view__join-icon">
-          <Users size={48} />
-        </div>
+        {members.length === 0 && (
+          <div className="voice-view__join-icon">
+            <Users size={48} aria-hidden="true" />
+          </div>
+        )}
         <h2 className="voice-view__join-title">{channelName}</h2>
-        <p className="voice-view__join-subtitle">{getJoinSubtitle(showConnecting, memberCount)}</p>
+        {members.length > 0 && (
+          <div className="voice-view__join-roster">
+            {visibleMembers.map((member) => (
+              <PreJoinParticipantCard
+                key={member.userId}
+                member={member}
+                onSelect={handleCardSelect}
+              />
+            ))}
+            {hasOverflow && (
+              <button
+                type="button"
+                className="voice-view__join-overflow"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? 'Show less' : `+${hiddenCount}`}
+              </button>
+            )}
+          </div>
+        )}
+        <p className="voice-view__join-subtitle">
+          {getJoinSubtitle(showConnecting, members.length, disconnectedCount)}
+        </p>
         <button
+          type="button"
           className="voice-view__join-btn"
           onClick={() => {
             if (!joinPending) onJoin();
@@ -93,11 +265,23 @@ const JoinPrompt: React.FC<JoinPromptProps> = ({
           disabled={isConnecting && !joinPending}
           aria-disabled={joinPending || undefined}
           aria-busy={joinPending || undefined}
-          aria-describedby={leaseHeldElsewhere ? hintId : undefined}
+          aria-describedby={describedBy}
         >
-          {showConnecting ? 'Connecting...' : 'Join Voice'}
+          {getJoinButtonLabel(showConnecting, isSwitching)}
         </button>
-        {leaseHeldElsewhere && <CaptureLeaseHint id={hintId} />}
+        {isSwitching && switchLabel && (
+          <p id={switchHintId} className="voice-view__join-switch-hint">
+            You&apos;ll leave {switchLabel}
+          </p>
+        )}
+        {leaseHeldElsewhere && <CaptureLeaseHint id={leaseHintId} />}
+        {profileCard && (
+          <MemberProfileCard
+            member={profileCard.member}
+            position={profileCard.position}
+            onClose={() => setProfileCard(null)}
+          />
+        )}
       </div>
     </div>
   );
@@ -237,9 +421,12 @@ const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
 
 const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
   const activeChannelId = useVoiceStore((s) => s.activeChannelId);
+  const activeChannelName = useVoiceStore((s) => s.activeChannelName);
+  const isDMCall = useVoiceStore((s) => s.isDMCall);
+  const isGroupDM = useVoiceStore((s) => s.isGroupDM);
   const connectionState = useVoiceStore((s) => s.connectionState);
   const participants = useVoiceStore((s) => s.participants);
-  const channelVoiceMembers = useVoiceStore((s) => s.channelVoiceMembers);
+  const preJoinMembers = useVoiceStore((s) => s.channelVoiceMembers[channelId] ?? EMPTY_MEMBERS);
   const effectiveQualityTier = useVoiceStore((s) => s.effectiveQualityTier);
   const decoderHealth = useVoiceStore((s) => s.decoderHealth);
   const showVoiceTextChat = useVoiceStore((s) => s.showVoiceTextChat);
@@ -462,12 +649,17 @@ const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
 
   // Not connected — show join prompt
   if (!isConnected) {
-    const memberCount = channelVoiceMembers[channelId]?.length || 0;
     return (
       <JoinPrompt
+        key={channelId}
         channelName={channelName}
         isConnecting={isConnecting}
-        memberCount={memberCount}
+        members={preJoinMembers}
+        activeChannelId={activeChannelId}
+        activeChannelName={activeChannelName}
+        isDMCall={isDMCall}
+        isGroupDM={isGroupDM}
+        targetChannelId={channelId}
         onJoin={handleJoin}
       />
     );

@@ -10,12 +10,18 @@ import { ConnectionState, getWebSocketService } from '../../services/messaging/w
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { getVoiceActionGeneration } from '../../services/voice/voiceActionGeneration';
 import { releaseVoiceJoinWhenCapturesSettle } from '../../services/voice/captureLeaseClient';
-import { useConnectionStore, type VoiceRejoinState } from '../../stores/ui/connectionStore';
+import {
+  useConnectionStore,
+  type PendingVoiceRejoin,
+  type VoiceRejoinState,
+} from '../../stores/ui/connectionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
-import { useVoiceStore } from '../../stores/voice/voiceStore';
+import { useVoiceStore, type SoftDisconnectPromptState } from '../../stores/voice/voiceStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useServerStore } from '../../stores/chat/serverStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
+import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { runRecoveryModule } from '../../utils/runtime/runRecoveryModule';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
@@ -39,6 +45,148 @@ function releaseAbandonedRejoinLease(): void {
   const voice = useVoiceStore.getState();
   if (voice.connectionState !== 'disconnected' || voice.activeChannelId) return;
   releaseVoiceJoinWhenCapturesSettle();
+}
+
+function clearPendingVoiceRejoinIfMatching(
+  expectedChannelId: string | null,
+  cleanup: Promise<unknown>
+): void {
+  if (expectedChannelId && useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup) {
+    useConnectionStore.getState().setPendingVoiceRejoin(null);
+  }
+}
+
+function isOutageCleanupSuperseded(
+  expectedChannelId: string | null,
+  generation: number,
+  cleanup: Promise<unknown>
+): boolean {
+  if (expectedChannelId) {
+    return useConnectionStore.getState().pendingVoiceRejoin?.cleanup !== cleanup;
+  }
+  return generation !== voiceRecoveryGeneration;
+}
+
+function buildOutageTeardownMetadata(
+  currentVoice: ReturnType<typeof useVoiceStore.getState>,
+  expectedChannelId: string | null,
+  voiceActionGeneration: number
+) {
+  const privacyIntent: VoiceRejoinState = {
+    joinType: currentVoice.isDMCall ? 'dm' : 'channel',
+    isMuted: currentVoice.isMuted,
+    isDeafened: currentVoice.isDeafened,
+  };
+  const serverId = currentVoice.activeServerId;
+  const serverName = serverId
+    ? (useServerStore.getState().servers.find((s) => s.id === serverId)?.name ?? '')
+    : '';
+  const callId =
+    currentVoice.isDMCall && expectedChannelId
+      ? (currentVoice.activeDMCalls[expectedChannelId]?.callId ?? null)
+      : null;
+
+  return {
+    privacyIntent,
+    voiceActionGeneration,
+    serverId,
+    serverName,
+    channelName: currentVoice.activeChannelName,
+    isGroupDM: currentVoice.isGroupDM,
+    callId,
+    disconnectedAt: new Date().toISOString(),
+  };
+}
+
+function executeOutageVoiceCleanup(
+  voiceService: {
+    getVoiceActionGeneration: () => number;
+    emergencyCleanup: (opts?: { keepCaptureLease?: boolean }) => void;
+  },
+  params: {
+    authGeneration: number;
+    expectedChannelId: string | null;
+    expectedVoiceActionGeneration: number;
+    generation: number;
+    cleanup: Promise<unknown>;
+  }
+) {
+  const { authGeneration, expectedChannelId, expectedVoiceActionGeneration, generation, cleanup } =
+    params;
+
+  if (authGeneration !== useAuthStore.getState().authGeneration) {
+    clearPendingVoiceRejoinIfMatching(expectedChannelId, cleanup);
+    return null;
+  }
+  if (isOutageCleanupSuperseded(expectedChannelId, generation, cleanup)) {
+    return null;
+  }
+  const currentVoice = useVoiceStore.getState();
+  if (
+    currentVoice.connectionState === 'disconnected' ||
+    getVoiceActionGeneration() !== expectedVoiceActionGeneration
+  ) {
+    // A user action can supersede this cleanup even while the voice
+    // import is pending. Internal rebuilds do not advance that action
+    // counter and still need fail-closed cleanup during a long outage.
+    clearPendingVoiceRejoinIfMatching(expectedChannelId, cleanup);
+    return null;
+  }
+  // Authorization can assign a channel after preflight captured a mid-join
+  // null ID. An internal rebuild can also replace the room without a user
+  // action. Both still need outage teardown; only an explicit action above
+  // may supersede it. Do not rejoin the old room after cleaning a new one.
+  if (expectedChannelId && currentVoice.activeChannelId !== expectedChannelId) {
+    clearPendingVoiceRejoinIfMatching(expectedChannelId, cleanup);
+  }
+  // The user can mute during the lazy import. Capture the last choice
+  // and display metadata immediately before cleanup resets the store.
+  const metadata = buildOutageTeardownMetadata(
+    currentVoice,
+    expectedChannelId,
+    voiceService.getVoiceActionGeneration()
+  );
+  // #87 §3.8: keep the capture lease only while this teardown's rejoin ticket is
+  // still pending. The rejoin re-acquires as the holder; with no ticket, nothing
+  // rejoins and the lease must go with the call.
+  const keepCaptureLease = useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup;
+  voiceService.emergencyCleanup({ keepCaptureLease });
+  return metadata;
+}
+
+function scheduleOutageVoiceCleanup(store: ReturnType<typeof useConnectionStore.getState>): void {
+  const voiceState = useVoiceStore.getState();
+  if (voiceState.connectionState === 'disconnected') return;
+
+  const generation = voiceRecoveryGeneration;
+  const authGeneration = useAuthStore.getState().authGeneration;
+  const snapshotSeq = voiceState.voiceRosterSnapshotSeq;
+  const expectedChannelId = voiceState.activeChannelId;
+  const expectedVoiceActionGeneration = getVoiceActionGeneration();
+  const cleanup: PendingVoiceRejoin['cleanup'] = import('../../services/voice/voiceService')
+    .then(({ voiceService }) =>
+      executeOutageVoiceCleanup(voiceService, {
+        authGeneration,
+        expectedChannelId,
+        expectedVoiceActionGeneration,
+        generation,
+        cleanup,
+      })
+    )
+    .catch(() => {
+      // Voice module never loaded — no teardown happened, so the session is
+      // still live and needs no rejoin; retract the unjustified ticket.
+      clearPendingVoiceRejoinIfMatching(expectedChannelId, cleanup);
+      return null;
+    });
+  if (expectedChannelId) {
+    store.setPendingVoiceRejoin({
+      channelId: expectedChannelId,
+      authGeneration,
+      snapshotSeq,
+      cleanup,
+    });
+  }
 }
 
 /** Run preflight diagnostics after grace period expires and route to the appropriate recovery path. */
@@ -78,87 +226,7 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
   // until the pending cleanup and rejoin complete. Cleanup keys on
   // connectionState alone (a mid-join session with no channel id still needs
   // teardown); only the ticket needs a channel id.
-  const voiceState = useVoiceStore.getState();
-  const generation = voiceRecoveryGeneration;
-  const authGeneration = useAuthStore.getState().authGeneration;
-  if (voiceState.connectionState !== 'disconnected') {
-    const expectedChannelId = voiceState.activeChannelId;
-    const expectedVoiceActionGeneration = getVoiceActionGeneration();
-    const cleanup = import('../../services/voice/voiceService')
-      .then(({ voiceService }) => {
-        if (authGeneration !== useAuthStore.getState().authGeneration) {
-          if (
-            expectedChannelId &&
-            useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup
-          ) {
-            useConnectionStore.getState().setPendingVoiceRejoin(null);
-          }
-          return null;
-        }
-        if (
-          (expectedChannelId &&
-            useConnectionStore.getState().pendingVoiceRejoin?.cleanup !== cleanup) ||
-          (!expectedChannelId && generation !== voiceRecoveryGeneration)
-        )
-          return null;
-        const currentVoice = useVoiceStore.getState();
-        if (
-          currentVoice.connectionState === 'disconnected' ||
-          getVoiceActionGeneration() !== expectedVoiceActionGeneration
-        ) {
-          // A user action can supersede this cleanup even while the voice
-          // import is pending. Internal rebuilds do not advance that action
-          // counter and still need fail-closed cleanup during a long outage.
-          if (
-            expectedChannelId &&
-            useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup
-          ) {
-            useConnectionStore.getState().setPendingVoiceRejoin(null);
-          }
-          return null;
-        }
-        // Authorization can assign a channel after preflight captured a mid-join
-        // null ID. An internal rebuild can also replace the room without a user
-        // action. Both still need outage teardown; only an explicit action above
-        // may supersede it. Do not rejoin the old room after cleaning a new one.
-        if (
-          expectedChannelId &&
-          currentVoice.activeChannelId !== expectedChannelId &&
-          useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup
-        ) {
-          useConnectionStore.getState().setPendingVoiceRejoin(null);
-        }
-        // The user can mute during the lazy import. Capture the last choice
-        // immediately before cleanup resets the store.
-        const privacyIntent: VoiceRejoinState = {
-          joinType: currentVoice.isDMCall ? 'dm' : 'channel',
-          isMuted: currentVoice.isMuted,
-          isDeafened: currentVoice.isDeafened,
-        };
-        const voiceActionGeneration = voiceService.getVoiceActionGeneration();
-        // #87 §3.8: keep the capture lease only while this teardown's rejoin ticket is
-        // still pending. The rejoin re-acquires as the holder; with no ticket, nothing
-        // rejoins and the lease must go with the call.
-        const keepCaptureLease =
-          useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup;
-        voiceService.emergencyCleanup({ keepCaptureLease });
-        return { privacyIntent, voiceActionGeneration };
-      })
-      .catch(() => {
-        // Voice module never loaded — no teardown happened, so the session is
-        // still live and needs no rejoin; retract the unjustified ticket.
-        if (
-          expectedChannelId &&
-          useConnectionStore.getState().pendingVoiceRejoin?.cleanup === cleanup
-        ) {
-          useConnectionStore.getState().setPendingVoiceRejoin(null);
-        }
-        return null;
-      });
-    if (expectedChannelId) {
-      store.setPendingVoiceRejoin({ channelId: expectedChannelId, authGeneration, cleanup });
-    }
-  }
+  scheduleOutageVoiceCleanup(store);
 
   // Guard the lazy import: a stale SPA chunk here previously rejected and was
   // swallowed by the caller's `.catch(console.debug)`, leaving the store stuck
@@ -230,7 +298,112 @@ function handleConnectionLoss(wsService: ReturnType<typeof getWebSocketService>)
   }, 15_000);
 }
 
-/** Resume a torn-down call only for the current outage, account, and voice owner. */
+const SOFT_DISCONNECT_FALLBACK_GRACE_MS = 60_000;
+const SOFT_DISCONNECT_COUNTDOWN_MIN_MS = 3_000;
+
+/**
+ * Populate or merge `softDisconnectPrompt` from an in-process outage recovery ticket.
+ * If `voice_roster_snapshot` already seeded the same slot with authoritative server
+ * timestamps/names, merge `coldStart: false` and `privacyIntent` into it; if an
+ * authoritative `voice_roster_snapshot` already arrived since teardown WITHOUT this
+ * slot (access revoked, grace expired, or rejoined/dismissed on another device),
+ * do NOT resurrect a local fallback prompt and release any held capture lease.
+ * Otherwise seed a fallback 60s prompt that a subsequent snapshot will refine.
+ */
+function publishRecoveredSoftDisconnectPrompt(
+  channelId: string,
+  authGeneration: number,
+  snapshotSeq: number | undefined,
+  cleanupResult: {
+    privacyIntent: VoiceRejoinState;
+    serverId?: string | null;
+    serverName?: string;
+    channelName?: string | null;
+    isGroupDM?: boolean;
+    callId?: string | null;
+    disconnectedAt?: string;
+  }
+): void {
+  const voiceStore = useVoiceStore.getState();
+  const { privacyIntent } = cleanupResult;
+  const existing = voiceStore.softDisconnectPrompt;
+
+  const matchesExisting =
+    existing !== null &&
+    existing.authGeneration === authGeneration &&
+    (privacyIntent.joinType === 'channel'
+      ? existing.scope === 'server_channel' && existing.channelId === channelId
+      : existing.scope === 'dm_call' && existing.conversationId === channelId);
+
+  if (matchesExisting) {
+    voiceStore.updateSoftDisconnectPrompt({
+      coldStart: false,
+      privacyIntent,
+    });
+    return;
+  }
+
+  // An authoritative voice_roster_snapshot already arrived for this reconnect
+  // and did not retain this slot (self_soft_disconnect was null or named a
+  // different authoritative slot). Refuse to resurrect a local fallback prompt.
+  if (snapshotSeq !== undefined && voiceStore.voiceRosterSnapshotSeq > snapshotSeq) {
+    releaseAbandonedRejoinLease();
+    return;
+  }
+
+  const disconnectedAt = cleanupResult.disconnectedAt ?? new Date().toISOString();
+  const disconnectedMs = Date.parse(disconnectedAt);
+  const expiresMs =
+    (Number.isFinite(disconnectedMs) ? disconnectedMs : Date.now()) +
+    SOFT_DISCONNECT_FALLBACK_GRACE_MS;
+  const disconnectExpiresAt = new Date(expiresMs).toISOString();
+  const mode =
+    expiresMs - Date.now() >= SOFT_DISCONNECT_COUNTDOWN_MIN_MS ? 'countdown' : 'expired_notice';
+
+  let nextPrompt: SoftDisconnectPromptState;
+  if (privacyIntent.joinType === 'dm') {
+    const conv = useDMStore.getState().conversations.find((c) => c.id === channelId);
+    nextPrompt = {
+      scope: 'dm_call',
+      conversationId: channelId,
+      conversationName: cleanupResult.channelName ?? conv?.name ?? null,
+      isGroup: cleanupResult.isGroupDM ?? conv?.isGroup ?? false,
+      callId: cleanupResult.callId ?? voiceStore.activeDMCalls[channelId]?.callId ?? null,
+      disconnectedAt,
+      disconnectExpiresAt,
+      coldStart: false,
+      privacyIntent,
+      authGeneration,
+      mode,
+    };
+  } else {
+    const channelRecord = useChannelStore.getState().channels.find((c) => c.id === channelId);
+    const serverId = cleanupResult.serverId ?? channelRecord?.server_id ?? '';
+    const serverName =
+      cleanupResult.serverName ||
+      (serverId
+        ? (useServerStore.getState().servers.find((s) => s.id === serverId)?.name ?? '')
+        : '');
+    const channelName = cleanupResult.channelName ?? channelRecord?.name ?? 'Voice Channel';
+    nextPrompt = {
+      scope: 'server_channel',
+      serverId,
+      serverName,
+      channelId,
+      channelName,
+      disconnectedAt,
+      disconnectExpiresAt,
+      coldStart: false,
+      privacyIntent,
+      authGeneration,
+      mode,
+    };
+  }
+
+  voiceStore.setSoftDisconnectPrompt(nextPrompt);
+}
+
+/** Surface the soft-disconnect rejoin prompt only for the current outage, account, and voice owner. */
 function schedulePendingVoiceRejoin(): void {
   const voiceRejoin = useConnectionStore.getState().pendingVoiceRejoin;
   if (!voiceRejoin) return;
@@ -271,14 +444,13 @@ function schedulePendingVoiceRejoin(): void {
           useConnectionStore.getState().setPendingVoiceRejoin(null);
           return;
         }
-        const { privacyIntent } = cleanupResult;
-        currentVoice.setMuted(privacyIntent.isMuted);
-        currentVoice.setDeafened(privacyIntent.isDeafened);
         useConnectionStore.getState().setPendingVoiceRejoin(null);
-        return voiceService.joinChannel(voiceRejoin.channelId, privacyIntent.joinType, {
-          privacyIntent,
-          expectedAuthGeneration: voiceRejoin.authGeneration,
-        });
+        publishRecoveredSoftDisconnectPrompt(
+          voiceRejoin.channelId,
+          voiceRejoin.authGeneration,
+          voiceRejoin.snapshotSeq,
+          cleanupResult
+        );
       });
     })
     .catch(() => {

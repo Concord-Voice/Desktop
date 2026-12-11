@@ -66,6 +66,7 @@ type RotationSource = {
   senderUserId: string;
   keyVersion: number;
   entry: DecryptKeyEntry;
+  revocationGen: number;
 };
 type PreparedRotationSource = RotationSource & { newKey: CryptoKey };
 // Minimum encrypted frame: 1 header byte + 16-byte GCM tag (empty plaintext) + trailer.
@@ -301,6 +302,7 @@ export class MediaEncryption {
   private currentKeyVersion = 0;
   private encryptKey: CryptoKey | null = null;
   private readonly decryptKeys: Map<string, DecryptKeyEntry> = new Map();
+  private readonly peerRevocationGeneration = new Map<string, number>();
   private readonly ratchetWorkBySender = new Map<string, { windowStart: number; steps: number }>();
   private ratchetWorkGlobal = { windowStart: 0, steps: 0 };
   private readonly ratchetKeyAttempts = new Map<string, number>();
@@ -439,6 +441,18 @@ export class MediaEncryption {
     );
   }
 
+  /** Current per-peer revocation generation (monotonic counter bumped on removal). */
+  getPeerRevocationGeneration(userId: string): number {
+    return this.peerRevocationGeneration.get(userId) ?? 0;
+  }
+
+  private assertPeerNotRevoked(userId: string, expectedGeneration: number): void {
+    this.assertActive();
+    if (this.getPeerRevocationGeneration(userId) !== expectedGeneration) {
+      throw new Error('E2EE: peer decrypt keys revoked during derivation');
+    }
+  }
+
   /**
    * Main-path: derive + ratchet a decrypt key for an explicit (version, keyId).
    * Avoids the expensive per-frame self-healing ratchet when a decrypt key is
@@ -450,15 +464,41 @@ export class MediaEncryption {
     keyVersion: number,
     keyId = 0
   ): Promise<CryptoKey> {
+    this.assertActive();
     if (keyId > 100) {
       throw new Error('E2EE epoch gap too large (' + keyId + '), rejoin required');
     }
+    const revocationGen = this.getPeerRevocationGeneration(senderUserId);
     let key = await deriveFrameKey(channelCSK, senderUserId);
+    this.assertPeerNotRevoked(senderUserId, revocationGen);
     for (let i = 0; i < keyId; i++) {
       key = await ratchetKey(key);
+      this.assertPeerNotRevoked(senderUserId, revocationGen);
     }
     this.rememberDecryptKey(senderUserId, keyVersion, keyId, key);
     return key;
+  }
+
+  /**
+   * Revoke all cached decrypt keys for a departed or soft-disconnected peer and
+   * advance their revocation generation so neither in-flight async key
+   * derivations (`addDecryptKeyAtVersion`, `deriveRatchetedKey`) nor subsequent
+   * epoch rotations (`rotateKeysOnce`) can reinstall or carry forward their chain.
+   */
+  removeDecryptKeysForUser(userId: string): void {
+    if (!userId) return;
+    this.peerRevocationGeneration.set(userId, this.getPeerRevocationGeneration(userId) + 1);
+    const prefix = `${userId}:`;
+    for (const id of this.decryptKeys.keys()) {
+      if (id.startsWith(prefix)) {
+        this.decryptKeys.delete(id);
+      }
+    }
+    for (const id of this.ratchetKeyAttempts.keys()) {
+      if (id.startsWith(prefix)) {
+        this.ratchetKeyAttempts.delete(id);
+      }
+    }
   }
 
   /** Rotate keys (new epoch) — ratchet forward, keep old keys for overlap */
@@ -501,7 +541,13 @@ export class MediaEncryption {
       if (parts.length !== 3) continue; // sender UUIDs have no colons
       const [senderUserId, ver, kid] = parts;
       if (Number(kid) === keyId && Number(ver) >= version && entry.expires > now) {
-        sources.push({ id, senderUserId, keyVersion: Number(ver), entry });
+        sources.push({
+          id,
+          senderUserId,
+          keyVersion: Number(ver),
+          entry,
+          revocationGen: this.getPeerRevocationGeneration(senderUserId),
+        });
       }
     }
     return sources;
@@ -543,8 +589,14 @@ export class MediaEncryption {
     now: number,
     retireAt: number
   ): void {
-    const { id, senderUserId, keyVersion, entry, newKey } = source;
-    if (this.decryptKeys.get(id) !== entry || entry.expires <= now) return;
+    const { id, senderUserId, keyVersion, entry, newKey, revocationGen } = source;
+    if (
+      this.decryptKeys.get(id) !== entry ||
+      entry.expires <= now ||
+      this.getPeerRevocationGeneration(senderUserId) !== revocationGen
+    ) {
+      return;
+    }
     const nextId = MediaEncryption.mapKey(senderUserId, keyVersion, newKeyId);
     const heldNext = this.decryptKeys.get(nextId);
     if (!heldNext || heldNext.expires <= now) {
@@ -887,13 +939,16 @@ export class MediaEncryption {
     senderUserId: string,
     keyVersion: number,
     keyId: number
-  ): Promise<{ key: CryptoKey; derived: boolean }> {
+  ): Promise<{ key: CryptoKey; derived: boolean; revocationGen: number }> {
+    const revocationGen = this.getPeerRevocationGeneration(senderUserId);
     const id = MediaEncryption.mapKey(senderUserId, keyVersion, keyId);
     const entry = this.decryptKeys.get(id);
-    if (entry && entry.expires > Date.now()) return { key: entry.key, derived: false };
+    if (entry && entry.expires > Date.now()) {
+      return { key: entry.key, derived: false, revocationGen };
+    }
     if (entry) this.decryptKeys.delete(id);
-    const derived = await this.deriveRatchetedKey(senderUserId, keyVersion, keyId);
-    if (derived) return { key: derived, derived: true };
+    const derived = await this.deriveRatchetedKey(senderUserId, keyVersion, keyId, revocationGen);
+    if (derived) return { key: derived, derived: true, revocationGen };
 
     let availableCount = 0;
     for (const id of this.decryptKeys.keys()) {
@@ -937,7 +992,7 @@ export class MediaEncryption {
       }
       parts.push(entry.head, encodeLeb128(payload.length), payload);
     }
-    this.assertActive();
+    this.assertPeerNotRevoked(senderUserId, candidate.revocationGen);
     if (candidate.derived) this.rememberDecryptKey(senderUserId, keyVersion, keyId, candidate.key);
     frame.data = concatBytes(parts).buffer;
   }
@@ -979,6 +1034,34 @@ export class MediaEncryption {
     return mini;
   }
 
+  private findBestRatchetSource(
+    senderUserId: string,
+    keyVersion: number,
+    targetKeyId: number
+  ): { bestKeyId: number; bestEntry: DecryptKeyEntry } | null {
+    let bestKeyId = -1;
+    let bestEntry: DecryptKeyEntry | null = null;
+    const now = Date.now();
+
+    // #1878: parse the 3-part key (senderId:keyVersion:keyId) by field, never
+    // positional index — and ONLY ratchet entries of the SAME keyVersion. A
+    // v(M) key must never ratchet toward a v(N) target.
+    for (const [id, entry] of this.decryptKeys) {
+      const parts = id.split(':');
+      if (parts.length !== 3) continue; // sender UUIDs have no colons
+      const [sid, ver, kid] = parts;
+      if (sid !== senderUserId || entry.expires <= now || Number(ver) !== keyVersion) continue;
+      const kidNum = Number.parseInt(kid, 10);
+      if (kidNum < targetKeyId && kidNum > bestKeyId) {
+        bestKeyId = kidNum;
+        bestEntry = entry;
+      }
+    }
+
+    if (!bestEntry || bestKeyId < 0) return null;
+    return { bestKeyId, bestEntry };
+  }
+
   /**
    * Self-healing key derivation: when we receive a frame with a keyId we don't
    * have, ratchet forward from the nearest known key for that sender.
@@ -988,37 +1071,20 @@ export class MediaEncryption {
   private async deriveRatchetedKey(
     senderUserId: string,
     keyVersion: number,
-    targetKeyId: number
+    targetKeyId: number,
+    expectedRevocationGen = this.getPeerRevocationGeneration(senderUserId)
   ): Promise<CryptoKey | null> {
-    let bestKeyId = -1;
-    let bestEntry: { key: CryptoKey; expires: number } | null = null;
+    const source = this.findBestRatchetSource(senderUserId, keyVersion, targetKeyId);
+    if (!source) return null;
 
-    // #1878: parse the 3-part key (senderId:keyVersion:keyId) by field, never
-    // positional index — and ONLY ratchet entries of the SAME keyVersion. A
-    // v(M) key must never ratchet toward a v(N) target.
-    for (const [id, entry] of this.decryptKeys) {
-      const parts = id.split(':');
-      if (parts.length !== 3) continue; // sender UUIDs have no colons
-      const [sid, ver, kid] = parts;
-      if (sid !== senderUserId || entry.expires <= Date.now()) continue;
-      if (Number(ver) !== keyVersion) continue;
-      const kidNum = Number.parseInt(kid, 10);
-      if (kidNum < targetKeyId && kidNum > bestKeyId) {
-        bestKeyId = kidNum;
-        bestEntry = entry;
-      }
-    }
-
-    if (!bestEntry || bestKeyId < 0) return null;
-
-    const steps = targetKeyId - bestKeyId;
+    const steps = targetKeyId - source.bestKeyId;
     if (steps > 10) return null;
     this.reserveRatchetWork(senderUserId, keyVersion, targetKeyId, steps);
 
-    let currentKey = bestEntry.key;
-    for (let i = bestKeyId; i < targetKeyId; i++) {
+    let currentKey = source.bestEntry.key;
+    for (let i = source.bestKeyId; i < targetKeyId; i++) {
       currentKey = await ratchetKey(currentKey);
-      this.assertActive();
+      this.assertPeerNotRevoked(senderUserId, expectedRevocationGen);
     }
     return currentKey;
   }
@@ -1147,7 +1213,7 @@ export class MediaEncryption {
         ciphertext
       )
     );
-    this.assertActive();
+    this.assertPeerNotRevoked(senderUserId, candidate.revocationGen);
     if (candidate.derived)
       this.rememberDecryptKey(senderUserId, mini.keyVersion, mini.keyId, candidate.key);
     frame.data = concatBytes([clearPrefix, suffix]).buffer;
@@ -1218,7 +1284,7 @@ export class MediaEncryption {
       candidate.key,
       ciphertext
     );
-    this.assertActive();
+    this.assertPeerNotRevoked(senderUserId, candidate.revocationGen);
     if (candidate.derived) this.rememberDecryptKey(senderUserId, keyVersion, keyId, candidate.key);
 
     // Reconstruct: [header][plaintext]
@@ -1240,6 +1306,7 @@ export class MediaEncryption {
     this.rotationChain = Promise.resolve();
     this.encryptKey = null;
     this.decryptKeys.clear();
+    this.peerRevocationGeneration.clear();
     this.ratchetWorkBySender.clear();
     this.ratchetKeyAttempts.clear();
     this.ratchetWorkGlobal = { windowStart: 0, steps: 0 };

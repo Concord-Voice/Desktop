@@ -2,6 +2,7 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
+import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -460,6 +461,64 @@ describe('serverStore', () => {
       expect(useChatStore.getState().messagesByChannel.has('channel-1')).toBe(false);
       expect(useChannelStore.getState().channels[0].id).toBe('server-2-channel');
       expect(useChannelStore.getState().channelIdsByServer['server-1']).toBeUndefined();
+    });
+
+    it('prunes server voice state (including unviewed channels, counts, and prompt) on removeServer and fetchServers omission (H-1)', async () => {
+      useServerStore.getState().addServer(mockServer);
+      useServerStore.getState().addServer(mockServer2);
+
+      const voice = useVoiceStore.getState();
+      voice.recordChannelServer('srv1-unviewed-vc', 'server-1');
+      voice.recordChannelServer('srv2-vc', 'server-2');
+      voice.setChannelVoiceMembers('srv1-unviewed-vc', [
+        {
+          userId: 'u-1',
+          username: 'alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+        },
+      ]);
+      voice.setChannelVoiceMembers('srv2-vc', [
+        {
+          userId: 'u-2',
+          username: 'bob',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+        },
+      ]);
+      voice.setServerVoiceCounts({ 'server-1': 1, 'server-2': 1 });
+      voice.setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: 'server-1',
+        serverName: 'Test Server',
+        channelId: 'srv1-unviewed-vc',
+        channelName: 'Voice',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+        disconnectExpiresAt: '2026-12-10T21:01:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: 1,
+        mode: 'countdown',
+      });
+
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers`, () => HttpResponse.json({ servers: [mockServer2] }))
+      );
+
+      await useServerStore.getState().fetchServers();
+
+      const after = useVoiceStore.getState();
+      expect(after.channelVoiceMembers['srv1-unviewed-vc']).toBeUndefined();
+      expect(after.channelServerById['srv1-unviewed-vc']).toBeUndefined();
+      expect(after.serverVoiceCounts['server-1']).toBeUndefined();
+      expect(after.softDisconnectPrompt).toBeNull();
+      // Retained server untouched
+      expect(after.channelVoiceMembers['srv2-vc']).toHaveLength(1);
+      expect(after.serverVoiceCounts['server-2']).toBe(1);
     });
   });
 

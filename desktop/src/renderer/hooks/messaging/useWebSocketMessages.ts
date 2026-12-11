@@ -38,7 +38,20 @@ import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
 import { apiFetch } from '../../services/system/apiClient';
 import { invalidateAuthenticatedMediaUrl } from '../ui/useAuthenticatedMediaUrl';
-import { useVoiceStore, channelVoiceMemberFromApi } from '../../stores/voice/voiceStore';
+import {
+  useVoiceStore,
+  channelVoiceMemberFromApi,
+  VOICE_EVENT_RANK,
+  type ApiVoiceParticipant,
+  type ChannelVoiceMember,
+  type SoftDisconnectPromptState,
+  type VoiceEventRank,
+  type VoiceParticipant,
+} from '../../stores/voice/voiceStore';
+import {
+  captureAuthLifecycle,
+  isSameAuthLifecycle,
+} from '../../services/system/postLoginHydrationLifecycle';
 import { useConnectionStore } from '../../stores/ui/connectionStore';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
@@ -82,9 +95,6 @@ type DMMessagePayload = Extract<WebSocketEvent, { type: 'dm_message' }>['data'];
 type ErrorPayload = Extract<WebSocketEvent, { type: 'error' }>['data'];
 type UpdateMessage = ReturnType<typeof useChatStore.getState>['updateMessage'];
 
-// Debounce timers for re-fetching voice participants after join/leave events.
-// Coalesces rapid bursts (e.g. 10 users joining) into a single API call.
-const voiceRefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Trailing wait before a role event refetches the member list (Security#71). */
 export const MEMBER_REFETCH_DEBOUNCE_MS = 500;
 
@@ -389,11 +399,36 @@ interface VoiceMembershipContext {
   channelId: string;
   action: string;
   userId: string | undefined;
-  username: string;
-  displayName: string | undefined;
+  data: Extract<WebSocketEvent, { type: 'voice_state_update' }>['data'];
   localUserId: string | undefined;
   isLocalUserInChannel: boolean;
   voiceStore: ReturnType<typeof useVoiceStore.getState>;
+}
+
+/** Map a voice lifecycle action to its monotonic tie-breaking rank, or null for non-lifecycle actions. */
+function voiceLifecycleRank(action: string): VoiceEventRank | null {
+  if (action === 'joined') return VOICE_EVENT_RANK.joined;
+  if (action === 'soft_disconnected') return VOICE_EVENT_RANK.soft_disconnected;
+  if (action === 'left') return VOICE_EVENT_RANK.left;
+  return null;
+}
+
+/**
+ * Fence a voice lifecycle delta against the per-(scope, user) `(event_ts_us, rank)` cursor.
+ * Returns false if the delta is stale and should be dropped without store mutation or sound.
+ */
+function acceptAndRecordVoiceCursor(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  scopeId: string,
+  action: string,
+  userId: string | undefined,
+  eventTsUs: number | undefined
+): boolean {
+  const rank = voiceLifecycleRank(action);
+  if (rank === null || !userId || typeof eventTsUs !== 'number') return true;
+  if (!voiceStore.shouldAcceptVoiceEvent(scopeId, userId, eventTsUs, rank)) return false;
+  voiceStore.recordVoiceEventCursor(scopeId, userId, eventTsUs, rank);
+  return true;
 }
 
 /** Play join/leave notification sound when a remote user enters or exits the local channel. */
@@ -407,26 +442,205 @@ function playVoicePresenceSound(
   notificationSoundService.play(action === 'joined' ? 'user-join' : 'user-leave');
 }
 
-/** Handle joined/left/room_empty — sidebar member list + sounds + debounced refetch. */
+function matchesSoftDisconnectPrompt(
+  prompt: SoftDisconnectPromptState,
+  scope: 'server_channel' | 'dm_call',
+  scopeId: string
+): boolean {
+  if (prompt.scope !== scope) return false;
+  return prompt.scope === 'server_channel'
+    ? prompt.channelId === scopeId
+    : prompt.conversationId === scopeId;
+}
+
+/**
+ * Clear soft-disconnect prompt when the local user joins/leaves/empties the slot.
+ * Preserves the prompt on matching `joined` while `mode === 'rejoining'` so
+ * `executeSoftDisconnectRejoin` can finish `joinChannel`, announce cold-start muted
+ * rejoin, or transition to `mode: 'error'` on post-join setup failure (D-3).
+ */
+function clearPromptForVoiceLifecycleEvent(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  scope: 'server_channel' | 'dm_call',
+  scopeId: string,
+  action: string,
+  userId: string | undefined,
+  localUserId: string | undefined
+): void {
+  const prompt = voiceStore.softDisconnectPrompt;
+  if (!prompt) return;
+
+  const isSameScope = matchesSoftDisconnectPrompt(prompt, scope, scopeId);
+  const isSelf = userId !== undefined && userId === localUserId;
+
+  if (isSelf && action === 'joined') {
+    if (isSameScope && prompt.mode === 'rejoining') return;
+    voiceStore.clearSoftDisconnectPrompt();
+    return;
+  }
+
+  if (isSameScope && (action === 'room_empty' || (isSelf && action === 'left'))) {
+    voiceStore.clearSoftDisconnectPrompt();
+  }
+}
+
+/** Clear matching soft-disconnect prompt on multi-device joined/left or room_empty. */
+function clearPromptForServerChannelEvent(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  action: string,
+  userId: string | undefined,
+  localUserId: string | undefined
+): void {
+  clearPromptForVoiceLifecycleEvent(
+    voiceStore,
+    'server_channel',
+    channelId,
+    action,
+    userId,
+    localUserId
+  );
+}
+
+/** Build a partial `VoiceParticipant` patch when a soft-disconnected or active peer joins/reclaims. */
+function buildReconnectedParticipantPatch(data: {
+  avatar_url?: string | null;
+  is_muted?: boolean;
+  is_deafened?: boolean;
+  server_muted?: boolean;
+  server_deafened?: boolean;
+  event_ts_us?: number;
+}): Partial<VoiceParticipant> {
+  const patch: Partial<VoiceParticipant> = {
+    connectionState: 'connected',
+    disconnectedAt: null,
+    disconnectExpiresAt: null,
+  };
+  if (data.avatar_url !== undefined) patch.avatarUrl = data.avatar_url ?? undefined;
+  if (data.is_muted !== undefined) patch.isMuted = data.is_muted;
+  if (data.is_deafened !== undefined) patch.isDeafened = data.is_deafened;
+  if (data.server_muted !== undefined) patch.serverMuted = data.server_muted;
+  if (data.server_deafened !== undefined) patch.serverDeafened = data.server_deafened;
+  if (data.event_ts_us !== undefined) patch.eventTsUs = data.event_ts_us;
+  return patch;
+}
+
+/** Build a connected `ChannelVoiceMember` entry for a server-channel `joined` delta. */
+function buildJoinedChannelVoiceMember(
+  userId: string,
+  data: VoiceMembershipContext['data'],
+  existingMember: ChannelVoiceMember | undefined
+): ChannelVoiceMember {
+  return {
+    userId,
+    // Use `||` (not `??`) so empty strings fall back cleanly (PR #1184 review).
+    username: data.username || existingMember?.username || 'Unknown',
+    displayName: data.display_name ?? existingMember?.displayName,
+    avatarUrl:
+      data.avatar_url !== undefined ? (data.avatar_url ?? undefined) : existingMember?.avatarUrl,
+    isMuted: data.is_muted ?? existingMember?.isMuted ?? false,
+    isDeafened: data.is_deafened ?? existingMember?.isDeafened ?? false,
+    serverMuted: data.server_muted ?? existingMember?.serverMuted ?? false,
+    serverDeafened: data.server_deafened ?? existingMember?.serverDeafened ?? false,
+    connectionState: 'connected',
+    disconnectedAt: null,
+    disconnectExpiresAt: null,
+    eventTsUs: data.event_ts_us,
+  };
+}
+
+/** Handle server-channel `joined` action with enriched fields & reclaim chime suppression. */
+function handleServerVoiceJoined(ctx: VoiceMembershipContext): void {
+  const { channelId, userId, data, voiceStore, isLocalUserInChannel, localUserId } = ctx;
+  if (!userId) return;
+
+  const existingMember = voiceStore.channelVoiceMembers[channelId]?.find(
+    (m) => m.userId === userId
+  );
+  const existingParticipant = isLocalUserInChannel ? voiceStore.participants[userId] : undefined;
+  const wasSoftDisconnected =
+    existingMember?.connectionState === 'soft_disconnected' ||
+    existingParticipant?.connectionState === 'soft_disconnected';
+
+  const member = buildJoinedChannelVoiceMember(userId, data, existingMember);
+
+  if (existingMember) {
+    voiceStore.updateChannelVoiceMember(channelId, userId, member);
+  } else {
+    voiceStore.addChannelVoiceMember(channelId, member);
+  }
+
+  if (existingParticipant) {
+    voiceStore.updateParticipant(userId, buildReconnectedParticipantPatch(data));
+  }
+
+  const suppressJoinSound = data.reclaimed === true || wasSoftDisconnected;
+  if (!suppressJoinSound) {
+    playVoicePresenceSound('joined', userId, localUserId, isLocalUserInChannel);
+  }
+
+  // Single-channel REST fallback ONLY when a legacy server omits `username` on joined.
+  if (!data.username) {
+    void fetchLegacyChannelVoiceParticipants(channelId);
+  }
+}
+
+/** Handle server-channel `soft_disconnected` action (no chime). */
+function handleServerVoiceSoftDisconnected(ctx: VoiceMembershipContext): void {
+  const { channelId, userId, data, voiceStore } = ctx;
+  if (!userId) return;
+
+  const disconnectedAt = data.disconnected_at ?? null;
+  const disconnectExpiresAt = data.disconnect_expires_at ?? null;
+  const existingMember = voiceStore.channelVoiceMembers[channelId]?.find(
+    (m) => m.userId === userId
+  );
+
+  if (!existingMember && data.username) {
+    voiceStore.addChannelVoiceMember(channelId, {
+      userId,
+      username: data.username,
+      displayName: data.display_name ?? undefined,
+      avatarUrl: data.avatar_url ?? undefined,
+      isMuted: data.is_muted ?? false,
+      isDeafened: data.is_deafened ?? false,
+      serverMuted: data.server_muted ?? false,
+      serverDeafened: data.server_deafened ?? false,
+      connectionState: 'soft_disconnected',
+      disconnectedAt,
+      disconnectExpiresAt,
+      eventTsUs: data.event_ts_us,
+    });
+  }
+
+  voiceStore.markParticipantSoftDisconnected(
+    channelId,
+    userId,
+    disconnectedAt,
+    disconnectExpiresAt,
+    false
+  );
+}
+
+/** Handle joined/soft_disconnected/left/room_empty — sidebar member list + sounds. */
 function handleVoiceMembershipChange(ctx: VoiceMembershipContext): void {
   const { action, channelId, userId, voiceStore, isLocalUserInChannel, localUserId } = ctx;
 
-  if (action === 'joined' && userId) {
-    voiceStore.addChannelVoiceMember(channelId, {
-      userId,
-      username: ctx.username,
-      displayName: ctx.displayName,
-      isMuted: false,
-      isDeafened: false,
-      serverMuted: false,
-      serverDeafened: false,
-    });
-    playVoicePresenceSound(action, userId, localUserId, isLocalUserInChannel);
+  if (action === 'joined') {
+    handleServerVoiceJoined(ctx);
+  } else if (action === 'soft_disconnected') {
+    handleServerVoiceSoftDisconnected(ctx);
   } else if (action === 'left' && userId) {
     const wasMember = voiceStore.channelVoiceMembers[channelId]?.some(
       (member) => member.userId === userId
     );
     voiceStore.removeChannelVoiceMember(channelId, userId);
+    if (
+      isLocalUserInChannel &&
+      voiceStore.participants[userId]?.connectionState === 'soft_disconnected'
+    ) {
+      voiceStore.removeParticipant(userId);
+    }
     if (wasMember) {
       playVoicePresenceSound(action, userId, localUserId, isLocalUserInChannel);
     }
@@ -434,10 +648,7 @@ function handleVoiceMembershipChange(ctx: VoiceMembershipContext): void {
     voiceStore.setChannelVoiceMembers(channelId, []);
   }
 
-  // Debounced re-fetch for authoritative state
-  if (action === 'joined' || action === 'left') {
-    scheduleVoiceRefetch(channelId, voiceStore);
-  }
+  clearPromptForServerChannelEvent(voiceStore, channelId, action, userId, localUserId);
 }
 
 /** Enforcement actions: server_muted / server_unmuted / server_deafened / server_undeafened. */
@@ -495,15 +706,19 @@ function handleVoiceStateUpdate(
   msg: Extract<WebSocketEvent, { type: 'voice_state_update' }>
 ): void {
   const { data } = msg;
-  // channel_id + action are schema-required (UUID + VoiceActionSchema enum);
-  // user_id / server_id / username / display_name are schema-optional and
-  // already narrow to `string | undefined`. All `as` casts from the pre-schema
-  // era are gone — see internal-reference § WebSocket payload validation.
   const channelId = data.channel_id;
   const action = data.action;
-
   const userId = data.user_id;
   const voiceStore = useVoiceStore.getState();
+
+  if (!acceptAndRecordVoiceCursor(voiceStore, channelId, action, userId, data.event_ts_us)) {
+    return;
+  }
+
+  if (data.server_id) {
+    voiceStore.recordChannelServer(channelId, data.server_id);
+  }
+
   const localUserId = useUserStore.getState().user?.id;
 
   // Update channel voice members (sidebar display)
@@ -511,12 +726,7 @@ function handleVoiceStateUpdate(
     action,
     channelId,
     userId,
-    // Use `||` (not `??`) so empty strings also fall back to 'Unknown' —
-    // `VoiceStateUpdateSchema` permits `username: z.string().optional()` with
-    // no `.min(1)`, so a server-emitted empty string is schema-valid and would
-    // otherwise display as a blank participant name. (PR #1184 review.)
-    username: data.username || 'Unknown',
-    displayName: data.display_name,
+    data,
     localUserId,
     isLocalUserInChannel: voiceStore.activeChannelId === channelId,
     voiceStore,
@@ -581,6 +791,9 @@ function handleChannelAccessRevoked(
   // Purge cached messages for the now-inaccessible channel.
   useChatStore.getState().clearMessages(channelId);
 
+  // Prune channel voice roster, event cursor, channel-server index, and matching soft-disconnect prompt.
+  useVoiceStore.getState().pruneChannelVoiceState(channelId);
+
   // If currently in this channel's voice, leave it (the server also
   // force-disconnects the live peer via voice.enforce.disconnect; this is the
   // client-side convergence so local state isn't stranded).
@@ -595,28 +808,152 @@ function handleChannelAccessRevoked(
   }
 }
 
-/** Schedule a debounced re-fetch of voice participants for a channel. */
-function scheduleVoiceRefetch(
+function legacyParticipantRank(participant: ApiVoiceParticipant): VoiceEventRank {
+  return participant.connection_state === 'soft_disconnected' || participant.disconnected_at
+    ? VOICE_EVENT_RANK.soft_disconnected
+    : VOICE_EVENT_RANK.joined;
+}
+
+function shouldAcceptLegacyParticipant(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
   channelId: string,
-  voiceStore: ReturnType<typeof useVoiceStore.getState>
-): void {
-  const existing = voiceRefetchTimers.get(channelId);
-  if (existing) clearTimeout(existing);
-  voiceRefetchTimers.set(
-    channelId,
-    setTimeout(async () => {
-      voiceRefetchTimers.delete(channelId);
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`);
-        if (!res.ok) return;
-        const json = await res.json();
-        const members = (json.participants || []).map(channelVoiceMemberFromApi);
-        voiceStore.setChannelVoiceMembers(channelId, members);
-      } catch {
-        /* non-critical */
-      }
-    }, 2000)
+  participant: ApiVoiceParticipant
+): boolean {
+  const existingCursor = voiceStore.voiceEventCursor[channelId]?.[participant.user_id];
+  if (typeof participant.event_ts_us !== 'number') {
+    return existingCursor?.rank !== VOICE_EVENT_RANK.left;
+  }
+  const rank = legacyParticipantRank(participant);
+  if (
+    voiceStore.shouldAcceptVoiceEvent(channelId, participant.user_id, participant.event_ts_us, rank)
+  ) {
+    return true;
+  }
+  return (
+    existingCursor !== undefined &&
+    existingCursor.rank !== VOICE_EVENT_RANK.left &&
+    existingCursor.tsUs === participant.event_ts_us &&
+    rank >= existingCursor.rank
   );
+}
+
+function preserveAbsentNewerLiveMembers(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  existingById: Map<string, ChannelVoiceMember>,
+  restIds: Set<string>,
+  maxRestTsUs: number,
+  merged: Map<string, ChannelVoiceMember>
+): void {
+  const channelCursors = voiceStore.voiceEventCursor[channelId];
+  if (!channelCursors) return;
+  for (const [userId, existingMember] of existingById) {
+    if (restIds.has(userId)) continue;
+    const cursor = channelCursors[userId];
+    if (cursor && cursor.rank !== VOICE_EVENT_RANK.left && cursor.tsUs > maxRestTsUs) {
+      merged.set(userId, existingMember);
+    }
+  }
+}
+
+function mergeLegacyChannelVoiceMembers(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  raw: ApiVoiceParticipant[]
+): ChannelVoiceMember[] {
+  const existingById = new Map(
+    (voiceStore.channelVoiceMembers[channelId] ?? []).map((member) => [member.userId, member])
+  );
+  const merged = new Map<string, ChannelVoiceMember>();
+  const restIds = new Set<string>();
+  let maxRestTsUs = 0;
+
+  for (const participant of raw) {
+    restIds.add(participant.user_id);
+    if (typeof participant.event_ts_us === 'number' && participant.event_ts_us > maxRestTsUs) {
+      maxRestTsUs = participant.event_ts_us;
+    }
+    if (shouldAcceptLegacyParticipant(voiceStore, channelId, participant)) {
+      merged.set(participant.user_id, channelVoiceMemberFromApi(participant));
+      continue;
+    }
+    const existingCursor = voiceStore.voiceEventCursor[channelId]?.[participant.user_id];
+    const existingMember = existingById.get(participant.user_id);
+    if (existingMember && existingCursor && existingCursor.rank !== VOICE_EVENT_RANK.left) {
+      merged.set(participant.user_id, existingMember);
+    }
+  }
+
+  preserveAbsentNewerLiveMembers(voiceStore, channelId, existingById, restIds, maxRestTsUs, merged);
+  return Array.from(merged.values());
+}
+
+function resolveChannelServerId(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string
+): string | undefined {
+  return (
+    voiceStore.channelServerById[channelId] ??
+    useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id
+  );
+}
+
+function wasChannelPrunedDuringLegacyFetch(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  startServerId: string | undefined,
+  startChannelPruneGen: number,
+  startServerPruneGen: number
+): boolean {
+  if ((voiceStore.voicePruneGenerationByChannel[channelId] ?? 0) !== startChannelPruneGen) {
+    return true;
+  }
+  const serverId = startServerId ?? resolveChannelServerId(voiceStore, channelId);
+  if (!serverId) return false;
+  return (voiceStore.voicePruneGenerationByServer[serverId] ?? 0) !== startServerPruneGen;
+}
+
+/**
+ * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
+ * without `username`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
+ * per-channel/per-server prune generations, and `(event_ts_us, rank)` without
+ * ever falling back to client wall-clock time so skewed clocks, revocations, or
+ * authoritative snapshots cannot be clobbered by a delayed REST response while
+ * unrelated channel/DM prunes do not abort this fetch (D-1, D-8, LOW 1, DS-3).
+ */
+async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
+  const startVoiceState = useVoiceStore.getState();
+  if (startVoiceState.hasVoiceRosterSnapshot) return;
+  const authSnapshot = captureAuthLifecycle();
+  const startServerId = resolveChannelServerId(startVoiceState, channelId);
+  const startChannelPruneGen = startVoiceState.voicePruneGenerationByChannel[channelId] ?? 0;
+  const startServerPruneGen = startServerId
+    ? (startVoiceState.voicePruneGenerationByServer[startServerId] ?? 0)
+    : 0;
+  try {
+    const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`);
+    if (!res.ok || !isSameAuthLifecycle(authSnapshot)) return;
+    const json = (await res.json()) as { participants?: ApiVoiceParticipant[] };
+    if (!isSameAuthLifecycle(authSnapshot)) return;
+    const voiceStore = useVoiceStore.getState();
+    if (
+      voiceStore.hasVoiceRosterSnapshot ||
+      wasChannelPrunedDuringLegacyFetch(
+        voiceStore,
+        channelId,
+        startServerId,
+        startChannelPruneGen,
+        startServerPruneGen
+      )
+    ) {
+      return;
+    }
+    const raw = json.participants || [];
+    const members = mergeLegacyChannelVoiceMembers(voiceStore, channelId, raw);
+    voiceStore.setChannelVoiceMembers(channelId, members);
+  } catch {
+    /* non-critical */
+  }
 }
 
 interface DecryptedMessageContent {
@@ -929,6 +1266,211 @@ function handleDMCallSounds(
   if (action === 'joined') handleJoinedDMCallSound(context);
   if (action === 'left') handleLeftDMCallSound(context);
   if (action === 'room_empty') handleEmptyDMCallSound(context);
+}
+
+/** Build an enriched DM call roster member from a WS delta, existing entry, or DM conversation list. */
+function buildDMVoiceParticipant(
+  data: Extract<WebSocketEvent, { type: 'dm_voice_state_update' }>['data'],
+  existingMember: ChannelVoiceMember | undefined,
+  convParticipant: { username: string; displayName?: string; avatarUrl?: string } | undefined
+): ChannelVoiceMember | undefined {
+  const userId = data.user_id;
+  if (!userId) return undefined;
+  const resolvedUsername = data.username || existingMember?.username || convParticipant?.username;
+  if (!resolvedUsername) return undefined;
+
+  const isSoftDisconnected = data.action === 'soft_disconnected';
+  return {
+    userId,
+    username: resolvedUsername,
+    displayName: data.display_name ?? existingMember?.displayName ?? convParticipant?.displayName,
+    avatarUrl:
+      data.avatar_url !== undefined
+        ? (data.avatar_url ?? undefined)
+        : (existingMember?.avatarUrl ?? convParticipant?.avatarUrl),
+    isMuted: data.is_muted ?? existingMember?.isMuted ?? false,
+    isDeafened: data.is_deafened ?? existingMember?.isDeafened ?? false,
+    serverMuted: data.server_muted ?? existingMember?.serverMuted ?? false,
+    serverDeafened: data.server_deafened ?? existingMember?.serverDeafened ?? false,
+    connectionState: isSoftDisconnected
+      ? 'soft_disconnected'
+      : (data.connection_state ?? 'connected'),
+    disconnectedAt: isSoftDisconnected ? (data.disconnected_at ?? null) : null,
+    disconnectExpiresAt: isSoftDisconnected ? (data.disconnect_expires_at ?? null) : null,
+    eventTsUs: data.event_ts_us,
+  };
+}
+
+/** Handle DM enforcement actions (server mute/deafen in group DMs). */
+function handleDMVoiceEnforcement(
+  action: string,
+  userId: string | undefined,
+  localUserId: string | undefined,
+  voiceStore: ReturnType<typeof useVoiceStore.getState>
+): void {
+  if (!ENFORCEMENT_ACTIONS.has(action) || !userId) return;
+  const update = VOICE_PARTICIPANT_UPDATES[action];
+  if (update) {
+    voiceStore.updateParticipant(userId, update);
+  }
+  if (userId === localUserId) {
+    const message = ENFORCEMENT_TOAST_MESSAGES[action];
+    if (message) {
+      console.debug('[Voice]', message);
+    }
+  }
+}
+
+/** Clear matching DM soft-disconnect prompt on multi-device joined/left or room_empty. */
+function clearPromptForDMCallEvent(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  conversationId: string,
+  action: string,
+  userId: string | undefined,
+  localUserId: string | undefined
+): void {
+  clearPromptForVoiceLifecycleEvent(
+    voiceStore,
+    'dm_call',
+    conversationId,
+    action,
+    userId,
+    localUserId
+  );
+}
+
+function resolveExistingDMParticipant(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  conversationId: string,
+  userId: string | undefined,
+  isInThisDMCall: boolean
+): {
+  existingMember: ChannelVoiceMember | undefined;
+  existingParticipant: VoiceParticipant | undefined;
+  wasSoftDisconnected: boolean;
+} {
+  if (!userId) {
+    return {
+      existingMember: undefined,
+      existingParticipant: undefined,
+      wasSoftDisconnected: false,
+    };
+  }
+  const existingMember = voiceStore.activeDMCalls[conversationId]?.participants?.[userId];
+  const existingParticipant = isInThisDMCall ? voiceStore.participants[userId] : undefined;
+  const wasSoftDisconnected =
+    existingMember?.connectionState === 'soft_disconnected' ||
+    existingParticipant?.connectionState === 'soft_disconnected';
+  return { existingMember, existingParticipant, wasSoftDisconnected };
+}
+
+function shouldSuppressDMVoiceSound(
+  action: string,
+  reclaimed: boolean | undefined,
+  wasSoftDisconnected: boolean
+): boolean {
+  if (action === 'soft_disconnected') return true;
+  return action === 'joined' && (reclaimed === true || wasSoftDisconnected);
+}
+
+function reconcileActiveDMCallParticipant(params: {
+  voiceStore: ReturnType<typeof useVoiceStore.getState>;
+  conversationId: string;
+  action: string;
+  userId: string | undefined;
+  isInThisDMCall: boolean;
+  existingParticipant: VoiceParticipant | undefined;
+  data: Extract<WebSocketEvent, { type: 'dm_voice_state_update' }>['data'];
+}): void {
+  const { voiceStore, conversationId, action, userId, isInThisDMCall, existingParticipant, data } =
+    params;
+  if (!userId) return;
+  if (action === 'soft_disconnected') {
+    voiceStore.markParticipantSoftDisconnected(
+      conversationId,
+      userId,
+      data.disconnected_at ?? null,
+      data.disconnect_expires_at ?? null,
+      true
+    );
+    return;
+  }
+  if (action === 'joined' && existingParticipant) {
+    voiceStore.updateParticipant(userId, buildReconnectedParticipantPatch(data));
+    return;
+  }
+  if (
+    action === 'left' &&
+    isInThisDMCall &&
+    existingParticipant?.connectionState === 'soft_disconnected'
+  ) {
+    voiceStore.removeParticipant(userId);
+  }
+}
+
+/** Handle `dm_voice_state_update` with `(event_ts_us, rank)` fencing and soft-presence support. */
+function handleDMVoiceStateUpdate(
+  msg: Extract<WebSocketEvent, { type: 'dm_voice_state_update' }>,
+  dmCallSoundState: DMCallSoundState
+): void {
+  const { data } = msg;
+  const { conversation_id: conversationId, action, user_id: userId, call_id: callId } = data;
+  const voiceStore = useVoiceStore.getState();
+
+  if (!acceptAndRecordVoiceCursor(voiceStore, conversationId, action, userId, data.event_ts_us)) {
+    return;
+  }
+
+  console.debug('[WebSocket] DM voice state update:', action, conversationId, userId);
+
+  const localUserId = useUserStore.getState().user?.id;
+  handleDMVoiceEnforcement(action, userId, localUserId, voiceStore);
+
+  const isInThisDMCall = voiceStore.isDMCall && voiceStore.dmConversationId === conversationId;
+  const { existingMember, existingParticipant, wasSoftDisconnected } = resolveExistingDMParticipant(
+    voiceStore,
+    conversationId,
+    userId,
+    isInThisDMCall
+  );
+
+  // DM call sound notifications. MUST run BEFORE applyDMVoiceState below:
+  // the R9 ringtone-suppression gate reads the PRE-update activeDMCalls
+  // roster to distinguish the initial ring (empty roster) from a
+  // subsequent group join (#1219 R9). Suppress chimes on soft_disconnected
+  // and on reclaimed joins (E-4).
+  if (!shouldSuppressDMVoiceSound(action, data.reclaimed, wasSoftDisconnected)) {
+    handleDMCallSounds(conversationId, action, userId, dmCallSoundState, callId);
+  }
+
+  const conv = useDMStore.getState().conversations.find((c) => c.id === conversationId);
+  const convParticipant = userId ? conv?.participants.find((p) => p.userId === userId) : undefined;
+  const participant = buildDMVoiceParticipant(data, existingMember, convParticipant);
+
+  // Active DM-call roster reducer (#1219 R4, voice roster v2).
+  voiceStore.applyDMVoiceState(conversationId, action, userId, conv?.participants.length ?? 0, {
+    callId: callId ?? undefined,
+    isGroup: conv?.isGroup,
+    participant,
+  });
+
+  reconcileActiveDMCallParticipant({
+    voiceStore,
+    conversationId,
+    action,
+    userId,
+    isInThisDMCall,
+    existingParticipant,
+    data,
+  });
+
+  clearPromptForDMCallEvent(voiceStore, conversationId, action, userId, localUserId);
+
+  // room_empty is broadcast only after the completed call-event row is
+  // persisted, so this refetch safely advances the sidebar preview.
+  if (action === 'room_empty') {
+    refreshDMConversationPreviews();
+  }
 }
 
 function refreshDMConversationPreviews(): void {
@@ -1384,8 +1926,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubDMHidden = wsService.on('dm_conversation_hidden', (msg) => {
       if (msg.data.hidden_at !== null) {
         // Hide only discards this local view. The member still belongs to the
-        // conversation, so a terminal E2EE access-revocation marker would make
-        // the next legitimate message fail as NOT_MEMBER.
+        // conversation, so neither terminal E2EE revocation nor activeDMCalls
+        // pruning should fire here (DS-2).
         useDMStore.getState().discardConversationView(msg.data.conversation_id);
       }
       void useDMStore.getState().fetchConversations();
@@ -1676,6 +2218,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Channel deleted — msg.data narrowed to ChannelDeletedPayload.
     const unsubChannelDeleted = wsService.on('channel_deleted', (msg) => {
       useChannelStore.getState().removeChannel(msg.data.channel_id);
+      useVoiceStore.getState().pruneChannelVoiceState(msg.data.channel_id);
     });
 
     // Channel group created — msg.data narrowed to ChannelGroupCreatedPayload.
@@ -1794,6 +2337,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Server deleted — msg.data narrowed to ServerDeletedPayload.
     const unsubServerDeleted = wsService.on('server_deleted', (msg) => {
       useServerStore.getState().removeServer(msg.data.server_id);
+      useVoiceStore.getState().pruneServerVoiceState(msg.data.server_id);
     });
 
     // Member removed — msg.data narrowed to MemberRemovedPayload.
@@ -1804,6 +2348,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       if (removedUserId === selfId) {
         // Current user was removed/left — purge server data entirely
         useServerStore.getState().removeServer(serverId);
+        useVoiceStore.getState().pruneServerVoiceState(serverId);
       } else {
         // Another member was removed — update the member list
         const activeServerId = useServerStore.getState().activeServerId;
@@ -2077,6 +2622,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       if (counts) {
         useVoiceStore.getState().setServerVoiceCounts(counts);
       }
+    });
+
+    // Voice roster bootstrap snapshot handler (v2-only)
+    const unsubVoiceRosterSnapshot = wsService.on('voice_roster_snapshot', (msg) => {
+      useVoiceStore
+        .getState()
+        .applyVoiceRosterSnapshot(msg.data, captureAuthLifecycle().authGeneration);
     });
 
     // Voice state update handler — from control plane via NATS
@@ -2375,6 +2927,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const currentUser = useUserStore.getState().user;
       if (removedUserId === currentUser?.id) {
         useDMStore.getState().removeConversation(conversationId);
+        useVoiceStore.getState().pruneDMVoiceState(conversationId);
         return;
       }
 
@@ -2405,6 +2958,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // DM group deleted — msg.data narrowed to DMGroupDeletedPayload.
     const unsubDMGroupDeleted = wsService.on('dm_group_deleted', (msg) => {
       useDMStore.getState().removeConversation(msg.data.conversation_id);
+      useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
     });
 
     // DM subscribed confirmation
@@ -2562,61 +3116,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // msg.data narrowed to DMVoiceStateUpdatePayload — conversation_id + action
     // are schema-required (UUID + VoiceActionSchema enum).
     const unsubDMVoiceState = wsService.on('dm_voice_state_update', (msg) => {
-      const {
-        conversation_id: conversationId,
-        action,
-        user_id: userId,
-        call_id: callId,
-      } = msg.data;
-
-      console.debug('[WebSocket] DM voice state update:', action, conversationId, userId);
-
-      // Handle enforcement actions in DM calls
-      if (
-        ['server_muted', 'server_unmuted', 'server_deafened', 'server_undeafened'].includes(
-          action
-        ) &&
-        userId
-      ) {
-        const voiceStore = useVoiceStore.getState();
-        const update = VOICE_PARTICIPANT_UPDATES[action];
-        if (update) {
-          voiceStore.updateParticipant(userId, update);
-        }
-
-        const localUserId = useUserStore.getState().user?.id;
-        if (userId === localUserId) {
-          const messages: Record<string, string> = {
-            server_muted: 'You have been server-muted by a moderator',
-            server_unmuted: 'A moderator has removed your server mute',
-            server_deafened: 'You have been server-deafened by a moderator',
-            server_undeafened: 'A moderator has removed your server deafen',
-          };
-          if (messages[action]) {
-            console.debug('[Voice]', messages[action]);
-          }
-        }
-      }
-
-      // DM call sound notifications. MUST run BEFORE applyDMVoiceState below:
-      // the R9 ringtone-suppression gate reads the PRE-update activeDMCalls
-      // roster to distinguish the initial ring (empty roster) from a
-      // subsequent group join (#1219 R9).
-      handleDMCallSounds(conversationId, action, userId, dmCallSoundState, callId);
-
-      // Active DM-call roster reducer (#1219 R4). Feeds the "Join voice call"
-      // header affordance (R5) and the "N of M in call" list indicator (R6).
-      // `total` is the conversation's member count (the "M" denominator).
-      const conv = useDMStore.getState().conversations.find((c) => c.id === conversationId);
-      useVoiceStore
-        .getState()
-        .applyDMVoiceState(conversationId, action, userId, conv?.participants.length ?? 0);
-
-      // room_empty is broadcast only after the completed call-event row is
-      // persisted, so this refetch safely advances the sidebar preview.
-      if (action === 'room_empty') {
-        refreshDMConversationPreviews();
-      }
+      handleDMVoiceStateUpdate(msg, dmCallSoundState);
     });
 
     // Subscribed confirmation handler
@@ -2788,6 +3288,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubPresence();
       unsubServerOnlineCounts();
       unsubServerVoiceCounts();
+      unsubVoiceRosterSnapshot();
       unsubVoiceState();
       unsubVoiceMove();
       unsubChannelAccessRevoked();

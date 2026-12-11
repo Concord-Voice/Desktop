@@ -34,11 +34,14 @@ import {
   useVoiceStore,
   AUDIO_QUALITY_TIERS,
   MAX_TUNED_SCREEN_SHARES,
+  VOICE_EVENT_RANK,
   type ActiveScreenShare,
   type AudioQualityTier,
+  type ChannelVoiceMember,
   type MediaPolicyInterrupt,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
+import { dismissSupersededSoftDisconnectPrompt } from './softPresenceApi';
 import {
   effectiveMicLevelPercent,
   useAudioSettingsStore,
@@ -298,6 +301,7 @@ interface DecryptKeyRequestContext {
   localUserId: string;
   mediaEncryption: MediaEncryption;
   e2eeWorker: Worker | null;
+  peerRevocationGen: number;
 }
 
 type DecryptKeyAttemptResult =
@@ -734,6 +738,7 @@ interface RoomJoinedResponse {
 interface UserLeftEvent {
   userId: string;
   e2eeEpoch?: number;
+  disconnectKind?: 'explicit' | 'forced' | 'unclean';
 }
 
 interface TransportOptions {
@@ -1048,6 +1053,7 @@ class VoiceService {
   onProducerAdded: ((producerId: string, userId: string, source: string) => void) | null = null;
   onProducerClosed: ((producerId: string, userId: string) => void) | null = null;
   onMediaKeyVersionChanged: ((keyVersion: number) => void) | null = null;
+  onPeerDecryptKeysRemoved: ((userId: string) => void) | null = null;
 
   // E2EE
   private mediaEncryption: MediaEncryption | null = null;
@@ -3855,6 +3861,54 @@ class VoiceService {
     }
   }
 
+  private getCachedRosterForActiveScope(
+    voiceState: ReturnType<typeof useVoiceStore.getState>
+  ): ChannelVoiceMember[] {
+    if (voiceState.isDMCall) {
+      const convId = voiceState.dmConversationId ?? voiceState.activeChannelId;
+      if (!convId) return [];
+      return Object.values(voiceState.activeDMCalls[convId]?.participants ?? {});
+    }
+    if (!voiceState.activeChannelId) return [];
+    return voiceState.channelVoiceMembers[voiceState.activeChannelId] ?? [];
+  }
+
+  private buildSoftDisconnectedParticipantsFromCache(
+    voiceState: ReturnType<typeof useVoiceStore.getState>,
+    activeUserIds: ReadonlySet<string>,
+    localUserId: string | undefined
+  ): VoiceParticipant[] {
+    const cached = this.getCachedRosterForActiveScope(voiceState);
+    const preserved: VoiceParticipant[] = [];
+    for (const member of cached) {
+      if (
+        member.connectionState !== 'soft_disconnected' ||
+        member.userId === localUserId ||
+        activeUserIds.has(member.userId)
+      ) {
+        continue;
+      }
+      preserved.push({
+        userId: member.userId,
+        username: member.username,
+        displayName: member.displayName,
+        avatarUrl: member.avatarUrl,
+        isMuted: member.isMuted,
+        isDeafened: member.isDeafened,
+        serverMuted: member.serverMuted,
+        serverDeafened: member.serverDeafened,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: member.disconnectedAt ?? null,
+        disconnectExpiresAt: member.disconnectExpiresAt ?? null,
+        eventTsUs: member.eventTsUs,
+      });
+    }
+    return preserved;
+  }
+
   /** Build VoiceParticipant list from room-join response, including video/screen state */
   private buildParticipantList(
     roomJoined: RoomJoinedResponse,
@@ -3872,8 +3926,9 @@ class VoiceService {
     // payload's deafen and learn mute from producer-paused. The local server flags come
     // from the join data in the same write, so no subscriber sees them cleared (#247).
     const localUserId = useUserStore.getState().user?.id;
-    const { isMuted: selfMuted, isDeafened: selfDeafened } = useVoiceStore.getState();
-    return roomJoined.participants.map((p) => {
+    const voiceState = useVoiceStore.getState();
+    const { isMuted: selfMuted, isDeafened: selfDeafened } = voiceState;
+    const activeParticipants: VoiceParticipant[] = roomJoined.participants.map((p) => {
       const producerState = producersByUser.get(p.userId);
       const isSelf = p.userId === localUserId;
       return {
@@ -3891,6 +3946,13 @@ class VoiceService {
         isSpeaking: false,
       };
     });
+    const activeUserIds = new Set(activeParticipants.map((p) => p.userId));
+    const softDisconnectedPeers = this.buildSoftDisconnectedParticipantsFromCache(
+      voiceState,
+      activeUserIds,
+      localUserId
+    );
+    return [...activeParticipants, ...softDisconnectedPeers];
   }
 
   /** Consume or register existing producers from the room-join response */
@@ -4145,6 +4207,9 @@ class VoiceService {
     // harmless for it and decisive against a racing user join.
     this.legacyRebuildIntent = null;
     if (this.joinInFlight) throw new Error('Another voice call is already in progress');
+    if (!opts?.internalRebuild) {
+      dismissSupersededSoftDisconnectPrompt(channelId, joinType);
+    }
     this.joinInFlight = true;
     let shouldRecoverJoinFailure = false;
     let connectingStarted = false;
@@ -4635,36 +4700,104 @@ class VoiceService {
     if (cooldown) store.setMediaPolicyInterrupt(cooldown);
   }
 
+  /**
+   * Advance the local user's existing server cursor rank to `left` without ever
+   * writing client wall-clock time (`Date.now()`) into `voiceEventCursor`.
+   * If a real server cursor exists, advancing rank on that same `tsUs` fences
+   * duplicate/stale `joined` or `soft_disconnected` deltas at `<= existing.tsUs`
+   * while still accepting any newer server `joined` regardless of clock skew.
+   */
+  private advanceOptimisticLeaveCursor(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    scopeId: string,
+    localUserId: string
+  ): void {
+    const existing = store.voiceEventCursor[scopeId]?.[localUserId];
+    if (existing) {
+      store.recordVoiceEventCursor(scopeId, localUserId, existing.tsUs, VOICE_EVENT_RANK.left);
+    }
+  }
+
+  /**
+   * Immediately remove local user from voice rosters and advance any existing
+   * server `(event_ts_us, rank)` cursor to `left` BEFORE awaiting async cleanup
+   * so rapid join->leave transitions cannot be ghosted back in by a late
+   * in-flight `joined` delta (Review Focus #1).
+   */
+  private recordOptimisticLocalLeave(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    channelId: string | null,
+    isDMCall: boolean,
+    dmConversationId: string | null,
+    localUserId: string
+  ): void {
+    if (isDMCall) {
+      const scopeId = dmConversationId ?? channelId;
+      if (!scopeId) return;
+      this.advanceOptimisticLeaveCursor(store, scopeId, localUserId);
+      const existingTotal = store.activeDMCalls[scopeId]?.total ?? 0;
+      store.applyDMVoiceState(scopeId, 'left', localUserId, existingTotal);
+      return;
+    }
+    if (!channelId) return;
+    this.advanceOptimisticLeaveCursor(store, channelId, localUserId);
+    store.removeChannelVoiceMember(channelId, localUserId);
+  }
+
+  private resetStoreAfterLeave(
+    store: ReturnType<typeof useVoiceStore.getState>,
+    isInternalRebuild: boolean
+  ): void {
+    if (!isInternalRebuild) {
+      store.reset();
+      return;
+    }
+    // Internal rebuilds can wait on producer close. Read privacy at the last
+    // possible moment so a mute/deafen during that await survives the reset.
+    const { isMuted, isDeafened } = useVoiceStore.getState();
+    store.reset();
+    store.setMuted(isMuted);
+    store.setDeafened(isDeafened);
+  }
+
   /** Leave the current voice channel */
   async leaveChannel(opts?: {
     internalRebuild?: boolean;
     /** Only a join's leave-before-join: that join already holds the lease. */
     keepCaptureLease?: boolean;
   }): Promise<void> {
+    const isInternalRebuild = opts?.internalRebuild === true;
     // Any user-initiated leave cancels a pending legacy-fallback rebuild —
     // rejoining a call the user explicitly left is never acceptable
     // (CodeRabbit, PR #2866). The rebuild's own leave passes internalRebuild.
-    if (!opts?.internalRebuild) {
+    if (!isInternalRebuild) {
       advanceVoiceActionGeneration();
       this.legacyRebuildIntent = null;
     }
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     const isDMCall = store.isDMCall;
+    const dmConversationId = store.dmConversationId;
     const localUserId = useUserStore.getState().user?.id;
+
+    if (!isInternalRebuild && localUserId) {
+      this.recordOptimisticLocalLeave(store, channelId, isDMCall, dmConversationId, localUserId);
+    }
 
     if (this.socket?.connected) {
       this.socket.emit('leave-room');
     }
-    await this.cleanup(opts?.internalRebuild === true);
+    await this.cleanup(isInternalRebuild);
     // #87 §3.8: the tracks are stopped, so the lease can go. A rebuild re-joins at once
     // and keeps it. Fire-and-forget: release never rejects.
-    if (!opts?.internalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    if (!isInternalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
 
     notificationSoundService.stopAllLoops();
+    const leaveSound = isDMCall ? 'call-ended' : 'voice-leave';
     // Silent during the legacy-fallback rebuild — the user is not leaving.
-    if (!opts?.internalRebuild)
-      notificationSoundService.play(isDMCall ? 'call-ended' : 'voice-leave');
+    if (!isInternalRebuild) {
+      notificationSoundService.play(leaveSound);
+    }
 
     // Remove local user from channel voice members immediately so the
     // channel sidebar updates without waiting for the server roundtrip.
@@ -4672,17 +4805,7 @@ class VoiceService {
       store.removeChannelVoiceMember(channelId, localUserId);
     }
 
-    // Internal rebuilds can wait on producer close. Read privacy at the last
-    // possible moment so a mute/deafen during that await survives the reset.
-    const currentPrivacy = useVoiceStore.getState();
-    const rebuildPrivacy = opts?.internalRebuild
-      ? { isMuted: currentPrivacy.isMuted, isDeafened: currentPrivacy.isDeafened }
-      : null;
-    store.reset();
-    if (rebuildPrivacy) {
-      store.setMuted(rebuildPrivacy.isMuted);
-      store.setDeafened(rebuildPrivacy.isDeafened);
-    }
+    this.resetStoreAfterLeave(store, isInternalRebuild);
   }
 
   /**
@@ -4745,9 +4868,10 @@ class VoiceService {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      const error: Error & { code?: string } = new Error(
+      const error: Error & { code?: string; status?: number } = new Error(
         err.error || `Voice join failed: ${res.status}`
       );
+      error.status = res.status;
       // Only the maintenance pause is surfaced by code; other refusals keep
       // their existing generic handling.
       if (err.code === VOICE_JOINS_PAUSED_CODE) error.code = VOICE_JOINS_PAUSED_CODE;
@@ -7824,7 +7948,9 @@ class VoiceService {
     const store = useVoiceStore.getState();
     const localUserId = useUserStore.getState().user?.id;
     if (!localUserId || !store.participants[localUserId]) return;
-    const participantCount = Object.keys(store.participants).length;
+    const participantCount = Object.values(store.participants).filter(
+      (participant) => participant.connectionState !== 'soft_disconnected'
+    ).length;
     const wasSolo = store.isSoloBandwidthSaving;
 
     if (participantCount <= 1 && !wasSolo) {
@@ -8848,6 +8974,7 @@ class VoiceService {
     if (!localUserId) throw new Error('E2EE: no active user');
     const e2eeWorker = this.e2eeWorker;
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+    this.assertActiveConnectedPeer(senderUserId);
 
     // PiP's optional pair comes from a frame miss, not authoritative signaling.
     // Admit it through the same gate as the main Worker and legacy pipeline.
@@ -8869,8 +8996,11 @@ class VoiceService {
     if (frameTriggered && !provisionToken) throw new Error('E2EE: frame-key request not admitted');
 
     try {
+      const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
       const material = await e2eeService.getChannelKeyMaterial(channelId);
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
+      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       const resolvedVersion = keyVersion ?? material.keyVersion;
       const resolvedKeyId = keyId ?? requestedId;
 
@@ -8887,6 +9017,8 @@ class VoiceService {
           ? material.channelKey
           : await e2eeService.getChannelKeyByVersion(channelId, resolvedVersion);
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
+      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       if (
         resolvedVersion !== mediaEncryption.getKeyVersion() ||
         resolvedKeyId !== mediaEncryption.getCurrentKeyId()
@@ -8901,6 +9033,8 @@ class VoiceService {
         resolvedKeyId
       );
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
+      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       return { key, keyVersion: resolvedVersion, keyId: resolvedKeyId };
     } finally {
       if (provisionToken) this.frameKeyProvisionGate.release(provisionToken);
@@ -10281,6 +10415,9 @@ class VoiceService {
           username,
           displayName,
           avatarUrl: avatarUrl ?? undefined,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
           ...(typeof isDeafened === 'boolean' ? { isDeafened } : {}),
           ...(typeof isTesting === 'boolean' ? { isTesting } : {}),
         });
@@ -11505,7 +11642,7 @@ class VoiceService {
 
       case 'requestRecovery': {
         const channelId = useVoiceStore.getState().activeChannelId;
-        if (channelId) {
+        if (channelId && this.isActiveConnectedPeer(msg.senderUserId)) {
           console.debug(`E2EE: Worker requested recovery for ${msg.senderUserId}`);
           e2eeService.invalidateChannelKey(channelId);
           this.addDecryptKeyForUser(channelId, msg.senderUserId).catch(() => {});
@@ -11549,11 +11686,108 @@ class VoiceService {
     }
   }
 
-  private async handleUserLeft({ userId, e2eeEpoch }: UserLeftEvent): Promise<void> {
+  private closeRemoteConsumer(
+    consumerId: string,
+    producerId: string | undefined,
+    store: ReturnType<typeof useVoiceStore.getState>
+  ): void {
+    const consumer = this.consumers.get(consumerId);
+    if (consumer) {
+      try {
+        consumer.close();
+      } catch {
+        /* consumer may already be closed */
+      }
+      this.consumers.delete(consumerId);
+    }
+    if (producerId) {
+      if (producerId in store.tunedInScreenShares) {
+        store.tuneOut(producerId);
+      }
+      store.removeAvailableScreenShare(producerId);
+      store.unregisterActiveScreenShare(producerId);
+    }
+    this.decoderBudgetSampler.deleteConsumer(consumerId);
+    this.consumerMeta.delete(consumerId);
+    this.lastPreferredLayerKeyByConsumer.delete(consumerId);
+    this.pauseCoordinator.clearConsumer(consumerId);
+  }
+
+  private clearRemotePeerScreenShares(
+    userId: string,
+    store: ReturnType<typeof useVoiceStore.getState>
+  ): void {
+    for (const share of store.availableScreenShares) {
+      if (share.userId === userId) {
+        store.removeAvailableScreenShare(share.producerId);
+      }
+    }
+    for (const [producerId, share] of Object.entries(store.activeScreenShares)) {
+      if (share.userId === userId) {
+        store.unregisterActiveScreenShare(producerId);
+      }
+    }
+    this.pendingScreenAudioProducers.delete(userId);
+  }
+
+  /** Close every remote mediasoup consumer and screen-share entry owned by `userId`. */
+  private closeRemotePeerConsumers(userId: string): void {
+    const store = useVoiceStore.getState();
+    for (const [consumerId, meta] of this.consumerMeta) {
+      if (meta.producerUserId === userId) {
+        this.closeRemoteConsumer(consumerId, meta.producerId, store);
+      }
+    }
+    this.clearRemotePeerScreenShares(userId, store);
+  }
+
+  private async handleUserLeft({
+    userId,
+    e2eeEpoch,
+    disconnectKind,
+  }: UserLeftEvent): Promise<void> {
     for (const token of this.pendingConsumes) {
       if (token.userId === userId) token.cancelled = true;
     }
-    useVoiceStore.getState().removeParticipant(userId);
+    this.closeRemotePeerConsumers(userId);
+
+    const store = useVoiceStore.getState();
+    if (disconnectKind === 'unclean') {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const expiresIso = new Date(now + 60_000).toISOString();
+      const scopeId = store.isDMCall ? store.dmConversationId : store.activeChannelId;
+      if (scopeId) {
+        store.markParticipantSoftDisconnected(scopeId, userId, nowIso, expiresIso, store.isDMCall);
+      } else {
+        store.updateParticipant(userId, {
+          connectionState: 'soft_disconnected',
+          disconnectedAt: nowIso,
+          disconnectExpiresAt: expiresIso,
+          isSpeaking: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          audioStream: undefined,
+          videoStream: undefined,
+          screenStream: undefined,
+          screenAudioStream: undefined,
+        });
+      }
+    } else {
+      store.removeParticipant(userId);
+    }
+
+    // Revoke the departed / soft-disconnected peer's decrypt keys on BOTH the
+    // main-thread MediaEncryption instance and the E2EE Worker BEFORE ratcheting
+    // to the next epoch, so rotateKeysOnce()/deriveRatchetedKey() cannot carry
+    // forward a departed peer's decrypt chain into the new epoch.
+    this.mediaEncryption?.removeDecryptKeysForUser(userId);
+    if (this.e2eeWorker) {
+      const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
+      this.e2eeWorker.postMessage(workerMessage);
+    }
+    this.onPeerDecryptKeysRemoved?.(userId);
+
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
   }
@@ -11659,12 +11893,42 @@ class VoiceService {
     }
   }
 
+  private isActiveConnectedPeer(userId: string): boolean {
+    if (!userId) return false;
+    const participant = useVoiceStore.getState().participants[userId];
+    return participant !== undefined && participant.connectionState !== 'soft_disconnected';
+  }
+
+  private assertActiveConnectedPeer(userId: string): void {
+    if (!this.isActiveConnectedPeer(userId)) {
+      throw new Error('E2EE: peer is not an active connected participant');
+    }
+  }
+
+  private getPeerRevocationGen(mediaEncryption: MediaEncryption, userId: string): number {
+    return mediaEncryption.getPeerRevocationGeneration?.(userId) ?? 0;
+  }
+
+  private assertPeerDecryptKeyNotRevoked(
+    mediaEncryption: MediaEncryption,
+    userId: string,
+    expectedGen: number | undefined
+  ): void {
+    if (
+      expectedGen !== undefined &&
+      this.getPeerRevocationGen(mediaEncryption, userId) !== expectedGen
+    ) {
+      throw new Error('E2EE: peer decrypt keys revoked during provisioning');
+    }
+  }
+
   /** Derive and install a decrypt key for a single user at the current epoch */
   private async deriveAndInstallDecryptKey(
     channelId: string,
     userId: string,
     attempt: number,
-    targetEpoch?: number
+    targetEpoch?: number,
+    expectedPeerRevocationGen?: number
   ): Promise<void> {
     const mediaEncryption = this.mediaEncryption;
     const e2eeWorker = this.e2eeWorker;
@@ -11673,8 +11937,12 @@ class VoiceService {
     if (!localUserId) throw new Error('E2EE session changed during decrypt-key provisioning');
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
 
+    const peerRevocationGen =
+      expectedPeerRevocationGen ?? this.getPeerRevocationGen(mediaEncryption, userId);
+    this.assertPeerDecryptKeyNotRevoked(mediaEncryption, userId, peerRevocationGen);
     const { channelKey, keyVersion } = await e2eeService.getChannelKeyMaterial(channelId);
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+    this.assertPeerDecryptKeyNotRevoked(mediaEncryption, userId, peerRevocationGen);
     const keyId = targetEpoch ?? mediaEncryption.getCurrentKeyId();
 
     if (keyId > 100) {
@@ -11684,6 +11952,7 @@ class VoiceService {
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
     const key = await mediaEncryption.addDecryptKeyAtVersion(channelKey, userId, keyVersion, keyId);
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+    this.assertPeerDecryptKeyNotRevoked(mediaEncryption, userId, peerRevocationGen);
 
     if (e2eeWorker) {
       const workerMessage: E2EEWorkerMessage = {
@@ -11715,24 +11984,30 @@ class VoiceService {
     const localUserId = useUserStore.getState().user?.id;
     if (!mediaEncryption || !localUserId) return null;
 
-    const context = {
+    const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, userId);
+    const context: DecryptKeyRequestContext = {
       channelId,
       userId,
       targetEpoch,
       localUserId,
       mediaEncryption,
       e2eeWorker,
+      peerRevocationGen,
     };
     if (!this.isCurrentDecryptKeyRequest(context)) return null;
     return context;
   }
 
   private isCurrentDecryptKeyRequest(context: DecryptKeyRequestContext): boolean {
-    return this.isCurrentDecryptKeyContext(
-      context.channelId,
-      context.localUserId,
-      context.mediaEncryption,
-      context.e2eeWorker
+    return (
+      this.getPeerRevocationGen(context.mediaEncryption, context.userId) ===
+        context.peerRevocationGen &&
+      this.isCurrentDecryptKeyContext(
+        context.channelId,
+        context.localUserId,
+        context.mediaEncryption,
+        context.e2eeWorker
+      )
     );
   }
 
@@ -11748,7 +12023,8 @@ class VoiceService {
         context.channelId,
         context.userId,
         attempt,
-        context.targetEpoch
+        context.targetEpoch,
+        context.peerRevocationGen
       );
       if (!this.isCurrentDecryptKeyRequest(context)) return { status: 'stale' };
       return { status: 'success' };
@@ -11796,8 +12072,9 @@ class VoiceService {
     targetEpoch: number
   ): Promise<void> {
     const selfId = useUserStore.getState().user?.id;
-    const userIds = Object.keys(useVoiceStore.getState().participants).filter(
-      (userId) => userId !== selfId
+    const participants = useVoiceStore.getState().participants;
+    const userIds = Object.keys(participants).filter(
+      (userId) => userId !== selfId && participants[userId]?.connectionState !== 'soft_disconnected'
     );
     await Promise.all(
       userIds.map((userId) => this.addDecryptKeyForUser(channelId, userId, targetEpoch))
@@ -11981,6 +12258,7 @@ class VoiceService {
     if (!mediaEncryption || !localUserId) return;
     if (!this.isCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker))
       return;
+    if (!this.isActiveConnectedPeer(senderUserId)) return;
     const provisionToken = this.frameKeyProvisionGate.admit(
       senderUserId,
       keyVersion,
@@ -11993,8 +12271,12 @@ class VoiceService {
     void (async () => {
       try {
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+        this.assertActiveConnectedPeer(senderUserId);
+        const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
         const csk = await e2eeService.getChannelKeyByVersion(channelId, keyVersion);
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+        this.assertActiveConnectedPeer(senderUserId);
+        this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
         if (
           keyVersion !== mediaEncryption.getKeyVersion() ||
           keyId !== mediaEncryption.getCurrentKeyId()
@@ -12007,6 +12289,8 @@ class VoiceService {
           keyId
         );
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+        this.assertActiveConnectedPeer(senderUserId);
+        this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
         if (currentTransformPath() === 'script-transform' && e2eeWorker) {
           const workerMessage: E2EEWorkerMessage = {
             type: 'addDecryptKey',
@@ -12040,7 +12324,10 @@ class VoiceService {
   private decryptRecoveryCallbacks(): DecryptRecoveryCallbacks {
     return {
       getActiveChannelId: () => useVoiceStore.getState().activeChannelId,
-      addDecryptKeyForUser: (channelId, userId) => this.addDecryptKeyForUser(channelId, userId),
+      addDecryptKeyForUser: (channelId, userId) => {
+        if (!this.isActiveConnectedPeer(userId)) return Promise.resolve(false);
+        return this.addDecryptKeyForUser(channelId, userId);
+      },
       invalidateChannelKey: (channelId) => e2eeService.invalidateChannelKey(channelId),
       requestKeyframe: (senderUserId) => {
         if (useVoiceStore.getState().activeChannelId) {

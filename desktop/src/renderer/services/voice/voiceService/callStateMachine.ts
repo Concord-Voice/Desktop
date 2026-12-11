@@ -24,6 +24,7 @@ import { useDMStore } from '../../../stores/chat/dmStore';
 import { apiFetch } from '../../system/apiClient';
 import { notificationSoundService } from '../../system/notificationSoundService';
 import { voiceService } from '../voiceService';
+import { dismissSupersededSoftDisconnectPrompt } from '../softPresenceApi';
 
 /**
  * sanitizeErrForLog strips ASCII control characters from an unknown error
@@ -585,6 +586,7 @@ export async function acceptIncomingCall(): Promise<void> {
     return;
   }
   const { conversationId } = state;
+  dismissSupersededSoftDisconnectPrompt(conversationId, 'dm');
   const joiningState: CallState = {
     kind: 'joining',
     conversationId,

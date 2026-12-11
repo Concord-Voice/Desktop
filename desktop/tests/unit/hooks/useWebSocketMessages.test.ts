@@ -54,6 +54,11 @@ vi.mock('@/renderer/services/system/notificationSoundService', () => ({
   },
 }));
 
+const mockReleaseVoiceJoin = vi.fn();
+vi.mock('@/renderer/services/voice/captureLeaseClient', () => ({
+  releaseVoiceJoinWhenCapturesSettle: (...args: unknown[]) => mockReleaseVoiceJoin(...args),
+}));
+
 import { useWebSocketMessages } from '@/renderer/hooks/messaging/useWebSocketMessages';
 import { createMockWsService } from '../../helpers/wsServiceMock';
 
@@ -64,6 +69,7 @@ beforeEach(() => {
   mockStopLoop.mockClear();
   mockStopAllLoops.mockClear();
   mockIsLooping.mockReset().mockReturnValue(false);
+  mockReleaseVoiceJoin.mockReset();
   useAuthStore.getState().setAccessToken('mock-token');
   useChannelStore.getState().addChannel(mockChannel);
   useChatStore.setState({ isConnected: true });
@@ -1145,6 +1151,1007 @@ describe('useWebSocketMessages', () => {
       } finally {
         useBillingStore.setState({ fetchMe: original, me: null });
       }
+    });
+  });
+
+  describe('voice roster v2, rapid join->leave fencing & soft-presence', () => {
+    const CH_1 = '11111111-1111-4111-8111-111111111111';
+    const SRV_1 = '22222222-2222-4222-8222-222222222222';
+    const DM_1 = '33333333-3333-4333-8333-333333333333';
+    const USER_SELF = '44444444-4444-4444-8444-444444444444';
+    const USER_BOB = '55555555-5555-4555-8555-555555555555';
+
+    it('hydrates channelVoiceMembers, activeDMCalls, and softDisconnectPrompt from voice_roster_snapshot', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_roster_snapshot');
+      expect(handler).toBeDefined();
+
+      const futureExpiry = new Date(Date.now() + 45_000).toISOString();
+      act(() => {
+        handler?.({
+          type: 'voice_roster_snapshot',
+          data: {
+            snapshot_ts_us: 1_796_936_224_123_456,
+            server_channels: {
+              [CH_1]: {
+                server_id: SRV_1,
+                participants: [
+                  {
+                    user_id: USER_BOB,
+                    username: 'bob',
+                    display_name: 'Bob',
+                    avatar_url: '/api/v1/media/avatars/bob',
+                    is_muted: true,
+                    is_deafened: false,
+                    is_video_on: false,
+                    is_screen_sharing: false,
+                    server_muted: false,
+                    server_deafened: false,
+                    joined_at: '2026-12-10T20:55:00.000000Z',
+                    connection_state: 'connected',
+                    disconnected_at: null,
+                    disconnect_expires_at: null,
+                    event_ts_us: 1_000,
+                  },
+                ],
+              },
+            },
+            dm_calls: {
+              [DM_1]: {
+                call_id: null,
+                is_group: false,
+                participants: [
+                  {
+                    user_id: USER_BOB,
+                    username: 'bob',
+                    display_name: 'Bob',
+                    avatar_url: null,
+                    is_muted: false,
+                    is_deafened: false,
+                    is_video_on: false,
+                    is_screen_sharing: false,
+                    server_muted: false,
+                    server_deafened: false,
+                    joined_at: '2026-12-10T20:55:00.000000Z',
+                    connection_state: 'soft_disconnected',
+                    disconnected_at: '2026-12-10T20:57:00.000000Z',
+                    disconnect_expires_at: futureExpiry,
+                    event_ts_us: 2_000,
+                  },
+                ],
+              },
+            },
+            self_soft_disconnect: {
+              scope: 'server_channel',
+              server_id: SRV_1,
+              server_name: 'Ops',
+              channel_id: CH_1,
+              channel_name: 'Standup',
+              disconnected_at: '2026-12-10T20:57:00.000000Z',
+              disconnect_expires_at: futureExpiry,
+            },
+          },
+        });
+      });
+
+      const voice = useVoiceStore.getState();
+      expect(voice.hasVoiceRosterSnapshot).toBe(true);
+      expect(voice.channelVoiceMembers[CH_1]).toHaveLength(1);
+      expect(voice.channelVoiceMembers[CH_1]?.[0]?.avatarUrl).toBe('/api/v1/media/avatars/bob');
+      expect(voice.activeDMCalls[DM_1]?.participants[USER_BOB]?.connectionState).toBe(
+        'soft_disconnected'
+      );
+      expect(voice.softDisconnectPrompt).toMatchObject({
+        scope: 'server_channel',
+        channelId: CH_1,
+        channelName: 'Standup',
+        serverName: 'Ops',
+        coldStart: true,
+        authGeneration: useAuthStore.getState().authGeneration,
+      });
+    });
+
+    it('populates enriched fields on voice_state_update(joined) with ZERO 2s REST refetch timer', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockClear();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_BOB,
+              username: 'bob',
+              display_name: 'Bob',
+              avatar_url: '/api/v1/media/avatars/bob',
+              is_muted: true,
+              is_deafened: false,
+              server_muted: true,
+              server_deafened: false,
+              connection_state: 'connected',
+              event_ts_us: 5_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          vi.advanceTimersByTime(5_000);
+        });
+
+        expect(mockApiFetch).not.toHaveBeenCalled();
+        expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+          userId: USER_BOB,
+          username: 'bob',
+          displayName: 'Bob',
+          avatarUrl: '/api/v1/media/avatars/bob',
+          isMuted: true,
+          isDeafened: false,
+          serverMuted: true,
+          serverDeafened: false,
+          connectionState: 'connected',
+          disconnectedAt: null,
+          disconnectExpiresAt: null,
+          eventTsUs: 5_000,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('drops stale joined frame after left at higher or equal event_ts_us (Review Focus #1)', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'left',
+            user_id: USER_SELF,
+            event_ts_us: 200,
+          },
+        });
+        // Late joined with older tsUs
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            event_ts_us: 100,
+          },
+        });
+        // Same-microsecond tie: joined (rank 1) < left (rank 3)
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            event_ts_us: 200,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+    });
+
+    it('marks participant soft_disconnected without chime and suppresses join chime on reclaim', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.setState({ activeChannelId: CH_1 });
+      useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+        userId: USER_BOB,
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'soft_disconnected',
+            user_id: USER_BOB,
+            disconnected_at: '2026-12-10T20:57:00.000Z',
+            disconnect_expires_at: '2026-12-10T20:58:00.000Z',
+            event_ts_us: 300,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+      });
+      expect(mockPlay).not.toHaveBeenCalled();
+
+      // Reclaim with reclaimed: true -> clears disconnect, no user-join chime
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            reclaimed: true,
+            event_ts_us: 400,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        connectionState: 'connected',
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+      });
+      expect(mockPlay).not.toHaveBeenCalled();
+    });
+
+    it('prunes channelVoiceMembers and clears matching softDisconnectPrompt on channel_access_revoked', () => {
+      const ws = createMockWsService();
+      useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+        userId: USER_BOB,
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('channel_access_revoked');
+
+      act(() => {
+        handler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+      expect(mockReleaseVoiceJoin).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves softDisconnectPrompt on matching joined echo while mode is rejoining, but clears on left or different scope (D-3)', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      const OTHER_CH = '99999999-9999-4999-8999-999999999999';
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const dmHandler = ws.handlers.get('dm_voice_state_update');
+
+      // 1. Server channel: matching joined during mode === 'rejoining' preserves prompt
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'rejoining',
+      });
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            reclaimed: true,
+            event_ts_us: 600,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().softDisconnectPrompt?.mode).toBe('rejoining');
+
+      // Matching left STILL clears immediately during mode === 'rejoining'
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'left',
+            user_id: USER_SELF,
+            event_ts_us: 601,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      // 2. DM call: matching joined during mode === 'rejoining' preserves prompt
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'dm_call',
+        conversationId: DM_1,
+        conversationName: 'Alice',
+        isGroup: false,
+        callId: null,
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'rejoining',
+      });
+      act(() => {
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            total: 2,
+            event_ts_us: 700,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().softDisconnectPrompt?.mode).toBe('rejoining');
+
+      // Joining a DIFFERENT scope (server channel OTHER_CH) clears the DM prompt immediately
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: OTHER_CH,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            event_ts_us: 701,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    });
+
+    it('legacy REST fallback omits client wall-clock so skewed client clock cannot ghost a recently-left user back in (D-1)', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockReset();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        // Server clock is 60s behind client Date.now(); server already recorded USER_BOB left
+        const skewedServerLeftUs = (Date.now() - 60_000) * 1000;
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_BOB, skewedServerLeftUs, 3);
+
+        // Legacy REST returns USER_BOB without event_ts_us and a fresh user without cursor
+        const USER_CAROL = '550e8400-e29b-41d4-a716-446655440099';
+        vi.mocked(mockApiFetch).mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              participants: [
+                { user_id: USER_BOB, username: 'bob' },
+                { user_id: USER_CAROL, username: 'carol' },
+              ],
+            }),
+        } as never);
+
+        // Trigger legacy REST fallback via joined without username
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_CAROL,
+            },
+          });
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_100);
+        });
+
+        const members = useVoiceStore.getState().channelVoiceMembers[CH_1] ?? [];
+        // USER_BOB has an existing server `left` cursor -> MUST NOT be ghosted back in!
+        expect(members.map((m) => m.userId)).toEqual([USER_CAROL]);
+        // Must NOT poison voiceEventCursor for USER_CAROL with client wall clock
+        expect(useVoiceStore.getState().voiceEventCursor[CH_1]?.[USER_CAROL]).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('legacy REST fallback preserves connected peers, hydrates same-timestamp joined without username, keeps newer non-left state, and rejects departed peers (D-8)', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockReset();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        const USER_ALICE = '550e8400-e29b-41d4-a716-446655440011';
+        const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+        const USER_DAVE = '550e8400-e29b-41d4-a716-446655440013';
+
+        // (i) USER_ALICE is connected with a recorded `joined` cursor (will receive untimestamped REST entry)
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_ALICE, 1_000, 1);
+        useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+          userId: USER_ALICE,
+          username: 'alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'connected',
+        });
+
+        // (iii) USER_DAVE has a newer live `soft_disconnected` cursor at ts=3000 in the roster
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_DAVE, 3_000, 2);
+        useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+          userId: USER_DAVE,
+          username: 'dave',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00.000Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+          eventTsUs: 3_000,
+        });
+
+        // (iv) USER_BOB already departed (`left` cursor at ts=2500)
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_BOB, 2_500, 3);
+
+        vi.mocked(mockApiFetch).mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              participants: [
+                // (i) Untimestamped REST entry for connected peer with existing `joined` cursor -> survive
+                { user_id: USER_ALICE, username: 'alice' },
+                // (ii) Same-timestamp REST entry hydrating USER_CAROL whose `joined` lacked username -> hydrate
+                {
+                  user_id: USER_CAROL,
+                  username: 'carol',
+                  display_name: 'Carol',
+                  event_ts_us: 2_000,
+                },
+                // (iii) Stale REST entry (ts=1500 < 3000) for USER_DAVE -> preserve newer live soft_disconnected state
+                {
+                  user_id: USER_DAVE,
+                  username: 'dave',
+                  connection_state: 'connected',
+                  event_ts_us: 1_500,
+                },
+                // (iv) Departed peer with `left` cursor -> rejected
+                { user_id: USER_BOB, username: 'bob' },
+              ],
+            }),
+        } as never);
+
+        // (ii) Trigger REST fallback via timestamped `joined` delta without username (records cursor ts=2000, rank=joined)
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_CAROL,
+              event_ts_us: 2_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_100);
+        });
+
+        const members = useVoiceStore.getState().channelVoiceMembers[CH_1] ?? [];
+        const byId = new Map(members.map((m) => [m.userId, m]));
+
+        // (i) Connected peer survives untimestamped fallback
+        expect(byId.get(USER_ALICE)).toMatchObject({ userId: USER_ALICE, username: 'alice' });
+        // (ii) Same-timestamp joined peer is hydrated with username & displayName
+        expect(byId.get(USER_CAROL)).toMatchObject({
+          userId: USER_CAROL,
+          username: 'carol',
+          displayName: 'Carol',
+        });
+        // (iii) Newer non-left live state is preserved over stale REST entry
+        expect(byId.get(USER_DAVE)).toMatchObject({
+          userId: USER_DAVE,
+          connectionState: 'soft_disconnected',
+          eventTsUs: 3_000,
+        });
+        // (iv) Departed peer remains rejected
+        expect(byId.get(USER_BOB)).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('drops stale in-flight legacy REST fallback if channel_access_revoked or voice_roster_snapshot lands before response (LOW 1)', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const revokeHandler = ws.handlers.get('channel_access_revoked');
+      const snapshotHandler = ws.handlers.get('voice_roster_snapshot');
+
+      // Case 1: channel_access_revoked lands while legacy REST fallback is in flight
+      let resolveRevokedFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRevokedFetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      // Channel access revoked BEFORE the REST fetch settles (even with empty cached members)
+      act(() => {
+        revokeHandler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+      });
+
+      await act(async () => {
+        resolveRevokedFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+
+      // Case 2: authoritative voice_roster_snapshot lands while legacy REST fallback is in flight
+      const CH_SNAP = '88888888-8888-4888-8888-888888888888';
+      let resolveSnapshotRaceFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSnapshotRaceFetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_SNAP,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      act(() => {
+        snapshotHandler?.({
+          type: 'voice_roster_snapshot',
+          data: {
+            snapshot_ts_us: Date.now() * 1000,
+            server_channels: {},
+            dm_calls: {},
+            self_soft_disconnect: null,
+          },
+        });
+      });
+
+      await act(async () => {
+        resolveSnapshotRaceFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_SNAP]).toBeUndefined();
+    });
+
+    it('scopes legacy REST prune fencing per channel so unrelated channel or DM prunes do not abort an in-flight fetch (DS-3)', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const revokeHandler = ws.handlers.get('channel_access_revoked');
+      const dmDeletedHandler = ws.handlers.get('dm_group_deleted');
+
+      const OTHER_CH = '77777777-7777-4777-8777-777777777777';
+      let resolveCh1Fetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCh1Fetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      // Prune an unrelated channel AND delete a DM while CH_1's legacy REST fetch is in flight
+      act(() => {
+        revokeHandler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: OTHER_CH,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+        dmDeletedHandler?.({
+          type: 'dm_group_deleted',
+          data: { conversation_id: DM_1 },
+        });
+      });
+
+      await act(async () => {
+        resolveCh1Fetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // CH_1 itself was NOT pruned -> its REST hydration succeeds
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        username: 'bob',
+      });
+    });
+
+    it('legacy REST fallback preserves a live peer who joined via WS while the REST fetch was pending', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockReset();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+        const USER_EVE = '550e8400-e29b-41d4-a716-446655440014';
+
+        // REST response built before USER_EVE joined (max event_ts_us = 2000)
+        vi.mocked(mockApiFetch).mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              participants: [
+                {
+                  user_id: USER_CAROL,
+                  username: 'carol',
+                  event_ts_us: 2_000,
+                },
+              ],
+            }),
+        } as never);
+
+        // Trigger delayed REST fallback via username-less joined for USER_CAROL
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_CAROL,
+              event_ts_us: 2_000,
+            },
+          });
+        });
+
+        // While the REST fetch is still pending, USER_EVE joins with full username at ts=4000
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_EVE,
+              username: 'eve',
+              event_ts_us: 4_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_100);
+        });
+
+        const members = useVoiceStore.getState().channelVoiceMembers[CH_1] ?? [];
+        const byId = new Map(members.map((m) => [m.userId, m]));
+        expect(byId.get(USER_CAROL)).toMatchObject({ userId: USER_CAROL, username: 'carol' });
+        expect(byId.get(USER_EVE)).toMatchObject({ userId: USER_EVE, username: 'eve' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears softDisconnectPrompt on multi-device joined/left for selfId', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_SELF,
+            username: 'me',
+            reclaimed: true,
+            event_ts_us: 500,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    });
+
+    it('prunes channel, server, and DM voice rosters/cursors/counts/prompts on revocation, deletion, removal, and hide (H-1)', () => {
+      const ws = createMockWsService();
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const channelDeletedHandler = ws.handlers.get('channel_deleted');
+      const serverDeletedHandler = ws.handlers.get('server_deleted');
+      const memberRemovedHandler = ws.handlers.get('member_removed');
+      const dmRemovedHandler = ws.handlers.get('dm_participant_removed');
+      const dmGroupDeletedHandler = ws.handlers.get('dm_group_deleted');
+      const dmHiddenHandler = ws.handlers.get('dm_conversation_hidden');
+
+      const CH_2 = '99999999-9999-4999-8999-999999999999';
+      const SRV_2 = '88888888-8888-4888-8888-888888888888';
+      const CH_SRV2 = '77777777-7777-4777-8777-777777777777';
+      const DM_2 = '66666666-6666-4666-8666-666666666666';
+      const DM_3 = '55555555-5555-4555-8555-555555555555';
+
+      // 1. voice_state_update with server_id indexes channelServerById; channel_deleted prunes it
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 1000,
+          },
+        });
+      });
+      expect(useVoiceStore.getState().channelServerById[CH_1]).toBe(SRV_1);
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_1,
+        channelName: 'Standup',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        channelDeletedHandler?.({ type: 'channel_deleted', data: { channel_id: CH_1 } });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().channelServerById[CH_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      // 2. self member_removed prunes all channels belonging to SRV_1 (even unviewed) + serverVoiceCounts + prompt
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_2,
+            server_id: SRV_1,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 2000,
+          },
+        });
+      });
+      useVoiceStore.getState().setServerVoiceCounts({ [SRV_1]: 1, [SRV_2]: 1 });
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: SRV_1,
+        serverName: 'Ops',
+        channelId: CH_2,
+        channelName: 'Unviewed VC',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        memberRemovedHandler?.({
+          type: 'member_removed',
+          data: { server_id: SRV_1, user_id: USER_SELF },
+        });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().channelServerById[CH_2]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_1]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_2]).toBe(1);
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      // 3. server_deleted prunes SRV_2
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_SRV2,
+            server_id: SRV_2,
+            action: 'joined',
+            user_id: USER_BOB,
+            username: 'bob',
+            event_ts_us: 3000,
+          },
+        });
+      });
+      act(() => {
+        serverDeletedHandler?.({ type: 'server_deleted', data: { server_id: SRV_2 } });
+      });
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_SRV2]).toBeUndefined();
+      expect(useVoiceStore.getState().serverVoiceCounts[SRV_2]).toBeUndefined();
+
+      // 4. self dm_participant_removed, dm_group_deleted, dm_conversation_hidden all prune DM voice state
+      useVoiceStore.getState().seedActiveDMCall(DM_1, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_1, USER_BOB, 100, 1);
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'dm_call',
+        conversationId: DM_1,
+        conversationName: 'Group 1',
+        isGroup: true,
+        callId: null,
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: useAuthStore.getState().authGeneration,
+        mode: 'countdown',
+      });
+      act(() => {
+        dmRemovedHandler?.({
+          type: 'dm_participant_removed',
+          data: { conversation_id: DM_1, user_id: USER_SELF },
+        });
+      });
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[DM_1]).toBeUndefined();
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+
+      useVoiceStore.getState().seedActiveDMCall(DM_2, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_2, USER_BOB, 200, 1);
+      act(() => {
+        dmGroupDeletedHandler?.({
+          type: 'dm_group_deleted',
+          data: { conversation_id: DM_2 },
+        });
+      });
+      expect(useVoiceStore.getState().activeDMCalls[DM_2]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[DM_2]).toBeUndefined();
+
+      useVoiceStore.getState().seedActiveDMCall(DM_3, [USER_BOB], 2);
+      useVoiceStore.getState().recordVoiceEventCursor(DM_3, USER_BOB, 300, 1);
+      act(() => {
+        dmHiddenHandler?.({
+          type: 'dm_conversation_hidden',
+          data: { conversation_id: DM_3, hidden_at: '2026-12-10T20:57:00.000Z' },
+        });
+      });
+      // Nonterminal Hide MUST retain activeDMCalls and voiceEventCursor so reopening keeps ongoing call roster (DS-2)
+      expect(useVoiceStore.getState().activeDMCalls[DM_3]?.participantIds).toEqual([USER_BOB]);
+      expect(useVoiceStore.getState().voiceEventCursor[DM_3]?.[USER_BOB]).toEqual({
+        tsUs: 300,
+        rank: 1,
+      });
     });
   });
 });

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react';
-import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
-import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import { VoiceDisconnectAvatar } from '../Voice/VoiceDisconnectBadge';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
@@ -36,6 +35,40 @@ import './ChannelList.css';
 
 /** MIME type carrying a dragged sidebar voice participant (#487 Scope B DnD). */
 const PARTICIPANT_DND_MIME = 'application/concord-voice-participant';
+
+async function fetchLegacyVoiceChannelParticipants(
+  channelId: string,
+  signal: AbortSignal,
+  captured: ReturnType<typeof captureAuthLifecycle>,
+  isCancelled: () => boolean,
+  setChannelVoiceMembers: (channelId: string, members: ChannelVoiceMember[]) => void
+): Promise<void> {
+  try {
+    const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`, { signal });
+    if (
+      isCancelled() ||
+      !res.ok ||
+      !isSameAuthLifecycle(captured) ||
+      useVoiceStore.getState().hasVoiceRosterSnapshot
+    ) {
+      return;
+    }
+    const data = await res.json();
+    if (
+      isCancelled() ||
+      !isSameAuthLifecycle(captured) ||
+      useVoiceStore.getState().hasVoiceRosterSnapshot
+    ) {
+      return;
+    }
+    const members: ChannelVoiceMember[] = (data.participants || []).map(channelVoiceMemberFromApi);
+    if (members.length > 0) {
+      setChannelVoiceMembers(channelId, members);
+    }
+  } catch {
+    // Non-critical — voice participants just won't show
+  }
+}
 
 interface DraggedParticipant {
   participantUserId: string;
@@ -191,7 +224,7 @@ interface CategoryGroupHeaderProps {
   group: ChannelGroup;
   isCollapsed: boolean;
   groupUnreadCount: number;
-  groupVoiceUsers: ChannelVoiceMember[];
+  groupVoiceUsers: VoiceMemberInfo[];
   isCategoryDragging: boolean;
   isCategoryDragOver: boolean;
   canReorder: boolean;
@@ -274,22 +307,25 @@ const CategoryGroupHeader: React.FC<CategoryGroupHeaderProps> = React.memo(
 CategoryGroupHeader.displayName = 'CategoryGroupHeader';
 
 /** Collapsed voice user avatars shown on the category header. */
-const CollapsedVoiceAvatars: React.FC<{ voiceUsers: ChannelVoiceMember[] }> = React.memo(
+const CollapsedVoiceAvatars: React.FC<{ voiceUsers: VoiceMemberInfo[] }> = React.memo(
   ({ voiceUsers }) => (
     <div className="channel-group-header__voice-users">
-      {voiceUsers.slice(0, 3).map((user) => (
-        <div
-          key={user.userId}
-          className="channel-group-header__avatar"
-          title={user.displayName || user.username}
-        >
-          {resolveMediaUrl(user.avatarUrl) ? (
-            <AuthenticatedMediaImage source={user.avatarUrl} alt="" />
-          ) : (
-            <span>{(user.displayName || user.username).charAt(0).toUpperCase()}</span>
-          )}
-        </div>
-      ))}
+      {voiceUsers.slice(0, 3).map((user) => {
+        const displayName = user.displayName || user.username;
+        const isDisconnected =
+          user.connectionState === 'soft_disconnected' || Boolean(user.disconnectedAt);
+        return (
+          <VoiceDisconnectAvatar
+            key={user.userId}
+            size={16}
+            avatarUrl={user.avatarUrl}
+            displayName={displayName}
+            disconnected={isDisconnected}
+            className="channel-group-header__avatar"
+            title={isDisconnected ? `${displayName} — Disconnected` : displayName}
+          />
+        );
+      })}
       {voiceUsers.length > 3 && (
         <span className="channel-group-header__avatar-overflow">+{voiceUsers.length - 3}</span>
       )}
@@ -340,7 +376,6 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const channelVoiceMembers = useVoiceStore((s) => s.channelVoiceMembers);
   const setChannelVoiceMembers = useVoiceStore((s) => s.setChannelVoiceMembers);
-  const clearAllChannelVoiceMembers = useVoiceStore((s) => s.clearAllChannelVoiceMembers);
   const showVoiceTextChat = useVoiceStore((s) => s.showVoiceTextChat);
   const setShowVoiceTextChat = useVoiceStore((s) => s.setShowVoiceTextChat);
   const fetchedServerRef = useRef<string | null>(null);
@@ -443,6 +478,10 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
   const handleParticipantDragStart = useCallback(
     (e: React.DragEvent, channelId: string, p: VoiceMemberInfo) => {
+      if (p.connectionState === 'soft_disconnected' || Boolean(p.disconnectedAt)) {
+        e.preventDefault();
+        return;
+      }
       const isSelf = p.userId === currentUserId;
       if (!isSelf && !canMoveOthers) {
         e.preventDefault();
@@ -537,40 +576,51 @@ const ChannelList: React.FC<ChannelListProps> = ({
   }, [activeServerId, fetchChannels, clearChannelView]);
 
   // Fetch voice participants for all voice channels when channel list loads
+  // (legacy fallback only when the backend has not sent a global voice_roster_snapshot).
   useEffect(() => {
+    if (useVoiceStore.getState().hasVoiceRosterSnapshot) return;
     const voiceChans = channels.filter((c) => c.type === 'voice');
     if (voiceChans.length === 0 || !activeServerId) return;
     // Only fetch once per server switch
     if (fetchedServerRef.current === activeServerId) return;
     fetchedServerRef.current = activeServerId;
 
+    const captured = captureAuthLifecycle();
+    const controller = new AbortController();
+    let cancelled = false;
+    let pendingCount = voiceChans.length;
+
     // Fetch per-channel voice members for sidebar display.
     // Server-wide voice counts are now provided by the backend via
     // the server_voice_counts WebSocket broadcast.
-    voiceChans.forEach(async (channel) => {
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channel.id}/voice/participants`);
-        if (!res.ok) return;
-        const data = await res.json();
-        const members: ChannelVoiceMember[] = (data.participants || []).map(
-          channelVoiceMemberFromApi
-        );
-        if (members.length > 0) {
-          setChannelVoiceMembers(channel.id, members);
-        }
-      } catch {
-        // Non-critical — voice participants just won't show
+    for (const channel of voiceChans) {
+      void fetchLegacyVoiceChannelParticipants(
+        channel.id,
+        controller.signal,
+        captured,
+        () => cancelled,
+        setChannelVoiceMembers
+      ).finally(() => {
+        pendingCount -= 1;
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (pendingCount > 0 && fetchedServerRef.current === activeServerId) {
+        fetchedServerRef.current = null;
       }
-    });
+    };
   }, [channels, activeServerId, setChannelVoiceMembers]);
 
-  // Clear voice members when server changes
+  // Reset legacy REST fetch guard when server changes while preserving global
+  // channelVoiceMembers populated by voice_roster_snapshot.
   useEffect(() => {
     return () => {
-      clearAllChannelVoiceMembers();
       fetchedServerRef.current = null;
     };
-  }, [activeServerId, clearAllChannelVoiceMembers]);
+  }, [activeServerId]);
 
   // Clear unread + mark as read whenever the active channel changes
   // (handles both manual clicks AND auto-focus from server switch)
@@ -977,17 +1027,24 @@ const ChannelList: React.FC<ChannelListProps> = ({
       if (channel.type !== 'voice') return [];
       const isConnected = channel.id === voiceChannelId && voiceConnectionState === 'connected';
       if (isConnected) {
-        return Object.values(voiceParticipants).map((p) => ({
-          userId: p.userId,
-          displayName: p.displayName,
-          username: p.username,
-          avatarUrl: p.avatarUrl,
-          isMuted: p.isMuted,
-          isSpeaking: p.isSpeaking,
-          serverMuted: p.serverMuted || false,
-          serverDeafened: p.serverDeafened || false,
-          isDeafened: p.isDeafened || false,
-        }));
+        return Object.values(voiceParticipants).map((p) => {
+          const isDisconnected =
+            p.connectionState === 'soft_disconnected' || Boolean(p.disconnectedAt);
+          return {
+            userId: p.userId,
+            displayName: p.displayName,
+            username: p.username,
+            avatarUrl: p.avatarUrl,
+            isMuted: p.isMuted,
+            isSpeaking: isDisconnected ? false : p.isSpeaking,
+            serverMuted: p.serverMuted || false,
+            serverDeafened: p.serverDeafened || false,
+            isDeafened: p.isDeafened || false,
+            connectionState: p.connectionState,
+            disconnectedAt: p.disconnectedAt,
+            disconnectExpiresAt: p.disconnectExpiresAt,
+          };
+        });
       }
       return (channelVoiceMembers[channel.id] || []).map((m) => ({
         userId: m.userId,
@@ -999,6 +1056,9 @@ const ChannelList: React.FC<ChannelListProps> = ({
         serverMuted: m.serverMuted || false,
         serverDeafened: m.serverDeafened || false,
         isDeafened: m.isDeafened,
+        connectionState: m.connectionState,
+        disconnectedAt: m.disconnectedAt,
+        disconnectExpiresAt: m.disconnectExpiresAt,
       }));
     },
     [voiceChannelId, voiceConnectionState, voiceParticipants, channelVoiceMembers]
@@ -1207,9 +1267,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
               // Stacked voice user avatars when collapsed
               const groupVoiceUsers = isCollapsed
-                ? groupChannels
-                    .filter((c) => c.type === 'voice')
-                    .flatMap((c) => channelVoiceMembers[c.id] || [])
+                ? groupChannels.filter((c) => c.type === 'voice').flatMap((c) => getVoiceMembers(c))
                 : [];
 
               const isCategoryDragging = draggingId === group.id;

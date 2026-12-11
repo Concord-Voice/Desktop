@@ -979,6 +979,7 @@ export class WebSocketService {
       const finalUrl = new URL(wsBaseUrl.href);
       finalUrl.searchParams.set('ticket', ticket);
       finalUrl.searchParams.set('activity_rich_presence', '1');
+      finalUrl.searchParams.set('voice_roster_v2', '1');
       const clientVersion = await getDesktopClientVersion();
       if (clientVersion) finalUrl.searchParams.set('client_version', clientVersion);
       if (!attemptIsCurrent()) return;

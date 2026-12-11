@@ -150,6 +150,7 @@ vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
     addDecryptKeyAtVersion = vi.fn().mockResolvedValue({} as CryptoKey);
     addDecryptKeyDirect = vi.fn();
     addDecryptKeyDirectV3 = vi.fn();
+    removeDecryptKeysForUser = vi.fn();
     debouncedRotateKeys = vi.fn();
     catchUpToEpoch = vi.fn().mockResolvedValue(undefined);
   },
@@ -8943,6 +8944,379 @@ describe('VoiceService', () => {
 
       expect(Object.keys(useVoiceStore.getState().participants)).toHaveLength(2);
       expect(useVoiceStore.getState().participants['user-3']).toBeUndefined();
+    });
+
+    it('user-left with disconnectKind=unclean closes remote consumers, rotates E2EE epoch, and preserves soft_disconnected participant (Review Focus #3)', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other', displayName: 'Other' });
+      useVoiceStore.getState().updateParticipant('user-2', {
+        isSpeaking: true,
+        isVideoOn: true,
+        videoStream: {} as MediaStream,
+        audioStream: {} as MediaStream,
+      });
+      useVoiceStore.getState().setActiveSpeaker('user-2');
+
+      const consumer = createMockConsumer('cons-audio-2', 'audio', 'prod-audio-2');
+      svc.consumers.set('cons-audio-2', consumer);
+      svc.consumerMeta.set('cons-audio-2', {
+        source: 'mic',
+        producerUserId: 'user-2',
+        producerId: 'prod-audio-2',
+      });
+      const catchUpSpy = vi.spyOn(svc.mediaEncryption, 'catchUpToEpoch');
+
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 5, disconnectKind: 'unclean' });
+
+      expect(consumer.close).toHaveBeenCalledTimes(1);
+      expect(svc.consumers.has('cons-audio-2')).toBe(false);
+      expect(catchUpSpy).toHaveBeenCalledWith(5);
+
+      const peer = useVoiceStore.getState().participants['user-2'];
+      expect(peer).toBeDefined();
+      expect(peer?.connectionState).toBe('soft_disconnected');
+      expect(peer?.isSpeaking).toBe(false);
+      expect(peer?.isVideoOn).toBe(false);
+      expect(peer?.videoStream).toBeUndefined();
+      expect(peer?.audioStream).toBeUndefined();
+      expect(useVoiceStore.getState().activeSpeakerId).toBeNull();
+    });
+
+    it('user-left with disconnectKind=explicit deletes participant immediately', async () => {
+      await joinVoiceChannel();
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other' });
+
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 4, disconnectKind: 'explicit' });
+
+      expect(useVoiceStore.getState().participants['user-2']).toBeUndefined();
+    });
+
+    it('leaveChannel advances existing server voiceEventCursor rank to left without using client wall-clock (Review Focus #1, D-1)', async () => {
+      await joinVoiceChannel();
+      const chId = useVoiceStore.getState().activeChannelId!;
+      const selfId = useUserStore.getState().user!.id;
+
+      // Simulate client wall-clock being +60s ahead of server event_ts_us.
+      const serverJoinUs = (Date.now() - 60_000) * 1000;
+      useVoiceStore.getState().recordVoiceEventCursor(chId, selfId, serverJoinUs, 1);
+      useVoiceStore.getState().addChannelVoiceMember(chId, {
+        userId: selfId,
+        username: 'me',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      await voiceService.leaveChannel();
+
+      expect(useVoiceStore.getState().channelVoiceMembers[chId]).toBeUndefined();
+      // Duplicate/stale joined or soft_disconnected at <= serverJoinUs is rejected
+      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs, 1)).toBe(
+        false
+      );
+      expect(useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs, 2)).toBe(
+        false
+      );
+      // Immediate rejoin emits a new server joined at serverJoinUs + 1000 (still 60s behind client Date.now()):
+      // MUST be accepted regardless of client clock skew!
+      expect(
+        useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, serverJoinUs + 1_000, 1)
+      ).toBe(true);
+    });
+
+    it('leaveChannel does not poison voiceEventCursor with client wall-clock when no server cursor exists yet (D-1)', async () => {
+      await joinVoiceChannel();
+      const chId = useVoiceStore.getState().activeChannelId!;
+      const selfId = useUserStore.getState().user!.id;
+
+      useVoiceStore.getState().addChannelVoiceMember(chId, {
+        userId: selfId,
+        username: 'me',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      await voiceService.leaveChannel();
+
+      expect(useVoiceStore.getState().channelVoiceMembers[chId]).toBeUndefined();
+      expect(useVoiceStore.getState().voiceEventCursor[chId]?.[selfId]).toBeUndefined();
+
+      // Rejoin server joined delta whose clock is 60s behind client Date.now() is accepted cleanly.
+      const skewedServerJoinUs = (Date.now() - 60_000) * 1000;
+      expect(
+        useVoiceStore.getState().shouldAcceptVoiceEvent(chId, selfId, skewedServerJoinUs, 1)
+      ).toBe(true);
+    });
+
+    it('manual joinChannel on channel B clears softDisconnectPrompt for channel A and fires background /dismiss (Review Focus #4)', async () => {
+      setupAuth();
+      const authGen = useAuthStore.getState().authGeneration;
+      useVoiceStore.getState().setSoftDisconnectPrompt({
+        scope: 'server_channel',
+        serverId: 'server-1',
+        serverName: 'Ops',
+        channelId: 'ch-old-slot',
+        channelName: 'Old Room',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        coldStart: true,
+        privacyIntent: null,
+        authGeneration: authGen,
+        mode: 'countdown',
+      });
+
+      mockApiFetch.mockImplementation(async (url: string) => {
+        if (url === '/api/v1/voice/soft-presence/dismiss') {
+          return { ok: true, status: 200, json: async () => ({ dismissed: true }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeJoinResponse(),
+        };
+      });
+      mockSocket.connected = true;
+      const sendTransport = makeSendTransport();
+      sendTransport.produce.mockResolvedValue(createMockProducer('prod-mic', 'mic'));
+      mockCreateSendTransport.mockReturnValue(sendTransport);
+      mockCreateRecvTransport.mockReturnValue(makeRecvTransport());
+      setupEmitResponses({
+        'join-room': makeRoomJoined(),
+        'create-transport': makeTransportOpts(),
+        produce: { id: 'prod-mic' },
+      });
+      mockGetUserMedia.mockResolvedValue(createMockMediaStream([{ kind: 'audio', id: 'mic-1' }]));
+
+      await voiceService.joinChannel('ch-new-target', 'channel');
+
+      expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+      const dismissCalls = mockApiFetch.mock.calls.filter(
+        (c) => c[0] === '/api/v1/voice/soft-presence/dismiss'
+      );
+      expect(dismissCalls).toHaveLength(1);
+      expect(dismissCalls[0]?.[1]).toMatchObject({
+        method: 'POST',
+        body: JSON.stringify({ scope: 'server_channel', channel_id: 'ch-old-slot' }),
+      });
+    });
+
+    it('user-left with disconnectKind=unclean does NOT provision post-leave E2EE decrypt keys for the soft-disconnected peer', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+
+      const joinHandler = socketListeners['user-joined']?.[0];
+      await joinHandler?.({ userId: 'user-2', username: 'other' });
+      await joinHandler?.({ userId: 'user-3', username: 'third' });
+
+      const addKeySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const leaveHandler = socketListeners['user-left']?.[0];
+      await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 6, disconnectKind: 'unclean' });
+
+      // Active peer user-3 receives the post-leave epoch key; dropped peer user-2 MUST NOT.
+      expect(addKeySpy).toHaveBeenCalledWith(expect.any(String), 'user-3', 6);
+      expect(addKeySpy).not.toHaveBeenCalledWith(expect.any(String), 'user-2', 6);
+      addKeySpy.mockRestore();
+    });
+
+    it.each(['explicit', 'unclean'] as const)(
+      'user-left (%s) revokes departed peer decrypt keys on main thread and E2EE worker BEFORE ratcheting epoch (H-2)',
+      async (disconnectKind) => {
+        await joinVoiceChannel();
+        const svc = voiceService as any;
+
+        const joinHandler = socketListeners['user-joined']?.[0];
+        await joinHandler?.({ userId: 'user-2', username: 'other' });
+
+        const callOrder: string[] = [];
+        const removeSpy = vi
+          .spyOn(svc.mediaEncryption, 'removeDecryptKeysForUser')
+          .mockImplementation((uid: string) => {
+            callOrder.push(`main:remove:${uid}`);
+          });
+        const catchUpSpy = vi
+          .spyOn(svc.mediaEncryption, 'catchUpToEpoch')
+          .mockImplementation(async (epoch: number) => {
+            callOrder.push(`main:catchUp:${epoch}`);
+          });
+        const workerPostSpy = vi.fn(
+          (msg: { type: string; userId?: string; targetEpoch?: number }) => {
+            if (msg.type === 'removeDecryptKeys') {
+              callOrder.push(`worker:remove:${msg.userId}`);
+            } else if (msg.type === 'catchUpToEpoch') {
+              callOrder.push(`worker:catchUp:${msg.targetEpoch}`);
+            }
+          }
+        );
+        svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
+
+        const pipRevokeSpy = vi.fn();
+        voiceService.onPeerDecryptKeysRemoved = pipRevokeSpy;
+
+        const leaveHandler = socketListeners['user-left']?.[0];
+        await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 7, disconnectKind });
+        voiceService.onPeerDecryptKeysRemoved = null;
+
+        expect(removeSpy).toHaveBeenCalledWith('user-2');
+        expect(workerPostSpy).toHaveBeenCalledWith({ type: 'removeDecryptKeys', userId: 'user-2' });
+        expect(pipRevokeSpy).toHaveBeenCalledWith('user-2');
+        expect(catchUpSpy).toHaveBeenCalledWith(7);
+        expect(workerPostSpy).toHaveBeenCalledWith({ type: 'catchUpToEpoch', targetEpoch: 7 });
+        expect(callOrder.indexOf('main:remove:user-2')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('worker:remove:user-2')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('main:remove:user-2')).toBeLessThan(
+          callOrder.indexOf('main:catchUp:7')
+        );
+        expect(callOrder.indexOf('worker:remove:user-2')).toBeLessThan(
+          callOrder.indexOf('worker:catchUp:7')
+        );
+      }
+    );
+
+    it('addDecryptKeyForUser stops retrying immediately when removeDecryptKeysForUser runs during attempt 0 (HIGH 1)', async () => {
+      await joinVoiceChannel();
+      vi.useFakeTimers();
+      try {
+        const svc = voiceService as any;
+        const chId = useVoiceStore.getState().activeChannelId!;
+
+        // Use a real revocation generation counter on the mocked mediaEncryption
+        const revocations = new Map<string, number>();
+        svc.mediaEncryption.getPeerRevocationGeneration = vi.fn(
+          (uid: string) => revocations.get(uid) ?? 0
+        );
+        svc.mediaEncryption.removeDecryptKeysForUser = vi.fn((uid: string) => {
+          revocations.set(uid, (revocations.get(uid) ?? 0) + 1);
+        });
+        svc.mediaEncryption.addDecryptKeyAtVersion = vi.fn().mockResolvedValue({ __key: true });
+
+        const workerPostSpy = vi.fn();
+        svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
+
+        const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
+        let resolveAttempt0!: (material: { channelKey: CryptoKey; keyVersion: number }) => void;
+        const getKeySpy = vi.spyOn(e2eeService, 'getChannelKeyMaterial');
+        getKeySpy.mockClear();
+        getKeySpy.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveAttempt0 = resolve;
+            })
+        );
+
+        const addPromise = svc.addDecryptKeyForUser(chId, 'user-revoked');
+        // Yield microtasks so attempt 0 enters getChannelKeyMaterial
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(getKeySpy).toHaveBeenCalledTimes(1);
+
+        // Peer leaves and is revoked mid-attempt-0
+        svc.mediaEncryption.removeDecryptKeysForUser('user-revoked');
+        resolveAttempt0({ channelKey: {} as CryptoKey, keyVersion: 1 });
+
+        // Advance well past all retry backoffs (500ms + 1000ms + 2000ms)
+        await vi.advanceTimersByTimeAsync(5_000);
+        const ok = await addPromise;
+
+        expect(ok).toBe(false);
+        // Attempt 1 MUST NOT execute
+        expect(getKeySpy).toHaveBeenCalledTimes(1);
+        expect(svc.mediaEncryption.addDecryptKeyAtVersion).not.toHaveBeenCalled();
+        expect(workerPostSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'addDecryptKey', senderUserId: 'user-revoked' })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('preserves pre-existing soft_disconnected peers from channelVoiceMembers and activeDMCalls on join while keeping isActiveConnectedPeer false (DS-1)', async () => {
+      // 1. Server voice channel join with pre-existing soft_disconnected peer in cached roster
+      useVoiceStore.getState().setChannelVoiceMembers('channel-1', [
+        {
+          userId: 'soft-peer-1',
+          username: 'ghost_peer',
+          displayName: 'Ghost Peer',
+          avatarUrl: '/api/v1/media/avatars/ghost',
+          isMuted: true,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00.000Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+          eventTsUs: 1_796_936_200_000_000,
+        },
+      ]);
+
+      await joinVoiceChannel();
+
+      const svc = voiceService as any;
+      const preserved = useVoiceStore.getState().participants['soft-peer-1'];
+      expect(preserved).toMatchObject({
+        userId: 'soft-peer-1',
+        username: 'ghost_peer',
+        displayName: 'Ghost Peer',
+        avatarUrl: '/api/v1/media/avatars/ghost',
+        isMuted: true,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        eventTsUs: 1_796_936_200_000_000,
+      });
+      // Security invariant: preserved soft_disconnected peer MUST still be refused by E2EE
+      expect(svc.isActiveConnectedPeer('soft-peer-1')).toBe(false);
+
+      // 2. DM call scope via buildParticipantList preserves soft_disconnected peer from activeDMCalls
+      useVoiceStore.getState().setDMCall(true, 'dm-conv-1');
+      useVoiceStore.getState().seedActiveDMCall('dm-conv-1', ['soft-dm-peer'], 2, {
+        isGroup: false,
+        participants: [
+          {
+            userId: 'soft-dm-peer',
+            username: 'dm_peer',
+            displayName: 'DM Peer',
+            isMuted: false,
+            isDeafened: true,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:10.000Z',
+            disconnectExpiresAt: '2026-12-10T20:58:10.000Z',
+            eventTsUs: 1_796_936_210_000_000,
+          },
+        ],
+      });
+
+      const dmBuilt = svc.buildParticipantList(
+        { participants: [{ userId: 'user-1', username: 'me' }], existingProducers: [] },
+        { server_muted: false, server_deafened: false }
+      );
+      expect(dmBuilt).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: 'soft-dm-peer',
+            username: 'dm_peer',
+            displayName: 'DM Peer',
+            isDeafened: true,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:10.000Z',
+            disconnectExpiresAt: '2026-12-10T20:58:10.000Z',
+            eventTsUs: 1_796_936_210_000_000,
+          }),
+        ])
+      );
     });
   });
 
