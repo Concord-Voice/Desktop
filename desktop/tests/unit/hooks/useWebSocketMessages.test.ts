@@ -1602,6 +1602,118 @@ describe('useWebSocketMessages', () => {
       }
     });
 
+    it('legacy REST fallback preserves connected peers, hydrates same-timestamp joined without username, keeps newer non-left state, and rejects departed peers (D-8)', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockReset();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        const USER_ALICE = '550e8400-e29b-41d4-a716-446655440011';
+        const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+        const USER_DAVE = '550e8400-e29b-41d4-a716-446655440013';
+
+        // (i) USER_ALICE is connected with a recorded `joined` cursor (will receive untimestamped REST entry)
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_ALICE, 1_000, 1);
+        useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+          userId: USER_ALICE,
+          username: 'alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'connected',
+        });
+
+        // (iii) USER_DAVE has a newer live `soft_disconnected` cursor at ts=3000 in the roster
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_DAVE, 3_000, 2);
+        useVoiceStore.getState().addChannelVoiceMember(CH_1, {
+          userId: USER_DAVE,
+          username: 'dave',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00.000Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+          eventTsUs: 3_000,
+        });
+
+        // (iv) USER_BOB already departed (`left` cursor at ts=2500)
+        useVoiceStore.getState().recordVoiceEventCursor(CH_1, USER_BOB, 2_500, 3);
+
+        vi.mocked(mockApiFetch).mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              participants: [
+                // (i) Untimestamped REST entry for connected peer with existing `joined` cursor -> survive
+                { user_id: USER_ALICE, username: 'alice' },
+                // (ii) Same-timestamp REST entry hydrating USER_CAROL whose `joined` lacked username -> hydrate
+                {
+                  user_id: USER_CAROL,
+                  username: 'carol',
+                  display_name: 'Carol',
+                  event_ts_us: 2_000,
+                },
+                // (iii) Stale REST entry (ts=1500 < 3000) for USER_DAVE -> preserve newer live soft_disconnected state
+                {
+                  user_id: USER_DAVE,
+                  username: 'dave',
+                  connection_state: 'connected',
+                  event_ts_us: 1_500,
+                },
+                // (iv) Departed peer with `left` cursor -> rejected
+                { user_id: USER_BOB, username: 'bob' },
+              ],
+            }),
+        } as never);
+
+        // (ii) Trigger REST fallback via timestamped `joined` delta without username (records cursor ts=2000, rank=joined)
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_CAROL,
+              event_ts_us: 2_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_100);
+        });
+
+        const members = useVoiceStore.getState().channelVoiceMembers[CH_1] ?? [];
+        const byId = new Map(members.map((m) => [m.userId, m]));
+
+        // (i) Connected peer survives untimestamped fallback
+        expect(byId.get(USER_ALICE)).toMatchObject({ userId: USER_ALICE, username: 'alice' });
+        // (ii) Same-timestamp joined peer is hydrated with username & displayName
+        expect(byId.get(USER_CAROL)).toMatchObject({
+          userId: USER_CAROL,
+          username: 'carol',
+          displayName: 'Carol',
+        });
+        // (iii) Newer non-left live state is preserved over stale REST entry
+        expect(byId.get(USER_DAVE)).toMatchObject({
+          userId: USER_DAVE,
+          connectionState: 'soft_disconnected',
+          eventTsUs: 3_000,
+        });
+        // (iv) Departed peer remains rejected
+        expect(byId.get(USER_BOB)).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('clears softDisconnectPrompt on multi-device joined/left for selfId', () => {
       const ws = createMockWsService();
       useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });

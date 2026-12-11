@@ -227,6 +227,7 @@ describe('executeSoftDisconnectRejoin', () => {
     expect(mockJoinChannel).toHaveBeenCalledWith(CHANNEL_ID, 'channel', {
       privacyIntent: { isMuted: true, isDeafened: false },
       expectedAuthGeneration: prompt.authGeneration,
+      requestNativeMediaEndpointConsent: true,
     });
     expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });
@@ -259,6 +260,7 @@ describe('executeSoftDisconnectRejoin', () => {
     expect(mockJoinChannel).toHaveBeenCalledWith(CONVERSATION_ID, 'dm', {
       privacyIntent: { joinType: 'dm', isMuted: false, isDeafened: true },
       expectedAuthGeneration: prompt.authGeneration,
+      requestNativeMediaEndpointConsent: true,
     });
     expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });

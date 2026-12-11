@@ -808,31 +808,65 @@ function handleChannelAccessRevoked(
   }
 }
 
+function legacyParticipantRank(participant: ApiVoiceParticipant): VoiceEventRank {
+  return participant.connection_state === 'soft_disconnected' || participant.disconnected_at
+    ? VOICE_EVENT_RANK.soft_disconnected
+    : VOICE_EVENT_RANK.joined;
+}
+
 function shouldAcceptLegacyParticipant(
   voiceStore: ReturnType<typeof useVoiceStore.getState>,
   channelId: string,
   participant: ApiVoiceParticipant
 ): boolean {
+  const existingCursor = voiceStore.voiceEventCursor[channelId]?.[participant.user_id];
   if (typeof participant.event_ts_us !== 'number') {
-    return voiceStore.voiceEventCursor[channelId]?.[participant.user_id] === undefined;
+    return existingCursor?.rank !== VOICE_EVENT_RANK.left;
   }
-  const rank =
-    participant.connection_state === 'soft_disconnected' || participant.disconnected_at
-      ? VOICE_EVENT_RANK.soft_disconnected
-      : VOICE_EVENT_RANK.joined;
-  return voiceStore.shouldAcceptVoiceEvent(
-    channelId,
-    participant.user_id,
-    participant.event_ts_us,
-    rank
+  const rank = legacyParticipantRank(participant);
+  if (
+    voiceStore.shouldAcceptVoiceEvent(channelId, participant.user_id, participant.event_ts_us, rank)
+  ) {
+    return true;
+  }
+  return (
+    existingCursor !== undefined &&
+    existingCursor.rank !== VOICE_EVENT_RANK.left &&
+    existingCursor.tsUs === participant.event_ts_us &&
+    rank >= existingCursor.rank
   );
+}
+
+function mergeLegacyChannelVoiceMembers(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  raw: ApiVoiceParticipant[]
+): ChannelVoiceMember[] {
+  const existingById = new Map(
+    (voiceStore.channelVoiceMembers[channelId] ?? []).map((member) => [member.userId, member])
+  );
+  const merged = new Map<string, ChannelVoiceMember>();
+
+  for (const participant of raw) {
+    if (shouldAcceptLegacyParticipant(voiceStore, channelId, participant)) {
+      merged.set(participant.user_id, channelVoiceMemberFromApi(participant));
+      continue;
+    }
+    const existingCursor = voiceStore.voiceEventCursor[channelId]?.[participant.user_id];
+    const existingMember = existingById.get(participant.user_id);
+    if (existingMember && existingCursor && existingCursor.rank !== VOICE_EVENT_RANK.left) {
+      merged.set(participant.user_id, existingMember);
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
  * without `username`. Fenced on `authGeneration` and `(event_ts_us, rank)` without
  * ever falling back to client wall-clock time so skewed clocks cannot ghost a
- * recently-left user back into the roster (D-1).
+ * recently-left user back into the roster while preserving live connected peers (D-1, D-8).
  */
 async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
   const authSnapshot = captureAuthLifecycle();
@@ -843,9 +877,7 @@ async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<v
     if (!isSameAuthLifecycle(authSnapshot)) return;
     const voiceStore = useVoiceStore.getState();
     const raw = json.participants || [];
-    const members = raw
-      .filter((p) => shouldAcceptLegacyParticipant(voiceStore, channelId, p))
-      .map(channelVoiceMemberFromApi);
+    const members = mergeLegacyChannelVoiceMembers(voiceStore, channelId, raw);
     voiceStore.setChannelVoiceMembers(channelId, members);
   } catch {
     /* non-critical */

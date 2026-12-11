@@ -1127,6 +1127,99 @@ describe('ChannelList', () => {
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it('resets fetchedServerRef when channels changes while legacy fetch is pending so replacement effect hydrates (D-10)', async () => {
+    vi.mocked(apiFetch).mockReset();
+    const signals: Array<AbortSignal | undefined> = [];
+    const resolvers: Array<(value: Response) => void> = [];
+
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (String(path).includes('/voice/participants')) {
+        signals.push(init?.signal ?? undefined);
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as unknown as Response);
+    });
+
+    useAuthStore.getState().beginAuthLifecycle('token-a', 'session-a');
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({ hasVoiceRosterSnapshot: false, channelVoiceMembers: {} });
+
+    const { rerender } = renderChannelList();
+
+    // First legacy fetch is in-flight
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Update `channels` on the same server while the first fetch is still pending
+    act(() => {
+      useChannelStore.setState({
+        channels: [mockVoiceChannel, { ...mockVoiceChannel, id: 'voice-2', name: 'Lounge' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+
+    // First attempt was aborted and replacement effect launched fresh fetches for both channels
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals).toHaveLength(3);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(signals[2]?.aborted).toBe(false);
+
+    // Resolving the replacement fetches hydrates channelVoiceMembers cleanly
+    await act(async () => {
+      resolvers[1]?.({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-alice', username: 'alice', is_muted: false }],
+        }),
+      } as unknown as Response);
+      resolvers[2]?.({
+        ok: true,
+        json: async () => ({
+          participants: [{ user_id: 'u-bob', username: 'bob', is_muted: true }],
+        }),
+      } as unknown as Response);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-1']?.[0]).toMatchObject({
+      userId: 'u-alice',
+      username: 'alice',
+    });
+    expect(useVoiceStore.getState().channelVoiceMembers['voice-2']?.[0]).toMatchObject({
+      userId: 'u-bob',
+      username: 'bob',
+    });
+
+    // Once completed, another channels update on the same server does NOT re-fetch
+    act(() => {
+      useChannelStore.setState({
+        channels: [mockVoiceChannel, { ...mockVoiceChannel, id: 'voice-2', name: 'Lounge 2' }],
+      });
+    });
+    rerender(
+      <ChannelList
+        onContextMenu={onContextMenu}
+        onEmptyContextMenu={onEmptyContextMenu}
+        onCategoryContextMenu={onCategoryContextMenu}
+      />
+    );
+    expect(signals).toHaveLength(3);
+  });
 });
 
 // ── Drag-drop helper function unit tests ──────────────────────────────

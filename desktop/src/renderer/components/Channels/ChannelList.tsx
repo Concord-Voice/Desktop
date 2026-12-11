@@ -36,6 +36,40 @@ import './ChannelList.css';
 /** MIME type carrying a dragged sidebar voice participant (#487 Scope B DnD). */
 const PARTICIPANT_DND_MIME = 'application/concord-voice-participant';
 
+async function fetchLegacyVoiceChannelParticipants(
+  channelId: string,
+  signal: AbortSignal,
+  captured: ReturnType<typeof captureAuthLifecycle>,
+  isCancelled: () => boolean,
+  setChannelVoiceMembers: (channelId: string, members: ChannelVoiceMember[]) => void
+): Promise<void> {
+  try {
+    const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`, { signal });
+    if (
+      isCancelled() ||
+      !res.ok ||
+      !isSameAuthLifecycle(captured) ||
+      useVoiceStore.getState().hasVoiceRosterSnapshot
+    ) {
+      return;
+    }
+    const data = await res.json();
+    if (
+      isCancelled() ||
+      !isSameAuthLifecycle(captured) ||
+      useVoiceStore.getState().hasVoiceRosterSnapshot
+    ) {
+      return;
+    }
+    const members: ChannelVoiceMember[] = (data.participants || []).map(channelVoiceMemberFromApi);
+    if (members.length > 0) {
+      setChannelVoiceMembers(channelId, members);
+    }
+  } catch {
+    // Non-critical — voice participants just won't show
+  }
+}
+
 interface DraggedParticipant {
   participantUserId: string;
   sourceChannelId: string;
@@ -554,45 +588,29 @@ const ChannelList: React.FC<ChannelListProps> = ({
     const captured = captureAuthLifecycle();
     const controller = new AbortController();
     let cancelled = false;
+    let pendingCount = voiceChans.length;
 
     // Fetch per-channel voice members for sidebar display.
     // Server-wide voice counts are now provided by the backend via
     // the server_voice_counts WebSocket broadcast.
-    voiceChans.forEach(async (channel) => {
-      try {
-        const res = await apiFetch(`/api/v1/channels/${channel.id}/voice/participants`, {
-          signal: controller.signal,
-        });
-        if (
-          cancelled ||
-          !res.ok ||
-          !isSameAuthLifecycle(captured) ||
-          useVoiceStore.getState().hasVoiceRosterSnapshot
-        ) {
-          return;
-        }
-        const data = await res.json();
-        if (
-          cancelled ||
-          !isSameAuthLifecycle(captured) ||
-          useVoiceStore.getState().hasVoiceRosterSnapshot
-        ) {
-          return;
-        }
-        const members: ChannelVoiceMember[] = (data.participants || []).map(
-          channelVoiceMemberFromApi
-        );
-        if (members.length > 0) {
-          setChannelVoiceMembers(channel.id, members);
-        }
-      } catch {
-        // Non-critical — voice participants just won't show
-      }
-    });
+    for (const channel of voiceChans) {
+      void fetchLegacyVoiceChannelParticipants(
+        channel.id,
+        controller.signal,
+        captured,
+        () => cancelled,
+        setChannelVoiceMembers
+      ).finally(() => {
+        pendingCount -= 1;
+      });
+    }
 
     return () => {
       cancelled = true;
       controller.abort();
+      if (pendingCount > 0 && fetchedServerRef.current === activeServerId) {
+        fetchedServerRef.current = null;
+      }
     };
   }, [channels, activeServerId, setChannelVoiceMembers]);
 

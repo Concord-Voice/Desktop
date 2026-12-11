@@ -145,6 +145,7 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
     await voiceService.joinChannel(targetId, joinType, {
       privacyIntent,
       expectedAuthGeneration: prompt.authGeneration,
+      requestNativeMediaEndpointConsent: true,
     });
 
     if (isRejoinFenceStale(authSnapshot, voiceActionGeneration)) {

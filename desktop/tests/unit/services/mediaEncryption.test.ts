@@ -2096,4 +2096,105 @@ describe('removeDecryptKeysForUser (H-2)', () => {
     await receiver.decryptFrame(activePostFrame, 'active-user', 'opus');
     expect(new Uint8Array(activePostFrame.data)).toEqual(activeOrig);
   });
+
+  it('fences an in-flight addDecryptKeyAtVersion when removeDecryptKeysForUser fires mid-derivation (D-9)', async () => {
+    const csk = await generateTestCSK();
+    const sender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+    await sender.init(csk, 'departed-user');
+    await receiver.init(csk, 'receiver-user');
+
+    const origDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+    let releaseDerive!: () => void;
+    let deriveStarted!: () => void;
+    const deriveStartedPromise = new Promise<void>((resolve) => {
+      deriveStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseDerive = resolve;
+    });
+
+    const deriveSpy = vi
+      .spyOn(crypto.subtle, 'deriveKey')
+      .mockImplementationOnce(async (...args) => {
+        deriveStarted();
+        await gatePromise;
+        return origDeriveKey(...args);
+      });
+
+    try {
+      const addPromise = receiver.addDecryptKeyAtVersion(csk, 'departed-user', 0, 0);
+      await deriveStartedPromise;
+
+      // Peer is revoked while addDecryptKeyAtVersion is awaiting WebCrypto
+      receiver.removeDecryptKeysForUser('departed-user');
+      releaseDerive();
+
+      await expect(addPromise).rejects.toThrow(/revoked during derivation/i);
+
+      // Key MUST NOT have been installed in cache — epoch 0 frame fails closed
+      const frame = fakeAudioFrame(64);
+      await sender.encryptFrame(frame, 'opus');
+      await expect(receiver.decryptFrame(frame, 'departed-user', 'opus')).rejects.toBeInstanceOf(
+        FrameKeyMissError
+      );
+    } finally {
+      deriveSpy.mockRestore();
+    }
+  });
+
+  it('fences an in-flight self-healing deriveRatchetedKey when removeDecryptKeysForUser fires mid-ratchet so epoch 2 fails closed (D-9)', async () => {
+    const csk = await generateTestCSK();
+    const sender = new MediaEncryption();
+    const receiver = new MediaEncryption();
+    await sender.init(csk, 'departed-user');
+    await receiver.init(csk, 'receiver-user');
+    await receiver.addDecryptKeyAtVersion(csk, 'departed-user', 0, 0);
+
+    // Sender advances to epoch 1 and encrypts a frame (receiver only has epoch 0 -> triggers deriveRatchetedKey)
+    await sender.rotateKeys();
+    const epoch1Frame = fakeAudioFrame(64);
+    await sender.encryptFrame(epoch1Frame, 'opus');
+
+    // Sender advances to epoch 2 and encrypts a subsequent frame
+    await sender.rotateKeys();
+    const epoch2Frame = fakeAudioFrame(64);
+    await sender.encryptFrame(epoch2Frame, 'opus');
+
+    const origDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+    let releaseRatchet!: () => void;
+    let ratchetStarted!: () => void;
+    const ratchetStartedPromise = new Promise<void>((resolve) => {
+      ratchetStarted = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseRatchet = resolve;
+    });
+
+    const deriveSpy = vi
+      .spyOn(crypto.subtle, 'deriveKey')
+      .mockImplementationOnce(async (...args) => {
+        ratchetStarted();
+        await gatePromise;
+        return origDeriveKey(...args);
+      });
+
+    try {
+      const decryptPromise = receiver.decryptFrame(epoch1Frame, 'departed-user', 'opus');
+      await ratchetStartedPromise;
+
+      // Peer is revoked while self-healing deriveRatchetedKey is awaiting ratchetKey()
+      receiver.removeDecryptKeysForUser('departed-user');
+      releaseRatchet();
+
+      await expect(decryptPromise).rejects.toBeInstanceOf(FrameKeyMissError);
+
+      // Derived epoch-1 key MUST NOT be cached — epoch-2 frame fails closed without reprovisioning
+      await expect(
+        receiver.decryptFrame(epoch2Frame, 'departed-user', 'opus')
+      ).rejects.toBeInstanceOf(FrameKeyMissError);
+    } finally {
+      deriveSpy.mockRestore();
+    }
+  });
 });
