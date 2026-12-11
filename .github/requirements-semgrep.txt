@@ -1,16 +1,16 @@
 # Hash-locked Semgrep install set for .github/workflows/semgrep.yml, installed with --no-deps.
 # Keep semgrep== in step with SEMGREP_VERSION there; the workflow fails if they differ.
 # Every Semgrep release pins a vulnerable opentelemetry-api (and 1.186.0 a vulnerable mcp).
-# Semgrep 1.186.0 also requires wcmatch~=8.3, but GHSA-53pm-wgxf-c6qf is fixed in
-# wcmatch 11.2 and GHSA-5fhc-4v76-7q52 (<= 12.0.4) in wcmatch 13.0. The lock overrides
-# these constraints to fixed versions; `pip check` reports the override by design.
-# PR CI tests Semgrep compatibility with wcmatch 13.0.
+# Semgrep 1.186.0 also requires wcmatch~=8.3. GHSA-53pm-wgxf-c6qf is fixed in
+# wcmatch 11.2, and GHSA-5fhc-4v76-7q52 (affects wcmatch <= 12.0.4) is fixed in
+# wcmatch 13.0. The lock overrides these constraints to fixed versions; `pip check`
+# reports the override by design. PR CI tests Semgrep compatibility with wcmatch 13.0.
 # Regenerate (keeps this header; run from the repo root):
 #   d=$(mktemp -d) && echo "semgrep==<version>" > "$d/semgrep.in" && printf "%s\n" \
 #   'opentelemetry-api>=1.45.2' 'opentelemetry-sdk>=1.45.2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2' \
 #   'opentelemetry-exporter-otlp-proto-common>=1.45.2' 'opentelemetry-proto>=1.45.2' \
 #   'opentelemetry-instrumentation>=0.50b0' 'opentelemetry-instrumentation-requests>=0.50b0' \
-#   'opentelemetry-semantic-conventions>=0.50b0' 'opentelemetry-util-http>=0.50b0' 'mcp==1.30.0' \
+#   'opentelemetry-semantic-conventions>=0.50b0' 'opentelemetry-util-http>=0.50b0' 'mcp>=1.30.0,<2' \
 #   'wcmatch==13.0' > "$d/overrides.txt" &&
 #   (cd "$d" && uv pip compile semgrep.in --universal --generate-hashes --python-version 3.12 --no-header \
 #   --override overrides.txt -o lock.txt) && { sed '/^[^#]/,$d' .github/requirements-semgrep.txt; cat "$d/lock.txt"; } \
