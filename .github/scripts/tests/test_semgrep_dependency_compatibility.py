@@ -20,7 +20,7 @@ SEMGREP = Path(sys.executable).parent / "semgrep"
 class SemgrepDependencyCompatibilityTests(unittest.TestCase):
     def setUp(self):
         self.assertEqual(version("semgrep"), "1.186.0")
-        self.assertEqual(version("wcmatch"), "12.0.4")
+        self.assertEqual(version("wcmatch"), "13.0")
         self.temporary = tempfile.TemporaryDirectory(prefix="semgrep-compat-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
