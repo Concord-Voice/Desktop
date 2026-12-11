@@ -1714,6 +1714,74 @@ describe('useWebSocketMessages', () => {
       }
     });
 
+    it('legacy REST fallback preserves a live peer who joined via WS while the REST fetch was pending', async () => {
+      vi.useFakeTimers();
+      try {
+        const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(mockApiFetch).mockReset();
+
+        const ws = createMockWsService();
+        renderHook(() => useWebSocketMessages(ws as never));
+        const handler = ws.handlers.get('voice_state_update');
+
+        const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+        const USER_EVE = '550e8400-e29b-41d4-a716-446655440014';
+
+        // REST response built before USER_EVE joined (max event_ts_us = 2000)
+        vi.mocked(mockApiFetch).mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              participants: [
+                {
+                  user_id: USER_CAROL,
+                  username: 'carol',
+                  event_ts_us: 2_000,
+                },
+              ],
+            }),
+        } as never);
+
+        // Trigger delayed REST fallback via username-less joined for USER_CAROL
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_CAROL,
+              event_ts_us: 2_000,
+            },
+          });
+        });
+
+        // While the REST fetch is still pending, USER_EVE joins with full username at ts=4000
+        act(() => {
+          handler?.({
+            type: 'voice_state_update',
+            data: {
+              channel_id: CH_1,
+              action: 'joined',
+              user_id: USER_EVE,
+              username: 'eve',
+              event_ts_us: 4_000,
+            },
+          });
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_100);
+        });
+
+        const members = useVoiceStore.getState().channelVoiceMembers[CH_1] ?? [];
+        const byId = new Map(members.map((m) => [m.userId, m]));
+        expect(byId.get(USER_CAROL)).toMatchObject({ userId: USER_CAROL, username: 'carol' });
+        expect(byId.get(USER_EVE)).toMatchObject({ userId: USER_EVE, username: 'eve' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('clears softDisconnectPrompt on multi-device joined/left for selfId', () => {
       const ws = createMockWsService();
       useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });

@@ -837,6 +837,25 @@ function shouldAcceptLegacyParticipant(
   );
 }
 
+function preserveAbsentNewerLiveMembers(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  existingById: Map<string, ChannelVoiceMember>,
+  restIds: Set<string>,
+  maxRestTsUs: number,
+  merged: Map<string, ChannelVoiceMember>
+): void {
+  const channelCursors = voiceStore.voiceEventCursor[channelId];
+  if (!channelCursors) return;
+  for (const [userId, existingMember] of existingById) {
+    if (restIds.has(userId)) continue;
+    const cursor = channelCursors[userId];
+    if (cursor && cursor.rank !== VOICE_EVENT_RANK.left && cursor.tsUs > maxRestTsUs) {
+      merged.set(userId, existingMember);
+    }
+  }
+}
+
 function mergeLegacyChannelVoiceMembers(
   voiceStore: ReturnType<typeof useVoiceStore.getState>,
   channelId: string,
@@ -846,8 +865,14 @@ function mergeLegacyChannelVoiceMembers(
     (voiceStore.channelVoiceMembers[channelId] ?? []).map((member) => [member.userId, member])
   );
   const merged = new Map<string, ChannelVoiceMember>();
+  const restIds = new Set<string>();
+  let maxRestTsUs = 0;
 
   for (const participant of raw) {
+    restIds.add(participant.user_id);
+    if (typeof participant.event_ts_us === 'number' && participant.event_ts_us > maxRestTsUs) {
+      maxRestTsUs = participant.event_ts_us;
+    }
     if (shouldAcceptLegacyParticipant(voiceStore, channelId, participant)) {
       merged.set(participant.user_id, channelVoiceMemberFromApi(participant));
       continue;
@@ -859,6 +884,7 @@ function mergeLegacyChannelVoiceMembers(
     }
   }
 
+  preserveAbsentNewerLiveMembers(voiceStore, channelId, existingById, restIds, maxRestTsUs, merged);
   return Array.from(merged.values());
 }
 
