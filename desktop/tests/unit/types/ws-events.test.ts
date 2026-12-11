@@ -3155,6 +3155,22 @@ describe('VoiceRosterSnapshotSchema', () => {
     });
     expect(oversizedServerName.success).toBe(false);
 
+    const maxParticipants = VoiceRosterSnapshotSchema.safeParse({
+      type: 'voice_roster_snapshot',
+      data: {
+        snapshot_ts_us: 1796936224123456,
+        server_channels: {
+          [UUID_C]: {
+            server_id: UUID_A,
+            participants: Array.from({ length: 1000 }, () => CONNECTED_PARTICIPANT),
+          },
+        },
+        dm_calls: {},
+        self_soft_disconnect: null,
+      },
+    });
+    expect(maxParticipants.success).toBe(true);
+
     const tooManyParticipants = VoiceRosterSnapshotSchema.safeParse({
       type: 'voice_roster_snapshot',
       data: {
@@ -3162,7 +3178,7 @@ describe('VoiceRosterSnapshotSchema', () => {
         server_channels: {
           [UUID_C]: {
             server_id: UUID_A,
-            participants: Array.from({ length: 501 }, () => CONNECTED_PARTICIPANT),
+            participants: Array.from({ length: 1001 }, () => CONNECTED_PARTICIPANT),
           },
         },
         dm_calls: {},

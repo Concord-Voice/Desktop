@@ -888,18 +888,48 @@ function mergeLegacyChannelVoiceMembers(
   return Array.from(merged.values());
 }
 
+function resolveChannelServerId(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string
+): string | undefined {
+  return (
+    voiceStore.channelServerById[channelId] ??
+    useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id
+  );
+}
+
+function wasChannelPrunedDuringLegacyFetch(
+  voiceStore: ReturnType<typeof useVoiceStore.getState>,
+  channelId: string,
+  startServerId: string | undefined,
+  startChannelPruneGen: number,
+  startServerPruneGen: number
+): boolean {
+  if ((voiceStore.voicePruneGenerationByChannel[channelId] ?? 0) !== startChannelPruneGen) {
+    return true;
+  }
+  const serverId = startServerId ?? resolveChannelServerId(voiceStore, channelId);
+  if (!serverId) return false;
+  return (voiceStore.voicePruneGenerationByServer[serverId] ?? 0) !== startServerPruneGen;
+}
+
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
  * without `username`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
- * `voicePruneGeneration`, and `(event_ts_us, rank)` without ever falling back
- * to client wall-clock time so skewed clocks, revocations, or authoritative
- * snapshots cannot be clobbered by a delayed REST response (D-1, D-8, LOW 1).
+ * per-channel/per-server prune generations, and `(event_ts_us, rank)` without
+ * ever falling back to client wall-clock time so skewed clocks, revocations, or
+ * authoritative snapshots cannot be clobbered by a delayed REST response while
+ * unrelated channel/DM prunes do not abort this fetch (D-1, D-8, LOW 1, DS-3).
  */
 async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
   const startVoiceState = useVoiceStore.getState();
   if (startVoiceState.hasVoiceRosterSnapshot) return;
   const authSnapshot = captureAuthLifecycle();
-  const startPruneGeneration = startVoiceState.voicePruneGeneration;
+  const startServerId = resolveChannelServerId(startVoiceState, channelId);
+  const startChannelPruneGen = startVoiceState.voicePruneGenerationByChannel[channelId] ?? 0;
+  const startServerPruneGen = startServerId
+    ? (startVoiceState.voicePruneGenerationByServer[startServerId] ?? 0)
+    : 0;
   try {
     const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`);
     if (!res.ok || !isSameAuthLifecycle(authSnapshot)) return;
@@ -908,7 +938,13 @@ async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<v
     const voiceStore = useVoiceStore.getState();
     if (
       voiceStore.hasVoiceRosterSnapshot ||
-      voiceStore.voicePruneGeneration !== startPruneGeneration
+      wasChannelPrunedDuringLegacyFetch(
+        voiceStore,
+        channelId,
+        startServerId,
+        startChannelPruneGen,
+        startServerPruneGen
+      )
     ) {
       return;
     }
@@ -1890,10 +1926,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubDMHidden = wsService.on('dm_conversation_hidden', (msg) => {
       if (msg.data.hidden_at !== null) {
         // Hide only discards this local view. The member still belongs to the
-        // conversation, so a terminal E2EE access-revocation marker would make
-        // the next legitimate message fail as NOT_MEMBER.
+        // conversation, so neither terminal E2EE revocation nor activeDMCalls
+        // pruning should fire here (DS-2).
         useDMStore.getState().discardConversationView(msg.data.conversation_id);
-        useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
       }
       void useDMStore.getState().fetchConversations();
     });

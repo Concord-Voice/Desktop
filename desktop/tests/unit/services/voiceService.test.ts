@@ -9237,6 +9237,87 @@ describe('VoiceService', () => {
         vi.useRealTimers();
       }
     });
+
+    it('preserves pre-existing soft_disconnected peers from channelVoiceMembers and activeDMCalls on join while keeping isActiveConnectedPeer false (DS-1)', async () => {
+      // 1. Server voice channel join with pre-existing soft_disconnected peer in cached roster
+      useVoiceStore.getState().setChannelVoiceMembers('channel-1', [
+        {
+          userId: 'soft-peer-1',
+          username: 'ghost_peer',
+          displayName: 'Ghost Peer',
+          avatarUrl: '/api/v1/media/avatars/ghost',
+          isMuted: true,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00.000Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+          eventTsUs: 1_796_936_200_000_000,
+        },
+      ]);
+
+      await joinVoiceChannel();
+
+      const svc = voiceService as any;
+      const preserved = useVoiceStore.getState().participants['soft-peer-1'];
+      expect(preserved).toMatchObject({
+        userId: 'soft-peer-1',
+        username: 'ghost_peer',
+        displayName: 'Ghost Peer',
+        avatarUrl: '/api/v1/media/avatars/ghost',
+        isMuted: true,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T20:57:00.000Z',
+        disconnectExpiresAt: '2026-12-10T20:58:00.000Z',
+        eventTsUs: 1_796_936_200_000_000,
+      });
+      // Security invariant: preserved soft_disconnected peer MUST still be refused by E2EE
+      expect(svc.isActiveConnectedPeer('soft-peer-1')).toBe(false);
+
+      // 2. DM call scope via buildParticipantList preserves soft_disconnected peer from activeDMCalls
+      useVoiceStore.getState().setDMCall(true, 'dm-conv-1');
+      useVoiceStore.getState().seedActiveDMCall('dm-conv-1', ['soft-dm-peer'], 2, {
+        isGroup: false,
+        participants: [
+          {
+            userId: 'soft-dm-peer',
+            username: 'dm_peer',
+            displayName: 'DM Peer',
+            isMuted: false,
+            isDeafened: true,
+            serverMuted: false,
+            serverDeafened: false,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:10.000Z',
+            disconnectExpiresAt: '2026-12-10T20:58:10.000Z',
+            eventTsUs: 1_796_936_210_000_000,
+          },
+        ],
+      });
+
+      const dmBuilt = svc.buildParticipantList(
+        { participants: [{ userId: 'user-1', username: 'me' }], existingProducers: [] },
+        { server_muted: false, server_deafened: false }
+      );
+      expect(dmBuilt).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: 'soft-dm-peer',
+            username: 'dm_peer',
+            displayName: 'DM Peer',
+            isDeafened: true,
+            connectionState: 'soft_disconnected',
+            disconnectedAt: '2026-12-10T20:57:10.000Z',
+            disconnectExpiresAt: '2026-12-10T20:58:10.000Z',
+            eventTsUs: 1_796_936_210_000_000,
+          }),
+        ])
+      );
+    });
   });
 
   // ===== produceVideo — constraint fallback =====

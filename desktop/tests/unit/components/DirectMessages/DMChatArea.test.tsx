@@ -184,6 +184,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     decryptForChannel: vi.fn(),
     encryptForChannelWithVersion: (...args: unknown[]) => mockEncryptForChannelWithVersion(...args),
     getChannelKey: vi.fn(),
+    invalidateChannelKey: vi.fn(),
     revokeChannelAccess: vi.fn(),
   },
 }));
@@ -2711,5 +2712,46 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     expect(
       useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState
     ).toBe('soft_disconnected');
+  });
+
+  it('retains ongoing call roster and Join voice call affordance after nonterminal Hide and reopen when hasVoiceRosterSnapshot is true (DS-2)', async () => {
+    const conv = makeConversation();
+    useDMStore.setState({ conversations: [conv], activeConversationId: 'conv-1' });
+    useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
+    useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
+      isGroup: false,
+      participants: [
+        {
+          userId: 'user-2',
+          username: 'alice',
+          displayName: 'Alice',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          connectionState: 'connected',
+          disconnectedAt: null,
+        },
+      ],
+    });
+
+    // Nonterminal Hide discards the conversation view locally
+    act(() => {
+      useDMStore.getState().discardConversationView('conv-1');
+    });
+    expect(useVoiceStore.getState().activeDMCalls['conv-1']?.participantIds).toEqual(['user-2']);
+
+    // Reopen the DM conversation later while hasVoiceRosterSnapshot is still true
+    act(() => {
+      useDMStore.setState({ conversations: [conv], activeConversationId: 'conv-1' });
+    });
+
+    render(<DMChatArea selectedThreadId="conv-1" />);
+    await act(async () => {});
+
+    expect(useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.username).toBe(
+      'alice'
+    );
+    expect(screen.getByRole('button', { name: /join voice call/i })).toBeInTheDocument();
   });
 });

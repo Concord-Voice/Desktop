@@ -3206,7 +3206,7 @@ describe('dmStore expiration policy contract', () => {
     ).resolves.toEqual({ kind: 'missing' });
   });
 
-  it('prunes DM voice rosters, cursors, and matching prompts on discardConversationView and removeConversation (H-1)', () => {
+  it('retains DM voice rosters on nonterminal discardConversationView (Hide) while pruning on terminal removeConversation (H-1, DS-2)', () => {
     const voice = useVoiceStore.getState();
     voice.seedActiveDMCall('conv-hide', ['user-2'], 2);
     voice.recordVoiceEventCursor('conv-hide', 'user-2', 100, 1);
@@ -3224,10 +3224,14 @@ describe('dmStore expiration policy contract', () => {
       mode: 'countdown',
     });
 
+    // Nonterminal Hide MUST retain activeDMCalls and voiceEventCursor so reopening the DM keeps the call roster
     useDMStore.getState().discardConversationView('conv-hide');
-    expect(useVoiceStore.getState().activeDMCalls['conv-hide']).toBeUndefined();
-    expect(useVoiceStore.getState().voiceEventCursor['conv-hide']).toBeUndefined();
-    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+    expect(useVoiceStore.getState().activeDMCalls['conv-hide']?.participantIds).toEqual(['user-2']);
+    expect(useVoiceStore.getState().voiceEventCursor['conv-hide']?.['user-2']).toEqual({
+      tsUs: 100,
+      rank: 1,
+    });
+    expect(useVoiceStore.getState().softDisconnectPrompt?.scope).toBe('dm_call');
 
     voice.seedActiveDMCall('conv-remove', ['user-3'], 2);
     voice.recordVoiceEventCursor('conv-remove', 'user-3', 200, 1);
@@ -3245,6 +3249,7 @@ describe('dmStore expiration policy contract', () => {
       mode: 'countdown',
     });
 
+    // Terminal removal/leave/deletion MUST prune activeDMCalls, voiceEventCursor, and matching prompt
     useDMStore.getState().removeConversation('conv-remove');
     expect(useVoiceStore.getState().activeDMCalls['conv-remove']).toBeUndefined();
     expect(useVoiceStore.getState().voiceEventCursor['conv-remove']).toBeUndefined();

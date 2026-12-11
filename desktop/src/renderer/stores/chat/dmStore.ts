@@ -36,7 +36,10 @@ import {
 function discardConversationViewState(conversationId: string): void {
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
-  useVoiceStore.getState().pruneDMVoiceState(conversationId);
+  // Do NOT prune activeDMCalls or voiceEventCursor on a nonterminal Hide (DS-2):
+  // membership is retained and DMChatArea skips REST probing once
+  // hasVoiceRosterSnapshot is true, so pruning here would erase an ongoing call's
+  // roster and "Join voice call" affordance when the user reopens the DM.
   removeScope(conversationId);
 }
 

@@ -1220,6 +1220,57 @@ describe('ChannelList', () => {
     );
     expect(signals).toHaveLength(3);
   });
+
+  it('renders preserved soft_disconnected peers alongside active peers when connected to the channel (DS-1)', () => {
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockVoiceChannel],
+      isLoading: false,
+      error: null,
+    });
+    useVoiceStore.setState({
+      activeChannelId: 'voice-1',
+      connectionState: 'connected',
+      hasVoiceRosterSnapshot: true,
+      participants: {
+        'user-self': {
+          userId: 'user-self',
+          username: 'me',
+          displayName: 'Me',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          isSpeaking: false,
+          connectionState: 'connected',
+        },
+        'soft-peer': {
+          userId: 'soft-peer',
+          username: 'ghost_peer',
+          displayName: 'Ghost Peer',
+          isMuted: false,
+          isDeafened: false,
+          serverMuted: false,
+          serverDeafened: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+          isSpeaking: false,
+          connectionState: 'soft_disconnected',
+          disconnectedAt: '2026-12-10T20:57:00Z',
+          disconnectExpiresAt: '2026-12-10T20:58:00Z',
+        },
+      },
+    });
+
+    const { container } = renderChannelList();
+
+    expect(screen.getByText('Me')).toBeInTheDocument();
+    expect(screen.getByText('Ghost Peer')).toBeInTheDocument();
+    expect(container.querySelector('.voice-channel-participant--disconnected')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-avatar--disconnected')).toBeInTheDocument();
+  });
 });
 
 // ── Drag-drop helper function unit tests ──────────────────────────────

@@ -37,6 +37,7 @@ import {
   VOICE_EVENT_RANK,
   type ActiveScreenShare,
   type AudioQualityTier,
+  type ChannelVoiceMember,
   type MediaPolicyInterrupt,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
@@ -3860,6 +3861,54 @@ class VoiceService {
     }
   }
 
+  private getCachedRosterForActiveScope(
+    voiceState: ReturnType<typeof useVoiceStore.getState>
+  ): ChannelVoiceMember[] {
+    if (voiceState.isDMCall) {
+      const convId = voiceState.dmConversationId ?? voiceState.activeChannelId;
+      if (!convId) return [];
+      return Object.values(voiceState.activeDMCalls[convId]?.participants ?? {});
+    }
+    if (!voiceState.activeChannelId) return [];
+    return voiceState.channelVoiceMembers[voiceState.activeChannelId] ?? [];
+  }
+
+  private buildSoftDisconnectedParticipantsFromCache(
+    voiceState: ReturnType<typeof useVoiceStore.getState>,
+    activeUserIds: ReadonlySet<string>,
+    localUserId: string | undefined
+  ): VoiceParticipant[] {
+    const cached = this.getCachedRosterForActiveScope(voiceState);
+    const preserved: VoiceParticipant[] = [];
+    for (const member of cached) {
+      if (
+        member.connectionState !== 'soft_disconnected' ||
+        member.userId === localUserId ||
+        activeUserIds.has(member.userId)
+      ) {
+        continue;
+      }
+      preserved.push({
+        userId: member.userId,
+        username: member.username,
+        displayName: member.displayName,
+        avatarUrl: member.avatarUrl,
+        isMuted: member.isMuted,
+        isDeafened: member.isDeafened,
+        serverMuted: member.serverMuted,
+        serverDeafened: member.serverDeafened,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'soft_disconnected',
+        disconnectedAt: member.disconnectedAt ?? null,
+        disconnectExpiresAt: member.disconnectExpiresAt ?? null,
+        eventTsUs: member.eventTsUs,
+      });
+    }
+    return preserved;
+  }
+
   /** Build VoiceParticipant list from room-join response, including video/screen state */
   private buildParticipantList(
     roomJoined: RoomJoinedResponse,
@@ -3877,8 +3926,9 @@ class VoiceService {
     // payload's deafen and learn mute from producer-paused. The local server flags come
     // from the join data in the same write, so no subscriber sees them cleared (#247).
     const localUserId = useUserStore.getState().user?.id;
-    const { isMuted: selfMuted, isDeafened: selfDeafened } = useVoiceStore.getState();
-    return roomJoined.participants.map((p) => {
+    const voiceState = useVoiceStore.getState();
+    const { isMuted: selfMuted, isDeafened: selfDeafened } = voiceState;
+    const activeParticipants: VoiceParticipant[] = roomJoined.participants.map((p) => {
       const producerState = producersByUser.get(p.userId);
       const isSelf = p.userId === localUserId;
       return {
@@ -3896,6 +3946,13 @@ class VoiceService {
         isSpeaking: false,
       };
     });
+    const activeUserIds = new Set(activeParticipants.map((p) => p.userId));
+    const softDisconnectedPeers = this.buildSoftDisconnectedParticipantsFromCache(
+      voiceState,
+      activeUserIds,
+      localUserId
+    );
+    return [...activeParticipants, ...softDisconnectedPeers];
   }
 
   /** Consume or register existing producers from the room-join response */

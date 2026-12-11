@@ -1816,6 +1816,70 @@ describe('useWebSocketMessages', () => {
       expect(useVoiceStore.getState().channelVoiceMembers[CH_SNAP]).toBeUndefined();
     });
 
+    it('scopes legacy REST prune fencing per channel so unrelated channel or DM prunes do not abort an in-flight fetch (DS-3)', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const revokeHandler = ws.handlers.get('channel_access_revoked');
+      const dmDeletedHandler = ws.handlers.get('dm_group_deleted');
+
+      const OTHER_CH = '77777777-7777-4777-8777-777777777777';
+      let resolveCh1Fetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCh1Fetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      // Prune an unrelated channel AND delete a DM while CH_1's legacy REST fetch is in flight
+      act(() => {
+        revokeHandler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: OTHER_CH,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+        dmDeletedHandler?.({
+          type: 'dm_group_deleted',
+          data: { conversation_id: DM_1 },
+        });
+      });
+
+      await act(async () => {
+        resolveCh1Fetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // CH_1 itself was NOT pruned -> its REST hydration succeeds
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]?.[0]).toMatchObject({
+        userId: USER_BOB,
+        username: 'bob',
+      });
+    });
+
     it('legacy REST fallback preserves a live peer who joined via WS while the REST fetch was pending', async () => {
       vi.useFakeTimers();
       try {
@@ -2082,8 +2146,12 @@ describe('useWebSocketMessages', () => {
           data: { conversation_id: DM_3, hidden_at: '2026-12-10T20:57:00.000Z' },
         });
       });
-      expect(useVoiceStore.getState().activeDMCalls[DM_3]).toBeUndefined();
-      expect(useVoiceStore.getState().voiceEventCursor[DM_3]).toBeUndefined();
+      // Nonterminal Hide MUST retain activeDMCalls and voiceEventCursor so reopening keeps ongoing call roster (DS-2)
+      expect(useVoiceStore.getState().activeDMCalls[DM_3]?.participantIds).toEqual([USER_BOB]);
+      expect(useVoiceStore.getState().voiceEventCursor[DM_3]?.[USER_BOB]).toEqual({
+        tsUs: 300,
+        rank: 1,
+      });
     });
   });
 });
