@@ -716,4 +716,55 @@ describe('PipVoiceClient — receive-side E2EE (2026-08-21 PiP E2EE gap)', () =>
       await disposePromise;
     });
   });
+
+  describe('peer decrypt key revocation (HIGH 2c)', () => {
+    it('forwards peer-decrypt-keys-removed broadcast to Worker and drops stale in-flight get-frame-key response', async () => {
+      await join();
+      await client.consume('prod-1', 'mic', 'alice');
+      const worker = theWorker();
+      worker.posted.length = 0;
+
+      // Hold the next get-frame-key RPC response in flight instead of auto-responding
+      let pendingReqId: string | undefined;
+      const ch = channel();
+      const origResponder = ch.autoResponder;
+      ch.autoResponder = (data: unknown) => {
+        const msg = data as { kind?: string; method?: string; id?: string };
+        if (msg?.kind === 'rpc-request' && msg.method === 'get-frame-key') {
+          pendingReqId = msg.id;
+          return undefined;
+        }
+        return origResponder?.(data);
+      };
+
+      // Worker requests a frame key for alice (in flight)
+      worker.onmessage!({
+        data: { type: 'requestFrameKey', senderUserId: 'alice', keyVersion: 2, keyId: 1 },
+      } as MessageEvent);
+      expect(pendingReqId).toBeDefined();
+
+      // Main window revokes alice while get-frame-key is still in flight
+      ch.simulateMessage({
+        kind: 'broadcast',
+        type: 'peer-decrypt-keys-removed',
+        userId: 'alice',
+      });
+      expect(worker.posted).toContainEqual({ type: 'removeDecryptKeys', userId: 'alice' });
+
+      // Stale in-flight get-frame-key settles AFTER revocation -> MUST NOT install key in Worker
+      ch.simulateMessage({
+        kind: 'rpc-response',
+        id: pendingReqId,
+        result: { key: FRAME_KEY, keyVersion: 2, keyId: 1 },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(
+        worker.posted.some(
+          (m) => m.type === 'installDecryptKey' && m.senderUserId === 'alice' && m.keyId === 1
+        )
+      ).toBe(false);
+    });
+  });
 });

@@ -300,6 +300,7 @@ interface DecryptKeyRequestContext {
   localUserId: string;
   mediaEncryption: MediaEncryption;
   e2eeWorker: Worker | null;
+  peerRevocationGen: number;
 }
 
 type DecryptKeyAttemptResult =
@@ -1051,6 +1052,7 @@ class VoiceService {
   onProducerAdded: ((producerId: string, userId: string, source: string) => void) | null = null;
   onProducerClosed: ((producerId: string, userId: string) => void) | null = null;
   onMediaKeyVersionChanged: ((keyVersion: number) => void) | null = null;
+  onPeerDecryptKeysRemoved: ((userId: string) => void) | null = null;
 
   // E2EE
   private mediaEncryption: MediaEncryption | null = null;
@@ -8915,6 +8917,7 @@ class VoiceService {
     if (!localUserId) throw new Error('E2EE: no active user');
     const e2eeWorker = this.e2eeWorker;
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+    this.assertActiveConnectedPeer(senderUserId);
 
     // PiP's optional pair comes from a frame miss, not authoritative signaling.
     // Admit it through the same gate as the main Worker and legacy pipeline.
@@ -8936,8 +8939,11 @@ class VoiceService {
     if (frameTriggered && !provisionToken) throw new Error('E2EE: frame-key request not admitted');
 
     try {
+      const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
       const material = await e2eeService.getChannelKeyMaterial(channelId);
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
+      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       const resolvedVersion = keyVersion ?? material.keyVersion;
       const resolvedKeyId = keyId ?? requestedId;
 
@@ -8949,12 +8955,12 @@ class VoiceService {
       ) {
         throw new Error('E2EE: frame-key request superseded by rotation');
       }
-      const peerRevocationGen = mediaEncryption.getPeerRevocationGeneration?.(senderUserId);
       const csk =
         resolvedVersion === material.keyVersion
           ? material.channelKey
           : await e2eeService.getChannelKeyByVersion(channelId, resolvedVersion);
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
       this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       if (
         resolvedVersion !== mediaEncryption.getKeyVersion() ||
@@ -8970,6 +8976,7 @@ class VoiceService {
         resolvedKeyId
       );
       this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+      this.assertActiveConnectedPeer(senderUserId);
       this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
       return { key, keyVersion: resolvedVersion, keyId: resolvedKeyId };
     } finally {
@@ -11578,7 +11585,7 @@ class VoiceService {
 
       case 'requestRecovery': {
         const channelId = useVoiceStore.getState().activeChannelId;
-        if (channelId) {
+        if (channelId && this.isActiveConnectedPeer(msg.senderUserId)) {
           console.debug(`E2EE: Worker requested recovery for ${msg.senderUserId}`);
           e2eeService.invalidateChannelKey(channelId);
           this.addDecryptKeyForUser(channelId, msg.senderUserId).catch(() => {});
@@ -11722,6 +11729,7 @@ class VoiceService {
       const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
       this.e2eeWorker.postMessage(workerMessage);
     }
+    this.onPeerDecryptKeysRemoved?.(userId);
 
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
@@ -11828,6 +11836,22 @@ class VoiceService {
     }
   }
 
+  private isActiveConnectedPeer(userId: string): boolean {
+    if (!userId) return false;
+    const participant = useVoiceStore.getState().participants[userId];
+    return participant !== undefined && participant.connectionState !== 'soft_disconnected';
+  }
+
+  private assertActiveConnectedPeer(userId: string): void {
+    if (!this.isActiveConnectedPeer(userId)) {
+      throw new Error('E2EE: peer is not an active connected participant');
+    }
+  }
+
+  private getPeerRevocationGen(mediaEncryption: MediaEncryption, userId: string): number {
+    return mediaEncryption.getPeerRevocationGeneration?.(userId) ?? 0;
+  }
+
   private assertPeerDecryptKeyNotRevoked(
     mediaEncryption: MediaEncryption,
     userId: string,
@@ -11835,7 +11859,7 @@ class VoiceService {
   ): void {
     if (
       expectedGen !== undefined &&
-      mediaEncryption.getPeerRevocationGeneration?.(userId) !== expectedGen
+      this.getPeerRevocationGen(mediaEncryption, userId) !== expectedGen
     ) {
       throw new Error('E2EE: peer decrypt keys revoked during provisioning');
     }
@@ -11846,7 +11870,8 @@ class VoiceService {
     channelId: string,
     userId: string,
     attempt: number,
-    targetEpoch?: number
+    targetEpoch?: number,
+    expectedPeerRevocationGen?: number
   ): Promise<void> {
     const mediaEncryption = this.mediaEncryption;
     const e2eeWorker = this.e2eeWorker;
@@ -11855,7 +11880,9 @@ class VoiceService {
     if (!localUserId) throw new Error('E2EE session changed during decrypt-key provisioning');
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
 
-    const peerRevocationGen = mediaEncryption.getPeerRevocationGeneration?.(userId);
+    const peerRevocationGen =
+      expectedPeerRevocationGen ?? this.getPeerRevocationGen(mediaEncryption, userId);
+    this.assertPeerDecryptKeyNotRevoked(mediaEncryption, userId, peerRevocationGen);
     const { channelKey, keyVersion } = await e2eeService.getChannelKeyMaterial(channelId);
     this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
     this.assertPeerDecryptKeyNotRevoked(mediaEncryption, userId, peerRevocationGen);
@@ -11900,24 +11927,30 @@ class VoiceService {
     const localUserId = useUserStore.getState().user?.id;
     if (!mediaEncryption || !localUserId) return null;
 
-    const context = {
+    const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, userId);
+    const context: DecryptKeyRequestContext = {
       channelId,
       userId,
       targetEpoch,
       localUserId,
       mediaEncryption,
       e2eeWorker,
+      peerRevocationGen,
     };
     if (!this.isCurrentDecryptKeyRequest(context)) return null;
     return context;
   }
 
   private isCurrentDecryptKeyRequest(context: DecryptKeyRequestContext): boolean {
-    return this.isCurrentDecryptKeyContext(
-      context.channelId,
-      context.localUserId,
-      context.mediaEncryption,
-      context.e2eeWorker
+    return (
+      this.getPeerRevocationGen(context.mediaEncryption, context.userId) ===
+        context.peerRevocationGen &&
+      this.isCurrentDecryptKeyContext(
+        context.channelId,
+        context.localUserId,
+        context.mediaEncryption,
+        context.e2eeWorker
+      )
     );
   }
 
@@ -11933,7 +11966,8 @@ class VoiceService {
         context.channelId,
         context.userId,
         attempt,
-        context.targetEpoch
+        context.targetEpoch,
+        context.peerRevocationGen
       );
       if (!this.isCurrentDecryptKeyRequest(context)) return { status: 'stale' };
       return { status: 'success' };
@@ -12167,6 +12201,7 @@ class VoiceService {
     if (!mediaEncryption || !localUserId) return;
     if (!this.isCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker))
       return;
+    if (!this.isActiveConnectedPeer(senderUserId)) return;
     const provisionToken = this.frameKeyProvisionGate.admit(
       senderUserId,
       keyVersion,
@@ -12179,9 +12214,11 @@ class VoiceService {
     void (async () => {
       try {
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-        const peerRevocationGen = mediaEncryption.getPeerRevocationGeneration?.(senderUserId);
+        this.assertActiveConnectedPeer(senderUserId);
+        const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
         const csk = await e2eeService.getChannelKeyByVersion(channelId, keyVersion);
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+        this.assertActiveConnectedPeer(senderUserId);
         this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
         if (
           keyVersion !== mediaEncryption.getKeyVersion() ||
@@ -12195,6 +12232,7 @@ class VoiceService {
           keyId
         );
         this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
+        this.assertActiveConnectedPeer(senderUserId);
         this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
         if (currentTransformPath() === 'script-transform' && e2eeWorker) {
           const workerMessage: E2EEWorkerMessage = {
@@ -12229,7 +12267,10 @@ class VoiceService {
   private decryptRecoveryCallbacks(): DecryptRecoveryCallbacks {
     return {
       getActiveChannelId: () => useVoiceStore.getState().activeChannelId,
-      addDecryptKeyForUser: (channelId, userId) => this.addDecryptKeyForUser(channelId, userId),
+      addDecryptKeyForUser: (channelId, userId) => {
+        if (!this.isActiveConnectedPeer(userId)) return Promise.resolve(false);
+        return this.addDecryptKeyForUser(channelId, userId);
+      },
       invalidateChannelKey: (channelId) => e2eeService.invalidateChannelKey(channelId),
       requestKeyframe: (senderUserId) => {
         if (useVoiceStore.getState().activeChannelId) {

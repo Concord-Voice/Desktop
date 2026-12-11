@@ -258,7 +258,36 @@ describe('voiceService E2EE sender re-base (#1878 Task 5)', () => {
       .mockReset()
       .mockResolvedValue({ __frameKey: true } as unknown as CryptoKey);
     useUserStore.setState({ user: { id: 'local-user' } as never });
-    useVoiceStore.setState({ activeChannelId: CHANNEL });
+    const activePeers = [
+      'sender-old',
+      'sender-versioned',
+      'sender-9',
+      'sender-3',
+      'sender-x',
+      'sender-7',
+      'sender',
+      'alice',
+    ];
+    useVoiceStore.setState({
+      activeChannelId: CHANNEL,
+      participants: Object.fromEntries(
+        activePeers.map((id) => [
+          id,
+          {
+            userId: id,
+            username: id,
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            isVideoOn: false,
+            isScreenSharing: false,
+            isSpeaking: false,
+            connectionState: 'connected' as const,
+          },
+        ])
+      ),
+    });
   });
 
   afterEach(() => {
@@ -770,7 +799,36 @@ describe('voiceService encoded transform path selection', () => {
     e2eeMockState.channelKeyVersion = 1;
     e2eeMockState.highestSeenVersion = 1;
     useUserStore.setState({ user: { id: 'local-user' } as never });
-    useVoiceStore.setState({ activeChannelId: CHANNEL });
+    const activePeers = [
+      'sender-old',
+      'sender-versioned',
+      'sender-9',
+      'sender-3',
+      'sender-x',
+      'sender-7',
+      'sender',
+      'alice',
+    ];
+    useVoiceStore.setState({
+      activeChannelId: CHANNEL,
+      participants: Object.fromEntries(
+        activePeers.map((id) => [
+          id,
+          {
+            userId: id,
+            username: id,
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            isVideoOn: false,
+            isScreenSharing: false,
+            isSpeaking: false,
+            connectionState: 'connected' as const,
+          },
+        ])
+      ),
+    });
   });
 
   afterEach(() => {
@@ -895,7 +953,36 @@ describe('voiceService #1895 — legacy-path frame-key provisioning', () => {
       .mockReset()
       .mockResolvedValue({ __frameKey: true } as unknown as CryptoKey);
     useUserStore.setState({ user: { id: 'local-user' } as never });
-    useVoiceStore.setState({ activeChannelId: CHANNEL });
+    const activePeers = [
+      'sender-old',
+      'sender-versioned',
+      'sender-9',
+      'sender-3',
+      'sender-x',
+      'sender-7',
+      'sender',
+      'alice',
+    ];
+    useVoiceStore.setState({
+      activeChannelId: CHANNEL,
+      participants: Object.fromEntries(
+        activePeers.map((id) => [
+          id,
+          {
+            userId: id,
+            username: id,
+            isMuted: false,
+            isDeafened: false,
+            serverMuted: false,
+            serverDeafened: false,
+            isVideoOn: false,
+            isScreenSharing: false,
+            isSpeaking: false,
+            connectionState: 'connected' as const,
+          },
+        ])
+      ),
+    });
   });
 
   afterEach(() => {
@@ -1262,6 +1349,58 @@ describe('voiceService #1895 — legacy-path frame-key provisioning', () => {
       // No initEncryptionCore — mediaEncryption is null.
       await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow(
         'media encryption is not initialized'
+      );
+    });
+
+    it('refuses departed and soft_disconnected peers across provisionFrameKey, requestRecovery, and deriveFrameKeyForPip (HIGH 2b)', async () => {
+      e2eeMockState.channelKeyVersion = 7;
+      await svc.initEncryptionCore(CHANNEL, 0);
+      const enc = latestEncryption();
+      enc.addDecryptKeyAtVersion.mockClear();
+      vi.mocked(mockedE2EEService.getChannelKeyMaterial).mockClear();
+      vi.mocked(mockedE2EEService.getChannelKeyByVersion).mockClear();
+      vi.mocked(mockedE2EEService.invalidateChannelKey).mockClear();
+      workerPostMessage.mockClear();
+
+      // Mark 'alice' soft_disconnected and leave 'departed-peer' absent from participants
+      useVoiceStore.getState().updateParticipant('alice', {
+        connectionState: 'soft_disconnected',
+        disconnectedAt: '2026-12-10T21:00:00.000Z',
+      });
+
+      // 1. deriveFrameKeyForPip refuses both soft_disconnected and departed peers
+      await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow(
+        'peer is not an active connected participant'
+      );
+      await expect(svc.deriveFrameKeyForPip('departed-peer')).rejects.toThrow(
+        'peer is not an active connected participant'
+      );
+
+      // 2. provisionFrameKey (worker requestFrameKey + legacy callback) ignores both
+      svc.handleWorkerMessage({
+        type: 'requestFrameKey',
+        senderUserId: 'alice',
+        keyVersion: 7,
+        keyId: 0,
+      });
+      svc.handleWorkerMessage({
+        type: 'requestFrameKey',
+        senderUserId: 'departed-peer',
+        keyVersion: 7,
+        keyId: 0,
+      });
+
+      // 3. requestRecovery ignores both without invalidating channel key or scheduling addDecryptKeyForUser
+      svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'alice' });
+      svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'departed-peer' });
+      await drainMicrotasks(8);
+
+      expect(mockedE2EEService.getChannelKeyMaterial).not.toHaveBeenCalled();
+      expect(mockedE2EEService.getChannelKeyByVersion).not.toHaveBeenCalled();
+      expect(mockedE2EEService.invalidateChannelKey).not.toHaveBeenCalled();
+      expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
+      expect(workerPostMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'addDecryptKey' })
       );
     });
   });

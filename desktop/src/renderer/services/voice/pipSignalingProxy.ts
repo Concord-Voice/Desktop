@@ -33,6 +33,7 @@ import {
   type OwnershipTransferBroadcast,
   type VoiceEndedBroadcast,
   type DecryptKeyVersionBroadcast,
+  type PeerDecryptKeysRemovedBroadcast,
   type VoiceStateResult,
   type CreateRecvTransportResult,
   type ConsumeResult,
@@ -632,6 +633,16 @@ export class PipSignalingProxy {
       type: 'decrypt-key-version',
       keyVersion,
     } satisfies DecryptKeyVersionBroadcast);
+  }
+
+  /** Revoke a departed or soft-disconnected peer's decrypt keys in every PiP window. */
+  broadcastPeerDecryptKeysRemoved(userId: string): void {
+    if (typeof userId !== 'string' || userId.length === 0) return;
+    this.broadcast({
+      kind: 'broadcast',
+      type: 'peer-decrypt-keys-removed',
+      userId,
+    } satisfies PeerDecryptKeysRemovedBroadcast);
   }
 
   // ── Internal helpers ────────────────────────────────────────────

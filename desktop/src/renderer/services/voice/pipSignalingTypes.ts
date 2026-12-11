@@ -288,13 +288,21 @@ export interface DecryptKeyVersionBroadcast {
   keyVersion: number;
 }
 
+/** Main window revoked a departed or soft-disconnected peer's decrypt keys. */
+export interface PeerDecryptKeysRemovedBroadcast {
+  kind: 'broadcast';
+  type: 'peer-decrypt-keys-removed';
+  userId: string;
+}
+
 export type AnyPipBroadcast =
   | StateUpdateBroadcast
   | ProducerAddedBroadcast
   | ProducerClosedBroadcast
   | OwnershipTransferBroadcast
   | VoiceEndedBroadcast
-  | DecryptKeyVersionBroadcast;
+  | DecryptKeyVersionBroadcast
+  | PeerDecryptKeysRemovedBroadcast;
 
 // ── Combined message type for the channel ───────────────────────────
 

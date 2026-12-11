@@ -890,18 +890,28 @@ function mergeLegacyChannelVoiceMembers(
 
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
- * without `username`. Fenced on `authGeneration` and `(event_ts_us, rank)` without
- * ever falling back to client wall-clock time so skewed clocks cannot ghost a
- * recently-left user back into the roster while preserving live connected peers (D-1, D-8).
+ * without `username`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
+ * `voicePruneGeneration`, and `(event_ts_us, rank)` without ever falling back
+ * to client wall-clock time so skewed clocks, revocations, or authoritative
+ * snapshots cannot be clobbered by a delayed REST response (D-1, D-8, LOW 1).
  */
 async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
+  const startVoiceState = useVoiceStore.getState();
+  if (startVoiceState.hasVoiceRosterSnapshot) return;
   const authSnapshot = captureAuthLifecycle();
+  const startPruneGeneration = startVoiceState.voicePruneGeneration;
   try {
     const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`);
     if (!res.ok || !isSameAuthLifecycle(authSnapshot)) return;
     const json = (await res.json()) as { participants?: ApiVoiceParticipant[] };
     if (!isSameAuthLifecycle(authSnapshot)) return;
     const voiceStore = useVoiceStore.getState();
+    if (
+      voiceStore.hasVoiceRosterSnapshot ||
+      voiceStore.voicePruneGeneration !== startPruneGeneration
+    ) {
+      return;
+    }
     const raw = json.participants || [];
     const members = mergeLegacyChannelVoiceMembers(voiceStore, channelId, raw);
     voiceStore.setChannelVoiceMembers(channelId, members);

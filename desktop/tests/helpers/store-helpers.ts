@@ -99,6 +99,7 @@ export function resetAllStores(): void {
     softDisconnectPrompt: null,
     hasVoiceRosterSnapshot: false,
     voiceRosterSnapshotSeq: 0,
+    voicePruneGeneration: 0,
     voiceEventCursor: {},
     serverVoiceCounts: {},
     voiceViewMode: 'front-center',

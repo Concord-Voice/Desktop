@@ -9158,11 +9158,16 @@ describe('VoiceService', () => {
         );
         svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
 
+        const pipRevokeSpy = vi.fn();
+        voiceService.onPeerDecryptKeysRemoved = pipRevokeSpy;
+
         const leaveHandler = socketListeners['user-left']?.[0];
         await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 7, disconnectKind });
+        voiceService.onPeerDecryptKeysRemoved = null;
 
         expect(removeSpy).toHaveBeenCalledWith('user-2');
         expect(workerPostSpy).toHaveBeenCalledWith({ type: 'removeDecryptKeys', userId: 'user-2' });
+        expect(pipRevokeSpy).toHaveBeenCalledWith('user-2');
         expect(catchUpSpy).toHaveBeenCalledWith(7);
         expect(workerPostSpy).toHaveBeenCalledWith({ type: 'catchUpToEpoch', targetEpoch: 7 });
         expect(callOrder.indexOf('main:remove:user-2')).toBeGreaterThanOrEqual(0);
@@ -9175,6 +9180,63 @@ describe('VoiceService', () => {
         );
       }
     );
+
+    it('addDecryptKeyForUser stops retrying immediately when removeDecryptKeysForUser runs during attempt 0 (HIGH 1)', async () => {
+      await joinVoiceChannel();
+      vi.useFakeTimers();
+      try {
+        const svc = voiceService as any;
+        const chId = useVoiceStore.getState().activeChannelId!;
+
+        // Use a real revocation generation counter on the mocked mediaEncryption
+        const revocations = new Map<string, number>();
+        svc.mediaEncryption.getPeerRevocationGeneration = vi.fn(
+          (uid: string) => revocations.get(uid) ?? 0
+        );
+        svc.mediaEncryption.removeDecryptKeysForUser = vi.fn((uid: string) => {
+          revocations.set(uid, (revocations.get(uid) ?? 0) + 1);
+        });
+        svc.mediaEncryption.addDecryptKeyAtVersion = vi.fn().mockResolvedValue({ __key: true });
+
+        const workerPostSpy = vi.fn();
+        svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
+
+        const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
+        let resolveAttempt0!: (material: { channelKey: CryptoKey; keyVersion: number }) => void;
+        const getKeySpy = vi.spyOn(e2eeService, 'getChannelKeyMaterial');
+        getKeySpy.mockClear();
+        getKeySpy.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveAttempt0 = resolve;
+            })
+        );
+
+        const addPromise = svc.addDecryptKeyForUser(chId, 'user-revoked');
+        // Yield microtasks so attempt 0 enters getChannelKeyMaterial
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(getKeySpy).toHaveBeenCalledTimes(1);
+
+        // Peer leaves and is revoked mid-attempt-0
+        svc.mediaEncryption.removeDecryptKeysForUser('user-revoked');
+        resolveAttempt0({ channelKey: {} as CryptoKey, keyVersion: 1 });
+
+        // Advance well past all retry backoffs (500ms + 1000ms + 2000ms)
+        await vi.advanceTimersByTimeAsync(5_000);
+        const ok = await addPromise;
+
+        expect(ok).toBe(false);
+        // Attempt 1 MUST NOT execute
+        expect(getKeySpy).toHaveBeenCalledTimes(1);
+        expect(svc.mediaEncryption.addDecryptKeyAtVersion).not.toHaveBeenCalled();
+        expect(workerPostSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'addDecryptKey', senderUserId: 'user-revoked' })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   // ===== produceVideo — constraint fallback =====

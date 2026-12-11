@@ -157,6 +157,9 @@ const usePipSignalingProxy = (isInVoice: boolean): void => {
         voiceService.onMediaKeyVersionChanged = (version: number) => {
           proxy?.broadcastDecryptKeyVersion(version);
         };
+        voiceService.onPeerDecryptKeysRemoved = (userId: string) => {
+          proxy?.broadcastPeerDecryptKeysRemoved(userId);
+        };
       })
       .catch(() => {
         /* voiceService import failed — nothing to proxy */
@@ -172,6 +175,7 @@ const usePipSignalingProxy = (isInVoice: boolean): void => {
         capturedVoiceService.onProducerAdded = null;
         capturedVoiceService.onProducerClosed = null;
         capturedVoiceService.onMediaKeyVersionChanged = null;
+        capturedVoiceService.onPeerDecryptKeysRemoved = null;
       }
     };
   }, [isInVoice]);

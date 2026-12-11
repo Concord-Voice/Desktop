@@ -2187,7 +2187,12 @@ describe('removeDecryptKeysForUser (H-2)', () => {
       receiver.removeDecryptKeysForUser('departed-user');
       releaseRatchet();
 
-      await expect(decryptPromise).rejects.toBeInstanceOf(FrameKeyMissError);
+      // Mid-ratchet revocation throws a revocation error (NOT FrameKeyMissError) so
+      // callers do not trigger requestFrameKey for a revoked peer (HIGH 2a).
+      const decryptErr = await decryptPromise.catch((err: unknown) => err);
+      expect(decryptErr).toBeInstanceOf(Error);
+      expect(decryptErr).not.toBeInstanceOf(FrameKeyMissError);
+      expect((decryptErr as Error).message).toMatch(/revoked during derivation/i);
 
       // Derived epoch-1 key MUST NOT be cached — epoch-2 frame fails closed without reprovisioning
       await expect(

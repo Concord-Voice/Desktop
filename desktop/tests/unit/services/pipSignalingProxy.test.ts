@@ -840,4 +840,21 @@ describe('PipSignalingProxy', () => {
       ).rejects.toThrow('E2EE: no active voice channel');
     });
   });
+
+  describe('broadcastPeerDecryptKeysRemoved (HIGH 2c)', () => {
+    it('broadcasts peer-decrypt-keys-removed to admitted PiP sessions and ignores empty userId', () => {
+      const ch = getChannel();
+      ch.posted.length = 0;
+
+      proxy.broadcastPeerDecryptKeysRemoved('');
+      expect(ch.posted).toHaveLength(0);
+
+      proxy.broadcastPeerDecryptKeysRemoved('user-revoked');
+      expect(ch.posted).toContainEqual({
+        kind: 'broadcast',
+        type: 'peer-decrypt-keys-removed',
+        userId: 'user-revoked',
+      });
+    });
+  });
 });

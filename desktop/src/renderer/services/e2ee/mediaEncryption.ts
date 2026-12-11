@@ -1084,10 +1084,7 @@ export class MediaEncryption {
     let currentKey = source.bestEntry.key;
     for (let i = source.bestKeyId; i < targetKeyId; i++) {
       currentKey = await ratchetKey(currentKey);
-      this.assertActive();
-      if (this.getPeerRevocationGeneration(senderUserId) !== expectedRevocationGen) {
-        return null;
-      }
+      this.assertPeerNotRevoked(senderUserId, expectedRevocationGen);
     }
     return currentKey;
   }

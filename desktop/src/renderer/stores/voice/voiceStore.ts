@@ -546,6 +546,7 @@ interface VoiceState {
   channelServerById: Record<string, string>;
   hasVoiceRosterSnapshot: boolean;
   voiceRosterSnapshotSeq: number;
+  voicePruneGeneration: number;
   voiceEventCursor: Record<string, Record<string, VoiceEventCursorEntry>>;
   softDisconnectPrompt: SoftDisconnectPromptState | null;
 
@@ -732,6 +733,7 @@ interface VoiceState {
   updateSoftDisconnectPrompt: (update: SoftDisconnectPromptUpdate) => void;
   clearSoftDisconnectPrompt: (options?: { keepCaptureLease?: boolean }) => void;
   setHasVoiceRosterSnapshot: (hasSnapshot: boolean) => void;
+  resetVoicePruneGeneration: () => void;
   clearVoiceEventCursor: () => void;
   recordChannelServer: (channelId: string, serverId: string) => void;
   pruneChannelVoiceState: (channelId: string) => void;
@@ -888,6 +890,7 @@ const initialState = {
   channelServerById: {} as Record<string, string>,
   hasVoiceRosterSnapshot: false,
   voiceRosterSnapshotSeq: 0,
+  voicePruneGeneration: 0,
   voiceEventCursor: {} as Record<string, Record<string, VoiceEventCursorEntry>>,
   softDisconnectPrompt: null as SoftDisconnectPromptState | null,
   isSoloBandwidthSaving: false,
@@ -2082,6 +2085,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       hasVoiceRosterSnapshot,
       voiceRosterSnapshotSeq: hasVoiceRosterSnapshot ? state.voiceRosterSnapshotSeq : 0,
     })),
+  resetVoicePruneGeneration: () => set({ voicePruneGeneration: 0 }),
   clearVoiceEventCursor: () => set({ voiceEventCursor: {} }),
 
   recordChannelServer: (channelId, serverId) =>
@@ -2104,9 +2108,9 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         state.softDisconnectPrompt?.scope === 'server_channel' &&
         state.softDisconnectPrompt.channelId === channelId;
 
-      if (!hasMembers && !hasCursor && !hasIndex && !clearPrompt) return state;
-
-      const patch: Partial<VoiceState> = {};
+      const patch: Partial<VoiceState> = {
+        voicePruneGeneration: state.voicePruneGeneration + 1,
+      };
       if (hasMembers) {
         const { [channelId]: _, ...rest } = state.channelVoiceMembers;
         patch.channelVoiceMembers = rest;
@@ -2137,6 +2141,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         knownChannelIds
       );
       const patch = buildPrunedChannelVoicePatch(state, prunedChannelIds, serverId) ?? {};
+      patch.voicePruneGeneration = state.voicePruneGeneration + 1;
       if (patch.softDisconnectPrompt === null && isDisconnectedWithoutActiveCall(state)) {
         shouldReleaseLease = true;
       }
@@ -2144,7 +2149,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         const { [serverId]: _, ...restCounts } = state.serverVoiceCounts;
         patch.serverVoiceCounts = restCounts;
       }
-      return Object.keys(patch).length > 0 ? patch : state;
+      return patch;
     });
     if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
   },
@@ -2158,9 +2163,9 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         state.softDisconnectPrompt?.scope === 'dm_call' &&
         state.softDisconnectPrompt.conversationId === conversationId;
 
-      if (!hasCall && !hasCursor && !clearPrompt) return state;
-
-      const patch: Partial<VoiceState> = {};
+      const patch: Partial<VoiceState> = {
+        voicePruneGeneration: state.voicePruneGeneration + 1,
+      };
       if (hasCall) {
         const { [conversationId]: _, ...rest } = state.activeDMCalls;
         patch.activeDMCalls = rest;
@@ -2182,11 +2187,12 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
     let shouldReleaseLease = false;
     set((state) => {
       if (channelIdsToDrop.length === 0) return state;
-      const patch = buildPrunedChannelVoicePatch(state, new Set(channelIdsToDrop));
-      if (patch?.softDisconnectPrompt === null && isDisconnectedWithoutActiveCall(state)) {
+      const patch = buildPrunedChannelVoicePatch(state, new Set(channelIdsToDrop)) ?? {};
+      patch.voicePruneGeneration = state.voicePruneGeneration + 1;
+      if (patch.softDisconnectPrompt === null && isDisconnectedWithoutActiveCall(state)) {
         shouldReleaseLease = true;
       }
-      return patch ?? state;
+      return patch;
     });
     if (shouldReleaseLease) releaseVoiceJoinWhenCapturesSettle();
   },
@@ -2211,6 +2217,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       softDisconnectPrompt: state.softDisconnectPrompt,
       hasVoiceRosterSnapshot: state.hasVoiceRosterSnapshot,
       voiceRosterSnapshotSeq: state.voiceRosterSnapshotSeq,
+      voicePruneGeneration: state.voicePruneGeneration,
       voiceEventCursor: state.voiceEventCursor,
       // Preserve the machine's per-process-audio claim (#3198). It is a per-SESSION
       // machine fact, not call state: main pushes it once on handshake settle and on

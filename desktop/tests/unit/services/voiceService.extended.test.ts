@@ -3727,6 +3727,18 @@ describe('VoiceService Extended', () => {
       const { MediaEncryption } = await import('@/renderer/services/e2ee/mediaEncryption');
       svc.mediaEncryption = new MediaEncryption();
       useVoiceStore.getState().setActiveChannel('ch1', 'General', 'srv1');
+      useVoiceStore.getState().addParticipant({
+        userId: 'user-2',
+        username: 'user2',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'connected',
+      });
 
       svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'user-2' });
       expect(mockInvalidateChannelKey).toHaveBeenCalledWith('ch1');

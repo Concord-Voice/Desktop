@@ -161,6 +161,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useVoiceStore.getState().setServerVoiceCounts({});
   useVoiceStore.getState().clearSoftDisconnectPrompt();
   useVoiceStore.getState().setHasVoiceRosterSnapshot(false);
+  useVoiceStore.getState().resetVoicePruneGeneration();
   useVoiceStore.getState().clearVoiceEventCursor();
   // #2153: reset() preserves the eviction/cooldown interrupt by design; an account
   // transition must not carry it into the next user's session.

@@ -1714,6 +1714,108 @@ describe('useWebSocketMessages', () => {
       }
     });
 
+    it('drops stale in-flight legacy REST fallback if channel_access_revoked or voice_roster_snapshot lands before response (LOW 1)', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const voiceHandler = ws.handlers.get('voice_state_update');
+      const revokeHandler = ws.handlers.get('channel_access_revoked');
+      const snapshotHandler = ws.handlers.get('voice_roster_snapshot');
+
+      // Case 1: channel_access_revoked lands while legacy REST fallback is in flight
+      let resolveRevokedFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRevokedFetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      // Channel access revoked BEFORE the REST fetch settles (even with empty cached members)
+      act(() => {
+        revokeHandler?.({
+          type: 'channel_access_revoked',
+          data: {
+            channel_id: CH_1,
+            server_id: SRV_1,
+            reason: 'temp_access_revoked',
+          },
+        });
+      });
+
+      await act(async () => {
+        resolveRevokedFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+
+      // Case 2: authoritative voice_roster_snapshot lands while legacy REST fallback is in flight
+      const CH_SNAP = '88888888-8888-4888-8888-888888888888';
+      let resolveSnapshotRaceFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSnapshotRaceFetch = resolve;
+          }) as never
+      );
+
+      act(() => {
+        voiceHandler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_SNAP,
+            action: 'joined',
+            user_id: USER_BOB,
+          },
+        });
+      });
+
+      act(() => {
+        snapshotHandler?.({
+          type: 'voice_roster_snapshot',
+          data: {
+            snapshot_ts_us: Date.now() * 1000,
+            server_channels: {},
+            dm_calls: {},
+            self_soft_disconnect: null,
+          },
+        });
+      });
+
+      await act(async () => {
+        resolveSnapshotRaceFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_SNAP]).toBeUndefined();
+    });
+
     it('legacy REST fallback preserves a live peer who joined via WS while the REST fetch was pending', async () => {
       vi.useFakeTimers();
       try {

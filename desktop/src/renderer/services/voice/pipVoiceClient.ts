@@ -150,6 +150,7 @@ export class PipVoiceClient {
    */
   private e2eeWorker: Worker | null = null;
   private authoritativeKeyVersion = 0;
+  private readonly peerRevocationGeneration = new Map<string, number>();
 
   /** In-flight bypass probes, keyed by consumer id (see scheduleBypassProbe). */
   private readonly bypassProbes = new Map<
@@ -547,6 +548,18 @@ export class PipVoiceClient {
     );
   }
 
+  private isFrameKeyProvisionStale(
+    worker: Worker,
+    senderUserId: string,
+    peerRevocationGen: number
+  ): boolean {
+    return (
+      this.e2eeWorker !== worker ||
+      this.disposed ||
+      (this.peerRevocationGeneration.get(senderUserId) ?? 0) !== peerRevocationGen
+    );
+  }
+
   /**
    * Ask the main window for one decrypt frame key and hand it to the Worker.
    *
@@ -563,16 +576,17 @@ export class PipVoiceClient {
   ): Promise<void> {
     const worker = this.e2eeWorker;
     if (!worker || this.disposed) return;
+    const peerRevocationGen = this.peerRevocationGeneration.get(senderUserId) ?? 0;
     const retryDelays = [500, 1000, 2000];
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-      if (this.e2eeWorker !== worker || this.disposed) return;
+      if (this.isFrameKeyProvisionStale(worker, senderUserId, peerRevocationGen)) return;
       try {
         const result = await this.rpc<GetFrameKeyResult>(
           'get-frame-key',
           { senderUserId, keyVersion, keyId },
           KEY_RPC_TIMEOUT
         );
-        if (this.e2eeWorker !== worker || this.disposed) return;
+        if (this.isFrameKeyProvisionStale(worker, senderUserId, peerRevocationGen)) return;
         if (!this.isValidFrameKeyResult(result)) {
           throw new Error('E2EE: malformed frame-key response');
         }
@@ -600,7 +614,10 @@ export class PipVoiceClient {
           attempt,
           retryDelays.length
         );
-        if (!retryableInitial || this.e2eeWorker !== worker || this.disposed) {
+        if (
+          !retryableInitial ||
+          this.isFrameKeyProvisionStale(worker, senderUserId, peerRevocationGen)
+        ) {
           console.debug('[PipVoiceClient] E2EE: frame-key provision failed', {
             senderUserId,
             keyVersion,
@@ -620,6 +637,16 @@ export class PipVoiceClient {
     this.e2eeWorker?.postMessage({
       type: 'setDecryptKeyVersion',
       keyVersion,
+    } satisfies E2EEWorkerMessage);
+  }
+
+  private revokePeerDecryptKeys(userId: string): void {
+    if (!userId) return;
+    const nextGen = (this.peerRevocationGeneration.get(userId) ?? 0) + 1;
+    this.peerRevocationGeneration.set(userId, nextGen);
+    this.e2eeWorker?.postMessage({
+      type: 'removeDecryptKeys',
+      userId,
     } satisfies E2EEWorkerMessage);
   }
 
@@ -968,6 +995,7 @@ export class PipVoiceClient {
       }
     }
     this.consumers.clear();
+    this.peerRevocationGeneration.clear();
 
     try {
       this.recvTransport?.close();
@@ -1014,6 +1042,7 @@ export class PipVoiceClient {
     // Handle broadcasts from main window
     if (msg.kind === 'broadcast') {
       if (msg.type === 'decrypt-key-version') this.advanceDecryptKeyVersion(msg.keyVersion);
+      if (msg.type === 'peer-decrypt-keys-removed') this.revokePeerDecryptKeys(msg.userId);
       if (msg.type === 'voice-ended') {
         this.remoteCleanupAvailable = false;
         this.cancelPendingRpcs(true);
