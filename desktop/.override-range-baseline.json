@@ -17,7 +17,7 @@
       "consumer": "node_modules/@microsoft/eslint-formatter-sarif",
       "dep": "eslint",
       "range": "^8.9.0",
-      "resolved": "10.15.0"
+      "resolved": "10.16.0"
     },
     {
       "consumer": "node_modules/app-builder-lib",
