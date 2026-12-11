@@ -158,6 +158,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const unassignRole = usePermissionStore((s) => s.unassignRole);
   // From `GET /roles` only (voice-any-rank spec D1); the role editor offers the sub-toggles.
   const roleAnyRankEnabled = usePermissionStore((s) => s.roleVoiceAnyRank[serverId] === true);
+  const channelScopedManagement = usePermissionStore(
+    (s) => s.channelScopedManagement[serverId] === true
+  );
   // Only the Owner or an Administrator may change those bits (Security#71).
   const anyRankEditable = useAnyRankEditable(serverId);
   // What the viewer holds, so the role editor can infer an escalation's bits (spec D8).
@@ -628,6 +631,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         anyRankEnabled={roleAnyRankEnabled}
         anyRankEditable={anyRankEditable}
         viewerPermissions={viewerPermissions}
+        channelScopedManagement={channelScopedManagement}
       />
     </div>
   );
