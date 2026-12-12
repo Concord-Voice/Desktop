@@ -56,15 +56,15 @@ All three container runs exited `0`, had `0` daemon survivors across all groups,
 
 | Field / Question | `debian:12` (`aarch64`) | `ubuntu:24.04` (`aarch64`) | `debian:sid` (`aarch64`) | Hosted Runner (`ubuntu-24.04`, `x86_64`) |
 | --- | --- | --- | --- | --- |
-| Image digest | `debian@sha256:1d04200c...` | `ubuntu@sha256:168a88cc...` | `debian@sha256:06889db0...` | Pending PR workflow run (Task 5) |
-| PipeWire / WirePlumber / `jq` | `0.3.65` / `0.4.13` / `1.6` | `1.0.5` / `0.4.17` / `1.7` | `1.6.12` / `0.5.21` / `1.8.2` | Pending |
-| Capture form used | `arecord-pipewire` | `arecord-pipewire` | `pw-record-raw` | Pending |
-| Survivors (`_group`) | `0` | `0` | `0` | Pending |
-| **P0** (conclusive / headless) | `4 / 4` | `4 / 4` | `4 / 4` | Pending |
-| **Q1** (conclusive / headless) | `11 / 11` | `10 / 11` | `9 / 11` | Pending |
-| **Q2** (conclusive / headless) | `14 / 18` | `14 / 18` | `15 / 18` | Pending |
-| **Q3** (conclusive / headless; `3.2` self-check) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | Pending |
-| **Q7** (conclusive / headless) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | Pending (`7.1` + `7.2`) |
+| Image digest | `debian@sha256:1d04200c...` | `ubuntu@sha256:168a88cc...` | `debian@sha256:06889db0...` | `github-hosted-ubuntu-24.04` (run `48927719910`) |
+| PipeWire / WirePlumber / `jq` | `0.3.65` / `0.4.13` / `1.6` | `1.0.5` / `0.4.17` / `1.7` | `1.6.12` / `0.5.21` / `1.8.2` | `1.0.5-1ubuntu3.3` / `0.4.17-1ubuntu4.1` / `1.7.1-3ubuntu0.24.04.3` |
+| Capture form used | `arecord-pipewire` | `arecord-pipewire` | `pw-record-raw` | `arecord-pipewire` |
+| Survivors (`_group`) | `0` | `0` | `0` | `0` |
+| **P0** (conclusive / headless) | `4 / 4` | `4 / 4` | `4 / 4` | `4 / 4` |
+| **Q1** (conclusive / headless) | `11 / 11` | `10 / 11` | `9 / 11` | `10 / 11` |
+| **Q2** (conclusive / headless) | `14 / 18` | `14 / 18` | `15 / 18` | `14 / 18` |
+| **Q3** (conclusive / headless; `3.2` self-check) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) |
+| **Q7** (conclusive / headless) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.1` `MEASURED`, `7.2` `MEASURED`) |
 
 ### Key Measured Findings (Q1, Q2, Q3, Q7)
 
