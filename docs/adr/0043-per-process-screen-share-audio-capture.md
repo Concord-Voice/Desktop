@@ -751,8 +751,10 @@ mitigated by D5's isolation, D3's rule profile, and the fuzz/sanitizer requireme
 cheaper, and explicitly considered. Rejected because it leaves the feedback-loop defect class
 alive: system-wide loopback re-captures our own output no matter how the UI is worded.
 
-**Linux.** PipeWire per-node capture is the equivalent primitive. Out of scope for this ADR; the
-capability ladder's bottom rung covers it as video-only.
+**Linux.** PipeWire per-node capture is the equivalent primitive. Out of scope for the initial ADR
+(the capability ladder's bottom rung covered it as video-only); see the S3 Linux PipeWire capture
+probe addendum (`Desktop#201`, 2026-12-12) below for the measured PipeWire contract and `#202`
+backend design constraints.
 
 ## Verification
 
@@ -2301,3 +2303,58 @@ All consent and revoke runs targeted the same Google Chrome oscillator window (`
 - **Third-factor independence:** `System Audio Recording Only` explicitly denied while `Screen Recording` is granted (not readable by `getMediaAccessStatus`, noted as a residual).
 - **Native CI & quality-gate gaps:** `desktop/native/concord-audiocap/rt/platform/macos/tap_backend.mm` is not sanitized in the Linux nightly ASAN/UBSAN/fuzz job, and `desktop/native/concord-audiocap/test/macos_partial_handle_test.mm` (which also hosts the clock-domain test) runs locally only. Native code under `desktop/native/**` is outside the configured SonarQube quality gate (`sonar-project.properties`); in-scope TypeScript coverage was recorded in PR #205 (`audiocapChild.ts` 91.6%, `audiocapHost.ts` 94.5%, `ipc/audiocap.ts` 94.9%).
 - **Follow-ups:** Wiring `macos_partial_handle_test.mm` into macOS CI and verifying the whole-screen loopback path under the same macOS grant states.
+
+## As-built addendum: S3 Linux PipeWire Capture Probe (Desktop#201, 2026-12-12)
+
+`Concord-Voice/Desktop` PR #388 (`7cb13352`) landed Stage 1 of the S3 PipeWire capture probe (`desktop/spikes/s3-linux-pipewire/` and `.github/workflows/s3-linux-pipewire-probe.yml`), measuring the headless subset of Q1–Q7 across three PipeWire versions in Docker and on a GitHub-hosted `ubuntu-24.04` x86-64 runner. Stage 2 completed the remaining 11 desktop, Wayland, native callback-pause, and starved-track rows (`1.11`–`1.14`, `1.16`, `2.13`, `2.14`, `4.1`, `5.1`, `5.2`, `7.3`) using ephemeral Debian Sid containers (real Chromium 156, Electron 45.5.0, EasyEffects 8.3.3, `mpv` 0.42.0, `bwrap --unshare-pid` with `/.flatpak-info`, `mutter 51.0 --headless`, `kwin_wayland 6.7.4 --virtual`, and a native `libpipewire-0.3` callback probe) plus an Electron 45.5.0 `MediaStreamTrackGenerator` + WebRTC loopback run for Q4 (`4.1`). With every S3 question answered, the throwaway spike directory and probe workflow are retired in the closing PR.
+
+### Stage 1: Headless Version-Floor Matrix (Q1, Q2, Q3, Q6, Q7)
+
+Measured on Apple Silicon (`aarch64`, Docker `29.10.1`) and GitHub-hosted `ubuntu-24.04` (`x86_64`, run `48927719910`). Every run exited `0` with `0` daemon survivors, passed both positive controls (`0.4 = TONE_PRESENT`, `3.1 = ISOLATED`), and matched the nothing-playing self-check (`3.2 = NOTHING_PLAYING`):
+
+| Environment | PipeWire / WirePlumber / `jq` | Capture Form | P0 | Q1 | Q2 | Q3 | Q7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `debian:12` (`aarch64`) | `0.3.65` / `0.4.13` / `1.6` | `arecord-pipewire` | `4/4` | `11/11` | `11/18` | `1/1` | `1/1` (`7.2`) |
+| `ubuntu:24.04` (`aarch64`) | `1.0.5` / `0.4.17` / `1.7` | `arecord-pipewire` | `4/4` | `10/11` | `11/18` | `1/1` | `1/1` (`7.2`) |
+| `debian:sid` (`aarch64`) | `1.6.12` / `0.5.21` / `1.8.2` | `pw-record-raw` | `4/4` | `9/11` | `11/18` | `1/1` | `1/1` (`7.2`) |
+| Hosted `ubuntu-24.04` (`x86_64`) | `1.0.5` / `0.4.17` / `1.7.1` | `arecord-pipewire` | `4/4` | `10/11` | `11/18` | `1/1` | `1/1` (`7.1`, `7.2`) |
+
+*Stage 1 key measurements:*
+- **Client identity (`1.1`–`1.8`, `1.15`):** Native PipeWire (`1.1`), ALSA-plugin (`1.3`), and JACK (`1.4` on `0.3.65`) report kernel-verified `pipewire.sec.pid == spawned_pid`. PulseAudio-API clients (`1.2`, `1.5`, `1.6`) report `pipewire.sec.pid == pipewire-pulse` PID; separate connections from one process (`1.6`) receive distinct `client.id` values. **`1.15` confirmed spoofability:** `pacat --property=application.process.id=1` forged `application.process.id = 1` while `pipewire.sec.pid` stayed `pipewire-pulse`'s PID. Mono (`1.7`) and 5.1 (`1.8`) streams both mixed cleanly into the stereo capture node.
+- **Pass-through exclusion (`1.9`, `1.10`):** Both `pw-loopback` (`node.link-group: loopback-...`) and `filter-chain` (`node.link-group: filter-chain-...`) carry `media.class == "Stream/Output/Audio"` with a non-null `node.link-group`, while normal application streams have `node.link-group: null`.
+- **Link capture & crash cleanup (`2.1`–`2.6`, `2.8`, `2.12`):** Explicit links captured single streams (`2.1`), mixed two streams into one input port (`2.2`), captured late-starting streams (`2.3`), re-linked after target exit/restart (`2.4`), captured targets on a non-default sink (`2.5`), tracked mixer volume/mute (`2.6`: 20% volume = `-54.2 dBFS` vs `-12.27 dBFS` baseline; mute = `-999 dBFS`), left `0` dangling links on `kill -9` (`2.8`), and introduced `0` foreign link events or target quantum/rate changes (`2.12`).
+- **Library resolution (`7.1`, `7.2`):** Headless PipeWire + WirePlumber + `pipewire-pulse` run cleanly on the GitHub-hosted `ubuntu-24.04` x86-64 runner (`7.1`), and `ctypes.CDLL("libpipewire-0.3.so.0")` + `pw-cli info 0` succeeded on all three PipeWire versions (`0.3.65`, `1.0.5`, `1.6.12`).
+
+### Stage 2: Desktop, Wayland, Pause Callback, and Starved-Track Measurements
+
+Measured on `debian:sid` (`aarch64`, PipeWire `1.6.12`, WirePlumber `0.5.21`, Chromium `156.0.8078.149`, Electron `45.5.0`, EasyEffects `8.3.3`, `mpv 0.42.0`, `mutter 51.0`, `kwin_wayland 6.7.4`), with Q4 (`4.1`) measured on Electron `45.5.0`:
+
+| Row | Target / Scenario | Measured Result |
+| --- | --- | --- |
+| `1.11` | Chromium `156` (`Xvfb` + PipeWire) | `client.api: "pipewire-pulse"`, `pipewire.sec.pid: 34` (`pipewire-pulse`), `application.process.id: 185` (Audio Service utility child, not browser PID `41`), `node.link-group: null`, `media.class: "Stream/Output/Audio"`. |
+| `1.12` | Electron `45.5.0` (`Xvfb` + PipeWire) | `client.api: "pipewire-pulse"`, `pipewire.sec.pid: 35` (`pipewire-pulse`), `application.process.id: 123` (Audio Service utility child, not main PID `38`), `node.link-group: null`, `media.class: "Stream/Output/Audio"`. Confirms how Concord detects its own playback (its own Audio Service PID). |
+| `1.13` | Sandboxed Flatpak-shape (`bwrap --unshare-pid` + `/.flatpak-info`, `pipewire.access: "flatpak"`) | **Native PipeWire (`pw-play --raw`):** `pipewire.sec.pid: 203` (host PID via kernel `SO_PEERCRED`), `application.process.id: 2` (sandbox-namespaced PID). **PulseAudio API (`pacat`):** `pipewire.sec.pid: 30` (`pipewire-pulse`), `application.process.id: 2` (sandbox-namespaced PID — does not match host PID `36`). |
+| `1.14` | EasyEffects `8.3.3` (`--gapplication-service`) | `easyeffects_sink` (`Audio/Sink`, `node.link-group: "ee_sink_group"`), `easyeffects_source` (`Audio/Source/Virtual`, `node.link-group: "ee_source_group"`), internal nodes (`media.class: null`, non-null `node.link-group`). Zero EasyEffects nodes matched `Stream/Output/Audio && node.link-group == null`. |
+| `1.16` | Later stream from running app (Chromium `156` & Electron `45.5.0`) | Second `AudioContext` opened later created a **new** `client.id` (`59` → `65`, not shared) while keeping the same `application.process.id` (Audio Service child PID). |
+| `2.13` | Containment (autoconnect-off native `pw_stream` vs positive control + 4 attacks) | Positive control (`pw-record`, default autoconnect) auto-linked to `s3_mic` (`2` links). Capture node (`node.autoconnect = false`, `PW_STREAM_FLAG_AUTOCONNECT` unset) appeared in `pactl list short source-outputs`, but all four attacks produced **`0` foreign links and `0` callbacks**: `pw-metadata <node> target.object <mic_serial>`, `pw-metadata <node> target.node <mic_node>`, `pactl move-source-output <so> s3_mic`, and restarting WirePlumber afterward. |
+| `2.14` | True pause (`mpv 0.42.0` + native `libpipewire` callback probe) | **Default (`node.always-process = false`), `mpv --ao=pipewire` and `--ao=pulse`:** target transitions `running` → `idle`, links remain `4`, capture transitions `streaming` → `paused` with **`0` callbacks / `0` frames**, and resumes seamlessly (`23–24 cb/500 ms` native, `11–12 cb/500 ms` pulse). **With `node.always-process = true`:** target transitions `running` → `idle`, links remain `4`, capture stays `streaming` at `23–24 cb/500 ms` (`24,576` silent frames/500 ms). |
+| `4.1` | Q4 starved track (Electron `45.5.0` `MediaStreamTrackGenerator` + WebRTC `RTCPeerConnection`) | **Baseline (5 s):** `readyState: "live"`, remote `-15.05 dBFS`, `230` RTP pkts. **Starve (`185.02 s`, zero writes):** `readyState` stayed `"live"`, `0` RTP pkts sent/received, remote `-999 dBFS`. **Resume (10 s, `+185.02 s` timestamp jump):** `918` writes (`0` errors), `+468` RTP pkts sent/received, remote recovered to `-15.01 dBFS`. |
+| `5.1` | Electron `desktopCapturer.getSources` picker re-open (GNOME `mutter 51.0` & KDE `kwin_wayland 6.7.4` + D-Bus ScreenCast portal) | **Re-opens on every call (`yes` on both GNOME and KDE Wayland):** Calling `getSources` twice invoked `CreateSession` → `SelectSources` → `Start` → `OpenPipeWireRemote` twice (`count = 2` on GNOME, `count = 2` on KDE). |
+| `5.2` | Electron `desktopCapturer.getSources` source id format (GNOME & KDE Wayland, Electron `45.5.0`) | Single source (`count = 1`), id format **`window:<N>:0:s`** (`window:1:0:s`, `window:2:0:s`), `has_display_id: false`. Monotonic counter — carries no PipeWire node ID, X11 window ID, or PID. |
+| `7.3` | Linux client runtime (`dlopen("libpipewire-0.3.so.0")` + `pw-cli info 0`) | Both Linux dev environment and AppImage-style `LD_LIBRARY_PATH=/opt/electron` (`APPIMAGE`/`APPDIR` set) returned `dlopen = true` and `pw-cli = true`. |
+
+### Measured Linux Floor & Architectural Decisions for `#202`
+
+1. **Measured Linux floor:** **PipeWire `>= 0.3.71` (`libpipewire-0.3.so.0`, loaded via `dlopen`)** and **WirePlumber `>= 0.4.13`**. Stage 1 proved the protocol, link-factory, and `libpipewire-0.3.so.0` `dlopen` path work down to `0.3.65` (`debian:12`), while upstream `0.3.71` is the minimum release carrying the node-suspend starvation fix (`#201` upstream table); fail-closed to `'none'` when `libpipewire-0.3.so.0` cannot be loaded or the daemon reports a lower version.
+2. **Identity & self-exclusion (`Q1`):** Do **not** group streams by `client.id` (Chromium and Electron allocate a new `client.id` per stream, `1.16`). Group by `(pipewire.sec.pid, application.process.id)` with explicit trust tiers: kernel-verified `pipewire.sec.pid` for native/ALSA/JACK clients, and client-claimed `application.process.id` (noting spoofability `1.15` and Flatpak PID-namespace mismatch `1.13`) for `pipewire-pulse` clients. Exclude Concord's own audio by matching its own Audio Service child PID (`1.12`).
+3. **Pass-through exclusion (`Q1`):** Filter candidate targets to `media.class == "Stream/Output/Audio"` with `node.link-group == null`. Verified to exclude `pw-loopback` (`1.9`), `filter-chain` (`1.10`), and EasyEffects (`1.14`).
+4. **Containment (`Q2`):** Create the capture `pw_stream` with `PW_KEY_NODE_AUTOCONNECT = "false"` and `PW_STREAM_FLAG_AUTOCONNECT` unset, and feed it solely via client-owned `link-factory` links without `object.linger` (verified `0` dangling links on `kill -9`, `2.8`). Verified resistant to `pw-metadata`, `pactl move-source-output`, and WirePlumber restart (`2.13`).
+5. **Pause & starvation (`Q2`, `Q4`):** Setting `node.always-process = false` pauses callbacks cleanly on target pause (`2.14`), and `MediaStreamTrackGenerator` + WebRTC recover cleanly even after a `185 s` zero-write starvation with a timestamp jump (`4.1`). `#202` does not need synthetic-silence injection or a stall-watchdog to survive paused targets.
+6. **Wayland picker UX (`Q5`):** Because `desktopCapturer.getSources` re-opens the portal picker on every call (`5.1`) and returns a single opaque `window:<N>:0:s` id with no PID or window identity (`5.2`), `#202` must avoid double-calling `getSources` and must provide an explicit audio-target selector populated from the filtered PipeWire stream list on Wayland sessions.
+
+### Residuals & Container Caveats (Stage 2)
+
+- **Mixer UI & AppImage FUSE (`2.13`, `7.3`):** `2.13` verified containment via `pactl move-source-output` and `pw-metadata` (the control APIs backing `pavucontrol`, GNOME Sound Settings, and KDE Audio Volume) and `7.3` verified `LD_LIBRARY_PATH` isolation in a Linux container rather than clicking bare-metal GNOME/KDE desktop UIs or mounting a packaged `.AppImage` via FUSE.
+- **Portal dialog rendering (`5.1`, `5.2`):** `5.1` and `5.2` ran real Electron `45.5.0` against headless `mutter 51.0` and `kwin_wayland 6.7.4` with a session-bus `org.freedesktop.portal.ScreenCast` responder returning a real PipeWire socket FD, isolating Electron's exact portal-call and source-id behavior without interactive GTK/Qt dialog clicks.
+- **Flatpak packaging (`1.13`):** Tested with `bwrap --unshare-pid` and `/.flatpak-info` (verified `pipewire.access == "flatpak"` in PipeWire) rather than a full Flathub runtime bundle.
+- These hardware-UI items are carried forward as manual verification checks on `#202`'s Linux desktop implementation PR.
