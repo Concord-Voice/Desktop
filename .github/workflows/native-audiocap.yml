@@ -416,39 +416,4 @@ jobs:
             echo "::error::Binary must load libpipewire-0.3.so.0 via dlopen only (no DT_NEEDED)"
             exit 1
           fi
-          dbus-run-session -- bash -c '
-            set -euo pipefail
-            export XDG_RUNTIME_DIR="/tmp/pw-e2e-run"
-            export XDG_CONFIG_HOME="/tmp/pw-e2e-cfg"
-            export XDG_STATE_HOME="/tmp/pw-e2e-state"
-            mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d" "$XDG_STATE_HOME"
-            chmod 700 "$XDG_RUNTIME_DIR"
-            cat >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/99-s3.conf" <<EOF
-            context.objects = [
-              { factory = adapter
-                args = { factory.name = support.null-audio-sink node.name = s3_main media.class = Audio/Sink object.linger = true audio.position = [ FL FR ] } }
-            ]
-            EOF
-            pipewire >/tmp/pw.log 2>&1 & PW=$!
-            sleep 1
-            wireplumber >/tmp/wp.log 2>&1 & WP=$!
-            sleep 1
-            pipewire-pulse >/tmp/pwp.log 2>&1 & PWP=$!
-            sleep 2
-            cleanup() { kill "${TONE:-}" "$PWP" "$WP" "$PW" 2>/dev/null || true; }
-            trap cleanup EXIT
-            python3 -c "import math,struct,sys; sr=48000; amp=int(32767*0.25); buf=b\"\".join(struct.pack(\"<hh\",int(amp*math.sin(2*math.pi*440*i/sr)),int(amp*math.sin(2*math.pi*440*i/sr))) for i in range(sr)); [sys.stdout.buffer.write(buf) for _ in range(15)]" | \
-              pacat --format=s16le --rate=48000 --channels=2 --client-name=TargetTone >/dev/null 2>&1 &
-            TONE=$!
-            sleep 1.5
-            /tmp/linux_pipewire_e2e_test "" TargetTone
-            /tmp/linux_pipewire_e2e_test --hold TargetTone >/tmp/hold.log 2>&1 &
-            HOLD=$!
-            sleep 1.5
-            kill -9 "$HOLD" 2>/dev/null || true
-            wait "$HOLD" 2>/dev/null || true
-            sleep 1
-            DANGLING=$(pw-link -l -I | grep -c concord-audiocap || true)
-            echo "DANGLING_LINKS_AFTER_SIGKILL=$DANGLING"
-            test "$DANGLING" -eq 0
-          '
+          dbus-run-session -- bash test/run_linux_pipewire_e2e.sh /tmp/linux_pipewire_e2e_test

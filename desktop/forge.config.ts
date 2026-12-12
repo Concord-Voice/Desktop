@@ -138,10 +138,21 @@ if (fs.existsSync('./googleClientSecret.json')) {
 // addon while linux arm64 remains video-only until a native arm64 CI runner
 // exists. On linux arm64 the binary's ABSENCE IS CORRECT.
 const NATIVE_ADDON = './native/concord-audiocap/build/Release/concord_audiocap.node';
+// Resolve target arch from `--arch=<val>` / `--arch <val>` in process.argv (when
+// cross-packaging linux-arm64 on an x64 runner) before falling back to process.arch.
+function resolveTargetArch(argv: readonly string[], hostArch: string): string {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--arch=')) return arg.slice('--arch='.length);
+    if (arg === '--arch' && i + 1 < argv.length) return argv[i + 1];
+  }
+  return hostArch;
+}
+const targetArch = resolveTargetArch(process.argv, process.arch);
 const nativeAddonExpected =
   process.platform === 'darwin' ||
   process.platform === 'win32' ||
-  (process.platform === 'linux' && process.arch === 'x64');
+  (process.platform === 'linux' && targetArch === 'x64');
 if (fs.existsSync(NATIVE_ADDON)) {
   extraResource.push(NATIVE_ADDON);
 } else if (nativeAddonExpected && process.env.CI === 'true' && isForgePackaging) {

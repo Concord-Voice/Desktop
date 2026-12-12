@@ -171,9 +171,17 @@ On Linux (and below either OS floor) a release build has no producer and `start(
 On **macOS 14.4 and above** (`rt/platform/macos/`, shipped with #3197 PR 2) and **Windows
 10.0.20348 and above** (`rt/platform/windows/`, shipped with Desktop #74 / formerly Alpha #3196),
 `platformBackend()` returns the platform singleton and `start()` reaches target validation,
-answering `NoTarget` when no target is supplied rather than `NoBackend`. Below either product floor
-(`rt/platform/macos/tap_floor.h` / `rt/platform/windows/loopback_floor.h`), `platformBackend()`
-returns `nullptr` and `NoBackend` is still the answer. The Windows floor is settled at build
+answering `NoTarget` when no target is supplied rather than `NoBackend`. Below any product floor (`rt/platform/macos/tap_floor.h` / `rt/platform/windows/loopback_floor.h` /
+`rt/platform/linux/pw_floor.h`), `platformBackend()` returns `nullptr` and `NoBackend` is still the
+answer.
+
+On **Linux x64** with **PipeWire 1.0.0 and above** (`rt/platform/linux/`, Desktop #202),
+`platformBackend()` returns the PipeWire singleton once `libpipewire-0.3.so.0` loads via `dlopen`
+and the live daemon reports a version at or above `1.0.0`. Otherwise (missing `libpipewire`,
+unreachable daemon, or below floor) it returns `nullptr` and `NoBackend` is the answer. Linux arm64
+remains video-only until a native arm64 CI runner exists.
+
+The Windows floor is settled at build
 `20348` per `docs/adr/0043-per-process-screen-share-audio-capture.md` (`§ D4 — RESULT of spike S2`:
 6/6 app-matrix isolation and 48 kHz float32 extensible capture confirmed on Windows 11
 `10.0.26300`; Windows 10 22H2 `19045` unmeasured, so the fail-closed floor stays at `20348` and
