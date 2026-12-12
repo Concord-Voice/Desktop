@@ -72,6 +72,7 @@ import fs from 'node:fs';
 // service record; main never picks one from a pointer.
 import { makeServiceCustody } from './serviceCustody';
 import { getMachineId } from './machineId';
+import { configurePackagedTouchIdAuthenticator } from './platformAuthenticator';
 import {
   discoverSelfHostedMediaOrigin,
   normalizeSelfHostedUrl,
@@ -1983,6 +1984,14 @@ function runCaptureLeaseCeremony(
 // App lifecycle handlers
 app.whenReady().then(async () => {
   if (maybePromptMove()) return;
+
+  configurePackagedTouchIdAuthenticator({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    profileExists: fs.existsSync,
+    configureWebAuthn: (options) => app.configureWebAuthn(options),
+  });
 
   // ADR-0043's capability probe is NOT called here. It is scheduled off the ready
   // path with `setImmediate` at the end of this handler -- one call site, not two.

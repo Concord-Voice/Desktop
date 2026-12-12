@@ -1,3 +1,4 @@
+/// <reference types="vitest/jsdom" />
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -311,6 +312,13 @@ const mockCredential = () => {
   };
 };
 
+/** Controls the browser capability exposed to the platform-enrollment gate. */
+function stubPlatformAuthenticator(available: boolean | Promise<boolean> = true) {
+  const isUserVerifyingPlatformAuthenticatorAvailable = vi.fn(() => Promise.resolve(available));
+  vi.stubGlobal('PublicKeyCredential', { isUserVerifyingPlatformAuthenticatorAvailable });
+  return isUserVerifyingPlatformAuthenticatorAvailable;
+}
+
 /** Password (and code) typed and Register Key pressed. */
 async function beginKey(withCode = false) {
   typePassword();
@@ -323,6 +331,9 @@ describe('MFASetup', () => {
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    vi.stubGlobal('isSecureContext', true);
+    stubPlatformAuthenticator();
     mockApiFetch.mockReset();
     useAuthStore.getState().setAccessToken('mock-token');
     serve();
@@ -1305,6 +1316,70 @@ describe('MFASetup', () => {
   // ── WebAuthn Flow (#5) ─────────────────────────────────────────────────
 
   describe('WebAuthn Flow', () => {
+    it.each([
+      ['app://concord/index.html', true],
+      ['spa-cache://concord/index.html', true],
+      ['http://example.test', false],
+    ] as const)(
+      'blocks platform enrollment on %s before querying the authenticator',
+      async (url, secure) => {
+        const original = location.href;
+        const availability = stubPlatformAuthenticator();
+        try {
+          jsdom.reconfigure({ url });
+          vi.stubGlobal('isSecureContext', secure);
+          renderKey({ credentialType: 'platform' });
+          expect(await screen.findByText(/this page cannot register security keys/i)).toBeVisible();
+          expect(availability).not.toHaveBeenCalled();
+          expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+          expect(callsTo(PATHS.keyBegin)).toHaveLength(0);
+          click('Back to authentication methods');
+          expect(onCancel).toHaveBeenCalledOnce();
+        } finally {
+          jsdom.reconfigure({ url: original });
+        }
+      }
+    );
+
+    it.each(['unavailable', 'probe rejected', 'API missing'])(
+      'offers another method before requesting credentials when the authenticator is %s',
+      async (reason) => {
+        const availability = stubPlatformAuthenticator(false);
+        if (reason === 'probe rejected')
+          availability.mockRejectedValueOnce(new Error('unavailable'));
+        if (reason === 'API missing') vi.stubGlobal('PublicKeyCredential', undefined);
+        renderKey({ credentialType: 'platform', mfaActive: true });
+        expect(await screen.findByText(/could not access a built-in authenticator/i)).toBeVisible();
+        expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Key name')).not.toBeInTheDocument();
+        expect(callsTo(PATHS.keyBegin)).toHaveLength(0);
+        click('Back to authentication methods');
+        expect(onCancel).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('leaves hardware-key enrollment available without checking a platform authenticator', () => {
+      const availability = stubPlatformAuthenticator(false);
+      renderKey();
+
+      expect(screen.getByLabelText('Password')).toBeInTheDocument();
+      expect(availability).not.toHaveBeenCalled();
+    });
+
+    it('does not update platform enrollment after the availability probe resolves following unmount', async () => {
+      const availability = deferred<boolean>();
+      vi.stubGlobal('PublicKeyCredential', {
+        isUserVerifyingPlatformAuthenticatorAvailable: vi.fn(() => availability.promise),
+      });
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { unmount } = renderKey({ credentialType: 'platform' });
+
+      unmount();
+      await act(async () => availability.resolve(true));
+      expect(consoleError).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+    });
+
     it('renders WebAuthn setup wizard title for hardware key', () => {
       renderKey();
       expect(screen.getByText('Set Up Security Key')).toBeInTheDocument();
@@ -1328,9 +1403,9 @@ describe('MFASetup', () => {
       expect(field).toHaveAttribute('placeholder', 'Key name (e.g. YubiKey 5, Google Titan)');
     });
 
-    it('gives the key name field an accessible label, with the platform placeholder', () => {
+    it('gives the key name field an accessible label, with the platform placeholder', async () => {
       renderKey({ credentialType: 'platform' });
-      expect(screen.getByLabelText('Key name')).toHaveAttribute(
+      expect(await screen.findByLabelText('Key name')).toHaveAttribute(
         'placeholder',
         'Key name (e.g. MacBook Touch ID, Windows Hello)'
       );
@@ -1413,7 +1488,9 @@ describe('MFASetup', () => {
       serve({ offers: ['totp'] });
       stubCreate(() => Promise.resolve(mockCredential()));
       renderKey({ mfaActive: true, credentialType: 'platform' });
-      fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'My Touch ID' } });
+      fireEvent.change(await screen.findByLabelText('Key name'), {
+        target: { value: 'My Touch ID' },
+      });
       await beginKey(true);
 
       await screen.findByText('Security Key Registered!');
@@ -1426,6 +1503,7 @@ describe('MFASetup', () => {
       expect(bodiesTo(mockApiFetch, PATHS.keyFinish)[0]).toMatchObject({
         credential_name: 'My Touch ID',
       });
+      expect(navigator.credentials.create).toHaveBeenCalledTimes(1);
     });
 
     it('names the key "Security Key" when none is typed', async () => {
@@ -1524,6 +1602,7 @@ describe('MFASetup', () => {
     it('reaches the done step for a platform authenticator too', async () => {
       stubCreate(() => Promise.resolve(mockCredential()));
       renderKey({ credentialType: 'platform' });
+      await screen.findByLabelText('Password');
       await beginKey();
       expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
     });

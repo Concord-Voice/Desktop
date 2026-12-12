@@ -7,6 +7,7 @@
  * Prevents regressions where a name change in one place silently creates
  * shared-resource conflicts with other Electron apps.
  */
+import { TOUCH_ID_KEYCHAIN_ACCESS_GROUP } from '../../../src/main/platformAuthenticator';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 import fs from 'node:fs';
@@ -116,6 +117,19 @@ function expectLinuxIconConfig(icon: unknown) {
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('Packaging Identity (#382)', () => {
+  it('configures the signed app’s Touch ID group before opening a connection', async () => {
+    const config = await loadForgeConfig();
+    const main = fs.readFileSync(path.join(desktopRoot, 'src/main/main.ts'), 'utf8');
+    const start = main.indexOf('app.whenReady().then(');
+    const end = main.indexOf('registerConnectionService(', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const startup = main.slice(start, end);
+    expect(startup).toContain('configurePackagedTouchIdAuthenticator({');
+    expect(TOUCH_ID_KEYCHAIN_ACCESS_GROUP).toBe(
+      `YQPL77999P.${config.packagerConfig?.appBundleId}.webauthn`
+    );
+  });
   it('bundles the standalone repository NOTICE with the packaged application', async () => {
     const config = await loadForgeConfig();
     expect(config.packagerConfig?.extraResource).toContain('../NOTICE.md');
