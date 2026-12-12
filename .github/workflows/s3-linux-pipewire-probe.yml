@@ -1,0 +1,80 @@
+name: S3 Linux PipeWire Probe
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "desktop/spikes/s3-linux-pipewire/**"
+      - ".github/workflows/s3-linux-pipewire-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s3-linux-pipewire-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ioc:
+    uses: ./.github/workflows/ioc-scanning.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  probe:
+    name: S3 Linux PipeWire probe (ubuntu-24.04 x86-64)
+    needs: [ioc]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run classifier self-test
+        working-directory: desktop/spikes/s3-linux-pipewire
+        shell: bash
+        run: python3 -B verdict_test.py -v
+
+      - name: Install PipeWire probe dependencies and mount tmpfs
+        working-directory: desktop/spikes/s3-linux-pipewire
+        shell: bash
+        run: sudo bash install-deps.sh --no-run
+
+      - name: Run headless S3 probe on hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          HARNESS_REV="$(git rev-parse --short HEAD)"
+          SPIKE_TMP="/work/spike"
+          OUT_JSONL="/work/s3-runner.jsonl"
+          rm -rf "$SPIKE_TMP" "$OUT_JSONL"
+          cp -r desktop/spikes/s3-linux-pipewire "$SPIKE_TMP"
+          chmod -R a+rX "$SPIKE_TMP"
+          sudo runuser -u s3 -- env -i HOME=/home/s3 PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            SPIKE_DIR="$SPIKE_TMP" S3_IMAGE="ubuntu-24.04-runner" \
+            S3_IMAGE_DIGEST="github-hosted-ubuntu-24.04" S3_HARNESS_REV="$HARNESS_REV" S3_CI=1 \
+            timeout -k 10 1800 dbus-run-session -- bash "$SPIKE_TMP/run.sh" --repeat 3 --seconds 3 \
+            | tee "$OUT_JSONL" >/dev/null
+          {
+            echo "## S3 Linux PipeWire Probe (ubuntu-24.04 x86_64)"
+            echo '```text'
+            python3 "$SPIKE_TMP/verdict.py" "$OUT_JSONL"
+            echo '```'
+            echo "### Installed Package Versions"
+            echo '```text'
+            dpkg-query -W -f='${Package} ${Version}\n' pipewire wireplumber pipewire-pulse pipewire-alsa pipewire-jack jq
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$SPIKE_TMP" "$OUT_JSONL"
+
+      - name: Verify audio guard (no untracked or ignored files in spike dir)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIRTY="$(git status --porcelain --ignored desktop/spikes/s3-linux-pipewire)"
+          if [ -n "$DIRTY" ]; then
+            printf 'Audio guard violation:\n%s\n' "$DIRTY" >&2
+            exit 1
+          fi
