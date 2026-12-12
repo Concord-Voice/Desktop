@@ -132,6 +132,17 @@ export interface ScreenShareOptions {
    * floor as a live capability -- it is the floor the rung WILL check, not one it does.
    */
   streamAudio: boolean;
+  /**
+   * Linux PipeWire only (Desktop #202, IPC contract v40): opaque token minted by
+   * main's `audiocap:listTargets` naming the chosen playback application. Never
+   * carries a PID or PipeWire serial.
+   */
+  audioTargetToken?: string;
+  /**
+   * Linux PipeWire only (Desktop #202): sanitized display label of the chosen
+   * playback application, rendered in the local in-call audio indicator.
+   */
+  audioTargetLabel?: string;
 }
 
 // ---------------------------------------------------------------------------

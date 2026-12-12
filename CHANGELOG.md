@@ -33,6 +33,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Added
 
+- **Voice:** Linux x64 desktop clients running PipeWire 1.0+ can now share per-application audio alongside screen or window shares via an explicit Audio App chooser in the screen-share picker (Desktop [#202](https://github.com/Concord-Voice/Desktop/issues/202)).
 - **Voice:** Voice channel lists, 1:1 and Group DM call lists and headers, pre-join voice views, and in-call participant tiles now update voice participation in real time without waiting for a channel or server to load. Unclean drops show a soft-disconnect overlay over both the participant's avatar and name during the server's 60-second reconnect grace window, and returning clients see a non-interfering 10-second prompt to rejoin or leave ([#383](https://github.com/Concord-Voice/Desktop/pull/383)).
 
 ### Fixed

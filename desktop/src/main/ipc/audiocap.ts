@@ -21,15 +21,18 @@
  * the capture child is the only process that ever learns a PID, and it never
  * sends one back.
  */
+import crypto from 'node:crypto';
 import { desktopCapturer, type IpcMainInvokeEvent } from 'electron';
 
 import {
   audiocapRendererLossEpoch,
+  enumerateAudiocapTargets,
   killAudiocapCapture,
   startAudiocapHost,
   stopAudiocapHost,
   type AudiocapStartResult,
 } from '../audiocapHost';
+import type { AudiocapTargetItem, AudiocapTargetListResult } from '../../shared/audiocapProtocol';
 import { isHolder } from '../captureLease';
 import type { ConnectionId } from '../../shared/connectionIdentity';
 import { parseWindowSourceId } from '../../shared/parseWindowSourceId';
@@ -118,6 +121,147 @@ function forgetShareOwner(): void {
   shareOwner = null;
 }
 
+// ---------------------------------------------------------------------------
+// Linux PipeWire opaque target token table (Desktop #202, IPC contract v40)
+//
+// Main mints an opaque 128-bit hex token per enumerated PipeWire playback
+// client and keeps the token -> clientSerial mapping strictly in main. The
+// renderer never sees clientSerial, PIDs, or PipeWire node IDs.
+//
+// Cleared on: next enumeration, audiocap:stop, capture-lease handoff
+// (revokeAudiocapShare), or owner generation advance.
+// ---------------------------------------------------------------------------
+
+interface MintedAudioTarget {
+  readonly clientSerial: number;
+  readonly label: string;
+  readonly unverifiedIdentity: boolean;
+}
+
+interface ActiveTargetEnumeration {
+  readonly ownerConnectionId: ConnectionId;
+  readonly ownerGeneration: number;
+  readonly targets: Map<string, MintedAudioTarget>;
+}
+
+interface ActiveShareTarget {
+  readonly ownerConnectionId: ConnectionId;
+  readonly ownerGeneration: number;
+  readonly token: string;
+  readonly target: MintedAudioTarget;
+}
+
+const EMPTY_TARGET_LIST: AudiocapTargetListResult = Object.freeze({
+  ok: false,
+  truncated: false,
+  targets: [],
+});
+
+let activeTargetEnum: ActiveTargetEnumeration | null = null;
+/**
+ * The live Linux share's confirmed target token, kept resolvable across a
+ * reopened-and-cancelled ScreenSharePicker (which calls `audiocap:listTargets`
+ * and replaces `activeTargetEnum`). Cleared on `revokeAudiocapShare` and on
+ * connection generation advance.
+ */
+let activeShareTarget: ActiveShareTarget | null = null;
+let listTargetsEpoch = 0;
+
+function clearTargetEnumeration(clearLiveTarget = false): void {
+  activeTargetEnum = null;
+  if (clearLiveTarget) activeShareTarget = null;
+}
+
+function resolveMintedTarget(owner: OwnerBinding, token: string): MintedAudioTarget | null {
+  if (
+    activeTargetEnum?.ownerConnectionId === owner.ref.connectionId &&
+    activeTargetEnum.ownerGeneration === owner.ref.generation
+  ) {
+    const found = activeTargetEnum.targets.get(token);
+    if (found) return found;
+  }
+  if (
+    activeShareTarget?.ownerConnectionId === owner.ref.connectionId &&
+    activeShareTarget.ownerGeneration === owner.ref.generation &&
+    activeShareTarget.token === token
+  ) {
+    return activeShareTarget.target;
+  }
+  return null;
+}
+
+/**
+ * Enumerate active Linux PipeWire playback applications (IPC contract v40, #202).
+ *
+ * Sender-frame validated on the first statement, foreground primary + capture-lease
+ * holder only (matching `media:getDesktopSources` and `audiocap:start`). Returns
+ * opaque main-minted tokens and sanitized display labels; never exposes PIDs,
+ * PipeWire client serials, or node IDs to the renderer, and never logs app names.
+ */
+export async function handleAudiocapListTargets(
+  sender: ConnectionSender,
+  event: IpcMainInvokeEvent
+): Promise<AudiocapTargetListResult> {
+  // FENCE 1 -- first statement.
+  if (sender.role !== 'primary') return EMPTY_TARGET_LIST;
+  const owner = bindOwner('audiocap', sender.ref);
+  if (!isOwnerPrimaryFrame(event, owner)) return EMPTY_TARGET_LIST;
+  if (!ownerHoldsLease(owner)) return EMPTY_TARGET_LIST;
+
+  if (process.platform !== 'linux') {
+    return EMPTY_TARGET_LIST;
+  }
+
+  listTargetsEpoch += 1;
+  const epoch = listTargetsEpoch;
+  const lossEpoch = audiocapRendererLossEpoch(owner.ref.connectionId);
+
+  const raw = await enumerateAudiocapTargets();
+
+  if (
+    epoch !== listTargetsEpoch ||
+    lossEpoch !== audiocapRendererLossEpoch(owner.ref.connectionId)
+  ) {
+    return EMPTY_TARGET_LIST;
+  }
+  if (!isOwnerPrimaryFrame(event, owner)) return EMPTY_TARGET_LIST;
+  if (!isOwnerForeground(event, owner)) return EMPTY_TARGET_LIST;
+  if (!ownerHoldsLease(owner)) return EMPTY_TARGET_LIST;
+
+  if (!raw.ok) {
+    clearTargetEnumeration();
+    return EMPTY_TARGET_LIST;
+  }
+
+  const minted = new Map<string, MintedAudioTarget>();
+  const targets: AudiocapTargetItem[] = [];
+  for (const entry of raw.entries) {
+    const token = crypto.randomBytes(16).toString('hex');
+    minted.set(token, {
+      clientSerial: entry.clientSerial,
+      label: entry.label,
+      unverifiedIdentity: entry.unverifiedIdentity,
+    });
+    targets.push({
+      token,
+      label: entry.label,
+      unverifiedIdentity: entry.unverifiedIdentity,
+    });
+  }
+
+  activeTargetEnum = {
+    ownerConnectionId: owner.ref.connectionId,
+    ownerGeneration: owner.ref.generation,
+    targets: minted,
+  };
+
+  return {
+    ok: true,
+    truncated: raw.truncated,
+    targets,
+  };
+}
+
 /**
  * The share path's OWN generation mint, monotonic and module-local.
  *
@@ -135,6 +279,66 @@ let shareOperationEpoch = 0;
 function nextShareGeneration(): number {
   shareGeneration += 1;
   return shareGeneration;
+}
+
+async function handleLinuxAudiocapStart(
+  owner: OwnerBinding,
+  event: IpcMainInvokeEvent,
+  sourceId: string,
+  request: unknown
+): Promise<AudiocapStartResult> {
+  const audioTargetToken: unknown = (request as { audioTargetToken?: unknown } | null | undefined)
+    ?.audioTargetToken;
+  if (typeof audioTargetToken !== 'string' || audioTargetToken.length === 0) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  if (!sourceId.startsWith('screen:') && parseWindowSourceId(sourceId) === null) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  const initialTarget = resolveMintedTarget(owner, audioTargetToken);
+  if (initialTarget === null) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+
+  shareOperationEpoch += 1;
+  const operationEpoch = shareOperationEpoch;
+  shareOwner = owner;
+  const lossEpoch = audiocapRendererLossEpoch(owner.ref.connectionId);
+
+  const live = await desktopCapturer.getSources({
+    types: ['window', 'screen'],
+    thumbnailSize: { width: 0, height: 0 },
+    fetchWindowIcons: false,
+  });
+  if (
+    operationEpoch !== shareOperationEpoch ||
+    lossEpoch !== audiocapRendererLossEpoch(owner.ref.connectionId)
+  ) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  if (
+    !isOwnerPrimaryFrame(event, owner) ||
+    !isOwnerForeground(event, owner) ||
+    !ownerHoldsLease(owner)
+  ) {
+    return { ok: false, reason: 'protocol-fault' };
+  }
+  if (!live.some((s) => s.id === sourceId)) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  const verifiedTarget = resolveMintedTarget(owner, audioTargetToken);
+  if (verifiedTarget?.clientSerial !== initialTarget.clientSerial) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+
+  activeShareTarget = {
+    ownerConnectionId: owner.ref.connectionId,
+    ownerGeneration: owner.ref.generation,
+    token: audioTargetToken,
+    target: verifiedTarget,
+  };
+  const generation = nextShareGeneration();
+  return startAudiocapHost(generation, null, owner, verifiedTarget.clientSerial);
 }
 
 /**
@@ -180,7 +384,11 @@ export async function handleAudiocapStart(
     return { ok: false, reason: 'protocol-fault' };
   }
 
-  // FENCE 3. `parseWindowSourceId` is "a handle or nothing" and admits ONLY
+  if (process.platform === 'linux') {
+    return handleLinuxAudiocapStart(owner, event, sourceId, request);
+  }
+
+  // FENCE 3 (Windows/macOS). `parseWindowSourceId` is "a handle or nothing" and admits ONLY
   // `window:` ids, so a `screen:` id is refused here -- which is also the D6
   // main-side fence: a whole-desktop id can never reach a per-process start.
   //
@@ -307,6 +515,7 @@ export function revokeAudiocapShare(): void {
   // for any id, which the empty one is.
   const owner = shareOwner;
   forgetShareOwner();
+  clearTargetEnumeration(true);
   shareOperationEpoch += 1;
   killAudiocapCapture(owner?.ref.connectionId ?? NO_CONNECTION);
 }
@@ -328,10 +537,21 @@ export function registerAudiocapIpc(): void {
   registerIpc('audiocap:start', CHANNEL_CLASSES['audiocap:start'], handleAudiocapStart, {
     refusal,
   });
+  registerIpc(
+    'audiocap:listTargets',
+    CHANNEL_CLASSES['audiocap:listTargets'],
+    handleAudiocapListTargets,
+    {
+      refusal: () => Promise.resolve(EMPTY_TARGET_LIST),
+    }
+  );
   registerIpc('audiocap:stop', CHANNEL_CLASSES['audiocap:stop'], handleAudiocapStop, {
     refusal: () => undefined,
   });
   onGenerationAdvanced((id) => {
+    if (activeTargetEnum?.ownerConnectionId === id || activeShareTarget?.ownerConnectionId === id) {
+      clearTargetEnumeration(true);
+    }
     if (shareOwner?.ref.connectionId !== id) return;
     forgetShareOwner();
     shareOperationEpoch += 1;

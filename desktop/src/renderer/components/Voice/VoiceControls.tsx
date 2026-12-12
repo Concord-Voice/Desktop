@@ -83,7 +83,11 @@ function micActiveLabel(policed: boolean, serverMuted: boolean): string {
  * Takes the VERDICT, not a boolean `capable` (#3198 PR 2): a boolean cannot express the
  * Desktop/App distinction, and "app", never "window", throughout.
  */
-export function screenAudioTitle(verdict: ScreenAudioVerdict, on: boolean): string {
+export function screenAudioTitle(
+  verdict: ScreenAudioVerdict,
+  on: boolean,
+  targetLabel?: string | null
+): string {
   switch (verdict) {
     case 'none':
       // The platform claim ("on Windows or macOS") is DELETED, not patched -- it becomes
@@ -97,12 +101,20 @@ export function screenAudioTitle(verdict: ScreenAudioVerdict, on: boolean): stri
         ? 'Stop sharing desktop sound'
         : 'Share every sound on this computer, not only this screen';
     case 'per-process':
+      if (on && targetLabel) return `Stop sharing app sound (${targetLabel})`;
       return on ? 'Stop sharing app sound' : 'Share only this app\u2019s sound';
     default: {
       const unhandled: never = verdict;
       return unhandled;
     }
   }
+}
+
+function screenAudioActiveLabel(verdict: ScreenAudioVerdict, targetLabel: string | null): string {
+  if (verdict !== 'per-process') return 'Desktop sound';
+  if (!targetLabel) return 'App sound';
+  const shortLabel = targetLabel.length > 18 ? `${targetLabel.slice(0, 17)}\u2026` : targetLabel;
+  return `App: ${shortLabel}`;
 }
 
 function deafenTitle(serverDeafened: boolean, selfDeafened: boolean): string {
@@ -505,6 +517,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
   // during an app-scoped share while `screenAudioTitle`'s `'per-process'` arm stayed dead.
   // The store carries the verdict now; there is nothing left to map.
   const screenAudioVerdict = useVoiceStore((s) => s.screenAudioVerdict);
+  const screenAudioTargetLabel = useVoiceStore((s) => s.screenAudioTargetLabel);
   const audioInterrupt = useScreenAudioInterruptNotice();
   const showVoiceTextChat = useVoiceStore((s) => s.showVoiceTextChat);
   const toggleVoiceTextChat = useVoiceStore((s) => s.toggleVoiceTextChat);
@@ -600,7 +613,12 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
 
   const handleToggleScreenAudio = async () => {
     try {
-      await (await getVoiceService()).setScreenAudioEnabled(!isScreenAudioOn);
+      const svc = await getVoiceService();
+      if (!isScreenAudioOn && svc.needsLinuxAudioTargetSelection?.()) {
+        handleSwitchScreen();
+        return;
+      }
+      await svc.setScreenAudioEnabled(!isScreenAudioOn);
     } catch (err) {
       console.error('Failed to toggle screen audio:', errorMessage(err));
     }
@@ -752,10 +770,14 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
                   isActive={isScreenAudioOn}
                   onClick={handleToggleScreenAudio}
                   locked={!verdictOffersAudio(screenAudioVerdict)}
-                  title={screenAudioTitle(screenAudioVerdict, isScreenAudioOn)}
+                  title={screenAudioTitle(
+                    screenAudioVerdict,
+                    isScreenAudioOn,
+                    screenAudioTargetLabel
+                  )}
                   activeIcon={<Volume2 size={18} />}
                   inactiveIcon={<VolumeX size={18} />}
-                  activeLabel={screenAudioVerdict === 'per-process' ? 'App sound' : 'Desktop sound'}
+                  activeLabel={screenAudioActiveLabel(screenAudioVerdict, screenAudioTargetLabel)}
                   inactiveLabel="Share sound"
                   badge={audioInterrupt.interrupted ? audioInterrupt.message : undefined}
                   describedBy={

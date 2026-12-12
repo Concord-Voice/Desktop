@@ -161,9 +161,9 @@ one:
 macOS type, which is what keeps the whole walk running on the Linux ASAN/UBSAN/TSAN legs through
 the fake HAL in `test/macos_tap_test.cc`.
 
-## The `napi/` seam: `capability` / `start` / `drain` / `stop` / `status` / `resolveWindowOwner` (#3195, #3197, #3198)
+## The `napi/` seam: `capability` / `start` / `drain` / `stop` / `status` / `resolveWindowOwner` / `enumerateTargets` (#3195, #3197, #3198, #202)
 
-The addon's whole JS-facing surface is six functions, documented in full at
+The addon's whole JS-facing surface is seven functions, documented in full at
 `native/concord-audiocap/index.d.ts`:
 
 - **`capability() -> AudioCapCapability`.** The platform/OS-version probe that feeds ADR-0043 D6's
@@ -194,6 +194,11 @@ The addon's whole JS-facing surface is six functions, documented in full at
   returns never crosses back out of that process. Every refusal is `null`, never 0: a numeric
   refusal invites `if (pid)`, and a falsy-check is how a refusal becomes a widened capture (#2161).
   It lives in `napi/window_owner.cc` rather than `rt/` because it runs outside the real-time path.
+- **`enumerateTargets() -> AudioCapEnumResult` (Desktop #202).** On Linux release builds, queries
+  the PipeWire registry for active playback clients and returns at most 64 entries of
+  `{ clientSerial, label, unverifiedIdentity }` with control/BiDi-sanitized labels. Runs ONLY inside
+  `audiocapChild`, never in main. On non-Linux (or synthetic) builds returns
+  `{ ok: false, truncated: false, entries: [] }`.
 - **`status() -> AudioCapStatus`.** A pure, allocation-free read of the producer's counters plus the
   `poisoned` latch — the only way a JS caller can observe that a teardown could not prove
   quiescence. It now has a LIVE reader in addition to the post-mortem one: since #3394 PR 2 the

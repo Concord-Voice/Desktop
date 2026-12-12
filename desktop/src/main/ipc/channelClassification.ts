@@ -73,6 +73,11 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // only through the lease's consent handoff. audiocap:stop stays connection-bound: a
   // hidden owner may still end its own share, and the handler admits the owner alone.
   'audiocap:start': 'app-global-mutate',
+  // Desktop #202 (contract v40): enumerating active Linux PipeWire playback
+  // applications reveals what apps are running on the desktop, so a hidden
+  // connection must not enumerate them — foreground primary + lease holder only,
+  // matching media:getDesktopSources and audiocap:start.
+  'audiocap:listTargets': 'app-global-mutate',
   // #195 (merged from main): only the foreground primary may probe a self-hosted
   // server: the native approval ceremony and the DNS work it starts are process-wide,
   // and a probe of another origin opens and activates that connection.

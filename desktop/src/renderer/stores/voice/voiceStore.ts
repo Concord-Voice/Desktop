@@ -441,6 +441,11 @@ interface VoiceState {
    * screen-audio producer live", this answers "by what path, and if none, why".
    */
   screenAudio: ScreenAudioState;
+  /**
+   * Linux PipeWire only (Desktop #202): sanitized display label of the currently
+   * captured playback application, or `null` when not active. Never persisted.
+   */
+  screenAudioTargetLabel: string | null;
   localIsTesting: boolean;
   dynamicGateStatus: DynamicGateStatus | null;
 
@@ -572,6 +577,7 @@ interface VoiceState {
   setScreenSharing: (sharing: boolean) => void;
   setScreenAudioOn: (on: boolean) => void;
   setScreenAudioVerdict: (verdict: ScreenAudioVerdict) => void;
+  setScreenAudioTargetLabel: (label: string | null) => void;
   setMachineScreenAudioCapable: (capable: boolean | null) => void;
   /**
    * Replace the whole screen-audio state. A REPLACE, not a merge: a merge would let a
@@ -799,6 +805,7 @@ const initialState = {
   screenAudioVerdict: 'none' as ScreenAudioVerdict,
   machineScreenAudioCapable: null as boolean | null,
   screenAudio: { mode: 'off', overrun: 0 } as ScreenAudioState,
+  screenAudioTargetLabel: null as string | null,
   localIsTesting: false,
   dynamicGateStatus: null as DynamicGateStatus | null,
   participants: {} as Record<string, VoiceParticipant>,
@@ -1535,6 +1542,7 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
   setScreenSharing: (isScreenSharing) => set({ isScreenSharing }),
   setScreenAudioOn: (isScreenAudioOn) => set({ isScreenAudioOn }),
   setScreenAudioVerdict: (screenAudioVerdict) => set({ screenAudioVerdict }),
+  setScreenAudioTargetLabel: (screenAudioTargetLabel) => set({ screenAudioTargetLabel }),
   setMachineScreenAudioCapable: (machineScreenAudioCapable) => set({ machineScreenAudioCapable }),
   setScreenAudioState: (screenAudio) => set({ screenAudio }),
   setLocalIsTesting: (localIsTesting) => set({ localIsTesting }),

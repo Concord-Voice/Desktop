@@ -233,6 +233,40 @@
   cursor: pointer;
 }
 
+.screen-picker__audio-target {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.screen-picker__audio-target-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.screen-picker__audio-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.screen-picker__audio-refresh:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.screen-picker__audio-refresh:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .screen-picker__footer {
   display: flex;
   justify-content: flex-end;

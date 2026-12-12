@@ -1508,6 +1508,24 @@ demand. The channel stays `app-global-read` and keeps its low-stakes exception b
 - **Order:** darwin and win32 keep Chromium's order; elsewhere entries sort by vendor, then model,
   unknown vendors last. At most 8 entries, always including the in-use one.
 
+### IPC contract v40 — Linux PipeWire app-audio enumeration and token-bound start (#202)
+
+`IPC_CONTRACT_VERSION` moved 39 → 40. `SPA_MIN_CONTRACT` stays **19**: the renderer feature-detects
+`globalThis.electron?.audiocap?.listTargets`, so shells below 40 keep video-only on Linux.
+
+- **`audiocap:listTargets`** is classified `app-global-mutate` (foreground primary + capture-lease
+  holder only, matching `media:getDesktopSources` and `audiocap:start`). Enumeration runs exclusively
+  inside a dedicated short-lived `audiocapChild` `utilityProcess` (never in main), and main mints
+  opaque 128-bit hex tokens mapped to PipeWire `client.serial` values. The renderer receives only
+  `{ token, label, unverifiedIdentity }` — never PIDs, PipeWire client serials, or node IDs.
+- **`audiocap:start`** accepts an optional `audioTargetToken`. On Linux, `audioTargetToken` is
+  required for both `window:` and `screen:` shares (Linux never falls back to system loopback); main
+  verifies the token belongs to the caller's current connection and generation, re-verifies after
+  `desktopCapturer.getSources`, and passes `targetClientSerial` to `audiocapChild`. Minted tokens
+  are cleared on next enumeration, `revokeAudiocapShare`, and connection generation advance (kept
+  across graceful `audiocap:stop` so mid-share source switch and off/on audio toggle reuse the
+  owner's current token).
+
 ### IPC contract v26 — PiP channel authentication (#3104 D6)
 
 `pip:session` and the `pip:opened` push are the only disclosure paths for the token naming the

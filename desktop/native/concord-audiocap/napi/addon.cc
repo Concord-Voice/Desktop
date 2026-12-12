@@ -1412,6 +1412,63 @@ napi_value ResolveWindowOwner_JS(napi_env env, napi_callback_info info) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// enumerateTargets(): { ok, truncated, entries } — the seventh export
+// (Desktop #202, Linux PipeWire app-audio chooser).
+//
+// Runs ONLY inside the audiocap utilityProcess child (ADR-0043 D5), never in
+// main. On Linux release builds, queries the PipeWire registry via
+// `enumerateLinuxTargets` and returns at most `kMaxEnumEntries` (64) entries
+// carrying `{ clientSerial, label, unverifiedIdentity }`. Labels are already
+// control/BiDi-sanitized and length-bounded in `rt/platform/linux/`.
+// On non-Linux (or synthetic) builds, returns `{ ok: false, truncated: false,
+// entries: [] }`.
+// ---------------------------------------------------------------------------
+
+napi_value EnumerateTargets_JS(napi_env env, napi_callback_info /*info*/) {
+  napi_value result = nullptr;
+  NAPI_CALL(env, napi_create_object(env, &result));
+
+  napi_value entriesArray = nullptr;
+  NAPI_CALL(env, napi_create_array(env, &entriesArray));
+
+  bool ok = false;
+  bool truncated = false;
+
+#if defined(__linux__) && !defined(CONCORD_AUDIOCAP_SYNTHETIC)
+  rt::linux_pw::EnumResult res = {};
+  const bool callOk = rt::linux_pw::enumerateLinuxTargets(&res);
+  ok = callOk && res.ok;
+  truncated = res.truncated;
+
+  if (ok) {
+    const rt::u32 count =
+        (res.count <= rt::linux_pw::kMaxEnumEntries) ? res.count : rt::linux_pw::kMaxEnumEntries;
+    constexpr rt::u64 kMaxSafeInt = 9007199254740991ULL;
+    std::uint32_t outIndex = 0u;
+    for (rt::u32 i = 0u; i < count; ++i) {
+      const rt::linux_pw::EnumTargetEntry& e = res.entries[i];
+      if (e.clientSerial == 0u || e.clientSerial > kMaxSafeInt) { continue; }
+      napi_value item = nullptr;
+      NAPI_CALL(env, napi_create_object(env, &item));
+
+      napi_value serialVal = nullptr;
+      NAPI_CALL(env, napi_create_double(env, static_cast<double>(e.clientSerial), &serialVal));
+      NAPI_CALL(env, napi_set_named_property(env, item, "clientSerial", serialVal));
+      NAPI_CALL(env, setStringProp(env, item, "label", e.label));
+      NAPI_CALL(env, setBoolProp(env, item, "unverifiedIdentity", e.unverifiedIdentity));
+      NAPI_CALL(env, napi_set_element(env, entriesArray, outIndex, item));
+      ++outIndex;
+    }
+  }
+#endif
+
+  NAPI_CALL(env, setBoolProp(env, result, "ok", ok));
+  NAPI_CALL(env, setBoolProp(env, result, "truncated", truncated));
+  NAPI_CALL(env, napi_set_named_property(env, result, "entries", entriesArray));
+  return result;
+}
+
 }  // namespace
 
 NAPI_MODULE_INIT() {
@@ -1421,6 +1478,9 @@ NAPI_MODULE_INIT() {
   if (!exportFunction(env, exports, "stop", Stop_JS)) { return nullptr; }
   if (!exportFunction(env, exports, "status", Status_JS)) { return nullptr; }
   if (!exportFunction(env, exports, "resolveWindowOwner", ResolveWindowOwner_JS)) {
+    return nullptr;
+  }
+  if (!exportFunction(env, exports, "enumerateTargets", EnumerateTargets_JS)) {
     return nullptr;
   }
   return exports;

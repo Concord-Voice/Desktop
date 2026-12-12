@@ -14,10 +14,16 @@
  *
  * Mocking convention follows `tests/unit/main/audiocapHost.test.ts`.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const ORIGINAL_PLATFORM = process.platform;
+function setProcessPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+}
 
 const startAudiocapHost = vi.fn();
 const stopAudiocapHost = vi.fn();
+const enumerateAudiocapTargets = vi.fn();
 /**
  * Mocked although `audiocap.ts` never imports it, so the "graceful, never kill" case can
  * assert its ABSENCE. A spy that the module cannot reach proves the negative it is there
@@ -70,6 +76,7 @@ vi.mock('../../../src/main/audiocapHost', () => ({
   killAudiocapHost: (...a: unknown[]) => killAudiocapHost(...a),
   killAudiocapCapture: (...a: unknown[]) => killAudiocapCapture(...a),
   audiocapRendererLossEpoch: (...a: unknown[]) => audiocapRendererLossEpoch(...a),
+  enumerateAudiocapTargets: (...a: unknown[]) => enumerateAudiocapTargets(...a),
 }));
 
 vi.mock('../../../src/main/captureLease', () => ({
@@ -175,6 +182,9 @@ const trustedEvent = {
 const getRemoteSpaOrigin = () => 'app://concord';
 
 beforeEach(() => {
+  // Pre-existing windowHandle suites test the macOS/Windows path; pin platform
+  // so they are deterministic on Ubuntu Linux CI runners too.
+  setProcessPlatform('darwin');
   vi.clearAllMocks();
   getSources.mockResolvedValue([{ id: 'window:42:0', name: 'Some App' }]);
   startAudiocapHost.mockResolvedValue({ ok: true, generation: 1, perProcessAudio: true });
@@ -182,6 +192,10 @@ beforeEach(() => {
   audiocapRendererLossEpoch.mockReturnValue(0);
   isHolder.mockReset();
   isHolder.mockImplementation(() => true);
+});
+
+afterEach(() => {
+  setProcessPlatform(ORIGINAL_PLATFORM);
 });
 
 describe('audiocap:start — fence 1, the sender frame (A4, spec test 4)', () => {
@@ -508,13 +522,16 @@ describe('audiocap:start — renderer-loss and post-await sender re-check (#3394
 });
 
 describe('registerAudiocapIpc', () => {
-  it('registers exactly the two audiocap channels', async () => {
+  it('registers exactly the three audiocap channels', async () => {
     const { registerAudiocapIpc } = await loadIpc();
     registerAudiocapIpc(getRemoteSpaOrigin, getMainWindow);
-    // EXACTLY, not "at least". A third channel appearing here is a widened renderer→main
-    // surface, which is the thing this assertion exists to make visible in review rather
-    // than a count worth keeping accurate for its own sake.
-    expect(handle.mock.calls.map((c) => c[0])).toEqual(['audiocap:start', 'audiocap:stop']);
+    // EXACTLY, not "at least". Any new channel appearing here is a widened renderer→main
+    // surface, which is the thing this assertion exists to make visible in review.
+    expect(handle.mock.calls.map((c) => c[0])).toEqual([
+      'audiocap:start',
+      'audiocap:listTargets',
+      'audiocap:stop',
+    ]);
   });
 });
 
@@ -1182,5 +1199,174 @@ describe('audiocap #86 owner binding (Task 7B)', () => {
     await call('audiocap:stop')(evOf(A));
     expect(stopAudiocapHost).toHaveBeenCalledTimes(1);
     expect(ipc.audiocapShareOwner()).toBeNull();
+  });
+
+  describe('Linux PipeWire target enumeration and token-bound start (#202, contract v40)', () => {
+    const originalPlatform = process.platform;
+    const setPlatform = (value: NodeJS.Platform) => {
+      Object.defineProperty(process, 'platform', { value, configurable: true });
+    };
+
+    beforeEach(() => {
+      enumerateAudiocapTargets.mockReset();
+    });
+
+    it('mints opaque tokens without exposing clientSerial and accepts screen: or window: start', async () => {
+      setPlatform('linux');
+      try {
+        enumerateAudiocapTargets.mockResolvedValue({
+          kind: 'targets',
+          ok: true,
+          truncated: false,
+          entries: [
+            { clientSerial: 9001, label: 'Firefox', unverifiedIdentity: false },
+            { clientSerial: 9002, label: 'Spotify', unverifiedIdentity: true },
+          ],
+        });
+        getSources.mockResolvedValue([
+          { id: 'screen:0:0', name: 'Entire Screen' },
+          { id: 'window:42:0', name: 'Firefox' },
+        ]);
+        const { A, call } = await boot();
+        holderIs(A.ref);
+
+        const listed = (await call('audiocap:listTargets')(evOf(A))) as {
+          ok: boolean;
+          truncated: boolean;
+          targets: Array<{ token: string; label: string; unverifiedIdentity: boolean }>;
+        };
+        expect(listed.ok).toBe(true);
+        expect(listed.truncated).toBe(false);
+        expect(listed.targets).toHaveLength(2);
+        expect(listed.targets[0].label).toBe('Firefox');
+        expect(listed.targets[0].token).toMatch(/^[a-f0-9]{32}$/);
+        // Renderer must never receive clientSerial
+        expect(listed.targets[0]).not.toHaveProperty('clientSerial');
+
+        // Start with screen: source + minted token resolves to exact clientSerial 9001
+        const res = await call('audiocap:start')(evOf(A), {
+          sourceId: 'screen:0:0',
+          audioTargetToken: listed.targets[0].token,
+        });
+        expect(res).toMatchObject({ ok: true });
+        expect(startAudiocapHost).toHaveBeenCalledWith(
+          1,
+          null,
+          expect.objectContaining({ kind: 'audiocap' }),
+          9001
+        );
+      } finally {
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it('refuses Linux start when audioTargetToken is missing, forged, or belongs to another connection', async () => {
+      setPlatform('linux');
+      try {
+        enumerateAudiocapTargets.mockResolvedValue({
+          kind: 'targets',
+          ok: true,
+          truncated: false,
+          entries: [{ clientSerial: 77, label: 'mpv', unverifiedIdentity: false }],
+        });
+        getSources.mockResolvedValue([{ id: 'screen:0:0', name: 'Entire Screen' }]);
+        const { reg, A, B, call } = await boot();
+        holderIs(A.ref);
+
+        // Missing token -> refused
+        expect(await call('audiocap:start')(evOf(A), { sourceId: 'screen:0:0' })).toEqual({
+          ok: false,
+          reason: 'target-unresolved',
+        });
+
+        // Forged token -> refused
+        const listed = (await call('audiocap:listTargets')(evOf(A))) as {
+          targets: Array<{ token: string }>;
+        };
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'screen:0:0',
+            audioTargetToken: 'deadbeef'.repeat(4),
+          })
+        ).toEqual({ ok: false, reason: 'target-unresolved' });
+
+        // Connection B trying to reuse A's minted token -> refused
+        holderIs(B.ref);
+        reg.setForeground(B.record.connectionId);
+        expect(
+          await call('audiocap:start')(evOf(B), {
+            sourceId: 'screen:0:0',
+            audioTargetToken: listed.targets[0].token,
+          })
+        ).toEqual({ ok: false, reason: 'target-unresolved' });
+
+        expect(startAudiocapHost).not.toHaveBeenCalled();
+      } finally {
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it('preserves minted tokens across graceful stop for mid-share switch/re-enable, and clears on revoke', async () => {
+      setPlatform('linux');
+      try {
+        enumerateAudiocapTargets.mockResolvedValue({
+          kind: 'targets',
+          ok: true,
+          truncated: false,
+          entries: [{ clientSerial: 88, label: 'VLC', unverifiedIdentity: false }],
+        });
+        getSources.mockResolvedValue([{ id: 'window:42:0', name: 'VLC' }]);
+        const { ipc, A, call } = await boot();
+        holderIs(A.ref);
+
+        const listed = (await call('audiocap:listTargets')(evOf(A))) as {
+          targets: Array<{ token: string }>;
+        };
+        const token = listed.targets[0].token;
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toMatchObject({ ok: true });
+
+        // Graceful stop (used by switchScreenSource and mid-share toggle off->on)
+        // keeps the owner's token table valid for the same connection/generation.
+        await call('audiocap:stop')(evOf(A));
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toMatchObject({ ok: true });
+
+        // Re-enumerating (e.g. reopening and cancelling the picker) preserves the
+        // live share's active token so subsequent off->on toggles still succeed.
+        enumerateAudiocapTargets.mockResolvedValue({
+          kind: 'targets',
+          ok: true,
+          truncated: false,
+          entries: [{ clientSerial: 99, label: 'OtherApp', unverifiedIdentity: false }],
+        });
+        await call('audiocap:listTargets')(evOf(A));
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toMatchObject({ ok: true });
+
+        // Revoking the share clears minted tokens so stale tokens cannot be replayed.
+        ipc.revokeAudiocapShare();
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toEqual({ ok: false, reason: 'target-unresolved' });
+      } finally {
+        setPlatform(originalPlatform);
+      }
+    });
   });
 });

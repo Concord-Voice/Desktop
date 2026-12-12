@@ -56,16 +56,22 @@ describe('canCarryScreenAudio', () => {
   it.each([
     ['screen:0:0', 'darwin', true, 'system-loopback'],
     ['screen:0:0', 'win32', false, 'system-loopback'],
-    ['screen:0:0', 'linux', true, 'none'],
+    ['screen:0:0', 'linux', true, 'per-process'],
+    ['screen:0:0', 'linux', false, 'none'],
+    ['screen:0:0', 'linux', null, 'none'],
+    ['screen:0:0', 'linux', undefined, 'none'],
     ['window:12:0', 'darwin', true, 'per-process'],
     ['window:12:0', 'win32', true, 'per-process'],
     ['window:12:0', 'darwin', false, 'none'],
     ['window:12:0', 'darwin', null, 'none'],
     ['window:12:0', 'darwin', undefined, 'none'],
-    ['window:12:0', 'linux', true, 'none'],
+    ['window:12:0', 'linux', true, 'per-process'],
+    ['window:12:0', 'linux', false, 'none'],
+    ['window:12:0', 'linux', null, 'none'],
     ['window:0:0', 'darwin', true, 'none'],
     ['window:007:0', 'darwin', true, 'none'],
     ['nonsense', 'darwin', true, 'none'],
+    ['nonsense', 'linux', true, 'none'],
     ['', 'darwin', true, 'none'],
     ['screen:0:0', 'freebsd', true, 'system-loopback'],
     ['window:12:0', 'freebsd', true, 'per-process'],
@@ -116,7 +122,7 @@ describe('canCarryScreenAudio', () => {
   //    passes -- coverage-shaped and pinning nothing. The divergence count below is the
   //    floor: it asserts the parameter is not merely accepted but READ, and pins exactly
   //    which inputs may move (`window:` ids, non-Linux platform, `machine === true`).
-  it('changes no verdict except window ids gaining per-process', () => {
+  it('changes no verdict except eligible ids gaining per-process (and Linux never gains system-loopback)', () => {
     const ids = [
       'screen:0:0',
       'screen:1:2',
@@ -134,9 +140,14 @@ describe('canCarryScreenAudio', () => {
         const base = canCarryScreenAudio(id, platform);
         for (const machine of [undefined, null, false, true] as const) {
           const withMachine = canCarryScreenAudio(id, platform, machine);
+          if (platform === 'linux') {
+            expect(withMachine).not.toBe('system-loopback');
+          }
           if (withMachine === base) continue;
           divergences += 1;
-          expect(id.startsWith('window:')).toBe(true);
+          expect(
+            id.startsWith('window:') || (platform === 'linux' && id.startsWith('screen:'))
+          ).toBe(true);
           expect(base).toBe('none');
           expect(withMachine).toBe('per-process');
           expect(machine).toBe(true);
@@ -144,12 +155,11 @@ describe('canCarryScreenAudio', () => {
       }
     }
 
-    // THE FLOOR. Without it the loop is vacuous against a mutant that ignores the third
-    // parameter (0 assertions, green). The expected set is exactly: each `window:` id, on
-    // each non-Linux platform, with `machine === true` -- one divergence apiece.
+    // Expected divergences: each `window:` id on all platforms (including linux) + each
+    // `screen:` id on linux, with `machine === true`.
     const windowIds = ids.filter((id) => id.startsWith('window:'));
-    const nonLinuxPlatforms = platforms.filter((p) => p !== 'linux');
-    expect(divergences).toBe(windowIds.length * nonLinuxPlatforms.length);
+    const screenIds = ids.filter((id) => id.startsWith('screen:'));
+    expect(divergences).toBe(windowIds.length * platforms.length + screenIds.length);
     expect(divergences).toBeGreaterThan(0);
   });
 });

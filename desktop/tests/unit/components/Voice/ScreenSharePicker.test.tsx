@@ -1353,4 +1353,87 @@ describe('ScreenSharePicker', () => {
       expect(mockOnCancel).toHaveBeenCalled();
     });
   });
+
+  describe('Linux PipeWire app-audio chooser (#202)', () => {
+    it('requires an explicit app selection on Linux when Stream Audio is on and passes token + label', async () => {
+      const listTargets = vi.fn().mockResolvedValue({
+        ok: true,
+        truncated: false,
+        targets: [
+          { token: 'tok-firefox', label: 'Firefox', unverifiedIdentity: false },
+          { token: 'tok-spotify', label: 'Spotify', unverifiedIdentity: true },
+        ],
+      });
+      useVoiceStore.setState({ machineScreenAudioCapable: true });
+      useVideoSettingsStore.setState({ screenStreamAudio: true });
+      (globalThis as Record<string, unknown>).electron = {
+        getDesktopSources: vi.fn().mockResolvedValue(mockSources),
+        getPlatform: vi.fn().mockResolvedValue('linux'),
+        audiocap: { listTargets },
+      };
+
+      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+
+      // Select Entire Screen — Linux offers per-process app-audio chooser (never system loopback)
+      fireEvent.click(screen.getByText('Entire Screen'));
+
+      await waitFor(() => expect(listTargets).toHaveBeenCalledTimes(1));
+      const select = (await screen.findByLabelText('Audio app to share')) as HTMLSelectElement;
+      const shareBtn = screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement;
+
+      // Share button is disabled until an app is explicitly selected
+      expect(shareBtn.disabled).toBe(true);
+      expect(screen.getByText(/This may differ from what you’re sharing/i)).toBeInTheDocument();
+
+      // Select Firefox
+      fireEvent.change(select, { target: { value: 'tok-firefox' } });
+      expect(shareBtn.disabled).toBe(false);
+
+      fireEvent.click(shareBtn);
+      expect(mockOnSelect).toHaveBeenCalledWith(
+        'screen:0',
+        expect.objectContaining({
+          streamAudio: true,
+          audioTargetToken: 'tok-firefox',
+          audioTargetLabel: 'Firefox',
+        })
+      );
+    });
+
+    it('shows explicit empty state and supports refresh when no apps are playing audio on Linux', async () => {
+      const listTargets = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, truncated: false, targets: [] })
+        .mockResolvedValueOnce({
+          ok: true,
+          truncated: false,
+          targets: [{ token: 'tok-mpv', label: 'mpv', unverifiedIdentity: false }],
+        });
+      useVoiceStore.setState({ machineScreenAudioCapable: true });
+      useVideoSettingsStore.setState({ screenStreamAudio: true });
+      (globalThis as Record<string, unknown>).electron = {
+        getDesktopSources: vi.fn().mockResolvedValue(mockSources),
+        getPlatform: vi.fn().mockResolvedValue('linux'),
+        audiocap: { listTargets },
+      };
+
+      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Entire Screen'));
+
+      await waitFor(() =>
+        expect(screen.getByText(/No apps are currently playing audio/i)).toBeInTheDocument()
+      );
+      expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(
+        true
+      );
+
+      // Click refresh and confirm new target populates
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh audio apps' }));
+      await waitFor(() => expect(listTargets).toHaveBeenCalledTimes(2));
+      const select = screen.getByLabelText('Audio app to share') as HTMLSelectElement;
+      expect(Array.from(select.options).some((o) => o.value === 'tok-mpv')).toBe(true);
+    });
+  });
 });

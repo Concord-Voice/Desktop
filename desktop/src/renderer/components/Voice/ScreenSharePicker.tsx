@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useId, useRef } from 'react';
-import { Monitor, X, Volume2, VolumeX } from 'lucide-react';
+import { Monitor, X, Volume2, VolumeX, RefreshCw } from 'lucide-react';
+import type { AudiocapTargetItem } from '../../../shared/audiocapProtocol';
 import {
   useVideoSettingsStore,
   type ScreenContentType,
@@ -121,6 +122,11 @@ export function audioToggleHint(
         ? 'Sharing all computer sound, not just this screen.'
         : 'Turning this on shares all computer sound, not just this screen.';
     case 'per-process':
+      if (platform === 'linux') {
+        return on
+          ? 'Sharing only the selected app\u2019s sound. This may differ from what you\u2019re sharing.'
+          : 'Turning this on shares a chosen app\u2019s sound. This may differ from what you\u2019re sharing.';
+      }
       return on
         ? 'Sharing only this app\u2019s sound.'
         : 'Turning this on shares only this app\u2019s sound.';
@@ -224,6 +230,67 @@ const SourcePanel: React.FC<{
     />
   );
 };
+
+function linuxAudioTargetStatusText(
+  loading: boolean,
+  targetCount: number,
+  needsTarget: boolean
+): string {
+  if (!loading && targetCount === 0) {
+    return 'No apps are currently playing audio. Start playback in the app you want to share and refresh.';
+  }
+  if (needsTarget) {
+    return 'Select an app to share its sound, or turn Stream Audio off.';
+  }
+  return '';
+}
+
+const LinuxAudioTargetChooser: React.FC<{
+  targets: AudiocapTargetItem[];
+  loading: boolean;
+  selectedToken: string;
+  needsTarget: boolean;
+  onSelectToken: (token: string) => void;
+  onRefresh: () => void;
+}> = ({ targets, loading, selectedToken, needsTarget, onSelectToken, onRefresh }) => (
+  <div className="screen-picker__audio-target">
+    <div className="screen-picker__quality-row">
+      <label htmlFor="screen-audio-target" className="screen-picker__quality-label">
+        Audio App
+      </label>
+      <div className="screen-picker__audio-target-controls">
+        <select
+          id="screen-audio-target"
+          className="screen-picker__quality-select"
+          aria-label="Audio app to share"
+          aria-describedby="screen-audio-target-status"
+          value={selectedToken}
+          disabled={loading || targets.length === 0}
+          onChange={(e) => onSelectToken(e.target.value)}
+        >
+          <option value="">{loading ? 'Loading apps...' : 'Choose an app...'}</option>
+          {targets.map((target) => (
+            <option key={target.token} value={target.token}>
+              {target.unverifiedIdentity ? `${target.label} (unverified identity)` : target.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="screen-picker__audio-refresh"
+          aria-label="Refresh audio apps"
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <RefreshCw size={14} />
+        </button>
+      </div>
+    </div>
+    <p id="screen-audio-target-status" className="screen-picker__audio-hint">
+      {linuxAudioTargetStatusText(loading, targets.length, needsTarget)}
+    </p>
+  </div>
+);
 
 interface ScreenSharePickerProps {
   onSelect: (sourceId: string, options: ScreenShareOptions) => void;
@@ -433,6 +500,48 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   const verdict = canCarryScreenAudio(selected, platform, machineCapable);
   const audioCapable = verdictOffersAudio(verdict);
 
+  // Linux PipeWire explicit app-audio chooser (Desktop #202, IPC contract v40).
+  // Shown only when platform === 'linux', verdict === 'per-process', and Stream Audio is ON.
+  const showLinuxAudioChooser = platform === 'linux' && verdict === 'per-process' && streamAudio;
+  const [audioTargets, setAudioTargets] = useState<AudiocapTargetItem[]>([]);
+  const [audioTargetsLoading, setAudioTargetsLoading] = useState(false);
+  const [selectedAudioTargetToken, setSelectedAudioTargetToken] = useState<string>('');
+
+  const refreshAudioTargets = useCallback(async () => {
+    const listTargets = globalThis.electron?.audiocap?.listTargets;
+    if (typeof listTargets !== 'function') {
+      setAudioTargets([]);
+      setSelectedAudioTargetToken('');
+      return;
+    }
+    setAudioTargetsLoading(true);
+    try {
+      const res = await listTargets();
+      const next = res?.ok && Array.isArray(res.targets) ? res.targets : [];
+      setAudioTargets(next);
+      setSelectedAudioTargetToken((prev) => (next.some((t) => t.token === prev) ? prev : ''));
+    } catch {
+      setAudioTargets([]);
+      setSelectedAudioTargetToken('');
+    } finally {
+      setAudioTargetsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showLinuxAudioChooser) return;
+    void refreshAudioTargets();
+  }, [showLinuxAudioChooser, refreshAudioTargets]);
+
+  const selectedAudioTarget = useMemo(
+    () => audioTargets.find((t) => t.token === selectedAudioTargetToken) ?? null,
+    [audioTargets, selectedAudioTargetToken]
+  );
+  // On Linux, never allow sharing audio without an explicit application selection,
+  // and block confirmation while a target refresh is in flight (which replaces the token table).
+  const linuxNeedsAudioTarget =
+    showLinuxAudioChooser && (audioTargetsLoading || selectedAudioTarget === null);
+
   // ── #2163: tier the per-share picker to the stream entitlement ──────────
   // The produce boundary clamps screen capture to the entitlement's tiered
   // pixel-rate; without mirroring that here the picker would offer an fps the
@@ -600,7 +709,7 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   };
 
   const handleConfirm = () => {
-    if (!selected) return;
+    if (!selected || linuxNeedsAudioTarget) return;
     // Gated on the TARGET KIND, not just the toggle: a window/app target cannot carry
     // scoped audio (#2161, ADR-0043). captureScreenElectron enforces this too, but
     // sending `true` here would make the picker's own stated intent wrong.
@@ -613,6 +722,12 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
       frameRate: effectiveFrameRate,
       contentType,
       streamAudio: audioCapable && streamAudio,
+      ...(showLinuxAudioChooser && selectedAudioTarget
+        ? {
+            audioTargetToken: selectedAudioTarget.token,
+            audioTargetLabel: selectedAudioTarget.label,
+          }
+        : {}),
     });
   };
 
@@ -736,6 +851,16 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
           <p id="screen-audio-hint" className="screen-picker__audio-hint">
             {audioToggleHint(selected, verdict, platform, audioCapable && streamAudio)}
           </p>
+          {showLinuxAudioChooser && (
+            <LinuxAudioTargetChooser
+              targets={audioTargets}
+              loading={audioTargetsLoading}
+              selectedToken={selectedAudioTargetToken}
+              needsTarget={linuxNeedsAudioTarget}
+              onSelectToken={setSelectedAudioTargetToken}
+              onRefresh={() => void refreshAudioTargets()}
+            />
+          )}
           <div className="screen-picker__quality-row">
             <label htmlFor="screen-resolution" className="screen-picker__quality-label">
               Resolution
@@ -794,7 +919,7 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
           <button
             className="screen-picker__btn screen-picker__btn--confirm"
             onClick={handleConfirm}
-            disabled={!selected}
+            disabled={!selected || linuxNeedsAudioTarget}
           >
             Share
           </button>

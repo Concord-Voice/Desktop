@@ -2,8 +2,8 @@
  * concord-audiocap — per-process screen-share audio capture.
  * See internal-reference
  *
- * SURFACE: six functions — `capability`, `start`, `drain`, `stop`, `status`,
- * `resolveWindowOwner`.
+ * SURFACE: seven functions — `capability`, `start`, `drain`, `stop`, `status`,
+ * `resolveWindowOwner`, `enumerateTargets`.
  *
  * `AudioCapStartFailure` is a CLOSED union that ships whole in PR 1, including
  * members only a PR-2 real backend can produce (see the member-by-member notes
@@ -96,6 +96,13 @@ export interface AudioCapStartOptions {
    * tree on a truthy coercion is the permissive reading of an ambiguous request.
    */
   allowDescendants?: boolean;
+
+  /**
+   * OPTIONAL (Linux PipeWire only, Desktop #202). Positive safe integer naming a
+   * PipeWire `client.serial` returned by `enumerateTargets()`. Mutually exclusive
+   * with `targetPids` and `allowDescendants`; supplying both is `BadOptions`.
+   */
+  targetClientSerial?: number;
 }
 
 /**
@@ -352,3 +359,28 @@ export function status(): AudioCapStatus;
  * exactly how a refusal becomes a widened capture (#2161).
  */
 export function resolveWindowOwner(handle: number): number | null;
+
+/** One PipeWire playback application entry returned by `enumerateTargets()`. */
+export interface AudioCapEnumEntry {
+  /** Positive safe integer (`PW_KEY_OBJECT_SERIAL` of the PipeWire client). */
+  clientSerial: number;
+  /** Sanitized, bounded display label (<= 128 UTF-8 bytes, no controls or BiDi). */
+  label: string;
+  /** True when PipeWire identity is unverified (e.g. `pipewire-pulse` or Flatpak). */
+  unverifiedIdentity: boolean;
+}
+
+/** Result of `enumerateTargets()` (Desktop #202). */
+export interface AudioCapEnumResult {
+  ok: boolean;
+  truncated: boolean;
+  entries: AudioCapEnumEntry[];
+}
+
+/**
+ * Enumerates currently active PipeWire playback clients eligible for per-app
+ * audio capture on Linux (Desktop #202). Called ONLY inside `audiocapChild`,
+ * never in main. On non-Linux builds returns `{ ok: false, truncated: false,
+ * entries: [] }`.
+ */
+export function enumerateTargets(): AudioCapEnumResult;

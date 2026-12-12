@@ -100,6 +100,15 @@ export const DIAGNOSTIC_MAX_CHARS = 64;
 /** Cap applied to a `fault` message at the sink, which truncates rather than rejects. */
 export const FAULT_MESSAGE_MAX_CHARS = 200;
 
+/** Bound on Linux PipeWire enumeration entries (mirrors rt/platform/linux/pw_api.h). */
+export const ENUM_TARGETS_MAX = 64;
+
+/** Cap on sanitized PipeWire application display labels. */
+export const TARGET_LABEL_MAX_CHARS = 128;
+
+/** Ceiling on a one-shot enumeration child round-trip (fork -> hello -> targets). */
+export const ENUMERATE_TIMEOUT_MS = 5000;
+
 /**
  * Wire-format version in the header's second byte. Distinct from
  * `AUDIOCAP_PROTOCOL`, which versions the control channel, even though both
@@ -266,18 +275,58 @@ export interface AudiocapStart {
   creditBound: typeof CREDIT_BOUND;
   ringSlots: typeof RING_SLOTS;
   /**
-   * The `HWND` / `CGWindowID` main parsed and confirmed live. A HANDLE, NOT A
-   * PID: main never resolves one (ADR-0043 D5, invariant I-PID). The child
-   * resolves it with `resolveWindowOwner` and never sends the result back.
-   *
-   * Not a literal type -- unlike the geometry above, this is a REQUEST rather
-   * than a mirror of a compiled constant.
+   * The `HWND` / `CGWindowID` main parsed and confirmed live (Windows/macOS).
+   * A HANDLE, NOT A PID: main never resolves one (ADR-0043 D5, invariant I-PID).
+   * Mutually exclusive with `targetClientSerial`.
    */
-  windowHandle: number;
+  windowHandle?: number;
+  /**
+   * The PipeWire `client.serial` main resolved from a minted opaque token
+   * (Linux, Desktop #202). Positive safe integer, mutually exclusive with
+   * `windowHandle`. Never exposed to the renderer.
+   */
+  targetClientSerial?: number;
 }
 
 export interface AudiocapStop {
   kind: 'stop';
+}
+
+/** Main -> child request to enumerate active Linux PipeWire playback clients (#202). */
+export interface AudiocapEnumerate {
+  kind: 'enumerate';
+}
+
+/** Child -> main raw enumeration entry. Main mints opaque tokens before replying to renderer. */
+export interface AudiocapTargetEntry {
+  clientSerial: number;
+  label: string;
+  unverifiedIdentity: boolean;
+}
+
+/** Child -> main reply to `enumerate` (#202). */
+export interface AudiocapTargets {
+  kind: 'targets';
+  ok: boolean;
+  truncated: boolean;
+  entries: AudiocapTargetEntry[];
+}
+
+/**
+ * Renderer-facing target entry (#202). Carries ONLY an opaque main-minted token
+ * and sanitized display label — never a PipeWire `clientSerial`, PID, or node ID.
+ */
+export interface AudiocapTargetItem {
+  token: string;
+  label: string;
+  unverifiedIdentity: boolean;
+}
+
+/** Renderer-facing reply from `audiocap:listTargets` (IPC contract v40). */
+export interface AudiocapTargetListResult {
+  ok: boolean;
+  truncated: boolean;
+  targets: AudiocapTargetItem[];
 }
 
 /**
@@ -286,7 +335,13 @@ export interface AudiocapStop {
  * that matches none of these means kill the child.
  */
 export type AudiocapControlMessage =
-  AudiocapHello | AudiocapFault | AudiocapStarted | AudiocapStart | AudiocapStop;
+  | AudiocapHello
+  | AudiocapFault
+  | AudiocapStarted
+  | AudiocapStart
+  | AudiocapStop
+  | AudiocapEnumerate
+  | AudiocapTargets;
 
 /**
  * A live capture ended involuntarily (#3394 PR 2). MAIN -> RENDERER, and NOT a member of
@@ -377,6 +432,30 @@ export function isAudiocapFault(v: unknown): v is AudiocapFault {
 
 export function isAudiocapStarted(v: unknown): v is AudiocapStarted {
   return isRecord(v) && v.kind === 'started';
+}
+
+function isAudiocapTargetEntry(v: unknown): v is AudiocapTargetEntry {
+  return (
+    isRecord(v) &&
+    typeof v.clientSerial === 'number' &&
+    Number.isSafeInteger(v.clientSerial) &&
+    v.clientSerial > 0 &&
+    typeof v.label === 'string' &&
+    v.label.length <= TARGET_LABEL_MAX_CHARS &&
+    typeof v.unverifiedIdentity === 'boolean'
+  );
+}
+
+export function isAudiocapTargets(v: unknown): v is AudiocapTargets {
+  return (
+    isRecord(v) &&
+    v.kind === 'targets' &&
+    typeof v.ok === 'boolean' &&
+    typeof v.truncated === 'boolean' &&
+    Array.isArray(v.entries) &&
+    v.entries.length <= ENUM_TARGETS_MAX &&
+    v.entries.every(isAudiocapTargetEntry)
+  );
 }
 
 /**
@@ -487,4 +566,32 @@ export function encodeQuantumHeader(into: ArrayBuffer, h: QuantumHeader): void {
 export function sanitizeDiagnostic(s: string, max: number): string {
   const limit = Math.max(0, Math.trunc(max));
   return s.replace(DIAGNOSTIC_STRIP, '').slice(0, limit);
+}
+
+function isForbiddenLabelCodePoint(cp: number): boolean {
+  if (cp < 0x20 || cp === 0x7f) return true; // ASCII controls
+  if (cp >= 0x80 && cp <= 0x9f) return true; // C1 controls
+  if (cp === 0x061c || cp === 0x200e || cp === 0x200f) return true; // BiDi marks
+  if (cp >= 0x202a && cp <= 0x202e) return true; // BiDi embeddings/overrides
+  if (cp >= 0x2066 && cp <= 0x2069) return true; // BiDi isolates
+  return false;
+}
+
+/**
+ * Strips ASCII/C1 control characters and Unicode BiDi override/isolate marks
+ * from an untrusted PipeWire application label, trims whitespace, and caps at
+ * `max` UTF-16 code units. Mirrors `rt::linux_pw::sanitizeLabel` as defense in
+ * depth across the child -> main -> renderer boundary (#202).
+ */
+export function sanitizeTargetLabel(s: string, max: number = TARGET_LABEL_MAX_CHARS): string {
+  const limit = Math.max(0, Math.trunc(max));
+  if (limit === 0) return '';
+  let out = '';
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || isForbiddenLabelCodePoint(cp)) continue;
+    if (out.length + ch.length > limit) break;
+    out += ch;
+  }
+  return out.trim();
 }

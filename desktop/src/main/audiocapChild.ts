@@ -115,18 +115,23 @@ import {
   CHANNELS,
   CREDIT_BOUND,
   DIAGNOSTIC_MAX_CHARS,
+  ENUM_TARGETS_MAX,
   FAULT_MESSAGE_MAX_CHARS,
   FRAME_COUNT,
   QUANTUM_BYTES,
   QUANTUM_MS,
   RING_SLOTS,
   SAMPLE_RATE,
+  TARGET_LABEL_MAX_CHARS,
   sanitizeDiagnostic,
+  sanitizeTargetLabel,
   type AudiocapCapability,
   type AudiocapFault,
   type AudiocapFaultStage,
   type AudiocapHello,
   type AudiocapStarted,
+  type AudiocapTargetEntry,
+  type AudiocapTargets,
 } from '../shared/audiocapProtocol';
 
 // C1. ADR-0043 D5. A memory-safety bug in rt/ must not own the process holding
@@ -193,6 +198,12 @@ interface AudiocapAddon {
    * misdescribe the native contract.
    */
   resolveWindowOwner: (handle: number) => unknown;
+  /**
+   * The seventh export (Desktop #202). Enumerates active Linux PipeWire playback
+   * clients inside this utilityProcess child. Optional on the interface so older
+   * test doubles that only mock the original six exports remain valid.
+   */
+  enumerateTargets?: () => unknown;
 }
 
 /**
@@ -201,42 +212,33 @@ interface AudiocapAddon {
  * `audiocapProtocol.ts` publishes. The addon compares each one for exact
  * equality against the constants compiled into `rt/quantum_header.h`.
  */
-interface AddonStartOptions {
+interface AddonStartGeometry {
   quantumMs: typeof QUANTUM_MS;
   sampleRate: typeof SAMPLE_RATE;
   channels: typeof CHANNELS;
   frameCount: typeof FRAME_COUNT;
   ringSlots: typeof RING_SLOTS;
-  /**
-   * REQUIRED HERE, though `index.d.ts` declares it optional — this child never
-   * starts a capture without a target, so "forgot the target" is a compile error
-   * rather than a start the addon refuses with `NoTarget` (or, on a future
-   * backend, one that captures more than it was asked to).
-   */
-  targetPids: number[];
-  /**
-   * THE REQUIRED LITERAL `true`, not `boolean` and not optional (#3394 PR 2,
-   * design spec §3 and §4.1; ADR-0043 § As-built addendum — #3394 PR 2). A
-   * window's audio is usually rendered by a helper process the window's owner
-   * launched, not by the owner itself, so an owner-only tap is a share that goes
-   * live SILENT with no error. The target is therefore the owner's process tree:
-   * this child passes exactly ONE root PID, and the addon expands it natively —
-   * so no expanded PID ever exists outside the addon (I-PID) — and refuses a
-   * second root with `BadOptions`.
-   *
-   * The literal type is the mechanism: a forgotten flag is a compile error rather
-   * than a silent owner-only tap, and `false` cannot be written here at all. What
-   * the tree contains — descendants only, never the host's own subtree, a cap that
-   * refuses rather than subsets, and no launchd-parented XPC helper, which is not a
-   * descendant — is native policy in `rt/process_tree.h`, not a decision this file
-   * makes.
-   *
-   * This REVERSES the #3198 PR 2 position that the option stay deliberately
-   * absent pending "its own decision with its own review" — spec §3 is that
-   * decision.
-   */
-  allowDescendants: true;
 }
+
+type AddonStartOptions =
+  | (AddonStartGeometry & {
+      /**
+       * REQUIRED ON WINDOWS/macOS, though `index.d.ts` declares it optional — this
+       * child never starts a capture without a target.
+       */
+      targetPids: number[];
+      /**
+       * THE REQUIRED LITERAL `true`, not `boolean` and not optional (#3394 PR 2).
+       */
+      allowDescendants: true;
+    })
+  | (AddonStartGeometry & {
+      /**
+       * Linux PipeWire `client.serial` target (Desktop #202). Mutually exclusive
+       * with `targetPids` / `allowDescendants`.
+       */
+      targetClientSerial: number;
+    });
 
 /**
  * The PCM port, structurally.
@@ -725,6 +727,47 @@ function resolveTargetPid(addon: AudiocapAddon, windowHandle: unknown): number |
  *   none. A missing port is a fault, not a degraded start: there is nowhere to send
  *   audio, and starting the tap anyway would open a capture nothing drains.
  */
+function buildStartOptions(
+  addon: AudiocapAddon,
+  message: Record<string, unknown>
+): AddonStartOptions | null {
+  if (message.targetClientSerial !== undefined) {
+    if (
+      message.windowHandle !== undefined ||
+      typeof message.targetClientSerial !== 'number' ||
+      !Number.isSafeInteger(message.targetClientSerial) ||
+      message.targetClientSerial <= 0
+    ) {
+      postFault('target', 'client serial target is invalid');
+      return null;
+    }
+    return {
+      quantumMs: QUANTUM_MS,
+      sampleRate: SAMPLE_RATE,
+      channels: CHANNELS,
+      frameCount: FRAME_COUNT,
+      ringSlots: RING_SLOTS,
+      targetClientSerial: message.targetClientSerial,
+    };
+  }
+  const pid = resolveTargetPid(addon, message.windowHandle);
+  if (pid === null) {
+    postFault('target', 'window handle did not resolve to a live owner');
+    return null;
+  }
+  return {
+    quantumMs: QUANTUM_MS,
+    sampleRate: SAMPLE_RATE,
+    channels: CHANNELS,
+    frameCount: FRAME_COUNT,
+    ringSlots: RING_SLOTS,
+    // ONE root, and the addon expands it to the owner's process tree natively
+    // (see `AddonStartOptions.allowDescendants`). No descendant PID exists here.
+    targetPids: [pid],
+    allowDescendants: true,
+  };
+}
+
 function handleStart(
   addon: AudiocapAddon,
   message: Record<string, unknown>,
@@ -744,18 +787,11 @@ function handleStart(
   }
 
   // RESOLVE HERE, IN THIS PROCESS, AND NOWHERE ELSE (ADR-0043 D5, invariant
-  // I-PID). Main holds the handle; this is the only process that ever learns a
-  // PID, and the PID is never sent back, logged or counted.
-  //
-  // BEFORE the addon is asked to capture and before this child takes ownership
-  // of anything — no port listener, no `pcmPort`, no `capturing` — so
-  // `fault{stage:'target'}` means NOTHING WAS EVER TAPPED and the refusal needs
-  // no unwind. That is precisely why it is not stage 'start'.
-  const pid = resolveTargetPid(addon, message.windowHandle);
-  if (pid === null) {
-    postFault('target', 'window handle did not resolve to a live owner');
-    return;
-  }
+  // I-PID). On Windows/macOS, main holds the handle and this is the only process
+  // that ever learns a PID. On Linux (Desktop #202), main resolves an opaque
+  // renderer token to a PipeWire `client.serial` and sends `targetClientSerial`.
+  const startOptions = buildStartOptions(addon, message);
+  if (startOptions === null) return;
 
   if (
     !listenOnPort(port, (data) => {
@@ -775,38 +811,13 @@ function handleStart(
   protocolViolations = 0;
 
   // ARMED BEFORE THE CALL, NEVER AFTER, and the ordering is the whole point.
-  // `addon.start()` can fail two ways that both leave a capture possibly LIVE: it
-  // can throw out of the N-API seam after the native side armed itself, and it
-  // can return `ok:false` from a backend that acquired an OS artefact before the
-  // step that failed (napi/addon.cc tears itself down through its own five steps
-  // for exactly that reason). Set after the call, `capturing` was still false on
-  // both of those paths — so `handleStop`'s `if (!capturing) return;` REFUSED to
-  // stop them. Main asks for teardown, this child does nothing, and the tap
-  // outlives the share: the privacy invariant #3197 exists for, inverted by where
-  // one line sits.
-  //
-  // Arming early costs at most one idempotent no-op: `stop()` is documented
-  // idempotent and the native `stopCapture()` handles the never-armed case.
   capturing = true;
 
   let result: unknown;
   try {
-    result = addon.start(
-      {
-        quantumMs: QUANTUM_MS,
-        sampleRate: SAMPLE_RATE,
-        channels: CHANNELS,
-        frameCount: FRAME_COUNT,
-        ringSlots: RING_SLOTS,
-        // ONE root, and the addon expands it to the owner's process tree natively
-        // (see `AddonStartOptions.allowDescendants`). No descendant PID exists here.
-        targetPids: [pid],
-        allowDescendants: true,
-      },
-      () => {
-        drainAvailable(addon);
-      }
-    );
+    result = addon.start(startOptions, () => {
+      drainAvailable(addon);
+    });
   } catch (err) {
     // THROUGH THE TEARDOWN, NOT BY HAND. The unwind IS the teardown — the same
     // rule napi/addon.cc states for its own failure path ("one teardown, not
@@ -1073,6 +1084,61 @@ function unwindCapture(addon: AudiocapAddon, message: string, stage: AudiocapFau
   postFault(stage, message);
 }
 
+/**
+ * Enumerate active Linux PipeWire playback clients inside this child (#202).
+ * Always replies with a bounded, sanitized `AudiocapTargets` message and never
+ * lets a native throw kill the child.
+ */
+function handleEnumerate(addon: AudiocapAddon): void {
+  const empty: AudiocapTargets = { kind: 'targets', ok: false, truncated: false, entries: [] };
+  if (typeof addon.enumerateTargets !== 'function') {
+    process.parentPort.postMessage(empty);
+    return;
+  }
+  let raw: unknown;
+  try {
+    raw = addon.enumerateTargets();
+  } catch {
+    process.parentPort.postMessage(empty);
+    return;
+  }
+  if (!isRecord(raw) || raw.ok !== true || !Array.isArray(raw.entries)) {
+    process.parentPort.postMessage(empty);
+    return;
+  }
+  const entries: AudiocapTargetEntry[] = [];
+  for (const item of raw.entries) {
+    if (entries.length >= ENUM_TARGETS_MAX) break;
+    if (!isRecord(item)) continue;
+    const serial = item.clientSerial;
+    const label = item.label;
+    const unverifiedIdentity = item.unverifiedIdentity;
+    if (
+      typeof serial !== 'number' ||
+      !Number.isSafeInteger(serial) ||
+      serial <= 0 ||
+      typeof label !== 'string' ||
+      typeof unverifiedIdentity !== 'boolean'
+    ) {
+      continue;
+    }
+    const cleanLabel = sanitizeTargetLabel(label, TARGET_LABEL_MAX_CHARS);
+    if (cleanLabel.length === 0) continue;
+    entries.push({
+      clientSerial: serial,
+      label: cleanLabel,
+      unverifiedIdentity,
+    });
+  }
+  const reply: AudiocapTargets = {
+    kind: 'targets',
+    ok: true,
+    truncated: raw.truncated === true || raw.entries.length > ENUM_TARGETS_MAX,
+    entries,
+  };
+  process.parentPort.postMessage(reply);
+}
+
 function handleControlMessage(
   addon: AudiocapAddon,
   event: { data: unknown; ports?: readonly PcmPort[] }
@@ -1086,6 +1152,10 @@ function handleControlMessage(
     }
     if (message.kind === 'stop') {
       handleStop(addon);
+      return;
+    }
+    if (message.kind === 'enumerate') {
+      handleEnumerate(addon);
       return;
     }
   }
