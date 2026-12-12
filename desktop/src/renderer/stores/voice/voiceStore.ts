@@ -1170,6 +1170,33 @@ function mergeDMSoftDisconnectedParticipant(
   return nextParticipants;
 }
 
+const DM_VOICE_ACTION_MEMBER_UPDATES: Partial<Record<string, Partial<ChannelVoiceMember>>> = {
+  muted: { isMuted: true },
+  unmuted: { isMuted: false },
+  server_muted: { serverMuted: true },
+  server_unmuted: { serverMuted: false },
+  server_deafened: { serverDeafened: true, serverMuted: true },
+  server_undeafened: { serverDeafened: false, serverMuted: false },
+};
+
+function mergeDMNonLifecycleParticipant(
+  current: ChannelVoiceMember,
+  actionPatch: Partial<ChannelVoiceMember> | undefined,
+  incomingParticipant: ChannelVoiceMember | undefined
+): ChannelVoiceMember {
+  return {
+    ...current,
+    ...incomingParticipant,
+    ...actionPatch,
+    // Non-lifecycle actions (moderation, mute, media toggles) never transition
+    // soft-presence state or clear lifecycle timestamps.
+    connectionState: current.connectionState,
+    disconnectedAt: current.disconnectedAt,
+    disconnectExpiresAt: current.disconnectExpiresAt,
+    eventTsUs: current.eventTsUs,
+  };
+}
+
 function reduceDMCallEntry(
   existing: ActiveDMCallEntry | undefined,
   action: string,
@@ -1230,7 +1257,9 @@ function reduceDMCallEntry(
       },
     };
   }
-  if (existing && options?.participant && curParticipants[userId]) {
+  const actionPatch = DM_VOICE_ACTION_MEMBER_UPDATES[action];
+  const currentParticipant = curParticipants[userId];
+  if (existing && currentParticipant && (actionPatch || options?.participant)) {
     return {
       changed: true,
       entry: {
@@ -1240,7 +1269,11 @@ function reduceDMCallEntry(
         total,
         participants: {
           ...curParticipants,
-          [userId]: { ...curParticipants[userId], ...options.participant },
+          [userId]: mergeDMNonLifecycleParticipant(
+            currentParticipant,
+            actionPatch,
+            options?.participant
+          ),
         },
       },
     };
