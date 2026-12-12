@@ -7692,6 +7692,19 @@ class VoiceService {
   }
 
   /**
+   * True on Linux when the live share has no chosen PipeWire audio target yet
+   * (e.g. started video-only), so enabling sound from the toolbar should open
+   * the picker to choose an app rather than degrading with `target-unresolved`.
+   */
+  needsLinuxAudioTargetSelection(): boolean {
+    return (
+      this.cachedPlatform === 'linux' &&
+      useVoiceStore.getState().machineScreenAudioCapable === true &&
+      !this.currentScreenOptions?.audioTargetToken
+    );
+  }
+
+  /**
    * Whether the LIVE share's target can carry audio at all, for the toolbar toggle.
    * Same `canCarryScreenAudio` authority the picker and the capture path use -- a
    * control that is enabled for an operation that cannot succeed is a worse answer

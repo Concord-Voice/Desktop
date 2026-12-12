@@ -1340,6 +1340,22 @@ describe('audiocap #86 owner binding (Task 7B)', () => {
           })
         ).toMatchObject({ ok: true });
 
+        // Re-enumerating (e.g. reopening and cancelling the picker) preserves the
+        // live share's active token so subsequent off->on toggles still succeed.
+        enumerateAudiocapTargets.mockResolvedValue({
+          kind: 'targets',
+          ok: true,
+          truncated: false,
+          entries: [{ clientSerial: 99, label: 'OtherApp', unverifiedIdentity: false }],
+        });
+        await call('audiocap:listTargets')(evOf(A));
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toMatchObject({ ok: true });
+
         // Revoking the share clears minted tokens so stale tokens cannot be replayed.
         ipc.revokeAudiocapShare();
         expect(

@@ -144,6 +144,13 @@ interface ActiveTargetEnumeration {
   readonly targets: Map<string, MintedAudioTarget>;
 }
 
+interface ActiveShareTarget {
+  readonly ownerConnectionId: ConnectionId;
+  readonly ownerGeneration: number;
+  readonly token: string;
+  readonly target: MintedAudioTarget;
+}
+
 const EMPTY_TARGET_LIST: AudiocapTargetListResult = Object.freeze({
   ok: false,
   truncated: false,
@@ -151,22 +158,40 @@ const EMPTY_TARGET_LIST: AudiocapTargetListResult = Object.freeze({
 });
 
 let activeTargetEnum: ActiveTargetEnumeration | null = null;
+/**
+ * The live Linux share's confirmed target token, kept resolvable across a
+ * reopened-and-cancelled ScreenSharePicker (which calls `audiocap:listTargets`
+ * and replaces `activeTargetEnum`). Cleared on `revokeAudiocapShare` and on
+ * connection generation advance.
+ */
+let activeShareTarget: ActiveShareTarget | null = null;
 let listTargetsEpoch = 0;
 
-function clearTargetEnumeration(): void {
+function clearTargetEnumeration(clearLiveTarget = false): void {
   activeTargetEnum = null;
+  if (clearLiveTarget) activeShareTarget = null;
 }
 
 function resolveMintedTarget(owner: OwnerBinding, token: string): MintedAudioTarget | null {
   const current = activeTargetEnum;
-  if (!current) return null;
   if (
-    current.ownerConnectionId !== owner.ref.connectionId ||
-    current.ownerGeneration !== owner.ref.generation
+    current &&
+    current.ownerConnectionId === owner.ref.connectionId &&
+    current.ownerGeneration === owner.ref.generation
   ) {
-    return null;
+    const found = current.targets.get(token);
+    if (found) return found;
   }
-  return current.targets.get(token) ?? null;
+  const live = activeShareTarget;
+  if (
+    live &&
+    live.ownerConnectionId === owner.ref.connectionId &&
+    live.ownerGeneration === owner.ref.generation &&
+    live.token === token
+  ) {
+    return live.target;
+  }
+  return null;
 }
 
 /**
@@ -357,6 +382,12 @@ export async function handleAudiocapStart(
       return { ok: false, reason: 'target-unresolved' };
     }
 
+    activeShareTarget = {
+      ownerConnectionId: owner.ref.connectionId,
+      ownerGeneration: owner.ref.generation,
+      token: audioTargetToken,
+      target: verifiedTarget,
+    };
     const generation = nextShareGeneration();
     return startAudiocapHost(generation, null, owner, verifiedTarget.clientSerial);
   }
@@ -488,7 +519,7 @@ export function revokeAudiocapShare(): void {
   // for any id, which the empty one is.
   const owner = shareOwner;
   forgetShareOwner();
-  clearTargetEnumeration();
+  clearTargetEnumeration(true);
   shareOperationEpoch += 1;
   killAudiocapCapture(owner?.ref.connectionId ?? NO_CONNECTION);
 }
@@ -522,8 +553,8 @@ export function registerAudiocapIpc(): void {
     refusal: () => undefined,
   });
   onGenerationAdvanced((id) => {
-    if (activeTargetEnum?.ownerConnectionId === id) {
-      clearTargetEnumeration();
+    if (activeTargetEnum?.ownerConnectionId === id || activeShareTarget?.ownerConnectionId === id) {
+      clearTargetEnumeration(true);
     }
     if (shareOwner?.ref.connectionId !== id) return;
     forgetShareOwner();
