@@ -10,7 +10,7 @@ Older control planes can emit a server-channel `voice_state_update` with `action
 
 ## Decision
 
-Desktop treats a missing `connection_state` as the same compatibility signal as a missing username. It reuses the existing single-channel participant refresh, including its auth, snapshot, prune, and lifecycle fences. The delta-only fast path requires both a non-empty username and `connection_state`.
+Desktop treats a missing `connection_state` as the same compatibility signal as a missing username. It reuses the existing single-channel participant refresh, including its auth, snapshot, prune, and lifecycle fences. The delta-only fast path requires both a non-empty username and `connection_state`. A named sparse event updates only the member captured when it started if that member is still current, while a username-less event retains whole-channel reconciliation.
 
 ## Scope
 

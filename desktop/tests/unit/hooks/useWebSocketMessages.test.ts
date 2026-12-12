@@ -1948,6 +1948,132 @@ describe('useWebSocketMessages', () => {
       }
     });
 
+    it('does not let an earlier named legacy refresh remove a later join', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+      const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+
+      let resolveAliceFetch!: (value: unknown) => void;
+      let resolveBobFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveAliceFetch = resolve;
+            }) as never
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveBobFetch = resolve;
+            }) as never
+        );
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: { channel_id: CH_1, action: 'joined', user_id: USER_BOB, username: 'bob' },
+        });
+        handler?.({
+          type: 'voice_state_update',
+          data: {
+            channel_id: CH_1,
+            action: 'joined',
+            user_id: USER_CAROL,
+            username: 'carol',
+          },
+        });
+      });
+
+      await act(async () => {
+        resolveBobFetch({
+          ok: true,
+          json: async () => ({
+            participants: [
+              { user_id: USER_BOB, username: 'bob' },
+              {
+                user_id: USER_CAROL,
+                username: 'carol',
+                avatar_url: 'https://example.com/carol.png',
+                is_muted: true,
+              },
+            ],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        resolveAliceFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const byId = new Map(
+        (useVoiceStore.getState().channelVoiceMembers[CH_1] ?? []).map((member) => [
+          member.userId,
+          member,
+        ])
+      );
+      expect(byId.get(USER_BOB)).toMatchObject({ userId: USER_BOB, username: 'bob' });
+      expect(byId.get(USER_CAROL)).toMatchObject({
+        userId: USER_CAROL,
+        avatarUrl: 'https://example.com/carol.png',
+        isMuted: true,
+      });
+    });
+
+    it('does not re-add a named legacy participant who left during its refresh', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      vi.mocked(mockApiFetch).mockReset();
+
+      let resolveFetch!: (value: unknown) => void;
+      vi.mocked(mockApiFetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }) as never
+      );
+
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+      const handler = ws.handlers.get('voice_state_update');
+
+      act(() => {
+        handler?.({
+          type: 'voice_state_update',
+          data: { channel_id: CH_1, action: 'joined', user_id: USER_BOB, username: 'bob' },
+        });
+        handler?.({
+          type: 'voice_state_update',
+          data: { channel_id: CH_1, action: 'left', user_id: USER_BOB },
+        });
+      });
+
+      await act(async () => {
+        resolveFetch({
+          ok: true,
+          json: async () => ({
+            participants: [{ user_id: USER_BOB, username: 'bob' }],
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(useVoiceStore.getState().channelVoiceMembers[CH_1]).toBeUndefined();
+    });
+
     it('clears softDisconnectPrompt on multi-device joined/left for selfId', () => {
       const ws = createMockWsService();
       useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
