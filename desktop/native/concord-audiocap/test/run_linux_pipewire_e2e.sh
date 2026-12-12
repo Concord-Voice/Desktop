@@ -34,7 +34,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 - <<'PY' | pacat --format=s16le --rate=48000 --channels=2 --client-name=TargetTone >/dev/null 2>&1 &
+cat >/tmp/gen_tone.py <<'PY'
 import math, struct, sys
 sr = 48000
 amp = int(32767 * 0.25)
@@ -49,6 +49,7 @@ for _ in range(15):
     except BrokenPipeError:
         break
 PY
+python3 /tmp/gen_tone.py | pacat --format=s16le --rate=48000 --channels=2 --client-name=TargetTone >/dev/null 2>&1 &
 TONE=$!
 sleep 1.5
 
