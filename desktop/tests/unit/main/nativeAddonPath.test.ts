@@ -36,10 +36,19 @@ describe('resolveNativeAddonPath (#3194)', () => {
     );
   });
 
-  // ADR-0043 puts Linux/PipeWire out of scope. null is a legitimate outcome here,
-  // and callers must read it as "no per-process audio on this machine" — never as
-  // a reason to widen capture to a system mix (#2161's defect).
-  it.each(['linux', 'freebsd', 'aix'] as const)(
+  it('resolves for linux x64 when packaged', () => {
+    expect(resolveNativeAddonPath('linux', true, '/opt/Concord/resources', '/repo', 'x64')).toBe(
+      path.join('/opt/Concord/resources', 'concord_audiocap.node')
+    );
+  });
+
+  it('returns null on linux arm64 (video-only per ADR-0043 Linux amendment #202)', () => {
+    expect(
+      resolveNativeAddonPath('linux', true, '/opt/Concord/resources', '/repo', 'arm64')
+    ).toBeNull();
+  });
+
+  it.each(['freebsd', 'aix'] as const)(
     'returns null on unsupported platform %s',
     (platform) => {
       expect(resolveNativeAddonPath(platform, true, '/App/Contents/Resources', '/repo')).toBeNull();

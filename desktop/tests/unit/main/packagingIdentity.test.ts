@@ -1053,18 +1053,16 @@ describe('native addon extraResource + CI guard (#3194)', () => {
    */
   async function loadWith(opts: {
     platform: NodeJS.Platform;
+    arch?: string;
     ci: boolean;
     nodePresent: boolean;
     electronDistPresent?: boolean;
   }): Promise<ForgeConfig> {
     const argv = process.argv;
     const ci = process.env.CI;
-    // PINNED, not assumed. The googleClientSecret guard reads this variable, so a
-    // caller's shell (or a future CI job) that exports it would arm a guard these cases
-    // do not name and turn every one of them into an unrelated throw — a fixture with a
-    // second way to fail pins none of them (internal-reference § Vacuity).
     const ssoRequired = process.env.GOOGLE_SSO_DESKTOP_REQUIRED;
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch')!;
     const realExists = fs.existsSync;
     try {
       process.argv = [...argv, 'electron-forge'];
@@ -1074,6 +1072,12 @@ describe('native addon extraResource + CI guard (#3194)', () => {
         ...platformDescriptor,
         value: opts.platform,
       });
+      if (opts.arch !== undefined) {
+        Object.defineProperty(process, 'arch', {
+          ...archDescriptor,
+          value: opts.arch,
+        });
+      }
       vi.spyOn(fs, 'existsSync').mockImplementation((p) => {
         const s = String(p);
         if (s.endsWith('concord_audiocap.node')) return opts.nodePresent;
@@ -1103,6 +1107,7 @@ describe('native addon extraResource + CI guard (#3194)', () => {
       if (ssoRequired === undefined) delete process.env.GOOGLE_SSO_DESKTOP_REQUIRED;
       else process.env.GOOGLE_SSO_DESKTOP_REQUIRED = ssoRequired;
       Object.defineProperty(process, 'platform', platformDescriptor);
+      Object.defineProperty(process, 'arch', archDescriptor);
       vi.resetModules();
     }
   }
@@ -1127,24 +1132,43 @@ describe('native addon extraResource + CI guard (#3194)', () => {
     }
   );
 
-  // The row people skip, and the expensive one to get wrong. release-build is a
-  // static six-platform matrix including linux x64/arm64, where the addon's
-  // ABSENCE IS CORRECT — ADR-0043 puts Linux/PipeWire out of scope. A guard
-  // written one clause too broadly turns every Linux release leg red for being
-  // right, and it surfaces at release time rather than in the PR that caused it.
-  it('does NOT fail on linux in CI when the .node is missing', async () => {
-    const config = await loadWith({ platform: 'linux', ci: true, nodePresent: false });
+  it('hard-fails in CI packaging on linux x64 when the .node is missing (#202)', async () => {
+    await expect(
+      loadWith({ platform: 'linux', arch: 'x64', ci: true, nodePresent: false })
+    ).rejects.toThrow(/concord_audiocap\.node missing/);
+  });
+
+  // Per ADR-0043 Linux amendment (#202), linux arm64 remains video-only until
+  // a native arm64 CI runner exists, so the addon's absence there is correct.
+  it('does NOT fail on linux arm64 in CI when the .node is missing', async () => {
+    const config = await loadWith({
+      platform: 'linux',
+      arch: 'arm64',
+      ci: true,
+      nodePresent: false,
+    });
     expect(config.packagerConfig?.extraResource).not.toContain(NODE_REL);
   });
 
   it('hard-fails in CI packaging when an Electron license file is missing', async () => {
     await expect(
-      loadWith({ platform: 'linux', ci: true, nodePresent: false, electronDistPresent: false })
+      loadWith({
+        platform: 'linux',
+        arch: 'arm64',
+        ci: true,
+        nodePresent: false,
+        electronDistPresent: false,
+      })
     ).rejects.toThrow(/node_modules\/electron\/dist\/LICENSE missing/);
   });
 
   it('bundles both Electron license files when they are present', async () => {
-    const config = await loadWith({ platform: 'linux', ci: true, nodePresent: false });
+    const config = await loadWith({
+      platform: 'linux',
+      arch: 'arm64',
+      ci: true,
+      nodePresent: false,
+    });
     for (const file of ['LICENSE', 'LICENSES.chromium.html']) {
       expect(config.packagerConfig?.extraResource).toContain(
         `./node_modules/electron/dist/${file}`
