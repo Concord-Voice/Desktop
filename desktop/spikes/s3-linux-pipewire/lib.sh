@@ -480,7 +480,10 @@ ident_of_node_id() {
 
 node_id_by_name() {
   local name="$1"
-  pw-dump 2>/dev/null | jq -r --arg name "$name" '[.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $name)][-1].id // empty'
+  local nid
+  nid="$(pw-dump 2>/dev/null | jq -r --arg name "$name" '[.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $name)][-1].id // empty')"
+  [ -n "$nid" ] || return 1
+  printf '%s\n' "$nid"
 }
 
 node_serial_by_id() {
@@ -553,6 +556,7 @@ start_link_monitor() {
   MON_PID="$!"
   ROW_PIDS+=("$MON_PID")
   sleep 0.25
+  kill -0 "$MON_PID" 2>/dev/null
 }
 
 count_foreign_link_events() {

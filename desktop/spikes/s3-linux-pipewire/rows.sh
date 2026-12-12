@@ -385,7 +385,7 @@ row_1_15() {
 
 row_2_1() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
-  start_link_monitor "2_1"
+  start_link_monitor "2_1" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED
     emit_end ok
@@ -526,14 +526,18 @@ row_2_6() {
   local si_id
   si_id="$(pactl list short sink-inputs 2>/dev/null | head -n 1 | awk '{print $1}' || printf '')"
   if [ -n "$si_id" ]; then
+    restore_si() {
+      if ! pactl set-sink-input-volume "$si_id" 100% >/dev/null 2>&1; then :; fi
+      if ! pactl set-sink-input-mute "$si_id" 0 >/dev/null 2>&1; then :; fi
+    }
     if ! pactl set-sink-input-volume "$si_id" 20% >/dev/null 2>&1; then
       emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
     fi
     if ! start_capture "vol20" "$SECONDS_WIN"; then
-      emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
+      restore_si; emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
     fi
     if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
-      emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+      restore_si; emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
     fi
     sleep "$SECONDS_WIN"
     local v20_db
@@ -541,19 +545,19 @@ row_2_6() {
     emit_ratio "stream_20" "$base_db" "$v20_db"
 
     if ! pactl set-sink-input-volume "$si_id" 100% >/dev/null 2>&1 || ! pactl set-sink-input-mute "$si_id" 1 >/dev/null 2>&1; then
-      emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
+      restore_si; emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
     fi
     if ! start_capture "mute" "$SECONDS_WIN"; then
-      emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
+      restore_si; emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
     fi
     if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
-      emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+      restore_si; emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
     fi
     sleep "$SECONDS_WIN"
     local mute_db
     mute_db="$(stop_capture_and_read "mute" | jq -r '.tones["1000"]')"
     emit_ratio "stream_mute" "$base_db" "$mute_db"
-    if ! pactl set-sink-input-mute "$si_id" 0 >/dev/null 2>&1; then :; fi
+    restore_si
   else
     emit_gate pulse false INSTRUMENT_FAILED
   fi
@@ -669,7 +673,7 @@ row_2_8() {
 
 row_2_9() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
-  start_link_monitor "2_9"
+  start_link_monitor "2_9" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi
@@ -728,7 +732,7 @@ row_2_10() {
 row_2_11a() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
   start_mic_tone 3700
-  start_link_monitor "2_11a"
+  start_link_monitor "2_11a" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi
@@ -760,7 +764,7 @@ row_2_11b() {
 row_2_11c() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
   start_mic_tone 3700
-  start_link_monitor "2_11c"
+  start_link_monitor "2_11c" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi
@@ -792,7 +796,7 @@ row_2_11c() {
 row_2_11d() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
   start_mic_tone 3700
-  start_link_monitor "2_11d"
+  start_link_monitor "2_11d" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi
@@ -818,7 +822,7 @@ row_2_11d() {
 row_2_11e() {
   require_gates pw wp pulse capture || { emit_end ok; return 0; }
   start_mic_tone 3700
-  start_link_monitor "2_11e"
+  start_link_monitor "2_11e" || { emit_gate pw false INSTRUMENT_FAILED; emit_end ok; return 0; }
   if ! start_pacat_tone 1000 s3_main 2; then
     emit_gate pulse false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi

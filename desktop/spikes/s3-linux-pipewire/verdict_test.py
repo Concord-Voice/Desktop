@@ -763,6 +763,46 @@ class VerdictCliTest(unittest.TestCase):
         # 2.11b is TONE_ABSENT (conclusive), while 2.11a is downgraded to INSTRUMENT_FAILED (not counted)
         self.assertIsNotNone(re.search(r"Q2[^\n]*\b1\s*/\s*18\b", res.stdout), msg=res.stdout)
 
+    def test_containment_gate_preserves_positive_leak(self):
+        records = [
+            *_valid_0_4_records(),
+            *_isolated_control_records("3.1"),
+            _rec("signal", "2.11b", **_signal_body(t3700=-90.0)),
+            _rec("end", "2.11b", status="ok"),
+            _rec("signal", "2.11a", **_signal_body(t3700=-12.0)),
+            _rec("end", "2.11a", status="ok"),
+        ]
+        res = _run_cli([], stdin_text=_to_jsonl(records))
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIsNotNone(re.search(r"2\.11a\s+TONE_PRESENT", res.stdout), msg=res.stdout)
+
+    def test_row_0_4_rejects_unlinked_frames(self):
+        by_id = _rows_by_id()
+        recs = _valid_0_4_records()
+        recs[1]["frames"] = 48000
+        self.assertEqual(verdict.classify(by_id["0.4"], recs), "INSTRUMENT_FAILED")
+
+    def test_row_2_2_requires_both_tones(self):
+        by_id = _rows_by_id()
+        only_1000 = [
+            _rec("signal", "2.2", **_signal_body(t1000=-12.0, t1500=-999.0)),
+            _rec("end", "2.2", status="ok"),
+        ]
+        self.assertEqual(verdict.classify(by_id["2.2"], only_1000), "TONE_ABSENT")
+        both = [
+            _rec("signal", "2.2", **_signal_body(t1000=-12.0, t1500=-12.0)),
+            _rec("end", "2.2", status="ok"),
+        ]
+        self.assertEqual(verdict.classify(by_id["2.2"], both), "TONE_PRESENT")
+
+    def test_row_0_3_rejects_silent_own_tone(self):
+        by_id = _rows_by_id()
+        bad = [
+            _rec("signal", "0.3", **_signal_body(tag="own_tone", t1000=-999.0)),
+            _rec("end", "0.3", status="ok"),
+        ]
+        self.assertEqual(verdict.classify(by_id["0.3"], bad), "INSTRUMENT_FAILED")
+
 
 if __name__ == "__main__":
     unittest.main()

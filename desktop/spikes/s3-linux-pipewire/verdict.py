@@ -219,6 +219,9 @@ def _classify_repeat(row: dict, recs: list[dict]) -> str:
             if sec_pid is not None and ident.get("spawned_pid") is not None:
                 if int(sec_pid) != int(ident["spawned_pid"]):
                     return "INSTRUMENT_FAILED"
+        unlinked = [s for s in sigs if s.get("tag") == "unlinked"]
+        if unlinked and unlinked[-1].get("frames", 0) > 0:
+            return "INSTRUMENT_FAILED"
         linked = [s for s in sigs if s.get("tag") == "linked"]
         target_sig = linked[-1] if linked else sigs[-1]
         frames = target_sig.get("frames", 0)
@@ -233,6 +236,11 @@ def _classify_repeat(row: dict, recs: list[dict]) -> str:
         sigs = [r for r in recs if r.get("kind") == "signal"]
         if not sigs:
             return "NO_FRAMES"
+        if row_id == "2.2":
+            r1 = _classify_signal_body(sigs[-1], "1000")
+            if r1 != "TONE_PRESENT":
+                return r1
+            return _classify_signal_body(sigs[-1], "1500")
         tone_key = "3700" if row_id.startswith("2.11") else "1000"
         return _classify_signal_body(sigs[-1], tone_key)
 
@@ -270,7 +278,26 @@ def _classify_repeat(row: dict, recs: list[dict]) -> str:
             return "INSTRUMENT_FAILED"
         return "MEASURED"
 
-    if kind in ("tools", "session", "meter", "lib"):
+    if kind == "meter":
+        sigs = [r for r in recs if r.get("kind") == "signal"]
+        if sigs:
+            by_tag = {s.get("tag"): s for s in sigs}
+            if "own_tone" in by_tag:
+                if _classify_signal_body(by_tag["own_tone"], "1000") != "TONE_PRESENT":
+                    return "INSTRUMENT_FAILED"
+                for other in ("1500", "2300", "3700"):
+                    if _classify_signal_body(by_tag["own_tone"], other) != "TONE_ABSENT":
+                        return "INSTRUMENT_FAILED"
+            if "zeros" in by_tag:
+                for t in ("1000", "1500", "2300", "3700"):
+                    if _classify_signal_body(by_tag["zeros"], t) != "TONE_ABSENT":
+                        return "INSTRUMENT_FAILED"
+            if "short" in by_tag:
+                if _classify_signal_body(by_tag["short"], "1000") != "TRUNCATED":
+                    return "INSTRUMENT_FAILED"
+        return "MEASURED"
+
+    if kind in ("tools", "session", "lib"):
         return "MEASURED"
 
     return "INSTRUMENT_FAILED"
@@ -377,10 +404,11 @@ def main(argv: list[str] | None = None) -> int:
             outcomes[row["id"]] = classify(row, by_row.get(row["id"], []))
 
         # Spec §7: 2.11b (autoconnect-on) is the containment positive control;
-        # without 3700 Hz there, absence on 2.11a/c/d/e/f proves nothing.
+        # without 3700 Hz there, absence on 2.11a/c/d/e/f proves nothing (but
+        # never overwrite a positive leak detection such as TONE_PRESENT or LEAK).
         if outcomes.get("2.11b") != "TONE_PRESENT":
             for cid in ("2.11a", "2.11c", "2.11d", "2.11e", "2.11f"):
-                if outcomes.get(cid) != "NOT_RUN":
+                if outcomes.get(cid) == "TONE_ABSENT":
                     outcomes[cid] = "INSTRUMENT_FAILED"
 
         c04 = conclusive(outcomes["0.4"])
