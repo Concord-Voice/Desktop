@@ -1332,19 +1332,19 @@ const PlatformAuthenticatorPreflight: React.FC<{
 
   if (availability === 'available') return <>{children}</>;
 
-  const message =
-    availability === 'unsupported-origin'
-      ? 'This page cannot register security keys or built-in authenticators. You can set up an authenticator app here.'
-      : availability === 'unavailable'
-        ? 'This app could not access a built-in authenticator. Choose a security key or an authenticator app.'
-        : null;
+  const messages = {
+    'unsupported-origin':
+      'This page cannot register security keys or built-in authenticators. You can set up an authenticator app here.',
+    unavailable:
+      'This app could not access a built-in authenticator. Choose a security key or an authenticator app.',
+  };
 
   return (
     <div className="mfa-setup-step" aria-live="polite">
-      {message === null ? (
+      {availability === 'checking' ? (
         <p>Checking whether your device can create a platform authenticator…</p>
       ) : (
-        <ErrorBanner error={message} />
+        <ErrorBanner error={messages[availability]} />
       )}
       <div className="mfa-setup-actions">
         <button className="btn btn-secondary" onClick={onBack}>

@@ -72,6 +72,7 @@ import fs from 'node:fs';
 // service record; main never picks one from a pointer.
 import { makeServiceCustody } from './serviceCustody';
 import { getMachineId } from './machineId';
+import { configurePackagedTouchIdAuthenticator } from './platformAuthenticator';
 import {
   discoverSelfHostedMediaOrigin,
   normalizeSelfHostedUrl,
@@ -1984,17 +1985,13 @@ function runCaptureLeaseCeremony(
 app.whenReady().then(async () => {
   if (maybePromptMove()) return;
 
-  // Release-Ops authorizes this stable group in the signed app. The profile is
-  // absent from unsigned builds, where advertising Touch ID would strand setup.
-  if (
-    process.platform === 'darwin' &&
-    app.isPackaged &&
-    fs.existsSync(path.join(process.resourcesPath, '..', 'embedded.provisionprofile'))
-  ) {
-    app.configureWebAuthn({
-      touchID: { keychainAccessGroup: 'YQPL77999P.com.concordvoice.desktop.webauthn' },
-    });
-  }
+  configurePackagedTouchIdAuthenticator({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    profileExists: fs.existsSync,
+    configureWebAuthn: (options) => app.configureWebAuthn(options),
+  });
 
   // ADR-0043's capability probe is NOT called here. It is scheduled off the ready
   // path with `setImmediate` at the end of this handler -- one call site, not two.
