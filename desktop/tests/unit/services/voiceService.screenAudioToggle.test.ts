@@ -253,4 +253,35 @@ describe('voiceService.setScreenAudioEnabled (R5)', () => {
     expect(svc.produceScreenAudioFromStream).not.toHaveBeenCalled();
     expect(svc.switchScreenSourceQueued).not.toHaveBeenCalled();
   });
+
+  it('needsLinuxAudioTargetSelection is true only on capable Linux shares without an audioTargetToken (#202)', () => {
+    svc.cachedPlatform = 'linux';
+    useVoiceStore.setState({ machineScreenAudioCapable: true });
+    svc.currentScreenOptions = {
+      resolution: '1080p',
+      frameRate: 30,
+      contentType: 'auto',
+      streamAudio: false,
+    };
+    expect(svc.needsLinuxAudioTargetSelection()).toBe(true);
+
+    svc.currentScreenOptions = {
+      ...svc.currentScreenOptions,
+      audioTargetToken: 'tok-firefox',
+    };
+    expect(svc.needsLinuxAudioTargetSelection()).toBe(false);
+
+    svc.currentScreenOptions = {
+      resolution: '1080p',
+      frameRate: 30,
+      contentType: 'auto',
+      streamAudio: false,
+    };
+    useVoiceStore.setState({ machineScreenAudioCapable: false });
+    expect(svc.needsLinuxAudioTargetSelection()).toBe(false);
+
+    useVoiceStore.setState({ machineScreenAudioCapable: true });
+    svc.cachedPlatform = 'darwin';
+    expect(svc.needsLinuxAudioTargetSelection()).toBe(false);
+  });
 });

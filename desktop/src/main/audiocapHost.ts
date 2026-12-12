@@ -313,6 +313,10 @@ export const ENV_ALLOWLIST: readonly string[] = [
   'TMPDIR',
   'TEMP',
   'TMP',
+  // Linux PipeWire socket discovery (Desktop #202): libpipewire locates the
+  // per-user daemon socket via PIPEWIRE_RUNTIME_DIR / XDG_RUNTIME_DIR.
+  'XDG_RUNTIME_DIR',
+  'PIPEWIRE_RUNTIME_DIR',
 ];
 
 /**

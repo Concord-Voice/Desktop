@@ -476,8 +476,10 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
     () => audioTargets.find((t) => t.token === selectedAudioTargetToken) ?? null,
     [audioTargets, selectedAudioTargetToken]
   );
-  // On Linux, never allow sharing audio without an explicit application selection.
-  const linuxNeedsAudioTarget = showLinuxAudioChooser && selectedAudioTarget === null;
+  // On Linux, never allow sharing audio without an explicit application selection,
+  // and block confirmation while a target refresh is in flight (which replaces the token table).
+  const linuxNeedsAudioTarget =
+    showLinuxAudioChooser && (audioTargetsLoading || selectedAudioTarget === null);
 
   // ── #2163: tier the per-share picker to the stream entitlement ──────────
   // The produce boundary clamps screen capture to the entitlement's tiered

@@ -607,7 +607,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
   const handleToggleScreenAudio = async () => {
     try {
       const svc = await getVoiceService();
-      if (!isScreenAudioOn && svc.needsLinuxAudioTargetSelection()) {
+      if (!isScreenAudioOn && svc.needsLinuxAudioTargetSelection?.()) {
         handleSwitchScreen();
         return;
       }
