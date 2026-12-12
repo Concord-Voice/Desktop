@@ -6528,18 +6528,29 @@ class VoiceService {
 
     let captured: ScreenCaptureResult;
     try {
+      const hasAudioTarget =
+        options?.audioTargetToken !== undefined || options?.audioTargetLabel !== undefined;
       captured =
         preAcquired ??
-        (await this.captureScreen(
-          sourceId,
-          screenRes,
-          clampedCap.fps,
-          wantAudio,
-          isCurrent,
-          !preAcquired,
-          options?.audioTargetToken,
-          options?.audioTargetLabel
-        ));
+        (hasAudioTarget
+          ? await this.captureScreen(
+              sourceId,
+              screenRes,
+              clampedCap.fps,
+              wantAudio,
+              isCurrent,
+              !preAcquired,
+              options?.audioTargetToken,
+              options?.audioTargetLabel
+            )
+          : await this.captureScreen(
+              sourceId,
+              screenRes,
+              clampedCap.fps,
+              wantAudio,
+              isCurrent,
+              !preAcquired
+            ));
       if (!isCurrent()) {
         stopStreamTracks(captured.stream);
         return null;
