@@ -46,25 +46,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SPIKE_ABS="$(pwd -P)/desktop/spikes/s3-linux-pipewire"
           HARNESS_REV="$(git rev-parse --short HEAD)"
+          SPIKE_TMP="/work/spike"
           OUT_JSONL="/work/s3-runner.jsonl"
+          rm -rf "$SPIKE_TMP" "$OUT_JSONL"
+          cp -r desktop/spikes/s3-linux-pipewire "$SPIKE_TMP"
+          chmod -R a+rX "$SPIKE_TMP"
           sudo runuser -u s3 -- env -i HOME=/home/s3 PATH=/usr/sbin:/usr/bin:/sbin:/bin \
-            SPIKE_DIR="$SPIKE_ABS" S3_IMAGE="ubuntu-24.04-runner" \
+            SPIKE_DIR="$SPIKE_TMP" S3_IMAGE="ubuntu-24.04-runner" \
             S3_IMAGE_DIGEST="github-hosted-ubuntu-24.04" S3_HARNESS_REV="$HARNESS_REV" S3_CI=1 \
-            timeout -k 10 1800 dbus-run-session -- bash "$SPIKE_ABS/run.sh" --repeat 3 --seconds 3 \
-            > "$OUT_JSONL"
+            timeout -k 10 1800 dbus-run-session -- bash "$SPIKE_TMP/run.sh" --repeat 3 --seconds 3 \
+            | tee "$OUT_JSONL" >/dev/null
           {
             echo "## S3 Linux PipeWire Probe (ubuntu-24.04 x86_64)"
             echo '```text'
-            python3 "$SPIKE_ABS/verdict.py" "$OUT_JSONL"
+            python3 "$SPIKE_TMP/verdict.py" "$OUT_JSONL"
             echo '```'
             echo "### Installed Package Versions"
             echo '```text'
             dpkg-query -W -f='${Package} ${Version}\n' pipewire wireplumber pipewire-pulse pipewire-alsa pipewire-jack jq
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          rm -f "$OUT_JSONL"
+          rm -rf "$SPIKE_TMP" "$OUT_JSONL"
 
       - name: Verify audio guard (no untracked or ignored files in spike dir)
         shell: bash
