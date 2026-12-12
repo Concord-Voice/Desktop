@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11
 **Slug:** `legacy-voice-join-refresh`
-**Status:** Ready for implementation
+**Status:** Implemented
 
 ## Problem
 
@@ -10,7 +10,7 @@ Older control planes can emit a server-channel `voice_state_update` with `action
 
 ## Decision
 
-Desktop treats a missing `connection_state` as the same compatibility signal as a missing username. It reuses the existing single-channel participant refresh, including its auth, snapshot, prune, and lifecycle fences. A joined event with `connection_state` remains delta-only.
+Desktop treats a missing `connection_state` as the same compatibility signal as a missing username. It reuses the existing single-channel participant refresh, including its auth, snapshot, prune, and lifecycle fences. The delta-only fast path requires both a non-empty username and `connection_state`.
 
 ## Scope
 

@@ -3318,9 +3318,7 @@ describe('useWebSocketMessages — coverage boost', () => {
         await Promise.resolve();
       });
 
-      expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/channels/ch-refetch/voice/participants'
-      );
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/ch-refetch/voice/participants');
       expect(useVoiceStore.getState().channelVoiceMembers['ch-refetch']?.[0]).toMatchObject({
         userId: 'user-2',
         username: 'alice',
