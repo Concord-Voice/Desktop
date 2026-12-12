@@ -579,8 +579,8 @@ function handleServerVoiceJoined(ctx: VoiceMembershipContext): void {
     playVoicePresenceSound('joined', userId, localUserId, isLocalUserInChannel);
   }
 
-  // Single-channel REST fallback ONLY when a legacy server omits `username` on joined.
-  if (!data.username) {
+  // Legacy joined events can omit identity or connection metadata.
+  if (!data.username || data.connection_state === undefined) {
     void fetchLegacyChannelVoiceParticipants(channelId);
   }
 }
@@ -915,7 +915,7 @@ function wasChannelPrunedDuringLegacyFetch(
 
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
- * without `username`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
+ * without `username` or `connection_state`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
  * per-channel/per-server prune generations, and `(event_ts_us, rank)` without
  * ever falling back to client wall-clock time so skewed clocks, revocations, or
  * authoritative snapshots cannot be clobbered by a delayed REST response while

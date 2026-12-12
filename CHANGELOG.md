@@ -37,6 +37,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Fixed
 
+- **Voice:** Participant details refresh from the channel roster when a legacy joined event omits its connection state.
 - **Servers:** The role editor shows Manage Permissions only when the server supports channel-scoped management. On other servers the switch is hidden, and saving a role keeps the permission as it was.
 
 ## [0.4.3] - 2026-12-07

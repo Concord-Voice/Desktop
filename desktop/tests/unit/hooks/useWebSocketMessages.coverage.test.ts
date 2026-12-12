@@ -3281,7 +3281,58 @@ describe('useWebSocketMessages — coverage boost', () => {
   });
 
   describe('voice_state_update — legacy REST fallback (no 2s scheduleVoiceRefetch)', () => {
-    it('does NOT refetch on enriched joined action with username', async () => {
+    it('refreshes a named legacy joined action that omits connection_state', async () => {
+      const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
+      (mockApiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            participants: [
+              {
+                user_id: 'user-2',
+                username: 'alice',
+                avatar_url: 'https://example.com/alice.png',
+                is_muted: true,
+                is_deafened: true,
+                server_muted: true,
+                server_deafened: true,
+                connection_state: 'connected',
+              },
+            ],
+          }),
+      });
+
+      const { handler } = setupHandler('voice_state_update');
+
+      await act(async () => {
+        handler({
+          type: 'voice_state_update',
+          data: {
+            channel_id: 'ch-refetch',
+            action: 'joined',
+            user_id: 'user-2',
+            username: 'alice',
+          },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/channels/ch-refetch/voice/participants'
+      );
+      expect(useVoiceStore.getState().channelVoiceMembers['ch-refetch']?.[0]).toMatchObject({
+        userId: 'user-2',
+        username: 'alice',
+        avatarUrl: 'https://example.com/alice.png',
+        isMuted: true,
+        isDeafened: true,
+        serverMuted: true,
+        serverDeafened: true,
+      });
+    });
+
+    it('does not refetch a complete joined action with connection_state', async () => {
       vi.useFakeTimers();
       const { apiFetch: mockApiFetch } = await import('@/renderer/services/system/apiClient');
       (mockApiFetch as ReturnType<typeof vi.fn>).mockClear();
@@ -3296,6 +3347,7 @@ describe('useWebSocketMessages — coverage boost', () => {
             action: 'joined',
             user_id: 'user-2',
             username: 'alice',
+            connection_state: 'connected',
           },
         });
       });
