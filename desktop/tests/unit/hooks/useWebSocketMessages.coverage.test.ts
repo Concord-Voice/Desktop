@@ -3544,6 +3544,7 @@ describe('useWebSocketMessages — coverage boost', () => {
     it('updates participant on server_muted in DM call', () => {
       const { handler } = setupHandler('dm_voice_state_update');
 
+      useVoiceStore.getState().setDMCall(true, 'conv-1');
       useVoiceStore.getState().addParticipant({
         userId: 'user-2',
         username: 'alice',
@@ -3571,6 +3572,7 @@ describe('useWebSocketMessages — coverage boost', () => {
     it('updates participant on server_unmuted in DM call', () => {
       const { handler } = setupHandler('dm_voice_state_update');
 
+      useVoiceStore.getState().setDMCall(true, 'conv-1');
       useVoiceStore.getState().addParticipant({
         userId: 'user-2',
         username: 'alice',
@@ -3599,6 +3601,7 @@ describe('useWebSocketMessages — coverage boost', () => {
     it('updates participant on server_deafened in DM call (sets both flags)', () => {
       const { handler } = setupHandler('dm_voice_state_update');
 
+      useVoiceStore.getState().setDMCall(true, 'conv-1');
       useVoiceStore.getState().addParticipant({
         userId: 'user-2',
         username: 'alice',
@@ -3627,6 +3630,7 @@ describe('useWebSocketMessages — coverage boost', () => {
     it('updates participant on server_undeafened in DM call (clears both flags)', () => {
       const { handler } = setupHandler('dm_voice_state_update');
 
+      useVoiceStore.getState().setDMCall(true, 'conv-1');
       useVoiceStore.getState().addParticipant({
         userId: 'user-2',
         username: 'alice',

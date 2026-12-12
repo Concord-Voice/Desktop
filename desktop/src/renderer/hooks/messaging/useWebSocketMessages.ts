@@ -1295,6 +1295,52 @@ function handleDMCallSounds(
   if (action === 'room_empty') handleEmptyDMCallSound(context);
 }
 
+/** Extract ChannelVoiceMember flag overrides implied by a non-lifecycle voice action. */
+function extractDMVoiceActionMemberPatch(
+  action: string
+): Pick<Partial<ChannelVoiceMember>, 'isMuted' | 'serverMuted' | 'serverDeafened'> | undefined {
+  const update = VOICE_PARTICIPANT_UPDATES[action];
+  if (!update) return undefined;
+  const patch: Pick<Partial<ChannelVoiceMember>, 'isMuted' | 'serverMuted' | 'serverDeafened'> = {};
+  if (typeof update.isMuted === 'boolean') patch.isMuted = update.isMuted;
+  if (typeof update.serverMuted === 'boolean') patch.serverMuted = update.serverMuted;
+  if (typeof update.serverDeafened === 'boolean') patch.serverDeafened = update.serverDeafened;
+  return patch;
+}
+
+/** Resolve lifecycle connection state and timestamps for a DM call roster member delta. */
+function resolveDMParticipantConnectionFields(
+  data: Extract<WebSocketEvent, { type: 'dm_voice_state_update' }>['data'],
+  existingMember: ChannelVoiceMember | undefined
+): Pick<
+  ChannelVoiceMember,
+  'connectionState' | 'disconnectedAt' | 'disconnectExpiresAt' | 'eventTsUs'
+> {
+  if (data.action === 'soft_disconnected') {
+    return {
+      connectionState: 'soft_disconnected',
+      disconnectedAt: data.disconnected_at ?? existingMember?.disconnectedAt ?? null,
+      disconnectExpiresAt:
+        data.disconnect_expires_at ?? existingMember?.disconnectExpiresAt ?? null,
+      eventTsUs: data.event_ts_us ?? existingMember?.eventTsUs,
+    };
+  }
+  if (data.action === 'joined') {
+    return {
+      connectionState: data.connection_state ?? 'connected',
+      disconnectedAt: null,
+      disconnectExpiresAt: null,
+      eventTsUs: data.event_ts_us ?? existingMember?.eventTsUs,
+    };
+  }
+  return {
+    connectionState: existingMember?.connectionState ?? data.connection_state ?? 'connected',
+    disconnectedAt: existingMember?.disconnectedAt ?? null,
+    disconnectExpiresAt: existingMember?.disconnectExpiresAt ?? null,
+    eventTsUs: existingMember?.eventTsUs,
+  };
+}
+
 /** Build an enriched DM call roster member from a WS delta, existing entry, or DM conversation list. */
 function buildDMVoiceParticipant(
   data: Extract<WebSocketEvent, { type: 'dm_voice_state_update' }>['data'],
@@ -1306,7 +1352,8 @@ function buildDMVoiceParticipant(
   const resolvedUsername = data.username || existingMember?.username || convParticipant?.username;
   if (!resolvedUsername) return undefined;
 
-  const isSoftDisconnected = data.action === 'soft_disconnected';
+  const actionPatch = extractDMVoiceActionMemberPatch(data.action);
+  const connectionFields = resolveDMParticipantConnectionFields(data, existingMember);
   return {
     userId,
     username: resolvedUsername,
@@ -1315,32 +1362,33 @@ function buildDMVoiceParticipant(
       data.avatar_url !== undefined
         ? (data.avatar_url ?? undefined)
         : (existingMember?.avatarUrl ?? convParticipant?.avatarUrl),
-    isMuted: data.is_muted ?? existingMember?.isMuted ?? false,
+    isMuted: data.is_muted ?? actionPatch?.isMuted ?? existingMember?.isMuted ?? false,
     isDeafened: data.is_deafened ?? existingMember?.isDeafened ?? false,
-    serverMuted: data.server_muted ?? existingMember?.serverMuted ?? false,
-    serverDeafened: data.server_deafened ?? existingMember?.serverDeafened ?? false,
-    connectionState: isSoftDisconnected
-      ? 'soft_disconnected'
-      : (data.connection_state ?? 'connected'),
-    disconnectedAt: isSoftDisconnected ? (data.disconnected_at ?? null) : null,
-    disconnectExpiresAt: isSoftDisconnected ? (data.disconnect_expires_at ?? null) : null,
-    eventTsUs: data.event_ts_us,
+    serverMuted:
+      data.server_muted ?? actionPatch?.serverMuted ?? existingMember?.serverMuted ?? false,
+    serverDeafened:
+      data.server_deafened ??
+      actionPatch?.serverDeafened ??
+      existingMember?.serverDeafened ??
+      false,
+    ...connectionFields,
   };
 }
 
-/** Handle DM enforcement actions (server mute/deafen in group DMs). */
+/** Handle DM enforcement and non-lifecycle participant updates (server mute/deafen in group DMs). */
 function handleDMVoiceEnforcement(
   action: string,
   userId: string | undefined,
   localUserId: string | undefined,
+  isInThisDMCall: boolean,
   voiceStore: ReturnType<typeof useVoiceStore.getState>
 ): void {
-  if (!ENFORCEMENT_ACTIONS.has(action) || !userId) return;
+  if (!userId) return;
   const update = VOICE_PARTICIPANT_UPDATES[action];
-  if (update) {
+  if (update && isInThisDMCall) {
     voiceStore.updateParticipant(userId, update);
   }
-  if (userId === localUserId) {
+  if (ENFORCEMENT_ACTIONS.has(action) && userId === localUserId) {
     const message = ENFORCEMENT_TOAST_MESSAGES[action];
     if (message) {
       console.debug('[Voice]', message);
@@ -1451,9 +1499,8 @@ function handleDMVoiceStateUpdate(
   console.debug('[WebSocket] DM voice state update:', action, conversationId, userId);
 
   const localUserId = useUserStore.getState().user?.id;
-  handleDMVoiceEnforcement(action, userId, localUserId, voiceStore);
-
   const isInThisDMCall = voiceStore.isDMCall && voiceStore.dmConversationId === conversationId;
+  handleDMVoiceEnforcement(action, userId, localUserId, isInThisDMCall, voiceStore);
   const { existingMember, existingParticipant, wasSoftDisconnected } = resolveExistingDMParticipant(
     voiceStore,
     conversationId,

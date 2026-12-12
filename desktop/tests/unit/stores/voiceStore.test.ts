@@ -1544,6 +1544,263 @@ describe('voiceStore', () => {
       );
     });
 
+    it('applyDMVoiceState updates moderation/mute flags without options.participant while preserving soft_disconnected state and timestamps', () => {
+      const s = useVoiceStore.getState();
+      const disconnectedAt = '2026-12-10T21:00:00.000Z';
+      const disconnectExpiresAt = '2026-12-10T21:01:00.000Z';
+      const eventTsUs = 1_796_936_200_000_000;
+
+      s.seedActiveDMCall(dmConvId, [aliceId, bobId], 3, {
+        callId: dmCallId,
+        isGroup: true,
+        participants: [
+          channelVoiceMemberFromApi({
+            user_id: aliceId,
+            username: 'alice',
+            display_name: 'Alice',
+            is_muted: false,
+            is_deafened: false,
+            server_muted: false,
+            server_deafened: false,
+            connection_state: 'soft_disconnected',
+            disconnected_at: disconnectedAt,
+            disconnect_expires_at: disconnectExpiresAt,
+            event_ts_us: eventTsUs,
+          }),
+          channelVoiceMemberFromApi({
+            user_id: bobId,
+            username: 'bob',
+            connection_state: 'connected',
+            event_ts_us: 1_796_936_100_000_000,
+          }),
+        ],
+      });
+
+      const preservedSoftDisconnect = {
+        connectionState: 'soft_disconnected' as const,
+        disconnectedAt,
+        disconnectExpiresAt,
+        eventTsUs,
+      };
+
+      s.applyDMVoiceState(dmConvId, 'server_muted', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: true,
+          serverDeafened: false,
+          isMuted: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_unmuted', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: false,
+          serverDeafened: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_deafened', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: true,
+          serverDeafened: true,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_undeafened', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: false,
+          serverDeafened: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'muted', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: true,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'unmuted', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'video_on', aliceId, 3);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: false,
+          serverMuted: false,
+          serverDeafened: false,
+        }
+      );
+    });
+
+    it('applyDMVoiceState preserves soft_disconnected state and timestamps over stale options.participant on non-lifecycle actions', () => {
+      const s = useVoiceStore.getState();
+      const disconnectedAt = '2026-12-10T21:00:00.000Z';
+      const disconnectExpiresAt = '2026-12-10T21:01:00.000Z';
+      const eventTsUs = 1_796_936_200_000_000;
+
+      const aliceBase = channelVoiceMemberFromApi({
+        user_id: aliceId,
+        username: 'alice',
+        display_name: 'Alice',
+        is_muted: false,
+        is_deafened: false,
+        server_muted: false,
+        server_deafened: false,
+        connection_state: 'soft_disconnected',
+        disconnected_at: disconnectedAt,
+        disconnect_expires_at: disconnectExpiresAt,
+        event_ts_us: eventTsUs,
+      });
+
+      s.seedActiveDMCall(dmConvId, [aliceId, bobId], 3, {
+        callId: dmCallId,
+        isGroup: true,
+        participants: [aliceBase],
+      });
+
+      const staleParticipant = {
+        ...aliceBase,
+        connectionState: 'connected' as const,
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+        eventTsUs: undefined,
+        isMuted: false,
+        serverMuted: false,
+        serverDeafened: false,
+      };
+
+      const preservedSoftDisconnect = {
+        connectionState: 'soft_disconnected' as const,
+        disconnectedAt,
+        disconnectExpiresAt,
+        eventTsUs,
+      };
+
+      s.applyDMVoiceState(dmConvId, 'server_muted', aliceId, 3, {
+        participant: staleParticipant,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: true,
+          serverDeafened: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_unmuted', aliceId, 3, {
+        participant: { ...staleParticipant, serverMuted: true },
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverMuted: false,
+          serverDeafened: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_deafened', aliceId, 3, {
+        participant: staleParticipant,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverDeafened: true,
+          serverMuted: true,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'server_undeafened', aliceId, 3, {
+        participant: { ...staleParticipant, serverDeafened: true, serverMuted: true },
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          serverDeafened: false,
+          serverMuted: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'muted', aliceId, 3, {
+        participant: staleParticipant,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: true,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'unmuted', aliceId, 3, {
+        participant: { ...staleParticipant, isMuted: true },
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: false,
+        }
+      );
+
+      s.applyDMVoiceState(dmConvId, 'video_on', aliceId, 3, {
+        participant: staleParticipant,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[aliceId]).toMatchObject(
+        {
+          ...preservedSoftDisconnect,
+          isMuted: false,
+          serverMuted: false,
+          serverDeafened: false,
+        }
+      );
+    });
+
+    it('applyDMVoiceState no-ops on non-lifecycle actions for unknown participant or inactive DM call', () => {
+      const s = useVoiceStore.getState();
+      const inactiveDmId = '77777777-7777-4777-8777-777777777777';
+      const aliceMember = channelVoiceMemberFromApi({
+        user_id: aliceId,
+        username: 'alice',
+      });
+      const bobMember = channelVoiceMemberFromApi({
+        user_id: bobId,
+        username: 'bob',
+      });
+
+      // Inactive DM call: neither bare nor enriched non-lifecycle action fabricates an entry
+      s.applyDMVoiceState(inactiveDmId, 'server_muted', aliceId, 3);
+      s.applyDMVoiceState(inactiveDmId, 'server_deafened', aliceId, 3, {
+        participant: aliceMember,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[inactiveDmId]).toBeUndefined();
+
+      // Active DM call with alice only: non-lifecycle action for unknown bob does not fabricate bob
+      s.seedActiveDMCall(dmConvId, [aliceId], 3, {
+        callId: dmCallId,
+        isGroup: true,
+        participants: [aliceMember],
+      });
+      s.applyDMVoiceState(dmConvId, 'server_muted', bobId, 3);
+      s.applyDMVoiceState(dmConvId, 'server_deafened', bobId, 3, {
+        participant: bobMember,
+      });
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participantIds).toEqual([aliceId]);
+      expect(useVoiceStore.getState().activeDMCalls[dmConvId]?.participants[bobId]).toBeUndefined();
+    });
+
     it('applyVoiceRosterSnapshot populates channelServerById and increments voiceRosterSnapshotSeq; reset() preserves both', () => {
       const s = useVoiceStore.getState();
       expect(s.voiceRosterSnapshotSeq).toBe(0);

@@ -3,7 +3,11 @@ import { renderHook, act } from '@testing-library/react';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
-import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
+import {
+  useVoiceStore,
+  VOICE_EVENT_RANK,
+  channelVoiceMemberFromApi,
+} from '@/renderer/stores/voice/voiceStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useSubscriptionStore, FREE_ENTITLEMENT } from '@/renderer/stores/auth/subscriptionStore';
@@ -2278,6 +2282,324 @@ describe('useWebSocketMessages', () => {
         tsUs: 300,
         rank: 1,
       });
+    });
+
+    it('preserves soft_disconnected state and updates moderation/mute flags on Self-Hosted #595 dm_voice_state_update payloads, and preserves enforcement on reclaim', () => {
+      const ws = createMockWsService();
+      const USER_CAROL = '550e8400-e29b-41d4-a716-446655440012';
+      const disconnectedAt = '2026-12-10T20:57:00.000Z';
+      const disconnectExpiresAt = '2026-12-10T20:58:00.000Z';
+      const initialTsUs = 2_000;
+
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.getState().setDMCall(true, DM_1);
+      useVoiceStore.getState().setConnectionState('connected');
+      useVoiceStore.getState().seedActiveDMCall(DM_1, [USER_BOB, USER_CAROL], 3, {
+        isGroup: true,
+        participants: [
+          channelVoiceMemberFromApi({
+            user_id: USER_BOB,
+            username: 'bob',
+            display_name: 'Bob',
+            is_muted: false,
+            is_deafened: false,
+            server_muted: false,
+            server_deafened: false,
+            connection_state: 'soft_disconnected',
+            disconnected_at: disconnectedAt,
+            disconnect_expires_at: disconnectExpiresAt,
+            event_ts_us: initialTsUs,
+          }),
+          channelVoiceMemberFromApi({
+            user_id: USER_CAROL,
+            username: 'carol',
+            connection_state: 'connected',
+            event_ts_us: 1_500,
+          }),
+        ],
+      });
+      useVoiceStore.getState().addParticipant({
+        userId: USER_BOB,
+        username: 'bob',
+        displayName: 'Bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'soft_disconnected',
+        disconnectedAt,
+        disconnectExpiresAt,
+        eventTsUs: initialTsUs,
+      });
+      useVoiceStore
+        .getState()
+        .recordVoiceEventCursor(DM_1, USER_BOB, initialTsUs, VOICE_EVENT_RANK.soft_disconnected);
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const dmHandler = ws.handlers.get('dm_voice_state_update');
+      expect(dmHandler).toBeDefined();
+
+      const dispatchBroadcast = (
+        action:
+          | 'server_muted'
+          | 'server_deafened'
+          | 'server_undeafened'
+          | 'server_unmuted'
+          | 'muted'
+          | 'unmuted'
+          | 'video_on'
+      ) => {
+        act(() => {
+          dmHandler?.({
+            type: 'dm_voice_state_update',
+            data: {
+              conversation_id: DM_1,
+              user_id: USER_BOB,
+              action,
+            },
+          });
+        });
+      };
+
+      const preservedSoftDisconnect = {
+        connectionState: 'soft_disconnected' as const,
+        disconnectedAt,
+        disconnectExpiresAt,
+        eventTsUs: initialTsUs,
+      };
+
+      dispatchBroadcast('server_muted');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverMuted: true,
+        serverDeafened: false,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverMuted: true,
+        serverDeafened: false,
+      });
+
+      dispatchBroadcast('server_deafened');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverDeafened: true,
+        serverMuted: true,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverDeafened: true,
+        serverMuted: true,
+      });
+
+      dispatchBroadcast('server_undeafened');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverDeafened: false,
+        serverMuted: false,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverDeafened: false,
+        serverMuted: false,
+      });
+
+      dispatchBroadcast('server_muted');
+      dispatchBroadcast('server_unmuted');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+
+      dispatchBroadcast('muted');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        isMuted: true,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject(
+        preservedSoftDisconnect
+      );
+
+      dispatchBroadcast('unmuted');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        isMuted: false,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject(
+        preservedSoftDisconnect
+      );
+
+      dispatchBroadcast('video_on');
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        ...preservedSoftDisconnect,
+        isMuted: false,
+        serverMuted: false,
+        serverDeafened: false,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject(
+        preservedSoftDisconnect
+      );
+
+      // Enforce server_deafened while soft_disconnected, then reclaim via joined without overrides
+      dispatchBroadcast('server_deafened');
+      act(() => {
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_1,
+            user_id: USER_BOB,
+            action: 'joined',
+            reclaimed: true,
+            event_ts_us: 3_000,
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        connectionState: 'connected',
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+        eventTsUs: 3_000,
+        serverMuted: true,
+        serverDeafened: true,
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        connectionState: 'connected',
+        disconnectedAt: null,
+        disconnectExpiresAt: null,
+        eventTsUs: 3_000,
+        serverMuted: true,
+        serverDeafened: true,
+      });
+    });
+
+    it('scopes Group DM enforcement participant updates to the active DM call and ignores unknown participants', () => {
+      const ws = createMockWsService();
+      const DM_2 = '66666666-6666-4666-8666-666666666666';
+      const DM_INACTIVE = '77777777-7777-4777-8777-777777777777';
+      const USER_UNKNOWN = '88888888-8888-4888-8888-888888888888';
+      const disconnectedAt = '2026-12-10T20:57:00.000Z';
+      const disconnectExpiresAt = '2026-12-10T20:58:00.000Z';
+
+      useUserStore.setState({ user: { id: USER_SELF, username: 'me' } as never });
+      useVoiceStore.getState().seedActiveDMCall(DM_1, [USER_BOB], 3, {
+        isGroup: true,
+        participants: [
+          channelVoiceMemberFromApi({
+            user_id: USER_BOB,
+            username: 'bob',
+            is_muted: false,
+            server_muted: false,
+            server_deafened: false,
+            connection_state: 'soft_disconnected',
+            disconnected_at: disconnectedAt,
+            disconnect_expires_at: disconnectExpiresAt,
+            event_ts_us: 2_000,
+          }),
+        ],
+      });
+
+      // 1. Local user is in a server voice channel CH_1 with USER_BOB
+      useVoiceStore.getState().setActiveChannel(CH_1, 'Standup', SRV_1);
+      useVoiceStore.getState().setDMCall(false);
+      useVoiceStore.getState().addParticipant({
+        userId: USER_BOB,
+        username: 'bob',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+        connectionState: 'connected',
+      });
+
+      renderHook(() => useWebSocketMessages(ws as never));
+      const dmHandler = ws.handlers.get('dm_voice_state_update');
+      expect(dmHandler).toBeDefined();
+
+      act(() => {
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_1,
+            user_id: USER_BOB,
+            action: 'server_muted',
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        serverMuted: true,
+        connectionState: 'soft_disconnected',
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        serverMuted: false,
+        serverDeafened: false,
+        connectionState: 'connected',
+      });
+
+      // 2. Local user is in a DIFFERENT DM call DM_2 with USER_BOB
+      useVoiceStore.getState().setActiveChannel(null);
+      useVoiceStore.getState().setDMCall(true, DM_2);
+
+      act(() => {
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_1,
+            user_id: USER_BOB,
+            action: 'server_deafened',
+          },
+        });
+      });
+
+      expect(useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_BOB]).toMatchObject({
+        serverDeafened: true,
+        serverMuted: true,
+        connectionState: 'soft_disconnected',
+      });
+      expect(useVoiceStore.getState().participants[USER_BOB]).toMatchObject({
+        serverMuted: false,
+        serverDeafened: false,
+        connectionState: 'connected',
+      });
+
+      // 3. Unknown participant in DM_1 and inactive DM_INACTIVE remain no-ops
+      act(() => {
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_1,
+            user_id: USER_UNKNOWN,
+            action: 'server_muted',
+          },
+        });
+        dmHandler?.({
+          type: 'dm_voice_state_update',
+          data: {
+            conversation_id: DM_INACTIVE,
+            user_id: USER_BOB,
+            action: 'server_deafened',
+          },
+        });
+      });
+
+      expect(
+        useVoiceStore.getState().activeDMCalls[DM_1]?.participants[USER_UNKNOWN]
+      ).toBeUndefined();
+      expect(useVoiceStore.getState().participants[USER_UNKNOWN]).toBeUndefined();
+      expect(useVoiceStore.getState().activeDMCalls[DM_INACTIVE]).toBeUndefined();
     });
   });
 });
