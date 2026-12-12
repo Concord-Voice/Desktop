@@ -376,6 +376,13 @@ def main(argv: list[str] | None = None) -> int:
         for row in ROWS:
             outcomes[row["id"]] = classify(row, by_row.get(row["id"], []))
 
+        # Spec §7: 2.11b (autoconnect-on) is the containment positive control;
+        # without 3700 Hz there, absence on 2.11a/c/d/e/f proves nothing.
+        if outcomes.get("2.11b") != "TONE_PRESENT":
+            for cid in ("2.11a", "2.11c", "2.11d", "2.11e", "2.11f"):
+                if outcomes.get(cid) != "NOT_RUN":
+                    outcomes[cid] = "INSTRUMENT_FAILED"
+
         c04 = conclusive(outcomes["0.4"])
         c31 = conclusive(outcomes["3.1"])
         valid = c04 and c31

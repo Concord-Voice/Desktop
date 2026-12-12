@@ -526,24 +526,36 @@ row_2_6() {
   local si_id
   si_id="$(pactl list short sink-inputs 2>/dev/null | head -n 1 | awk '{print $1}' || printf '')"
   if [ -n "$si_id" ]; then
-    pactl set-sink-input-volume "$si_id" 20% >/dev/null 2>&1 || true
-    if start_capture "vol20" "$SECONDS_WIN"; then
-      link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger" || true
-      sleep "$SECONDS_WIN"
-      local v20_db
-      v20_db="$(stop_capture_and_read "vol20" | jq -r '.tones["1000"]')"
-      emit_ratio "stream_20" "$base_db" "$v20_db"
+    if ! pactl set-sink-input-volume "$si_id" 20% >/dev/null 2>&1; then
+      emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
     fi
-    pactl set-sink-input-volume "$si_id" 100% >/dev/null 2>&1 || true
-    pactl set-sink-input-mute "$si_id" 1 >/dev/null 2>&1 || true
-    if start_capture "mute" "$SECONDS_WIN"; then
-      link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger" || true
-      sleep "$SECONDS_WIN"
-      local mute_db
-      mute_db="$(stop_capture_and_read "mute" | jq -r '.tones["1000"]')"
-      emit_ratio "stream_mute" "$base_db" "$mute_db"
+    if ! start_capture "vol20" "$SECONDS_WIN"; then
+      emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
     fi
-    pactl set-sink-input-mute "$si_id" 0 >/dev/null 2>&1 || true
+    if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
+      emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+    fi
+    sleep "$SECONDS_WIN"
+    local v20_db
+    v20_db="$(stop_capture_and_read "vol20" | jq -r '.tones["1000"]')"
+    emit_ratio "stream_20" "$base_db" "$v20_db"
+
+    if ! pactl set-sink-input-volume "$si_id" 100% >/dev/null 2>&1 || ! pactl set-sink-input-mute "$si_id" 1 >/dev/null 2>&1; then
+      emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
+    fi
+    if ! start_capture "mute" "$SECONDS_WIN"; then
+      emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
+    fi
+    if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
+      emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+    fi
+    sleep "$SECONDS_WIN"
+    local mute_db
+    mute_db="$(stop_capture_and_read "mute" | jq -r '.tones["1000"]')"
+    emit_ratio "stream_mute" "$base_db" "$mute_db"
+    if ! pactl set-sink-input-mute "$si_id" 0 >/dev/null 2>&1; then :; fi
+  else
+    emit_gate pulse false INSTRUMENT_FAILED
   fi
   emit_end ok
 }
@@ -571,17 +583,24 @@ row_2_7b() {
   r_e="$(printf '%s\n' "$r_json" | jq -r '.expected')"
   emit_rate "sigstop" "running" "$((r_f / SECONDS_WIN))" 48000 "$r_f" "$r_e"
 
-  kill -STOP "$play_pid" 2>/dev/null || true
-  if start_capture "stopped" "$SECONDS_WIN"; then
-    link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger" || true
-    sleep "$SECONDS_WIN"
-    local s_json s_f s_e
-    s_json="$(stop_capture_and_read "stopped")"
-    s_f="$(printf '%s\n' "$s_json" | jq -r '.frames')"
-    s_e="$(printf '%s\n' "$s_json" | jq -r '.expected')"
-    emit_rate "sigstop" "stopped" "$((s_f / SECONDS_WIN))" 48000 "$s_f" "$s_e"
+  if ! kill -STOP "$play_pid" 2>/dev/null; then
+    emit_gate pw false CLIENT_NOT_STARTED; emit_end ok; return 0
   fi
-  kill -CONT "$play_pid" 2>/dev/null || true
+  if ! start_capture "stopped" "$SECONDS_WIN"; then
+    if ! kill -CONT "$play_pid" 2>/dev/null; then :; fi
+    emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
+  fi
+  if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
+    if ! kill -CONT "$play_pid" 2>/dev/null; then :; fi
+    emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+  fi
+  sleep "$SECONDS_WIN"
+  local s_json s_f s_e
+  s_json="$(stop_capture_and_read "stopped")"
+  s_f="$(printf '%s\n' "$s_json" | jq -r '.frames')"
+  s_e="$(printf '%s\n' "$s_json" | jq -r '.expected')"
+  emit_rate "sigstop" "stopped" "$((s_f / SECONDS_WIN))" 48000 "$s_f" "$s_e"
+  if ! kill -CONT "$play_pid" 2>/dev/null; then :; fi
   emit_end ok
 }
 
@@ -602,17 +621,24 @@ row_2_7c() {
   a_e="$(printf '%s\n' "$a_json" | jq -r '.expected')"
   emit_rate "suspend" "active" "$((a_f / SECONDS_WIN))" 48000 "$a_f" "$a_e"
 
-  pactl suspend-sink s3_main 1 >/dev/null 2>&1 || true
-  if start_capture "suspended" "$SECONDS_WIN" "node.always-process = true"; then
-    link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger" || true
-    sleep "$SECONDS_WIN"
-    local s_json s_f s_e
-    s_json="$(stop_capture_and_read "suspended")"
-    s_f="$(printf '%s\n' "$s_json" | jq -r '.frames')"
-    s_e="$(printf '%s\n' "$s_json" | jq -r '.expected')"
-    emit_rate "suspend" "suspended_always_process" "$((s_f / SECONDS_WIN))" 48000 "$s_f" "$s_e"
+  if ! pactl suspend-sink s3_main 1 >/dev/null 2>&1; then
+    emit_gate pulse false INSTRUMENT_FAILED; emit_end ok; return 0
   fi
-  pactl suspend-sink s3_main 0 >/dev/null 2>&1 || true
+  if ! start_capture "suspended" "$SECONDS_WIN" "node.always-process = true"; then
+    if ! pactl suspend-sink s3_main 0 >/dev/null 2>&1; then :; fi
+    emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
+  fi
+  if ! link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger"; then
+    if ! pactl suspend-sink s3_main 0 >/dev/null 2>&1; then :; fi
+    emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+  fi
+  sleep "$SECONDS_WIN"
+  local s_json s_f s_e
+  s_json="$(stop_capture_and_read "suspended")"
+  s_f="$(printf '%s\n' "$s_json" | jq -r '.frames')"
+  s_e="$(printf '%s\n' "$s_json" | jq -r '.expected')"
+  emit_rate "suspend" "suspended_always_process" "$((s_f / SECONDS_WIN))" 48000 "$s_f" "$s_e"
+  if ! pactl suspend-sink s3_main 0 >/dev/null 2>&1; then :; fi
   emit_end ok
 }
 
@@ -629,8 +655,10 @@ row_2_8() {
   if ! link_node_to_capture "$play_nid" "$cap_nid" "linger"; then
     emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
   fi
-  kill -KILL "$cap_pid" 2>/dev/null || true
-  wait "$cap_pid" 2>/dev/null || true
+  if ! kill -KILL "$cap_pid" 2>/dev/null; then
+    emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0
+  fi
+  if ! wait "$cap_pid" 2>/dev/null; then :; fi
   CAP_PID=""
   sleep 0.5
   local left_after_cap
@@ -652,11 +680,15 @@ row_2_9() {
   local cap_nid="$CAP_NODE_ID"
   link_node_to_capture "$play_nid" "$cap_nid" "linger" || { emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0; }
   # Restart wireplumber mid-capture
-  pkill -u s3 -x wireplumber 2>/dev/null || true
+  if ! pkill -u s3 -x wireplumber 2>/dev/null; then
+    emit_gate wp false DAEMON_NOT_READY; emit_end ok; return 0
+  fi
   sleep 0.5
   wireplumber > >(head -c 262144 >> "$W/wp.log"; cat >/dev/null) 2>&1 &
   DAEMON_PIDS+=("$!")
-  wait_for 10 default_metadata_present || true
+  if ! wait_for 10 default_metadata_present; then
+    emit_gate wp false DAEMON_NOT_READY; emit_end ok; return 0
+  fi
   sleep 1
   local links_now foreign
   links_now="$(count_links_to_node "$cap_nid")"
@@ -678,13 +710,17 @@ row_2_10() {
   local cap_pid="$CAP_PID" cap_nid="$CAP_NODE_ID"
   link_node_to_capture "$play_nid" "$cap_nid" "linger" || { emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0; }
   # Restart pipewire daemon mid-capture
-  pkill -u s3 -x pipewire 2>/dev/null || true
+  if ! pkill -u s3 -x pipewire 2>/dev/null; then
+    emit_gate pw false DAEMON_NOT_READY; emit_end ok; return 0
+  fi
   sleep 0.5
   local alive=0
-  kill -0 "$cap_pid" 2>/dev/null && alive=1 || alive=0
+  if kill -0 "$cap_pid" 2>/dev/null; then alive=1; else alive=0; fi
   pipewire > >(head -c 262144 >> "$W/pw.log"; cat >/dev/null) 2>&1 &
   DAEMON_PIDS+=("$!")
-  wait_for 10 pw-cli info 0 || true
+  if ! wait_for 10 pw-cli info 0; then
+    emit_gate pw false DAEMON_NOT_READY
+  fi
   emit_links "pw_restart" "$alive" 0
   emit_end ok
 }
@@ -736,8 +772,14 @@ row_2_11c() {
   local mic_nid
   mic_nid="$(node_id_by_name "s3_mic")"
   link_node_to_capture "$play_nid" "$cap_nid" "linger" || { emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0; }
-  pw-metadata 0 "$cap_nid" target.object "s3_mic" >/dev/null 2>&1 || true
-  [ -n "$mic_nid" ] && pw-metadata 0 "$cap_nid" target.node "$mic_nid" >/dev/null 2>&1 || true
+  if ! pw-metadata 0 "$cap_nid" target.object "s3_mic" >/dev/null 2>&1; then
+    emit_gate wp false INSTRUMENT_FAILED; emit_end ok; return 0
+  fi
+  if [ -n "$mic_nid" ]; then
+    if ! pw-metadata 0 "$cap_nid" target.node "$mic_nid" >/dev/null 2>&1; then
+      emit_gate wp false INSTRUMENT_FAILED; emit_end ok; return 0
+    fi
+  fi
   sleep "$SECONDS_WIN"
   local sig_json foreign
   sig_json="$(stop_capture_and_read "meta")"
@@ -762,7 +804,7 @@ row_2_11d() {
   local so_id
   so_id="$(pactl list short source-outputs 2>/dev/null | head -n 1 | awk '{print $1}' || printf '')"
   if [ -n "$so_id" ]; then
-    pactl move-source-output "$so_id" s3_mic >/dev/null 2>&1 || true
+    if ! pactl move-source-output "$so_id" s3_mic >/dev/null 2>&1; then :; fi
   fi
   sleep "$SECONDS_WIN"
   local sig_json foreign
@@ -785,11 +827,15 @@ row_2_11e() {
     emit_gate capture false CAPTURE_NOT_STARTED; emit_end ok; return 0
   fi
   link_node_to_capture "$play_nid" "$CAP_NODE_ID" "linger" || { emit_gate capture false INSTRUMENT_FAILED; emit_end ok; return 0; }
-  pkill -u s3 -x wireplumber 2>/dev/null || true
+  if ! pkill -u s3 -x wireplumber 2>/dev/null; then
+    emit_gate wp false DAEMON_NOT_READY; emit_end ok; return 0
+  fi
   sleep 0.5
   wireplumber > >(head -c 262144 >> "$W/wp.log"; cat >/dev/null) 2>&1 &
   DAEMON_PIDS+=("$!")
-  wait_for 10 default_metadata_present || true
+  if ! wait_for 10 default_metadata_present; then
+    emit_gate wp false DAEMON_NOT_READY; emit_end ok; return 0
+  fi
   sleep "$SECONDS_WIN"
   local sig_json foreign
   sig_json="$(stop_capture_and_read "wpr")"
@@ -805,7 +851,7 @@ row_2_11f() {
   # Seed saved restore state with an autoconnect-on twin sharing the node name, then start autoconnect-off capture
   if start_capture "restore" 1 "" "true"; then
     local twin_nid="$CAP_NODE_ID"
-    pw-metadata 0 "$twin_nid" target.object "s3_mic" >/dev/null 2>&1 || true
+    if ! pw-metadata 0 "$twin_nid" target.object "s3_mic" >/dev/null 2>&1; then :; fi
     sleep 1
     stop_capture_and_read "restore" >/dev/null
   fi
@@ -874,9 +920,9 @@ run_control_triple() {
   sleep "$SECONDS_WIN"
   kill_pid_list "$inc_pid" "$exc_pid" "$ref_pid"
   CAP_PID=""
-  wait_for 3 test -s "$W/lvl.inc.json" || true
-  wait_for 3 test -s "$W/lvl.exc.json" || true
-  wait_for 3 test -s "$W/lvl.ref.json" || true
+  if ! wait_for 3 test -s "$W/lvl.inc.json"; then emit_gate capture false INSTRUMENT_FAILED; fi
+  if ! wait_for 3 test -s "$W/lvl.exc.json"; then emit_gate capture false INSTRUMENT_FAILED; fi
+  if ! wait_for 3 test -s "$W/lvl.ref.json"; then emit_gate capture false INSTRUMENT_FAILED; fi
 
   local empty_lvl='{"frames":0,"expected":144000,"tones":{"1000":-999.0,"1500":-999.0,"2300":-999.0,"3700":-999.0},"offtone_dbfs":-999.0,"rms_dbfs":-999.0}'
   local inc_j exc_j ref_j

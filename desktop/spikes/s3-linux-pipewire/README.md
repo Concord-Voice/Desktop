@@ -62,7 +62,7 @@ All three container runs exited `0`, had `0` daemon survivors across all groups,
 | Survivors (`_group`) | `0` | `0` | `0` | `0` |
 | **P0** (conclusive / headless) | `4 / 4` | `4 / 4` | `4 / 4` | `4 / 4` |
 | **Q1** (conclusive / headless) | `11 / 11` | `10 / 11` | `9 / 11` | `10 / 11` |
-| **Q2** (conclusive / headless) | `14 / 18` | `14 / 18` | `15 / 18` | `14 / 18` |
+| **Q2** (conclusive / headless) | `11 / 18` | `11 / 18` | `11 / 18` | `11 / 18` |
 | **Q3** (conclusive / headless; `3.2` self-check) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) | `1 / 1` (`ISOLATED`; `3.2` matched) |
 | **Q7** (conclusive / headless) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.2` `MEASURED`) | `1 / 1` (`7.1` `MEASURED`, `7.2` `MEASURED`) |
 
@@ -78,7 +78,7 @@ All three container runs exited `0`, had `0` daemon survivors across all groups,
   - Single stream (`2.1`), two-stream mix (`2.2`), late stream (`2.3`), exit/restart re-link (`2.4`), non-default sink (`2.5`), and graph side-effects (`2.12`) all passed across all 3 versions with `0` foreign link events.
   - Volume/mute (`2.6`): 20% stream volume measured `-54.2 dBFS` vs `-12.27 dBFS` baseline (`-41.93 dB` delta); mute dropped to `-999 dBFS`.
   - `kill -9` on capture client (`2.8`): left `0` dangling links on all 3 versions.
-  - Containment (`2.11a`, `2.11c`, `2.11d`, and `2.11f` on `1.6.12`): `3700 Hz` mic tone remained `TONE_ABSENT` (`0` foreign link events). Note that `2.11b` (autoconnect-on control) also read `TONE_ABSENT` because headless `s3_mic` (`Audio/Source/Virtual`) did not receive loopback routing automatically; desktop row `2.13` remains required to close containment.
+  - Containment (`2.11a`–`2.11f`): `2.11b` (autoconnect-on positive control) returned `TONE_ABSENT` on all 3 images because headless `s3_mic` (`Audio/Source/Virtual`) did not receive automatic loopback routing from `pacat`. Per Spec §7, `verdict.py` gates `2.11a`, `2.11c`, `2.11d`, `2.11e`, and `2.11f` on `2.11b == TONE_PRESENT` and marks all five `INSTRUMENT_FAILED` (not counted as conclusive). Desktop row `2.13` remains required to close containment.
 - **Q3 Positive control (`3.1`, `3.2`):** `ISOLATED` on all 3 versions (`3.2` matched `NOTHING_PLAYING`).
 - **Q7 Library resolution (`7.2`):** `ctypes.CDLL("libpipewire-0.3.so.0")` and `pw-cli info 0` succeeded on all 3 versions.
 
@@ -91,8 +91,7 @@ All three container runs exited `0`, had `0` daemon survivors across all groups,
 | `2.7b` | `debian:sid` | `INSTRUMENT_FAILED` | `pw-play` SIGSTOP proxy failed capture link under `pw-record-raw` on `1.6.12`. Passed on `debian:12` and `ubuntu:24.04`. |
 | `2.9` | `debian:12`, `ubuntu:24.04` | `UNSTABLE` | Rep 1 measured `links=2, foreign_events=0` after WirePlumber restart; reps 2–3 failed capture gate in the shared destructive group after restart. Passed (`MEASURED`) on `debian:sid`. |
 | `2.10` | `debian:12`, `ubuntu:24.04`, `debian:sid` | `INSTRUMENT_FAILED` / `UNSTABLE` | Killing `pipewire` mid-capture terminates clients and invalidates the active group session across repeats. |
-| `2.11e` | `debian:12`, `ubuntu:24.04`, `debian:sid` | `UNSTABLE` / `TRUNCATED` | Restarting WirePlumber mid-capture interrupted the 3 s capture window or subsequent repeats in the shared `Q2_contain` group. |
-| `2.11f` | `debian:12`, `ubuntu:24.04` | `INSTRUMENT_FAILED` | Preceding `2.11e` WirePlumber restart left the group's capture gate failed on `0.4.x` WirePlumber. Passed (`TONE_ABSENT`) on `debian:sid` (`WirePlumber 0.5.21`). |
+| `2.11a`, `2.11c`, `2.11d`, `2.11e`, `2.11f` | All images & runner | `INSTRUMENT_FAILED` | Positive control `2.11b` (autoconnect-on) returned `TONE_ABSENT` (headless `s3_mic` did not auto-route the `3700 Hz` tone), so `verdict.py` gates `2.11a`/`c`/`d`/`e`/`f` to `INSTRUMENT_FAILED` per Spec §7. Containment stays open for desktop row `2.13`. |
 | `7.1` | Containers | `NOT_RUN` | Runner-only row (`mode=runner`); executed on GitHub-hosted `ubuntu-24.04` (`x86_64`) via `.github/workflows/s3-linux-pipewire-probe.yml`. |
 
 ## Manual Desktop Verification Sheet

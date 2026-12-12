@@ -33,5 +33,5 @@ exec docker run --rm --init \
   -e "S3_IMAGE=$IMG" \
   -e "S3_IMAGE_DIGEST=$DIGEST" \
   -e "S3_HARNESS_REV=$HARNESS_REV" \
-  "$IMG" \
+  "$DIGEST" \
   bash /spike/install-deps.sh "$@"

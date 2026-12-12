@@ -17,7 +17,6 @@ def goertzel_dbfs(samples: list[float], rate: int, freq: float) -> float:
     k = round(n * freq / rate)
     omega = (2.0 * math.pi * k) / n
     coeff = 2.0 * math.cos(omega)
-    s0 = 0.0
     s1 = 0.0
     s2 = 0.0
     for x in samples:

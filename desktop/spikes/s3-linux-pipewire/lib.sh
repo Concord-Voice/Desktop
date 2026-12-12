@@ -628,7 +628,9 @@ stop_capture_and_read() {
     kill_pid_list "$CAP_PID"
     CAP_PID=""
   fi
-  wait_for 3 test -s "$lvl_file" || true
+  if ! wait_for 3 test -s "$lvl_file"; then
+    emit_gate capture false INSTRUMENT_FAILED
+  fi
   if [ -s "$lvl_file" ]; then
     cat "$lvl_file"
   else

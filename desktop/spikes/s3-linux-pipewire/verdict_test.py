@@ -748,6 +748,21 @@ class VerdictCliTest(unittest.TestCase):
         self.assertIsNotNone(re.search(r"Q3[^\n]*\b1\s*/\s*1\b", res.stdout), msg=res.stdout)
         self.assertIsNone(re.search(r"Q3[^\n]*\b\d+\s*/\s*2\b", res.stdout), msg=res.stdout)
 
+    def test_containment_rows_gated_on_2_11b_control(self):
+        records = [
+            *_valid_0_4_records(),
+            *_isolated_control_records("3.1"),
+            _rec("signal", "2.11b", **_signal_body(t3700=-90.0)),
+            _rec("end", "2.11b", status="ok"),
+            _rec("signal", "2.11a", **_signal_body(t3700=-90.0)),
+            _rec("end", "2.11a", status="ok"),
+        ]
+        res = _run_cli([], stdin_text=_to_jsonl(records))
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIsNotNone(re.search(r"2\.11a\s+INSTRUMENT_FAILED", res.stdout), msg=res.stdout)
+        # 2.11b is TONE_ABSENT (conclusive), while 2.11a is downgraded to INSTRUMENT_FAILED (not counted)
+        self.assertIsNotNone(re.search(r"Q2[^\n]*\b1\s*/\s*18\b", res.stdout), msg=res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
