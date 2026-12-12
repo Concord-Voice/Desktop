@@ -136,6 +136,15 @@ jobs:
             "${sanitizer_flags[@]}" -fno-omit-frame-pointer -I. \
             test/windows_loopback_test.cc -o windows_loopback_test
           ./windows_loopback_test
+          # The Linux PipeWire backend's state machine (#202). Same split:
+          # rt/platform/linux/pw_api.h names no PipeWire/SPA type, so the full
+          # floor predicate, label sanitizer, containment policy, self-exclusion,
+          # pass-through exclusion, and client-removal logic get full Linux
+          # ASAN/UBSAN/TSAN coverage against a fake PwApi table.
+          clang++ -std=c++17 -Wall -Wextra -Werror -g -O1 -pthread \
+            "${sanitizer_flags[@]}" -fno-omit-frame-pointer -I. \
+            test/linux_pipewire_test.cc -o linux_pipewire_test
+          ./linux_pipewire_test
 
   fuzz-smoke:
     name: Fuzz the ring buffer
@@ -208,6 +217,12 @@ jobs:
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci
+      - name: Install PipeWire dev headers (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libpipewire-0.3-dev
       - name: Build the addon
         working-directory: desktop
         shell: bash
@@ -296,7 +311,8 @@ jobs:
       # in one step rather than merely that something compiled:
       #   - the SHIPPED target refuses a start that names no target: NoTarget on
       #     darwin (Core Audio tap) and win32 (WASAPI ProcessLoopback), NoBackend
-      #     on linux (no producer compiled in yet)
+      #     on linux when no PipeWire daemon is running on the build runner
+      #     (live PipeWire capture is verified in the headless-pipewire-e2e job)
       #   - the SYNTHETIC target starts anyway -> ok:true (its producer needs no
       #     target), so the define really took effect
       # A release build that started emitting a test tone, or a synthetic build
@@ -369,3 +385,35 @@ jobs:
           test -f "$R/concord_audiocap.node"
           test -f "$R/concord_audiocap_synthetic.node"
           lipo -archs "$R/concord_audiocap_synthetic.node"
+
+  headless-pipewire-e2e:
+    name: Headless PipeWire E2E (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install PipeWire runtime and dev headers
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            g++ pkg-config libpipewire-0.3-dev pipewire pipewire-bin \
+            wireplumber pipewire-pulse pulseaudio-utils dbus python3
+      - name: Build and run headless PipeWire capture and SIGKILL link-cleanup test
+        working-directory: desktop/native/concord-audiocap
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a pw_cflags <<< "$(pkg-config --cflags libpipewire-0.3)"
+          g++ -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+            "${pw_cflags[@]}" -I. \
+            rt/platform/linux/pipewire_backend.cc \
+            test/linux_pipewire_e2e_test.cc \
+            -ldl -lpthread -o /tmp/linux_pipewire_e2e_test
+          if ldd /tmp/linux_pipewire_e2e_test | grep -qi pipewire; then
+            echo "::error::Binary must load libpipewire-0.3.so.0 via dlopen only (no DT_NEEDED)"
+            exit 1
+          fi
+          dbus-run-session -- bash test/run_linux_pipewire_e2e.sh /tmp/linux_pipewire_e2e_test

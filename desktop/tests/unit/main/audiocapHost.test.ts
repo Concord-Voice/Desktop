@@ -310,7 +310,7 @@ describe('audiocap host handshake timeout (spec §6b, HANDSHAKE_TIMEOUT_MS)', ()
 
 describe('audiocap host unsupported platform (migrated, #3194)', () => {
   it('reports the platform and never forks a child', async () => {
-    setPlatform('linux');
+    setPlatform('freebsd');
     const { startAudiocapHost } = await loadHost();
     fork.mockReturnValue(makeChild());
 
@@ -527,7 +527,7 @@ describe('audiocap app-start capability probe (#3195 §0)', () => {
   });
 
   it('records the platform mechanism on an unsupported OS without forking', async () => {
-    setPlatform('linux');
+    setPlatform('freebsd');
     const { probeAudiocapCapability, audiocapProbeResult } = await loadHost();
     fork.mockReturnValue(makeChild());
 
