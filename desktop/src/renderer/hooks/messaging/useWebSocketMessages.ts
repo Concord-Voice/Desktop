@@ -579,9 +579,16 @@ function handleServerVoiceJoined(ctx: VoiceMembershipContext): void {
     playVoicePresenceSound('joined', userId, localUserId, isLocalUserInChannel);
   }
 
-  // Single-channel REST fallback ONLY when a legacy server omits `username` on joined.
+  // A username-less legacy event needs the established whole-channel refresh.
   if (!data.username) {
     void fetchLegacyChannelVoiceParticipants(channelId);
+  } else if (data.connection_state === undefined) {
+    const expectedMember = useVoiceStore
+      .getState()
+      .channelVoiceMembers[channelId]?.find((channelMember) => channelMember.userId === userId);
+    if (expectedMember) {
+      void fetchLegacyChannelVoiceParticipants(channelId, expectedMember);
+    }
   }
 }
 
@@ -915,13 +922,18 @@ function wasChannelPrunedDuringLegacyFetch(
 
 /**
  * Single-channel REST fallback invoked ONLY when a legacy server emits `joined`
- * without `username`. Fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
+ * without `username` or `connection_state`. Named sparse events merge only their
+ * still-current member. Username-less events retain whole-channel reconciliation.
+ * Both paths are fenced on `authGeneration`, `hasVoiceRosterSnapshot`,
  * per-channel/per-server prune generations, and `(event_ts_us, rank)` without
  * ever falling back to client wall-clock time so skewed clocks, revocations, or
  * authoritative snapshots cannot be clobbered by a delayed REST response while
  * unrelated channel/DM prunes do not abort this fetch (D-1, D-8, LOW 1, DS-3).
  */
-async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<void> {
+async function fetchLegacyChannelVoiceParticipants(
+  channelId: string,
+  expectedNamedMember?: ChannelVoiceMember
+): Promise<void> {
   const startVoiceState = useVoiceStore.getState();
   if (startVoiceState.hasVoiceRosterSnapshot) return;
   const authSnapshot = captureAuthLifecycle();
@@ -949,6 +961,21 @@ async function fetchLegacyChannelVoiceParticipants(channelId: string): Promise<v
       return;
     }
     const raw = json.participants || [];
+    if (expectedNamedMember) {
+      const currentMember = voiceStore.channelVoiceMembers[channelId]?.find(
+        (member) => member.userId === expectedNamedMember.userId
+      );
+      if (currentMember !== expectedNamedMember) return;
+      const participant = raw.find((member) => member.user_id === expectedNamedMember.userId);
+      if (!participant || !shouldAcceptLegacyParticipant(voiceStore, channelId, participant))
+        return;
+      voiceStore.updateChannelVoiceMember(
+        channelId,
+        expectedNamedMember.userId,
+        channelVoiceMemberFromApi(participant)
+      );
+      return;
+    }
     const members = mergeLegacyChannelVoiceMembers(voiceStore, channelId, raw);
     voiceStore.setChannelVoiceMembers(channelId, members);
   } catch {
