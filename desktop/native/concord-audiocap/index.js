@@ -160,7 +160,7 @@ function capability() {
  * real backend refuses with `NoTarget`; that IS the feature being dark until
  * #3198 supplies a list.
  *
- * @param {{quantumMs: number, sampleRate: number, channels: number, frameCount: number, ringSlots: number, targetPids?: number[], allowDescendants?: boolean}} options
+ * @param {{quantumMs: number, sampleRate: number, channels: number, frameCount: number, ringSlots: number, targetPids?: number[], allowDescendants?: boolean, targetClientSerial?: number}} options
  * @param {() => void} onQuantumAvailable
  * @returns {{ok: true} | {ok: false, reason: string}}
  */
@@ -235,4 +235,23 @@ function resolveWindowOwner(handle) {
   return binding.resolveWindowOwner(handle);
 }
 
-module.exports = { capability, start, drain, stop, status, resolveWindowOwner };
+/**
+ * Enumerates active PipeWire playback clients eligible for per-app audio
+ * capture on Linux (Desktop #202). Called ONLY inside `audiocapChild`, never
+ * in main. On non-Linux builds returns `{ ok: false, truncated: false, entries: [] }`.
+ *
+ * @returns {{ok: boolean, truncated: boolean, entries: Array<{clientSerial: number, label: string, unverifiedIdentity: boolean}>}}
+ */
+function enumerateTargets() {
+  return binding.enumerateTargets();
+}
+
+module.exports = {
+  capability,
+  start,
+  drain,
+  stop,
+  status,
+  resolveWindowOwner,
+  enumerateTargets,
+};

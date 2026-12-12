@@ -109,9 +109,18 @@ const DEGRADE_COPY: Readonly<Record<ScreenAudioDegradeReason, string>> = {
  * matches `startFailureMessage`, and two sibling closed-set lookups should not
  * disagree about whether their source is trusted.
  */
-export function screenAudioDegradeMessage(reason: ScreenAudioDegradeReason): string {
+export function screenAudioDegradeMessage(
+  reason: ScreenAudioDegradeReason,
+  platform?: string | null
+): string {
   if (typeof reason === 'string' && Object.hasOwn(DEGRADE_COPY, reason)) {
-    return DEGRADE_COPY[reason];
+    const message = DEGRADE_COPY[reason];
+    // Linux has no whole-screen system loopback (#202), so strip the whole-screen
+    // remedy there rather than prescribing a fallback that does not exist.
+    if (platform === 'linux' && message.endsWith(REMEDY)) {
+      return message.slice(0, -REMEDY.length);
+    }
+    return message;
   }
   return 'Your screen is being shared without sound.';
 }

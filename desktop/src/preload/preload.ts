@@ -33,7 +33,11 @@ import type { GpuInfoResult } from '../shared/gpuInfo';
 // inlines it for `decodeQuantumHeader`, and it has no imports of its own. It is
 // imported here for `isAudiocapInterrupted`, so the `audiocap:interrupted` bridge
 // narrows against the same anchor main and the renderer use (#3394 PR 2).
-import { isAudiocapInterrupted, type AudiocapInterrupted } from '../shared/audiocapProtocol';
+import {
+  isAudiocapInterrupted,
+  type AudiocapInterrupted,
+  type AudiocapTargetListResult,
+} from '../shared/audiocapProtocol';
 import { AUDIOCAP_PORT_TAG, installAudiocapRelay, type AudiocapRelayWindow } from './audiocapRelay';
 import { createSetZoomFactor } from './uiZoom';
 // `connectionIdentity` is import-free by contract (its own header says the preload
@@ -915,8 +919,19 @@ contextBridge.exposeInMainWorld('electron', {
      * a capture by lying here — the worst it can do is name a window it may already
      * name through the picker.
      */
-    start: (sourceId: string): Promise<AudiocapStartResult> =>
-      ipcRenderer.invoke('audiocap:start', { sourceId }),
+    start: (sourceId: string, audioTargetToken?: string): Promise<AudiocapStartResult> =>
+      audioTargetToken !== undefined
+        ? ipcRenderer.invoke('audiocap:start', { sourceId, audioTargetToken })
+        : ipcRenderer.invoke('audiocap:start', { sourceId }),
+
+    /**
+     * Enumerate active Linux PipeWire playback applications (Desktop #202,
+     * contract 40). Returns main-minted opaque tokens and sanitized display
+     * labels — never PIDs or PipeWire serials. Feature-detected by the renderer
+     * so shells below 40 keep video-only on Linux (`SPA_MIN_CONTRACT` stays 19).
+     */
+    listTargets: (): Promise<AudiocapTargetListResult> =>
+      ipcRenderer.invoke('audiocap:listTargets'),
 
     /**
      * End the live per-process capture (#3198 PR 3).
@@ -1280,7 +1295,9 @@ export interface ElectronAPI {
      * #3198 PR 3. Shipped inside contract 28 without a bump, so a v28 shell may
      * lack it — feature-detection, not the contract number, is the only test.
      */
-    start: (sourceId: string) => Promise<AudiocapStartResult>;
+    start: (sourceId: string, audioTargetToken?: string) => Promise<AudiocapStartResult>;
+    /** Contract 40 (Desktop #202). Enumerate active Linux PipeWire playback apps. */
+    listTargets: () => Promise<AudiocapTargetListResult>;
     /** #3198 PR 3. Zero-argument; shipped inside contract 28 like `start`. */
     stop: () => Promise<void>;
   };

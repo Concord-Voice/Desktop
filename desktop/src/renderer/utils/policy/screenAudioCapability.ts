@@ -84,7 +84,18 @@ export function canCarryScreenAudio(
   // into a silent audio refusal on every non-Electron share. Only a value that is neither
   // a string nor absent is untrusted.
   if (platform !== null && platform !== undefined && typeof platform !== 'string') return 'none';
-  if (platform === 'linux') return 'none';
+  // Linux PipeWire per-application audio (Desktop #202, ADR-0043 Linux ruling):
+  // Linux NEVER uses whole-system loopback (`'system-loopback'` is unreachable).
+  // When the native PipeWire backend reports capability (`machineCapability === true`),
+  // BOTH `screen:` and `window:` sources admit `'per-process'` via the explicit
+  // app-audio chooser. When capability is false/null/undefined (arm64, PipeWire < 1.0,
+  // PulseAudio-only, or pre-handshake), fail closed to `'none'` (video-only).
+  if (platform === 'linux') {
+    if (sourceId.startsWith('screen:') || parseWindowSourceId(sourceId) !== null) {
+      return machineCapability === true ? 'per-process' : 'none';
+    }
+    return 'none';
+  }
   if (sourceId.startsWith('screen:')) return 'system-loopback';
   // The per-process rung (#3198). `=== true` is deliberate: `null` (the snapshot has
   // not arrived), `undefined` (a shell below IPC contract 28, or a caller not yet

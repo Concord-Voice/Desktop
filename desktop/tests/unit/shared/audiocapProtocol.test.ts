@@ -12,8 +12,10 @@ import {
   isAudiocapHello,
   isAudiocapInterrupted,
   isAudiocapStarted,
+  isAudiocapTargets,
   isScreenAudioInterruptReason,
   sanitizeDiagnostic,
+  sanitizeTargetLabel,
   SCREEN_AUDIO_INTERRUPT_REASONS,
 } from '../../../src/shared/audiocapProtocol';
 
@@ -381,5 +383,48 @@ describe('START_ACK_TIMEOUT_MS (#3394 PR 1)', () => {
     // audiocapHost.test.ts. This test only pins the number this file quotes.
     expect(START_ACK_TIMEOUT_MS).toBe(10000);
     expect(HANDSHAKE_TIMEOUT_MS).toBe(10000);
+  });
+});
+
+describe('Linux PipeWire target enumeration protocol (#202)', () => {
+  it('strips controls and BiDi marks in sanitizeTargetLabel and caps length', () => {
+    expect(sanitizeTargetLabel('  Firefox\u0007\u202e\u2066\u0085  ')).toBe('Firefox');
+    expect(sanitizeTargetLabel('a'.repeat(200), 128)).toHaveLength(128);
+    expect(sanitizeTargetLabel('Spotify — Music')).toBe('Spotify — Music');
+  });
+
+  it('validates AudiocapTargets strictly in isAudiocapTargets', () => {
+    expect(
+      isAudiocapTargets({
+        kind: 'targets',
+        ok: true,
+        truncated: false,
+        entries: [{ clientSerial: 42, label: 'Firefox', unverifiedIdentity: false }],
+      })
+    ).toBe(true);
+    expect(
+      isAudiocapTargets({
+        kind: 'targets',
+        ok: true,
+        truncated: false,
+        entries: [{ clientSerial: 0, label: 'Firefox', unverifiedIdentity: false }],
+      })
+    ).toBe(false);
+    expect(
+      isAudiocapTargets({
+        kind: 'targets',
+        ok: true,
+        truncated: false,
+        entries: [{ clientSerial: 1.5, label: 'Firefox', unverifiedIdentity: false }],
+      })
+    ).toBe(false);
+    const tooMany = Array.from({ length: 65 }, (_, i) => ({
+      clientSerial: i + 1,
+      label: `App ${i}`,
+      unverifiedIdentity: false,
+    }));
+    expect(
+      isAudiocapTargets({ kind: 'targets', ok: true, truncated: false, entries: tooMany })
+    ).toBe(false);
   });
 });

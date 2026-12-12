@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 39 and still demands only 19', () => {
+  it('ships contract 40 and still demands only 19', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -26,7 +26,10 @@ describe('IPC contract numbers', () => {
     // does not move even though the shell's own capability does.
     // v39 (`electron.selfHosted.mediaEndpoint`) is feature-detected by voice
     // joining, so a renderer running in an older shell retains its baseline.
-    expect(IPC_CONTRACT_VERSION).toBe(39);
+    // v40 (`electron.audiocap.listTargets` + optional `audioTargetToken` on `start`)
+    // is feature-detected by the Linux app-audio chooser (Desktop #202), so shells
+    // below 40 keep video-only on Linux.
+    expect(IPC_CONTRACT_VERSION).toBe(40);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

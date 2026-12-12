@@ -77,4 +77,12 @@ describe('screenAudioDegradeMessage (#3198 Task 13b)', () => {
       }
     }
   });
+
+  it('omits the whole-screen remedy on Linux (#202)', () => {
+    for (const reason of Object.keys(SCREEN_AUDIO_DEGRADE_REASONS)) {
+      const msg = screenAudioDegradeMessage(reason as never, 'linux');
+      expect(msg).not.toContain('Share a whole screen to include sound.');
+      expect(msg.length).toBeGreaterThan(0);
+    }
+  });
 });

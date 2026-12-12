@@ -6013,7 +6013,9 @@ class VoiceService {
     screenFps: number,
     wantAudio: boolean,
     isCurrent?: () => boolean,
-    screenAudioHostStopped = false
+    screenAudioHostStopped = false,
+    audioTargetToken?: string,
+    audioTargetLabel?: string
   ): Promise<ScreenCaptureResult> {
     if (typeof globalThis.electron?.getDesktopSources === 'function') {
       return this.captureScreenElectron(
@@ -6022,7 +6024,9 @@ class VoiceService {
         screenFps,
         wantAudio,
         isCurrent,
-        screenAudioHostStopped
+        screenAudioHostStopped,
+        audioTargetToken,
+        audioTargetLabel
       );
     }
     console.debug('produceScreen: using getDisplayMedia fallback');
@@ -6056,7 +6060,9 @@ class VoiceService {
     screenFps: number,
     wantAudio: boolean,
     isCurrent?: () => boolean,
-    screenAudioHostStopped = false
+    screenAudioHostStopped = false,
+    audioTargetToken?: string,
+    audioTargetLabel?: string
   ): Promise<ScreenCaptureResult & { sourceId: string }> {
     const electron = globalThis.electron;
     if (!electron) throw new Error('captureScreenElectron called without Electron bridge');
@@ -6147,7 +6153,9 @@ class VoiceService {
           chosenId,
           videoOnly,
           isCurrent,
-          screenAudioHostStopped
+          screenAudioHostStopped,
+          audioTargetToken,
+          audioTargetLabel
         );
       default: {
         // Unreachable while every reachable verdict has its own arm above; C9 keeps
@@ -6177,7 +6185,9 @@ class VoiceService {
     chosenId: string,
     videoOnly: () => Promise<MediaStream>,
     isCurrent?: () => boolean,
-    screenAudioHostStopped = false
+    screenAudioHostStopped = false,
+    audioTargetToken?: string,
+    audioTargetLabel?: string
   ): Promise<ScreenCaptureResult & { sourceId: string }> {
     // REACHABLE FROM #3198 PR 3, and this is the rung the whole epic exists for: the
     // share carries THIS APP'S audio and nothing else. No `chromeMediaSource:
@@ -6223,9 +6233,18 @@ class VoiceService {
     if (!screenAudioHostStopped) this.stopScreenAudioHost();
 
     const store = useVoiceStore.getState();
+    // On Linux (#202), per-process audio requires an explicit opaque target token
+    // minted by `audiocap:listTargets`. Never fall back to system mix; fail closed.
+    if (this.cachedPlatform === 'linux' && !audioTargetToken) {
+      this.degradeScreenAudio('target-unresolved');
+      return { stream, sourceId: chosenId, ownsScreenAudioOutcome: true };
+    }
     let started: Awaited<ReturnType<typeof start>>;
     try {
-      started = await start(chosenId);
+      started =
+        audioTargetToken !== undefined
+          ? await start(chosenId, audioTargetToken)
+          : await start(chosenId);
     } catch {
       if (isCurrent !== undefined && !isCurrent()) {
         return { stream, sourceId: chosenId, ownsScreenAudioOutcome: true };
@@ -6262,6 +6281,7 @@ class VoiceService {
       // inherited bridge AND reaped its child, which stopping the bridge alone never did.
       this.screenAudioBridge = bridge;
       stream.addTrack(bridge.track);
+      store.setScreenAudioTargetLabel(audioTargetLabel ?? null);
 
       // THE PROMISE THE SIBLING ARM MADE ON THIS PR'S BEHALF. `produceScreen` sets
       // `mode: 'system'` on its own success and says outright: "#3198 adds the
@@ -6499,11 +6519,12 @@ class VoiceService {
       stopStreamTracks(preAcquired?.stream);
       return null;
     }
+    const linuxAudioAllowed =
+      this.cachedPlatform !== 'linux' ||
+      (useVoiceStore.getState().machineScreenAudioCapable === true &&
+        Boolean(options?.audioTargetToken));
     const wantAudio =
-      (options?.streamAudio ?? screenSettings.screenStreamAudio) &&
-      // sourceId may be undefined here (auto-pick); capability is re-checked against the
-      // RESOLVED id inside captureScreenElectron, so this is the platform gate only.
-      this.cachedPlatform !== 'linux';
+      (options?.streamAudio ?? screenSettings.screenStreamAudio) && linuxAudioAllowed;
 
     let captured: ScreenCaptureResult;
     try {
@@ -6515,7 +6536,9 @@ class VoiceService {
           clampedCap.fps,
           wantAudio,
           isCurrent,
-          !preAcquired
+          !preAcquired,
+          options?.audioTargetToken,
+          options?.audioTargetLabel
         ));
       if (!isCurrent()) {
         stopStreamTracks(captured.stream);
@@ -6529,7 +6552,14 @@ class VoiceService {
 
     return {
       captured,
-      options: { resolution, frameRate, contentType, streamAudio: wantAudio },
+      options: {
+        resolution,
+        frameRate,
+        contentType,
+        streamAudio: wantAudio,
+        audioTargetToken: options?.audioTargetToken,
+        audioTargetLabel: options?.audioTargetLabel,
+      },
     };
   }
 
@@ -7350,6 +7380,8 @@ class VoiceService {
       frameRate: live?.frameRate ?? vs.screenFrameRate,
       contentType: live?.contentType ?? vs.screenContentType,
       streamAudio: true,
+      audioTargetToken: live?.audioTargetToken,
+      audioTargetLabel: live?.audioTargetLabel,
     });
   }
 
@@ -7423,8 +7455,26 @@ class VoiceService {
     try {
       captured =
         isCurrent === undefined
-          ? await this.captureScreen(sourceId, dims, fps, streamAudio)
-          : await this.captureScreen(sourceId, dims, fps, streamAudio, isCurrent);
+          ? await this.captureScreen(
+              sourceId,
+              dims,
+              fps,
+              streamAudio,
+              undefined,
+              false,
+              options?.audioTargetToken,
+              options?.audioTargetLabel
+            )
+          : await this.captureScreen(
+              sourceId,
+              dims,
+              fps,
+              streamAudio,
+              isCurrent,
+              false,
+              options?.audioTargetToken,
+              options?.audioTargetLabel
+            );
     } catch (captureErr) {
       if (!handleScreenCaptureNotAllowed(captureErr)) {
         console.warn(
@@ -7506,8 +7556,9 @@ class VoiceService {
    */
   private degradeScreenAudio(reason: Parameters<typeof screenAudioDegradeMessage>[0]): void {
     const store = useVoiceStore.getState();
+    store.setScreenAudioTargetLabel(null);
     store.setScreenAudioState({ mode: 'degraded', reason, overrun: 0 });
-    store.setVideoSlotError(screenAudioDegradeMessage(reason));
+    store.setVideoSlotError(screenAudioDegradeMessage(reason, this.cachedPlatform));
   }
 
   /**
@@ -7536,6 +7587,7 @@ class VoiceService {
     }
     const store = useVoiceStore.getState();
     store.setScreenAudioOn(false);
+    store.setScreenAudioTargetLabel(null);
     store.setScreenAudioState({ mode: 'interrupted', reason, generation, overrun: 0 });
     // The renderer log is still the only production witness (spec C11) -- nothing
     // beyond `{generation, reason}` reaches this line, and `reason` is a closed
@@ -7605,7 +7657,9 @@ class VoiceService {
     // an `Error.cause`, which `observability.md` principle 3 keeps out of every sink.
     void globalThis.electron?.audiocap?.stop?.().catch(() => {});
 
-    const { screenAudio, setScreenAudioState } = useVoiceStore.getState();
+    const { screenAudio, setScreenAudioState, setScreenAudioTargetLabel, screenAudioTargetLabel } =
+      useVoiceStore.getState();
+    if (screenAudioTargetLabel !== null) setScreenAudioTargetLabel(null);
     if (screenAudio.mode === 'off' && screenAudio.overrun === 0) return;
     setScreenAudioState({ mode: 'off', overrun: 0 });
   }
@@ -7747,11 +7801,13 @@ class VoiceService {
     const wantAudio = options?.streamAudio ?? useVoiceStore.getState().isScreenAudioOn;
     const isCurrent = () =>
       this.isCurrentVideoReproduce(token, transport) && this.producers.get('screen') === producer;
-    const captureOptions = {
+    const captureOptions: ScreenShareOptions = {
       resolution: options?.resolution ?? useVideoSettingsStore.getState().screenResolution,
       frameRate: options?.frameRate ?? useVideoSettingsStore.getState().screenFrameRate,
       contentType: options?.contentType ?? useVideoSettingsStore.getState().screenContentType,
       streamAudio: wantAudio,
+      audioTargetToken: options?.audioTargetToken,
+      audioTargetLabel: options?.audioTargetLabel,
     };
     const captured =
       wantAudio === true
@@ -7829,6 +7885,8 @@ class VoiceService {
           frameRate: options?.frameRate ?? useVideoSettingsStore.getState().screenFrameRate,
           contentType: options?.contentType ?? useVideoSettingsStore.getState().screenContentType,
           streamAudio: wantAudio,
+          audioTargetToken: options?.audioTargetToken,
+          audioTargetLabel: options?.audioTargetLabel,
         },
         // Forward the capture's own ownership verdict rather than a literal: this hands
         // over the stream ALREADY acquired above, so whatever that capture decided about
@@ -7855,6 +7913,8 @@ class VoiceService {
       frameRate: options?.frameRate ?? useVideoSettingsStore.getState().screenFrameRate,
       contentType: options?.contentType ?? useVideoSettingsStore.getState().screenContentType,
       streamAudio: wantAudio,
+      audioTargetToken: options?.audioTargetToken,
+      audioTargetLabel: options?.audioTargetLabel,
     };
     this.currentScreenAudioCapable = stream.getAudioTracks().length > 0;
     void this.publishScreenAudioCapability(token, transport, stream);

@@ -100,6 +100,7 @@ import { app, utilityProcess, MessageChannelMain, type UtilityProcess } from 'el
 import {
   CHANNELS,
   CREDIT_BOUND,
+  ENUMERATE_TIMEOUT_MS,
   FAULT_MESSAGE_MAX_CHARS,
   FRAME_COUNT,
   HANDSHAKE_TIMEOUT_MS,
@@ -107,15 +108,19 @@ import {
   RING_SLOTS,
   SAMPLE_RATE,
   START_ACK_TIMEOUT_MS,
+  TARGET_LABEL_MAX_CHARS,
   isAudiocapFault,
   isAudiocapHello,
   isAudiocapStarted,
+  isAudiocapTargets,
   sanitizeDiagnostic,
+  sanitizeTargetLabel,
   type AudiocapCapability,
   type AudiocapFaultStage,
   type AudiocapHello,
   type AudiocapInterrupted,
   type AudiocapStart,
+  type AudiocapTargets,
   type ScreenAudioInterruptReason,
 } from '../shared/audiocapProtocol';
 import type { ConnectionId } from '../shared/connectionIdentity';
@@ -242,6 +247,11 @@ interface HostSession {
    */
   readonly windowHandle: number | null;
   /**
+   * Linux PipeWire `client.serial` target (Desktop #202), or `null` for
+   * Windows/macOS captures and for the app-start capability probe.
+   */
+  readonly targetClientSerial: number | null;
+  /**
    * The connection that started this share (#86 Task 7B, spec §3.8), or `null` for the
    * windowless capability probe. Handed to the port sink and the interrupt listener so
    * main delivers both to the owner's current primary and to nobody else.
@@ -336,14 +346,18 @@ export function currentAudiocapGeneration(): number {
   return session?.generation ?? 0;
 }
 
+function hasCaptureTarget(live: HostSession | null): boolean {
+  return live !== null && (live.windowHandle !== null || live.targetClientSerial !== null);
+}
+
 /**
  * True while a RENDERER's capture session exists, starting or capturing (#87): a session
- * with a window handle. The windowless app-start probe is no renderer's capture and reads
- * false, which is the same line `killAudiocapCapture` draws. Read-only: it starts, stops
- * and kills nothing.
+ * with a capture target (window handle on Windows/macOS or client serial on Linux).
+ * The windowless app-start probe is no renderer's capture and reads false, which is the
+ * same line `killAudiocapCapture` draws. Read-only: it starts, stops and kills nothing.
  */
 export function audiocapCaptureActive(): boolean {
-  return session?.windowHandle != null;
+  return hasCaptureTarget(session);
 }
 
 /**
@@ -478,6 +492,8 @@ function retire(
  * result through their own currentness fence, so this value never reaches copy.
  */
 export function killAudiocapHost(): void {
+  // Drain any in-flight enumeration helper child too so quit hooks never leave one behind.
+  drainEnumChild();
   // A child quiescing under `stopAudiocapHost` has no `session`, so it would survive
   // this call and the fork that follows it. DRAIN FIRST, and note WHY that ordering
   // is not merely tidy: `startAudiocapHost` supersedes by calling this and then
@@ -530,7 +546,7 @@ export function killAudiocapHost(): void {
  */
 export function killAudiocapCapture(connectionId: ConnectionId): void {
   const live = session;
-  if (live?.windowHandle == null) return;
+  if (!hasCaptureTarget(live) || !live) return;
   if (live.owner != null && live.owner.ref.connectionId !== connectionId) return;
   killAudiocapHost();
 }
@@ -653,7 +669,7 @@ export function stopAudiocapHost(): void {
   // child quiescing anyway, a stop that found no capture to end has no business cutting that
   // quiesce short: its reap is already owned by its own timer, and draining it early would
   // forfeit exactly the `status()` read the graceful path exists to obtain.
-  if (live?.windowHandle === null) return;
+  if (live && !hasCaptureTarget(live)) return;
 
   // THE SAME RULE, FOR THE SAME REASON, when there is no session at all. It used to drain
   // first and return second, so a REDUNDANT stop killed the child the previous stop had just
@@ -787,27 +803,42 @@ function reapChild(child: UtilityProcess): void {
  * meaningful for the port that did NOT transfer — closing a neutered port is a no-op,
  * which is why both are closed unconditionally rather than guarded by which leg failed.
  */
-function beginCapture(live: HostSession, windowHandle: number): boolean {
+function beginCapture(live: HostSession): boolean {
   const sink = onCapturePort;
   // No sink means `main.ts` never registered one — a wiring defect, not a machine
   // fact. Fail closed: a capture whose audio can reach nobody is worse than none.
   if (!sink) return false;
+  if (live.targetClientSerial === null && live.windowHandle === null) return false;
 
   const channel = new MessageChannelMain();
   try {
     // Every geometry field mirrors a compiled constant, so the child validates them
     // against its own copies and a mismatch is a protocol fault rather than a resample.
-    // `windowHandle` is the one REQUEST in the message — a HANDLE, never a PID (I-PID).
-    const start: AudiocapStart = {
-      kind: 'start',
-      quantumMs: QUANTUM_MS,
-      sampleRate: SAMPLE_RATE,
-      channels: CHANNELS,
-      frameCount: FRAME_COUNT,
-      creditBound: CREDIT_BOUND,
-      ringSlots: RING_SLOTS,
-      windowHandle,
-    };
+    // On Windows/macOS, `windowHandle` is a HANDLE, never a PID (I-PID).
+    // On Linux (#202), `targetClientSerial` is a PipeWire client serial resolved from
+    // an opaque main-minted token.
+    const start: AudiocapStart =
+      live.targetClientSerial !== null
+        ? {
+            kind: 'start',
+            quantumMs: QUANTUM_MS,
+            sampleRate: SAMPLE_RATE,
+            channels: CHANNELS,
+            frameCount: FRAME_COUNT,
+            creditBound: CREDIT_BOUND,
+            ringSlots: RING_SLOTS,
+            targetClientSerial: live.targetClientSerial,
+          }
+        : {
+            kind: 'start',
+            quantumMs: QUANTUM_MS,
+            sampleRate: SAMPLE_RATE,
+            channels: CHANNELS,
+            frameCount: FRAME_COUNT,
+            creditBound: CREDIT_BOUND,
+            ringSlots: RING_SLOTS,
+            windowHandle: live.windowHandle ?? 0,
+          };
     live.child.postMessage(start, [channel.port1]);
     if (live.owner) sink(live.generation, channel.port2, live.owner);
     else sink(live.generation, channel.port2);
@@ -954,14 +985,14 @@ function handleHello(live: HostSession, message: AudiocapHello): void {
     generation: live.generation,
     perProcessAudio: message.capability.perProcessAudio,
   };
-  if (live.windowHandle !== null) {
+  if (hasCaptureTarget(live)) {
     if (!message.capability.perProcessAudio) {
       // FAIL CLOSED, and reachable despite the renderer's ladder. `canCarryScreenAudio`
       // should have refused this share long before here, but a renderer that lies to
       // itself must not obtain a capture — I5: a necessary input main ANDs with facts
       // it owns, never a grant.
       outcome = { ok: false, reason: 'no-backend' };
-    } else if (beginCapture(live, live.windowHandle)) {
+    } else if (beginCapture(live)) {
       // #3394: NOT `capturing`, and NOT settled. The child has been told to start and has
       // not yet resolved its target or created its tap; every refusal from here on must
       // still reach the start promise (spec C1). `started` settles it; a fault, an exit
@@ -1058,7 +1089,8 @@ function handleChildMessage(live: HostSession, message: unknown): void {
 export function startAudiocapHost(
   generation: number,
   windowHandle: number | null,
-  owner: OwnerBinding | null
+  owner: OwnerBinding | null,
+  targetClientSerial: number | null = null
 ): Promise<AudiocapStartResult> {
   // I3. Supersede first, synchronously, with nothing awaited in between.
   killAudiocapHost();
@@ -1134,6 +1166,7 @@ export function startAudiocapHost(
       generation,
       child,
       windowHandle,
+      targetClientSerial,
       owner,
       settle: resolve,
       handshakeTimer: null,
@@ -1381,4 +1414,140 @@ async function runCapabilityProbe(): Promise<AudiocapProbeResult> {
 export function probeAudiocapCapability(): Promise<AudiocapProbeResult> {
   probeInFlight ??= runCapabilityProbe();
   return probeInFlight;
+}
+
+// ---------------------------------------------------------------------------
+// LINUX PIPEWIRE TARGET ENUMERATION (Desktop #202)
+// ---------------------------------------------------------------------------
+
+const EMPTY_ENUM_TARGETS: AudiocapTargets = {
+  kind: 'targets',
+  ok: false,
+  truncated: false,
+  entries: [],
+};
+
+interface PendingEnumSession {
+  readonly child: ChildProcess;
+  timer: NodeJS.Timeout | null;
+  settle: ((result: AudiocapTargets) => void) | null;
+  childExited: boolean;
+}
+
+let activeEnum: PendingEnumSession | null = null;
+
+function finishEnumSession(pending: PendingEnumSession, result: AudiocapTargets): void {
+  if (activeEnum === pending) {
+    activeEnum = null;
+  }
+  if (pending.timer) {
+    clearTimeout(pending.timer);
+    pending.timer = null;
+  }
+  if (!pending.childExited) {
+    reapChild(pending.child);
+  }
+  const settle = pending.settle;
+  if (!settle) return;
+  pending.settle = null;
+  settle(result);
+}
+
+function drainEnumChild(): void {
+  const pending = activeEnum;
+  if (!pending) return;
+  finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+}
+
+/**
+ * Enumerate active Linux PipeWire playback applications inside a dedicated
+ * short-lived `audiocapChild` utilityProcess (#202, ADR-0043 D5).
+ *
+ * Independent of `session` so reopening the ScreenSharePicker mid-share to
+ * switch sources never disturbs the live capture child. At most one enumeration
+ * child exists at a time: a new call supersedes any prior in-flight one.
+ * Always resolves; never throws or logs application names.
+ */
+export function enumerateAudiocapTargets(): Promise<AudiocapTargets> {
+  drainEnumChild();
+
+  const addonPath = resolveNativeAddonPath(
+    process.platform,
+    app.isPackaged,
+    process.resourcesPath,
+    process.cwd()
+  );
+  if (!addonPath) {
+    return Promise.resolve(EMPTY_ENUM_TARGETS);
+  }
+
+  return new Promise<AudiocapTargets>((resolve) => {
+    const child = utilityProcess.fork(path.join(__dirname, 'audiocapChild.js'), [], {
+      env: buildChildEnv(addonPath),
+      stdio: 'pipe',
+    });
+    child.stdout?.resume();
+    child.stderr?.resume();
+
+    const pending: PendingEnumSession = {
+      child,
+      timer: null,
+      settle: resolve,
+      childExited: false,
+    };
+    activeEnum = pending;
+
+    const timer = setTimeout(() => {
+      if (activeEnum !== pending) return;
+      finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+    }, ENUMERATE_TIMEOUT_MS);
+    timer.unref();
+    pending.timer = timer;
+
+    let handshook = false;
+    child.on('message', (message: unknown) => {
+      if (activeEnum !== pending) return;
+      if (!handshook && isAudiocapHello(message)) {
+        handshook = true;
+        if (!message.capability.perProcessAudio) {
+          finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+          return;
+        }
+        try {
+          child.postMessage({ kind: 'enumerate' });
+        } catch {
+          finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+        }
+        return;
+      }
+      if (handshook && isAudiocapTargets(message)) {
+        const entries = message.entries
+          .map((e) => ({
+            clientSerial: e.clientSerial,
+            label: sanitizeTargetLabel(e.label, TARGET_LABEL_MAX_CHARS),
+            unverifiedIdentity: e.unverifiedIdentity,
+          }))
+          .filter((e) => e.label.length > 0);
+        finishEnumSession(pending, {
+          kind: 'targets',
+          ok: message.ok,
+          truncated: message.truncated,
+          entries,
+        });
+        return;
+      }
+      finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+    });
+
+    child.on('exit', () => {
+      if (activeEnum !== pending) return;
+      pending.childExited = true;
+      finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+    });
+
+    child.on('error', () => {
+      if (activeEnum !== pending) return;
+      finishEnumSession(pending, EMPTY_ENUM_TARGETS);
+    });
+  });
 }

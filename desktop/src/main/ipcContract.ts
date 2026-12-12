@@ -391,8 +391,18 @@ import type {
  *        renderer feature-detects this optional bridge, so a shell below 39
  *        retains its prior Hosted/browser/dev behaviour. The SERVER's
  *        spaIpcContract stays 19.
+ * - v40: Linux PipeWire per-application audio enumeration and token-bound
+ *        selection (Desktop #202). Adds `audiocap:listTargets`
+ *        (`app-global-mutate`, foreground primary + capture-lease holder)
+ *        returning `{ ok, truncated, targets: [{ token, label,
+ *        unverifiedIdentity }] }` with main-minted opaque tokens (never exposing
+ *        PipeWire client serials, PIDs, or node IDs to the renderer). Extends
+ *        `audiocap:start` with optional `audioTargetToken` (required on Linux
+ *        for both `window:` and `screen:` shares; ignored on macOS/Windows).
+ *        The renderer feature-detects `audiocap.listTargets`, so shells below 40
+ *        keep video-only on Linux. The SERVER's spaIpcContract stays 19.
  */
-export const IPC_CONTRACT_VERSION = 39;
+export const IPC_CONTRACT_VERSION = 40;
 
 export type {
   CaptureAcquireResult,
