@@ -252,6 +252,21 @@ jobs:
           MATRIX_ARCH: ${{ matrix.arch }}
         run: npm run build:native -- --arch=$env:MATRIX_ARCH
 
+      - name: Install PipeWire dev headers (linux x64)
+        if: runner.os == 'Linux' && matrix.arch == 'x64'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libpipewire-0.3-dev
+
+      - name: Build the native addon (linux x64)
+        if: runner.os == 'Linux' && matrix.arch == 'x64'
+        working-directory: desktop
+        shell: bash
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: npm run build:native -- --arch="$MATRIX_ARCH"
+
       - name: Patch RPM sandbox spec metadata
         if: matrix.platform == 'linux'
         working-directory: desktop
@@ -324,6 +339,8 @@ jobs:
       - name: Verify asar integrity and preload bundle
         working-directory: desktop
         shell: bash
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
 
@@ -365,10 +382,10 @@ jobs:
           # the ignore array is asserted on the produced archive rather than on its
           # regexes (internal-reference § app.asar payload boundary).
           #
-          # Linux is exempt BY DESIGN, not by omission: ADR-0043 puts PipeWire out
-          # of scope, the addon is not built there, and forge.config.ts correctly
-          # pushes nothing. Asserting it there would red every Linux release leg.
-          if [ "$RUNNER_OS" != "Linux" ]; then
+          # Linux arm64 is exempt BY DESIGN (ADR-0043 Linux amendment #202):
+          # linux x64 ships the PipeWire addon while linux arm64 remains video-only
+          # until a native arm64 CI runner exists.
+          if [ "$RUNNER_OS" != "Linux" ] || [ "${MATRIX_ARCH:-}" = "x64" ]; then
             ADDON="$(dirname "$ASAR")/concord_audiocap.node"
             # -f AND -L AND -s, not -s alone. `[ -s ]` is "exists and size > 0" and is
             # TRUE for a DIRECTORY — which is exactly the object the #3194 red-team pass

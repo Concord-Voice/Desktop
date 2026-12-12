@@ -25,10 +25,11 @@ export const NATIVE_ADDON_ENV = 'CONCORD_AUDIOCAP_PATH';
 const BINARY = 'concord_audiocap.node';
 
 /**
- * ADR-0043 § Consequences puts Linux/PipeWire out of scope, so there is no addon
- * to find there. That makes `null` a legitimate outcome rather than an error.
+ * Supported platforms for concord_audiocap.node (ADR-0043 + Linux amendment #202).
+ * Linux arm64 stays video-only until a native Linux arm64 CI runner exists, so
+ * Linux resolves only on x64.
  */
-const SUPPORTED: ReadonlySet<NodeJS.Platform> = new Set(['darwin', 'win32']);
+const SUPPORTED: ReadonlySet<NodeJS.Platform> = new Set(['darwin', 'win32', 'linux']);
 
 /**
  * Resolve the native addon's path, mirroring `resolveTrayIconPath` in tray.ts.
@@ -49,9 +50,11 @@ export function resolveNativeAddonPath(
   platform: NodeJS.Platform,
   isPackaged: boolean,
   resourcesPath: string | undefined,
-  cwd: string
+  cwd: string,
+  arch: string = process.arch
 ): string | null {
   if (!SUPPORTED.has(platform)) return null;
+  if (platform === 'linux' && arch !== 'x64') return null;
   if (isPackaged && resourcesPath) {
     return path.join(resourcesPath, BINARY);
   }

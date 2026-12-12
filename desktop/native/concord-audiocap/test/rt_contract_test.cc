@@ -1621,7 +1621,7 @@ static void test_backendContract_platformBackendIsAbsentWhereNoBackendIsCompiled
   //   - native-audiocap.yml's define-separation step loads the real .node on a
   //     macos runner and requires start() to answer NoTarget, which is only
   //     reachable when platformBackend() returned a backend.
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
   CHECK(true);
 #else
   CHECK(rt::platformBackend() == nullptr);

@@ -97,6 +97,20 @@
           # Windows Server SKUs lacking avrt.dll still load the addon cleanly.
           'libraries': [ '-luser32.lib', '-lole32.lib', '-lmmdevapi.lib' ]
         }
+      } ],
+      [ "OS=='linux'", {
+        # The Linux PipeWire backend (Desktop #202). Thin by design -- the
+        # state machine, floor predicate, containment policy, and label
+        # sanitizer live in rt/platform/linux/pipewire_backend.h and compile on
+        # the Linux ASAN/UBSAN/TSAN legs against a fake PwApi table.
+        # libpipewire-0.3.so.0 is loaded dynamically via dlopen() rather than
+        # linked, so stripped Linux installs without PipeWire still load the
+        # addon cleanly and report perProcessAudio: false with a reason.
+        'sources': [ 'rt/platform/linux/pipewire_backend.cc' ],
+        'cflags_cc': [ '<!(pkg-config --cflags libpipewire-0.3)' ],
+        'link_settings': {
+          'libraries': [ '-ldl' ]
+        }
       } ]
     ]
   },

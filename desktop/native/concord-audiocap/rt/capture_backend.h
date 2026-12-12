@@ -62,7 +62,8 @@ constexpr u8 kMaxTargetPids = 8u;
 /// default a target selector may have.
 enum class CaptureScope : u8 {
   kProcessList = 0,   // capture exactly `pids[0..pidCount)`; an empty list is refused
-  kSystemMix          // capture the whole system mix; `pids` is not read
+  kSystemMix,         // capture the whole system mix; `pids` is not read
+  kClientSerial       // Linux PipeWire: capture eligible nodes of `clientSerial` only
 };
 
 struct CaptureTarget {              // value type, trivially copyable, no allocation
@@ -71,11 +72,10 @@ struct CaptureTarget {              // value type, trivially copyable, no alloca
   bool allowDescendants;
   /// Set by whoever knows WHAT THE USER PICKED, which is the host and never a
   /// backend: #3198 resolves a window target to a PID list (kProcessList) and a
-  /// monitor / full-screen target to kSystemMix. Nothing in PR 1 ever sets
-  /// kSystemMix, so the rung is declared and unreachable rather than absent and
-  /// improvised later — see the note above on why it may not be encoded as an
-  /// empty list.
+  /// monitor / full-screen target to kSystemMix. Linux resolves an explicit
+  /// user chooser selection to a PipeWire client serial (kClientSerial).
   CaptureScope scope;
+  u64  clientSerial;                // meaningful only when scope == kClientSerial
 };
 
 struct SourceFormat {               // what the OS says it will deliver
@@ -180,6 +180,7 @@ inline bool buildTarget(const u32* pids, u32 count, bool allowDescendants,
   // struct which already asked for a system mix must not keep that request
   // through a refusal it never saw.
   out->scope            = CaptureScope::kProcessList;
+  out->clientSerial     = 0u;
 
   if (pids == nullptr) { return false; }
   if (count == 0u) { return false; }
@@ -206,6 +207,24 @@ inline bool buildTarget(const u32* pids, u32 count, bool allowDescendants,
   out->pidCount         = static_cast<u8>(count);
   out->allowDescendants = allowDescendants;
   out->scope            = CaptureScope::kProcessList;
+  out->clientSerial     = 0u;
+  return true;
+}
+
+/// Admission rule for a Linux PipeWire client-serial target (ADR-0043 Linux
+/// amendment, Desktop #202). Clears `out` to the refusing arm first; refuses
+/// serial 0 and never sets `allowDescendants` or `kSystemMix`.
+inline bool buildClientSerialTarget(u64 clientSerial, CaptureTarget* out) noexcept {
+  if (out == nullptr) { return false; }
+  for (u8 slot = 0u; slot < kMaxTargetPids; ++slot) { out->pids[slot] = 0u; }
+  out->pidCount         = 0u;
+  out->allowDescendants = false;
+  out->scope            = CaptureScope::kProcessList;
+  out->clientSerial     = 0u;
+
+  if (clientSerial == 0u) { return false; }
+  out->scope        = CaptureScope::kClientSerial;
+  out->clientSerial = clientSerial;
   return true;
 }
 
@@ -339,9 +358,10 @@ class CaptureBackend {
 /// NoBackend below either floor and on Linux. The shipped-vs-synthetic probe
 /// in native-audiocap.yml asserts that split per OS. Nothing here is ever
 /// heap-allocated (AV 206).
-#if defined(__APPLE__) || defined(_WIN32)
-/// DEFINED IN rt/platform/macos/tap_backend.mm (macOS 14.4+) and
-/// rt/platform/windows/loopback_backend.cc (Windows 10.0.20348+). Returns the
+#if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+/// DEFINED IN rt/platform/macos/tap_backend.mm (macOS 14.4+),
+/// rt/platform/windows/loopback_backend.cc (Windows 10.0.20348+), and
+/// rt/platform/linux/pipewire_backend.cc (Linux PipeWire >= 1.0.0). Returns the
 /// platform backend at or above the OS floor and nullptr below it -- which
 /// Start_JS resolves to "NoBackend" through the existing selectBackend() null
 /// check, so the below-floor case needs no new failure member.

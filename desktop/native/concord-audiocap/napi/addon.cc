@@ -44,6 +44,8 @@
 #elif defined(__APPLE__)
 #  include <sys/sysctl.h>
 #  include "../rt/platform/macos/tap_floor.h"
+#elif defined(__linux__)
+#  include "../rt/platform/linux/pipewire_backend.h"
 #endif
 
 namespace {
@@ -174,9 +176,27 @@ Capability probeCapability() {
 
 #elif defined(__linux__)
   cap.platform = "linux";
-  // PipeWire per-node capture is the equivalent primitive and is explicitly out of
-  // scope for ADR-0043. The ladder's bottom rung covers Linux as video-only.
-  cap.reason = "per-process audio capture is not implemented on Linux";
+  {
+    bool libLoaded = false;
+    bool daemonReachable = false;
+    const bool meetsFloor = concord::audiocap::rt::linux_pw::probeLinuxCapability(
+        cap.osVersion, static_cast<concord::audiocap::rt::u32>(sizeof(cap.osVersion)),
+        &libLoaded, &daemonReachable);
+    cap.osVersion[sizeof(cap.osVersion) - 1] = '\0';
+    if (!libLoaded) {
+      cap.perProcessAudio = false;
+      cap.reason = "PipeWire library (libpipewire-0.3.so.0) is not available";
+    } else if (!daemonReachable) {
+      cap.perProcessAudio = false;
+      cap.reason = "PipeWire audio daemon is not reachable";
+    } else if (!meetsFloor) {
+      cap.perProcessAudio = false;
+      cap.reason = "PipeWire version is below the 1.0.0 floor";
+    } else {
+      cap.perProcessAudio = true;
+      cap.reason = "";
+    }
+  }
 
 #else
   // index.d.ts documents reason as "Empty when supported; otherwise why not, in
@@ -961,6 +981,32 @@ napi_status parseTarget(napi_env env, napi_value options, rt::CaptureTarget* tar
     // NOT COERCED. A truthy string or a 1 is a caller that does not know what it
     // is asking for, and widening a capture to a process tree on a coercion is
     // the permissive reading of an ambiguous request.
+    return napi_ok;
+  }
+
+  napi_value serialValue = nullptr;
+  s = napi_get_named_property(env, options, "targetClientSerial", &serialValue);
+  if (s != napi_ok) { return s; }
+  napi_valuetype serialType = napi_undefined;
+  s = napi_typeof(env, serialValue, &serialType);
+  if (s != napi_ok) { return s; }
+
+  if (serialType != napi_undefined) {
+    // Linux PipeWire client-serial target is mutually exclusive with targetPids
+    // and allowDescendants.
+    if (pidsType != napi_undefined || descendantsType != napi_undefined) {
+      return napi_ok;
+    }
+    if (serialType != napi_number) { return napi_ok; }
+    double rawSerial = 0.0;
+    s = napi_get_value_double(env, serialValue, &rawSerial);
+    if (s != napi_ok) { return s; }
+    // Require finite positive safe integer (>= 1, <= 2^53 - 1).
+    constexpr double kMaxSafeInt = 9007199254740991.0;
+    if (!(rawSerial >= 1.0 && rawSerial <= kMaxSafeInt)) { return napi_ok; }
+    const rt::u64 serial = static_cast<rt::u64>(rawSerial);
+    if (static_cast<double>(serial) != rawSerial) { return napi_ok; }
+    *accepted = rt::buildClientSerialTarget(serial, target);
     return napi_ok;
   }
 

@@ -133,13 +133,27 @@ if (fs.existsSync('./googleClientSecret.json')) {
 // ignore array — which is what lets the two halves be placed independently.
 //
 // PLATFORM-AWARE ON PURPOSE, and this is the clause that is easy to get wrong.
-// release-build is a static six-platform matrix including linux x64/arm64, and
-// the addon is win32+darwin only (ADR-0043 § Consequences puts Linux/PipeWire out
-// of scope). On a Linux leg the binary's ABSENCE IS CORRECT, so an unconditional
-// CI hard-fail would turn a correct state into a red release.
+// release-build is a static six-platform matrix including linux x64/arm64; per
+// the ADR-0043 Linux amendment (#202), darwin, win32, and linux x64 ship the
+// addon while linux arm64 remains video-only until a native arm64 CI runner
+// exists. On linux arm64 the binary's ABSENCE IS CORRECT.
 const NATIVE_ADDON = './native/concord-audiocap/build/Release/concord_audiocap.node';
-const nativeAddonExpected = process.platform === 'darwin' || process.platform === 'win32';
-if (fs.existsSync(NATIVE_ADDON)) {
+// Resolve target arch from `--arch=<val>` / `--arch <val>` in process.argv (when
+// cross-packaging linux-arm64 on an x64 runner) before falling back to process.arch.
+function resolveTargetArch(argv: readonly string[], hostArch: string): string {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--arch=')) return arg.slice('--arch='.length);
+    if (arg === '--arch' && i + 1 < argv.length) return argv[i + 1];
+  }
+  return hostArch;
+}
+const targetArch = resolveTargetArch(process.argv, process.arch);
+const nativeAddonExpected =
+  process.platform === 'darwin' ||
+  process.platform === 'win32' ||
+  (process.platform === 'linux' && targetArch === 'x64');
+if (nativeAddonExpected && fs.existsSync(NATIVE_ADDON)) {
   extraResource.push(NATIVE_ADDON);
 } else if (nativeAddonExpected && process.env.CI === 'true' && isForgePackaging) {
   // Fail-loud, following the buildtag.json idiom above. Without this the
