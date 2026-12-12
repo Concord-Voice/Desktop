@@ -425,6 +425,8 @@ struct EnumSyncState {
   const RegistryCallbacks* regCb;
   void*                    cbCtx;
   c_int                    syncSeq;
+  bool                     done;
+  bool                     failed;
 };
 
 void onEnumGlobal(void* userdata, u32 id, u32 /*perms*/, const char* type,
@@ -436,8 +438,16 @@ void onEnumGlobal(void* userdata, u32 id, u32 /*perms*/, const char* type,
 void onEnumDone(void* userdata, u32 id, c_int seq) noexcept {
   EnumSyncState* st = static_cast<EnumSyncState*>(userdata);
   if (id == PW_ID_CORE && seq == st->syncSeq) {
+    st->done = true;
     pwDl().pw_main_loop_quit(st->loop);
   }
+}
+
+void onEnumCoreError(void* userdata, u32 /*id*/, c_int /*seq*/,
+                     c_int /*res*/, const char* /*msg*/) noexcept {
+  EnumSyncState* st = static_cast<EnumSyncState*>(userdata);
+  st->failed = true;
+  pwDl().pw_main_loop_quit(st->loop);
 }
 
 bool linuxEnumerateSnapshot(void* /*ctx*/, const RegistryCallbacks* regCb,
@@ -466,12 +476,13 @@ bool linuxEnumerateSnapshot(void* /*ctx*/, const RegistryCallbacks* regCb,
     return false;
   }
 
-  EnumSyncState st = {loop, regCb, cbCtx, 0};
+  EnumSyncState st = {loop, regCb, cbCtx, 0, false, false};
   struct spa_hook coreListener = {};
   struct spa_hook regListener = {};
   struct pw_core_events coreEvents = {};
   coreEvents.version = PW_VERSION_CORE_EVENTS;
   coreEvents.done = &onEnumDone;
+  coreEvents.error = &onEnumCoreError;
   struct pw_registry_events regEvents = {};
   regEvents.version = PW_VERSION_REGISTRY_EVENTS;
   regEvents.global = &onEnumGlobal;
@@ -487,7 +498,7 @@ bool linuxEnumerateSnapshot(void* /*ctx*/, const RegistryCallbacks* regCb,
   dl.pw_core_disconnect(core);
   dl.pw_context_destroy(ctx);
   dl.pw_main_loop_destroy(loop);
-  return true;
+  return st.done && !st.failed;
 }
 
 // --- Live capture session ----------------------------------------------------
@@ -688,6 +699,9 @@ bool linuxStartSession(void* /*ctx*/,
         dl.pw_thread_loop_timed_wait(s.loop, 2);
       }
       if (s.nodeIdReady && s.captureNodeId != 0u) {
+        if (s.regCb.onCaptureNodeReady != nullptr) {
+          s.regCb.onCaptureNodeReady(s.backendCtx, s.captureNodeId);
+        }
         *outCaptureNodeId = s.captureNodeId;
         ok = true;
       }

@@ -88,6 +88,7 @@ struct EnumResult {
 
 /// Registry & daemon events delivered on the PipeWire control thread.
 struct RegistryCallbacks {
+  void (*onCaptureNodeReady)(void* ctx, u32 captureNodeId) noexcept;
   void (*onClientAdded)(void* ctx, const ClientInfo& info) noexcept;
   void (*onClientRemoved)(void* ctx, u32 clientId) noexcept;
   void (*onNodeAdded)(void* ctx, const NodeInfo& info) noexcept;

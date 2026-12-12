@@ -211,9 +211,12 @@ class PipeWireBackend final : public CaptureBackend {
       host_ = nullptr;
       return BackendStart::kDeviceError;
     }
-    captureNodeId_ = capNodeId;
-    adoptEarlyCapturePorts();
-    reconcileLinks();
+    // Note: if the adapter invoked onCaptureNodeReady while holding the
+    // control-loop lock, captureNodeId_ is already published and reconciled.
+    // Fallback for synchronous fake adapters that only return outCaptureNodeId.
+    if (captureNodeId_ == 0u) {
+      onCaptureNodeReady(capNodeId);
+    }
     return BackendStart::kOk;
   }
 
@@ -255,6 +258,7 @@ class PipeWireBackend final : public CaptureBackend {
 
     EnumCollector col(api_);
     const RegistryCallbacks cb = {
+        nullptr,
         &EnumCollector::onClientAdded,
         nullptr,
         &EnumCollector::onNodeAdded,
@@ -421,6 +425,7 @@ class PipeWireBackend final : public CaptureBackend {
 
   RegistryCallbacks makeRegistryCallbacks() noexcept {
     RegistryCallbacks cb = {
+        &PipeWireBackend::onCaptureNodeReadyThunk,
         &PipeWireBackend::onClientAddedThunk,
         &PipeWireBackend::onClientRemovedThunk,
         &PipeWireBackend::onNodeAddedThunk,
@@ -537,14 +542,23 @@ class PipeWireBackend final : public CaptureBackend {
       triggerOverflowFault();
       return;
     }
+    // Insert ownership slot BEFORE createLink so any synchronous/concurrent
+    // onLinkAdded callback recognizes this link as ours and never faults.
+    const u32 slotIdx = linkCount_;
+    links_[slotIdx] = {outNodeId, outPortId, inPortId, 0u, 0u};
+    ++linkCount_;
     u64 handle = 0u;
     if (!api_.createLink(api_.ctx, outNodeId, outPortId,
                          captureNodeId_, inPortId, &handle) ||
         handle == 0u) {
+      // Roll back the tentative slot.
+      for (u32 i = slotIdx; i + 1u < linkCount_; ++i) {
+        links_[i] = links_[i + 1u];
+      }
+      --linkCount_;
       return;
     }
-    links_[linkCount_] = {outNodeId, outPortId, inPortId, handle, 0u};
-    ++linkCount_;
+    links_[slotIdx].handle = handle;
   }
 
   bool isNodeChannelLayoutEligible(u32 nodeId) const noexcept {
@@ -786,6 +800,16 @@ class PipeWireBackend final : public CaptureBackend {
     (void)sink_->submit(planes, channels, true, frameCount, stampNs);
   }
 
+  void onCaptureNodeReady(u32 captureNodeId) noexcept {
+    if (captureNodeId == 0u || captureNodeId_ != 0u) { return; }
+    captureNodeId_ = captureNodeId;
+    adoptEarlyCapturePorts();
+    reconcileLinks();
+  }
+
+  static void onCaptureNodeReadyThunk(void* ctx, u32 captureNodeId) noexcept {
+    static_cast<PipeWireBackend*>(ctx)->onCaptureNodeReady(captureNodeId);
+  }
   static void onClientAddedThunk(void* ctx, const ClientInfo& info) noexcept {
     static_cast<PipeWireBackend*>(ctx)->onClientAdded(info);
   }

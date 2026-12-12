@@ -48,12 +48,9 @@ describe('resolveNativeAddonPath (#3194)', () => {
     ).toBeNull();
   });
 
-  it.each(['freebsd', 'aix'] as const)(
-    'returns null on unsupported platform %s',
-    (platform) => {
-      expect(resolveNativeAddonPath(platform, true, '/App/Contents/Resources', '/repo')).toBeNull();
-    }
-  );
+  it.each(['freebsd', 'aix'] as const)('returns null on unsupported platform %s', (platform) => {
+    expect(resolveNativeAddonPath(platform, true, '/App/Contents/Resources', '/repo')).toBeNull();
+  });
 
   it('exports the env var name the loader and the fork agree on', () => {
     expect(NATIVE_ADDON_ENV).toBe('CONCORD_AUDIOCAP_PATH');
