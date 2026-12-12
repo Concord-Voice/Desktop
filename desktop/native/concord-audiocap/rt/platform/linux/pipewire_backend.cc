@@ -566,13 +566,18 @@ void onLiveStreamProcess(void* userdata) noexcept {
   if (b == nullptr) { return; }
   struct spa_buffer* buf = b->buffer;
   if (buf != nullptr && buf->n_datas > 0u && buf->datas[0].data != nullptr &&
-      buf->datas[0].chunk != nullptr && buf->datas[0].chunk->size > 0u) {
-    const u32 byteSize = buf->datas[0].chunk->size;
+      buf->datas[0].chunk != nullptr && buf->datas[0].maxsize > 0u &&
+      buf->datas[0].chunk->size > 0u) {
+    const u32 maxsize = buf->datas[0].maxsize;
+    const u32 off = buf->datas[0].chunk->offset % maxsize;
+    const u32 avail = maxsize - off;
+    const u32 rawSize = buf->datas[0].chunk->size;
+    const u32 byteSize = (rawSize < avail) ? rawSize : avail;
     const u32 bytesPerFrame = 4u * kChannels;
     const u32 frames = byteSize / bytesPerFrame;
     if (frames > 0u && s->streamCb.onProcess != nullptr) {
-      const u8* bytes = static_cast<const u8*>(buf->datas[0].data);
-      s->streamCb.onProcess(s->backendCtx, bytes, frames, kChannels, 0u);
+      const u8* base = static_cast<const u8*>(buf->datas[0].data);
+      s->streamCb.onProcess(s->backendCtx, &base[off], frames, kChannels, 0u);
     }
   }
   dl.pw_stream_queue_buffer(s->stream, b);

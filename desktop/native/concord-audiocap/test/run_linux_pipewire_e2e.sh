@@ -54,9 +54,32 @@ sleep 1.5
 
 "$E2E_BIN" "" TargetTone
 
+rm -f /tmp/hold.log
 "$E2E_BIN" --hold TargetTone >/tmp/hold.log 2>&1 &
 HOLD=$!
-sleep 1.5
+STARTED=0
+for _ in $(seq 1 30); do
+  if ! kill -0 "$HOLD" 2>/dev/null; then
+    echo "FAIL: --hold process exited prematurely"
+    cat /tmp/hold.log || true
+    exit 1
+  fi
+  if grep -q "CAPTURED_STARTED" /tmp/hold.log 2>/dev/null; then
+    STARTED=1
+    break
+  fi
+  sleep 0.2
+done
+if [ "$STARTED" -ne 1 ]; then
+  echo "FAIL: --hold process never reported CAPTURED_STARTED"
+  cat /tmp/hold.log || true
+  kill -9 "$HOLD" 2>/dev/null || true
+  exit 1
+fi
+sleep 0.5
+ACTIVE_LINKS=$(pw-link -l -I | grep -c concord-audiocap || true)
+echo "ACTIVE_LINKS_BEFORE_SIGKILL=$ACTIVE_LINKS"
+test "$ACTIVE_LINKS" -ge 2
 kill -9 "$HOLD" 2>/dev/null || true
 wait "$HOLD" 2>/dev/null || true
 sleep 1

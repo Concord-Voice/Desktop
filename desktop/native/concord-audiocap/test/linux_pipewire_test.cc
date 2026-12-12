@@ -110,7 +110,9 @@ struct FakePw {
       }
     };
     a.stopSession = [](void* c) noexcept {
-      static_cast<FakePw*>(c)->stopCalls++;
+      auto* f = static_cast<FakePw*>(c);
+      f->stopCalls++;
+      for (auto& lk : f->links) { lk.destroyed = true; }
     };
     a.enumerateSnapshot = [](void* c, const lp::RegistryCallbacks* cb,
                              void* ctx) noexcept -> bool {
@@ -435,14 +437,73 @@ void testOverflowAndDaemonError() {
   CHECK(be.faulted());
   be.stop();
 
-  // Core error sets daemonError & faulted
+  // Core error sets daemonError, faulted, and publishes fault to QuantumPump
   FakePw fake2;
+  TestPump tp2;
   lp::PipeWireBackend be2(fake2.api());
-  CHECK(be2.start(t, tp.pump, host) == rt::BackendStart::kOk);
+  CHECK(be2.start(t, tp2.pump, host) == rt::BackendStart::kOk);
   fake2.regCb.onCoreError(fake2.backendCtx, -32);
   CHECK(be2.daemonError());
   CHECK(be2.faulted());
+  CHECK(tp2.pump.counters().faulted);
   be2.stop();
+}
+
+void testEarlyCapturePortsAndLinkRecovery() {
+  // 1. Capture ports arriving BEFORE startSession() returns are adopted
+  FakePw fake;
+  fake.startFails = false;
+  auto api = fake.api();
+  api.startSession = [](void* c, const lp::RegistryCallbacks* rcb,
+                        const lp::StreamCallbacks* scb, void* bctx,
+                        rt::u32* outCapNode) noexcept -> bool {
+    auto* f = static_cast<FakePw*>(c);
+    f->regCb = *rcb;
+    f->streamCb = *scb;
+    f->backendCtx = bctx;
+    // Deliver capture ports and target BEFORE returning captureNodeId!
+    f->regCb.onPortAdded(bctx, {901u, f->captureNodeId, lp::PortDirection::kInput, lp::ChannelPos::kFL});
+    f->regCb.onPortAdded(bctx, {902u, f->captureNodeId, lp::PortDirection::kInput, lp::ChannelPos::kFR});
+    f->regCb.onClientAdded(bctx, makeClient(10u, 100u, 1234u, "Player"));
+    f->regCb.onNodeAdded(bctx, makeNode(20u, 10u, "Player"));
+    f->regCb.onPortAdded(bctx, {21u, 20u, lp::PortDirection::kOutput, lp::ChannelPos::kFL});
+    f->regCb.onPortAdded(bctx, {22u, 20u, lp::PortDirection::kOutput, lp::ChannelPos::kFR});
+    *outCapNode = f->captureNodeId;
+    return true;
+  };
+  lp::PipeWireBackend be(api);
+  TestPump tp;
+  const auto host = dummyHost();
+  rt::CaptureTarget t = {};
+  CHECK(rt::buildClientSerialTarget(100u, &t));
+  CHECK(be.start(t, tp.pump, host) == rt::BackendStart::kOk);
+  CHECK(be.activeLinkCount() == 2u);
+
+  // 2. External link removal invalidates stale entry and recreates link
+  fake.regCb.onLinkAdded(fake.backendCtx, {500u, 20u, 21u, 900u, 901u});
+  fake.regCb.onLinkAdded(fake.backendCtx, {501u, 20u, 22u, 900u, 902u});
+  const std::size_t linksBefore = fake.links.size();
+  fake.regCb.onLinkRemoved(fake.backendCtx, 500u);
+  CHECK(be.activeLinkCount() == 2u);
+  CHECK(fake.links.size() == linksBefore + 1u);
+
+  // 3. Port removal transitioning 5.1 -> stereo restores links immediately
+  fake.regCb.onPortAdded(fake.backendCtx, {23u, 20u, lp::PortDirection::kOutput, lp::ChannelPos::kOther});
+  CHECK(be.activeLinkCount() == 0u);
+  fake.regCb.onPortRemoved(fake.backendCtx, 23u);
+  CHECK(be.activeLinkCount() == 2u);
+
+  // 4. Zero timestamp from adapter falls back to host.nowNs()
+  rt::u8 pcm[rt::kSampleBytes];
+  std::memset(pcm, 0, sizeof(pcm));
+  fake.streamCb.onProcess(fake.backendCtx, pcm, rt::kFrameCount, rt::kChannels, 0u);
+  rt::u8 outQ[rt::kQuantumBytes] = {};
+  rt::u32 outBytes = 0u;
+  CHECK(tp.ring.pop(outQ, sizeof(outQ), &outBytes) == rt::RingResult::kOk);
+  rt::u64 tsNs = 0u;
+  std::memcpy(&tsNs, &outQ[16], sizeof(tsNs));
+  CHECK(tsNs == 1000u);
+  be.stop();
 }
 
 }  // namespace
@@ -457,6 +518,7 @@ int main() {
   testClientRemovalAndIdReuseRefused();
   testEnumerationExclusions();
   testOverflowAndDaemonError();
+  testEarlyCapturePortsAndLinkRecovery();
 
   std::printf("linux_pipewire_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

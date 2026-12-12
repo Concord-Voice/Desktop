@@ -153,7 +153,7 @@ const nativeAddonExpected =
   process.platform === 'darwin' ||
   process.platform === 'win32' ||
   (process.platform === 'linux' && targetArch === 'x64');
-if (fs.existsSync(NATIVE_ADDON)) {
+if (nativeAddonExpected && fs.existsSync(NATIVE_ADDON)) {
   extraResource.push(NATIVE_ADDON);
 } else if (nativeAddonExpected && process.env.CI === 'true' && isForgePackaging) {
   // Fail-loud, following the buildtag.json idiom above. Without this the

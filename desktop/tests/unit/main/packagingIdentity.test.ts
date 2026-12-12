@@ -1138,14 +1138,12 @@ describe('native addon extraResource + CI guard (#3194)', () => {
     ).rejects.toThrow(/concord_audiocap\.node missing/);
   });
 
-  // Per ADR-0043 Linux amendment (#202), linux arm64 remains video-only until
-  // a native arm64 CI runner exists, so the addon's absence there is correct.
-  it('does NOT fail on linux arm64 in CI when the .node is missing', async () => {
+  it('does NOT bundle or fail on linux arm64 in CI even if a host x64 .node exists (#202)', async () => {
     const config = await loadWith({
       platform: 'linux',
       arch: 'arm64',
       ci: true,
-      nodePresent: false,
+      nodePresent: true,
     });
     expect(config.packagerConfig?.extraResource).not.toContain(NODE_REL);
   });

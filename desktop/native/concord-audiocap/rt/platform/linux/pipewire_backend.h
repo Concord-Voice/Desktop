@@ -212,6 +212,7 @@ class PipeWireBackend final : public CaptureBackend {
       return BackendStart::kDeviceError;
     }
     captureNodeId_ = capNodeId;
+    adoptEarlyCapturePorts();
     reconcileLinks();
     return BackendStart::kOk;
   }
@@ -220,7 +221,9 @@ class PipeWireBackend final : public CaptureBackend {
     if (!running_.exchange(false, std::memory_order_acq_rel)) {
       return;
     }
-    destroyAllOwnedLinks();
+    // Quiesce all PipeWire control-thread and RT callbacks FIRST (stopSession
+    // destroys all remaining link proxies on the control loop and joins the
+    // thread loop), before touching non-atomic tables on the caller thread.
     if (api_.stopSession != nullptr) {
       api_.stopSession(api_.ctx);
     }
@@ -298,6 +301,7 @@ class PipeWireBackend final : public CaptureBackend {
     u32 outPortId;
     u32 inPortId;
     u64 handle;
+    u32 registryId;
   };
 
   // Stack-only collector for enumerateTargets() (zero heap allocation).
@@ -443,9 +447,32 @@ class PipeWireBackend final : public CaptureBackend {
     linkCount_ = 0u;
   }
 
+  void adoptEarlyCapturePorts() noexcept {
+    if (captureNodeId_ == 0u) { return; }
+    u32 dst = 0u;
+    for (u32 i = 0u; i < portCount_; ++i) {
+      if (ports_[i].nodeId == captureNodeId_ &&
+          ports_[i].direction == PortDirection::kInput) {
+        if (ports_[i].channel == ChannelPos::kFL) { captureInFL_ = ports_[i].id; }
+        if (ports_[i].channel == ChannelPos::kFR) { captureInFR_ = ports_[i].id; }
+      } else {
+        ports_[dst] = ports_[i];
+        ++dst;
+      }
+    }
+    portCount_ = dst;
+  }
+
+  void publishPumpFault() noexcept {
+    if (sink_ != nullptr) {
+      sink_->fault(PumpFault::kDeviceLost);
+    }
+  }
+
   void triggerOverflowFault() noexcept {
     overflowFault_.store(true, std::memory_order_release);
     faulted_.store(true, std::memory_order_release);
+    publishPumpFault();
     destroyAllOwnedLinks();
   }
 
@@ -516,7 +543,7 @@ class PipeWireBackend final : public CaptureBackend {
         handle == 0u) {
       return;
     }
-    links_[linkCount_] = {outNodeId, outPortId, inPortId, handle};
+    links_[linkCount_] = {outNodeId, outPortId, inPortId, handle, 0u};
     ++linkCount_;
   }
 
@@ -685,33 +712,62 @@ class PipeWireBackend final : public CaptureBackend {
       }
     }
     portCount_ = dst;
+    // Reconcile after port removal so a node dropping extra channels to become
+    // an eligible mono/stereo layout restores capture links immediately.
+    reconcileLinks();
   }
 
   void onLinkAdded(const LinkInfo& info) noexcept {
     if (captureNodeId_ == 0u || info.inNodeId != captureNodeId_) { return; }
     // Containment invariant: ANY link into our capture node that we did not
     // create ourselves fails the capture closed immediately.
-    if (!hasOwnedLink(info.outNodeId, info.outPortId, info.inPortId)) {
-      foreignLinkDetected_.store(true, std::memory_order_release);
-      faulted_.store(true, std::memory_order_release);
-      destroyAllOwnedLinks();
+    for (u32 i = 0u; i < linkCount_; ++i) {
+      if (links_[i].outNodeId == info.outNodeId &&
+          links_[i].outPortId == info.outPortId &&
+          links_[i].inPortId == info.inPortId) {
+        links_[i].registryId = info.id;
+        return;
+      }
     }
+    foreignLinkDetected_.store(true, std::memory_order_release);
+    faulted_.store(true, std::memory_order_release);
+    publishPumpFault();
+    destroyAllOwnedLinks();
   }
 
   void onLinkRemoved(u32 linkId) noexcept {
-    (void)linkId;
+    if (linkId == 0u) { return; }
+    bool removedOwned = false;
+    u32 dst = 0u;
+    for (u32 i = 0u; i < linkCount_; ++i) {
+      if (links_[i].registryId == linkId) {
+        if (links_[i].handle != 0u && api_.destroyLink != nullptr) {
+          api_.destroyLink(api_.ctx, links_[i].handle);
+        }
+        removedOwned = true;
+      } else {
+        links_[dst] = links_[i];
+        ++dst;
+      }
+    }
+    linkCount_ = dst;
+    if (removedOwned) {
+      reconcileLinks();
+    }
   }
 
   void onCoreError(std::int32_t code) noexcept {
     (void)code;
     daemonError_.store(true, std::memory_order_release);
     faulted_.store(true, std::memory_order_release);
+    publishPumpFault();
   }
 
   void onStreamError(std::int32_t code) noexcept {
     (void)code;
     daemonError_.store(true, std::memory_order_release);
     faulted_.store(true, std::memory_order_release);
+    publishPumpFault();
   }
 
   void onProcess(const u8* interleavedF32, u32 frameCount,
@@ -723,8 +779,11 @@ class PipeWireBackend final : public CaptureBackend {
     if (sink_ == nullptr || interleavedF32 == nullptr || frameCount == 0u) {
       return;
     }
+    const u64 stampNs =
+        (nowNs != 0u) ? nowNs
+                      : ((host_ != nullptr && host_->nowNs != nullptr) ? host_->nowNs() : 0u);
     const u8* planes[1] = {interleavedF32};
-    (void)sink_->submit(planes, channels, true, frameCount, nowNs);
+    (void)sink_->submit(planes, channels, true, frameCount, stampNs);
   }
 
   static void onClientAddedThunk(void* ctx, const ClientInfo& info) noexcept {
