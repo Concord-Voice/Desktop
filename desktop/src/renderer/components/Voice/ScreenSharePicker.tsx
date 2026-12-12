@@ -231,6 +231,67 @@ const SourcePanel: React.FC<{
   );
 };
 
+function linuxAudioTargetStatusText(
+  loading: boolean,
+  targetCount: number,
+  needsTarget: boolean
+): string {
+  if (!loading && targetCount === 0) {
+    return 'No apps are currently playing audio. Start playback in the app you want to share and refresh.';
+  }
+  if (needsTarget) {
+    return 'Select an app to share its sound, or turn Stream Audio off.';
+  }
+  return '';
+}
+
+const LinuxAudioTargetChooser: React.FC<{
+  targets: AudiocapTargetItem[];
+  loading: boolean;
+  selectedToken: string;
+  needsTarget: boolean;
+  onSelectToken: (token: string) => void;
+  onRefresh: () => void;
+}> = ({ targets, loading, selectedToken, needsTarget, onSelectToken, onRefresh }) => (
+  <div className="screen-picker__audio-target">
+    <div className="screen-picker__quality-row">
+      <label htmlFor="screen-audio-target" className="screen-picker__quality-label">
+        Audio App
+      </label>
+      <div className="screen-picker__audio-target-controls">
+        <select
+          id="screen-audio-target"
+          className="screen-picker__quality-select"
+          aria-label="Audio app to share"
+          aria-describedby="screen-audio-target-status"
+          value={selectedToken}
+          disabled={loading || targets.length === 0}
+          onChange={(e) => onSelectToken(e.target.value)}
+        >
+          <option value="">{loading ? 'Loading apps...' : 'Choose an app...'}</option>
+          {targets.map((target) => (
+            <option key={target.token} value={target.token}>
+              {target.unverifiedIdentity ? `${target.label} (unverified identity)` : target.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="screen-picker__audio-refresh"
+          aria-label="Refresh audio apps"
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <RefreshCw size={14} />
+        </button>
+      </div>
+    </div>
+    <p id="screen-audio-target-status" className="screen-picker__audio-hint">
+      {linuxAudioTargetStatusText(loading, targets.length, needsTarget)}
+    </p>
+  </div>
+);
+
 interface ScreenSharePickerProps {
   onSelect: (sourceId: string, options: ScreenShareOptions) => void;
   onCancel: () => void;
@@ -791,51 +852,14 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
             {audioToggleHint(selected, verdict, platform, audioCapable && streamAudio)}
           </p>
           {showLinuxAudioChooser && (
-            <div className="screen-picker__audio-target">
-              <div className="screen-picker__quality-row">
-                <label htmlFor="screen-audio-target" className="screen-picker__quality-label">
-                  Audio App
-                </label>
-                <div className="screen-picker__audio-target-controls">
-                  <select
-                    id="screen-audio-target"
-                    className="screen-picker__quality-select"
-                    aria-label="Audio app to share"
-                    aria-describedby="screen-audio-target-status"
-                    value={selectedAudioTargetToken}
-                    disabled={audioTargetsLoading || audioTargets.length === 0}
-                    onChange={(e) => setSelectedAudioTargetToken(e.target.value)}
-                  >
-                    <option value="">
-                      {audioTargetsLoading ? 'Loading apps...' : 'Choose an app...'}
-                    </option>
-                    {audioTargets.map((target) => (
-                      <option key={target.token} value={target.token}>
-                        {target.unverifiedIdentity
-                          ? `${target.label} (unverified identity)`
-                          : target.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="screen-picker__audio-refresh"
-                    aria-label="Refresh audio apps"
-                    disabled={audioTargetsLoading}
-                    onClick={() => void refreshAudioTargets()}
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                </div>
-              </div>
-              <p id="screen-audio-target-status" className="screen-picker__audio-hint">
-                {!audioTargetsLoading && audioTargets.length === 0
-                  ? 'No apps are currently playing audio. Start playback in the app you want to share and refresh.'
-                  : linuxNeedsAudioTarget
-                    ? 'Select an app to share its sound, or turn Stream Audio off.'
-                    : ''}
-              </p>
-            </div>
+            <LinuxAudioTargetChooser
+              targets={audioTargets}
+              loading={audioTargetsLoading}
+              selectedToken={selectedAudioTargetToken}
+              needsTarget={linuxNeedsAudioTarget}
+              onSelectToken={setSelectedAudioTargetToken}
+              onRefresh={() => void refreshAudioTargets()}
+            />
           )}
           <div className="screen-picker__quality-row">
             <label htmlFor="screen-resolution" className="screen-picker__quality-label">

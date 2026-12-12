@@ -173,23 +173,19 @@ function clearTargetEnumeration(clearLiveTarget = false): void {
 }
 
 function resolveMintedTarget(owner: OwnerBinding, token: string): MintedAudioTarget | null {
-  const current = activeTargetEnum;
   if (
-    current &&
-    current.ownerConnectionId === owner.ref.connectionId &&
-    current.ownerGeneration === owner.ref.generation
+    activeTargetEnum?.ownerConnectionId === owner.ref.connectionId &&
+    activeTargetEnum.ownerGeneration === owner.ref.generation
   ) {
-    const found = current.targets.get(token);
+    const found = activeTargetEnum.targets.get(token);
     if (found) return found;
   }
-  const live = activeShareTarget;
   if (
-    live &&
-    live.ownerConnectionId === owner.ref.connectionId &&
-    live.ownerGeneration === owner.ref.generation &&
-    live.token === token
+    activeShareTarget?.ownerConnectionId === owner.ref.connectionId &&
+    activeShareTarget.ownerGeneration === owner.ref.generation &&
+    activeShareTarget.token === token
   ) {
-    return live.target;
+    return activeShareTarget.target;
   }
   return null;
 }
@@ -285,6 +281,66 @@ function nextShareGeneration(): number {
   return shareGeneration;
 }
 
+async function handleLinuxAudiocapStart(
+  owner: OwnerBinding,
+  event: IpcMainInvokeEvent,
+  sourceId: string,
+  request: unknown
+): Promise<AudiocapStartResult> {
+  const audioTargetToken: unknown = (request as { audioTargetToken?: unknown } | null | undefined)
+    ?.audioTargetToken;
+  if (typeof audioTargetToken !== 'string' || audioTargetToken.length === 0) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  if (!sourceId.startsWith('screen:') && parseWindowSourceId(sourceId) === null) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  const initialTarget = resolveMintedTarget(owner, audioTargetToken);
+  if (initialTarget === null) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+
+  shareOperationEpoch += 1;
+  const operationEpoch = shareOperationEpoch;
+  shareOwner = owner;
+  const lossEpoch = audiocapRendererLossEpoch(owner.ref.connectionId);
+
+  const live = await desktopCapturer.getSources({
+    types: ['window', 'screen'],
+    thumbnailSize: { width: 0, height: 0 },
+    fetchWindowIcons: false,
+  });
+  if (
+    operationEpoch !== shareOperationEpoch ||
+    lossEpoch !== audiocapRendererLossEpoch(owner.ref.connectionId)
+  ) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  if (
+    !isOwnerPrimaryFrame(event, owner) ||
+    !isOwnerForeground(event, owner) ||
+    !ownerHoldsLease(owner)
+  ) {
+    return { ok: false, reason: 'protocol-fault' };
+  }
+  if (!live.some((s) => s.id === sourceId)) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+  const verifiedTarget = resolveMintedTarget(owner, audioTargetToken);
+  if (verifiedTarget?.clientSerial !== initialTarget.clientSerial) {
+    return { ok: false, reason: 'target-unresolved' };
+  }
+
+  activeShareTarget = {
+    ownerConnectionId: owner.ref.connectionId,
+    ownerGeneration: owner.ref.generation,
+    token: audioTargetToken,
+    target: verifiedTarget,
+  };
+  const generation = nextShareGeneration();
+  return startAudiocapHost(generation, null, owner, verifiedTarget.clientSerial);
+}
+
 /**
  * Exported for test. `registerIpc` registers it below behind the `app-global-mutate`
  * admission (the foreground primary), so the tests exercise the same function production
@@ -328,68 +384,8 @@ export async function handleAudiocapStart(
     return { ok: false, reason: 'protocol-fault' };
   }
 
-  // Linux PipeWire path (Desktop #202, IPC contract v40):
-  // - Accepts BOTH `window:` and `screen:` video sources (ADR-0043 Linux ruling:
-  //   no whole-system loopback on Linux; per-app chooser applies to all shares).
-  // - Requires an explicit opaque `audioTargetToken` minted by `audiocap:listTargets`
-  //   for this exact owner connection & generation. Never falls back to system mix.
   if (process.platform === 'linux') {
-    const audioTargetToken: unknown = (request as { audioTargetToken?: unknown } | null | undefined)
-      ?.audioTargetToken;
-    if (typeof audioTargetToken !== 'string' || audioTargetToken.length === 0) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-    const isValidLinuxSource =
-      sourceId.startsWith('screen:') || parseWindowSourceId(sourceId) !== null;
-    if (!isValidLinuxSource) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-    const initialTarget = resolveMintedTarget(owner, audioTargetToken);
-    if (initialTarget === null) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-
-    shareOperationEpoch += 1;
-    const operationEpoch = shareOperationEpoch;
-    shareOwner = owner;
-    const lossEpoch = audiocapRendererLossEpoch(owner.ref.connectionId);
-
-    const live = await desktopCapturer.getSources({
-      types: ['window', 'screen'],
-      thumbnailSize: { width: 0, height: 0 },
-      fetchWindowIcons: false,
-    });
-    if (
-      operationEpoch !== shareOperationEpoch ||
-      lossEpoch !== audiocapRendererLossEpoch(owner.ref.connectionId)
-    ) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-    if (!isOwnerPrimaryFrame(event, owner)) {
-      return { ok: false, reason: 'protocol-fault' };
-    }
-    if (!isOwnerForeground(event, owner)) {
-      return { ok: false, reason: 'protocol-fault' };
-    }
-    if (!ownerHoldsLease(owner)) {
-      return { ok: false, reason: 'protocol-fault' };
-    }
-    if (!live.some((s) => s.id === sourceId)) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-    const verifiedTarget = resolveMintedTarget(owner, audioTargetToken);
-    if (verifiedTarget === null || verifiedTarget.clientSerial !== initialTarget.clientSerial) {
-      return { ok: false, reason: 'target-unresolved' };
-    }
-
-    activeShareTarget = {
-      ownerConnectionId: owner.ref.connectionId,
-      ownerGeneration: owner.ref.generation,
-      token: audioTargetToken,
-      target: verifiedTarget,
-    };
-    const generation = nextShareGeneration();
-    return startAudiocapHost(generation, null, owner, verifiedTarget.clientSerial);
+    return handleLinuxAudiocapStart(owner, event, sourceId, request);
   }
 
   // FENCE 3 (Windows/macOS). `parseWindowSourceId` is "a handle or nothing" and admits ONLY

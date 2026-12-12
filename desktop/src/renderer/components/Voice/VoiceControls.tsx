@@ -110,6 +110,13 @@ export function screenAudioTitle(
   }
 }
 
+function screenAudioActiveLabel(verdict: ScreenAudioVerdict, targetLabel: string | null): string {
+  if (verdict !== 'per-process') return 'Desktop sound';
+  if (!targetLabel) return 'App sound';
+  const shortLabel = targetLabel.length > 18 ? `${targetLabel.slice(0, 17)}\u2026` : targetLabel;
+  return `App: ${shortLabel}`;
+}
+
 function deafenTitle(serverDeafened: boolean, selfDeafened: boolean): string {
   if (serverDeafened) return 'Server-deafened by a moderator';
   if (selfDeafened) return 'Undeafen';
@@ -770,13 +777,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
                   )}
                   activeIcon={<Volume2 size={18} />}
                   inactiveIcon={<VolumeX size={18} />}
-                  activeLabel={
-                    screenAudioVerdict === 'per-process'
-                      ? screenAudioTargetLabel
-                        ? `App: ${screenAudioTargetLabel.length > 18 ? `${screenAudioTargetLabel.slice(0, 17)}\u2026` : screenAudioTargetLabel}`
-                        : 'App sound'
-                      : 'Desktop sound'
-                  }
+                  activeLabel={screenAudioActiveLabel(screenAudioVerdict, screenAudioTargetLabel)}
                   inactiveLabel="Share sound"
                   badge={audioInterrupt.interrupted ? audioInterrupt.message : undefined}
                   describedBy={

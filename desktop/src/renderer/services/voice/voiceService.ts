@@ -6014,8 +6014,7 @@ class VoiceService {
     wantAudio: boolean,
     isCurrent?: () => boolean,
     screenAudioHostStopped = false,
-    audioTargetToken?: string,
-    audioTargetLabel?: string
+    audioTarget?: { token?: string; label?: string }
   ): Promise<ScreenCaptureResult> {
     if (typeof globalThis.electron?.getDesktopSources === 'function') {
       return this.captureScreenElectron(
@@ -6025,8 +6024,7 @@ class VoiceService {
         wantAudio,
         isCurrent,
         screenAudioHostStopped,
-        audioTargetToken,
-        audioTargetLabel
+        audioTarget
       );
     }
     console.debug('produceScreen: using getDisplayMedia fallback');
@@ -6061,8 +6059,7 @@ class VoiceService {
     wantAudio: boolean,
     isCurrent?: () => boolean,
     screenAudioHostStopped = false,
-    audioTargetToken?: string,
-    audioTargetLabel?: string
+    audioTarget?: { token?: string; label?: string }
   ): Promise<ScreenCaptureResult & { sourceId: string }> {
     const electron = globalThis.electron;
     if (!electron) throw new Error('captureScreenElectron called without Electron bridge');
@@ -6154,8 +6151,8 @@ class VoiceService {
           videoOnly,
           isCurrent,
           screenAudioHostStopped,
-          audioTargetToken,
-          audioTargetLabel
+          audioTarget?.token,
+          audioTarget?.label
         );
       default: {
         // Unreachable while every reachable verdict has its own arm above; C9 keeps
@@ -6540,8 +6537,7 @@ class VoiceService {
               wantAudio,
               isCurrent,
               !preAcquired,
-              options?.audioTargetToken,
-              options?.audioTargetLabel
+              { token: options?.audioTargetToken, label: options?.audioTargetLabel }
             )
           : await this.captureScreen(
               sourceId,
@@ -7476,8 +7472,9 @@ class VoiceService {
           streamAudio,
           isCurrent,
           false,
-          options?.audioTargetToken,
-          options?.audioTargetLabel
+          hasAudioTarget
+            ? { token: options?.audioTargetToken, label: options?.audioTargetLabel }
+            : undefined
         );
       }
     } catch (captureErr) {

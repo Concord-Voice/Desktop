@@ -727,6 +727,47 @@ function resolveTargetPid(addon: AudiocapAddon, windowHandle: unknown): number |
  *   none. A missing port is a fault, not a degraded start: there is nowhere to send
  *   audio, and starting the tap anyway would open a capture nothing drains.
  */
+function buildStartOptions(
+  addon: AudiocapAddon,
+  message: Record<string, unknown>
+): AddonStartOptions | null {
+  if (message.targetClientSerial !== undefined) {
+    if (
+      message.windowHandle !== undefined ||
+      typeof message.targetClientSerial !== 'number' ||
+      !Number.isSafeInteger(message.targetClientSerial) ||
+      message.targetClientSerial <= 0
+    ) {
+      postFault('target', 'client serial target is invalid');
+      return null;
+    }
+    return {
+      quantumMs: QUANTUM_MS,
+      sampleRate: SAMPLE_RATE,
+      channels: CHANNELS,
+      frameCount: FRAME_COUNT,
+      ringSlots: RING_SLOTS,
+      targetClientSerial: message.targetClientSerial,
+    };
+  }
+  const pid = resolveTargetPid(addon, message.windowHandle);
+  if (pid === null) {
+    postFault('target', 'window handle did not resolve to a live owner');
+    return null;
+  }
+  return {
+    quantumMs: QUANTUM_MS,
+    sampleRate: SAMPLE_RATE,
+    channels: CHANNELS,
+    frameCount: FRAME_COUNT,
+    ringSlots: RING_SLOTS,
+    // ONE root, and the addon expands it to the owner's process tree natively
+    // (see `AddonStartOptions.allowDescendants`). No descendant PID exists here.
+    targetPids: [pid],
+    allowDescendants: true,
+  };
+}
+
 function handleStart(
   addon: AudiocapAddon,
   message: Record<string, unknown>,
@@ -749,43 +790,8 @@ function handleStart(
   // I-PID). On Windows/macOS, main holds the handle and this is the only process
   // that ever learns a PID. On Linux (Desktop #202), main resolves an opaque
   // renderer token to a PipeWire `client.serial` and sends `targetClientSerial`.
-  let startOptions: AddonStartOptions;
-  if (message.targetClientSerial !== undefined) {
-    if (
-      message.windowHandle !== undefined ||
-      typeof message.targetClientSerial !== 'number' ||
-      !Number.isSafeInteger(message.targetClientSerial) ||
-      message.targetClientSerial <= 0
-    ) {
-      postFault('target', 'client serial target is invalid');
-      return;
-    }
-    startOptions = {
-      quantumMs: QUANTUM_MS,
-      sampleRate: SAMPLE_RATE,
-      channels: CHANNELS,
-      frameCount: FRAME_COUNT,
-      ringSlots: RING_SLOTS,
-      targetClientSerial: message.targetClientSerial,
-    };
-  } else {
-    const pid = resolveTargetPid(addon, message.windowHandle);
-    if (pid === null) {
-      postFault('target', 'window handle did not resolve to a live owner');
-      return;
-    }
-    startOptions = {
-      quantumMs: QUANTUM_MS,
-      sampleRate: SAMPLE_RATE,
-      channels: CHANNELS,
-      frameCount: FRAME_COUNT,
-      ringSlots: RING_SLOTS,
-      // ONE root, and the addon expands it to the owner's process tree natively
-      // (see `AddonStartOptions.allowDescendants`). No descendant PID exists here.
-      targetPids: [pid],
-      allowDescendants: true,
-    };
-  }
+  const startOptions = buildStartOptions(addon, message);
+  if (startOptions === null) return;
 
   if (
     !listenOnPort(port, (data) => {
