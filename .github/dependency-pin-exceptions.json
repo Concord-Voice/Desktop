@@ -101,6 +101,65 @@
       "authority": ".github/dependabot.yml pip entry; .github/workflows/semgrep.yml",
       "recorded": "2026-12-03",
       "review_by": "2027-03-03"
+    },
+    {
+      "kind": "exact-pin",
+      "ecosystem": "npm",
+      "workspace": "desktop",
+      "package": "node-gyp",
+      "pinned": "13.2.0",
+      "reason": "This version supports tar 8 header extraction. Both Desktop and Electron Rebuild use it. Only this release was admitted before seven days. Review the nested override when Electron Rebuild supports node-gyp 13.",
+      "authority": "Desktop native build and packaging compatibility tests",
+      "recorded": "2026-12-12",
+      "review_by": "2027-01-12"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "click",
+      "pinned": "8.4.2",
+      "available": ">=8.5",
+      "reason": "Semgrep 1.186.0 requires click below 8.5. Revisit the existing Dependabot cap with the next Semgrep lock refresh.",
+      "authority": ".github/dependabot.yml and .github/requirements-semgrep.txt",
+      "recorded": "2026-12-12",
+      "review_by": "2027-03-03"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "exceptiongroup",
+      "pinned": "1.2.2",
+      "available": ">=1.3",
+      "reason": "Semgrep 1.186.0 requires exceptiongroup below 1.3. Revisit the existing Dependabot cap with the next Semgrep lock refresh.",
+      "authority": ".github/dependabot.yml and .github/requirements-semgrep.txt",
+      "recorded": "2026-12-12",
+      "review_by": "2027-03-03"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "jsonschema",
+      "pinned": "4.25.1",
+      "available": ">=4.26",
+      "reason": "Semgrep 1.186.0 requires jsonschema below 4.26. Revisit the existing Dependabot cap with the next Semgrep lock refresh.",
+      "authority": ".github/dependabot.yml and .github/requirements-semgrep.txt",
+      "recorded": "2026-12-12",
+      "review_by": "2027-03-03"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "tomli",
+      "pinned": "2.4.1",
+      "available": ">=2.5",
+      "reason": "Semgrep 1.186.0 requires tomli below 2.5. Revisit the existing Dependabot cap with the next Semgrep lock refresh.",
+      "authority": ".github/dependabot.yml and .github/requirements-semgrep.txt",
+      "recorded": "2026-12-12",
+      "review_by": "2027-03-03"
     }
   ]
 }
