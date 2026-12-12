@@ -248,6 +248,30 @@ function classifyWebAuthnError(err: unknown): string {
   return err instanceof Error ? err.message : 'Registration failed';
 }
 
+type PlatformAuthenticatorAvailability = 'available' | 'unsupported-origin' | 'unavailable';
+
+/**
+ * Custom bundled and cached SPA origins cannot start any WebAuthn ceremony.
+ * A supported origin still asks the browser whether a device authenticator exists.
+ */
+async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticatorAvailability> {
+  const { protocol, hostname } = globalThis.location;
+  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+  const supportsWebAuthn =
+    globalThis.isSecureContext && (protocol === 'https:' || (protocol === 'http:' && isLoopback));
+  if (!supportsWebAuthn) return 'unsupported-origin';
+  if (typeof PublicKeyCredential === 'undefined') return 'unavailable';
+
+  const isAvailable = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
+  if (typeof isAvailable !== 'function') return 'unavailable';
+
+  try {
+    return (await isAvailable.call(PublicKeyCredential)) ? 'available' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 type CreationOptions = PublicKeyCredentialCreationOptions & Record<string, unknown>;
 
 /** The backup codes verify-setup answers with; none for any other body. */
@@ -298,7 +322,8 @@ const REGISTRATION_TIMEOUT_MS = 60000;
  */
 async function createCredential(
   options: CreationOptions,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeoutMessage: string
 ): Promise<PublicKeyCredential> {
   // The browser's ceremony gets its own controller, so the timeout can end the
   // prompt itself rather than only giving up on it: a prompt left open behind a
@@ -309,15 +334,7 @@ async function createCredential(
   else signal.addEventListener('abort', follow, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const givenUp = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        ceremony.abort(
-          new Error(
-            'Security key registration timed out. Make sure your key is connected and try again.'
-          )
-        ),
-      REGISTRATION_TIMEOUT_MS
-    );
+    timer = setTimeout(() => ceremony.abort(new Error(timeoutMessage)), REGISTRATION_TIMEOUT_MS);
     ceremony.signal.addEventListener('abort', () => reject(ceremony.signal.reason), {
       once: true,
     });
@@ -466,7 +483,6 @@ const MFASetup: React.FC<MFASetupProps> = ({
   // WebAuthn state
   const [webauthnStep, setWebauthnStep] = useState<WebAuthnStep>('password');
   const [credentialName, setCredentialName] = useState('');
-
   // ── TOTP Flow ──────────────────────────────────────────────────────
 
   /**
@@ -702,7 +718,11 @@ const MFASetup: React.FC<MFASetupProps> = ({
     try {
       // Convert base64url fields for WebAuthn API
       decodeWebAuthnOptions(options);
-      const credential = await createCredential(options, ceremony.signal);
+      const timeoutMessage =
+        credentialType === 'platform'
+          ? 'Registration timed out. Follow your device prompt and try again.'
+          : 'Registration timed out. Touch your security key or follow your browser prompt and try again.';
+      const credential = await createCredential(options, ceremony.signal, timeoutMessage);
       if (ceremonyRef.current !== ceremony) return;
       await sendRegistrationFinish(credential, keyName, context);
       if (!apiRequestContextIsCurrent(context)) return;
@@ -793,7 +813,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
   const renderWebAuthnRegisteringStep = () => (
     <div className="mfa-setup-step" style={{ alignItems: 'center' }}>
       <div style={{ textAlign: 'center', padding: '20px 0' }}>
-        <WebAuthnWaitingPrompt />
+        <WebAuthnWaitingPrompt credentialType={credentialType} />
       </div>
       <div className="mfa-setup-actions" style={{ justifyContent: 'center' }}>
         <button className="btn btn-secondary" onClick={handleResetToPassword}>
@@ -939,7 +959,14 @@ const MFASetup: React.FC<MFASetupProps> = ({
         {credentialType === 'platform' ? 'Set Up Platform Authenticator' : 'Set Up Security Key'}
       </h3>
 
-      {webauthnStep === 'password' && renderWebAuthnPasswordStep()}
+      {webauthnStep === 'password' &&
+        (credentialType === 'platform' ? (
+          <PlatformAuthenticatorPreflight onBack={onCancel}>
+            {renderWebAuthnPasswordStep()}
+          </PlatformAuthenticatorPreflight>
+        ) : (
+          renderWebAuthnPasswordStep()
+        ))}
 
       {webauthnStep === 'registering' && renderWebAuthnRegisteringStep()}
 
@@ -1280,8 +1307,58 @@ const RecoveryReplaceStage: React.FC<RecoveryReplaceStageProps> = ({
   );
 };
 
+/**
+ * Checks the current renderer before the step-up form asks for account proof.
+ * It mounts only for platform enrollment, so a later hardware enrollment never
+ * inherits a prior availability decision.
+ */
+const PlatformAuthenticatorPreflight: React.FC<{
+  children: React.ReactNode;
+  onBack: () => void;
+}> = ({ children, onBack }) => {
+  const [availability, setAvailability] = useState<PlatformAuthenticatorAvailability | 'checking'>(
+    'checking'
+  );
+
+  useEffect(() => {
+    let current = true;
+    void platformAuthenticatorAvailability().then((result) => {
+      if (current) setAvailability(result);
+    });
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  if (availability === 'available') return <>{children}</>;
+
+  const message =
+    availability === 'unsupported-origin'
+      ? 'This page cannot register security keys or built-in authenticators. You can set up an authenticator app here.'
+      : availability === 'unavailable'
+        ? 'This app could not access a built-in authenticator. Choose a security key or an authenticator app.'
+        : null;
+
+  return (
+    <div className="mfa-setup-step" aria-live="polite">
+      {message === null ? (
+        <p>Checking whether your device can create a platform authenticator…</p>
+      ) : (
+        <ErrorBanner error={message} />
+      )}
+      <div className="mfa-setup-actions">
+        <button className="btn btn-secondary" onClick={onBack}>
+          Back to authentication methods
+        </button>
+      </div>
+    </div>
+  );
+};
+
 /** Waiting prompt shown during WebAuthn key registration. */
-const WebAuthnWaitingPrompt: React.FC = () => (
+const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' }> = ({
+  credentialType,
+}) => (
   <>
     <svg
       aria-hidden="true"
@@ -1296,10 +1373,16 @@ const WebAuthnWaitingPrompt: React.FC = () => (
       <path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
     </svg>
     <p>
-      <strong>Waiting for your security key...</strong>
+      <strong>
+        {credentialType === 'platform'
+          ? 'Waiting for your platform authenticator...'
+          : 'Waiting for your security key...'}
+      </strong>
     </p>
     <p className="mfa-modal-desc">
-      Touch your security key, use your fingerprint reader, or follow your browser&apos;s prompt.
+      {credentialType === 'platform'
+        ? 'Follow your device prompt to approve this key.'
+        : 'Touch your security key or follow your browser prompt.'}
     </p>
   </>
 );
