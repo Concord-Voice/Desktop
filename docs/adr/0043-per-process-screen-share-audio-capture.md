@@ -644,7 +644,7 @@ Per-process capture is not universally available. The ladder, resolved per share
 |---|---|
 | Windows ≥ build 20348, target process resolved | Per-process capture. Audio is that app's, and only that app's |
 | macOS ≥ 14.4, target process resolved, **and the responsible process holds Screen Capture (and, per E4, Microphone)** | CoreAudio process tap, same guarantee. **Restated (#3394 PR 2, citing the D7 corrections above):** the gating grant is the responsible process's Screen Capture/Microphone state, not the audio-only grant — E4 measured a tap carrying signal with the audio-only grant denied and those two held; which of the two carried it is undetermined |
-| macOS ≥ 14.4, target resolved, **and the responsible process holds neither** | The capture RUNS and delivers silence. See the D7 correction below: every Core Audio call returns `noErr`, the IOProc fires on schedule, and every sample is zero. Nothing at the capture seam distinguishes this from a quiet app. **Measured on macOS 26.6.2 only** — 16 runs, nine candidate causes eliminated. Whether 14.4 through 15.x behave identically is UNTESTED, and the D7 correction gives a positive reason to doubt it: the two-service TCC split it describes is a macOS 26 change, so the consent gate this row depends on may not have the same shape on earlier releases. The handling is the same either way — the silence detector keys on content, not on a version — so this is a gap in the evidence, not in the code |
+| macOS ≥ 14.4, target resolved, **and Screen Recording / Microphone are denied or reset** | **Measured on macOS 27.2.1 (`26B131`, Electron 45.5.0; Desktop#75, 2026-12-11):** when `System Audio Recording Only` is held by the bundle, all four toggled pairs (`C1` `granted`/`granted`, `C2` `granted`/`denied`, `C3` `denied`/`granted`, `C4` `denied`/`denied`) carried 100% signal (`1855`–`1857` of `1855`–`1857` callbacks); `C3` and `C4` are non-enumerable (`enumerationFailed: true`), so the product's `desktopCapturer` fence refuses window selection before capture starts. After `tccutil reset All` (`C5`, `screen: denied`, `microphone: not-determined`, `System Audio Recording Only` unset), macOS prompted for both Screen Recording and System Audio Recording Only; while unanswered, the child blocked without emitting counters (`counters: null`, `faultStage: null`) and `desktopCapturer` failed with `enumerationFailed: true`. Zero enumerable cells delivered a silent live track. Earlier releases (`14.4`–`15.x`) and `System Audio Recording Only` denied independently of Screen Recording remain UNTESTED residuals — see the Desktop#75 addendum below |
 | Full-screen/monitor target | Whole-system mix (R3 wants exactly this), via the existing loopback path |
 | Below the OS floor, or process unresolvable | **Video-only, and the UI says so.** Never silently fall back to whole-system audio on a window target |
 
@@ -2245,3 +2245,59 @@ Verified on physical Windows 11 (`10.0.26300` x64, 2026-12-06) using the unsigne
 | **W3** | Host-subtree exclusion (Concord window / ancestor) | **PASS** | Operator confirmed attempting to share Concord's own window / ancestor tree refused audio capture cleanly with zero echo loop. |
 | **W4** | Clean teardown, source switch, & restart | **PASS** | Operator confirmed clean stop and restart; receiver logs verified uninterrupted E2EE `screen-audio` delivery across `switchScreenSource` (`249/249` packets), stop-and-restart share (`250/250` packets), and leave/rejoin channel + fresh share (`250/250` packets). |
 | **W5** | Mid-share target exit / interrupt | **PASS** | Operator confirmed closing the shared target app mid-share terminated audio capture cleanly without crashing or wedging subsequent shares. |
+
+## As-built addendum: macOS Process-Tap Verification & Consent Evidence (Desktop#75, 2026-12-11)
+
+`Concord-Voice/Desktop` PR #205 (`85e6816a4`) and companion PR #250 (`339e21b6e`) shipped the local capture evidence runner (`desktop/scripts/audiocap-matrix-probe/`), the pure rule classifier (`classify.mjs`), the JSF++ `.mm` self-test cases, the `.claude/rules/domains/native-audio.md` correction, and the `tap_backend.mm` clock-domain fix (moving both branches of `nowStampNs` from `mach_absolute_time` to `mach_continuous_time` to match `uv_hrtime()` on Electron 45, resolving the post-sleep `silentSinceStart` offset). This addendum records the completed hands-on hardware measurement session on **macOS 27.2.1 (build `26B131`, Darwin `27.2.0`, Apple Silicon arm64)** with **Electron 45.5.0** (development bundle launched via `open -n -W -a` under its own `com.github.Electron` identity). All evidence is liveness counters only; no audio, window title, or PID was stored or printed.
+
+`desktop/scripts/audiocap-matrix-probe/` is **kept** as a committed, re-runnable probe (decision recorded above after M1–M6 in PR #250): re-run on each new macOS major release and whenever `tap_backend.mm` changes; remove only in the same change as an ADR-0043 entry that retires the macOS process-tap backend.
+
+### App Matrix Verification (macOS 27.2.1 `26B131`, Electron 45.5.0)
+
+All 6 target shapes from the closeout spec (§4) were measured with both `include` (target playing) and `exclude` (target silent while `afplay` played a 440 Hz tone; Chrome also played during the Electron and Minecraft exclude runs). Every row passed with **0 leaks**, `quiesceProved: true`, `destroyFailures: 0`, `faulted: false`, `poisoned: false`:
+
+| Row | Target App | Rendering Shape | `include` (`signalTotal / callbackTotal`) | `exclude` (`signalTotal / callbackTotal`) | Result |
+| --- | --- | --- | --- | --- | --- |
+| Chromium browser tab | Google Chrome | Child audio service | `1855 / 1855` (1.000) | `0 / 1856` (0.000) | **PASS** |
+| Multi-process Electron app | Stock Electron 45.5.0 | Same shape as this client | `1856 / 1856` (1.000) | `0 / 1856` (0.000) | **PASS** |
+| Music player | Apple Music | Vendor mixer | `1856 / 1856` (1.000) | `0 / 1856` (0.000) | **PASS** |
+| Media player | QuickTime Player | Direct Core Audio path | `1853 / 1853` (1.000) | `0 / 1854` (0.000) | **PASS** |
+| Windowed 3D game & Java app | Minecraft Java Edition | Low-latency engine / JVM OpenAL stack | `939 / 1853` (0.507) | `0 / 1855` (0.000) | **PASS** |
+
+*Notes:*
+- A stock Electron window that had never initialized an `AudioContext` faulted at `faultStage: "target"` (`callbackTotal: 0`), confirming the fail-closed `kAudioObjectUnknown` path; once given a muted (0-gain) `AudioContext`, the `exclude` run completed with `0 / 1856` and latched `silentSinceStart: true` (verifying the PR #205 clock-domain fix on live hardware).
+- Host-subtree exclusion (M4) is carried forward from the `26.6.2` verified result (`0 / 2984`, lead decision 3).
+- **P1 (packaged in-call check, lead decision 2):** Confirmed live by the project lead on the packaged macOS desktop client streaming per-process application audio to a remote participant in a voice channel.
+
+### Consent Cells (`C1`–`C5`) & Mid-Share Revoke (`R1`)
+
+All consent and revoke runs targeted the same Google Chrome oscillator window (`windowId: 24163`, playing a constant 440 Hz tone) on macOS 27.2.1 (`26B131`) / Electron 45.5.0:
+
+| Cell | `screen` / `microphone` (before → after) | `System Audio Recording Only` (3rd factor) | `enumerable` (`enumerationFailed`) | Counters (`signal / callback`, 2 runs) | Classifier Class |
+| --- | --- | --- | --- | --- | --- |
+| `C1` (control) | `granted` / `granted` → same | Held | `true` (`false`) | `1857 / 1857`, `1857 / 1857` (20 s each) | `carries` |
+| `C2` | `granted` / `denied` → same | Held | `true` (`false`) | `1857 / 1857`, `1857 / 1857` (20 s each) | `carries` |
+| `C3` | `denied` / `granted` → same | Held | `false` (`true`) | `1856 / 1856`, `1856 / 1856` (20 s each) | `carries` *(not counted: non-enumerable)* |
+| `C4` | `denied` / `denied` → same | Held | `false` (`true`) | `1855 / 1855`, `1855 / 1855` (20 s each) | `carries` *(not counted: non-enumerable)* |
+| `C5` (post-reset) | `denied` / `not-determined` → same | Unset (`tccutil reset All`) | `false` (`true`) | `null`, `null` (`faultStage: null`, 20 s + 10 s stop wait) | `other` *(not counted: non-enumerable)* |
+| `R1` (60 s revoke) | `granted` / `granted` → `granted` / `granted` in-process | Held | `true` (`false`) | `5607 / 5607` (60 s; toggled off at ~20 s) | `no-effect` *(flagged by `classify.mjs`: in-process reading stayed `granted`)* |
+
+*Observed macOS 27.2.1 TCC behavior:*
+- **First-run audio-only prompt:** On the very first `AudioHardwareCreateProcessTap` call after `Electron.app` received Screen Recording + Microphone, macOS prompted for **System Audio Recording Only** (*`"Electron" would like access to record your system audio.`*); that initial run emitted `0 / 0` callbacks while the prompt was up, and every subsequent run after clicking **Allow** carried 100% signal.
+- **Post-reset prompts (`C5`):** `tccutil reset All com.github.Electron` succeeded without elevated rights. Launching `C5` triggered both macOS prompts: **Screen Recording** (*`"Electron" would like to record this computer's screen and audio.`*) and **System Audio Recording Only** (*`"Electron" would like access to record your system audio.`*). Leaving both unanswered caused the capture child to block until killed after the 10 s stop timeout (`counters: null`).
+- **In-process caching (`R1`):** Toggling both Screen Recording and Microphone OFF ~20 s into the 60 s `R1` run had **no effect** on the active tap (`5607 / 5607`, 100% signal), and `systemPreferences.getMediaAccessStatus()` continued returning `granted` / `granted` inside the running process. An immediate fresh `Electron.app` launch confirmed macOS had applied the revocation (`screen: "denied"`, `microphone: "denied"`), settling Spec §11's question on whether `getMediaAccessStatus` is stale until restart.
+
+### Decision Rule & Outcome
+
+`node desktop/scripts/audiocap-matrix-probe/classify.mjs` returned **`rule C`** with two reasons:
+1. `reason R1 shows no revoke` — caused by macOS caching `getMediaAccessStatus()` in-process until restart (revocation confirmed on the immediate fresh-process check).
+2. `reason C5 is other` — caused by the unanswered **System Audio Recording Only** prompt blocking the child after `tccutil reset All`, while `desktopCapturer` simultaneously refused enumeration (`enumerationFailed: true`).
+
+**Lead resolution (Option A1 — no product code):** **Zero enumerable cells were `silent` or `dead`** (`C1` and `C2` both carried `1857 / 1857`). Rule B's start-time `getMediaAccessStatus` predicate has no silent enumerable pair to refuse (`screen` is already enforced by `desktopCapturer` enumeration, `microphone` had no effect on capture, and `System Audio Recording Only` is not readable via Electron's `getMediaAccessStatus`). Accordingly, no `audiocapHost.ts` refusal predicate or IPC contract bump is shipped.
+
+### Residuals & Known Gaps
+
+- **Unmeasured OS / hardware / signing matrix:** macOS `14.4`–`15.x` (only `26.6.2` and `27.2.1` measured), Intel x86_64 Macs, and Developer-ID-signed/notarized release bundles (P1 ran on a local packaged build).
+- **Third-factor independence:** `System Audio Recording Only` explicitly denied while `Screen Recording` is granted (not readable by `getMediaAccessStatus`, noted as a residual).
+- **Native CI & quality-gate gaps:** `desktop/native/concord-audiocap/rt/platform/macos/tap_backend.mm` is not sanitized in the Linux nightly ASAN/UBSAN/fuzz job, and `desktop/native/concord-audiocap/test/macos_partial_handle_test.mm` (which also hosts the clock-domain test) runs locally only. Native code under `desktop/native/**` is outside the configured SonarQube quality gate (`sonar-project.properties`); in-scope TypeScript coverage was recorded in PR #205 (`audiocapChild.ts` 91.6%, `audiocapHost.ts` 94.5%, `ipc/audiocap.ts` 94.9%).
+- **Follow-ups:** Wiring `macos_partial_handle_test.mm` into macOS CI and verifying the whole-screen loopback path under the same macOS grant states.
