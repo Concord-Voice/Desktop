@@ -38,6 +38,7 @@ Voice participation now updates in real time across channel lists, DM call views
 ### Fixed
 
 - **Security:** Signed macOS builds can use Touch ID for platform authenticator enrollment. Desktop checks availability before asking for your password and offers another method when the built-in authenticator is unavailable.
+- **Voice:** Participant details refresh from the channel roster when a legacy joined event omits its connection state.
 - **Voice:** Group DM mute and deafen events now apply moderation flags without resetting soft-disconnected participants to connected or clearing their disconnect timestamps.
 - **Servers:** The role editor shows Manage Permissions only when the server supports channel-scoped management. On other servers the switch is hidden, and saving a role keeps the permission as it was.
 
