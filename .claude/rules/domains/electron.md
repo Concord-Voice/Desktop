@@ -1522,8 +1522,9 @@ demand. The channel stays `app-global-read` and keeps its low-stakes exception b
   required for both `window:` and `screen:` shares (Linux never falls back to system loopback); main
   verifies the token belongs to the caller's current connection and generation, re-verifies after
   `desktopCapturer.getSources`, and passes `targetClientSerial` to `audiocapChild`. Minted tokens
-  are cleared on next enumeration, `audiocap:stop`, `revokeAudiocapShare`, and connection generation
-  advance.
+  are cleared on next enumeration, `revokeAudiocapShare`, and connection generation advance (kept
+  across graceful `audiocap:stop` so mid-share source switch and off/on audio toggle reuse the
+  owner's current token).
 
 ### IPC contract v26 — PiP channel authentication (#3104 D6)
 

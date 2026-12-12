@@ -14,7 +14,12 @@
  *
  * Mocking convention follows `tests/unit/main/audiocapHost.test.ts`.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const ORIGINAL_PLATFORM = process.platform;
+function setProcessPlatform(value: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+}
 
 const startAudiocapHost = vi.fn();
 const stopAudiocapHost = vi.fn();
@@ -177,6 +182,9 @@ const trustedEvent = {
 const getRemoteSpaOrigin = () => 'app://concord';
 
 beforeEach(() => {
+  // Pre-existing windowHandle suites test the macOS/Windows path; pin platform
+  // so they are deterministic on Ubuntu Linux CI runners too.
+  setProcessPlatform('darwin');
   vi.clearAllMocks();
   getSources.mockResolvedValue([{ id: 'window:42:0', name: 'Some App' }]);
   startAudiocapHost.mockResolvedValue({ ok: true, generation: 1, perProcessAudio: true });
@@ -184,6 +192,10 @@ beforeEach(() => {
   audiocapRendererLossEpoch.mockReturnValue(0);
   isHolder.mockReset();
   isHolder.mockImplementation(() => true);
+});
+
+afterEach(() => {
+  setProcessPlatform(ORIGINAL_PLATFORM);
 });
 
 describe('audiocap:start — fence 1, the sender frame (A4, spec test 4)', () => {
@@ -1294,7 +1306,7 @@ describe('audiocap #86 owner binding (Task 7B)', () => {
       }
     });
 
-    it('clears minted tokens on stop so stale tokens cannot be replayed', async () => {
+    it('preserves minted tokens across graceful stop for mid-share switch/re-enable, and clears on revoke', async () => {
       setPlatform('linux');
       try {
         enumerateAudiocapTargets.mockResolvedValue({
@@ -1304,7 +1316,7 @@ describe('audiocap #86 owner binding (Task 7B)', () => {
           entries: [{ clientSerial: 88, label: 'VLC', unverifiedIdentity: false }],
         });
         getSources.mockResolvedValue([{ id: 'window:42:0', name: 'VLC' }]);
-        const { A, call } = await boot();
+        const { ipc, A, call } = await boot();
         holderIs(A.ref);
 
         const listed = (await call('audiocap:listTargets')(evOf(A))) as {
@@ -1318,9 +1330,18 @@ describe('audiocap #86 owner binding (Task 7B)', () => {
           })
         ).toMatchObject({ ok: true });
 
+        // Graceful stop (used by switchScreenSource and mid-share toggle off->on)
+        // keeps the owner's token table valid for the same connection/generation.
         await call('audiocap:stop')(evOf(A));
+        expect(
+          await call('audiocap:start')(evOf(A), {
+            sourceId: 'window:42:0',
+            audioTargetToken: token,
+          })
+        ).toMatchObject({ ok: true });
 
-        // Replaying the same token after stop is refused
+        // Revoking the share clears minted tokens so stale tokens cannot be replayed.
+        ipc.revokeAudiocapShare();
         expect(
           await call('audiocap:start')(evOf(A), {
             sourceId: 'window:42:0',

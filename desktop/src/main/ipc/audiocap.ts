@@ -464,7 +464,6 @@ export function handleAudiocapStop(_sender: ConnectionSender, event: IpcMainInvo
   const owner = shareOwner;
   if (owner === null || !isOwnerPrimaryFrame(event, owner)) return;
   forgetShareOwner();
-  clearTargetEnumeration();
   shareOperationEpoch += 1;
   stopAudiocapHost();
 }

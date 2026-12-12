@@ -7453,28 +7453,22 @@ class VoiceService {
 
     let captured: ScreenCaptureResult;
     try {
-      captured =
-        isCurrent === undefined
-          ? await this.captureScreen(
-              sourceId,
-              dims,
-              fps,
-              streamAudio,
-              undefined,
-              false,
-              options?.audioTargetToken,
-              options?.audioTargetLabel
-            )
-          : await this.captureScreen(
-              sourceId,
-              dims,
-              fps,
-              streamAudio,
-              isCurrent,
-              false,
-              options?.audioTargetToken,
-              options?.audioTargetLabel
-            );
+      const hasAudioTarget =
+        options?.audioTargetToken !== undefined || options?.audioTargetLabel !== undefined;
+      if (isCurrent === undefined && !hasAudioTarget) {
+        captured = await this.captureScreen(sourceId, dims, fps, streamAudio);
+      } else {
+        captured = await this.captureScreen(
+          sourceId,
+          dims,
+          fps,
+          streamAudio,
+          isCurrent,
+          false,
+          options?.audioTargetToken,
+          options?.audioTargetLabel
+        );
+      }
     } catch (captureErr) {
       if (!handleScreenCaptureNotAllowed(captureErr)) {
         console.warn(
