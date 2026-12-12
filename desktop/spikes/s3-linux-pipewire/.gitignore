@@ -1,0 +1,14 @@
+*
+!.gitignore
+!README.md
+!run.sh
+!lib.sh
+!rows.sh
+!tone.py
+!level.py
+!verdict.py
+!verdict_test.py
+!install-deps.sh
+!container.sh
+!s3-nodes.conf
+!filter-chain-sink.conf
