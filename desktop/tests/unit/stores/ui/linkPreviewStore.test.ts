@@ -1,0 +1,87 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { useLinkPreviewStore } from '../../../../src/renderer/stores/ui/linkPreviewStore';
+import { usePrivacyStore } from '../../../../src/renderer/stores/ui/privacyStore';
+import { DEFAULT_LINK_PREVIEW_POLICY } from '../../../../src/shared/linkPreview';
+
+describe('stores/ui/linkPreviewStore', () => {
+  beforeEach(() => {
+    useLinkPreviewStore.getState().reset();
+    usePrivacyStore.getState().clearPrivacy();
+    localStorage.clear();
+  });
+
+  it('starts fail-closed at deny_all and supports 4-state transitions and domain lists', () => {
+    expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
+
+    useLinkPreviewStore.getState().setMode('allow_exceptions');
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('allow_exceptions');
+
+    const added = useLinkPreviewStore.getState().addAllowDomain('https://Docs.RS/tokio');
+    expect(added).toEqual({ ok: true, domain: 'docs.rs' });
+    expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual(['docs.rs']);
+
+    const bad = useLinkPreviewStore.getState().addAllowDomain('127.0.0.1');
+    expect(bad.ok).toBe(false);
+
+    useLinkPreviewStore.getState().removeAllowDomain('docs.rs');
+    expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual([]);
+  });
+
+  it('trustDomain switches deny_all -> allow_exceptions and syncs coarse flag to privacyStore without loops', () => {
+    const updateSpy = vi.fn(async (patch: { allowEmbeddedContent?: boolean }) => {
+      usePrivacyStore.setState((s) => ({
+        settings: { ...s.settings, ...patch },
+      }));
+    });
+    usePrivacyStore.setState({
+      loaded: true,
+      settings: {
+        ...usePrivacyStore.getState().settings,
+        allowEmbeddedContent: false,
+      },
+      updatePrivacy: updateSpy,
+    });
+
+    const res = useLinkPreviewStore.getState().trustDomain('www.github.com');
+    expect(res).toEqual({ ok: true, domain: 'github.com' });
+    expect(useLinkPreviewStore.getState().policy).toEqual({
+      mode: 'allow_exceptions',
+      allowDomains: ['github.com'],
+      denyDomains: [],
+    });
+    expect(updateSpy).toHaveBeenCalledWith({ allowEmbeddedContent: true });
+
+    // Adding a second domain when coarse flag is already true does NOT re-PATCH privacyStore
+    updateSpy.mockClear();
+    useLinkPreviewStore.getState().addAllowDomain('docs.rs');
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('migrates legacy allowEmbeddedContent=true users to allow_all when remote blob lacks linkPreviews', async () => {
+    usePrivacyStore.setState({
+      loaded: true,
+      settings: {
+        ...usePrivacyStore.getState().settings,
+        allowEmbeddedContent: true,
+      },
+    });
+
+    await useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('allow_all');
+    expect(useLinkPreviewStore.getState().hydrated).toBe(true);
+  });
+
+  it('manages session-only on-demand preview unlocks and clears everything on reset()', () => {
+    useLinkPreviewStore.getState().unlockPreview('msg-1', 'https://example.com');
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(true);
+
+    useLinkPreviewStore.getState().dismissPreview('msg-1', 'https://example.com');
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(false);
+
+    useLinkPreviewStore.getState().setMode('allow_all');
+    useLinkPreviewStore.getState().unlockPreview('msg-2', 'https://example.com');
+    useLinkPreviewStore.getState().reset();
+    expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-2', 'https://example.com')).toBe(false);
+  });
+});

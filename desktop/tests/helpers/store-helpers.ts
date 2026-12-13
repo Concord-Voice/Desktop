@@ -10,6 +10,7 @@ import { useDMStore } from '../../src/renderer/stores/chat/dmStore';
 import { useFriendStore } from '../../src/renderer/stores/chat/friendStore';
 import { useConnectionStore } from '../../src/renderer/stores/ui/connectionStore';
 import { usePrivacyStore } from '../../src/renderer/stores/ui/privacyStore';
+import { useLinkPreviewStore } from '../../src/renderer/stores/ui/linkPreviewStore';
 import { useSubscriptionStore } from '../../src/renderer/stores/auth/subscriptionStore';
 import { useBillingStore } from '../../src/renderer/stores/auth/billingStore';
 import { useMFAChallengeStore } from '../../src/renderer/stores/auth/mfaChallengeStore';
@@ -82,6 +83,7 @@ export function resetAllStores(): void {
   useFriendStore.getState().clearFriends();
   useConnectionStore.getState().reset();
   usePrivacyStore.getState().clearPrivacy();
+  useLinkPreviewStore.getState().reset();
   useSubscriptionStore.getState().reset();
   useBillingStore.getState().reset();
   useSettingsStore.getState().setAllowNsfwContent(false);

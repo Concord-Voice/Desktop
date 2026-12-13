@@ -17,6 +17,7 @@ import { tryHydrateNotificationPrefs } from './notificationPrefsService';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
+import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import {
   beginPostLoginHydrationGuard,
   type HydrationLifecycleGuard,
@@ -42,6 +43,11 @@ export function buildPreferencesSyncDeps(): PreferencesSyncDeps {
     setLayout: (patch) => useLayoutStore.setState(patch),
     applySidebarPreferences: (profiles, decoupled) =>
       useLayoutStore.getState().applySidebarPreferences(profiles, decoupled),
+    getLinkPreviewPolicy: () => useLinkPreviewStore.getState().policy,
+    setLinkPreviewPolicy: (raw) => useLinkPreviewStore.getState().hydrateFromRemote(raw),
+    onRemoteLinkPreviewsAbsent: () => {
+      void useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
+    },
   };
 }
 

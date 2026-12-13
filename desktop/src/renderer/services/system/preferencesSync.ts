@@ -11,6 +11,7 @@
 
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
+import type { LinkPreviewPolicy } from '../../../shared/linkPreview';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
@@ -52,12 +53,16 @@ export interface PreferencesSyncDeps {
   getLayout: () => LayoutPersistedState;
   setLayout: (patch: Partial<LayoutPersistedState>) => void;
   applySidebarPreferences: (profiles: SidebarProfiles, decoupled: boolean) => void;
+  getLinkPreviewPolicy?: () => LinkPreviewPolicy;
+  setLinkPreviewPolicy?: (raw: unknown) => void;
+  onRemoteLinkPreviewsAbsent?: () => void;
 }
 
 interface PreferencesBlob {
   v: 1;
   settings: AppearanceSettings;
   layout: LayoutPersistedState;
+  linkPreviews?: LinkPreviewPolicy;
 }
 
 interface PreferencesResponse {
@@ -223,7 +228,8 @@ class PreferencesSyncService {
       if (!isCurrent()) return;
 
       if (!data.preferences) {
-        // First login — push local state as bootstrap
+        // First login — hydrate local backup/privacy fallback first, then push local state
+        deps.onRemoteLinkPreviewsAbsent?.();
         console.debug('[PrefsSync] No server preferences, pushing local state');
         await this.pushPreferences(guard, generation);
         return;
@@ -248,6 +254,11 @@ class PreferencesSyncService {
       try {
         applyRemoteAppearance(blob.settings, deps);
         applyRemoteLayout(blob.layout, deps);
+        if (blob.linkPreviews !== undefined) {
+          deps.setLinkPreviewPolicy?.(blob.linkPreviews);
+        } else {
+          deps.onRemoteLinkPreviewsAbsent?.();
+        }
       } finally {
         // Clear after microtask so synchronous subscription callbacks see the flag
         setTimeout(() => {
@@ -364,6 +375,33 @@ class PreferencesSyncService {
       .catch(() => {
         /* module already loaded — should not fail */
       });
+
+    import('../../stores/ui/linkPreviewStore')
+      .then(({ useLinkPreviewStore }) => {
+        if (gen !== this.watchGeneration) return;
+        const unsubLinkPreview = useLinkPreviewStore.subscribe(
+          (state) => state.policy,
+          () => this.schedulePush(),
+          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+        );
+        this.unsubscribers.push(unsubLinkPreview);
+      })
+      .catch(() => {
+        /* module already loaded — should not fail */
+      });
+  }
+
+  /**
+   * Immediately flush any pending or newly-mutated preferences push
+   * (used by explicit link-preview policy/domain edits).
+   */
+  flushPush(): void {
+    if (this.isApplyingRemote || this.deps === null) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    void this.pushPreferences();
   }
 
   /**
@@ -461,6 +499,7 @@ class PreferencesSyncService {
           serverFolders: layout.serverFolders,
           serverOrder: layout.serverOrder,
         },
+        ...(deps.getLinkPreviewPolicy ? { linkPreviews: deps.getLinkPreviewPolicy() } : {}),
       };
 
       const encrypted = await e2eeService.encryptPreferences(blob);
