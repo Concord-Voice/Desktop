@@ -361,6 +361,30 @@ describe('ScreenSharePicker', () => {
     );
   });
 
+  it('syncs the saved audio choice until the user edits it', async () => {
+    useVideoSettingsStore.getState().setScreenStreamAudio(true);
+    render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+    fireEvent.click(await screen.findByText('Entire Screen'));
+    const audioToggle = screen.getByRole('button', { name: /^Stream Audio\b/ });
+    expect(audioToggle).toHaveAttribute('aria-pressed', 'true');
+
+    const updatePreference = (enabled: boolean) => {
+      act(() => {
+        useVideoSettingsStore.getState().setScreenStreamAudio(enabled);
+      });
+    };
+    updatePreference(false);
+    expect(audioToggle).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(audioToggle);
+    expect(audioToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Change the seed twice so the last update conflicts with the local choice.
+    updatePreference(true);
+    updatePreference(false);
+    expect(audioToggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
   // Without a production writer the preference sat at its default forever and the
   // toggle reset to On every time the dialog opened.
   it('persists the audio choice so it survives the next share', async () => {
