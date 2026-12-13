@@ -23,6 +23,12 @@ import type {
 } from '../shared/sso';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
 import type { GpuInfoResult } from '../shared/gpuInfo';
+import {
+  LINK_PREVIEW_CLEAR_CACHE,
+  LINK_PREVIEW_FETCH,
+  type LinkPreviewFetchRequest,
+  type LinkPreviewFetchResult,
+} from '../shared/linkPreview';
 
 // The ONLY runtime local imports in this file (the four below and `connectionIdentity`). `scripts/build-preload.mjs`
 // runs esbuild with `bundle: true, external: ['electron']`, so all four are
@@ -670,6 +676,17 @@ contextBridge.exposeInMainWorld('electron', {
       reason?: 'untrusted-sender' | 'invalid-protocol' | 'invalid-url';
     }>,
 
+  // Direct-device guarded link preview fetch (Desktop #15, contract v41).
+  linkPreview: {
+    fetch: (request: LinkPreviewFetchRequest): Promise<LinkPreviewFetchResult> =>
+      ipcRenderer.invoke(LINK_PREVIEW_FETCH, {
+        url: request.url,
+        trigger: request.trigger,
+        ...(request.policy !== undefined ? { policy: request.policy } : {}),
+      }),
+    clearCache: (): Promise<void> => ipcRenderer.invoke(LINK_PREVIEW_CLEAR_CACHE),
+  },
+
   // Save a decrypted image attachment to disk via a native Save-As dialog
   // (#1729). An E2EE attachment is decrypted only in the renderer (a blob URL),
   // so the bytes are passed to the main process, which enforces sender-frame
@@ -1179,6 +1196,13 @@ export interface ElectronAPI {
     ok: boolean;
     reason?: 'untrusted-sender' | 'invalid-protocol' | 'invalid-url';
   }>;
+
+  // Guarded direct-device link preview IPC (Desktop #15, IPC contract 41).
+  // Optional: absent on shells below contract 41, so callers feature-detect it.
+  linkPreview?: {
+    fetch: (request: LinkPreviewFetchRequest) => Promise<LinkPreviewFetchResult>;
+    clearCache: () => Promise<void>;
+  };
 
   // Save a decrypted image attachment to disk via a native Save-As dialog (#1729).
   saveImageAs: (

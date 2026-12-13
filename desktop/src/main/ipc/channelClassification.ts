@@ -139,6 +139,11 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // only, like image:saveAs. A PiP stays refused, as it was under connection-bound.
   'open-external': 'app-global-mutate',
   'image:saveAs': 'app-global-mutate',
+  // Desktop #15 (contract v41): direct-device link preview fetch contacts third-party
+  // hosts with the user's IP. Foreground primary only so a hidden background connection
+  // can never trigger egress behind the visible connection.
+  'linkPreview:fetch': 'app-global-mutate',
+  'linkPreview:clearCache': 'connection-bound',
   'app:setBadgeCount': 'connection-bound',
   'app:flashFrame': 'connection-bound',
   'app:focusWindow': 'app-global-mutate',

@@ -1,0 +1,240 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  LINK_PREVIEW_CLEAR_CACHE,
+  LINK_PREVIEW_FETCH,
+  type LinkPreviewPolicy,
+} from '../../../../src/shared/linkPreview';
+import type { ConnectionId, Generation, ServiceId } from '../../../../src/shared/connectionIdentity';
+
+const registeredHandlers = new Map<
+  string,
+  {
+    cls: string;
+    handler: (sender: { ref: { connectionId: ConnectionId; generation: Generation } }, event: unknown, ...args: unknown[]) => unknown;
+    refusal?: (reason: string) => unknown;
+  }
+>();
+
+let fgId: ConnectionId | null = 'conn-a' as ConnectionId;
+const records = new Map<ConnectionId, { connectionId: ConnectionId; generation: Generation; serviceId: ServiceId }>();
+const genListeners = new Set<(id: ConnectionId, from: Generation, to: Generation, reason: string) => void>();
+const fgListeners = new Set<(prev: { connectionId: ConnectionId } | null, next: { connectionId: ConnectionId } | null) => void>();
+
+vi.mock('../../../../src/main/ipc/registry', () => ({
+  registerIpc: vi.fn(
+    (
+      channel: string,
+      cls: string,
+      handler: (sender: { ref: { connectionId: ConnectionId; generation: Generation } }, event: unknown, ...args: unknown[]) => unknown,
+      opts?: { refusal?: (reason: string) => unknown }
+    ) => {
+      registeredHandlers.set(channel, { cls, handler, refusal: opts?.refusal });
+    }
+  ),
+}));
+
+vi.mock('../../../../src/main/connectionRegistry', () => ({
+  foreground: () => (fgId ? records.get(fgId) ?? null : null),
+  recordFor: (id: ConnectionId) => records.get(id),
+  onGenerationAdvanced: (fn: (id: ConnectionId, from: Generation, to: Generation, reason: string) => void) => {
+    genListeners.add(fn);
+    return () => genListeners.delete(fn);
+  },
+  onForegroundChanged: (fn: (prev: { connectionId: ConnectionId } | null, next: { connectionId: ConnectionId } | null) => void) => {
+    fgListeners.add(fn);
+    return () => fgListeners.delete(fn);
+  },
+}));
+
+import { registerLinkPreviewIpc } from '../../../../src/main/ipc/linkPreview';
+import type { LinkPreviewInternalResult } from '../../../../src/main/linkPreviewFetcher';
+
+describe('main/ipc/linkPreview', () => {
+  let cleanup: (() => void) | null = null;
+  let nowMs = 1000;
+
+  beforeEach(() => {
+    registeredHandlers.clear();
+    genListeners.clear();
+    fgListeners.clear();
+    records.clear();
+    nowMs = 1000;
+    fgId = 'conn-a' as ConnectionId;
+    records.set('conn-a' as ConnectionId, {
+      connectionId: 'conn-a' as ConnectionId,
+      generation: 1 as Generation,
+      serviceId: 'saas' as ServiceId,
+    });
+    records.set('conn-b' as ConnectionId, {
+      connectionId: 'conn-b' as ConnectionId,
+      generation: 1 as Generation,
+      serviceId: 'selfhost-1234' as ServiceId,
+    });
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+  });
+
+  it('registers channels with expected admission classes and refusal payloads', async () => {
+    cleanup = registerLinkPreviewIpc();
+    const fetchEntry = registeredHandlers.get(LINK_PREVIEW_FETCH);
+    const clearEntry = registeredHandlers.get(LINK_PREVIEW_CLEAR_CACHE);
+    expect(fetchEntry?.cls).toBe('app-global-mutate');
+    expect(clearEntry?.cls).toBe('connection-bound');
+    expect(await fetchEntry?.refusal?.('not-foreground')).toEqual({ ok: false, reason: 'not_foreground' });
+    expect(await fetchEntry?.refusal?.('untrusted-sender')).toEqual({
+      ok: false,
+      reason: 'untrusted_sender',
+    });
+  });
+
+  it('isolates cache per connection and re-checks updated policy on auto cache hit', async () => {
+    const fetcher = vi.fn(
+      async (): Promise<LinkPreviewInternalResult> => ({
+        ok: true,
+        preview: {
+          requestedUrl: 'https://example.com/a',
+          finalUrl: 'https://example.com/a',
+          finalDomain: 'example.com',
+          title: 'Example',
+          description: null,
+          siteName: null,
+          thumbnail: {
+            bytes: new Uint8Array([1, 2, 3, 4]),
+            mimeType: 'image/png',
+          },
+        },
+        hopDomains: ['example.com'],
+        thumbnailDomains: ['cdn.example.com'],
+      })
+    );
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const handler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const senderA = { ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation } };
+    const senderB = { ref: { connectionId: 'conn-b' as ConnectionId, generation: 1 as Generation } };
+
+    const allowAll: LinkPreviewPolicy = { mode: 'allow_all', allowDomains: [], denyDomains: [] };
+    const first = await handler(senderA, {}, { url: 'https://example.com/a', trigger: 'auto', policy: allowAll });
+    expect(first).toMatchObject({ ok: true, preview: { title: 'Example' } });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Cache hit on conn-a with tightened policy blocking cdn.example.com strips thumbnail
+    const denyCdn: LinkPreviewPolicy = {
+      mode: 'deny_exceptions',
+      allowDomains: [],
+      denyDomains: ['cdn.example.com'],
+    };
+    const hitStrippedThumb = await handler(
+      senderA,
+      {},
+      { url: 'https://example.com/a', trigger: 'auto', policy: denyCdn }
+    );
+    expect(hitStrippedThumb).toMatchObject({
+      ok: true,
+      preview: { title: 'Example', thumbnail: null },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Cache hit on conn-a with example.com denied returns policy_denied
+    const denyPage: LinkPreviewPolicy = {
+      mode: 'deny_exceptions',
+      allowDomains: [],
+      denyDomains: ['example.com'],
+    };
+    const hitDenied = await handler(
+      senderA,
+      {},
+      { url: 'https://example.com/a', trigger: 'auto', policy: denyPage }
+    );
+    expect(hitDenied).toEqual({ ok: false, reason: 'policy_denied' });
+
+    // Connection B has an isolated cache -> calls fetcher again
+    await handler(senderB, {}, { url: 'https://example.com/a', trigger: 'auto', policy: allowAll });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts cache on generation advance and linkPreview:clearCache', async () => {
+    const fetcher = vi.fn(
+      async (): Promise<LinkPreviewInternalResult> => ({
+        ok: true,
+        preview: {
+          requestedUrl: 'https://example.com/b',
+          finalUrl: 'https://example.com/b',
+          finalDomain: 'example.com',
+          title: 'B',
+          description: null,
+          siteName: null,
+          thumbnail: null,
+        },
+        hopDomains: ['example.com'],
+        thumbnailDomains: [],
+      })
+    );
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const clearHandler = registeredHandlers.get(LINK_PREVIEW_CLEAR_CACHE)!.handler;
+    const senderA = { ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation } };
+
+    await fetchHandler(senderA, {}, { url: 'https://example.com/b', trigger: 'on-demand' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Clear cache IPC
+    clearHandler(senderA, {});
+    await fetchHandler(senderA, {}, { url: 'https://example.com/b', trigger: 'on-demand' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // Generation advance (credential-end)
+    for (const fn of genListeners) fn(senderA.ref.connectionId, 1 as Generation, 2 as Generation, 'credential-end');
+    await fetchHandler(senderA, {}, { url: 'https://example.com/b', trigger: 'on-demand' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts in-flight auto fetches when foreground changes and enforces rate limits', async () => {
+    const fetcher = vi.fn(
+      async (
+        _input: unknown,
+        deps?: { signal?: AbortSignal }
+      ): Promise<LinkPreviewInternalResult> => {
+        if (deps?.signal?.aborted) return { ok: false, reason: 'timeout' };
+        return new Promise((resolve) => {
+          deps?.signal?.addEventListener('abort', () => resolve({ ok: false, reason: 'timeout' }));
+        });
+      }
+    );
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const senderA = { ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation } };
+    const allowAll: LinkPreviewPolicy = { mode: 'allow_all', allowDomains: [], denyDomains: [] };
+
+    const pending = fetchHandler(senderA, {}, { url: 'https://example.com/slow', trigger: 'auto', policy: allowAll });
+    fgId = 'conn-b' as ConnectionId;
+    for (const fn of fgListeners) fn({ connectionId: 'conn-a' as ConnectionId }, { connectionId: 'conn-b' as ConnectionId });
+    expect(await pending).toEqual({ ok: false, reason: 'not_foreground' });
+
+    // Rate limit on-demand bucket (capacity 4)
+    fgId = 'conn-a' as ConnectionId;
+    const fastFetcher = vi.fn(async (): Promise<LinkPreviewInternalResult> => ({
+      ok: false,
+      reason: 'not_foreground', // never cached
+    }));
+    cleanup();
+    cleanup = registerLinkPreviewIpc({ fetcher: fastFetcher, now: () => nowMs });
+    const fastHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+
+    for (let i = 0; i < 4; i++) {
+      await fastHandler(senderA, {}, { url: `https://example.com/${i}`, trigger: 'on-demand' });
+    }
+    const fifth = await fastHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/5', trigger: 'on-demand' }
+    );
+    expect(fifth).toEqual({ ok: false, reason: 'rate_limited' });
+  });
+});

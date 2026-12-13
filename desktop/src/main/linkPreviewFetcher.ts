@@ -1,0 +1,624 @@
+import dns, { type LookupAddress } from 'node:dns';
+import https from 'node:https';
+import type http from 'node:http';
+import net from 'node:net';
+import {
+  LINK_PREVIEW_LIMITS,
+  evaluateLinkPreviewPolicy,
+  isIpLiteralHost,
+  normalizeDomainEntry,
+  type LinkPreviewData,
+  type LinkPreviewErrorReason,
+  type LinkPreviewPolicy,
+  type LinkPreviewThumbnail,
+  type LinkPreviewTrigger,
+} from '../shared/linkPreview';
+import { classifyAddress, isDialPermitted } from './egressPolicy';
+import { extractHtmlMetadata, sniffImageMagicBytes } from './linkPreviewHtml';
+
+const MAX_CONCURRENT_DNS_LOOKUPS = 2;
+const SOCKET_TIMEOUT_MS = 5_000;
+const OVERALL_TIMEOUT_MS = 10_000;
+const HEAD_CLOSE_RE = /<\/head>/i;
+
+const ALLOWED_IMAGE_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+const ALLOWED_HTML_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  'text/html',
+  'application/xhtml+xml',
+]);
+
+class FetchReasonError extends Error {
+  readonly reason: LinkPreviewErrorReason;
+  constructor(reason: LinkPreviewErrorReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+export interface DnsSemaphore {
+  acquire(signal: AbortSignal): Promise<() => void>;
+}
+
+function createDnsSemaphore(maxConcurrent: number): DnsSemaphore {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+
+  return {
+    acquire(signal: AbortSignal): Promise<() => void> {
+      if (signal.aborted) {
+        return Promise.reject(new FetchReasonError('timeout'));
+      }
+      if (active < maxConcurrent) {
+        active += 1;
+        let released = false;
+        return Promise.resolve(() => {
+          if (released) return;
+          released = true;
+          active -= 1;
+          const next = waiters.shift();
+          if (next) next();
+        });
+      }
+
+      return new Promise<() => void>((resolve, reject) => {
+        const onAbort = (): void => {
+          const idx = waiters.indexOf(wake);
+          if (idx !== -1) waiters.splice(idx, 1);
+          reject(new FetchReasonError('timeout'));
+        };
+
+        const wake = (): void => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) {
+            const next = waiters.shift();
+            if (next) next();
+            reject(new FetchReasonError('timeout'));
+            return;
+          }
+          active += 1;
+          let released = false;
+          resolve(() => {
+            if (released) return;
+            released = true;
+            active -= 1;
+            const next = waiters.shift();
+            if (next) next();
+          });
+        };
+
+        signal.addEventListener('abort', onAbort, { once: true });
+        waiters.push(wake);
+      });
+    },
+  };
+}
+
+const defaultDnsSemaphore = createDnsSemaphore(MAX_CONCURRENT_DNS_LOOKUPS);
+
+export interface LinkPreviewFetcherDeps {
+  readonly resolver?: typeof dns.lookup;
+  readonly dnsSemaphore?: DnsSemaphore;
+  readonly signal?: AbortSignal;
+  /** Test-only hooks for local https.createServer integration tests. Never exposed via IPC. */
+  readonly allowTestPort?: boolean;
+  readonly allowLoopbackForTestServer?: boolean;
+  readonly testCa?: string | Buffer;
+}
+
+export interface LinkPreviewFetcherInput {
+  readonly url: string;
+  readonly trigger: LinkPreviewTrigger;
+  readonly policy?: LinkPreviewPolicy;
+}
+
+export type LinkPreviewInternalResult =
+  | {
+      readonly ok: true;
+      readonly preview: LinkPreviewData;
+      readonly hopDomains: readonly string[];
+      readonly thumbnailDomains: readonly string[];
+      readonly thumbnailSkippedByPolicy?: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: LinkPreviewErrorReason;
+    };
+
+function validateHttpsUrl(
+  rawUrl: string,
+  allowTestPort: boolean
+): { readonly url: URL; readonly domain: string } {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > LINK_PREVIEW_LIMITS.maxUrlLength
+  ) {
+    throw new FetchReasonError('invalid_url');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new FetchReasonError('invalid_url');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new FetchReasonError('unsupported_scheme');
+  }
+  if (parsed.username || parsed.password) {
+    throw new FetchReasonError('invalid_url');
+  }
+  if (!allowTestPort && parsed.port !== '' && parsed.port !== '443') {
+    throw new FetchReasonError('unsupported_scheme');
+  }
+
+  parsed.hash = '';
+
+  const bare = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(bare) !== 0 || isIpLiteralHost(parsed.hostname)) {
+    throw new FetchReasonError('blocked_address');
+  }
+
+  const literalDecision = classifyAddress(bare);
+  if (literalDecision.tier !== 'invalid' && !isDialPermitted(literalDecision, false)) {
+    throw new FetchReasonError('blocked_address');
+  }
+
+  const domain = normalizeDomainEntry(parsed.hostname);
+  if (!domain) {
+    throw new FetchReasonError('invalid_url');
+  }
+
+  return { url: parsed, domain };
+}
+
+type PinnedLookupFn = (
+  hostname: string,
+  options: dns.LookupOptions,
+  callback: (
+    err: NodeJS.ErrnoException | null,
+    address: string | LookupAddress[],
+    family?: number
+  ) => void
+) => void;
+
+async function resolvePinnedAddresses(
+  hostname: string,
+  deps: LinkPreviewFetcherDeps,
+  signal: AbortSignal
+): Promise<PinnedLookupFn> {
+  const semaphore = deps.dnsSemaphore ?? defaultDnsSemaphore;
+  const resolver = deps.resolver ?? dns.lookup;
+  const release = await semaphore.acquire(signal);
+
+  let addresses: LookupAddress[];
+  try {
+    addresses = await new Promise<LookupAddress[]>((resolve, reject) => {
+      resolver(hostname, { all: true, verbatim: true }, (err, result) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        if (Array.isArray(result) && result.length > 0) {
+          resolve(result);
+          return;
+        }
+        reject(new FetchReasonError('network_error'));
+      });
+    });
+  } catch (err) {
+    if (err instanceof FetchReasonError) throw err;
+    throw new FetchReasonError('network_error');
+  } finally {
+    release();
+  }
+
+  if (addresses.length === 0) {
+    throw new FetchReasonError('blocked_address');
+  }
+
+  for (const entry of addresses) {
+    const decision = classifyAddress(entry.address);
+    const permitted = isDialPermitted(
+      decision,
+      Boolean(deps.allowLoopbackForTestServer && decision.tier === 'tier2' && decision.reason === 'loopback')
+    );
+    if (!permitted) {
+      throw new FetchReasonError('blocked_address');
+    }
+  }
+
+  const pinned = addresses.map((a) => ({ address: a.address, family: a.family }));
+  return (_host, options, callback) => {
+    if (options && options.all) {
+      callback(null, pinned);
+      return;
+    }
+    callback(null, pinned[0].address, pinned[0].family);
+  };
+}
+
+function parseContentType(header: string | undefined): {
+  readonly mime: string;
+  readonly charset: string;
+} {
+  if (!header) return { mime: '', charset: 'utf-8' };
+  const parts = header.split(';');
+  const mime = parts[0].trim().toLowerCase();
+  let charset = 'utf-8';
+  for (let i = 1; i < parts.length; i++) {
+    const param = parts[i].trim();
+    if (param.toLowerCase().startsWith('charset=')) {
+      const raw = param.slice(8).trim().replace(/^["']|["']$/g, '').toLowerCase();
+      if (raw === 'utf-8' || raw === 'utf8' || raw === 'iso-8859-1' || raw === 'windows-1252') {
+        charset = raw === 'utf8' ? 'utf-8' : raw;
+      }
+    }
+  }
+  return { mime, charset };
+}
+
+function createHopAgent(deps: LinkPreviewFetcherDeps): https.Agent {
+  return new https.Agent({
+    keepAlive: false,
+    maxCachedSessions: 0,
+    ...(deps.testCa ? { ca: deps.testCa } : {}),
+  });
+}
+
+async function openHttpsWithRedirects(
+  initialUrl: string,
+  acceptHeader: string,
+  maxRedirects: number,
+  policyGate: ((domain: string) => boolean) | null,
+  deps: LinkPreviewFetcherDeps,
+  signal: AbortSignal
+): Promise<{
+  readonly response: http.IncomingMessage;
+  readonly finalUrl: string;
+  readonly finalDomain: string;
+  readonly hopDomains: readonly string[];
+}> {
+  const allowTestPort = Boolean(deps.allowTestPort);
+  let { url: current, domain: currentDomain } = validateHttpsUrl(initialUrl, allowTestPort);
+  const hopDomains: string[] = [currentDomain];
+
+  if (policyGate && !policyGate(currentDomain)) {
+    throw new FetchReasonError('policy_denied');
+  }
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const lookup = await resolvePinnedAddresses(current.hostname, deps, signal);
+    const agent = createHopAgent(deps);
+
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new FetchReasonError('timeout'));
+        return;
+      }
+      const req = https.request(
+        current,
+        {
+          method: 'GET',
+          headers: {
+            Accept: acceptHeader,
+            'Accept-Encoding': 'identity',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'User-Agent': 'ConcordVoiceLinkPreview/1.0',
+          },
+          lookup: lookup as unknown as typeof dns.lookup,
+          agent,
+          signal,
+        },
+        resolve
+      );
+      req.setTimeout(SOCKET_TIMEOUT_MS, () => {
+        req.destroy(new FetchReasonError('timeout'));
+      });
+      req.on('error', (err) => {
+        if (err instanceof FetchReasonError) {
+          reject(err);
+        } else if (signal.aborted || (err as NodeJS.ErrnoException).name === 'AbortError') {
+          reject(new FetchReasonError('timeout'));
+        } else {
+          reject(new FetchReasonError('network_error'));
+        }
+      });
+      req.end();
+    });
+
+    const status = res.statusCode ?? 0;
+    if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
+      const location = res.headers.location;
+      res.resume();
+      res.destroy();
+      if (!location || hop >= maxRedirects) {
+        throw new FetchReasonError('too_many_redirects');
+      }
+      let nextRaw: string;
+      try {
+        nextRaw = new URL(location, current).toString();
+      } catch {
+        throw new FetchReasonError('invalid_url');
+      }
+      const next = validateHttpsUrl(nextRaw, allowTestPort);
+      if (policyGate && !policyGate(next.domain)) {
+        throw new FetchReasonError('policy_denied');
+      }
+      hopDomains.push(next.domain);
+      current = next.url;
+      currentDomain = next.domain;
+      continue;
+    }
+
+    if (status < 200 || status >= 300) {
+      res.resume();
+      res.destroy();
+      throw new FetchReasonError('network_error');
+    }
+
+    return {
+      response: res,
+      finalUrl: current.toString(),
+      finalDomain: currentDomain,
+      hopDomains,
+    };
+  }
+
+  throw new FetchReasonError('too_many_redirects');
+}
+
+async function readBoundedHtml(
+  res: http.IncomingMessage,
+  charset: string,
+  signal: AbortSignal
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    const onAbort = (): void => {
+      res.destroy();
+      finish(new FetchReasonError('timeout'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    res.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      const remaining = LINK_PREVIEW_LIMITS.maxHtmlBytes - total;
+      if (remaining <= 0) {
+        res.destroy();
+        finish();
+        return;
+      }
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      chunks.push(slice);
+      total += slice.length;
+
+      // Early abort once </head> is present so we don't download megabytes of body HTML.
+      const tailWindow = Buffer.concat(chunks.slice(-2)).toString('latin1');
+      if (HEAD_CLOSE_RE.test(tailWindow) || total >= LINK_PREVIEW_LIMITS.maxHtmlBytes) {
+        res.destroy();
+        finish();
+      }
+    });
+
+    res.on('end', () => finish());
+    res.on('close', () => finish());
+    res.on('error', (err) => {
+      if (settled) return;
+      if (signal.aborted) {
+        finish(new FetchReasonError('timeout'));
+      } else {
+        finish(err);
+      }
+    });
+  });
+
+  const buffer = Buffer.concat(chunks);
+  try {
+    return new TextDecoder(charset).decode(buffer);
+  } catch {
+    return new TextDecoder('utf-8').decode(buffer);
+  }
+}
+
+async function fetchThumbnailBestEffort(
+  imageUrl: string,
+  policyGate: ((domain: string) => boolean) | null,
+  deps: LinkPreviewFetcherDeps,
+  signal: AbortSignal
+): Promise<{
+  readonly thumbnail: LinkPreviewThumbnail | null;
+  readonly thumbnailDomains: readonly string[];
+  readonly skippedByPolicy?: boolean;
+}> {
+  try {
+    const { response, hopDomains } = await openHttpsWithRedirects(
+      imageUrl,
+      'image/png,image/jpeg,image/webp,image/gif;q=0.9',
+      LINK_PREVIEW_LIMITS.maxThumbnailRedirects,
+      policyGate,
+      deps,
+      signal
+    );
+
+    const contentLengthHeader = response.headers['content-length'];
+    if (contentLengthHeader) {
+      const declared = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declared) && declared > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+        response.resume();
+        response.destroy();
+        return { thumbnail: null, thumbnailDomains: hopDomains };
+      }
+    }
+
+    const { mime } = parseContentType(response.headers['content-type']);
+    if (!ALLOWED_IMAGE_CONTENT_TYPES.has(mime)) {
+      response.resume();
+      response.destroy();
+      return { thumbnail: null, thumbnailDomains: hopDomains };
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const exceeded = await new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: unknown, tooBig = false): void => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        if (err) reject(err);
+        else resolve(tooBig);
+      };
+      const onAbort = (): void => {
+        response.destroy();
+        finish(new FetchReasonError('timeout'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      response.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+          response.destroy();
+          finish(undefined, true);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => finish(undefined, false));
+      response.on('error', (err) => finish(err));
+    });
+
+    if (exceeded) {
+      return { thumbnail: null, thumbnailDomains: hopDomains };
+    }
+
+    const bytes = new Uint8Array(Buffer.concat(chunks));
+    const sniffedMime = sniffImageMagicBytes(bytes);
+    if (!sniffedMime) {
+      return { thumbnail: null, thumbnailDomains: hopDomains };
+    }
+
+    return {
+      thumbnail: { bytes, mimeType: sniffedMime },
+      thumbnailDomains: hopDomains,
+    };
+  } catch (err) {
+    if (err instanceof FetchReasonError && err.reason === 'policy_denied') {
+      return { thumbnail: null, thumbnailDomains: [], skippedByPolicy: true };
+    }
+    return { thumbnail: null, thumbnailDomains: [] };
+  }
+}
+
+export async function fetchLinkPreview(
+  input: LinkPreviewFetcherInput,
+  deps: LinkPreviewFetcherDeps = {}
+): Promise<LinkPreviewInternalResult> {
+  const overall = AbortSignal.timeout(OVERALL_TIMEOUT_MS);
+  const deadline = deps.signal ? AbortSignal.any([deps.signal, overall]) : overall;
+
+  const autoPolicyGate =
+    input.trigger === 'auto' && input.policy
+      ? (domain: string): boolean => evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow'
+      : null;
+
+  try {
+    const htmlHop = await openHttpsWithRedirects(
+      input.url,
+      'text/html,application/xhtml+xml;q=0.9',
+      LINK_PREVIEW_LIMITS.maxHtmlRedirects,
+      autoPolicyGate,
+      deps,
+      deadline
+    );
+
+    const { mime, charset } = parseContentType(htmlHop.response.headers['content-type']);
+    if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
+      htmlHop.response.resume();
+      htmlHop.response.destroy();
+      return { ok: false, reason: 'unsupported_content' };
+    }
+
+    const html = await readBoundedHtml(htmlHop.response, charset, deadline);
+    const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
+
+    let thumbnail: LinkPreviewThumbnail | null = null;
+    let thumbnailDomains: readonly string[] = [];
+    let thumbnailSkippedByPolicy = false;
+
+    if (meta.imageUrl && !deadline.aborted) {
+      const thumbPolicyGate =
+        input.trigger === 'auto' && input.policy
+          ? (domain: string): boolean => {
+              if (input.policy!.mode === 'allow_exceptions') {
+                return evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow';
+              }
+              if (input.policy!.mode === 'deny_exceptions') {
+                return evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow';
+              }
+              return true;
+            }
+          : null;
+
+      const thumbRes = await fetchThumbnailBestEffort(
+        meta.imageUrl,
+        thumbPolicyGate,
+        deps,
+        deadline
+      );
+      thumbnail = thumbRes.thumbnail;
+      thumbnailDomains = thumbRes.thumbnailDomains;
+      thumbnailSkippedByPolicy = Boolean(thumbRes.skippedByPolicy);
+    }
+
+    if (!meta.title && !meta.description && !thumbnail) {
+      return { ok: false, reason: 'no_metadata' };
+    }
+
+    return {
+      ok: true,
+      preview: {
+        requestedUrl: input.url,
+        finalUrl: htmlHop.finalUrl,
+        finalDomain: htmlHop.finalDomain,
+        title: meta.title,
+        description: meta.description,
+        siteName: meta.siteName,
+        thumbnail,
+      },
+      hopDomains: htmlHop.hopDomains,
+      thumbnailDomains,
+      ...(thumbnailSkippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
+    };
+  } catch (err) {
+    if (err instanceof FetchReasonError) {
+      return { ok: false, reason: err.reason };
+    }
+    if (deadline.aborted) {
+      return { ok: false, reason: 'timeout' };
+    }
+    return { ok: false, reason: 'network_error' };
+  }
+}
