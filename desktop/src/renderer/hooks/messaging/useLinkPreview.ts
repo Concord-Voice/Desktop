@@ -70,8 +70,9 @@ export function useLinkPreview(args: {
     }
 
     let cancelled = false;
+    let settled = false;
     queueMicrotask(() => {
-      if (!cancelled) setState({ status: 'loading' });
+      if (!cancelled && !settled) setState({ status: 'loading' });
     });
 
     void fetcher({
@@ -81,6 +82,7 @@ export function useLinkPreview(args: {
     })
       .then((res) => {
         if (cancelled) return;
+        settled = true;
         if (!res.ok) {
           revokeCurrentBlob();
           setState({ status: 'error', reason: res.reason });
@@ -99,6 +101,7 @@ export function useLinkPreview(args: {
       })
       .catch(() => {
         if (cancelled) return;
+        settled = true;
         revokeCurrentBlob();
         setState({ status: 'error', reason: 'network_error' });
       });

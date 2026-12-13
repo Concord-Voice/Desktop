@@ -9,17 +9,39 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
   const originalElectron = globalThis.electron;
   const originalCreateObjectUrl = URL.createObjectURL;
   const originalRevokeObjectUrl = URL.revokeObjectURL;
+  const originalIntersectionObserver = globalThis.IntersectionObserver;
 
   beforeEach(() => {
     resetAllStores();
     URL.createObjectURL = vi.fn(() => 'blob:mock-thumb');
     URL.revokeObjectURL = vi.fn();
+    globalThis.IntersectionObserver = class MockIntersectionObserver {
+      private cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+      }
+      observe() {
+        this.cb(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver
+        );
+      }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() {
+        return [];
+      }
+      root = null;
+      rootMargin = '';
+      thresholds = [];
+    } as unknown as typeof IntersectionObserver;
   });
 
   afterEach(() => {
     globalThis.electron = originalElectron;
     URL.createObjectURL = originalCreateObjectUrl;
     URL.revokeObjectURL = originalRevokeObjectUrl;
+    globalThis.IntersectionObserver = originalIntersectionObserver;
   });
 
   it('shows Preview link + Trust button + IP disclosure in deny_all without calling IPC until clicked', async () => {

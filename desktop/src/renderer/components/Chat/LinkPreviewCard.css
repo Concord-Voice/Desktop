@@ -27,9 +27,9 @@
 }
 
 .link-preview-prompt__btn {
-  border: none;
-  background: var(--accent-color);
-  color: var(--on-accent);
+  border: 1px solid var(--accent-color);
+  background: var(--bg-tertiary, #23232c);
+  color: var(--text-primary, #fff);
 }
 
 .link-preview-prompt__trust {

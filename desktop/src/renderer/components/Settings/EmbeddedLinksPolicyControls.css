@@ -45,10 +45,10 @@
 .embedded-links-domain-add {
   flex: 0 0 auto;
   padding: 6px 14px;
-  border: none;
+  border: 1px solid var(--accent-color);
   border-radius: 6px;
-  background: var(--accent-color);
-  color: var(--on-accent);
+  background: var(--bg-tertiary, #23232c);
+  color: var(--text-primary, #fff);
   font-weight: 600;
   cursor: pointer;
 }

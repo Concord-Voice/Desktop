@@ -155,7 +155,13 @@ vi.mock('@/renderer/stores/ui/privacyStore', () => ({
 // the last server-confirmed value, and without this the call threw inside the
 // catch and swallowed the error the test was asserting on.
 vi.mocked(usePrivacyStore).getState = vi.fn(() => ({
-  settings: { dmPrivacyLevel: 2, allowFriendRequestsFrom: 'everyone' },
+  loaded: true,
+  settings: {
+    dmPrivacyLevel: 2,
+    allowFriendRequestsFrom: 'everyone',
+    allowEmbeddedContent: false,
+  },
+  updatePrivacy: mockUpdatePrivacy,
 })) as unknown as typeof usePrivacyStore.getState;
 vi.mock('@/renderer/stores/voice/osPermissionStore', () => ({
   useOsPermissionStore: vi.fn((s) =>
@@ -514,7 +520,9 @@ describe('PrivacySecuritySection', () => {
   });
   it('renders content safety', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Allow Embedded Content')).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(screen.getByRole('group', { name: 'Embedded Links' })).toBeInTheDocument()
+    );
   });
   it('toggles searchable by username', async () => {
     render(<PrivacySecuritySection />);
@@ -551,13 +559,10 @@ describe('PrivacySecuritySection', () => {
   });
   it('toggles embedded content', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Allow Embedded Content')).toBeInTheDocument());
-    fireEvent.click(
-      screen
-        .getByText('Allow Embedded Content')
-        .closest('.settings-row')!
-        .querySelector('input[type="checkbox"]')!
+    await vi.waitFor(() =>
+      expect(screen.getByRole('group', { name: 'Embedded Links' })).toBeInTheDocument()
     );
+    fireEvent.click(screen.getByRole('button', { name: 'Allow All' }));
     expect(mockUpdatePrivacy).toHaveBeenCalledWith({ allowEmbeddedContent: true });
   });
   it('toggles auto-accept friend codes', async () => {
@@ -2151,7 +2156,7 @@ describe('PrivacySecuritySection', () => {
   it('renders embedded content description', async () => {
     render(<PrivacySecuritySection />);
     await vi.waitFor(() =>
-      expect(screen.getByText(/Render link previews, image thumbnails/)).toBeInTheDocument()
+      expect(screen.getByText(/Link previews are fetched/)).toBeInTheDocument()
     );
   });
 
