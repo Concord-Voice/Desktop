@@ -146,6 +146,24 @@ export function audioToggleHint(
   }
 }
 
+interface StreamAudioSeedInput {
+  isSharing: boolean;
+  isScreenAudioOn: boolean;
+  verdict: ScreenAudioVerdict;
+  savedStreamAudio: boolean;
+}
+
+// Preserve a live opt-out when switching sources. If the current source cannot
+// carry audio, its forced-off state says nothing about the user's preference.
+function initialStreamAudio({
+  isSharing,
+  isScreenAudioOn,
+  verdict,
+  savedStreamAudio,
+}: StreamAudioSeedInput): boolean {
+  return isSharing && verdictOffersAudio(verdict) ? isScreenAudioOn : savedStreamAudio;
+}
+
 /**
  * One selectable capture target. Module-level rather than inline so the three tabs
  * cannot drift apart visually, and so it is not re-created on every picker render.
@@ -325,20 +343,15 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   const savedContentType = useVideoSettingsStore((s) => s.screenContentType);
   const setSavedStreamAudio = useVideoSettingsStore((s) => s.setScreenStreamAudio);
   const savedStreamAudio = useVideoSettingsStore((s) => s.screenStreamAudio);
-  // Mid-share the picker is a SWITCH dialog, so the honest default is what the share is
-  // doing now — not the persisted preference. Seeding from the preference silently
-  // re-enabled audio a user had turned off with the live toggle.
   const isSharing = useVoiceStore((s) => s.isScreenSharing);
   const isScreenAudioOn = useVoiceStore((s) => s.isScreenAudioOn);
-  // ...but only when the live target COULD carry audio. On a window share
-  // `isScreenAudioOn` is false because the platform forces it, not because the user
-  // chose it, and reading that as an opt-out left the toggle off after switching to a
-  // whole screen -- then persisted the false, quietly clearing a default-on preference.
-  // Reads the same published verdict the toolbar does, through the same single
-  // authority — `verdictOffersAudio`. Never a second boolean beside it (#3198 AC).
   const liveShareVerdict = useVoiceStore((s) => s.screenAudioVerdict);
-  const seedStreamAudio =
-    isSharing && verdictOffersAudio(liveShareVerdict) ? isScreenAudioOn : savedStreamAudio;
+  const seedStreamAudio = initialStreamAudio({
+    isSharing,
+    isScreenAudioOn,
+    verdict: liveShareVerdict,
+    savedStreamAudio,
+  });
   const [streamAudio, setStreamAudio] = useState<boolean>(seedStreamAudio);
 
   // Local transient state — initialized from saved defaults, not persisted on change
