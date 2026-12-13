@@ -73,15 +73,21 @@ describe('stores/ui/linkPreviewStore', () => {
 
   it('manages session-only on-demand preview unlocks and clears everything on reset()', () => {
     useLinkPreviewStore.getState().unlockPreview('msg-1', 'https://example.com');
-    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(true);
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(
+      true
+    );
 
     useLinkPreviewStore.getState().dismissPreview('msg-1', 'https://example.com');
-    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(false);
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-1', 'https://example.com')).toBe(
+      false
+    );
 
     useLinkPreviewStore.getState().setMode('allow_all');
     useLinkPreviewStore.getState().unlockPreview('msg-2', 'https://example.com');
     useLinkPreviewStore.getState().reset();
     expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
-    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-2', 'https://example.com')).toBe(false);
+    expect(useLinkPreviewStore.getState().isPreviewUnlocked('msg-2', 'https://example.com')).toBe(
+      false
+    );
   });
 });

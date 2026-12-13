@@ -1,7 +1,4 @@
-import {
-  LINK_PREVIEW_LIMITS,
-  normalizeDomainEntry,
-} from '../../../shared/linkPreview';
+import { LINK_PREVIEW_LIMITS, normalizeDomainEntry } from '../../../shared/linkPreview';
 import { INVITE_HOST, isValidInviteCode } from './inviteUrl';
 
 export interface ExtractedPreviewLink {

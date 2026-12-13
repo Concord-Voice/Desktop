@@ -25,11 +25,12 @@ export function useLinkPreview(args: {
 }): LinkPreviewHookState {
   const { canonicalUrl, trigger, policy, enabled, containerRef } = args;
   const [state, setState] = useState<LinkPreviewHookState>({ status: 'idle' });
-  const [isVisible, setIsVisible] = useState(
-    () => trigger === 'on-demand' || typeof IntersectionObserver !== 'function'
-  );
+  const [isVisible, setIsVisible] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const blobUrlRef = useRef<string | null>(null);
+
+  const effectiveVisible =
+    trigger === 'on-demand' || typeof IntersectionObserver !== 'function' || isVisible;
 
   const revokeCurrentBlob = () => {
     if (blobUrlRef.current) {
@@ -39,12 +40,7 @@ export function useLinkPreview(args: {
   };
 
   useEffect(() => {
-    if (trigger === 'on-demand') {
-      setIsVisible(true);
-      return;
-    }
-    if (typeof IntersectionObserver !== 'function') {
-      setIsVisible(true);
+    if (trigger === 'on-demand' || typeof IntersectionObserver !== 'function') {
       return;
     }
     const el = containerRef.current;
@@ -63,20 +59,20 @@ export function useLinkPreview(args: {
   }, [containerRef, trigger]);
 
   useEffect(() => {
-    if (!enabled || !isVisible) {
+    if (!enabled || !effectiveVisible) {
       revokeCurrentBlob();
-      setState({ status: 'idle' });
       return;
     }
 
     const fetcher = globalThis.electron?.linkPreview?.fetch;
     if (typeof fetcher !== 'function') {
-      setState({ status: 'idle' });
       return;
     }
 
     let cancelled = false;
-    setState({ status: 'loading' });
+    queueMicrotask(() => {
+      if (!cancelled) setState({ status: 'loading' });
+    });
 
     void fetcher({
       url: canonicalUrl,
@@ -111,7 +107,7 @@ export function useLinkPreview(args: {
       cancelled = true;
       revokeCurrentBlob();
     };
-  }, [canonicalUrl, trigger, policy, enabled, isVisible, retryNonce]);
+  }, [canonicalUrl, trigger, policy, enabled, effectiveVisible, retryNonce]);
 
   useEffect(() => {
     if (state.status !== 'error' || state.reason !== 'not_foreground' || trigger !== 'auto') {
@@ -130,5 +126,8 @@ export function useLinkPreview(args: {
     };
   }, [state, trigger]);
 
+  if (!enabled || !effectiveVisible) {
+    return { status: 'idle' };
+  }
   return state;
 }

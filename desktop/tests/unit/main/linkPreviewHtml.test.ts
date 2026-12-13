@@ -77,13 +77,11 @@ describe('main/linkPreviewHtml', () => {
     expect(
       sniffImageMagicBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]))
     ).toBe('image/jpeg');
+    expect(sniffImageMagicBytes(Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00'))).toBe('image/gif');
+    expect(sniffImageMagicBytes(Buffer.from('RIFF\x24\x00\x00\x00WEBP'))).toBe('image/webp');
     expect(
-      sniffImageMagicBytes(Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00'))
-    ).toBe('image/gif');
-    expect(
-      sniffImageMagicBytes(Buffer.from('RIFF\x24\x00\x00\x00WEBP'))
-    ).toBe('image/webp');
-    expect(sniffImageMagicBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg">'))).toBeNull();
+      sniffImageMagicBytes(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg">'))
+    ).toBeNull();
     expect(sniffImageMagicBytes(Buffer.from('<html><body></body></html>'))).toBeNull();
   });
 });

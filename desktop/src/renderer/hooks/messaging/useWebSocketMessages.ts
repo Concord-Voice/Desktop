@@ -2745,7 +2745,6 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         avatar_url: data.avatar_url ?? undefined,
         key_version: dmKeyVersion,
         attachments: data.attachments || undefined,
-        embeds_suppressed: data.embeds_suppressed === true ? true : undefined,
         created_at: data.created_at || new Date().toISOString(),
         updated_at: data.updated_at || new Date().toISOString(),
       };

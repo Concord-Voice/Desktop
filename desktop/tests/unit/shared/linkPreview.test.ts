@@ -60,7 +60,10 @@ describe('shared/linkPreview', () => {
 
   describe('normalizeDomainList & sanitizeLinkPreviewPolicy', () => {
     it('deduplicates, sorts, and caps at maxDomainsPerList', () => {
-      const list = Array.from({ length: 220 }, (_, i) => `d${String(i).padStart(3, '0')}.example.com`);
+      const list = Array.from(
+        { length: 220 },
+        (_, i) => `d${String(i).padStart(3, '0')}.example.com`
+      );
       list.push('d000.example.com', 'invalid', '127.0.0.1');
       const normalized = normalizeDomainList(list);
       expect(normalized).toHaveLength(LINK_PREVIEW_LIMITS.maxDomainsPerList);

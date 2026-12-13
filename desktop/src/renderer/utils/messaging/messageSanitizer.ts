@@ -18,10 +18,7 @@
  *   as an unbreakable ratchet while allowing live policy changes and on-demand previews.
  */
 
-import {
-  evaluateLinkPreviewPolicy,
-  type LinkPreviewPolicy,
-} from '../../../shared/linkPreview';
+import { evaluateLinkPreviewPolicy, type LinkPreviewPolicy } from '../../../shared/linkPreview';
 import type { Message, MessageWithStatus } from '../../types/chat';
 
 /**

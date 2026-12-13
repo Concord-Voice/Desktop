@@ -8,7 +8,11 @@ import {
   type LinkPreviewPolicy,
   type LinkPreviewTrigger,
 } from '../../shared/linkPreview';
-import type { ConnectionId, ConnectionRef, GenerationReason } from '../../shared/connectionIdentity';
+import type {
+  ConnectionId,
+  ConnectionRef,
+  GenerationReason,
+} from '../../shared/connectionIdentity';
 import {
   foreground,
   onForegroundChanged,
@@ -45,7 +49,11 @@ interface TokenBucket {
   consume(): boolean;
 }
 
-function createBurstTokenBucket(capacity: number, refillPerSec: number, now: () => number): TokenBucket {
+function createBurstTokenBucket(
+  capacity: number,
+  refillPerSec: number,
+  now: () => number
+): TokenBucket {
   let tokens = capacity;
   let last = now();
   return {
@@ -220,7 +228,8 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
   ): void => {
     if (!result.ok && NEVER_CACHE_REASONS.has(result.reason)) return;
 
-    const byteSize = result.ok && result.preview.thumbnail ? result.preview.thumbnail.bytes.byteLength : 0;
+    const byteSize =
+      result.ok && result.preview.thumbnail ? result.preview.thumbnail.bytes.byteLength : 0;
     if (byteSize > MAX_CACHE_BYTES_PER_CONNECTION) return;
 
     let connCache = caches.get(connectionId);
@@ -319,19 +328,19 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
 
       const connCache = caches.get(ref.connectionId);
       const cached = connCache?.get(canonical);
-      if (cached) {
+      if (connCache && cached) {
         const bypassForOnDemandThumb =
           parsed.trigger === 'on-demand' &&
           cached.result.ok &&
           cached.result.thumbnailSkippedByPolicy === true;
         if (cached.expiresAt > now() && !bypassForOnDemandThumb) {
           // Refresh LRU position.
-          connCache!.delete(canonical);
-          connCache!.set(canonical, cached);
+          connCache.delete(canonical);
+          connCache.set(canonical, cached);
           return applyAutoPolicyToCachedResult(cached, parsed.trigger, parsed.policy);
         }
         if (cached.expiresAt <= now()) {
-          deleteCacheEntry(connCache!, cached);
+          deleteCacheEntry(connCache, cached);
         }
       }
 
@@ -354,7 +363,10 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
 
       const connInflightSet = inflightByConnection.get(ref.connectionId);
       const connInflightCount = connInflightSet?.size ?? 0;
-      if (globalInflight >= MAX_INFLIGHT_GLOBAL || connInflightCount >= MAX_INFLIGHT_PER_CONNECTION) {
+      if (
+        globalInflight >= MAX_INFLIGHT_GLOBAL ||
+        connInflightCount >= MAX_INFLIGHT_PER_CONNECTION
+      ) {
         return { ok: false, reason: 'busy' };
       }
 
@@ -395,7 +407,9 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
 
       singleFlight.set(sfKey, flightPromise);
       const result = await flightPromise;
-      return result.ok ? { ok: true, preview: result.preview } : { ok: false, reason: result.reason };
+      return result.ok
+        ? { ok: true, preview: result.preview }
+        : { ok: false, reason: result.reason };
     },
     {
       refusal: async (reason): Promise<LinkPreviewFetchResult> => ({

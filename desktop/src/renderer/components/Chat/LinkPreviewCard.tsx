@@ -82,7 +82,11 @@ export function LinkPreviewCard({
 
   if (hookState.status === 'idle' || hookState.status === 'loading') {
     return (
-      <div className="link-preview-card link-preview-card--loading" ref={containerRef} aria-busy="true">
+      <div
+        className="link-preview-card link-preview-card--loading"
+        ref={containerRef}
+        aria-busy="true"
+      >
         Loading link preview…
       </div>
     );
@@ -114,9 +118,7 @@ export function LinkPreviewCard({
     <article className="link-preview-card" ref={containerRef}>
       <div className="link-preview-card__content">
         <div className="link-preview-card__header">
-          <span className="link-preview-card__site">
-            {preview.siteName || preview.finalDomain}
-          </span>
+          <span className="link-preview-card__site">{preview.siteName || preview.finalDomain}</span>
           {redirected && (
             <span className="link-preview-card__redirect" title={`Redirected from ${hostname}`}>
               → {preview.finalDomain}

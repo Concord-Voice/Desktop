@@ -52,7 +52,9 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByText(/fetched directly from your device/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Trust all links from example.com' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Trust all links from example.com' })
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview link' }));
 
@@ -85,7 +87,10 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
     expect(screen.queryByRole('button', { name: 'Preview link' })).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    globalThis.electron = { ...originalElectron, linkPreview: undefined } as typeof globalThis.electron;
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: undefined,
+    } as typeof globalThis.electron;
     rerender(<LinkPreviewList message={{ id: 'm1', embeds_suppressed: false }} links={links} />);
     expect(screen.queryByRole('button', { name: 'Preview link' })).not.toBeInTheDocument();
   });

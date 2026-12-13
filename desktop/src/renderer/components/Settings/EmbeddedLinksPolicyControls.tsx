@@ -1,8 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import {
-  LINK_PREVIEW_LIMITS,
-  type LinkPreviewPolicyMode,
-} from '../../../shared/linkPreview';
+import { LINK_PREVIEW_LIMITS, type LinkPreviewPolicyMode } from '../../../shared/linkPreview';
 import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import './EmbeddedLinksPolicyControls.css';
 
@@ -184,7 +181,10 @@ export const EmbeddedLinksPolicyControls = () => {
                 : 'No blocked domains yet.'}
             </div>
           ) : (
-            <ul className="embedded-links-domain-list" aria-label={showAllowList ? 'Trusted domains' : 'Blocked domains'}>
+            <ul
+              className="embedded-links-domain-list"
+              aria-label={showAllowList ? 'Trusted domains' : 'Blocked domains'}
+            >
               {activeList.map((domain) => (
                 <li key={domain} className="embedded-links-domain-chip">
                   <span>{domain}</span>

@@ -55,7 +55,7 @@ export interface PreferencesSyncDeps {
   applySidebarPreferences: (profiles: SidebarProfiles, decoupled: boolean) => void;
   getLinkPreviewPolicy?: () => LinkPreviewPolicy;
   setLinkPreviewPolicy?: (raw: unknown) => void;
-  onRemoteLinkPreviewsAbsent?: () => void;
+  onRemoteLinkPreviewsAbsent?: () => void | Promise<void>;
 }
 
 interface PreferencesBlob {
@@ -229,7 +229,8 @@ class PreferencesSyncService {
 
       if (!data.preferences) {
         // First login — hydrate local backup/privacy fallback first, then push local state
-        deps.onRemoteLinkPreviewsAbsent?.();
+        await deps.onRemoteLinkPreviewsAbsent?.();
+        if (!isCurrent()) return;
         console.debug('[PrefsSync] No server preferences, pushing local state');
         await this.pushPreferences(guard, generation);
         return;
@@ -257,7 +258,7 @@ class PreferencesSyncService {
         if (blob.linkPreviews !== undefined) {
           deps.setLinkPreviewPolicy?.(blob.linkPreviews);
         } else {
-          deps.onRemoteLinkPreviewsAbsent?.();
+          await deps.onRemoteLinkPreviewsAbsent?.();
         }
       } finally {
         // Clear after microtask so synchronous subscription callbacks see the flag

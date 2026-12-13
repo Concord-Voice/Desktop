@@ -16,7 +16,6 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   nbsp: ' ',
 };
 
-// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
 const COLLAPSE_WS_RE = /\s+/g;
 

@@ -18,8 +18,7 @@ import { usePrivacyStore } from './privacyStore';
 const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 
 export type DomainMutationResult =
-  | { readonly ok: true; readonly domain?: string }
-  | { readonly ok: false; readonly error: string };
+  { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
 
 interface LinkPreviewState {
   policy: LinkPreviewPolicy;

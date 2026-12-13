@@ -45,9 +45,8 @@ export function buildPreferencesSyncDeps(): PreferencesSyncDeps {
       useLayoutStore.getState().applySidebarPreferences(profiles, decoupled),
     getLinkPreviewPolicy: () => useLinkPreviewStore.getState().policy,
     setLinkPreviewPolicy: (raw) => useLinkPreviewStore.getState().hydrateFromRemote(raw),
-    onRemoteLinkPreviewsAbsent: () => {
-      void useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
-    },
+    onRemoteLinkPreviewsAbsent: () =>
+      useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy(),
   };
 }
 

@@ -229,7 +229,11 @@ async function resolvePinnedAddresses(
     const decision = classifyAddress(entry.address);
     const permitted = isDialPermitted(
       decision,
-      Boolean(deps.allowLoopbackForTestServer && decision.tier === 'tier2' && decision.reason === 'loopback')
+      Boolean(
+        deps.allowLoopbackForTestServer &&
+        decision.tier === 'tier2' &&
+        decision.reason === 'loopback'
+      )
     );
     if (!permitted) {
       throw new FetchReasonError('blocked_address');
@@ -257,7 +261,11 @@ function parseContentType(header: string | undefined): {
   for (let i = 1; i < parts.length; i++) {
     const param = parts[i].trim();
     if (param.toLowerCase().startsWith('charset=')) {
-      const raw = param.slice(8).trim().replace(/^["']|["']$/g, '').toLowerCase();
+      const raw = param
+        .slice(8)
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .toLowerCase();
       if (raw === 'utf-8' || raw === 'utf8' || raw === 'iso-8859-1' || raw === 'windows-1252') {
         charset = raw === 'utf8' ? 'utf-8' : raw;
       }
@@ -539,10 +547,10 @@ export async function fetchLinkPreview(
   const overall = AbortSignal.timeout(OVERALL_TIMEOUT_MS);
   const deadline = deps.signal ? AbortSignal.any([deps.signal, overall]) : overall;
 
-  const autoPolicyGate =
-    input.trigger === 'auto' && input.policy
-      ? (domain: string): boolean => evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow'
-      : null;
+  const autoPolicy = input.trigger === 'auto' ? input.policy : undefined;
+  const autoPolicyGate = autoPolicy
+    ? (domain: string): boolean => evaluateLinkPreviewPolicy(domain, autoPolicy) === 'allow'
+    : null;
 
   try {
     const htmlHop = await openHttpsWithRedirects(
@@ -569,18 +577,14 @@ export async function fetchLinkPreview(
     let thumbnailSkippedByPolicy = false;
 
     if (meta.imageUrl && !deadline.aborted) {
-      const thumbPolicyGate =
-        input.trigger === 'auto' && input.policy
-          ? (domain: string): boolean => {
-              if (input.policy!.mode === 'allow_exceptions') {
-                return evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow';
-              }
-              if (input.policy!.mode === 'deny_exceptions') {
-                return evaluateLinkPreviewPolicy(domain, input.policy!) === 'allow';
-              }
-              return true;
+      const thumbPolicyGate = autoPolicy
+        ? (domain: string): boolean => {
+            if (autoPolicy.mode === 'allow_exceptions' || autoPolicy.mode === 'deny_exceptions') {
+              return evaluateLinkPreviewPolicy(domain, autoPolicy) === 'allow';
             }
-          : null;
+            return true;
+          }
+        : null;
 
       const thumbRes = await fetchThumbnailBestEffort(
         meta.imageUrl,

@@ -8,10 +8,7 @@ export const LINK_PREVIEW_FETCH = 'linkPreview:fetch' as const;
 export const LINK_PREVIEW_CLEAR_CACHE = 'linkPreview:clearCache' as const;
 
 export type LinkPreviewPolicyMode =
-  | 'deny_all'
-  | 'allow_exceptions'
-  | 'deny_exceptions'
-  | 'allow_all';
+  'deny_all' | 'allow_exceptions' | 'deny_exceptions' | 'allow_all';
 
 export interface LinkPreviewPolicy {
   readonly mode: LinkPreviewPolicyMode;
@@ -48,11 +45,7 @@ export interface LinkPreviewFetchRequest {
   readonly policy?: LinkPreviewPolicy;
 }
 
-export type LinkPreviewThumbnailMime =
-  | 'image/png'
-  | 'image/jpeg'
-  | 'image/webp'
-  | 'image/gif';
+export type LinkPreviewThumbnailMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
 export interface LinkPreviewThumbnail {
   readonly bytes: Uint8Array;
@@ -98,7 +91,6 @@ const VALID_MODES: ReadonlySet<string> = new Set<LinkPreviewPolicyMode>([
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_DOTTED_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const IPV4_SINGLE_INT_RE = /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i;
-// eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WHITESPACE_RE = /\s/;
 
@@ -210,7 +202,9 @@ export function normalizeDomainList(raw: unknown): string[] {
       seen.add(normalized);
     }
   }
-  return Array.from(seen).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, LINK_PREVIEW_LIMITS.maxDomainsPerList);
+  return Array.from(seen)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, LINK_PREVIEW_LIMITS.maxDomainsPerList);
 }
 
 export function sanitizeLinkPreviewPolicy(raw: unknown): LinkPreviewPolicy {
@@ -270,7 +264,9 @@ export function deriveTrustDomain(hostname: string): string | null {
 export function applyTrustDomainToPolicy(
   policy: LinkPreviewPolicy,
   rawHostname: string
-): { readonly policy: LinkPreviewPolicy; readonly domain: string } | { readonly error: 'invalid_domain' | 'list_full' } {
+):
+  | { readonly policy: LinkPreviewPolicy; readonly domain: string }
+  | { readonly error: 'invalid_domain' | 'list_full' } {
   const domain = deriveTrustDomain(rawHostname);
   if (!domain) {
     return { error: 'invalid_domain' };

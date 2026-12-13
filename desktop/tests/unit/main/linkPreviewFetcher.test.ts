@@ -10,8 +10,7 @@ import { fetchLinkPreview } from '../../../src/main/linkPreviewFetcher';
 import { LINK_PREVIEW_LIMITS } from '../../../src/shared/linkPreview';
 
 const VALID_PNG = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
 ]);
 
 function generateSelfSignedCert(): { key: string; cert: string } {
@@ -159,26 +158,32 @@ describe('main/linkPreviewFetcher', () => {
   }) as unknown as typeof dns.lookup;
 
   it('rejects non-https schemes, non-443 ports in prod, and IP literals', async () => {
-    expect(
-      await fetchLinkPreview({ url: 'http://example.com/a', trigger: 'on-demand' })
-    ).toEqual({ ok: false, reason: 'unsupported_scheme' });
+    expect(await fetchLinkPreview({ url: 'http://example.com/a', trigger: 'on-demand' })).toEqual({
+      ok: false,
+      reason: 'unsupported_scheme',
+    });
 
     expect(
       await fetchLinkPreview({ url: 'https://example.com:8443/a', trigger: 'on-demand' })
     ).toEqual({ ok: false, reason: 'unsupported_scheme' });
 
-    expect(
-      await fetchLinkPreview({ url: 'https://127.0.0.1/a', trigger: 'on-demand' })
-    ).toEqual({ ok: false, reason: 'blocked_address' });
+    expect(await fetchLinkPreview({ url: 'https://127.0.0.1/a', trigger: 'on-demand' })).toEqual({
+      ok: false,
+      reason: 'blocked_address',
+    });
 
-    expect(
-      await fetchLinkPreview({ url: 'https://[::1]/a', trigger: 'on-demand' })
-    ).toEqual({ ok: false, reason: 'blocked_address' });
+    expect(await fetchLinkPreview({ url: 'https://[::1]/a', trigger: 'on-demand' })).toEqual({
+      ok: false,
+      reason: 'blocked_address',
+    });
   });
 
   it('wholesale-denies DNS answers containing any private, loopback, metadata, or NAT64 address', async () => {
     const cases = [
-      [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }],
+      [
+        { address: '93.184.216.34', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ],
       [{ address: '169.254.169.254', family: 4 }],
       [{ address: '10.0.0.5', family: 4 }],
       [{ address: '64:ff9b::10.0.0.1', family: 6 }],
