@@ -87,6 +87,8 @@ export interface Message {
    *  call_event_payload it is never decrypted client-side — useMessageFetch skips the
    *  E2EE pass only for validated, empty-content call and expiration metadata. */
   expiration_event_payload?: ExpirationEventMessagePayload;
+  /** Server/moderator embed suppression flag (Layers 1 & 2 one-way ratchet). */
+  embeds_suppressed?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -109,7 +111,6 @@ export interface MessageWithStatus extends MessageWithUser {
   error?: string; // Error message if status is 'failed'
   decryptFailed?: boolean; // True if E2EE decryption failed (never show raw ciphertext)
   pendingKeys?: boolean; // True if channel key not yet distributed (waiting for key delivery)
-  embeds_suppressed?: boolean; // True if embeds should not be rendered for this message
 }
 
 // --- Reaction Types (for #169) ---

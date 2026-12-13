@@ -8,11 +8,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import type { MessageWithStatus } from '../../types/chat';
-import {
-  sanitizeMessageEmbeds,
-  sanitizeMessagesEmbeds,
-} from '../../utils/messaging/messageSanitizer';
-import { usePrivacyStore } from '../ui/privacyStore';
+import { applyEmbedSuppressionRatchet } from '../../utils/messaging/messageSanitizer';
 
 export interface EditingMessage {
   surfaceId: string;
@@ -109,20 +105,21 @@ export const useChatStore = wrapStore(
         // Add a new message to a channel
         addMessage: (channelId, message) =>
           set((state) => {
-            const { allowEmbeddedContent } = usePrivacyStore.getState().settings;
-            const sanitized = sanitizeMessageEmbeds(message, allowEmbeddedContent);
             const messages = state.messagesByChannel.get(channelId) || [];
 
             // Check if message already exists (deduplication)
-            const existingIndex = messages.findIndex((m) => m.id === sanitized.id);
+            const existingIndex = messages.findIndex((m) => m.id === message.id);
             if (existingIndex >= 0) {
-              // Update existing message
+              // Update existing message while preserving Layer 1/2 embed suppression ratchet
               const updatedMessages = [...messages];
-              updatedMessages[existingIndex] = sanitized;
+              updatedMessages[existingIndex] = applyEmbedSuppressionRatchet(
+                message,
+                messages[existingIndex]
+              );
               state.messagesByChannel.set(channelId, updatedMessages);
             } else {
               // Add new message (append to end, newest last)
-              state.messagesByChannel.set(channelId, [...messages, sanitized]);
+              state.messagesByChannel.set(channelId, [...messages, message]);
             }
 
             return {
@@ -138,13 +135,13 @@ export const useChatStore = wrapStore(
 
             if (index >= 0) {
               const updatedMessages = [...messages];
-              const { allowEmbeddedContent } = usePrivacyStore.getState().settings;
-              updatedMessages[index] = sanitizeMessageEmbeds(
+              const previous = updatedMessages[index];
+              updatedMessages[index] = applyEmbedSuppressionRatchet(
                 {
-                  ...updatedMessages[index],
+                  ...previous,
                   ...updates,
                 },
-                allowEmbeddedContent
+                previous
               );
               state.messagesByChannel.set(channelId, updatedMessages);
             }
@@ -194,10 +191,11 @@ export const useChatStore = wrapStore(
         // Set all messages for a channel (replace)
         setMessages: (channelId, messages) =>
           set((state) => {
-            const { allowEmbeddedContent } = usePrivacyStore.getState().settings;
+            const existing = state.messagesByChannel.get(channelId) || [];
+            const existingById = new Map(existing.map((m) => [m.id, m]));
             state.messagesByChannel.set(
               channelId,
-              sanitizeMessagesEmbeds(messages, allowEmbeddedContent)
+              messages.map((m) => applyEmbedSuppressionRatchet(m, existingById.get(m.id)))
             );
             return {
               messagesByChannel: new Map(state.messagesByChannel),
@@ -207,13 +205,11 @@ export const useChatStore = wrapStore(
         // Prepend messages (for pagination - loading older messages)
         prependMessages: (channelId, messages) =>
           set((state) => {
-            const { allowEmbeddedContent } = usePrivacyStore.getState().settings;
-            const sanitized = sanitizeMessagesEmbeds(messages, allowEmbeddedContent);
             const existing = state.messagesByChannel.get(channelId) || [];
 
             // Deduplicate by ID
             const existingIds = new Set(existing.map((m) => m.id));
-            const newMessages = sanitized.filter((m) => !existingIds.has(m.id));
+            const newMessages = messages.filter((m) => !existingIds.has(m.id));
 
             state.messagesByChannel.set(channelId, [...newMessages, ...existing]);
 
