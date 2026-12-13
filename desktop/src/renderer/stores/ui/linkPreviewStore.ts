@@ -16,6 +16,7 @@ import { e2eeService } from '../../services/e2ee/e2eeService';
 import { usePrivacyStore } from './privacyStore';
 
 const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
+let storeGeneration = 0;
 
 export type DomainMutationResult =
   { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
@@ -56,12 +57,13 @@ async function getBackupStorageKey(): Promise<string | null> {
   }
 }
 
-async function persistEncryptedLocalBackup(policy: LinkPreviewPolicy): Promise<void> {
-  if (!e2eeService.isInitialized) return;
+async function persistEncryptedLocalBackup(policy: LinkPreviewPolicy, gen: number): Promise<void> {
+  if (!e2eeService.isInitialized || gen !== storeGeneration) return;
   const key = await getBackupStorageKey();
-  if (!key) return;
+  if (!key || gen !== storeGeneration) return;
   try {
     const ciphertext = await e2eeService.encryptPreferences(policy);
+    if (gen !== storeGeneration) return;
     globalThis.localStorage?.setItem(key, ciphertext);
   } catch {
     // Best-effort encrypted backup; remote E2EE PreferencesBlob remains primary.
@@ -107,8 +109,9 @@ function commitPolicyMutation(
   set: (partial: Partial<LinkPreviewState>) => void,
   nextPolicy: LinkPreviewPolicy
 ): void {
+  const gen = storeGeneration;
   set({ policy: nextPolicy, hydrated: true, error: null });
-  void persistEncryptedLocalBackup(nextPolicy);
+  void persistEncryptedLocalBackup(nextPolicy, gen);
   syncCoarsePrivacyFlag(nextPolicy);
   flushPreferencesPush();
 }
@@ -228,18 +231,26 @@ export const useLinkPreviewStore = wrapStore(
           get().unlockedKeys.has(makePreviewKey(messageId, canonicalUrl)),
 
         hydrateFromRemote: (rawPolicy) => {
+          const gen = storeGeneration;
           const sanitized = sanitizeLinkPreviewPolicy(rawPolicy);
           set({ policy: sanitized, hydrated: true, error: null });
-          void persistEncryptedLocalBackup(sanitized);
+          void persistEncryptedLocalBackup(sanitized, gen);
         },
 
         hydrateFromLocalBackupOrPrivacy: async () => {
+          const gen = storeGeneration;
           const backup = await readEncryptedLocalBackup();
+          if (gen !== storeGeneration) return;
           if (backup) {
             set({ policy: backup, hydrated: true, error: null });
             return;
           }
-          const privacyState = usePrivacyStore.getState();
+          let privacyState = usePrivacyStore.getState();
+          if (!privacyState.loaded && typeof privacyState.fetchPrivacy === 'function') {
+            await privacyState.fetchPrivacy().catch(() => undefined);
+            if (gen !== storeGeneration) return;
+            privacyState = usePrivacyStore.getState();
+          }
           if (privacyState.loaded) {
             const migrated: LinkPreviewPolicy = {
               mode: privacyState.settings.allowEmbeddedContent ? 'allow_all' : 'deny_all',
@@ -247,17 +258,19 @@ export const useLinkPreviewStore = wrapStore(
               denyDomains: [],
             };
             set({ policy: migrated, hydrated: true, error: null });
-            void persistEncryptedLocalBackup(migrated);
+            void persistEncryptedLocalBackup(migrated, gen);
           }
         },
 
-        reset: () =>
+        reset: () => {
+          storeGeneration += 1;
           set({
             policy: DEFAULT_LINK_PREVIEW_POLICY,
             hydrated: false,
             error: null,
             unlockedKeys: new Set<string>(),
-          }),
+          });
+        },
       })),
       { name: 'linkPreviewStore' }
     )

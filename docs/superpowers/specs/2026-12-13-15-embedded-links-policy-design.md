@@ -36,7 +36,7 @@
 - **Coarse sync & migration:**
   - Coarse `allowEmbeddedContent = mode === 'allow_all' || mode === 'deny_exceptions' || (mode === 'allow_exceptions' && allowDomains.length > 0)` syncs to `privacyStore` only when changed.
   - Existing opted-in users (`allowEmbeddedContent === true` with no `linkPreviews` in remote blob or local backup) initialize to `allow_all`.
-- **Reset hygiene (`resetService.ts`):** `gracefulReset()` resets `useLinkPreviewStore`, revokes held `blob:` URLs, and invokes `linkPreview:clearCache`.
+- **Reset hygiene (`resetService.ts`):** `gracefulReset()` resets `useLinkPreviewStore` and invokes `linkPreview:clearCache` (`useLinkPreview.ts` revokes held `blob:` URLs on unmount/disable).
 
 ## 3. Main-Process Guarded Direct-Device Fetcher & IPC `v40 → v41`
 

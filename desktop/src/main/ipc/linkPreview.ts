@@ -329,11 +329,12 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
       const connCache = caches.get(ref.connectionId);
       const cached = connCache?.get(canonical);
       if (connCache && cached) {
-        const bypassForOnDemandThumb =
-          parsed.trigger === 'on-demand' &&
+        const bypassForSkippedThumb =
           cached.result.ok &&
-          cached.result.thumbnailSkippedByPolicy === true;
-        if (cached.expiresAt > now() && !bypassForOnDemandThumb) {
+          cached.result.thumbnailSkippedByPolicy === true &&
+          (parsed.trigger === 'on-demand' ||
+            (parsed.policy !== undefined && parsed.policy.mode !== 'allow_exceptions'));
+        if (cached.expiresAt > now() && !bypassForSkippedThumb) {
           // Refresh LRU position.
           connCache.delete(canonical);
           connCache.set(canonical, cached);

@@ -90,4 +90,52 @@ describe('stores/ui/linkPreviewStore', () => {
       false
     );
   });
+
+  it('supports deny_exceptions add/remove, hydrateFromRemote, and reset() generation guard', async () => {
+    useLinkPreviewStore.getState().setMode('deny_exceptions');
+    expect(useLinkPreviewStore.getState().addDenyDomain('tracker.example.com')).toEqual({
+      ok: true,
+      domain: 'tracker.example.com',
+    });
+    expect(useLinkPreviewStore.getState().policy.denyDomains).toEqual(['tracker.example.com']);
+    useLinkPreviewStore.getState().removeDenyDomain('tracker.example.com');
+    expect(useLinkPreviewStore.getState().policy.denyDomains).toEqual([]);
+
+    useLinkPreviewStore.getState().hydrateFromRemote({
+      mode: 'allow_exceptions',
+      allowDomains: ['GitHub.com'],
+      denyDomains: [],
+    });
+    expect(useLinkPreviewStore.getState().policy).toEqual({
+      mode: 'allow_exceptions',
+      allowDomains: ['github.com'],
+      denyDomains: [],
+    });
+
+    let resolveFetch!: () => void;
+    usePrivacyStore.setState({
+      loaded: false,
+      fetchPrivacy: vi.fn(
+        () =>
+          new Promise<void>((r) => {
+            resolveFetch = () => {
+              usePrivacyStore.setState({
+                loaded: true,
+                settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: true },
+              });
+              r();
+            };
+          })
+      ),
+    });
+
+    const hydrationPromise = useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
+    await vi.waitFor(() => expect(resolveFetch).toBeTypeOf('function'));
+    useLinkPreviewStore.getState().reset();
+    resolveFetch();
+    await hydrationPromise;
+
+    expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
+    expect(useLinkPreviewStore.getState().hydrated).toBe(false);
+  });
 });

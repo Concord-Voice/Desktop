@@ -257,14 +257,17 @@ class PreferencesSyncService {
         applyRemoteLayout(blob.layout, deps);
         if (blob.linkPreviews !== undefined) {
           deps.setLinkPreviewPolicy?.(blob.linkPreviews);
-        } else {
-          await deps.onRemoteLinkPreviewsAbsent?.();
         }
       } finally {
         // Clear after microtask so synchronous subscription callbacks see the flag
         setTimeout(() => {
           this.isApplyingRemote = false;
         }, 0);
+      }
+
+      if (blob.linkPreviews === undefined) {
+        await deps.onRemoteLinkPreviewsAbsent?.();
+        if (!isCurrent()) return;
       }
 
       console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
@@ -402,6 +405,10 @@ class PreferencesSyncService {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    for (const controller of this.activePushControllers) {
+      controller.abort();
+    }
+    this.activePushControllers.clear();
     void this.pushPreferences();
   }
 

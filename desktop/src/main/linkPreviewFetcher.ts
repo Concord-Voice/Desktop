@@ -291,6 +291,7 @@ async function openHttpsWithRedirects(
   signal: AbortSignal
 ): Promise<{
   readonly response: http.IncomingMessage;
+  readonly agent: https.Agent;
   readonly finalUrl: string;
   readonly finalDomain: string;
   readonly hopDomains: readonly string[];
@@ -307,47 +308,54 @@ async function openHttpsWithRedirects(
     const lookup = await resolvePinnedAddresses(current.hostname, deps, signal);
     const agent = createHopAgent(deps);
 
-    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new FetchReasonError('timeout'));
-        return;
-      }
-      const req = https.request(
-        current,
-        {
-          method: 'GET',
-          headers: {
-            Accept: acceptHeader,
-            'Accept-Encoding': 'identity',
-            'Accept-Language': 'en-US,en;q=0.5',
-            'User-Agent': 'ConcordVoiceLinkPreview/1.0',
-          },
-          lookup: lookup as unknown as typeof dns.lookup,
-          agent,
-          signal,
-        },
-        resolve
-      );
-      req.setTimeout(SOCKET_TIMEOUT_MS, () => {
-        req.destroy(new FetchReasonError('timeout'));
-      });
-      req.on('error', (err) => {
-        if (err instanceof FetchReasonError) {
-          reject(err);
-        } else if (signal.aborted || (err as NodeJS.ErrnoException).name === 'AbortError') {
+    let res: http.IncomingMessage;
+    try {
+      res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        if (signal.aborted) {
           reject(new FetchReasonError('timeout'));
-        } else {
-          reject(new FetchReasonError('network_error'));
+          return;
         }
+        const req = https.request(
+          current,
+          {
+            method: 'GET',
+            headers: {
+              Accept: acceptHeader,
+              'Accept-Encoding': 'identity',
+              'Accept-Language': 'en-US,en;q=0.5',
+              'User-Agent': 'ConcordVoiceLinkPreview/1.0',
+            },
+            lookup: lookup as unknown as typeof dns.lookup,
+            agent,
+            signal,
+          },
+          resolve
+        );
+        req.setTimeout(SOCKET_TIMEOUT_MS, () => {
+          req.destroy(new FetchReasonError('timeout'));
+        });
+        req.on('error', (err) => {
+          if (err instanceof FetchReasonError) {
+            reject(err);
+          } else if (signal.aborted || (err as NodeJS.ErrnoException).name === 'AbortError') {
+            reject(new FetchReasonError('timeout'));
+          } else {
+            reject(new FetchReasonError('network_error'));
+          }
+        });
+        req.end();
       });
-      req.end();
-    });
+    } catch (err) {
+      agent.destroy();
+      throw err;
+    }
 
     const status = res.statusCode ?? 0;
     if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
       const location = res.headers.location;
       res.resume();
       res.destroy();
+      agent.destroy();
       if (!location || hop >= maxRedirects) {
         throw new FetchReasonError('too_many_redirects');
       }
@@ -370,11 +378,13 @@ async function openHttpsWithRedirects(
     if (status < 200 || status >= 300) {
       res.resume();
       res.destroy();
+      agent.destroy();
       throw new FetchReasonError('network_error');
     }
 
     return {
       response: res,
+      agent,
       finalUrl: current.toString(),
       finalDomain: currentDomain,
       hopDomains,
@@ -462,7 +472,7 @@ async function fetchThumbnailBestEffort(
   readonly skippedByPolicy?: boolean;
 }> {
   try {
-    const { response, hopDomains } = await openHttpsWithRedirects(
+    const { response, agent, hopDomains } = await openHttpsWithRedirects(
       imageUrl,
       'image/png,image/jpeg,image/webp,image/gif;q=0.9',
       LINK_PREVIEW_LIMITS.maxThumbnailRedirects,
@@ -471,67 +481,72 @@ async function fetchThumbnailBestEffort(
       signal
     );
 
-    const contentLengthHeader = response.headers['content-length'];
-    if (contentLengthHeader) {
-      const declared = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(declared) && declared > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+    try {
+      const contentLengthHeader = response.headers['content-length'];
+      if (contentLengthHeader) {
+        const declared = Number.parseInt(contentLengthHeader, 10);
+        if (Number.isFinite(declared) && declared > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+          response.resume();
+          response.destroy();
+          return { thumbnail: null, thumbnailDomains: hopDomains };
+        }
+      }
+
+      const { mime } = parseContentType(response.headers['content-type']);
+      if (!ALLOWED_IMAGE_CONTENT_TYPES.has(mime)) {
         response.resume();
         response.destroy();
         return { thumbnail: null, thumbnailDomains: hopDomains };
       }
-    }
 
-    const { mime } = parseContentType(response.headers['content-type']);
-    if (!ALLOWED_IMAGE_CONTENT_TYPES.has(mime)) {
-      response.resume();
-      response.destroy();
-      return { thumbnail: null, thumbnailDomains: hopDomains };
-    }
-
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const exceeded = await new Promise<boolean>((resolve, reject) => {
-      let settled = false;
-      const finish = (err?: unknown, tooBig = false): void => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener('abort', onAbort);
-        if (err) reject(err);
-        else resolve(tooBig);
-      };
-      const onAbort = (): void => {
-        response.destroy();
-        finish(new FetchReasonError('timeout'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-
-      response.on('data', (chunk: Buffer) => {
-        total += chunk.length;
-        if (total > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const exceeded = await new Promise<boolean>((resolve, reject) => {
+        let settled = false;
+        const finish = (err?: unknown, tooBig = false): void => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          if (err) reject(err);
+          else resolve(tooBig);
+        };
+        const onAbort = (): void => {
           response.destroy();
-          finish(undefined, true);
-          return;
-        }
-        chunks.push(chunk);
+          finish(new FetchReasonError('timeout'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        response.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > LINK_PREVIEW_LIMITS.maxThumbnailBytes) {
+            response.destroy();
+            finish(undefined, true);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => finish(undefined, false));
+        response.on('close', () => finish(undefined, true));
+        response.on('error', (err) => finish(err));
       });
-      response.on('end', () => finish(undefined, false));
-      response.on('error', (err) => finish(err));
-    });
 
-    if (exceeded) {
-      return { thumbnail: null, thumbnailDomains: hopDomains };
+      if (exceeded) {
+        return { thumbnail: null, thumbnailDomains: hopDomains };
+      }
+
+      const bytes = new Uint8Array(Buffer.concat(chunks));
+      const sniffedMime = sniffImageMagicBytes(bytes);
+      if (!sniffedMime) {
+        return { thumbnail: null, thumbnailDomains: hopDomains };
+      }
+
+      return {
+        thumbnail: { bytes, mimeType: sniffedMime },
+        thumbnailDomains: hopDomains,
+      };
+    } finally {
+      agent.destroy();
     }
-
-    const bytes = new Uint8Array(Buffer.concat(chunks));
-    const sniffedMime = sniffImageMagicBytes(bytes);
-    if (!sniffedMime) {
-      return { thumbnail: null, thumbnailDomains: hopDomains };
-    }
-
-    return {
-      thumbnail: { bytes, mimeType: sniffedMime },
-      thumbnailDomains: hopDomains,
-    };
   } catch (err) {
     if (err instanceof FetchReasonError && err.reason === 'policy_denied') {
       return { thumbnail: null, thumbnailDomains: [], skippedByPolicy: true };
@@ -562,14 +577,19 @@ export async function fetchLinkPreview(
       deadline
     );
 
-    const { mime, charset } = parseContentType(htmlHop.response.headers['content-type']);
-    if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
-      htmlHop.response.resume();
-      htmlHop.response.destroy();
-      return { ok: false, reason: 'unsupported_content' };
-    }
+    let html: string;
+    try {
+      const { mime, charset } = parseContentType(htmlHop.response.headers['content-type']);
+      if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
+        htmlHop.response.resume();
+        htmlHop.response.destroy();
+        return { ok: false, reason: 'unsupported_content' };
+      }
 
-    const html = await readBoundedHtml(htmlHop.response, charset, deadline);
+      html = await readBoundedHtml(htmlHop.response, charset, deadline);
+    } finally {
+      htmlHop.agent.destroy();
+    }
     const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
 
     let thumbnail: LinkPreviewThumbnail | null = null;

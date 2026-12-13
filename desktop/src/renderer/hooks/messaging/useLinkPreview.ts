@@ -16,6 +16,8 @@ export type LinkPreviewHookState =
     }
   | { readonly status: 'error'; readonly reason: LinkPreviewErrorReason };
 
+type KeyedHookState = LinkPreviewHookState & { readonly requestKey: string };
+
 export function useLinkPreview(args: {
   readonly canonicalUrl: string;
   readonly trigger: LinkPreviewTrigger;
@@ -24,13 +26,18 @@ export function useLinkPreview(args: {
   readonly containerRef: RefObject<HTMLElement | null>;
 }): LinkPreviewHookState {
   const { canonicalUrl, trigger, policy, enabled, containerRef } = args;
-  const [state, setState] = useState<LinkPreviewHookState>({ status: 'idle' });
+  const [state, setState] = useState<KeyedHookState>({ status: 'idle', requestKey: '' });
   const [isVisible, setIsVisible] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const blobUrlRef = useRef<string | null>(null);
 
   const effectiveVisible =
     trigger === 'on-demand' || typeof IntersectionObserver !== 'function' || isVisible;
+  const policyKey =
+    trigger === 'auto'
+      ? `${policy.mode}|${policy.allowDomains.join(',')}|${policy.denyDomains.join(',')}`
+      : 'on-demand';
+  const currentKey = `${canonicalUrl}\0${trigger}\0${policyKey}\0${retryNonce}`;
 
   const revokeCurrentBlob = () => {
     if (blobUrlRef.current) {
@@ -72,7 +79,7 @@ export function useLinkPreview(args: {
     let cancelled = false;
     let settled = false;
     queueMicrotask(() => {
-      if (!cancelled && !settled) setState({ status: 'loading' });
+      if (!cancelled && !settled) setState({ status: 'loading', requestKey: currentKey });
     });
 
     void fetcher({
@@ -85,7 +92,7 @@ export function useLinkPreview(args: {
         settled = true;
         if (!res.ok) {
           revokeCurrentBlob();
-          setState({ status: 'error', reason: res.reason });
+          setState({ status: 'error', reason: res.reason, requestKey: currentKey });
           return;
         }
         revokeCurrentBlob();
@@ -97,27 +104,40 @@ export function useLinkPreview(args: {
           nextBlobUrl = URL.createObjectURL(blob);
           blobUrlRef.current = nextBlobUrl;
         }
-        setState({ status: 'ready', preview: res.preview, thumbnailUrl: nextBlobUrl });
+        setState({
+          status: 'ready',
+          preview: res.preview,
+          thumbnailUrl: nextBlobUrl,
+          requestKey: currentKey,
+        });
       })
       .catch(() => {
         if (cancelled) return;
         settled = true;
         revokeCurrentBlob();
-        setState({ status: 'error', reason: 'network_error' });
+        setState({ status: 'error', reason: 'network_error', requestKey: currentKey });
       });
 
     return () => {
       cancelled = true;
       revokeCurrentBlob();
     };
-  }, [canonicalUrl, trigger, policy, enabled, effectiveVisible, retryNonce]);
+  }, [canonicalUrl, trigger, policy, enabled, effectiveVisible, retryNonce, currentKey]);
 
   useEffect(() => {
-    if (state.status !== 'error' || state.reason !== 'not_foreground' || trigger !== 'auto') {
+    if (
+      state.requestKey !== currentKey ||
+      state.status !== 'error' ||
+      state.reason !== 'not_foreground' ||
+      trigger !== 'auto'
+    ) {
       return;
     }
+    let fired = false;
     const onForeground = () => {
+      if (fired) return;
       if (document.visibilityState === 'visible') {
+        fired = true;
         setRetryNonce((n) => n + 1);
       }
     };
@@ -127,10 +147,13 @@ export function useLinkPreview(args: {
       window.removeEventListener('focus', onForeground);
       document.removeEventListener('visibilitychange', onForeground);
     };
-  }, [state, trigger]);
+  }, [state, trigger, currentKey]);
 
   if (!enabled || !effectiveVisible) {
     return { status: 'idle' };
+  }
+  if (state.requestKey !== currentKey) {
+    return { status: 'loading' };
   }
   return state;
 }

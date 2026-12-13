@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   deriveTrustDomain,
   type LinkPreviewErrorReason,
@@ -34,9 +34,19 @@ export function LinkPreviewCard({
   policy,
 }: LinkPreviewCardProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [trustError, setTrustError] = useState<string | null>(null);
   const unlockPreview = useLinkPreviewStore((s) => s.unlockPreview);
   const dismissPreview = useLinkPreviewStore((s) => s.dismissPreview);
   const trustDomain = useLinkPreviewStore((s) => s.trustDomain);
+
+  const handleTrustDomain = (domainToTrust: string) => {
+    const res = trustDomain(domainToTrust);
+    if (!res.ok) {
+      setTrustError(res.error);
+    } else {
+      setTrustError(null);
+    }
+  };
 
   const trustTarget = deriveTrustDomain(hostname);
   const showTrustButton = policy.mode !== 'allow_all' && trustTarget !== null;
@@ -66,9 +76,7 @@ export function LinkPreviewCard({
           <button
             type="button"
             className="link-preview-prompt__trust"
-            onClick={() => {
-              trustDomain(hostname);
-            }}
+            onClick={() => handleTrustDomain(hostname)}
           >
             Trust all links from {trustTarget}
           </button>
@@ -76,6 +84,11 @@ export function LinkPreviewCard({
         <span className="link-preview-prompt__disclosure">
           Fetched directly from your device (site sees your IP)
         </span>
+        {trustError && (
+          <span role="alert" className="link-preview-prompt__disclosure">
+            {trustError}
+          </span>
+        )}
       </div>
     );
   }
@@ -155,12 +168,15 @@ export function LinkPreviewCard({
             <button
               type="button"
               className="link-preview-prompt__trust"
-              onClick={() => {
-                trustDomain(preview.finalDomain);
-              }}
+              onClick={() => handleTrustDomain(preview.finalDomain)}
             >
               Trust all links from {effectiveTrustTarget}
             </button>
+            {trustError && (
+              <div role="alert" className="link-preview-prompt__disclosure">
+                {trustError}
+              </div>
+            )}
           </div>
         )}
       </div>

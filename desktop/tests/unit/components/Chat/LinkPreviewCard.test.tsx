@@ -147,4 +147,29 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
 
     await waitFor(() => expect(screen.getByText('tokio - Rust')).toBeInTheDocument());
   });
+
+  it('shows inline error + dismiss on on-demand failure and cap error when allowlist is full', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, reason: 'blocked_address' });
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    const fullAllow = Array.from({ length: 200 }, (_, i) => `d${i}.example.com`);
+    useLinkPreviewStore.setState({
+      policy: { mode: 'allow_exceptions', allowDomains: fullAllow, denyDomains: [] },
+    });
+
+    const links = extractPreviewUrls('https://new.example.com/post');
+    render(<LinkPreviewList message={{ id: 'm3' }} links={links} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trust all links from new.example.com' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/limited to 200 domains/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview link' }));
+    expect(await screen.findByText('Preview blocked for network safety.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.getByRole('button', { name: 'Preview link' })).toBeInTheDocument();
+  });
 });
