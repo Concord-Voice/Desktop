@@ -33,7 +33,9 @@ import MarkdownContent from '../Markdown/MarkdownContent';
 import AttachmentDisplay from './AttachmentDisplay';
 import GifEmbed from './GifEmbed';
 import { InviteEmbed } from './InviteEmbed';
+import { LinkPreviewList } from './LinkPreviewList';
 import { messageInviteCodes } from '@/renderer/utils/messaging/inviteUrl';
+import { extractMessagePreviewUrls } from '../../utils/messaging/linkUrlExtractor';
 import { useMessageProfileCard } from '../../hooks/messaging/useMessageProfileCard';
 import { useMessageCharLimit } from '../../hooks/messaging/useMessageCharLimit';
 import {
@@ -758,6 +760,16 @@ const Message: React.FC<MessageProps> = ({
     [message.content, message.pendingKeys, message.decryptFailed]
   );
 
+  const previewLinks = useMemo(
+    () =>
+      extractMessagePreviewUrls(message.content, {
+        pendingKeys: message.pendingKeys,
+        decryptFailed: message.decryptFailed,
+        embedsSuppressed: message.embeds_suppressed,
+      }),
+    [message.content, message.pendingKeys, message.decryptFailed, message.embeds_suppressed]
+  );
+
   const messageClassName = getMessageClassName(isOwnMessage, showAvatar, message.pinned_at);
 
   return (
@@ -813,6 +825,8 @@ const Message: React.FC<MessageProps> = ({
         {inviteCodes.map((code) => (
           <InviteEmbed key={code} code={code} />
         ))}
+
+        <LinkPreviewList message={message} links={previewLinks} />
 
         {message.attachments && message.attachments.length > 0 && (
           <AttachmentDisplay

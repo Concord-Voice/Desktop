@@ -61,6 +61,17 @@ under **Third-Party Services ▸ Trademarks and Video Codecs**. GIF privacy cont
 and the **Add-on and Integration Permission** (`ADD-ON-PERMISSION.md`), shown in
 full like the documents above.
 
+## Embedded Links
+
+Settings ▸ Privacy ▸ Privacy Controls ▸ **Embedded Links** controls automatic previews for external HTTPS links in messages with four modes:
+
+- **Deny All (Default):** No external link previews load automatically. Each link shows a **Preview link** button so you can load a single preview on demand, plus **Trust all links from [domain]** to add that domain to your allowlist.
+- **Allow Exceptions:** Blocks previews by default, except for domains on your trusted allowlist (matching subdomains).
+- **Deny Exceptions:** Auto-previews external links by default, except for domains on your denylist.
+- **Allow All:** Auto-previews all public HTTPS links in messages.
+
+**Direct-device fetching & privacy:** Link previews are fetched **directly from your device** — never through a Concord Voice proxy — so Concord servers never learn which URLs appear in your end-to-end encrypted messages. Because your device connects directly, any website you preview sees your IP address (unlike KLIPY GIFs, which are proxied through Concord servers). Your domain lists are encrypted and synced with your account preferences, never stored in plaintext on Concord servers. Server admins and moderators with Manage All Messages can still suppress embeds on individual messages regardless of your local setting.
+
 **Audio & Video ▸ Advanced ▸ Codec & Hardware** lists each graphics adapter by
 vendor name and model, read from this device only. Concord does not send this
 list to any server. A bug report you choose to send already includes the name of

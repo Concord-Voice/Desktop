@@ -1,0 +1,123 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '../../../test-utils';
+import { resetAllStores } from '../../../helpers/store-helpers';
+import { LinkPreviewList } from '@/renderer/components/Chat/LinkPreviewList';
+import { useLinkPreviewStore } from '@/renderer/stores/ui/linkPreviewStore';
+import { extractPreviewUrls } from '@/renderer/utils/messaging/linkUrlExtractor';
+
+describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
+  const originalElectron = globalThis.electron;
+  const originalCreateObjectUrl = URL.createObjectURL;
+  const originalRevokeObjectUrl = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    resetAllStores();
+    URL.createObjectURL = vi.fn(() => 'blob:mock-thumb');
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  afterEach(() => {
+    globalThis.electron = originalElectron;
+    URL.createObjectURL = originalCreateObjectUrl;
+    URL.revokeObjectURL = originalRevokeObjectUrl;
+  });
+
+  it('shows Preview link + Trust button + IP disclosure in deny_all without calling IPC until clicked', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      preview: {
+        requestedUrl: 'https://www.example.com/post',
+        finalUrl: 'https://dest.example.org/post',
+        finalDomain: 'dest.example.org',
+        title: 'Example Post',
+        description: 'Summary text',
+        siteName: 'Example',
+        thumbnail: {
+          bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+          mimeType: 'image/png',
+        },
+      },
+    });
+    const openExternalMock = vi.fn().mockResolvedValue({ ok: true });
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+      openExternal: openExternalMock,
+    } as typeof globalThis.electron;
+
+    const links = extractPreviewUrls('Read https://www.example.com/post');
+    const { unmount } = render(
+      <LinkPreviewList message={{ id: 'm1', embeds_suppressed: false }} links={links} />
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText(/fetched directly from your device/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Trust all links from example.com' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview link' }));
+
+    await waitFor(() => expect(screen.getByText('Example Post')).toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledWith({
+      url: 'https://www.example.com/post',
+      trigger: 'on-demand',
+    });
+    expect(screen.getByText('→ dest.example.org')).toBeInTheDocument();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Example Post' }));
+    expect(openExternalMock).toHaveBeenCalledWith('https://dest.example.org/post');
+
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-thumb');
+  });
+
+  it('hides previews and buttons when embeds_suppressed is true or bridge is absent', () => {
+    const fetchMock = vi.fn();
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    const links = extractPreviewUrls('https://example.com/post');
+    const { rerender } = render(
+      <LinkPreviewList message={{ id: 'm1', embeds_suppressed: true }} links={links} />
+    );
+    expect(screen.queryByRole('button', { name: 'Preview link' })).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    globalThis.electron = { ...originalElectron, linkPreview: undefined } as typeof globalThis.electron;
+    rerender(<LinkPreviewList message={{ id: 'm1', embeds_suppressed: false }} links={links} />);
+    expect(screen.queryByRole('button', { name: 'Preview link' })).not.toBeInTheDocument();
+  });
+
+  it('auto-fetches in allow_all mode and trusts domain from prompt', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      preview: {
+        requestedUrl: 'https://docs.rs/tokio',
+        finalUrl: 'https://docs.rs/tokio',
+        finalDomain: 'docs.rs',
+        title: 'tokio - Rust',
+        description: null,
+        siteName: null,
+        thumbnail: null,
+      },
+    });
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    const links = extractPreviewUrls('https://docs.rs/tokio');
+    render(<LinkPreviewList message={{ id: 'm2' }} links={links} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trust all links from docs.rs' }));
+    expect(useLinkPreviewStore.getState().policy).toEqual({
+      mode: 'allow_exceptions',
+      allowDomains: ['docs.rs'],
+      denyDomains: [],
+    });
+
+    await waitFor(() => expect(screen.getByText('tokio - Rust')).toBeInTheDocument());
+  });
+});

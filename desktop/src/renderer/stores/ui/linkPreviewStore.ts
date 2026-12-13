@@ -88,7 +88,9 @@ function syncCoarsePrivacyFlag(policy: LinkPreviewPolicy): void {
   if (!privacyState.loaded) return;
   const nextCoarse = deriveCoarseAllowEmbeddedContent(policy);
   if (nextCoarse !== privacyState.settings.allowEmbeddedContent) {
-    void privacyState.updatePrivacy({ allowEmbeddedContent: nextCoarse });
+    void privacyState.updatePrivacy({ allowEmbeddedContent: nextCoarse }).catch(() => {
+      // Best-effort coarse sync; E2EE preferencesSync remains authoritative.
+    });
   }
 }
 
