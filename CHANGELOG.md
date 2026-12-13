@@ -43,6 +43,10 @@ Voice participation now updates in real time across channel lists, DM call views
 - **Voice:** Group DM mute and deafen events now apply moderation flags without resetting soft-disconnected participants to connected or clearing their disconnect timestamps.
 - **Servers:** The role editor shows Manage Permissions only when the server supports channel-scoped management. On other servers the switch is hidden, and saving a role keeps the permission as it was.
 
+### Security
+
+- **Build tools:** Updated the tools that extract archives and match file paths when building Desktop to address vulnerabilities in tar and minimatch.
+
 ## [0.4.3] - 2026-12-07
 
 Windows 11 screen sharing now captures per-process application audio directly, isolating the shared window's audio from other apps. On servers that support it, a role can manage one channel's permissions, and voice moderators can be allowed to mute, deafen and move members ranked above them. The Privacy Policy, version 1.1, explains how to erase your account in the app, and GIF previews load from approved custom Self-Hosted servers.

@@ -11,7 +11,13 @@
       "consumer": "node_modules/@electron/asar",
       "dep": "minimatch",
       "range": "^10.0.1",
-      "resolved": "11.0.9"
+      "resolved": "11.0.10"
+    },
+    {
+      "consumer": "node_modules/@electron/rebuild",
+      "dep": "node-gyp",
+      "range": "^12.2.0",
+      "resolved": "13.2.0"
     },
     {
       "consumer": "node_modules/@microsoft/eslint-formatter-sarif",
@@ -23,13 +29,19 @@
       "consumer": "node_modules/app-builder-lib",
       "dep": "minimatch",
       "range": "^10.2.5",
-      "resolved": "11.0.9"
+      "resolved": "11.0.10"
+    },
+    {
+      "consumer": "node_modules/app-builder-lib",
+      "dep": "tar",
+      "range": "^7.5.7",
+      "resolved": "8.1.3"
     },
     {
       "consumer": "node_modules/app-builder-lib/node_modules/@electron/universal",
       "dep": "minimatch",
       "range": "^9.0.3",
-      "resolved": "11.0.9"
+      "resolved": "11.0.10"
     },
     {
       "consumer": "node_modules/engine.io-client",

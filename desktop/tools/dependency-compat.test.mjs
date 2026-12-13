@@ -33,7 +33,7 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
   for (const [location, entry] of Object.entries(lock.packages)) {
     if (!location.includes('node_modules/')) continue;
     const identity = entry.name || location.split('node_modules/').at(-1);
-    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.7'), location);
+    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.10'), location);
     if (identity === 'glob') assert.ok(semver.gte(entry.version, '14.0.6'), location);
     const adapter =
       identity === '@concordvoice/glob-compat' || identity === '@concordvoice/minimatch-compat';
@@ -60,10 +60,10 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
       if (legacy) legacyEdges++;
       else {
         modernEdges++;
-        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.6' : '11.0.7'));
+        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.6' : '11.0.10'));
       }
     }
-    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.7'), location);
+    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.10'), location);
     if (actual.name === 'glob') assert.ok(semver.gte(actual.version, '14.0.6'), location);
     if (
       actual.name === '@concordvoice/glob-compat' ||
@@ -85,6 +85,61 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
   }
   assert.ok(legacyEdges > 0);
   assert.ok(modernEdges > 0);
+});
+
+test('native rebuild and packaging consumers resolve tar 8 and preserve archive contracts', async () => {
+  // The standalone glob/minimatch fixture omits the native build toolchain.
+  if (process.env.DEPENDENCY_COMPAT_ROOT) return;
+  const semver = require('semver');
+  const rebuildRequire = createRequire(require.resolve('@electron/rebuild'));
+  const builderRequire = createRequire(require.resolve('app-builder-lib/package.json'));
+  const consumers = [
+    ['desktop node-gyp', require],
+    ['electron rebuild node-gyp', rebuildRequire],
+  ];
+  const tarConsumers = [];
+  for (const [name, consumerRequire] of consumers) {
+    const nodeGyp = consumerRequire('node-gyp/package.json');
+    assert.ok(semver.satisfies(nodeGyp.version, '^13.2.0'), `${name} must support tar 8 input`);
+    const nodeGypRequire = createRequire(consumerRequire.resolve('node-gyp/package.json'));
+    const tarPackage = nodeGypRequire('tar/package.json');
+    assert.ok(semver.satisfies(tarPackage.version, '^8.1.3'), `${name} must not retain tar 7`);
+    tarConsumers.push(nodeGypRequire('tar'));
+  }
+
+  const builderTar = builderRequire('tar');
+  assert.ok(semver.satisfies(builderRequire('tar/package.json').version, '^8.1.3'));
+
+  await fixture(async (dir) => {
+    const source = path.join(dir, 'source');
+    const archive = path.join(dir, 'toolset.tar.gz');
+    const fileOutput = path.join(dir, 'from-file');
+    const inputOutput = path.join(dir, 'from-input');
+    await mkdir(path.join(source, 'nested'), { recursive: true });
+    await writeFile(path.join(source, 'payload.txt'), 'payload');
+    await writeFile(path.join(source, 'nested', 'child.txt'), 'child');
+
+    // app-builder-lib uses tar's file, cwd, prefix, and strip forms when it
+    // obtains its toolsets. Keep that contract executable under tar 8.
+    await builderTar.create({ file: archive, cwd: source, prefix: 'toolset', gzip: true }, [
+      'payload.txt',
+      'nested',
+    ]);
+    const { extractArchive } = require('app-builder-lib/out/util/electronGet');
+    await extractArchive(archive, fileOutput);
+    assert.equal(await readFile(path.join(fileOutput, 'payload.txt'), 'utf8'), 'payload');
+    assert.equal(await readFile(path.join(fileOutput, 'nested', 'child.txt'), 'utf8'), 'child');
+
+    // node-gyp 13.2 passes a downloaded header archive through tar 8's input
+    // form. Exercise that form with the actual tar resolved by each consumer.
+    for (const tar of tarConsumers) {
+      await rm(inputOutput, { recursive: true, force: true });
+      await mkdir(inputOutput);
+      await tar.extract({ input: nodeFs.createReadStream(archive), cwd: inputOutput, strip: 1 });
+      assert.equal(await readFile(path.join(inputOutput, 'payload.txt'), 'utf8'), 'payload');
+      assert.equal(await readFile(path.join(inputOutput, 'nested', 'child.txt'), 'utf8'), 'child');
+    }
+  });
 });
 
 async function fixture(fn) {
