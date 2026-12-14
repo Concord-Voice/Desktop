@@ -129,6 +129,7 @@ export type LinkPreviewInternalResult =
   | {
       readonly ok: false;
       readonly reason: LinkPreviewErrorReason;
+      readonly thumbnailSkippedByPolicy?: boolean;
     };
 
 function validateHttpsUrl(
@@ -672,7 +673,11 @@ export async function fetchLinkPreview(
     }
 
     if (!meta.title && !meta.description && !thumbnail) {
-      return { ok: false, reason: 'no_metadata' };
+      return {
+        ok: false,
+        reason: 'no_metadata',
+        ...(thumbnailSkippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
+      };
     }
 
     return {

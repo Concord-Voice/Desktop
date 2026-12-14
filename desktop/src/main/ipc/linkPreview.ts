@@ -343,7 +343,6 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
       return null;
     }
     const bypassForSkippedThumb =
-      cached.result.ok &&
       cached.result.thumbnailSkippedByPolicy === true &&
       (trigger === 'on-demand' ||
         (policy !== undefined && policyFingerprint(policy) !== cached.policyFingerprint));

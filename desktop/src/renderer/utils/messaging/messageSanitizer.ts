@@ -44,7 +44,10 @@ export type MessageLinkPreviewState =
   | { readonly kind: 'prompt' };
 
 export function evaluateMessageLinkPreview(args: {
-  readonly message: Pick<MessageWithStatus, 'pendingKeys' | 'decryptFailed' | 'embeds_suppressed'>;
+  readonly message: Pick<
+    MessageWithStatus,
+    'pendingKeys' | 'decryptFailed' | 'embeds_suppressed' | 'status'
+  >;
   readonly hostname: string;
   readonly policy: LinkPreviewPolicy;
   readonly isOnDemandUnlocked: boolean;
@@ -52,7 +55,9 @@ export function evaluateMessageLinkPreview(args: {
   if (
     args.message.pendingKeys ||
     args.message.decryptFailed ||
-    args.message.embeds_suppressed === true
+    args.message.embeds_suppressed === true ||
+    args.message.status === 'pending' ||
+    args.message.status === 'failed'
   ) {
     return { kind: 'suppressed' };
   }

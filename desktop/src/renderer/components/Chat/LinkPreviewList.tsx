@@ -7,7 +7,7 @@ import { LinkPreviewCard } from './LinkPreviewCard';
 interface LinkPreviewListProps {
   readonly message: Pick<
     MessageWithStatus,
-    'id' | 'pendingKeys' | 'decryptFailed' | 'embeds_suppressed'
+    'id' | 'pendingKeys' | 'decryptFailed' | 'embeds_suppressed' | 'status'
   >;
   readonly links: readonly ExtractedPreviewLink[];
 }
@@ -19,6 +19,8 @@ export function LinkPreviewList({ message, links }: LinkPreviewListProps) {
   if (
     links.length === 0 ||
     message.embeds_suppressed === true ||
+    message.status === 'pending' ||
+    message.status === 'failed' ||
     typeof globalThis.electron?.linkPreview?.fetch !== 'function'
   ) {
     return null;

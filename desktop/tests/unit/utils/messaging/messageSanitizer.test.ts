@@ -88,4 +88,35 @@ describe('utils/messaging/messageSanitizer', () => {
       })
     ).toEqual({ kind: 'prompt' });
   });
+
+  it('suppresses previews on optimistic pending/failed messages until server confirmation', () => {
+    const allowAll = { mode: 'allow_all' as const, allowDomains: [], denyDomains: [] };
+
+    expect(
+      evaluateMessageLinkPreview({
+        message: makeMsg({ status: 'pending' }),
+        hostname: 'example.com',
+        policy: allowAll,
+        isOnDemandUnlocked: true,
+      })
+    ).toEqual({ kind: 'suppressed' });
+
+    expect(
+      evaluateMessageLinkPreview({
+        message: makeMsg({ status: 'failed' }),
+        hostname: 'example.com',
+        policy: allowAll,
+        isOnDemandUnlocked: true,
+      })
+    ).toEqual({ kind: 'suppressed' });
+
+    expect(
+      evaluateMessageLinkPreview({
+        message: makeMsg({ status: 'sent', embeds_suppressed: false }),
+        hostname: 'example.com',
+        policy: allowAll,
+        isOnDemandUnlocked: false,
+      })
+    ).toEqual({ kind: 'auto' });
+  });
 });

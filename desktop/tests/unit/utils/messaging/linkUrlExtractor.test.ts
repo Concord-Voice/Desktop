@@ -89,4 +89,28 @@ describe('utils/messaging/linkUrlExtractor', () => {
       },
     ]);
   });
+
+  it('strips surrounding Markdown emphasis and strikethrough delimiters from extracted URLs', () => {
+    expect(
+      extractPreviewUrls(
+        '**https://example.com/bold** ~~https://example.com/strike~~ _https://example.com/italic_'
+      )
+    ).toEqual([
+      {
+        url: 'https://example.com/bold',
+        canonicalUrl: 'https://example.com/bold',
+        hostname: 'example.com',
+      },
+      {
+        url: 'https://example.com/strike',
+        canonicalUrl: 'https://example.com/strike',
+        hostname: 'example.com',
+      },
+      {
+        url: 'https://example.com/italic',
+        canonicalUrl: 'https://example.com/italic',
+        hostname: 'example.com',
+      },
+    ]);
+  });
 });

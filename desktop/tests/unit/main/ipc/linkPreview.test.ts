@@ -413,4 +413,72 @@ describe('main/ipc/linkPreview', () => {
     expect(thumbFetcher).toHaveBeenCalledTimes(2);
     expect(r3).toMatchObject({ ok: true, preview: { thumbnail: { mimeType: 'image/png' } } });
   });
+
+  it('bypasses cached image-only no_metadata failures with thumbnailSkippedByPolicy when allowlist expands', async () => {
+    let callIdx = 0;
+    const fetcher = vi.fn(async (): Promise<LinkPreviewInternalResult> => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return {
+          ok: false,
+          reason: 'no_metadata',
+          thumbnailSkippedByPolicy: true,
+        };
+      }
+      return {
+        ok: true,
+        preview: {
+          requestedUrl: 'https://example.com/img-only',
+          finalUrl: 'https://example.com/img-only',
+          finalDomain: 'example.com',
+          title: null,
+          description: null,
+          siteName: null,
+          thumbnail: { bytes: new Uint8Array([1, 2, 3, 4]), mimeType: 'image/png' },
+        },
+        hopDomains: ['example.com'],
+        thumbnailDomains: ['cdn.example.com'],
+      };
+    });
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const senderA = {
+      ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation },
+    };
+
+    const initialAllow: LinkPreviewPolicy = {
+      mode: 'allow_exceptions',
+      allowDomains: ['example.com'],
+      denyDomains: [],
+    };
+    const r1 = await fetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img-only', trigger: 'auto', policy: initialAllow }
+    );
+    expect(r1).toEqual({ ok: false, reason: 'no_metadata' });
+
+    // Unchanged policy hits negative cache
+    await fetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img-only', trigger: 'auto', policy: initialAllow }
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Expanding allowlist bypasses negative cache and fetches thumbnail
+    const expandedAllow: LinkPreviewPolicy = {
+      mode: 'allow_exceptions',
+      allowDomains: ['cdn.example.com', 'example.com'],
+      denyDomains: [],
+    };
+    const r3 = await fetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img-only', trigger: 'auto', policy: expandedAllow }
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(r3).toMatchObject({ ok: true, preview: { thumbnail: { mimeType: 'image/png' } } });
+  });
 });
