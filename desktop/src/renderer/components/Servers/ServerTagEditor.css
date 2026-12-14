@@ -35,8 +35,8 @@
   gap: 8px;
   padding: 6px 10px;
   border-radius: 6px;
-  background: var(--bg-tertiary, var(--bg-secondary));
-  border: 1px solid var(--border-subtle, var(--border-color));
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
   flex-shrink: 0;
 }
 
@@ -58,13 +58,13 @@
 }
 
 .server-tag-editor__lock-banner {
-  background: var(--bg-tertiary, var(--bg-secondary));
-  border: 1px solid var(--border-subtle, var(--border-color));
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
   color: var(--text-secondary);
 }
 
 .server-tag-editor__cleared-note {
-  background: var(--bg-tertiary, var(--bg-secondary));
+  background: var(--bg-tertiary);
   border: 1px solid var(--accent-primary);
   color: var(--text-primary);
 }
@@ -74,16 +74,16 @@
   width: 100%;
   padding: 8px 12px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, var(--border-color));
-  background: var(--bg-tertiary, var(--bg-primary));
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
   color: var(--text-primary);
   font-size: calc(14px * var(--font-scale, 1));
 }
 
 .server-tag-editor__text-input:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--state-focused);
   outline-offset: 2px;
-  border-color: var(--accent-primary);
+  border-color: var(--state-focused);
 }
 
 .server-tag-editor__text-input:disabled {
@@ -103,7 +103,7 @@
   justify-content: center;
   height: 34px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, var(--border-color));
+  border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   color: var(--text-secondary);
   cursor: pointer;
@@ -158,22 +158,23 @@
 .server-tag-editor__remove-btn {
   padding: 6px 12px;
   border-radius: 6px;
-  border: 1px solid var(--status-danger, #ef4444);
+  border: 1px solid var(--danger);
   background: transparent;
-  color: var(--status-danger, #ef4444);
+  color: var(--text-error-strong);
   font-size: calc(12px * var(--font-scale, 1));
   font-weight: 600;
   cursor: pointer;
 }
 
 .server-tag-editor__remove-btn:hover:not(:disabled) {
-  background: var(--status-danger, #ef4444);
-  color: #ffffff;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-color: var(--danger);
 }
 
 .server-tag-editor__icon-btn:focus-visible,
 .server-tag-editor__color-btn:focus-visible,
 .server-tag-editor__remove-btn:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--state-focused);
   outline-offset: 2px;
 }
