@@ -4,7 +4,7 @@ on:
   # N: unsigned PR artifacts exercise the D1 packaging lane before merge.
   pull_request:
     branches: [main]
-    # C: signing and publication move to Hosted / Release-Ops in D2.
+    # C: signing and publication are not used in this repository.
   # This workflow only builds unsigned artifacts; the update feed is unchanged.
   workflow_dispatch:
     inputs:
@@ -797,6 +797,6 @@ jobs:
           retention-days: 7 # #643: GitHub Release persists binaries; shrink signed-artifact exposure window
 
   # ─── Job 3: Create GitHub Release ─────────────────────────────────────
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed release.
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed sync-releases.
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed public-release-mirror.
+    # C: signing and publication are not used in this repository. Removed release.
+    # C: signing and publication are not used in this repository. Removed sync-releases.
+    # C: signing and publication are not used in this repository. Removed public-release-mirror.

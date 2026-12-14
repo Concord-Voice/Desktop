@@ -762,7 +762,7 @@ class ScanVerdictTests(unittest.TestCase):
         mutations = []
         bad = copy.deepcopy(pr); bad["base"]["ref"] = "release"
         mutations.append((run, bad, identical, POLICY, POLICY, POLICY))
-        bad = copy.deepcopy(pr); bad["base"]["repo"]["full_name"] = "attacker/Concord-Voice-Alpha"
+        bad = copy.deepcopy(pr); bad["base"]["repo"]["full_name"] = "attacker/Desktop"
         mutations.append((run, bad, identical, POLICY, POLICY, POLICY))
         bad_run = copy.deepcopy(run); bad_run["path"] = "Concord-Voice/Desktop/.github/workflows/required-pr-build.yml@refs/pull/3691/merge"
         mutations.append((bad_run, pr, identical, POLICY, POLICY, POLICY))
@@ -2056,7 +2056,7 @@ class NativeCodeQLCheckTests(unittest.TestCase):
             harness.write_text(
                 "#!/usr/bin/env bash\nset -euo pipefail\n"
                 "ORG=Concord-Voice\n"
-                "REPO=Concord-Voice-Alpha\n"
+                "REPO=Desktop\n"
                 "REPO_ID=1158152129\n"
                 "api(){\n"
                 "  case \" $* \" in\n"
