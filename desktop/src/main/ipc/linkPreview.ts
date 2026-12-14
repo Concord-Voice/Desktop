@@ -270,6 +270,10 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
       if (!evictOldestGlobal()) break;
     }
 
+    if (!caches.has(connectionId)) {
+      caches.set(connectionId, connCache);
+    }
+
     const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
     const entry: CacheEntry = {
       key,
