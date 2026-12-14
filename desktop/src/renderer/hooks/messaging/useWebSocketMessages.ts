@@ -2177,10 +2177,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const camelServerTagUpdate =
         data.server_tag !== undefined ? { serverTag: data.server_tag } : {};
 
-      // Keep self userStore's worn server_tag and (when supplied on self frames)
-      // badge_server_id in sync synchronously with zero /users/me HTTP fanout.
-      // Older servers that omit badge_server_id preserve the existing value and
-      // reconcile once when ProfileInfoForm mounts.
+      // Keep self userStore's worn server_tag and self-only badge_server_id in
+      // sync synchronously from the WebSocket frame with zero /users/me HTTP
+      // fanout. Servers that omit badge_server_id preserve the existing value.
       const currentSelf = useUserStore.getState().user;
       if (
         currentSelf &&

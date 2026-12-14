@@ -29,7 +29,6 @@ vi.mock('@/renderer/hooks/messaging/useImageUpload', () => ({
 }));
 
 import { render, screen, fireEvent, waitFor, act } from '../../../test-utils';
-import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
@@ -42,13 +41,10 @@ const SERVER_ID_PAUSED = '22222222-2222-4222-8222-222222222222';
 
 describe('ProfileInfoForm — server tag badge selection (#2477)', () => {
   const updateProfileMock = vi.fn();
-  const fetchUserMock = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
     updateProfileMock.mockReset().mockResolvedValue(undefined);
-    fetchUserMock.mockReset().mockResolvedValue(undefined);
-    useAuthStore.setState({ accessToken: 'test-token' });
     useSubscriptionStore.setState({ entitlement: FREE_ENTITLEMENT, hydrated: true });
     useClientConfigStore.setState({
       serverCapabilities: {
@@ -75,7 +71,6 @@ describe('ProfileInfoForm — server tag badge selection (#2477)', () => {
     useUserStore.setState({
       user: { ...mockUser, badge_server_id: null, server_tag: null },
       isLoading: false,
-      fetchUser: fetchUserMock,
       updateProfile: updateProfileMock,
     });
   });
@@ -133,40 +128,7 @@ describe('ProfileInfoForm — server tag badge selection (#2477)', () => {
     expect(screen.queryByText('Server Tag Badge')).not.toBeInTheDocument();
   });
 
-  it('reconciles authoritative /users/me once on mount when authenticated and server tags are supported', () => {
-    render(<ProfileInfoForm />);
-    expect(fetchUserMock).toHaveBeenCalledTimes(1);
-
-    // Token rotation must not trigger redundant fetches while the form stays mounted
-    act(() => {
-      useAuthStore.setState({ accessToken: 'rotated-token' });
-    });
-    expect(fetchUserMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('skips mount refresh when server does not advertise serverTagsSupported or unauthenticated', () => {
-    useClientConfigStore.setState({
-      serverCapabilities: {
-        auth: { oauthProviders: [] },
-        features: {},
-      },
-    });
-    const { unmount } = render(<ProfileInfoForm />);
-    expect(fetchUserMock).not.toHaveBeenCalled();
-    unmount();
-
-    useClientConfigStore.setState({
-      serverCapabilities: {
-        auth: { oauthProviders: [] },
-        features: { serverTagsSupported: true },
-      },
-    });
-    useAuthStore.setState({ accessToken: null });
-    render(<ProfileInfoForm />);
-    expect(fetchUserMock).not.toHaveBeenCalled();
-  });
-
-  it('tracks live /users/me badge refreshes while pristine so unrelated saves do not revert remote selections', async () => {
+  it('tracks live WS badge_server_id updates while pristine so unrelated saves do not revert remote selections', async () => {
     render(<ProfileInfoForm />);
 
     // Initially None (no badge)
