@@ -31,6 +31,7 @@ interface LinkPreviewState {
   unlockedKeys: ReadonlySet<string>;
 
   setMode: (mode: LinkPreviewPolicyMode) => void;
+  setStripTrackingParams: (enabled: boolean) => void;
   addAllowDomain: (raw: string) => DomainMutationResult;
   removeAllowDomain: (domain: string) => void;
   addDenyDomain: (raw: string) => DomainMutationResult;
@@ -154,6 +155,13 @@ export const useLinkPreviewStore = wrapStore(
           const current = get().policy;
           if (current.mode === mode && get().hydrated) return;
           commitPolicyMutation(set, get, { ...current, mode });
+        },
+
+        setStripTrackingParams: (enabled) => {
+          const current = get().policy;
+          const currentEnabled = current.stripTrackingParams !== false;
+          if (currentEnabled === enabled && get().hydrated) return;
+          commitPolicyMutation(set, get, { ...current, stripTrackingParams: enabled });
         },
 
         addAllowDomain: (raw) => {
@@ -295,6 +303,7 @@ export const useLinkPreviewStore = wrapStore(
               mode: privacyState.settings.allowEmbeddedContent ? 'allow_all' : 'deny_all',
               allowDomains: [],
               denyDomains: [],
+              stripTrackingParams: true,
             };
             set({ policy: migrated, hydrated: true, error: null });
             void persistEncryptedLocalBackup(migrated, gen);

@@ -48,6 +48,7 @@ describe('stores/ui/linkPreviewStore', () => {
       mode: 'allow_exceptions',
       allowDomains: ['github.com'],
       denyDomains: [],
+      stripTrackingParams: true,
     });
     expect(updateSpy).toHaveBeenCalledWith({ allowEmbeddedContent: true });
 
@@ -111,6 +112,7 @@ describe('stores/ui/linkPreviewStore', () => {
       mode: 'allow_exceptions',
       allowDomains: ['github.com'],
       denyDomains: [],
+      stripTrackingParams: true,
     });
 
     let resolveFetch!: () => void;
@@ -213,5 +215,14 @@ describe('stores/ui/linkPreviewStore', () => {
       denyDomains: [],
     });
     expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+  });
+
+  it('toggles stripTrackingParams cleanly and preserves it across trustDomain', () => {
+    expect(useLinkPreviewStore.getState().policy.stripTrackingParams).toBe(true);
+    useLinkPreviewStore.getState().setStripTrackingParams(false);
+    expect(useLinkPreviewStore.getState().policy.stripTrackingParams).toBe(false);
+    useLinkPreviewStore.getState().trustDomain('www.youtube.com');
+    expect(useLinkPreviewStore.getState().policy.stripTrackingParams).toBe(false);
+    expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual(['youtube.com']);
   });
 });

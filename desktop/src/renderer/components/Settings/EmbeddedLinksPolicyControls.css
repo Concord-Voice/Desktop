@@ -92,3 +92,25 @@
 .embedded-links-domain-remove:hover {
   color: var(--text-primary, #fff);
 }
+
+.embedded-links-tracking-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, #2a2a33);
+  border-radius: 8px;
+  background: var(--bg-secondary, rgba(255, 255, 255, 0.03));
+  cursor: pointer;
+}
+
+.embedded-links-tracking-toggle input[type='checkbox'] {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+
+.embedded-links-tracking-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

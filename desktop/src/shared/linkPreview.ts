@@ -14,12 +14,15 @@ export interface LinkPreviewPolicy {
   readonly mode: LinkPreviewPolicyMode;
   readonly allowDomains: readonly string[];
   readonly denyDomains: readonly string[];
+  /** Strip sharer-identifying query parameters before fetching previews (default true). */
+  readonly stripTrackingParams?: boolean;
 }
 
 export const DEFAULT_LINK_PREVIEW_POLICY: LinkPreviewPolicy = Object.freeze({
   mode: 'deny_all',
   allowDomains: Object.freeze([]),
   denyDomains: Object.freeze([]),
+  stripTrackingParams: true,
 });
 
 export const LINK_PREVIEW_LIMITS = Object.freeze({
@@ -30,8 +33,13 @@ export const LINK_PREVIEW_LIMITS = Object.freeze({
   maxTitleChars: 200,
   maxDescriptionChars: 400,
   maxSiteNameChars: 100,
+  maxAuthorChars: 120,
   maxHtmlBytes: 256 * 1024,
+  maxOembedJsonBytes: 64 * 1024,
   maxThumbnailBytes: 2 * 1024 * 1024,
+  maxDirectImageBytes: 4 * 1024 * 1024,
+  maxDirectAudioBytes: 8 * 1024 * 1024,
+  maxDirectVideoBytes: 12 * 1024 * 1024,
   maxHtmlRedirects: 5,
   maxThumbnailRedirects: 3,
 });
@@ -43,13 +51,60 @@ export interface LinkPreviewFetchRequest {
   readonly trigger: LinkPreviewTrigger;
   /** Required when trigger === 'auto'; used by main to re-check redirect hops and thumbnails. */
   readonly policy?: LinkPreviewPolicy;
+  /** Whether to strip known tracking query parameters before fetching (default true). */
+  readonly stripTrackingParams?: boolean;
 }
 
 export type LinkPreviewThumbnailMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
+export type LinkPreviewMediaMime =
+  | LinkPreviewThumbnailMime
+  | 'audio/mpeg'
+  | 'audio/mp4'
+  | 'audio/ogg'
+  | 'audio/wav'
+  | 'audio/webm'
+  | 'video/mp4'
+  | 'video/webm';
+
 export interface LinkPreviewThumbnail {
   readonly bytes: Uint8Array;
   readonly mimeType: LinkPreviewThumbnailMime;
+}
+
+export interface LinkPreviewMediaAsset {
+  readonly bytes: Uint8Array;
+  readonly mimeType: LinkPreviewMediaMime;
+  readonly kind: 'image' | 'audio' | 'video';
+}
+
+export type LinkPreviewKind = 'link' | 'rich_media' | 'image' | 'audio' | 'video';
+
+export type LinkPreviewProvider = 'youtube' | 'spotify' | 'apple_music' | 'tiktok' | 'instagram';
+
+export type LinkPreviewMediaType =
+  | 'video'
+  | 'short'
+  | 'live'
+  | 'track'
+  | 'album'
+  | 'playlist'
+  | 'episode'
+  | 'show'
+  | 'post'
+  | 'reel'
+  | 'image'
+  | 'audio';
+
+export type LinkPreviewAspectRatio = '16:9' | '9:16' | '1:1' | '4:3';
+
+export interface LinkPreviewMediaMeta {
+  readonly provider?: LinkPreviewProvider;
+  readonly mediaType?: LinkPreviewMediaType;
+  readonly authorName?: string | null;
+  readonly collectionName?: string | null;
+  readonly durationSeconds?: number | null;
+  readonly aspectRatio?: LinkPreviewAspectRatio | null;
 }
 
 export interface LinkPreviewData {
@@ -60,6 +115,9 @@ export interface LinkPreviewData {
   readonly description: string | null;
   readonly siteName: string | null;
   readonly thumbnail: LinkPreviewThumbnail | null;
+  readonly kind?: LinkPreviewKind;
+  readonly mediaMeta?: LinkPreviewMediaMeta;
+  readonly media?: LinkPreviewMediaAsset | null;
 }
 
 export type LinkPreviewErrorReason =
@@ -220,7 +278,58 @@ export function sanitizeLinkPreviewPolicy(raw: unknown): LinkPreviewPolicy {
     mode,
     allowDomains: normalizeDomainList(obj.allowDomains),
     denyDomains: normalizeDomainList(obj.denyDomains),
+    stripTrackingParams:
+      typeof obj.stripTrackingParams === 'boolean' ? obj.stripTrackingParams : true,
   };
+}
+
+const TRACKING_QUERY_PARAMS: ReadonlySet<string> = new Set([
+  'si',
+  'igsh',
+  'igshid',
+  'fbclid',
+  'gclid',
+  'gbraid',
+  'wbraid',
+  'dclid',
+  'msclkid',
+  'mc_eid',
+  'mc_cid',
+  'yclid',
+  'twclid',
+  'ttclid',
+  's_cid',
+  'feature',
+  'pp',
+  '_t',
+  '_r',
+  'is_from_webapp',
+  'sender_device',
+  'sender_web_id',
+  'share_id',
+  'spm',
+  'ref_src',
+  'ref_url',
+]);
+
+export function stripUrlTrackingParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const keysToDelete: string[] = [];
+    for (const key of parsed.searchParams.keys()) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lower)) {
+        keysToDelete.push(key);
+      }
+    }
+    if (keysToDelete.length === 0) return rawUrl;
+    for (const key of keysToDelete) {
+      parsed.searchParams.delete(key);
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 export function domainMatchesRule(hostname: string, rule: string): boolean {
@@ -286,6 +395,9 @@ export function applyTrustDomainToPolicy(
           mode: 'allow_exceptions',
           allowDomains: normalizeDomainList([...policy.allowDomains, domain]),
           denyDomains: policy.denyDomains,
+          ...(policy.stripTrackingParams !== undefined
+            ? { stripTrackingParams: policy.stripTrackingParams }
+            : {}),
         },
       };
     }
