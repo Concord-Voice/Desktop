@@ -1,4 +1,5 @@
 import type { ExpirationPolicy } from '../services/messaging/expirationPolicyApi';
+import type { ServerTag } from './server';
 
 export const MESSAGE_STORAGE_CAPACITY_ERROR = 'The server has reached its message storage limit.';
 
@@ -97,6 +98,7 @@ export interface MessageWithUser extends Message {
   username: string;
   display_name?: string;
   avatar_url?: string;
+  server_tag?: ServerTag | null;
   reactions?: ReactionSummary[];
   replied_to?: RepliedToMessage;
 }

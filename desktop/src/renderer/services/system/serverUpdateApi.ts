@@ -9,7 +9,8 @@
  */
 import { z } from 'zod';
 import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
-import type { ServerWithRole } from '../../types/server';
+import type { ServerTag, ServerWithRole } from '../../types/server';
+import { ServerTagSchema } from '../../types/ws-events';
 import { FIRST_SEND_SESSION_CHANGED } from './dangerousActionRequest';
 import {
   apiFetchInContext,
@@ -20,12 +21,13 @@ import {
 import { serverErrorText } from './stepUpRouteAdapters';
 import { stepUpSeed } from './stepUpSeed';
 
-/** The save body. An image key is present only when that image changed; `null` removes it. */
+/** The save body. Optional keys are present only when changed; `null` clears them. */
 export interface ServerUpdateBody {
   name: string;
   icon_url?: string | null;
   banner_url?: string | null;
   allow_embedded_content?: boolean;
+  server_tag?: ServerTag | null;
 }
 
 /** An image as `useImageUpload` holds it. */
@@ -34,22 +36,52 @@ interface ImageField {
   imageUrl: string | null;
 }
 
+/** Server tag draft state. `dirty` MUST stay false until the user explicitly edits
+ *  or clicks Remove tag so saving a renamed downgraded server omits `server_tag` (#2477). */
+export interface ServerTagFormState {
+  dirty: boolean;
+  value: ServerTag | null;
+}
+
 /** What the General form currently says. */
 export interface ServerUpdateForm {
   name: string;
   icon: ImageField;
   banner: ImageField;
   allowEmbeddedContent: boolean;
+  serverTag?: ServerTagFormState;
 }
 
 type ServerBefore = Pick<
   ServerWithRole,
-  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content'
+  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content' | 'server_tag'
 >;
 
 function changedImage(field: ImageField, current: string | undefined): string | null | undefined {
   if (field.removed) return null;
   return field.imageUrl && field.imageUrl !== current ? field.imageUrl : undefined;
+}
+
+function sameServerTag(a: ServerTag, b: ServerTag | null | undefined): boolean {
+  if (!b) return false;
+  return (
+    a.text.normalize('NFC') === b.text.normalize('NFC') && a.icon === b.icon && a.color === b.color
+  );
+}
+
+function changedServerTag(
+  field: ServerTagFormState | undefined,
+  current: ServerTag | null | undefined
+): ServerTag | null | undefined {
+  if (!field?.dirty) return undefined;
+  if (field.value === null) return null;
+  if (!current && field.value.text.length === 0) return undefined;
+  const normalized: ServerTag = {
+    text: field.value.text.normalize('NFC'),
+    icon: field.value.icon,
+    color: field.value.color,
+  };
+  return sameServerTag(normalized, current) ? undefined : normalized;
 }
 
 /** The body that would save `form` over `server`: the name, and only what differs. */
@@ -65,6 +97,8 @@ export function buildServerUpdateBody(
   if (form.allowEmbeddedContent !== server.allow_embedded_content) {
     body.allow_embedded_content = form.allowEmbeddedContent;
   }
+  const serverTag = changedServerTag(form.serverTag, server.server_tag);
+  if (serverTag !== undefined) body.server_tag = serverTag;
   return body;
 }
 
@@ -75,14 +109,15 @@ export function hasUnsavedChanges(server: ServerBefore, form: ServerUpdateForm):
     body.name !== server.name ||
     body.icon_url !== undefined ||
     body.banner_url !== undefined ||
-    body.allow_embedded_content !== undefined
+    body.allow_embedded_content !== undefined ||
+    body.server_tag !== undefined
   );
 }
 
 /** What the page keeps of the saved server. A removed image is absent, as the route omits it. */
 export type UpdatedServer = Pick<
   ServerWithRole,
-  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content' | 'updated_at'
+  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content' | 'server_tag' | 'updated_at'
 >;
 
 const savedServerSchema = z.object({
@@ -91,6 +126,7 @@ const savedServerSchema = z.object({
     icon_url: z.string().nullish(),
     banner_url: z.string().nullish(),
     allow_embedded_content: z.boolean(),
+    server_tag: ServerTagSchema.nullish(),
     updated_at: z.string(),
   }),
 });
@@ -104,6 +140,7 @@ function savedServerOf(body: unknown): UpdatedServer | null {
     icon_url: server.icon_url ?? undefined,
     banner_url: server.banner_url ?? undefined,
     allow_embedded_content: server.allow_embedded_content,
+    ...(server.server_tag !== undefined ? { server_tag: server.server_tag } : {}),
     updated_at: server.updated_at,
   };
 }

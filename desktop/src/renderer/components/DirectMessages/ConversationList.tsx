@@ -23,6 +23,7 @@ import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useFriendStore, type Friend } from '../../stores/chat/friendStore';
+import ServerTagBadge from '../common/ServerTagBadge';
 import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../../services/e2ee/e2eeErrors';
@@ -700,7 +701,15 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
 
       <div className="conversation-content">
         <div className="conversation-top-row">
-          <span className="conversation-name">{name}</span>
+          <span className="conversation-name">
+            {name}
+            {!conv.isGroup && !conv.isPersonal && other?.serverTag ? (
+              <>
+                {' '}
+                <ServerTagBadge tag={other.serverTag} size="sm" />
+              </>
+            ) : null}
+          </span>
           <span className="conversation-time">{getRelativeTime(lastTime)}</span>
         </div>
         <div className="conversation-bottom-row">

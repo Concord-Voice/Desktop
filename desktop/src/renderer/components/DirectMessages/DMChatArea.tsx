@@ -23,6 +23,7 @@ import { getPins } from '../../services/messaging/pinService';
 import MessageInput from '../Chat/MessageInput';
 import TypingIndicator from '../Chat/TypingIndicator';
 import JumpNotice from '../Chat/JumpNotice';
+import ServerTagBadge from '../common/ServerTagBadge';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
@@ -643,7 +644,21 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
             </span>
           </div>
           <div style={{ flex: 1 }}>
-            <div className="dm-chat-header-name">{threadName}</div>
+            <div className="dm-chat-header-name">
+              {threadName}
+              {(() => {
+                const otherTag =
+                  activeConv && !activeConv.isGroup && !activeConv.isPersonal
+                    ? activeConv.participants.find((p) => p.userId !== currentUserId)?.serverTag
+                    : null;
+                return otherTag ? (
+                  <>
+                    {' '}
+                    <ServerTagBadge tag={otherTag} size="sm" />
+                  </>
+                ) : null;
+              })()}
+            </div>
             <div className="dm-chat-header-status">
               {(() => {
                 if (activeConv?.isPersonal) return 'Your personal notes';

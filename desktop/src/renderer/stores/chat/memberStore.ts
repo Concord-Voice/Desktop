@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
-import type { MemberRoleInfo } from '../../types/server';
+import type { MemberRoleInfo, ServerTag } from '../../types/server';
 
 export type PresenceStatus = 'online' | 'offline' | 'dnd' | 'invisible';
 
@@ -14,6 +14,7 @@ export interface ServerMember {
   avatar_url?: string;
   header_image_url?: string;
   color_scheme?: string;
+  server_tag?: ServerTag | null;
   role: 'owner' | 'admin' | 'member';
   joined_at: string;
   last_seen?: number;
@@ -42,7 +43,12 @@ interface MemberState {
     updates: Partial<
       Pick<
         ServerMember,
-        'username' | 'display_name' | 'avatar_url' | 'header_image_url' | 'color_scheme'
+        | 'username'
+        | 'display_name'
+        | 'avatar_url'
+        | 'header_image_url'
+        | 'color_scheme'
+        | 'server_tag'
       >
     >
   ) => void;

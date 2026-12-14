@@ -11,6 +11,7 @@ import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
 import type { CallEventPayload } from '../../types/chat';
+import type { ServerTag } from '../../types/server';
 import {
   hasMalformedExpirationPolicyListRow,
   mergeExpirationPolicy,
@@ -95,6 +96,7 @@ export interface DMParticipant {
   displayName?: string;
   avatarUrl?: string;
   colorScheme?: string;
+  serverTag?: ServerTag | null;
   status?: string;
   role?: 'admin' | 'member';
 }
@@ -1215,6 +1217,7 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
         displayName: p.display_name as string | undefined,
         avatarUrl: p.avatar_url as string | undefined,
         colorScheme: p.color_scheme as string | undefined,
+        serverTag: (p.server_tag as ServerTag | null | undefined) ?? undefined,
         status: p.status as string | undefined,
         role: p.role === 'admin' || p.role === 'member' ? p.role : undefined,
       }))

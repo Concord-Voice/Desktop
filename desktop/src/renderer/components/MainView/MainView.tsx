@@ -8,6 +8,7 @@ import MfaRestrictedNotice from '../Servers/MfaRestrictedNotice';
 import MainViewModals from './MainViewModals';
 import MainViewContextMenus from './MainViewContextMenus';
 import ServerE2eeIndicator from './ServerE2eeIndicator';
+import ServerTagBadge from '../common/ServerTagBadge';
 import ConnectionStatus from '../ConnectionStatus/ConnectionStatus';
 import { ChatView } from '../Chat';
 import VoiceView from '../Voice/VoiceView';
@@ -315,6 +316,9 @@ const MainView: React.FC = () => {
           <h3 ref={serverNameRef} tabIndex={-1}>
             {activeServer ? activeServer.name : 'Channels'}
           </h3>
+        )}
+        {!compact && activeServer?.server_tag && (
+          <ServerTagBadge tag={activeServer.server_tag} size="sm" />
         )}
         {activeServer && <ServerE2eeIndicator />}
       </div>

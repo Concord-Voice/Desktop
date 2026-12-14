@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import type { MessageWithStatus } from '../../types/chat';
+import type { ServerTag } from '../../types/server';
 import { applyEmbedSuppressionRatchet } from '../../utils/messaging/messageSanitizer';
 
 export interface EditingMessage {
@@ -55,7 +56,12 @@ interface ChatState {
   // User profile updates across all messages
   updateUserInMessages: (
     userId: string,
-    updates: { username?: string; display_name?: string | null; avatar_url?: string | null }
+    updates: {
+      username?: string;
+      display_name?: string | null;
+      avatar_url?: string | null;
+      server_tag?: ServerTag | null;
+    }
   ) => void;
 
   // Typing indicators
@@ -248,6 +254,9 @@ export const useChatStore = wrapStore(
                   }),
                   ...(updates.avatar_url !== undefined && {
                     avatar_url: updates.avatar_url || undefined,
+                  }),
+                  ...(updates.server_tag !== undefined && {
+                    server_tag: updates.server_tag,
                   }),
                 };
               });

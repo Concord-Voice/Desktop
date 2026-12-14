@@ -39,7 +39,8 @@ export function sendDMMessage(
   const wsService = getWebSocketService();
   const messageQueue = getMessageQueue();
   const { addMessage, updateMessageStatus } = useChatStore.getState();
-  const userId = useUserStore.getState().user?.id;
+  const currentUser = useUserStore.getState().user;
+  const userId = currentUser?.id;
 
   const { avatarUrl, displayName, mentionMeta, replyToId, attachmentIds, attachments, gifSlug } =
     opts ?? {};
@@ -79,6 +80,7 @@ export function sendDMMessage(
     username,
     display_name: displayName,
     avatar_url: avatarUrl,
+    server_tag: currentUser?.server_tag ?? undefined,
     content,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),

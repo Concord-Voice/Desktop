@@ -2,7 +2,9 @@ import React, { use, useEffect, useId, useRef, useState, useLayoutEffect } from 
 import { createPortal } from 'react-dom';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
+import ServerTagBadge from '../common/ServerTagBadge';
 import type { PresenceStatus } from '../../stores/chat/memberStore';
+import type { ServerTag } from '../../types/server';
 import { useRichPresenceStore } from '../../stores/ui/richPresenceStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
@@ -23,6 +25,7 @@ export interface ProfileCardMember {
   avatar_url?: string;
   header_image_url?: string;
   color_scheme?: string;
+  server_tag?: ServerTag | null;
   role?: 'owner' | 'admin' | 'member';
   joined_at?: string;
 }
@@ -215,7 +218,15 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
       </div>
 
       <div className="member-profile-body">
-        <div className="member-profile-name">{member.display_name || member.username}</div>
+        <div className="member-profile-name">
+          {member.display_name || member.username}
+          {member.server_tag ? (
+            <>
+              {' '}
+              <ServerTagBadge tag={member.server_tag} size="sm" />
+            </>
+          ) : null}
+        </div>
         <div className="member-profile-username">@{member.username}</div>
 
         <div className="member-profile-separator" />
