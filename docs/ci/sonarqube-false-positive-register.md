@@ -1,6 +1,6 @@
 # SonarQube False Positive Register
 
-> **Split from the Concord-Voice-Alpha register at the repo split (Alpha @771eb3c).** The Legacy section keeps the 21 entries that concern code now in this repo, as decided in Alpha. New decisions for this repo go under Post-migration.
+> **Split from the pre-split repository's register at the repo split (@771eb3c).** The Legacy section keeps the 21 entries that concern code now in this repo, as decided before the split. New decisions for this repo go under Post-migration.
 
 | Field          | Value      |
 |----------------|------------|
@@ -17,7 +17,7 @@ The register exists because the `mcp__sonarqube__change_sonar_issue_status` tool
 > detection is re-homing from SonarQube's security sensors to per-tool GitHub
 > Code Scanning (CodeQL #1424, Semgrep #1426 — categories `semgrep-custom` /
 > `semgrep-community`). This is an architecture change recorded per
-> ADR-0017 (kept in Concord-Voice-Alpha) §Consequences — NOT a rule
+> ADR-0017 (not in this repository) §Consequences — NOT a rule
 > suppression on AI-authored code. SonarQube retains coverage + new-code
 > quality + AI-Code-Assurance (#1430 narrows its scope).
 >
@@ -25,7 +25,7 @@ The register exists because the `mcp__sonarqube__change_sonar_issue_status` tool
 > `injection`-tagged VULNERABILITY (taint) rules in project-assigned custom
 > quality profiles — the Sonar-staff-documented mechanism for skipping the
 > security sensors (no scanner property exists). The profiles are
-> org-level, so they are managed from Concord-Voice-Alpha
+> org-level, so they are managed outside this repository
 > (`scripts/sonar/narrow-security-profiles.sh`), not from this repo. This is the recorded ADR-0017 architecture change, NOT
 > rule suppression on AI code: hotspot rules, DBD sensors, and all
 > maintainability/reliability rules stay active. Quality Gate thresholds are
@@ -69,7 +69,7 @@ across a few hundred PRs rather than audited as a batch. Treat the pre-2026-04-1
 markings as resolved by that incremental work — this register simply does not carry
 their reasoning.
 
-## Legacy (Concord-Voice-Alpha, before the repo split)
+## Legacy (before the repo split)
 
 ### Section 1 — Rule-Calibration Notes
 
@@ -462,8 +462,8 @@ the #1381 timeout and a duplicate SAST signal that ADR-0017 deliberately re-home
 to CodeQL + Semgrep.
 
 The drift-guard (`scripts/sonar/check-narrowed-profile.sh`) and the restore
-op (`scripts/sonar/narrow-security-profiles.sh --apply`) live in
-Concord-Voice-Alpha, which manages the shared org profiles. This repo's CI has
+op (`scripts/sonar/narrow-security-profiles.sh --apply`) live outside
+this repository, with the shared org profiles. This repo's CI has
 no drift-guard job.
 
 ## Schema Rules
