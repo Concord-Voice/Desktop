@@ -42,6 +42,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Fixed
 
+- **Voice:** Screen-share quality options and capture limits in Settings, the screen-share picker, and active voice sessions now compose the active server's Mach video floor (`1080p/60` on Mach 1, `1440p/60` on Mach 2, `4K/60` on Mach 3 and self-hosted) with personal stream limits while keeping camera limits personal-only (Desktop [#54](https://github.com/Concord-Voice/Desktop/issues/54)).
 - **Security:** Signed macOS builds can use Touch ID for platform authenticator enrollment. Desktop checks availability before asking for your password and offers another method when the built-in authenticator is unavailable.
 - **Voice:** Participant details refresh from the channel roster when a legacy joined event omits its connection state.
 - **Voice:** Group DM mute and deafen events now apply moderation flags without resetting soft-disconnected participants to connected or clearing their disconnect timestamps.

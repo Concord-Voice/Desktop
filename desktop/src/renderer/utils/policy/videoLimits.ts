@@ -1,4 +1,5 @@
 import { type Entitlement, FREE_ENTITLEMENT } from '../../stores/auth/subscriptionStore';
+import type { ServerVideoFloor } from './serverEntitlements';
 
 /**
  * Per-axis video ceiling used for client-side settings gating (#1602). A negative
@@ -31,7 +32,7 @@ function normalizeCeiling(value: number): number {
  * lift the personal pixel-rate cap alongside height/fps so the floor is not
  * silently rejected by the tiered `maxFpsForResolution` clamp.
  */
-function floorPixelRate(floor: { height: number; fps: number }): number {
+function floorPixelRate(floor: ServerVideoFloor): number {
   const width = Math.round((floor.height * 16) / 9);
   return width * floor.height * floor.fps;
 }
@@ -41,10 +42,10 @@ function floorPixelRate(floor: { height: number; fps: number }): number {
  * Pure, store-free, unit-testable.
  *
  * - The CAMERA axis is personal-tier only (never server-lifted).
- * - The SCREEN-SHARE (stream) axis may be lifted by the server floor
- *   (`max(personal, ServerVideoFloor)`, #1522). When `serverVideoFloor` is not
- *   surfaced client-side, the stream axis is the personal ceiling only — the
- *   media-plane enforces the actual floor regardless (this is display-only UX).
+ * - The SCREEN-SHARE (stream) axis may be lifted by the active server's Mach video
+ *   floor (`max(personal, ServerVideoFloor)`, Desktop #54). When no server context
+ *   or floor applies (Groundspeed, DM call, unknown/absent tier), the stream axis
+ *   is the personal ceiling only.
  */
 export function videoLimitsFromEntitlement(
   ent: Pick<
@@ -57,7 +58,7 @@ export function videoLimitsFromEntitlement(
     | 'cameraMaxFps'
     | 'cameraMaxBitrate'
   >,
-  serverVideoFloor?: { height: number; fps: number }
+  serverVideoFloor?: ServerVideoFloor
 ): VideoLimits {
   const streamHeight = normalizeCeiling(ent.streamMaxHeight);
   const streamFps = normalizeCeiling(ent.streamMaxFps);
@@ -305,23 +306,28 @@ export function resolveSessionCameraCap(input: {
   );
 }
 
-export function effectiveStreamAxis(sub: SubscriptionSnapshot): VideoAxisLimit {
+export function effectiveStreamAxis(
+  sub: SubscriptionSnapshot,
+  serverVideoFloor?: ServerVideoFloor
+): VideoAxisLimit {
   return shouldEnforceForSubscription(sub)
-    ? videoLimitsFromEntitlement(sub.entitlement).stream
+    ? videoLimitsFromEntitlement(sub.entitlement, serverVideoFloor).stream
     : NATIVE_STREAM_AXIS;
 }
 
 /**
- * Produce-boundary screen clamp (#2163). NON-PERSISTENT (shapes one capture), so it can
- * enforce more aggressively than useLaunchReset's persistent clamp without #1301 data-loss
- * risk. Delegates the authoritative-vs-fail-open decision to `effectiveStreamAxis` so it
- * stays in lockstep with the picker + Settings display seams. Pure.
+ * Produce-boundary screen clamp (#2163, Desktop #54). NON-PERSISTENT (shapes one
+ * capture), so it can enforce more aggressively than useLaunchReset's persistent
+ * clamp without #1301 data-loss risk. Delegates the authoritative-vs-fail-open
+ * decision and optional Mach server video-floor composition to
+ * `effectiveStreamAxis` so it stays in lockstep with the picker + Settings seams.
  */
 export function clampScreenForSubscription(
   width: number,
   height: number,
   fps: number,
-  sub: SubscriptionSnapshot
+  sub: SubscriptionSnapshot,
+  serverVideoFloor?: ServerVideoFloor
 ): { width: number; height: number; fps: number } {
-  return clampScreenCapture(width, height, fps, effectiveStreamAxis(sub));
+  return clampScreenCapture(width, height, fps, effectiveStreamAxis(sub, serverVideoFloor));
 }

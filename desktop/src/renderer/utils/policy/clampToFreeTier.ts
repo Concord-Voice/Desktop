@@ -104,6 +104,8 @@ export function clampToFreeTier(
   entitlement: Entitlement
 ): { settings: ClampableSettings; changed: boolean } {
   const next: ClampableSettings = { ...settings };
+  // Launch-reset clamps persisted account-wide downgrade defaults, so it is
+  // intentionally personal-axis only (never lifted by a transient server's Mach floor).
   const limits = videoLimitsFromEntitlement(entitlement);
   let changed = false;
 

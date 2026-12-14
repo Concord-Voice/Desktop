@@ -4,6 +4,8 @@ import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStor
 import { useSubscriptionStore, FREE_ENTITLEMENT } from '@/renderer/stores/auth/subscriptionStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
+import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { mockServer } from '../../../mocks/fixtures';
 
 vi.mock('@/renderer/components/Voice/ScreenSharePicker.css', () => ({}));
 
@@ -1458,6 +1460,104 @@ describe('ScreenSharePicker', () => {
       await waitFor(() => expect(listTargets).toHaveBeenCalledTimes(2));
       const select = screen.getByLabelText('Audio app to share') as HTMLSelectElement;
       expect(Array.from(select.options).some((o) => o.value === 'tok-mpv')).toBe(true);
+    });
+  });
+
+  describe('Mach server video floor composition (Desktop #54)', () => {
+    it('free user on Mach 1 voice server admits 1080p60 unmarked and sends frameRate: 60', async () => {
+      useSubscriptionStore.setState({
+        hydrated: true,
+        degraded: false,
+        entitlement: FREE_ENTITLEMENT,
+      });
+      useServerStore.setState({
+        servers: [{ ...mockServer, id: 'srv-mach1', server_tier: 'mach1' }],
+        activeServerId: 'srv-mach1',
+      });
+      useVoiceStore.setState({ activeServerId: 'srv-mach1' });
+      useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: 60 });
+      (globalThis as Record<string, unknown>).electron = {
+        getDesktopSources: vi.fn().mockResolvedValue(mockSources),
+        getDisplayInfo: vi.fn().mockResolvedValue([{ width: 1920, height: 1080 }]),
+      };
+
+      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+
+      const fpsSelect = screen.getByTestId('screen-framerate') as HTMLSelectElement;
+      const opt60 = Array.from(fpsSelect.options).find((o) => o.value === '60');
+      expect(opt60?.textContent).toBe('60 FPS');
+      expect(fpsSelect.value).toBe('60');
+
+      fireEvent.click(screen.getByText('Entire Screen'));
+      fireEvent.click(screen.getByText('Share'));
+      expect(mockOnSelect).toHaveBeenCalledWith(
+        'screen:0',
+        expect.objectContaining({ resolution: '1080p', frameRate: 60 })
+      );
+    });
+
+    it('free user on 4K display in Mach 2 server clamps Source Native to 1440p60 with 1440p option listed', async () => {
+      useSubscriptionStore.setState({
+        hydrated: true,
+        degraded: false,
+        entitlement: FREE_ENTITLEMENT,
+      });
+      useServerStore.setState({
+        servers: [{ ...mockServer, id: 'srv-mach2', server_tier: 'mach2' }],
+        activeServerId: 'srv-mach2',
+      });
+      useVoiceStore.setState({ activeServerId: 'srv-mach2' });
+      useVideoSettingsStore.setState({ screenResolution: 'source', screenFrameRate: 60 });
+      (globalThis as Record<string, unknown>).electron = {
+        getDesktopSources: vi.fn().mockResolvedValue(mockSources),
+        getDisplayInfo: vi.fn().mockResolvedValue([{ width: 3840, height: 2160 }]),
+      };
+
+      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+
+      const resSelect = screen.getByTestId('screen-resolution') as HTMLSelectElement;
+      await waitFor(() => expect(resSelect.value).toBe('1440p'));
+      expect(Array.from(resSelect.options).some((o) => o.value === '1440p')).toBe(true);
+      const sourceOpt = Array.from(resSelect.options).find((o) => o.value === 'source');
+      expect(sourceOpt?.disabled).toBe(true);
+
+      const fpsSelect = screen.getByTestId('screen-framerate') as HTMLSelectElement;
+      expect(fpsSelect.value).toBe('60');
+
+      fireEvent.click(screen.getByText('Entire Screen'));
+      fireEvent.click(screen.getByText('Share'));
+      expect(mockOnSelect).toHaveBeenCalledWith(
+        'screen:0',
+        expect.objectContaining({ resolution: '1440p', frameRate: 60 })
+      );
+    });
+
+    it('DM call (voice activeServerId null) stays personal-only even when viewing a Mach 3 server', async () => {
+      useSubscriptionStore.setState({
+        hydrated: true,
+        degraded: false,
+        entitlement: FREE_ENTITLEMENT,
+      });
+      useServerStore.setState({
+        servers: [{ ...mockServer, id: 'srv-mach3', server_tier: 'mach3' }],
+        activeServerId: 'srv-mach3',
+      });
+      useVoiceStore.setState({ activeServerId: null });
+      useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: 60 });
+      (globalThis as Record<string, unknown>).electron = {
+        getDesktopSources: vi.fn().mockResolvedValue(mockSources),
+        getDisplayInfo: vi.fn().mockResolvedValue([{ width: 1920, height: 1080 }]),
+      };
+
+      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+
+      const fpsSelect = screen.getByTestId('screen-framerate') as HTMLSelectElement;
+      const opt60 = Array.from(fpsSelect.options).find((o) => o.value === '60');
+      expect(opt60?.textContent).toContain('Premium');
+      expect(fpsSelect.value).toBe('30');
     });
   });
 });

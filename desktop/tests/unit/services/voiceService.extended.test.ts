@@ -318,6 +318,8 @@ function createMockMediaStream(tracks?: Array<{ kind: string; id?: string }>) {
 const { voiceService } = await import('@/renderer/services/voice/voiceService');
 
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
+import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { mockServer } from '../../mocks/fixtures';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useAudioSettingsStore } from '@/renderer/stores/audio/audioSettingsStore';
@@ -2047,6 +2049,104 @@ describe('VoiceService Extended', () => {
         height: 2160,
         fps: 60,
       });
+    });
+
+    it('clampScreenToEntitlement composes active voice server Mach 1/2 floor for a free user and keeps DM calls personal-only (Desktop #54)', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
+      useServerStore.setState({
+        servers: [
+          { ...mockServer, id: 'srv-m1', server_tier: 'mach1' },
+          { ...mockServer, id: 'srv-m2', server_tier: 'mach2' },
+          { ...mockServer, id: 'srv-m3', server_tier: 'mach3' },
+        ],
+        activeServerId: 'srv-m3',
+      });
+
+      // Mach 1 server voice call: 1080p60 admitted; 4K/60 clamped to 1080p60
+      useVoiceStore.setState({ activeServerId: 'srv-m1' });
+      expect(svc.clampScreenToEntitlement(1920, 1080, 60)).toEqual({
+        width: 1920,
+        height: 1080,
+        fps: 60,
+      });
+      expect(svc.clampScreenToEntitlement(3840, 2160, 60)).toEqual({
+        width: 1920,
+        height: 1080,
+        fps: 60,
+      });
+
+      // Mach 2 server voice call: 4K/60 clamped to 1440p60
+      useVoiceStore.setState({ activeServerId: 'srv-m2' });
+      expect(svc.clampScreenToEntitlement(3840, 2160, 60)).toEqual({
+        width: 2560,
+        height: 1440,
+        fps: 60,
+      });
+
+      // DM call (voice activeServerId null): ignores viewed Mach 3 server, clamps to 1080p30
+      useVoiceStore.setState({ activeServerId: null });
+      expect(svc.clampScreenToEntitlement(3840, 2160, 60)).toEqual({
+        width: 1920,
+        height: 1080,
+        fps: 30,
+      });
+    });
+
+    it('produceScreen captures at 1080p60 for a free user on a Mach 1 server (Desktop #54)', async () => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
+      useServerStore.setState({
+        servers: [{ ...mockServer, id: 'srv-m1', server_tier: 'mach1' }],
+        activeServerId: 'srv-m1',
+      });
+      useVoiceStore.setState({ activeServerId: 'srv-m1' });
+
+      const mockTrack = {
+        contentHint: '',
+        readyState: 'live',
+        stop: vi.fn(),
+        getSettings: vi.fn().mockReturnValue({ width: 1920, height: 1080, frameRate: 60 }),
+      };
+      const captureSpy = vi.spyOn(svc, 'captureScreen').mockResolvedValue({
+        stream: {
+          getVideoTracks: () => [mockTrack],
+          getTracks: () => [mockTrack],
+          getAudioTracks: () => [],
+        },
+        audio: { kind: 'off' },
+      });
+      const fakeTransport = {
+        produce: vi.fn().mockResolvedValue({
+          id: 'screen-prod-mach1',
+          kind: 'video',
+          track: mockTrack,
+          closed: false,
+          close: vi.fn(),
+          on: vi.fn(),
+          rtpSender: null,
+        }),
+      };
+      svc.sendTransport = fakeTransport;
+
+      await voiceService.produceScreen('screen:0', {
+        resolution: '1080p',
+        frameRate: 60,
+        contentType: 'motion',
+        streamAudio: false,
+      });
+
+      expect(captureSpy).toHaveBeenCalledWith(
+        'screen:0',
+        { w: 1920, h: 1080 },
+        60,
+        false,
+        expect.any(Function),
+        true
+      );
+      captureSpy.mockRestore();
     });
 
     // The audio intent `produceScreen` computes and hands to `captureScreen` needs its
