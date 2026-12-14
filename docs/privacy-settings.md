@@ -1,7 +1,7 @@
 # Privacy Settings
 
 Settings ▸ Privacy ▸ Privacy Controls manages who can reach you, search
-visibility, embedded content, and GIF privacy. This page explains the
+visibility, Embedded Links, and GIF privacy. This page explains the
 friend-request controls, including the parts that are not obvious from the
 interface.
 
@@ -60,6 +60,19 @@ under **Third-Party Services ▸ Trademarks and Video Codecs**. GIF privacy cont
 **Contributor License Agreement** (`docs/legal/contributor-license-agreement.md`)
 and the **Add-on and Integration Permission** (`ADD-ON-PERMISSION.md`), shown in
 full like the documents above.
+
+## Embedded Links
+
+Settings ▸ Privacy ▸ Privacy Controls ▸ **Embedded Links** controls automatic previews for external HTTPS links in messages with four modes:
+
+- **Deny All (Default):** No external link previews load automatically.
+- **Allow Exceptions:** Blocks previews by default, except for domains on your trusted allowlist (matching subdomains).
+- **Deny Exceptions:** Auto-previews external links by default, except for domains on your denylist.
+- **Allow All:** Auto-previews all public HTTPS links in messages.
+
+For any link blocked by your current policy, the message shows a **Preview link** button to load a single preview on demand, plus **Trust all links from [domain]** (hidden in **Allow All**) — which switches **Deny All** to **Allow Exceptions** with that domain, adds it to your allowlist in **Allow Exceptions**, or removes matching rules from your denylist in **Deny Exceptions**.
+
+**Direct-device fetching & privacy:** Link previews are fetched **directly from your device** — never through a Concord Voice proxy — so Concord servers never learn which URLs appear in your end-to-end encrypted messages. Because your device connects directly, any website you preview sees your IP address (unlike KLIPY GIFs, which are proxied through Concord servers). Your domain lists are encrypted and synced with your account preferences, never stored in plaintext on Concord servers. Server admins and moderators with Manage All Messages can still suppress embeds on individual messages regardless of your local setting.
 
 **Audio & Video ▸ Advanced ▸ Codec & Hardware** lists each graphics adapter by
 vendor name and model, read from this device only. Concord does not send this

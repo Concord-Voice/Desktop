@@ -11,6 +11,7 @@
 
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
+import type { LinkPreviewPolicy } from '../../../shared/linkPreview';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
@@ -52,12 +53,16 @@ export interface PreferencesSyncDeps {
   getLayout: () => LayoutPersistedState;
   setLayout: (patch: Partial<LayoutPersistedState>) => void;
   applySidebarPreferences: (profiles: SidebarProfiles, decoupled: boolean) => void;
+  getLinkPreviewPolicy?: () => LinkPreviewPolicy;
+  setLinkPreviewPolicy?: (raw: unknown) => void;
+  onRemoteLinkPreviewsAbsent?: () => void | Promise<void>;
 }
 
 interface PreferencesBlob {
   v: 1;
   settings: AppearanceSettings;
   layout: LayoutPersistedState;
+  linkPreviews?: LinkPreviewPolicy;
 }
 
 interface PreferencesResponse {
@@ -123,7 +128,13 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 }
 
-/** Diff and apply remote layout preferences to the local layout store. */
+function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
+  applyRemoteAppearance(blob.settings, deps);
+  applyRemoteLayout(blob.layout, deps);
+  if (blob.linkPreviews !== undefined) {
+    deps.setLinkPreviewPolicy?.(blob.linkPreviews);
+  }
+}
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
   const patch: Record<string, unknown> = {};
@@ -222,44 +233,54 @@ class PreferencesSyncService {
       const data = (await res.json()) as PreferencesResponse;
       if (!isCurrent()) return;
 
-      if (!data.preferences) {
-        // First login — push local state as bootstrap
-        console.debug('[PrefsSync] No server preferences, pushing local state');
-        await this.pushPreferences(guard, generation);
-        return;
-      }
-
-      const blob = await this.decryptRemotePreferences(
-        data.preferences.encrypted_data,
-        guard,
-        generation
-      );
-      if (blob === null) return;
-
-      if (blob.v !== 1) {
-        console.warn('[PrefsSync] Unknown preferences version:', blob.v);
-        return;
-      }
-      if (!isCurrent()) return;
-
-      // Apply remote preferences to stores with echo guard.
-      // Batch all updates into single setState calls to avoid cascading re-renders.
-      this.isApplyingRemote = true;
-      try {
-        applyRemoteAppearance(blob.settings, deps);
-        applyRemoteLayout(blob.layout, deps);
-      } finally {
-        // Clear after microtask so synchronous subscription callbacks see the flag
-        setTimeout(() => {
-          this.isApplyingRemote = false;
-        }, 0);
-      }
-
-      console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
+      await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
     } catch (err) {
       if (!isCurrent()) return;
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
     }
+  }
+
+  private async applyFetchedPreferencesResponse(
+    data: PreferencesResponse,
+    deps: PreferencesSyncDeps,
+    guard: HydrationLifecycleGuard | undefined,
+    generation: number,
+    isCurrent: () => boolean
+  ): Promise<void> {
+    if (!data.preferences) {
+      await deps.onRemoteLinkPreviewsAbsent?.();
+      if (!isCurrent()) return;
+      console.debug('[PrefsSync] No server preferences, pushing local state');
+      await this.pushPreferences(guard, generation);
+      return;
+    }
+
+    const blob = await this.decryptRemotePreferences(
+      data.preferences.encrypted_data,
+      guard,
+      generation
+    );
+    if (blob?.v !== 1) {
+      if (blob !== null) console.warn('[PrefsSync] Unknown preferences version:', blob.v);
+      return;
+    }
+    if (!isCurrent()) return;
+
+    this.isApplyingRemote = true;
+    try {
+      applyRemoteBlob(blob, deps);
+    } finally {
+      setTimeout(() => {
+        this.isApplyingRemote = false;
+      }, 0);
+    }
+
+    if (blob.linkPreviews === undefined) {
+      await deps.onRemoteLinkPreviewsAbsent?.();
+      if (!isCurrent()) return;
+    }
+
+    console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
   }
 
   private handleFetchFailure(
@@ -364,6 +385,37 @@ class PreferencesSyncService {
       .catch(() => {
         /* module already loaded — should not fail */
       });
+
+    import('../../stores/ui/linkPreviewStore')
+      .then(({ useLinkPreviewStore }) => {
+        if (gen !== this.watchGeneration) return;
+        const unsubLinkPreview = useLinkPreviewStore.subscribe(
+          (state) => state.policy,
+          () => this.schedulePush(),
+          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+        );
+        this.unsubscribers.push(unsubLinkPreview);
+      })
+      .catch(() => {
+        /* module already loaded — should not fail */
+      });
+  }
+
+  /**
+   * Immediately flush any pending or newly-mutated preferences push
+   * (used by explicit link-preview policy/domain edits).
+   */
+  flushPush(): void {
+    if (this.isApplyingRemote || this.deps === null) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    for (const controller of this.activePushControllers) {
+      controller.abort();
+    }
+    this.activePushControllers.clear();
+    void this.pushPreferences();
   }
 
   /**
@@ -461,6 +513,7 @@ class PreferencesSyncService {
           serverFolders: layout.serverFolders,
           serverOrder: layout.serverOrder,
         },
+        ...(deps.getLinkPreviewPolicy ? { linkPreviews: deps.getLinkPreviewPolicy() } : {}),
       };
 
       const encrypted = await e2eeService.encryptPreferences(blob);

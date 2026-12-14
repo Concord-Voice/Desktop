@@ -211,6 +211,9 @@ export function reconcileFetchedMessages(
       return [];
     }
     if (currentMessage && messageFreshness(currentMessage) > messageFreshness(fetchedMessage)) {
+      if (fetchedMessage.embeds_suppressed === true && currentMessage.embeds_suppressed !== true) {
+        return [{ ...currentMessage, embeds_suppressed: true }];
+      }
       return [currentMessage];
     }
     if (!currentMessage && invalidatedDuringRequest.has(fetchedMessage.id)) {
@@ -218,6 +221,9 @@ export function reconcileFetchedMessages(
       // snapshot began. Those events still invalidate search by ID.
       needsAuthoritativeRefetch = true;
       return [];
+    }
+    if (currentMessage?.embeds_suppressed === true && fetchedMessage.embeds_suppressed !== true) {
+      return [{ ...fetchedMessage, embeds_suppressed: true }];
     }
     return [fetchedMessage];
   });

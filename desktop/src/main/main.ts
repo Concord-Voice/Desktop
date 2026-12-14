@@ -3,6 +3,7 @@
 import './pinUserDataPath';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
+import { registerLinkPreviewIpc } from './ipc/linkPreview';
 import { registerSSOIPC } from './ipc/sso';
 import { cancelActiveAppleFlow } from './oauth/apple/appleFlow';
 import { cancelActiveGoogleFlow } from './oauth/google/googleFlow';
@@ -2024,6 +2025,7 @@ app.whenReady().then(async () => {
   // #1729 — native Save-As for decrypted image attachments. Lazy window provider
   // (mirrors registerPermissionHandlers) so the dialog parents to the live window.
   registerSaveImageHandler(shellWindow);
+  registerLinkPreviewIpc();
   registerSSOIPC();
   registerAttestationIpc();
   // Window-control + version-info IPC (#806), once per process. Their getters are

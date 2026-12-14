@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import ToggleSwitch from './ToggleSwitch';
+import { EmbeddedLinksPolicyControls } from './EmbeddedLinksPolicyControls';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { klipyClient } from '../../services/messaging/gifProvider/klipyClient';
 import {
@@ -160,23 +161,7 @@ const ContentSafetyControls = () => {
         Content Safety
       </h3>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Allow Embedded Content</span>
-          <span className="settings-row-hint">
-            Render link previews, image thumbnails, and other embedded content in messages.{' '}
-            <strong>GIFs from KLIPY are controlled separately below.</strong> When disabled, only
-            the raw message text is shown — no external requests are made for previews, protecting
-            your IP address from off-app tracking beacons. Server moderators with the Manage All
-            Messages permission can also suppress embeds on individual messages regardless of this
-            setting.
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={privacySettings.allowEmbeddedContent}
-          onChange={(v) => updatePrivacy({ allowEmbeddedContent: v })}
-        />
-      </div>
+      <EmbeddedLinksPolicyControls />
 
       <div className="settings-row">
         <div className="settings-row-info">

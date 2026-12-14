@@ -401,8 +401,27 @@ import type {
  *        for both `window:` and `screen:` shares; ignored on macOS/Windows).
  *        The renderer feature-detects `audiocap.listTargets`, so shells below 40
  *        keep video-only on Linux. The SERVER's spaIpcContract stays 19.
+ *   41 — Direct-device guarded link preview IPC (Desktop #15, PR 1 of 2).
+ *        Adds `linkPreview:fetch` (`app-global-mutate`, foreground primary)
+ *        and `linkPreview:clearCache` (`connection-bound`). Main performs
+ *        public-only DNS-pinned HTTPS fetches and returns bounded metadata +
+ *        magic-byte-validated thumbnail bytes. The renderer feature-detects
+ *        `electron?.linkPreview?.fetch`, so shells below 41 degrade gracefully
+ *        without external link previews. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 40;
+export const IPC_CONTRACT_VERSION = 41;
+
+export type {
+  LinkPreviewData,
+  LinkPreviewErrorReason,
+  LinkPreviewFetchRequest,
+  LinkPreviewFetchResult,
+  LinkPreviewPolicy,
+  LinkPreviewPolicyMode,
+  LinkPreviewThumbnail,
+  LinkPreviewThumbnailMime,
+  LinkPreviewTrigger,
+} from '../shared/linkPreview';
 
 export type {
   CaptureAcquireResult,

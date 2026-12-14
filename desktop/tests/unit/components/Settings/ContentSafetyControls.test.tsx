@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { klipyClient } from '@/renderer/services/messaging/gifProvider/klipyClient';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
+import { useLinkPreviewStore } from '@/renderer/stores/ui/linkPreviewStore';
 import ContentSafetyControls from '@/renderer/components/Settings/ContentSafetyControls';
 
 const gifIdMock = vi.hoisted(() => ({
@@ -140,5 +141,27 @@ describe('ContentSafetyControls', () => {
     expect(screen.getByRole('button', { name: 'Rotate' })).toBeEnabled();
     expect(screen.queryByText('Rotated')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('renders 4-state Embedded Links controls, direct-device disclosure, and domain list editor', () => {
+    usePrivacyStore.setState({ updatePrivacy: vi.fn().mockResolvedValue(undefined) });
+    render(<ContentSafetyControls />);
+    expect(screen.getByRole('group', { name: 'Embedded Links' })).toBeInTheDocument();
+    expect(screen.getByText(/directly from your device/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow Exceptions' }));
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('allow_exceptions');
+
+    const input = screen.getByLabelText('Add trusted domain');
+    fireEvent.change(input, { target: { value: '127.0.0.1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/valid domain/i);
+
+    fireEvent.change(input, { target: { value: 'docs.rs' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual(['docs.rs']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove docs.rs' }));
+    expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual([]);
   });
 });
