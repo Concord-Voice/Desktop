@@ -5,6 +5,8 @@ export interface ParsedLinkMetadata {
   readonly description: string | null;
   readonly siteName: string | null;
   readonly imageUrl: string | null;
+  readonly audioUrl: string | null;
+  readonly durationSeconds: number | null;
 }
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
@@ -144,6 +146,10 @@ interface MetaAccumulator {
   ogImage?: string;
   twitterImage?: string;
   twitterImageSrc?: string;
+  ogAudioSecure?: string;
+  ogAudio?: string;
+  musicDuration?: string;
+  videoDuration?: string;
 }
 
 const META_KEY_MAP: Readonly<Record<string, keyof MetaAccumulator>> = {
@@ -157,6 +163,10 @@ const META_KEY_MAP: Readonly<Record<string, keyof MetaAccumulator>> = {
   'og:image': 'ogImage',
   'twitter:image': 'twitterImage',
   'twitter:image:src': 'twitterImageSrc',
+  'og:audio:secure_url': 'ogAudioSecure',
+  'og:audio': 'ogAudio',
+  'music:duration': 'musicDuration',
+  'video:duration': 'videoDuration',
 };
 
 function recordMetaTag(rawTagBody: string, acc: MetaAccumulator): void {
@@ -237,6 +247,13 @@ function stepHtmlHeadToken(
   return next;
 }
 
+function parseDurationSeconds(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 86_400) return null;
+  return parsed;
+}
+
 export function extractHtmlMetadata(html: string, baseUrl: string): ParsedLinkMetadata {
   const acc: MetaAccumulator = {};
   const lowerHtml = html.toLowerCase();
@@ -264,6 +281,8 @@ export function extractHtmlMetadata(html: string, baseUrl: string): ParsedLinkMe
       acc.ogImageSecure ?? acc.ogImage ?? acc.twitterImage ?? acc.twitterImageSrc,
       baseUrl
     ),
+    audioUrl: resolveImageUrl(acc.ogAudioSecure ?? acc.ogAudio, baseUrl),
+    durationSeconds: parseDurationSeconds(acc.musicDuration ?? acc.videoDuration),
   };
 }
 

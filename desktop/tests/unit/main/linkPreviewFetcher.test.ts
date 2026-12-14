@@ -83,6 +83,39 @@ describe('main/linkPreviewFetcher', () => {
         return;
       }
 
+      if (url === '/track.mp3') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        res.end(Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00'));
+        return;
+      }
+
+      if (url === '/clip.mp4') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(
+          new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d])
+        );
+        return;
+      }
+
+      if (url.startsWith('/yt-oembed')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            title: 'Mock Video',
+            author_name: 'Creator',
+            provider_name: 'YouTube',
+            thumbnail_url: 'https://cdn.example.com/thumb.png',
+          })
+        );
+        return;
+      }
+
+      if (url === '/tracked?v=1') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><head><title>Stripped OK</title></head></html>');
+        return;
+      }
+
       if (url === '/thumb-svg-spoof.png') {
         res.writeHead(200, { 'Content-Type': 'image/png' });
         res.end('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
@@ -379,5 +412,84 @@ describe('main/linkPreviewFetcher', () => {
 
     pendingCb(null, [{ address: '93.184.216.34', family: 4 }]);
     expect(released).toBe(true);
+  });
+
+  it('fetches direct image/audio/video, provider oEmbed rich media, and strips tracking params', async () => {
+    const baseDeps = {
+      resolver: loopbackResolver,
+      allowTestPort: true,
+      allowLoopbackForTestServer: true,
+      testCa: certPem,
+    };
+
+    const audioRes = await fetchLinkPreview(
+      { url: `https://cdn.example.com:${port}/track.mp3`, trigger: 'on-demand' },
+      baseDeps
+    );
+    expect(audioRes.ok).toBe(true);
+    if (audioRes.ok) {
+      expect(audioRes.preview.kind).toBe('audio');
+      expect(audioRes.preview.media?.mimeType).toBe('audio/mpeg');
+    }
+
+    const videoRes = await fetchLinkPreview(
+      { url: `https://cdn.example.com:${port}/clip.mp4`, trigger: 'on-demand' },
+      baseDeps
+    );
+    expect(videoRes.ok).toBe(true);
+    if (videoRes.ok) {
+      expect(videoRes.preview.kind).toBe('video');
+      expect(videoRes.preview.media?.mimeType).toBe('video/mp4');
+    }
+
+    const strippedRes = await fetchLinkPreview(
+      {
+        url: `https://preview.example.com:${port}/tracked?v=1&si=leak&utm_source=x`,
+        trigger: 'on-demand',
+        stripTrackingParams: true,
+      },
+      baseDeps
+    );
+    expect(strippedRes.ok).toBe(true);
+    if (strippedRes.ok) {
+      expect(strippedRes.preview.title).toBe('Stripped OK');
+    }
+
+    const ytRes = await fetchLinkPreview(
+      { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=secret', trigger: 'on-demand' },
+      {
+        ...baseDeps,
+        testRewriteSecondaryUrl: (u) => {
+          if (u.startsWith('https://www.youtube.com/oembed')) {
+            return `https://preview.example.com:${port}/yt-oembed`;
+          }
+          if (u === 'https://cdn.example.com/thumb.png') {
+            return `https://cdn.example.com:${port}/thumb.png`;
+          }
+          return u;
+        },
+      }
+    );
+    expect(ytRes.ok).toBe(true);
+    if (ytRes.ok) {
+      expect(ytRes.preview.kind).toBe('rich_media');
+      expect(ytRes.preview.mediaMeta?.provider).toBe('youtube');
+      expect(ytRes.preview.mediaMeta?.authorName).toBe('Creator');
+      expect(ytRes.preview.thumbnail?.mimeType).toBe('image/png');
+    }
+
+    // Provider-matched URLs must still enforce https:-only, port-443, no-credentials
+    expect(
+      await fetchLinkPreview(
+        { url: 'http://www.youtube.com/watch?v=dQw4w9WgXcQ', trigger: 'on-demand' },
+        baseDeps
+      )
+    ).toEqual({ ok: false, reason: 'unsupported_scheme' });
+    expect(
+      await fetchLinkPreview(
+        { url: 'https://user:pass@www.youtube.com/watch?v=dQw4w9WgXcQ', trigger: 'on-demand' },
+        baseDeps
+      )
+    ).toEqual({ ok: false, reason: 'invalid_url' });
   });
 });

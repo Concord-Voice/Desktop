@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import type {
   LinkPreviewData,
   LinkPreviewErrorReason,
+  LinkPreviewMediaMime,
   LinkPreviewPolicy,
-  LinkPreviewThumbnail,
   LinkPreviewTrigger,
 } from '../../../shared/linkPreview';
 
-export type LinkPreviewHookPreview = Omit<LinkPreviewData, 'thumbnail'>;
+export type LinkPreviewHookPreview = Omit<LinkPreviewData, 'thumbnail' | 'media'>;
 
 export type LinkPreviewHookState =
   | { readonly status: 'idle' }
@@ -16,17 +16,19 @@ export type LinkPreviewHookState =
       readonly status: 'ready';
       readonly preview: LinkPreviewHookPreview;
       readonly thumbnailUrl: string | null;
+      readonly mediaUrl: string | null;
+      readonly mediaKind: 'image' | 'audio' | 'video' | null;
     }
   | { readonly status: 'error'; readonly reason: LinkPreviewErrorReason };
 
 type KeyedHookState = LinkPreviewHookState & { readonly requestKey: string };
 
-interface SharedThumbnailEntry {
+interface SharedAssetEntry {
   readonly objectUrl: string;
   refCount: number;
 }
 
-const sharedThumbnailCache = new Map<string, SharedThumbnailEntry>();
+const sharedAssetCache = new Map<string, SharedAssetEntry>();
 const MAX_TRANSIENT_AUTO_RETRIES = 4;
 
 function fingerprintBytes(bytes: Uint8Array): string {
@@ -41,31 +43,32 @@ function fingerprintBytes(bytes: Uint8Array): string {
   return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
 }
 
-function acquireThumbnailObjectUrl(
+function acquireAssetObjectUrl(
   canonicalUrl: string,
-  thumbnail: LinkPreviewThumbnail
+  slot: 'thumb' | 'media',
+  asset: { readonly bytes: Uint8Array; readonly mimeType: LinkPreviewMediaMime }
 ): { readonly key: string; readonly objectUrl: string } {
-  const key = `${canonicalUrl}\0${thumbnail.mimeType}\0${thumbnail.bytes.byteLength}\0${fingerprintBytes(thumbnail.bytes)}`;
-  const existing = sharedThumbnailCache.get(key);
+  const key = `${slot}\0${canonicalUrl}\0${asset.mimeType}\0${asset.bytes.byteLength}\0${fingerprintBytes(asset.bytes)}`;
+  const existing = sharedAssetCache.get(key);
   if (existing) {
     existing.refCount += 1;
     return { key, objectUrl: existing.objectUrl };
   }
-  const blob = new Blob([new Uint8Array(thumbnail.bytes)], {
-    type: thumbnail.mimeType,
+  const blob = new Blob([new Uint8Array(asset.bytes)], {
+    type: asset.mimeType,
   });
   const objectUrl = URL.createObjectURL(blob);
-  sharedThumbnailCache.set(key, { objectUrl, refCount: 1 });
+  sharedAssetCache.set(key, { objectUrl, refCount: 1 });
   return { key, objectUrl };
 }
 
-function releaseThumbnailObjectUrl(key: string | null): void {
+function releaseAssetObjectUrl(key: string | null): void {
   if (!key) return;
-  const entry = sharedThumbnailCache.get(key);
+  const entry = sharedAssetCache.get(key);
   if (!entry) return;
   entry.refCount -= 1;
   if (entry.refCount <= 0) {
-    sharedThumbnailCache.delete(key);
+    sharedAssetCache.delete(key);
     URL.revokeObjectURL(entry.objectUrl);
   }
 }
@@ -82,26 +85,37 @@ export function useLinkPreview(args: {
   const [isVisible, setIsVisible] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const thumbKeyRef = useRef<string | null>(null);
+  const mediaKeyRef = useRef<string | null>(null);
   const transientRetriesRef = useRef(0);
-  const baseKeyRef = useRef('');
+  const policyRef = useRef(policy);
 
+  const stripTrackingParams = policy.stripTrackingParams !== false;
+  const hasFetcher = typeof globalThis.electron?.linkPreview?.fetch === 'function';
   const effectiveVisible =
     trigger === 'on-demand' || typeof IntersectionObserver !== 'function' || isVisible;
   const policyKey =
     trigger === 'auto'
-      ? `${policy.mode}|${policy.allowDomains.join(',')}|${policy.denyDomains.join(',')}`
-      : 'on-demand';
+      ? `${policy.mode}|${policy.allowDomains.join(',')}|${policy.denyDomains.join(',')}|${stripTrackingParams}`
+      : `on-demand|${stripTrackingParams}`;
   const baseKey = `${canonicalUrl}\0${trigger}\0${policyKey}`;
-  if (baseKeyRef.current !== baseKey) {
-    baseKeyRef.current = baseKey;
-    transientRetriesRef.current = 0;
-  }
   const currentKey = `${baseKey}\0${retryNonce}`;
 
-  const releaseCurrentThumbnail = () => {
+  useEffect(() => {
+    policyRef.current = policy;
+  }, [policy]);
+
+  useEffect(() => {
+    transientRetriesRef.current = 0;
+  }, [baseKey]);
+
+  const releaseCurrentAssets = () => {
     if (thumbKeyRef.current !== null) {
-      releaseThumbnailObjectUrl(thumbKeyRef.current);
+      releaseAssetObjectUrl(thumbKeyRef.current);
       thumbKeyRef.current = null;
+    }
+    if (mediaKeyRef.current !== null) {
+      releaseAssetObjectUrl(mediaKeyRef.current);
+      mediaKeyRef.current = null;
     }
   };
 
@@ -126,7 +140,7 @@ export function useLinkPreview(args: {
 
   useEffect(() => {
     if (!enabled || !effectiveVisible) {
-      releaseCurrentThumbnail();
+      releaseCurrentAssets();
       return;
     }
 
@@ -141,50 +155,69 @@ export function useLinkPreview(args: {
       if (!cancelled && !settled) setState({ status: 'loading', requestKey: currentKey });
     });
 
+    const activePolicy = policyRef.current;
     void fetcher({
       url: canonicalUrl,
       trigger,
-      ...(trigger === 'auto' ? { policy } : {}),
+      stripTrackingParams,
+      ...(trigger === 'auto' ? { policy: activePolicy } : {}),
     })
       .then((res) => {
         if (cancelled) return;
         settled = true;
         if (!res.ok) {
-          releaseCurrentThumbnail();
+          releaseCurrentAssets();
           setState({ status: 'error', reason: res.reason, requestKey: currentKey });
           return;
         }
         transientRetriesRef.current = 0;
-        releaseCurrentThumbnail();
-        const { thumbnail, ...previewWithoutThumbnail } = res.preview;
-        let nextBlobUrl: string | null = null;
+        releaseCurrentAssets();
+        const { thumbnail, media, ...previewWithoutAssets } = res.preview;
+        let nextThumbUrl: string | null = null;
         if (thumbnail) {
-          const acquired = acquireThumbnailObjectUrl(canonicalUrl, thumbnail);
+          const acquired = acquireAssetObjectUrl(canonicalUrl, 'thumb', thumbnail);
           thumbKeyRef.current = acquired.key;
-          nextBlobUrl = acquired.objectUrl;
+          nextThumbUrl = acquired.objectUrl;
+        }
+        let nextMediaUrl: string | null = null;
+        if (media) {
+          const acquired = acquireAssetObjectUrl(canonicalUrl, 'media', media);
+          mediaKeyRef.current = acquired.key;
+          nextMediaUrl = acquired.objectUrl;
         }
         setState({
           status: 'ready',
-          preview: previewWithoutThumbnail,
-          thumbnailUrl: nextBlobUrl,
+          preview: previewWithoutAssets,
+          thumbnailUrl: nextThumbUrl,
+          mediaUrl: nextMediaUrl,
+          mediaKind: media?.kind ?? null,
           requestKey: currentKey,
         });
       })
       .catch(() => {
         if (cancelled) return;
         settled = true;
-        releaseCurrentThumbnail();
+        releaseCurrentAssets();
         setState({ status: 'error', reason: 'network_error', requestKey: currentKey });
       });
 
     return () => {
       cancelled = true;
-      releaseCurrentThumbnail();
+      releaseCurrentAssets();
     };
-  }, [canonicalUrl, trigger, policy, enabled, effectiveVisible, retryNonce, currentKey]);
+  }, [
+    canonicalUrl,
+    trigger,
+    stripTrackingParams,
+    enabled,
+    effectiveVisible,
+    retryNonce,
+    currentKey,
+  ]);
 
   useEffect(() => {
     if (
+      !enabled ||
       state.requestKey !== currentKey ||
       state.status !== 'error' ||
       state.reason !== 'not_foreground' ||
@@ -206,10 +239,11 @@ export function useLinkPreview(args: {
       window.removeEventListener('focus', onForeground);
       document.removeEventListener('visibilitychange', onForeground);
     };
-  }, [state, trigger, currentKey]);
+  }, [enabled, state, trigger, currentKey]);
 
   useEffect(() => {
     if (
+      !enabled ||
       state.requestKey !== currentKey ||
       state.status !== 'error' ||
       trigger !== 'auto' ||
@@ -225,9 +259,9 @@ export function useLinkPreview(args: {
       setRetryNonce((n) => n + 1);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [state, trigger, currentKey]);
+  }, [enabled, state, trigger, currentKey]);
 
-  if (!enabled || !effectiveVisible) {
+  if (!enabled || !effectiveVisible || !hasFetcher) {
     return { status: 'idle' };
   }
   if (state.requestKey !== currentKey) {

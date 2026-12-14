@@ -609,4 +609,67 @@ describe('main/ipc/linkPreview', () => {
     await fetchHandler(senderA, {}, { url: 'https://example.com/a-new', trigger: 'on-demand' });
     expect(fetcher).toHaveBeenCalledTimes(17);
   });
+
+  it('strips tracking params before caching/fetching and enforces mediaDomains policy on auto hits', async () => {
+    const fetcher = vi.fn(async (input: { url: string }): Promise<LinkPreviewInternalResult> => ({
+      ok: true,
+      preview: {
+        requestedUrl: input.url,
+        finalUrl: input.url,
+        finalDomain: 'music.apple.com',
+        title: 'Song',
+        description: null,
+        siteName: 'Apple Music',
+        thumbnail: null,
+        kind: 'rich_media',
+        mediaMeta: { provider: 'apple_music', mediaType: 'track' },
+        media: { bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mp4', kind: 'audio' },
+      },
+      hopDomains: ['music.apple.com'],
+      thumbnailDomains: [],
+      mediaDomains: ['audio-ssl.itunes.apple.com'],
+    }));
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const senderA = {
+      ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation },
+    };
+
+    const allowAll: LinkPreviewPolicy = { mode: 'allow_all', allowDomains: [], denyDomains: [] };
+    const first = await fetchHandler(
+      senderA,
+      {},
+      {
+        url: 'https://music.apple.com/us/song/test/123?i=456&si=secret&utm_source=copy',
+        trigger: 'auto',
+        policy: allowAll,
+        stripTrackingParams: true,
+      }
+    );
+    expect(fetcher).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://music.apple.com/us/song/test/123?i=456' }),
+      expect.anything()
+    );
+    expect(first).toMatchObject({ ok: true, preview: { media: { kind: 'audio' } } });
+
+    // Cache hit under allow_exceptions blocking audio-ssl.itunes.apple.com strips media
+    const blockAudioCdn: LinkPreviewPolicy = {
+      mode: 'allow_exceptions',
+      allowDomains: ['music.apple.com'],
+      denyDomains: [],
+    };
+    const hitStripped = await fetchHandler(
+      senderA,
+      {},
+      {
+        url: 'https://music.apple.com/us/song/test/123?i=456&igsh=other',
+        trigger: 'auto',
+        policy: blockAudioCdn,
+        stripTrackingParams: true,
+      }
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(hitStripped).toMatchObject({ ok: true, preview: { media: null } });
+  });
 });

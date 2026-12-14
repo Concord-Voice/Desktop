@@ -34,6 +34,8 @@ describe('main/linkPreviewHtml', () => {
       description: 'Twitter desc',
       siteName: 'Example Site',
       imageUrl: 'https://example.com/assets/card.png',
+      audioUrl: null,
+      durationSeconds: null,
     });
   });
 
@@ -51,6 +53,8 @@ describe('main/linkPreviewHtml', () => {
       description: null,
       siteName: null,
       imageUrl: null,
+      audioUrl: null,
+      durationSeconds: null,
     });
   });
 
@@ -100,6 +104,26 @@ describe('main/linkPreviewHtml', () => {
       description: null,
       siteName: null,
       imageUrl: null,
+      audioUrl: null,
+      durationSeconds: null,
+    });
+  });
+
+  it('extracts og:audio and music/video duration metadata', () => {
+    const html = `
+      <head>
+        <meta property="og:title" content="Track" />
+        <meta property="og:audio:secure_url" content="https://p.scdn.co/mp3-preview/abc" />
+        <meta property="music:duration" content="195" />
+      </head>
+    `;
+    expect(extractHtmlMetadata(html, 'https://open.spotify.com/track/123')).toEqual({
+      title: 'Track',
+      description: null,
+      siteName: null,
+      imageUrl: null,
+      audioUrl: 'https://p.scdn.co/mp3-preview/abc',
+      durationSeconds: 195,
     });
   });
 });

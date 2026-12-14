@@ -676,13 +676,16 @@ contextBridge.exposeInMainWorld('electron', {
       reason?: 'untrusted-sender' | 'invalid-protocol' | 'invalid-url';
     }>,
 
-  // Direct-device guarded link preview fetch (Desktop #15, contract v41).
+  // Direct-device guarded link preview fetch (Desktop #15, contract v42).
   linkPreview: {
     fetch: (request: LinkPreviewFetchRequest): Promise<LinkPreviewFetchResult> =>
       ipcRenderer.invoke(LINK_PREVIEW_FETCH, {
         url: request.url,
         trigger: request.trigger,
         ...(request.policy !== undefined ? { policy: request.policy } : {}),
+        ...(request.stripTrackingParams !== undefined
+          ? { stripTrackingParams: request.stripTrackingParams }
+          : {}),
       }),
     clearCache: (): Promise<void> => ipcRenderer.invoke(LINK_PREVIEW_CLEAR_CACHE),
   },
@@ -1197,7 +1200,7 @@ export interface ElectronAPI {
     reason?: 'untrusted-sender' | 'invalid-protocol' | 'invalid-url';
   }>;
 
-  // Guarded direct-device link preview IPC (Desktop #15, IPC contract 41).
+  // Guarded direct-device link preview IPC (Desktop #15, IPC contract 42).
   // Optional: absent on shells below contract 41, so callers feature-detect it.
   linkPreview?: {
     fetch: (request: LinkPreviewFetchRequest) => Promise<LinkPreviewFetchResult>;

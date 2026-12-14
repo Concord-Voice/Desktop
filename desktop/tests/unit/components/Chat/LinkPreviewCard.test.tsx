@@ -84,6 +84,7 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
     expect(fetchMock).toHaveBeenCalledWith({
       url: 'https://www.example.com/post',
       trigger: 'on-demand',
+      stripTrackingParams: true,
     });
     expect(screen.getByText('→ dest.example.org')).toBeInTheDocument();
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
@@ -143,6 +144,7 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
       mode: 'allow_exceptions',
       allowDomains: ['docs.rs'],
       denyDomains: [],
+      stripTrackingParams: true,
     });
 
     await waitFor(() => expect(screen.getByText('tokio - Rust')).toBeInTheDocument());
@@ -278,5 +280,80 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
     await waitFor(() => expect(screen.getByText('Version 2')).toBeInTheDocument());
 
     expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders rich media provider cards with metadata + inline audio preview and direct media players', async () => {
+    const fetchMock = vi.fn(async ({ url }: { url: string }) => {
+      if (url.includes('music.apple.com')) {
+        return {
+          ok: true as const,
+          preview: {
+            requestedUrl: url,
+            finalUrl: url,
+            finalDomain: 'music.apple.com',
+            title: 'Midnight Track',
+            description: null,
+            siteName: 'Apple Music',
+            thumbnail: {
+              bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+              mimeType: 'image/png' as const,
+            },
+            kind: 'rich_media' as const,
+            mediaMeta: {
+              provider: 'apple_music' as const,
+              mediaType: 'track' as const,
+              authorName: 'Artist Name',
+              collectionName: 'Album Name',
+              durationSeconds: 185,
+              aspectRatio: '1:1' as const,
+            },
+            media: {
+              bytes: new Uint8Array([1, 2, 3, 4]),
+              mimeType: 'audio/mp4' as const,
+              kind: 'audio' as const,
+            },
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        preview: {
+          requestedUrl: url,
+          finalUrl: url,
+          finalDomain: 'cdn.example.com',
+          title: 'clip.mp4',
+          description: null,
+          siteName: 'cdn.example.com',
+          thumbnail: null,
+          kind: 'video' as const,
+          media: {
+            bytes: new Uint8Array([5, 6, 7, 8]),
+            mimeType: 'video/mp4' as const,
+            kind: 'video' as const,
+          },
+        },
+      };
+    });
+
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    useLinkPreviewStore.setState({
+      policy: { mode: 'allow_all', allowDomains: [], denyDomains: [], stripTrackingParams: true },
+    });
+
+    const appleLinks = extractPreviewUrls('https://music.apple.com/us/song/midnight/123');
+    const { container } = render(<LinkPreviewList message={{ id: 'am1' }} links={appleLinks} />);
+    await waitFor(() => expect(screen.getByText('Midnight Track')).toBeInTheDocument());
+    expect(screen.getByText('Artist Name • Album Name • 3:05')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Listen on Apple Music' })).toBeInTheDocument();
+    expect(container.querySelector('audio')).not.toBeNull();
+
+    const videoLinks = extractPreviewUrls('https://cdn.example.com/clip.mp4');
+    const videoView = render(<LinkPreviewList message={{ id: 'vid1' }} links={videoLinks} />);
+    await waitFor(() => expect(screen.getByText('clip.mp4')).toBeInTheDocument());
+    expect(videoView.container.querySelector('video')).not.toBeNull();
   });
 });
