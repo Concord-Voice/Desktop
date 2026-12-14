@@ -7,7 +7,7 @@ export interface ExtractedPreviewLink {
   readonly hostname: string;
 }
 
-const TRAILING_PUNCTUATION = new Set(['.', ',', '!', '?', ';', ':', "'", '"', ']', '}', '*', '~']);
+const TRAILING_PUNCTUATION = new Set(['.', ',', '!', '?', ';', ':', "'", '"', ']', '}']);
 const HTTPS_SCHEME_RE = /https:\/\//gi;
 
 function trimTrailing(value: string, chars: ReadonlySet<string>): string {
@@ -188,15 +188,16 @@ function parseCandidateUrl(run: string): ExtractedPreviewLink | null {
   return { url, canonicalUrl: parsed.toString(), hostname };
 }
 
-function trimMatchingUnderscores(run: string, text: string, matchStart: number): string {
+function trimMatchingMarkdownDelimiters(run: string, text: string, matchStart: number): string {
+  const delim = matchStart > 0 ? text[matchStart - 1] : '';
+  if (delim !== '_' && delim !== '*' && delim !== '~') return run;
   let leading = 0;
-  while (matchStart - 1 - leading >= 0 && text[matchStart - 1 - leading] === '_') {
+  while (matchStart - 1 - leading >= 0 && text[matchStart - 1 - leading] === delim) {
     leading += 1;
   }
-  if (leading === 0) return run;
   let end = run.length;
   let trimmed = 0;
-  while (end > 0 && trimmed < leading && run[end - 1] === '_') {
+  while (end > 0 && trimmed < leading && run[end - 1] === delim) {
     end -= 1;
     trimmed += 1;
   }
@@ -217,7 +218,7 @@ export function extractPreviewUrls(
   while ((match = HTTPS_SCHEME_RE.exec(stripped)) !== null) {
     const tokenEnd = scanUrlEnd(stripped, match.index);
     const rawRun = stripped.slice(match.index, tokenEnd);
-    const run = trimMatchingUnderscores(rawRun, stripped, match.index);
+    const run = trimMatchingMarkdownDelimiters(rawRun, stripped, match.index);
     HTTPS_SCHEME_RE.lastIndex = Math.max(tokenEnd, match.index + match[0].length);
     const extracted = parseCandidateUrl(run);
     if (!extracted || seen.has(extracted.canonicalUrl)) continue;

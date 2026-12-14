@@ -481,4 +481,67 @@ describe('main/ipc/linkPreview', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(r3).toMatchObject({ ok: true, preview: { thumbnail: { mimeType: 'image/png' } } });
   });
+
+  it('continues global cache eviction past zero-byte entries to respect the 32 MiB global limit', async () => {
+    const twoMb = new Uint8Array(2 * 1024 * 1024);
+    const fetcher = vi.fn(async (input: { url: string }): Promise<LinkPreviewInternalResult> => {
+      const isTextOnly = input.url.endsWith('/text-only');
+      return {
+        ok: true,
+        preview: {
+          requestedUrl: input.url,
+          finalUrl: input.url,
+          finalDomain: 'example.com',
+          title: input.url,
+          description: null,
+          siteName: null,
+          thumbnail: isTextOnly ? null : { bytes: twoMb, mimeType: 'image/png' },
+        },
+        hopDomains: ['example.com'],
+        thumbnailDomains: isTextOnly ? [] : ['example.com'],
+      };
+    });
+
+    cleanup = registerLinkPreviewIpc({ fetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const senderA = {
+      ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation },
+    };
+    const senderB = {
+      ref: { connectionId: 'conn-b' as ConnectionId, generation: 1 as Generation },
+    };
+    const senderC = {
+      ref: { connectionId: 'conn-c' as ConnectionId, generation: 1 as Generation },
+    };
+
+    records.set('conn-c' as ConnectionId, {
+      connectionId: 'conn-c' as ConnectionId,
+      generation: 1 as Generation,
+      serviceId: 'selfhost-5678' as ServiceId,
+    });
+
+    // Insert a 0-byte text-only entry first on conn-a, then fill conn-a and conn-b to 32 MiB (8 * 2 MiB each)
+    fgId = 'conn-a' as ConnectionId;
+    await fetchHandler(senderA, {}, { url: 'https://example.com/text-only', trigger: 'on-demand' });
+    for (let i = 0; i < 8; i++) {
+      nowMs += 2_000;
+      fgId = 'conn-a' as ConnectionId;
+      await fetchHandler(senderA, {}, { url: `https://example.com/a-${i}`, trigger: 'on-demand' });
+      fgId = 'conn-b' as ConnectionId;
+      await fetchHandler(senderB, {}, { url: `https://example.com/b-${i}`, trigger: 'on-demand' });
+    }
+    expect(fetcher).toHaveBeenCalledTimes(17);
+
+    // Adding a 2 MiB entry on conn-c must evict the 0-byte entry AND conn-a's first 2 MiB entry
+    nowMs += 2_000;
+    fgId = 'conn-c' as ConnectionId;
+    await fetchHandler(senderC, {}, { url: 'https://example.com/c-0', trigger: 'on-demand' });
+    expect(fetcher).toHaveBeenCalledTimes(18);
+
+    // Re-fetching conn-a/a-0 should miss cache because it was evicted
+    nowMs += 2_000;
+    fgId = 'conn-a' as ConnectionId;
+    await fetchHandler(senderA, {}, { url: 'https://example.com/a-0', trigger: 'on-demand' });
+    expect(fetcher).toHaveBeenCalledTimes(19);
+  });
 });

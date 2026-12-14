@@ -224,15 +224,16 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     connectionBytes.delete(connectionId);
   };
 
-  const evictOldestGlobal = (): void => {
+  const evictOldestGlobal = (): boolean => {
     for (const [connId, connCache] of caches.entries()) {
       const oldest = connCache.values().next().value;
       if (oldest) {
         deleteCacheEntry(connCache, oldest);
         if (connCache.size === 0) caches.delete(connId);
-        return;
+        return true;
       }
     }
+    return false;
   };
 
   const setCacheEntry = (
@@ -266,9 +267,7 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     }
 
     while (totalCacheBytes + byteSize > MAX_CACHE_BYTES_GLOBAL) {
-      const prevTotal = totalCacheBytes;
-      evictOldestGlobal();
-      if (totalCacheBytes === prevTotal) break;
+      if (!evictOldestGlobal()) break;
     }
 
     const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;

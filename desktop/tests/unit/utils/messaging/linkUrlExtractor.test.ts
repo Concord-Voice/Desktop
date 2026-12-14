@@ -90,7 +90,7 @@ describe('utils/messaging/linkUrlExtractor', () => {
     ]);
   });
 
-  it('strips surrounding Markdown emphasis and strikethrough delimiters from extracted URLs', () => {
+  it('strips surrounding Markdown emphasis and strikethrough delimiters while preserving bare trailing ~ and *', () => {
     expect(
       extractPreviewUrls(
         '**https://example.com/bold** ~~https://example.com/strike~~ _https://example.com/italic_'
@@ -109,6 +109,19 @@ describe('utils/messaging/linkUrlExtractor', () => {
       {
         url: 'https://example.com/italic',
         canonicalUrl: 'https://example.com/italic',
+        hostname: 'example.com',
+      },
+    ]);
+
+    expect(extractPreviewUrls('https://example.com/x~ https://example.com/y*')).toEqual([
+      {
+        url: 'https://example.com/x~',
+        canonicalUrl: 'https://example.com/x~',
+        hostname: 'example.com',
+      },
+      {
+        url: 'https://example.com/y*',
+        canonicalUrl: 'https://example.com/y*',
         hostname: 'example.com',
       },
     ]);
