@@ -4,6 +4,7 @@ import {
   isExpirationPinnedPolicyUnsupported,
   useClientConfigStore,
   useExpirationPinnedPolicyUnsupported,
+  usePhoneMfa,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -178,5 +179,97 @@ describe('expirationPinnedPolicySupported capability (#3459)', () => {
 
     act(() => useClientConfigStore.getState().setServerCapabilities(null));
     expect(result.current).toBe(false); // the fetch failed: not told, so open again
+  });
+});
+
+// #390: phone enrollment is opt-in per deployment. The parser must reject only
+// this optional feature, not the rest of a valid capabilities response.
+describe('phone MFA capability (#390)', () => {
+  const capabilities = (phoneMfa: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: {
+        oauthProviders: ['google'],
+        phoneMfa,
+      },
+      features: { chunkedAttachmentUpload: true },
+    });
+
+  const validPhoneMfa = {
+    enabled: true,
+    routes: ['whatsapp', 'text', 'whatsapp'],
+    consentVersion: '2026-12-14',
+    consentRetentionDays: 30,
+    termsUrl: 'https://operator.example/terms',
+    privacyUrl: 'https://operator.example/privacy',
+    recoverySupported: false,
+  };
+
+  it('normalizes a complete capability and exposes only its supported routes', () => {
+    const { result } = renderHook(() => usePhoneMfa());
+
+    act(() => useClientConfigStore.getState().setServerCapabilities(capabilities(validPhoneMfa)));
+
+    expect(result.current).toEqual({
+      enabled: true,
+      routes: ['whatsapp', 'text'],
+      consentVersion: '2026-12-14',
+      consentRetentionDays: 30,
+      termsUrl: 'https://operator.example/terms',
+      privacyUrl: 'https://operator.example/privacy',
+      recoverySupported: false,
+    });
+  });
+
+  it('retains recognized routes when a valid capability also contains unknown routes', () => {
+    const { result } = renderHook(() => usePhoneMfa());
+
+    act(() =>
+      useClientConfigStore
+        .getState()
+        .setServerCapabilities(
+          capabilities({ ...validPhoneMfa, routes: ['carrier-pigeon', 'text'] })
+        )
+    );
+
+    expect(result.current?.routes).toEqual(['text']);
+  });
+
+  it.each([
+    ['an older server', undefined],
+    ['a disabled deployment', { ...validPhoneMfa, enabled: false }],
+    ['an empty route list', { ...validPhoneMfa, routes: [] }],
+    ['unknown-only routes', { ...validPhoneMfa, routes: ['carrier-pigeon'] }],
+    [
+      'a malformed credential disclosure link',
+      { ...validPhoneMfa, termsUrl: 'https://user:pass@operator.example/terms' },
+    ],
+    [
+      'a disclosure fragment',
+      { ...validPhoneMfa, privacyUrl: 'https://operator.example/privacy#hidden' },
+    ],
+    ['an out-of-range retention period', { ...validPhoneMfa, consentRetentionDays: 3651 }],
+    ['a missing consent version', { ...validPhoneMfa, consentVersion: '' }],
+  ])('suppresses phone MFA for %s while retaining unrelated capabilities', (_label, phoneMfa) => {
+    const { result } = renderHook(() => usePhoneMfa());
+
+    act(() => useClientConfigStore.getState().setServerCapabilities(capabilities(phoneMfa)));
+
+    expect(result.current).toBeUndefined();
+    expect(useClientConfigStore.getState().serverCapabilities?.auth.oauthProviders).toEqual([
+      'google',
+    ]);
+    expect(
+      useClientConfigStore.getState().serverCapabilities?.features.chunkedAttachmentUpload
+    ).toBe(true);
+  });
+
+  it('withdraws phone MFA immediately after a runtime-server reset', () => {
+    const { result } = renderHook(() => usePhoneMfa());
+    act(() => useClientConfigStore.getState().setServerCapabilities(capabilities(validPhoneMfa)));
+    expect(result.current).toBeDefined();
+
+    act(() => useClientConfigStore.getState().resetForRuntimeServer());
+
+    expect(result.current).toBeUndefined();
   });
 });
