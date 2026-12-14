@@ -408,16 +408,28 @@ import type {
  *        magic-byte-validated thumbnail bytes. The renderer feature-detects
  *        `electron?.linkPreview?.fetch`, so shells below 41 degrade gracefully
  *        without external link previews. `SPA_MIN_CONTRACT` stays 19.
+ * - v42: Rich media provider adapters, direct media previews, and tracking-param
+ *        stripping (Desktop #15 PR 2 of 2): `LinkPreviewFetchRequest` gains optional
+ *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
+ *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
+ *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 41;
+export const IPC_CONTRACT_VERSION = 42;
 
 export type {
+  LinkPreviewAspectRatio,
   LinkPreviewData,
   LinkPreviewErrorReason,
   LinkPreviewFetchRequest,
   LinkPreviewFetchResult,
+  LinkPreviewKind,
+  LinkPreviewMediaAsset,
+  LinkPreviewMediaMeta,
+  LinkPreviewMediaMime,
+  LinkPreviewMediaType,
   LinkPreviewPolicy,
   LinkPreviewPolicyMode,
+  LinkPreviewProvider,
   LinkPreviewThumbnail,
   LinkPreviewThumbnailMime,
   LinkPreviewTrigger,

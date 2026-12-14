@@ -163,5 +163,12 @@ describe('ContentSafetyControls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove docs.rs' }));
     expect(useLinkPreviewStore.getState().policy.allowDomains).toEqual([]);
+
+    const trackingCheckbox = screen.getByRole('checkbox', {
+      name: /Strip tracking parameters from previewed links/i,
+    });
+    expect(trackingCheckbox).toBeChecked();
+    fireEvent.click(trackingCheckbox);
+    expect(useLinkPreviewStore.getState().policy.stripTrackingParams).toBe(false);
   });
 });

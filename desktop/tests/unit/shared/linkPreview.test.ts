@@ -11,6 +11,7 @@ import {
   normalizeDomainEntry,
   normalizeDomainList,
   sanitizeLinkPreviewPolicy,
+  stripUrlTrackingParams,
 } from '../../../src/shared/linkPreview';
 
 describe('shared/linkPreview', () => {
@@ -76,7 +77,12 @@ describe('shared/linkPreview', () => {
         mode: 'deny_all',
         allowDomains: ['github.com'],
         denyDomains: [],
+        stripTrackingParams: true,
       });
+      expect(
+        sanitizeLinkPreviewPolicy({ mode: 'allow_all', stripTrackingParams: false })
+          .stripTrackingParams
+      ).toBe(false);
     });
   });
 
@@ -148,7 +154,12 @@ describe('shared/linkPreview', () => {
       const fromDenyAll = applyTrustDomainToPolicy(DEFAULT_LINK_PREVIEW_POLICY, 'www.example.com');
       expect(fromDenyAll).toEqual({
         domain: 'example.com',
-        policy: { mode: 'allow_exceptions', allowDomains: ['example.com'], denyDomains: [] },
+        policy: {
+          mode: 'allow_exceptions',
+          allowDomains: ['example.com'],
+          denyDomains: [],
+          stripTrackingParams: true,
+        },
       });
 
       const fromAllowExceptions = applyTrustDomainToPolicy(
@@ -219,6 +230,36 @@ describe('shared/linkPreview', () => {
           denyDomains: [],
         })
       ).toBe(true);
+    });
+  });
+
+  describe('stripUrlTrackingParams', () => {
+    it('strips sharer-identifying and ad-tracking params while preserving functional params', () => {
+      expect(
+        stripUrlTrackingParams(
+          'https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&t=42s&utm_source=share&feature=shared'
+        )
+      ).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s');
+
+      expect(
+        stripUrlTrackingParams(
+          'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=xyz&utm_medium=copy'
+        )
+      ).toBe('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+
+      expect(
+        stripUrlTrackingParams('https://www.instagram.com/reel/C123/?igsh=MzRlODBiNWFlZA==')
+      ).toBe('https://www.instagram.com/reel/C123/');
+
+      expect(
+        stripUrlTrackingParams(
+          'https://www.tiktok.com/@user/video/12345?_t=8abc&_r=1&sender_device=pc'
+        )
+      ).toBe('https://www.tiktok.com/@user/video/12345');
+
+      expect(
+        stripUrlTrackingParams('https://music.apple.com/us/album/foo/123?i=456&fbclid=bad')
+      ).toBe('https://music.apple.com/us/album/foo/123?i=456');
     });
   });
 });

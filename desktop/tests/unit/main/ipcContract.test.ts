@@ -29,7 +29,7 @@ describe('IPC contract numbers', () => {
     // v40 (`electron.audiocap.listTargets` + optional `audioTargetToken` on `start`)
     // is feature-detected by the Linux app-audio chooser (Desktop #202), so shells
     // below 40 keep video-only on Linux.
-    expect(IPC_CONTRACT_VERSION).toBe(41);
+    expect(IPC_CONTRACT_VERSION).toBe(42);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });
