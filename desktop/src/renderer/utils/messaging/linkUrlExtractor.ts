@@ -111,6 +111,51 @@ function isBlankLine(text: string, lineStart: number, lineEnd: number): boolean 
   return true;
 }
 
+function consumeLineStartCode(
+  text: string,
+  lineStart: number,
+  allowIndented: boolean
+): {
+  readonly nextIndex: number;
+  readonly nextAllowIndented: boolean;
+  readonly skipped: boolean;
+} {
+  const fence = matchFenceOpen(text, lineStart);
+  if (fence) {
+    return {
+      nextIndex: findFenceClose(text, fence.contentStart, fence.fenceChar, fence.fenceLen),
+      nextAllowIndented: true,
+      skipped: true,
+    };
+  }
+  const nl = text.indexOf('\n', lineStart);
+  const lineEnd = nl === -1 ? text.length : nl;
+  if (allowIndented && isIndentedCodeLine(text, lineStart)) {
+    return {
+      nextIndex: nl === -1 ? text.length : nl + 1,
+      nextAllowIndented: true,
+      skipped: true,
+    };
+  }
+  return {
+    nextIndex: lineStart,
+    nextAllowIndented: isBlankLine(text, lineStart, lineEnd),
+    skipped: false,
+  };
+}
+
+function consumeInlineBackticks(
+  text: string,
+  start: number
+): { readonly emitted: string; readonly nextIndex: number } {
+  const openLen = countRun(text, start, '`');
+  const closeEnd = findMatchingBacktickSpan(text, start + openLen, openLen);
+  if (closeEnd === -1) {
+    return { emitted: text.slice(start, start + openLen), nextIndex: start + openLen };
+  }
+  return { emitted: ' ', nextIndex: closeEnd };
+}
+
 /**
  * Strip fenced code blocks (``` / ~~~), indented code blocks (4 spaces / tab),
  * and inline code spans (`...`, ``...``) in linear time so URLs inside code
@@ -120,35 +165,20 @@ function stripMarkdownCode(text: string): string {
   let out = '';
   let i = 0;
   let prevLineAllowsIndentedCode = true;
-  const len = text.length;
-  while (i < len) {
+  while (i < text.length) {
     if (i === 0 || text[i - 1] === '\n') {
-      const fence = matchFenceOpen(text, i);
-      if (fence) {
+      const lineStep = consumeLineStartCode(text, i, prevLineAllowsIndentedCode);
+      prevLineAllowsIndentedCode = lineStep.nextAllowIndented;
+      if (lineStep.skipped) {
         out += ' ';
-        i = findFenceClose(text, fence.contentStart, fence.fenceChar, fence.fenceLen);
-        prevLineAllowsIndentedCode = true;
+        i = lineStep.nextIndex;
         continue;
       }
-      const nl = text.indexOf('\n', i);
-      const lineEnd = nl === -1 ? len : nl;
-      if (prevLineAllowsIndentedCode && isIndentedCodeLine(text, i)) {
-        out += ' ';
-        i = nl === -1 ? len : nl + 1;
-        continue;
-      }
-      prevLineAllowsIndentedCode = isBlankLine(text, i, lineEnd);
     }
     if (text[i] === '`') {
-      const openLen = countRun(text, i, '`');
-      const closeEnd = findMatchingBacktickSpan(text, i + openLen, openLen);
-      if (closeEnd === -1) {
-        out += text.slice(i, i + openLen);
-        i += openLen;
-      } else {
-        out += ' ';
-        i = closeEnd;
-      }
+      const tickStep = consumeInlineBackticks(text, i);
+      out += tickStep.emitted;
+      i = tickStep.nextIndex;
       continue;
     }
     out += text[i];
