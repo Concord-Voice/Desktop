@@ -1,6 +1,7 @@
 import React from 'react';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
+import ServerTagBadge from '../common/ServerTagBadge';
 import type { ServerMember, PresenceStatus } from '../../stores/chat/memberStore';
 import { useRichPresenceStore } from '../../stores/ui/richPresenceStore';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
@@ -68,6 +69,12 @@ const MemberItem: React.FC<MemberItemProps> = ({
         <div className="member-item-text">
           <span className="member-username" style={roleColor ? { color: roleColor } : undefined}>
             {displayName}
+            {member.server_tag ? (
+              <>
+                {' '}
+                <ServerTagBadge tag={member.server_tag} size="sm" />
+              </>
+            ) : null}
           </span>
           {primaryActivity && (
             <span className="member-rich-presence">

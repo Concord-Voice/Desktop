@@ -1,0 +1,195 @@
+/* ─── ServerTagBadge — compact Mach 2+ server & user-worn tag pill (#2477) ───
+   12 curated WCAG AA (≥ 4.5:1) color tokens calibrated for both dark (default)
+   and `[data-theme='light']` themes, plus stronger borders under
+   `[data-high-contrast='true']`. Never dims text with opacity. */
+
+.server-tag-badge {
+  --server-tag-bg: #27303f;
+  --server-tag-fg: #e2e8f0;
+  --server-tag-border: #475569;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--server-tag-border);
+  background: var(--server-tag-bg);
+  color: var(--server-tag-fg);
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
+  flex-shrink: 0;
+  user-select: none;
+  unicode-bidi: isolate;
+}
+
+.server-tag-badge--md {
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.35;
+}
+
+.server-tag-badge__icon {
+  flex-shrink: 0;
+}
+
+.server-tag-badge__text {
+  line-height: inherit;
+}
+
+/* ── Dark mode (default) — deep opaque tint + bright high-contrast foreground ── */
+.server-tag-badge[data-tag-color='rose'] {
+  --server-tag-bg: #4c1122;
+  --server-tag-fg: #ffe4e6;
+  --server-tag-border: #9f1239;
+}
+
+.server-tag-badge[data-tag-color='crimson'] {
+  --server-tag-bg: #4a1212;
+  --server-tag-fg: #fee2e2;
+  --server-tag-border: #991b1b;
+}
+
+.server-tag-badge[data-tag-color='ember'] {
+  --server-tag-bg: #481d0a;
+  --server-tag-fg: #ffedd5;
+  --server-tag-border: #9a3412;
+}
+
+.server-tag-badge[data-tag-color='amber'] {
+  --server-tag-bg: #452408;
+  --server-tag-fg: #fef3c7;
+  --server-tag-border: #92400e;
+}
+
+.server-tag-badge[data-tag-color='lime'] {
+  --server-tag-bg: #22380c;
+  --server-tag-fg: #ecfccb;
+  --server-tag-border: #4d7c0f;
+}
+
+.server-tag-badge[data-tag-color='emerald'] {
+  --server-tag-bg: #0a3628;
+  --server-tag-fg: #d1fae5;
+  --server-tag-border: #047857;
+}
+
+.server-tag-badge[data-tag-color='teal'] {
+  --server-tag-bg: #0d3634;
+  --server-tag-fg: #ccfbf1;
+  --server-tag-border: #0f766e;
+}
+
+.server-tag-badge[data-tag-color='sky'] {
+  --server-tag-bg: #0c3149;
+  --server-tag-fg: #e0f2fe;
+  --server-tag-border: #0369a1;
+}
+
+.server-tag-badge[data-tag-color='cobalt'] {
+  --server-tag-bg: #172754;
+  --server-tag-fg: #dbeafe;
+  --server-tag-border: #1d4ed8;
+}
+
+.server-tag-badge[data-tag-color='indigo'] {
+  --server-tag-bg: #232057;
+  --server-tag-fg: #e0e7ff;
+  --server-tag-border: #4338ca;
+}
+
+.server-tag-badge[data-tag-color='violet'] {
+  --server-tag-bg: #311a57;
+  --server-tag-fg: #ede9fe;
+  --server-tag-border: #6d28d9;
+}
+
+.server-tag-badge[data-tag-color='slate'] {
+  --server-tag-bg: #27303f;
+  --server-tag-fg: #f1f5f9;
+  --server-tag-border: #475569;
+}
+
+/* ── Light mode — soft opaque tint + deep WCAG AA foreground ── */
+[data-theme='light'] .server-tag-badge[data-tag-color='rose'] {
+  --server-tag-bg: #ffe4e6;
+  --server-tag-fg: #881337;
+  --server-tag-border: #fda4af;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='crimson'] {
+  --server-tag-bg: #fee2e2;
+  --server-tag-fg: #7f1d1d;
+  --server-tag-border: #fca5a5;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='ember'] {
+  --server-tag-bg: #ffedd5;
+  --server-tag-fg: #7c2d12;
+  --server-tag-border: #fdba74;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='amber'] {
+  --server-tag-bg: #fef3c7;
+  --server-tag-fg: #78350f;
+  --server-tag-border: #fcd34d;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='lime'] {
+  --server-tag-bg: #ecfccb;
+  --server-tag-fg: #365314;
+  --server-tag-border: #bef264;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='emerald'] {
+  --server-tag-bg: #d1fae5;
+  --server-tag-fg: #064e3b;
+  --server-tag-border: #6ee7b7;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='teal'] {
+  --server-tag-bg: #ccfbf1;
+  --server-tag-fg: #134e4a;
+  --server-tag-border: #5eead4;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='sky'] {
+  --server-tag-bg: #e0f2fe;
+  --server-tag-fg: #0c4a6e;
+  --server-tag-border: #7dd3fc;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='cobalt'] {
+  --server-tag-bg: #dbeafe;
+  --server-tag-fg: #1e3a8a;
+  --server-tag-border: #93c5fd;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='indigo'] {
+  --server-tag-bg: #e0e7ff;
+  --server-tag-fg: #312e81;
+  --server-tag-border: #a5b4fc;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='violet'] {
+  --server-tag-bg: #ede9fe;
+  --server-tag-fg: #4c1d95;
+  --server-tag-border: #c4b5fd;
+}
+
+[data-theme='light'] .server-tag-badge[data-tag-color='slate'] {
+  --server-tag-bg: #e2e8f0;
+  --server-tag-fg: #1e293b;
+  --server-tag-border: #94a3b8;
+}
+
+/* ── High-contrast mode — crisp full-contrast border ── */
+[data-high-contrast='true'] .server-tag-badge {
+  border-color: currentColor;
+}

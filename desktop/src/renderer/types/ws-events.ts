@@ -119,6 +119,16 @@ const RepliedToSchema = z.object({
 // ── DM-specific ───────────────────────────────────────────────────────
 
 /**
+ * ServerTagSchema — wire shape for a server-scoped or user-worn server tag
+ * ({text, icon, color}). Never carries server_id on peer surfaces (#2477).
+ */
+export const ServerTagSchema = z.object({
+  text: z.string().min(1).max(32),
+  icon: z.string().max(64),
+  color: z.string().max(64),
+});
+
+/**
  * DMParticipantSchema — appears in dm_conversation_created.conversation.participants[]
  * and (in a flat-field form) in dm_participant_added. Mirrors the Go struct
  * services/control-plane/internal/dm/handlers.go participantResponse.
@@ -129,6 +139,7 @@ const DMParticipantSchema = z.object({
   display_name: z.string().nullable().optional(),
   avatar_url: MediaURL.nullable().optional(),
   color_scheme: z.string().nullable().optional(),
+  server_tag: ServerTagSchema.nullable().optional(),
   role: z.enum(['admin', 'member']).optional(),
 });
 
@@ -171,6 +182,7 @@ const FriendPayloadSchema = z.object({
   display_name: z.string().nullable().optional(),
   avatar_url: MediaURL.nullable().optional(),
   color_scheme: z.string().nullable().optional(),
+  server_tag: ServerTagSchema.nullable().optional(),
   status: PresenceStatusSchema.optional(),
 });
 
@@ -186,10 +198,12 @@ const FriendRequestPayloadSchema = z.object({
   from_username: z.string(),
   from_display_name: z.string().nullable().optional(),
   from_avatar_url: MediaURL.nullable().optional(),
+  from_server_tag: ServerTagSchema.nullable().optional(),
   to_user_id: UUID.optional(), // optional pending server-side fix per #981
   to_username: z.string().optional(), // optional pending server-side fix per #981
   to_display_name: z.string().nullable().optional(), // optional pending server-side fix per #981
   to_avatar_url: MediaURL.nullable().optional(), // optional pending server-side fix per #981
+  to_server_tag: ServerTagSchema.nullable().optional(),
   created_at: ISOTimestamp,
 });
 
@@ -522,6 +536,7 @@ export const MessageSchema = z.object({
     username: z.string(),
     display_name: z.string().nullable().optional(),
     avatar_url: z.string().nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
     content: z.string(),
     key_version: z.number().int().nonnegative().optional(),
     embeds_suppressed: z.boolean().optional(),
@@ -680,6 +695,7 @@ export const DMMessageSchema = z.object({
     username: z.string().optional(),
     display_name: z.string().nullable().optional(),
     avatar_url: MediaURL.nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
     content: z.string().optional(),
     key_version: z.number().int().nonnegative().optional(),
     gif_slug: z.string().optional(),
@@ -1243,6 +1259,7 @@ export const ProfileUpdatedSchema = z.object({
     avatar_url: z.string().nullable().optional(),
     header_image_url: z.string().nullable().optional(),
     color_scheme: z.string().nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
   }),
 });
 
@@ -1263,6 +1280,7 @@ export const MemberJoinedSchema = z.object({
     username: z.string().optional(),
     display_name: z.string().nullable().optional(),
     avatar_url: z.string().nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
     role: z.string().optional(),
   }),
 });
@@ -1307,6 +1325,7 @@ export const ServerUpdatedSchema = z.object({
     name: z.string().optional(),
     icon_url: z.string().nullable().optional(),
     banner_url: z.string().nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
     allow_embedded_content: z.boolean().optional(),
   }),
 });

@@ -14,6 +14,7 @@ import { canEditMessage } from '../../utils/chat/latestEditableOwnMessage';
 import { focusSurfaceComposer } from './chatSurface';
 import { resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import MessageAvatar from './MessageAvatar';
+import ServerTagBadge from '../common/ServerTagBadge';
 import MessageActions from './MessageActions';
 import ReactionBar from './ReactionBar';
 import ReplyPreviewBar from './ReplyPreviewBar';
@@ -231,6 +232,7 @@ function MessageHeader({
       >
         {message.display_name || message.username}
       </button>
+      {message.server_tag && <ServerTagBadge tag={message.server_tag} size="sm" />}
       <span className="message-timestamp">{formatTimestamp(message.created_at)}</span>
       {message.edited_at && <span className="message-edited">(edited)</span>}
       {message.pinned_at && (

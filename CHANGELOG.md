@@ -33,6 +33,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Added
 
+- **Servers:** Added Mach 2+ Server Tags and opt-in user-worn tag badges across server headers, tooltips, invite previews, member lists, friends lists, profiles, channel messages, and DMs, with Server Settings tag editing and User Settings badge selection.
 - **Chat:** Embedded Links settings now support four modes (**Deny All**, **Allow Exceptions**, **Deny Exceptions**, and **Allow All**) with encrypted per-account domain lists, direct-device guarded HTTPS link previews, and per-link **Preview link** and **Trust all links from [domain]** actions (Desktop [#15](https://github.com/Concord-Voice/Desktop/issues/15)).
 
 - **Voice:** Linux x64 desktop clients running PipeWire 1.0+ can now share per-application audio alongside screen or window shares via an explicit Audio App chooser in the screen-share picker (Desktop [#202](https://github.com/Concord-Voice/Desktop/issues/202)).

@@ -20,6 +20,7 @@ export interface ServerTierEntitlements {
   readonly maxUploadBytes: number; // per-file, server-wide
   readonly allowAnimatedBanner: boolean; // animated GIF server BANNER, Mach 1+ (#1302)
   readonly allowAnimatedIcon: boolean; // animated GIF server ICON, Mach 1+
+  readonly allowServerTag: boolean; // customizable server tag + opt-in user badge, Mach 2+ (#2477)
 }
 
 export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = Object.freeze({
@@ -30,6 +31,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 33_554_432,
     allowAnimatedBanner: false,
     allowAnimatedIcon: false,
+    allowServerTag: false,
   }),
   mach1: Object.freeze({
     maxCustomEmoji: 250,
@@ -38,6 +40,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 268_435_456,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: false,
   }),
   mach2: Object.freeze({
     maxCustomEmoji: 350,
@@ -46,14 +49,16 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 536_870_912,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
   }),
   mach3: Object.freeze({
     maxCustomEmoji: 500,
     maxStickers: 150,
     maxSoundboards: 55,
-    maxUploadBytes: 536_870_912,
+    maxUploadBytes: 1_073_741_824,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
   }),
   selfhost: Object.freeze({
     maxCustomEmoji: -1,
@@ -62,10 +67,14 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: -1,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
   }),
 });
 
 /** Fail-closed accessor: unknown/absent/retired tiers resolve to groundspeed. */
 export function serverEntitlementsFor(tier?: string): ServerTierEntitlements {
-  return SERVER_TIER_ENTITLEMENTS[tier ?? ''] ?? SERVER_TIER_ENTITLEMENTS.groundspeed;
+  if (tier && Object.hasOwn(SERVER_TIER_ENTITLEMENTS, tier)) {
+    return SERVER_TIER_ENTITLEMENTS[tier];
+  }
+  return SERVER_TIER_ENTITLEMENTS.groundspeed;
 }

@@ -4,6 +4,7 @@ import { useInvitePreview } from '@/renderer/hooks/messaging/useInvitePreview';
 import { useIsServerMember } from '@/renderer/hooks/messaging/useIsServerMember';
 import { resolveMediaUrl } from '@/renderer/utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '@/renderer/components/common/AuthenticatedMediaImage';
+import ServerTagBadge from '@/renderer/components/common/ServerTagBadge';
 import './InviteEmbed.css';
 
 /**
@@ -37,7 +38,7 @@ export function InviteEmbed({ code }: Readonly<{ code: string }>) {
     );
   }
 
-  const { server_name, server_icon, member_count } = preview.info;
+  const { server_name, server_icon, server_tag, member_count } = preview.info;
   const icon = resolveMediaUrl(server_icon);
 
   // `alreadyMember === true` only — an `undefined` (older control plane, no
@@ -88,7 +89,15 @@ export function InviteEmbed({ code }: Readonly<{ code: string }>) {
       )}
       <div className="invite-embed__body">
         <div className="invite-embed__label">Invite to a server</div>
-        <div className="invite-embed__name">{server_name}</div>
+        <div className="invite-embed__name">
+          {server_name}
+          {server_tag ? (
+            <>
+              {' '}
+              <ServerTagBadge tag={server_tag} size="sm" />
+            </>
+          ) : null}
+        </div>
         <div className="invite-embed__meta">{member_count} members</div>
       </div>
       {showJoined ? (

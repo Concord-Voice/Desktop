@@ -2,7 +2,9 @@ import React, { use, useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
+import ServerTagBadge from '../common/ServerTagBadge';
 import { ServerMember, PresenceStatus } from '../../stores/chat/memberStore';
+import type { ServerTag } from '../../types/server';
 import { apiFetch } from '../../services/system/apiClient';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import { useUserThemeScope } from '../../hooks/ui/useUserThemeScope';
@@ -22,6 +24,7 @@ interface PublicProfile {
   links: string[];
   created_at: string;
   header_image_url?: string;
+  server_tag?: ServerTag | null;
 }
 
 const formatDate = (dateStr: string): string => {
@@ -113,6 +116,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
             links: data.user?.links || [],
             created_at: data.user?.created_at || '',
             header_image_url: data.user?.header_image_url || undefined,
+            server_tag: data.user?.server_tag ?? null,
           });
         }
       })
@@ -203,7 +207,18 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
           {/* Identity */}
           <div className="user-profile-modal-identity">
-            <div className="user-profile-modal-name">{displayName}</div>
+            <div className="user-profile-modal-name">
+              {displayName}
+              {(profile ? profile.server_tag : member.server_tag) ? (
+                <>
+                  {' '}
+                  <ServerTagBadge
+                    tag={profile ? profile.server_tag : member.server_tag}
+                    size="md"
+                  />
+                </>
+              ) : null}
+            </div>
             <div className="user-profile-modal-username">@{member.username}</div>
             <span className={`user-profile-modal-role-badge role-${member.role}`}>{roleLabel}</span>
           </div>

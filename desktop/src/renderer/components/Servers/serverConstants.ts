@@ -27,6 +27,7 @@ export interface ServerFormErrors {
   name?: string;
   icon?: string;
   banner?: string;
+  serverTag?: string;
   general?: string;
 }
 

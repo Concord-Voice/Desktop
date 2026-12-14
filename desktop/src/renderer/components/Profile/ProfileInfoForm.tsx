@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useUserStore, UpdateProfileData } from '../../stores/auth/userStore';
+import { useServerStore } from '../../stores/chat/serverStore';
+import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
 import { useEntitlement } from '../../hooks/ui/useEntitlement';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
@@ -8,6 +10,7 @@ import { addCalendarMonthsUTC, addElapsedSeconds } from '../../utils/time/calend
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import Modal from '../ui/Modal';
 import ImageCropEditor from '../ui/ImageCropEditor';
+import ServerTagBadgePicker from './ServerTagBadgePicker';
 import {
   ALLOWED_TYPES,
   USERNAME_MIN,
@@ -57,6 +60,8 @@ function getUsernameCadenceCopy(
 const ProfileInfoForm: React.FC = () => {
   const user = useUserStore((state) => state.user);
   const updateProfile = useUserStore((state) => state.updateProfile);
+  const servers = useServerStore((state) => state.servers);
+  const serverTagsUnsupported = useServerTagsUnsupported();
 
   // L8/L9 (#1301): informational-only premium caps. The username-change cadence
   // and avatar/banner size limits are server-authoritative; these only drive UX
@@ -76,6 +81,7 @@ const ProfileInfoForm: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [links, setLinks] = useState<string[]>([]);
+  const [badgeServerId, setBadgeServerId] = useState<string | null>(null);
   const [profileErrors, setProfileErrors] = useState<ProfileFormErrors>({});
   const [isProfileSubmitting, setIsProfileSubmitting] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -157,6 +163,8 @@ const ProfileInfoForm: React.FC = () => {
       headerReset(user.header_image_url || null);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets links from user prop when user identity changes; not a render loop
       setLinks(user.links || []);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets badgeServerId from user prop when user identity changes; not a render loop
+      setBadgeServerId(user.badge_server_id ?? null);
     }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- snapshot-on-switch; see block comment above effect
   }, [user?.id, avatarReset, headerReset]);
@@ -252,6 +260,9 @@ const ProfileInfoForm: React.FC = () => {
       if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) {
         updates.links = filteredLinks;
       }
+      if (badgeServerId !== (user?.badge_server_id ?? null)) {
+        updates.badge_server_id = badgeServerId;
+      }
 
       if (Object.keys(updates).length === 0) {
         setProfileErrors({ general: 'No changes to save' });
@@ -308,6 +319,7 @@ const ProfileInfoForm: React.FC = () => {
     const filteredLinks = links.filter((l) => l.trim());
     const currentLinks = user.links || [];
     if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) return true;
+    if (badgeServerId !== (user.badge_server_id ?? null)) return true;
     return false;
   })();
 
@@ -320,6 +332,7 @@ const ProfileInfoForm: React.FC = () => {
       avatar.reset(user.avatar_url || null);
       header.reset(user.header_image_url || null);
       setLinks(user.links || []);
+      setBadgeServerId(user.badge_server_id ?? null);
       setProfileErrors({});
       setProfileSuccess(null);
     }
@@ -645,6 +658,21 @@ const ProfileInfoForm: React.FC = () => {
           {links.length}/{MAX_LINKS} links
         </span>
       </div>
+
+      {/* Server Tag Badge opt-in selector (#2477) */}
+      {!serverTagsUnsupported && (
+        <ServerTagBadgePicker
+          servers={servers}
+          selectedBadgeServerId={badgeServerId}
+          savedBadgeServerId={user?.badge_server_id}
+          activeServerTag={user?.server_tag}
+          disabled={isProfileSubmitting}
+          onSelect={(next) => {
+            setBadgeServerId(next);
+            if (profileSuccess) setProfileSuccess(null);
+          }}
+        />
+      )}
 
       {/* General Error */}
       {profileErrors.general && (

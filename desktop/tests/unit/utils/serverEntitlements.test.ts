@@ -13,6 +13,7 @@ describe('serverEntitlementsFor', () => {
       maxUploadBytes: 33_554_432,
       allowAnimatedBanner: false, // animated GIF server banner is Mach 1+ (#1302)
       allowAnimatedIcon: false, // animated GIF server icon is Mach 1+
+      allowServerTag: false,
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach1).toEqual({
       maxCustomEmoji: 250,
@@ -21,6 +22,7 @@ describe('serverEntitlementsFor', () => {
       maxUploadBytes: 268_435_456,
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
+      allowServerTag: false,
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach2).toEqual({
       maxCustomEmoji: 350,
@@ -29,14 +31,16 @@ describe('serverEntitlementsFor', () => {
       maxUploadBytes: 536_870_912,
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
+      allowServerTag: true,
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach3).toEqual({
       maxCustomEmoji: 500,
       maxStickers: 150,
       maxSoundboards: 55,
-      maxUploadBytes: 536_870_912,
+      maxUploadBytes: 1_073_741_824,
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
+      allowServerTag: true,
     });
     expect(SERVER_TIER_ENTITLEMENTS.selfhost).toEqual({
       maxCustomEmoji: -1,
@@ -45,6 +49,7 @@ describe('serverEntitlementsFor', () => {
       maxUploadBytes: -1,
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
+      allowServerTag: true,
     });
   });
 

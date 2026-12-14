@@ -391,7 +391,13 @@ describe('the Security subsection', () => {
       .getAllByRole('heading', { level: 2 })
       .map((h) => h.textContent)
       .filter((t) => t !== null);
-    expect(titles).toEqual(['Server Info', 'Content Safety', 'Invite Code', 'Security']);
+    expect(titles).toEqual([
+      'Server Info',
+      'Server Tag',
+      'Content Safety',
+      'Invite Code',
+      'Security',
+    ]);
     const security = screen.getByRole('heading', { name: 'Security' });
     expect(security.closest('form')).not.toBeNull();
     expect(security.closest('#section-security')).not.toBeNull();

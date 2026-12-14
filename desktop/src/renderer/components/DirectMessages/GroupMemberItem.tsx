@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { MoreHorizontal, Shield, ShieldOff, UserMinus } from 'lucide-react';
 import type { DMParticipant } from '../../stores/chat/dmStore';
+import ServerTagBadge from '../common/ServerTagBadge';
 import './DirectMessages.css';
 
 export const GROUP_MEMBER_MENU_Z_INDEX = 100001;
@@ -57,6 +58,12 @@ const GroupMemberItem: React.FC<GroupMemberItemProps> = ({
       <div className="group-member-info">
         <span className="group-member-name">
           {participant.displayName || participant.username}
+          {participant.serverTag ? (
+            <>
+              {' '}
+              <ServerTagBadge tag={participant.serverTag} size="sm" />
+            </>
+          ) : null}
           {isSelf && <span className="group-member-you"> (you)</span>}
         </span>
         {participant.displayName && (

@@ -12,6 +12,7 @@ import { describeAssignRefusal } from './roleRefusal';
 import IconUploadArea from './IconUploadArea';
 import BannerUploadArea from './BannerUploadArea';
 import MfaEnforcementSetting from './MfaEnforcementSetting';
+import ServerTagEditor from './ServerTagEditor';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
@@ -36,6 +37,8 @@ import {
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { Permissions } from '../../utils/policy/permissions';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
+import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
+import { validateServerTagTextDraft } from '../../utils/ui/serverTagPresets';
 import {
   buildServerUpdateBody,
   hasUnsavedChanges,
@@ -46,7 +49,7 @@ import {
 import { formatFileSize } from '../../utils/crypto/attachmentCrypto';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import { copyText } from '../../utils/ui/clipboard';
-import type { ServerInviteWithCreator, Role } from '../../types/server';
+import type { ServerInviteWithCreator, Role, ServerTag } from '../../types/server';
 import './ServerSettingsPage.css';
 
 const EMPTY_INVITES: ServerInviteWithCreator[] = [];
@@ -67,6 +70,7 @@ interface NavItem {
 const NAV_SUBSECTIONS: Record<string, { id: string; label: string }[]> = {
   general: [
     { id: 'server-info', label: 'Server Info' },
+    { id: 'server-tag', label: 'Server Tag' },
     { id: 'content-safety', label: 'Content Safety' },
     { id: 'invite-code', label: 'Invite Code' },
   ],
@@ -114,6 +118,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const [allowEmbeddedContent, setAllowEmbeddedContent] = useState(
     server?.allow_embedded_content ?? false
   );
+  const [serverTagDraft, setServerTagDraft] = useState<ServerTag | null>(
+    server?.server_tag ?? null
+  );
+  const [serverTagDirty, setServerTagDirty] = useState(false);
+  const serverTagsUnsupported = useServerTagsUnsupported();
   const maxServerIconBytes = maxServerIconSizeForTier(server?.server_tier);
   const maxServerBannerBytes = maxServerBannerSizeForTier(server?.server_tier);
 
@@ -132,7 +141,13 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     initialUrl: server?.banner_url,
   });
 
-  const form: ServerUpdateForm = { name, icon, banner, allowEmbeddedContent };
+  const form: ServerUpdateForm = {
+    name,
+    icon,
+    banner,
+    allowEmbeddedContent,
+    serverTag: { dirty: serverTagDirty, value: serverTagDraft },
+  };
 
   // Setting up verification leaves this page, and its unsaved edits with it: ask first. The
   // General edits outlive a switch to Roles or Members, so those sections ask about them too.
@@ -295,6 +310,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       setIsCreatingInvite(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets allowEmbeddedContent from server prop on server identity change; not a render loop
       setAllowEmbeddedContent(server.allow_embedded_content ?? false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets serverTagDraft from server prop on server identity change; not a render loop
+      setServerTagDraft(server.server_tag ?? null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears serverTagDirty on server identity change; not a render loop
+      setServerTagDirty(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets activeSection on server identity change; not a render loop
       setActiveSection(openedSection);
     }
@@ -351,6 +370,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   const validateForm = (): boolean => {
     const newErrors = validateServerName(name);
+    if (serverTagDirty && serverTagDraft !== null) {
+      const tagErr = validateServerTagTextDraft(serverTagDraft.text);
+      if (tagErr) newErrors.serverTag = tagErr;
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -361,7 +384,13 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const applySavedServer = (saved: UpdatedServer, savedId: string) => {
     useServerStore.getState().updateServer(savedId, saved);
-    if (savedId === server.id) setSuccessMessage('Server updated successfully!');
+    if (savedId === server.id) {
+      if (saved.server_tag !== undefined) {
+        setServerTagDraft(saved.server_tag ?? null);
+      }
+      setServerTagDirty(false);
+      setSuccessMessage('Server updated successfully!');
+    }
   };
 
   /**
@@ -482,6 +511,31 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
             if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
           }}
         />
+
+        {!serverTagsUnsupported && (
+          <ServerTagEditor
+            savedTag={server.server_tag}
+            draft={serverTagDraft}
+            dirty={serverTagDirty}
+            allowServerTag={serverEntitlementsFor(server.server_tier).allowServerTag}
+            canManageServer={canManageServer}
+            disabled={isSubmitting}
+            error={errors.serverTag}
+            onChangeDraft={(next) => {
+              setServerTagDraft(next);
+              setServerTagDirty(true);
+              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
+              if (successMessage) setSuccessMessage(null);
+            }}
+            onRemoveTag={() => {
+              const allowTag = serverEntitlementsFor(server.server_tier).allowServerTag;
+              setServerTagDraft(null);
+              setServerTagDirty(!(allowTag && !server.server_tag));
+              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
+              if (successMessage) setSuccessMessage(null);
+            }}
+          />
+        )}
 
         <ServerFormBanners generalError={errors.general} successMessage={successMessage} />
 

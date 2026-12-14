@@ -1686,6 +1686,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         username: data.username || 'Unknown',
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        server_tag: data.server_tag ?? undefined,
         key_version: keyVersion,
         reply_to_id: data.reply_to_id || undefined,
         replied_to: data.replied_to
@@ -2155,6 +2156,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           username: data.username || 'Unknown',
           display_name: data.display_name ?? undefined,
           avatar_url: data.avatar_url ?? undefined,
+          server_tag: data.server_tag ?? undefined,
           role,
           joined_at: new Date().toISOString(),
           roles: [],
@@ -2171,11 +2173,31 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       invalidateAuthenticatedMediaUrl(data.avatar_url ?? '');
       invalidateAuthenticatedMediaUrl(data.header_image_url ?? '');
 
+      const serverTagUpdate = data.server_tag !== undefined ? { server_tag: data.server_tag } : {};
+      const camelServerTagUpdate =
+        data.server_tag !== undefined ? { serverTag: data.server_tag } : {};
+
+      // Keep self userStore's worn server_tag in sync (e.g. admin tag edit/clear
+      // or membership removal) without overwriting badge_server_id, which stays
+      // authoritative on GET/PATCH /users/me so downgraded-paused state survives.
+      const currentSelf = useUserStore.getState().user;
+      if (currentSelf && currentSelf.id === userId && data.server_tag !== undefined) {
+        useUserStore.getState().setUser({
+          ...currentSelf,
+          username: data.username,
+          display_name: data.display_name ?? undefined,
+          avatar_url: data.avatar_url ?? undefined,
+          header_image_url: data.header_image_url ?? undefined,
+          server_tag: data.server_tag,
+        });
+      }
+
       // Update all messages from this user across all channels
       updateUserInMessages(userId, {
         username: data.username,
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        ...serverTagUpdate,
       });
 
       // Update member list if applicable
@@ -2185,6 +2207,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         avatar_url: data.avatar_url ?? undefined,
         header_image_url: data.header_image_url ?? undefined,
         color_scheme: data.color_scheme ?? undefined,
+        ...serverTagUpdate,
       });
 
       // Update DM participant profiles
@@ -2193,6 +2216,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: data.display_name ?? undefined,
         avatarUrl: data.avatar_url ?? undefined,
         colorScheme: data.color_scheme ?? undefined,
+        ...camelServerTagUpdate,
       });
 
       // Update friend profiles
@@ -2201,6 +2225,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: data.display_name ?? undefined,
         avatarUrl: data.avatar_url ?? undefined,
         colorScheme: data.color_scheme ?? undefined,
+        ...camelServerTagUpdate,
       });
 
       // Update voice participant (active call tiles)
@@ -2256,6 +2281,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         name: data.name,
         icon_url: data.icon_url ?? undefined,
         banner_url: data.banner_url ?? undefined,
+        ...(data.server_tag !== undefined ? { server_tag: data.server_tag } : {}),
         ...(typeof data.allow_embedded_content === 'boolean'
           ? { allow_embedded_content: data.allow_embedded_content }
           : {}),
@@ -2743,6 +2769,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         username: data.username || 'Unknown',
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        server_tag: data.server_tag ?? undefined,
         key_version: dmKeyVersion,
         attachments: data.attachments || undefined,
         created_at: data.created_at || new Date().toISOString(),
@@ -2941,6 +2968,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: p.display_name ?? undefined,
         avatarUrl: p.avatar_url ?? undefined,
         colorScheme: p.color_scheme ?? undefined,
+        serverTag: p.server_tag ?? undefined,
         role: p.role,
       }));
 

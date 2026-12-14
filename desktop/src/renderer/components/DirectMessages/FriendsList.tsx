@@ -28,6 +28,7 @@ import AddFriendModal from './AddFriendModal';
 import CategoryManagerPanel from './CategoryManagerPanel';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { AttributedPopover } from '../Layout/AttributedPopover';
+import ServerTagBadge from '../common/ServerTagBadge';
 import './DirectMessages.css';
 
 interface FriendsListProps {
@@ -655,6 +656,7 @@ const FriendsList: React.FC<FriendsListProps> = ({
         <span className="member-username" style={tintColor ? { color: tintColor } : undefined}>
           {displayName}
         </span>
+        {friend.serverTag && <ServerTagBadge tag={friend.serverTag} size="sm" />}
       </button>
     );
   };
@@ -1039,6 +1041,7 @@ const FriendsList: React.FC<FriendsListProps> = ({
             display_name: selectedFriendData.displayName,
             avatar_url: selectedFriendData.avatarUrl,
             color_scheme: selectedFriendData.colorScheme,
+            server_tag: selectedFriendData.serverTag,
           }}
           status={selectedFriendData.status}
           position={selectedFriend.position}

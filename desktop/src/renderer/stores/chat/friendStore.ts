@@ -8,6 +8,7 @@ import {
 } from '../../services/system/postLoginHydrationLifecycle';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { PresenceStatus } from './memberStore';
+import type { ServerTag } from '../../types/server';
 
 // ── API response DTOs (server → client) ────────────────────────────────
 // The control-plane returns snake_case. These types describe what we
@@ -25,6 +26,7 @@ interface ApiFriendDTO {
   display_name?: string;
   avatar_url?: string;
   color_scheme?: string;
+  server_tag?: ServerTag | null;
   status?: PresenceStatus;
   created_at?: string;
 }
@@ -35,10 +37,12 @@ interface ApiFriendRequestDTO {
   from_username: string;
   from_display_name?: string;
   from_avatar_url?: string;
+  from_server_tag?: ServerTag | null;
   to_user_id: string;
   to_username: string;
   to_display_name?: string;
   to_avatar_url?: string;
+  to_server_tag?: ServerTag | null;
   direction: 'sent' | 'received';
   created_at: string;
 }
@@ -106,6 +110,7 @@ export interface Friend {
   displayName?: string;
   avatarUrl?: string;
   colorScheme?: string;
+  serverTag?: ServerTag | null;
   status: PresenceStatus;
   createdAt?: string;
 }
@@ -154,10 +159,12 @@ export interface FriendRequest {
   fromUsername: string;
   fromDisplayName?: string;
   fromAvatarUrl?: string;
+  fromServerTag?: ServerTag | null;
   toUserId: string;
   toUsername: string;
   toDisplayName?: string;
   toAvatarUrl?: string;
+  toServerTag?: ServerTag | null;
   direction: 'sent' | 'received';
   createdAt: string;
 }
@@ -243,6 +250,7 @@ export const useFriendStore = wrapStore(
               displayName: f.display_name,
               avatarUrl: f.avatar_url,
               colorScheme: f.color_scheme,
+              serverTag: f.server_tag ?? undefined,
               status: f.status ?? currentStatusByUser.get(f.user_id) ?? 'offline',
               createdAt: f.created_at,
             }));
@@ -272,10 +280,12 @@ export const useFriendStore = wrapStore(
               fromUsername: r.from_username,
               fromDisplayName: r.from_display_name,
               fromAvatarUrl: r.from_avatar_url,
+              fromServerTag: r.from_server_tag ?? undefined,
               toUserId: r.to_user_id,
               toUsername: r.to_username,
               toDisplayName: r.to_display_name,
               toAvatarUrl: r.to_avatar_url,
+              toServerTag: r.to_server_tag ?? undefined,
               direction: r.direction,
               createdAt: r.created_at,
             }));
