@@ -62,9 +62,8 @@ function changedImage(field: ImageField, current: string | undefined): string | 
   return field.imageUrl && field.imageUrl !== current ? field.imageUrl : undefined;
 }
 
-function sameServerTag(a: ServerTag | null | undefined, b: ServerTag | null | undefined): boolean {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
+function sameServerTag(a: ServerTag, b: ServerTag | null | undefined): boolean {
+  if (!b) return false;
   return (
     a.text.normalize('NFC') === b.text.normalize('NFC') && a.icon === b.icon && a.color === b.color
   );
@@ -76,6 +75,7 @@ function changedServerTag(
 ): ServerTag | null | undefined {
   if (!field || !field.dirty) return undefined;
   if (field.value === null) return null;
+  if (!current && field.value.text.length === 0) return undefined;
   const normalized: ServerTag = {
     text: field.value.text.normalize('NFC'),
     icon: field.value.icon,

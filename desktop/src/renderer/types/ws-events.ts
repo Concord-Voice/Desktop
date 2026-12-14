@@ -955,6 +955,7 @@ export const FriendRequestAcceptedSchema = z.object({
     display_name: z.string().nullable().optional(),
     avatar_url: MediaURL.nullable().optional(),
     color_scheme: z.string().nullable().optional(),
+    server_tag: ServerTagSchema.nullable().optional(),
     // Nested-form fields (test-fixture compat — no server emitter)
     request_id: UUID.optional(),
     friend: FriendPayloadSchema.optional(),

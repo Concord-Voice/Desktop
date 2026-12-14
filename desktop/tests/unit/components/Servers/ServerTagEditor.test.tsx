@@ -57,4 +57,24 @@ describe('ServerTagEditor', () => {
     fireEvent.click(removeBtn);
     expect(onRemoveTag).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps Remove Tag available on a downgraded server when read payload suppressed server_tag to null', () => {
+    const onRemoveTag = vi.fn();
+    render(
+      <ServerTagEditor
+        savedTag={null}
+        draft={null}
+        dirty={false}
+        allowServerTag={false}
+        canManageServer={true}
+        onChangeDraft={vi.fn()}
+        onRemoveTag={onRemoveTag}
+      />
+    );
+
+    const removeBtn = screen.getByRole('button', { name: 'Remove Tag' });
+    expect(removeBtn).not.toBeDisabled();
+    fireEvent.click(removeBtn);
+    expect(onRemoveTag).toHaveBeenCalledTimes(1);
+  });
 });

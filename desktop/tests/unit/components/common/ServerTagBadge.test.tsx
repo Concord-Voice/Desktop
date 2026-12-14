@@ -16,7 +16,7 @@ describe('ServerTagBadge', () => {
 
   it('renders curated icon, color token, plain text, and accessible label', () => {
     render(<ServerTagBadge tag={{ text: 'APEX', icon: 'crown', color: 'violet' }} size="md" />);
-    const badge = screen.getByLabelText('Server tag: APEX');
+    const badge = screen.getByRole('img', { name: 'Server tag: APEX' });
     expect(badge).toHaveTextContent('APEX');
     expect(badge).toHaveAttribute('data-tag-icon', 'crown');
     expect(badge).toHaveAttribute('data-tag-color', 'violet');
@@ -27,7 +27,7 @@ describe('ServerTagBadge', () => {
     const { container } = render(
       <ServerTagBadge tag={{ text: '<img src=x>', icon: '__proto__', color: 'constructor' }} />
     );
-    const badge = screen.getByLabelText('Server tag: <img src=x>');
+    const badge = screen.getByRole('img', { name: 'Server tag: <img src=x>' });
     expect(badge).toHaveTextContent('<img src=x>');
     expect(badge).toHaveAttribute('data-tag-icon', 'shield');
     expect(badge).toHaveAttribute('data-tag-color', 'slate');

@@ -2178,10 +2178,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.server_tag !== undefined ? { serverTag: data.server_tag } : {};
 
       // Keep self userStore's worn server_tag in sync (e.g. admin tag edit/clear
-      // or membership removal) without overwriting badge_server_id, which stays
-      // authoritative on GET/PATCH /users/me so downgraded-paused state survives.
+      // or membership removal) without clobbering badge_server_id synchronously.
+      // When the effective server_tag changes (e.g. multi-device selection or
+      // external revocation), refresh /users/me so badge_server_id stays
+      // authoritative while preserving downgraded-paused state.
       const currentSelf = useUserStore.getState().user;
       if (currentSelf && currentSelf.id === userId && data.server_tag !== undefined) {
+        const prevTag = currentSelf.server_tag ?? null;
+        const nextTag = data.server_tag ?? null;
+        const serverTagChanged =
+          (prevTag === null) !== (nextTag === null) ||
+          (prevTag !== null &&
+            nextTag !== null &&
+            (prevTag.text !== nextTag.text ||
+              prevTag.icon !== nextTag.icon ||
+              prevTag.color !== nextTag.color));
         useUserStore.getState().setUser({
           ...currentSelf,
           username: data.username,
@@ -2190,6 +2201,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           header_image_url: data.header_image_url ?? undefined,
           server_tag: data.server_tag,
         });
+        if (serverTagChanged) {
+          void useUserStore.getState().fetchUser?.();
+        }
       }
 
       // Update all messages from this user across all channels
@@ -3115,10 +3129,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         fromUsername: data.from_username,
         fromDisplayName: data.from_display_name ?? undefined,
         fromAvatarUrl: data.from_avatar_url ?? undefined,
+        fromServerTag: data.from_server_tag ?? null,
         toUserId: data.to_user_id,
         toUsername: data.to_username,
         toDisplayName: data.to_display_name ?? undefined,
         toAvatarUrl: data.to_avatar_url ?? undefined,
+        toServerTag: data.to_server_tag ?? null,
         direction: 'received',
         createdAt: data.created_at,
       });
@@ -3146,6 +3162,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.friend.display_name ?? undefined,
           avatarUrl: data.friend.avatar_url ?? undefined,
           colorScheme: data.friend.color_scheme ?? undefined,
+          serverTag: data.friend.server_tag ?? null,
           status: data.friend.status || 'offline',
         });
       } else if (data.user_id && data.username) {
@@ -3156,6 +3173,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.display_name ?? undefined,
           avatarUrl: data.avatar_url ?? undefined,
           colorScheme: data.color_scheme ?? undefined,
+          serverTag: data.server_tag ?? null,
           status: 'online',
         });
       }
@@ -3190,6 +3208,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.friend.display_name ?? undefined,
           avatarUrl: data.friend.avatar_url ?? undefined,
           colorScheme: data.friend.color_scheme ?? undefined,
+          serverTag: data.friend.server_tag ?? null,
           status: data.friend.status || 'offline',
         });
       } else if (data.status === 'pending' && data.request) {
@@ -3201,10 +3220,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           fromUsername: data.request.from_username,
           fromDisplayName: data.request.from_display_name ?? undefined,
           fromAvatarUrl: data.request.from_avatar_url ?? undefined,
+          fromServerTag: data.request.from_server_tag ?? null,
           toUserId: data.request.to_user_id ?? '',
           toUsername: data.request.to_username ?? '',
           toDisplayName: data.request.to_display_name ?? undefined,
           toAvatarUrl: data.request.to_avatar_url ?? undefined,
+          toServerTag: data.request.to_server_tag ?? null,
           direction: 'received',
           createdAt: data.request.created_at,
         });

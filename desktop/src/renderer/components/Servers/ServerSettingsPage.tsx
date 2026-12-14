@@ -370,7 +370,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   const validateForm = (): boolean => {
     const newErrors = validateServerName(name);
-    if (serverTagDirty && serverTagDraft !== null) {
+    if (
+      serverTagDirty &&
+      serverTagDraft !== null &&
+      (server.server_tag != null || serverTagDraft.text.length > 0)
+    ) {
       const tagErr = validateServerTagTextDraft(serverTagDraft.text);
       if (tagErr) newErrors.serverTag = tagErr;
     }

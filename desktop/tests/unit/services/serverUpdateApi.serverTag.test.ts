@@ -71,4 +71,18 @@ describe('serverUpdateApi server_tag omit-unless-changed invariant', () => {
     });
     expect(hasUnsavedChanges(entitledServer, edited)).toBe(true);
   });
+
+  it('omits server_tag when an untagged server has only an empty-text icon/color draft', () => {
+    const form: ServerUpdateForm = {
+      name: 'Renamed Server',
+      icon: emptyImage,
+      banner: emptyImage,
+      allowEmbeddedContent: false,
+      serverTag: { dirty: true, value: { text: '', icon: 'crown', color: 'violet' } },
+    };
+
+    const body = buildServerUpdateBody(downgradedServer, form);
+    expect(body).toEqual({ name: 'Renamed Server' });
+    expect('server_tag' in body).toBe(false);
+  });
 });

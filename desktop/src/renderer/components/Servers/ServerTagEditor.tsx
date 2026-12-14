@@ -50,7 +50,10 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
   const colorValue = draft?.color ?? DEFAULT_SERVER_TAG_COLOR;
   const runeCount = countServerTagRunes(textValue);
   const byteCount = countServerTagUtf8Bytes(textValue);
-  const canRemove = !disabled && canManageServer && (Boolean(savedTag) || Boolean(draft));
+  const canRemove =
+    !disabled &&
+    canManageServer &&
+    (Boolean(savedTag) || Boolean(draft) || (!allowServerTag && !(dirty && draft === null)));
 
   const previewTag: ServerTag = {
     text: textValue || 'TAG',

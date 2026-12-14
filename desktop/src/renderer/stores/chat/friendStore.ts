@@ -345,6 +345,7 @@ export const useFriendStore = wrapStore(
                 username: pending.fromUsername,
                 displayName: pending.fromDisplayName,
                 avatarUrl: pending.fromAvatarUrl,
+                serverTag: pending.fromServerTag ?? null,
                 status: 'online',
               };
               if (!friends.some((f) => f.userId === newFriend.userId)) {

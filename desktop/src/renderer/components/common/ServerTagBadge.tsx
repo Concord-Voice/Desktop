@@ -37,6 +37,7 @@ const ServerTagBadge: React.FC<ServerTagBadgeProps> = ({ tag, size = 'sm', title
       className={`server-tag-badge server-tag-badge--${size}${extraClass}`}
       data-tag-color={colorPreset.key}
       data-tag-icon={iconPreset.key}
+      role="img"
       title={tooltip}
       aria-label={tooltip}
     >
@@ -46,7 +47,9 @@ const ServerTagBadge: React.FC<ServerTagBadgeProps> = ({ tag, size = 'sm', title
         strokeWidth={2.25}
         aria-hidden="true"
       />
-      <span className="server-tag-badge__text">{tag.text}</span>
+      <span className="server-tag-badge__text" aria-hidden="true">
+        {tag.text}
+      </span>
     </span>
   );
 };
