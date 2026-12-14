@@ -22,7 +22,7 @@ export interface ServerTagBadgeProps {
  * via `Object.hasOwn` lookups.
  */
 const ServerTagBadge: React.FC<ServerTagBadgeProps> = ({ tag, size = 'sm', title, className }) => {
-  if (!tag || !tag.text) {
+  if (!tag?.text) {
     return null;
   }
 

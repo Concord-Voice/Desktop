@@ -147,6 +147,7 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
   if (!isOpen) return null;
 
   const links = profile?.links?.filter((l: string) => l?.trim()) || [];
+  const displayServerTag = profile ? profile.server_tag : member.server_tag;
 
   // Portaled like ui/Modal: rendered in place it inherited the font of the
   // area that opened it (Navigation or Messages, #2366) instead of Interface.
@@ -209,15 +210,12 @@ const UserProfileModal: React.FC<UserProfileModalProps> = ({
           <div className="user-profile-modal-identity">
             <div className="user-profile-modal-name">
               {displayName}
-              {(profile ? profile.server_tag : member.server_tag) ? (
+              {displayServerTag && (
                 <>
                   {' '}
-                  <ServerTagBadge
-                    tag={profile ? profile.server_tag : member.server_tag}
-                    size="md"
-                  />
+                  <ServerTagBadge tag={displayServerTag} size="md" />
                 </>
-              ) : null}
+              )}
             </div>
             <div className="user-profile-modal-username">@{member.username}</div>
             <span className={`user-profile-modal-role-badge role-${member.role}`}>{roleLabel}</span>

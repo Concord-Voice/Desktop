@@ -73,7 +73,7 @@ function changedServerTag(
   field: ServerTagFormState | undefined,
   current: ServerTag | null | undefined
 ): ServerTag | null | undefined {
-  if (!field || !field.dirty) return undefined;
+  if (!field?.dirty) return undefined;
   if (field.value === null) return null;
   if (!current && field.value.text.length === 0) return undefined;
   const normalized: ServerTag = {

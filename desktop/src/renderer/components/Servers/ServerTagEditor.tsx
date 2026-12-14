@@ -88,9 +88,9 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
       )}
 
       {dirty && draft === null && (
-        <div className="server-tag-editor__cleared-note" role="status">
+        <output className="server-tag-editor__cleared-note">
           Server tag will be removed when you save changes.
-        </div>
+        </output>
       )}
 
       <div className="form-group">
@@ -124,11 +124,7 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
         <span className="form-label" id="server-tag-icon-label">
           Icon
         </span>
-        <div
-          className="server-tag-editor__icon-grid"
-          role="group"
-          aria-labelledby="server-tag-icon-label"
-        >
+        <fieldset className="server-tag-editor__icon-grid" aria-labelledby="server-tag-icon-label">
           {SERVER_TAG_ICON_PRESETS.map(({ key, label, Icon }) => {
             const selected = iconValue === key;
             return (
@@ -152,16 +148,15 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
               </button>
             );
           })}
-        </div>
+        </fieldset>
       </div>
 
       <div className="form-group">
         <span className="form-label" id="server-tag-color-label">
           Accent Color
         </span>
-        <div
+        <fieldset
           className="server-tag-editor__color-grid"
-          role="group"
           aria-labelledby="server-tag-color-label"
         >
           {SERVER_TAG_COLOR_PRESETS.map(({ key, label, swatch }) => {
@@ -186,7 +181,7 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
               />
             );
           })}
-        </div>
+        </fieldset>
       </div>
 
       {error && (

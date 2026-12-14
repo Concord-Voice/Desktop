@@ -49,7 +49,7 @@ const ServerTagBadgePicker: React.FC<ServerTagBadgePickerProps> = ({
       </p>
 
       {isPaused && (
-        <div className="server-tag-picker__paused-banner" role="status">
+        <output className="server-tag-picker__paused-banner">
           <span>
             Paused — <strong>{pausedServer ? pausedServer.name : 'your selected server'}</strong> is
             below Mach 2. Your selection will resume if it upgrades, or you can clear it now.
@@ -62,7 +62,7 @@ const ServerTagBadgePicker: React.FC<ServerTagBadgePickerProps> = ({
           >
             Clear badge
           </button>
-        </div>
+        </output>
       )}
 
       <div
