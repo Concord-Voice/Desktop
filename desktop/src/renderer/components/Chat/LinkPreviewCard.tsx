@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   deriveTrustDomain,
   evaluateLinkPreviewPolicy,
+  type LinkPreviewAspectRatio,
   type LinkPreviewErrorReason,
   type LinkPreviewPolicy,
   type LinkPreviewProvider,
@@ -108,6 +109,13 @@ function TrustDomainAction(args: {
   );
 }
 
+const ASPECT_CLASS: Readonly<Record<LinkPreviewAspectRatio, string>> = {
+  '16:9': 'link-preview-rich__poster--landscape',
+  '4:3': 'link-preview-rich__poster--landscape',
+  '9:16': 'link-preview-rich__poster--portrait',
+  '1:1': 'link-preview-rich__poster--square',
+};
+
 function DirectMediaPlayer(args: {
   readonly mediaKind: 'image' | 'audio' | 'video';
   readonly mediaUrl: string;
@@ -118,12 +126,9 @@ function DirectMediaPlayer(args: {
   }
   if (args.mediaKind === 'audio') {
     return (
-      <audio
-        className="link-preview-media__audio"
-        controls
-        preload="metadata"
-        src={args.mediaUrl}
-      />
+      <audio className="link-preview-media__audio" controls preload="metadata" src={args.mediaUrl}>
+        <track kind="captions" />
+      </audio>
     );
   }
   return (
@@ -133,7 +138,9 @@ function DirectMediaPlayer(args: {
       playsInline
       preload="metadata"
       src={args.mediaUrl}
-    />
+    >
+      <track kind="captions" />
+    </video>
   );
 }
 
@@ -148,12 +155,7 @@ function RichMediaBody(args: {
   const durationLabel = formatDuration(meta?.durationSeconds);
   const subParts = [meta?.authorName, meta?.collectionName, durationLabel].filter(Boolean);
   const aspect = meta?.aspectRatio ?? '16:9';
-  const aspectClass =
-    aspect === '9:16'
-      ? 'link-preview-rich__poster--portrait'
-      : aspect === '1:1'
-        ? 'link-preview-rich__poster--square'
-        : 'link-preview-rich__poster--landscape';
+  const aspectClass = ASPECT_CLASS[aspect];
   const ctaLabel = meta?.provider ? PROVIDER_CTA[meta.provider] : 'Open link';
 
   return (
@@ -183,7 +185,9 @@ function RichMediaBody(args: {
         <p className="link-preview-card__description">{preview.description}</p>
       )}
       {mediaUrl && mediaKind === 'audio' && (
-        <audio className="link-preview-media__audio" controls preload="metadata" src={mediaUrl} />
+        <audio className="link-preview-media__audio" controls preload="metadata" src={mediaUrl}>
+          <track kind="captions" />
+        </audio>
       )}
       <div>
         <button

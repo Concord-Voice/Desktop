@@ -144,9 +144,7 @@ function isSameGenerationAndForeground(ref: ConnectionRef): boolean {
 }
 
 function areAllDomainsAllowed(domains: readonly string[], policy: LinkPreviewPolicy): boolean {
-  return (
-    domains.length === 0 || domains.every((d) => evaluateLinkPreviewPolicy(d, policy) === 'allow')
-  );
+  return domains.every((d) => evaluateLinkPreviewPolicy(d, policy) === 'allow');
 }
 
 function applyAutoMediaPolicy(

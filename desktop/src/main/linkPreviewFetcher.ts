@@ -931,6 +931,51 @@ function buildLinkPreviewResult(
   };
 }
 
+async function fetchHtmlLinkPreview(
+  effectiveUrl: string,
+  htmlHop: Awaited<ReturnType<typeof openHttpsWithRedirects>>,
+  mime: string,
+  charset: string,
+  matched: MatchedMediaProvider | null,
+  thumbPolicyGate: ((domain: string) => boolean) | null,
+  deps: LinkPreviewFetcherDeps,
+  deadline: AbortSignal
+): Promise<LinkPreviewInternalResult> {
+  let html: string;
+  try {
+    if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
+      htmlHop.response.resume();
+      htmlHop.response.destroy();
+      return { ok: false, reason: 'unsupported_content' };
+    }
+    html = await readBoundedHtml(htmlHop.response, charset, deadline);
+  } finally {
+    htmlHop.agent.destroy();
+  }
+
+  const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
+  const thumbRes =
+    meta.imageUrl && !deadline.aborted
+      ? await fetchThumbnailBestEffort(meta.imageUrl, thumbPolicyGate, deps, deadline)
+      : { thumbnail: null, thumbnailDomains: [] };
+  const audioRes =
+    matched?.prefersHtmlAudio && meta.audioUrl && !deadline.aborted
+      ? await fetchAudioBestEffort(meta.audioUrl, thumbPolicyGate, deps, deadline)
+      : { media: null, mediaDomains: [] };
+
+  return buildLinkPreviewResult(effectiveUrl, htmlHop, meta, thumbRes, audioRes, matched);
+}
+
+function mapFetchError(err: unknown, deadline: AbortSignal): LinkPreviewInternalResult {
+  if (err instanceof FetchReasonError) {
+    return { ok: false, reason: err.reason };
+  }
+  if (deadline.aborted) {
+    return { ok: false, reason: 'timeout' };
+  }
+  return { ok: false, reason: 'network_error' };
+}
+
 export async function fetchLinkPreview(
   input: LinkPreviewFetcherInput,
   deps: LinkPreviewFetcherDeps = {}
@@ -982,36 +1027,17 @@ export async function fetchLinkPreview(
       );
     }
 
-    let html: string;
-    try {
-      if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
-        htmlHop.response.resume();
-        htmlHop.response.destroy();
-        return { ok: false, reason: 'unsupported_content' };
-      }
-      html = await readBoundedHtml(htmlHop.response, charset, deadline);
-    } finally {
-      htmlHop.agent.destroy();
-    }
-
-    const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
-    const thumbRes =
-      meta.imageUrl && !deadline.aborted
-        ? await fetchThumbnailBestEffort(meta.imageUrl, thumbPolicyGate, deps, deadline)
-        : { thumbnail: null, thumbnailDomains: [] };
-    const audioRes =
-      matched?.prefersHtmlAudio && meta.audioUrl && !deadline.aborted
-        ? await fetchAudioBestEffort(meta.audioUrl, thumbPolicyGate, deps, deadline)
-        : { media: null, mediaDomains: [] };
-
-    return buildLinkPreviewResult(effectiveUrl, htmlHop, meta, thumbRes, audioRes, matched);
+    return await fetchHtmlLinkPreview(
+      effectiveUrl,
+      htmlHop,
+      mime,
+      charset,
+      matched,
+      thumbPolicyGate,
+      deps,
+      deadline
+    );
   } catch (err) {
-    if (err instanceof FetchReasonError) {
-      return { ok: false, reason: err.reason };
-    }
-    if (deadline.aborted) {
-      return { ok: false, reason: 'timeout' };
-    }
-    return { ok: false, reason: 'network_error' };
+    return mapFetchError(err, deadline);
   }
 }

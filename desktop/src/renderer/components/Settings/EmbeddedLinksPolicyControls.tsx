@@ -206,21 +206,24 @@ export const EmbeddedLinksPolicyControls = () => {
         </div>
       )}
 
-      <label className="embedded-links-tracking-toggle">
+      <div className="embedded-links-tracking-toggle">
         <input
+          id="embedded-links-strip-tracking"
           type="checkbox"
           checked={policy.stripTrackingParams !== false}
           onChange={(e) => setStripTrackingParams(e.target.checked)}
         />
         <span className="embedded-links-tracking-copy">
-          <span className="settings-row-label">Strip tracking parameters from previewed links</span>
+          <label htmlFor="embedded-links-strip-tracking" className="settings-row-label">
+            Strip tracking parameters from previewed links
+          </label>
           <span className="settings-row-hint">
             Removes sharer-identifying query parameters (such as <code>si</code>, <code>igsh</code>,{' '}
             <code>utm_*</code>, and <code>fbclid</code>) before your device fetches link previews or
             media metadata.
           </span>
         </span>
-      </label>
+      </div>
     </div>
   );
 };

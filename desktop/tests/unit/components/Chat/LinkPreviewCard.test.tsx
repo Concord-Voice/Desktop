@@ -284,7 +284,7 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
 
   it('renders rich media provider cards with metadata + inline audio preview and direct media players', async () => {
     const fetchMock = vi.fn(async ({ url }: { url: string }) => {
-      if (url.includes('music.apple.com')) {
+      if (new URL(url).hostname === 'music.apple.com') {
         return {
           ok: true as const,
           preview: {

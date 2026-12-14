@@ -31,7 +31,13 @@ const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const SPOTIFY_TYPE_RE = /^(?:intl-[a-z-]+\/)?(track|album|playlist|episode|show)\/([A-Za-z0-9]+)/;
 const APPLE_PATH_RE = /^\/([a-z]{2})\/(album|song|playlist|music-video)\/[^/]+\/(?:id)?(\d+)/i;
 const INSTAGRAM_PATH_RE = /^\/(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/;
-const INSTAGRAM_TITLE_RE = /^(.+?)\s*\(@([^)]+)\)\s+on Instagram:\s*["“]?([\s\S]*?)["”]?\s*$/i;
+const INSTAGRAM_HANDLE_RE = /\(@([^()]+)\)\s+on Instagram:/i;
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+]);
 const APPLE_ARTWORK_SIZE_RE = /\/\d+x\d+bb\.[a-z]+$/i;
 const WS_RE = /\s+/g;
 
@@ -62,46 +68,50 @@ function sanitizeHttpsUrl(raw: unknown): string | null {
   }
 }
 
-function matchYouTube(url: URL, host: string): MatchedMediaProvider | null {
-  const isYtHost =
-    host === 'youtube.com' ||
-    host === 'www.youtube.com' ||
-    host === 'm.youtube.com' ||
-    host === 'music.youtube.com';
-  if (!isYtHost && host !== 'youtu.be') return null;
-
-  let videoId: string | null = null;
-  let mediaType: LinkPreviewMediaType = 'video';
-  let aspectRatio: LinkPreviewAspectRatio = '16:9';
-
+function extractYouTubeTarget(
+  url: URL,
+  host: string
+): {
+  readonly videoId: string;
+  readonly mediaType: LinkPreviewMediaType;
+  readonly aspectRatio: LinkPreviewAspectRatio;
+} | null {
   if (host === 'youtu.be') {
     const seg = url.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
-    if (YOUTUBE_ID_RE.test(seg)) videoId = seg;
-  } else if (url.pathname === '/watch') {
-    const v = url.searchParams.get('v') ?? '';
-    if (YOUTUBE_ID_RE.test(v)) videoId = v;
-  } else {
-    const parts = url.pathname.replace(/^\/+/, '').split('/');
-    if ((parts[0] === 'shorts' || parts[0] === 'live' || parts[0] === 'embed') && parts[1]) {
-      if (YOUTUBE_ID_RE.test(parts[1])) {
-        videoId = parts[1];
-        if (parts[0] === 'shorts') {
-          mediaType = 'short';
-          aspectRatio = '9:16';
-        } else if (parts[0] === 'live') {
-          mediaType = 'live';
-        }
-      }
-    }
+    return YOUTUBE_ID_RE.test(seg)
+      ? { videoId: seg, mediaType: 'video', aspectRatio: '16:9' }
+      : null;
   }
+  if (url.pathname === '/watch') {
+    const v = url.searchParams.get('v') ?? '';
+    return YOUTUBE_ID_RE.test(v) ? { videoId: v, mediaType: 'video', aspectRatio: '16:9' } : null;
+  }
+  const parts = url.pathname.replace(/^\/+/, '').split('/');
+  const kind = parts[0];
+  const candidate = parts[1];
+  if (!candidate || !YOUTUBE_ID_RE.test(candidate)) return null;
+  if (kind === 'shorts') {
+    return { videoId: candidate, mediaType: 'short', aspectRatio: '9:16' };
+  }
+  if (kind === 'live') {
+    return { videoId: candidate, mediaType: 'live', aspectRatio: '16:9' };
+  }
+  if (kind === 'embed') {
+    return { videoId: candidate, mediaType: 'video', aspectRatio: '16:9' };
+  }
+  return null;
+}
 
-  if (!videoId) return null;
-  const canonicalWatch = `https://www.youtube.com/watch?v=${videoId}`;
+function matchYouTube(url: URL, host: string): MatchedMediaProvider | null {
+  if (!YOUTUBE_HOSTS.has(host) && host !== 'youtu.be') return null;
+  const target = extractYouTubeTarget(url, host);
+  if (!target) return null;
+  const canonicalWatch = `https://www.youtube.com/watch?v=${target.videoId}`;
   return {
     provider: 'youtube',
     siteName: host === 'music.youtube.com' ? 'YouTube Music' : 'YouTube',
-    mediaType,
-    aspectRatio,
+    mediaType: target.mediaType,
+    aspectRatio: target.aspectRatio,
     oembedUrl: `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalWatch)}&format=json`,
   };
 }
@@ -253,13 +263,14 @@ export function parseItunesLookupPayload(
 
   const picked =
     (targetId
-      ? results.find(
-          (item) =>
-            typeof item === 'object' &&
-            item !== null &&
-            String((item as { trackId?: unknown; collectionId?: unknown }).trackId ?? '') ===
-              targetId
-        )
+      ? results.find((item) => {
+          if (typeof item !== 'object' || item === null) return false;
+          const trackId = (item as { trackId?: unknown }).trackId;
+          return (
+            (typeof trackId === 'number' || typeof trackId === 'string') &&
+            String(trackId) === targetId
+          );
+        })
       : undefined) ?? results[0];
   if (typeof picked !== 'object' || picked === null) return null;
 
@@ -288,6 +299,21 @@ export function parseItunesLookupPayload(
   };
 }
 
+function parseInstagramTitle(
+  rawTitle: string
+): { readonly handle: string; readonly caption: string } | null {
+  const match = INSTAGRAM_HANDLE_RE.exec(rawTitle);
+  if (!match) return null;
+  let caption = rawTitle.slice(match.index + match[0].length).trim();
+  if (caption.startsWith('"') || caption.startsWith('“')) {
+    caption = caption.slice(1);
+  }
+  if (caption.endsWith('"') || caption.endsWith('”')) {
+    caption = caption.slice(0, -1);
+  }
+  return { handle: match[1], caption };
+}
+
 export function cleanInstagramMetadata(
   meta: ParsedLinkMetadata,
   mediaType: LinkPreviewMediaType
@@ -308,10 +334,10 @@ export function cleanInstagramMetadata(
     };
   }
 
-  const match = INSTAGRAM_TITLE_RE.exec(rawTitle);
-  if (match) {
-    const author = sanitizeText(`@${match[2]}`, LINK_PREVIEW_LIMITS.maxAuthorChars);
-    const caption = sanitizeText(match[3], LINK_PREVIEW_LIMITS.maxTitleChars);
+  const parsed = parseInstagramTitle(rawTitle);
+  if (parsed) {
+    const author = sanitizeText(`@${parsed.handle}`, LINK_PREVIEW_LIMITS.maxAuthorChars);
+    const caption = sanitizeText(parsed.caption, LINK_PREVIEW_LIMITS.maxTitleChars);
     return {
       title: caption ?? (mediaType === 'reel' ? 'Instagram Reel' : 'Instagram Post'),
       description: meta.description,

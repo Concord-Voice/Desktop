@@ -44,7 +44,7 @@ export function classifyDirectMediaContentType(mime: string): DirectMediaClassif
 function matchesAscii(bytes: Uint8Array, offset: number, ascii: string): boolean {
   if (bytes.length < offset + ascii.length) return false;
   for (let i = 0; i < ascii.length; i++) {
-    if (bytes[offset + i] !== ascii.charCodeAt(i)) return false;
+    if (bytes[offset + i] !== ascii.codePointAt(i)) return false;
   }
   return true;
 }
