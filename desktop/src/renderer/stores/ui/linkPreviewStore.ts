@@ -19,6 +19,7 @@ const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 let storeGeneration = 0;
 let coarseSyncDesired: boolean | null = null;
 let coarseSyncActiveGen: number | null = null;
+let hasExplicitLocalChoice = false;
 
 export type DomainMutationResult =
   { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
@@ -130,6 +131,7 @@ function commitPolicyMutation(
   nextPolicy: LinkPreviewPolicy
 ): void {
   const gen = storeGeneration;
+  hasExplicitLocalChoice = true;
   set({ policy: nextPolicy, hydrated: true, error: null });
   void persistEncryptedLocalBackup(nextPolicy, gen);
   syncCoarsePrivacyFlag(nextPolicy, gen);
@@ -147,7 +149,7 @@ export const useLinkPreviewStore = wrapStore(
 
         setMode: (mode) => {
           const current = get().policy;
-          if (current.mode === mode) return;
+          if (current.mode === mode && (get().hydrated || hasExplicitLocalChoice)) return;
           commitPolicyMutation(set, { ...current, mode });
         },
 
@@ -251,6 +253,7 @@ export const useLinkPreviewStore = wrapStore(
           get().unlockedKeys.has(makePreviewKey(messageId, canonicalUrl)),
 
         hydrateFromRemote: (rawPolicy) => {
+          if (hasExplicitLocalChoice) return;
           const gen = storeGeneration;
           const sanitized = sanitizeLinkPreviewPolicy(rawPolicy);
           set({ policy: sanitized, hydrated: true, error: null });
@@ -258,9 +261,10 @@ export const useLinkPreviewStore = wrapStore(
         },
 
         hydrateFromLocalBackupOrPrivacy: async () => {
+          if (hasExplicitLocalChoice) return;
           const gen = storeGeneration;
           const backup = await readEncryptedLocalBackup();
-          if (gen !== storeGeneration) return;
+          if (gen !== storeGeneration || hasExplicitLocalChoice) return;
           if (backup) {
             set({ policy: backup, hydrated: true, error: null });
             return;
@@ -268,7 +272,7 @@ export const useLinkPreviewStore = wrapStore(
           let privacyState = usePrivacyStore.getState();
           if (!privacyState.loaded && typeof privacyState.fetchPrivacy === 'function') {
             await privacyState.fetchPrivacy().catch(() => undefined);
-            if (gen !== storeGeneration) return;
+            if (gen !== storeGeneration || hasExplicitLocalChoice) return;
             privacyState = usePrivacyStore.getState();
           }
           if (privacyState.loaded) {
@@ -286,6 +290,7 @@ export const useLinkPreviewStore = wrapStore(
           storeGeneration += 1;
           coarseSyncDesired = null;
           coarseSyncActiveGen = null;
+          hasExplicitLocalChoice = false;
           set({
             policy: DEFAULT_LINK_PREVIEW_POLICY,
             hydrated: false,

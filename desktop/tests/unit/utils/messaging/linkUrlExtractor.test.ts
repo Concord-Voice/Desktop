@@ -148,4 +148,21 @@ describe('utils/messaging/linkUrlExtractor', () => {
       },
     ]);
   });
+
+  it('excludes 4-space and tab-indented Markdown code blocks while keeping normal URLs', () => {
+    const text = [
+      '    https://indented-spaces.example.com/a',
+      '',
+      '\thttps://indented-tab.example.com/b',
+      '',
+      'Normal: https://normal.example.com/c',
+    ].join('\n');
+    expect(extractPreviewUrls(text)).toEqual([
+      {
+        url: 'https://normal.example.com/c',
+        canonicalUrl: 'https://normal.example.com/c',
+        hostname: 'normal.example.com',
+      },
+    ]);
+  });
 });

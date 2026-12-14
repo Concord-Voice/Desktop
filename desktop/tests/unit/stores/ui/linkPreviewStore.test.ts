@@ -101,6 +101,7 @@ describe('stores/ui/linkPreviewStore', () => {
     useLinkPreviewStore.getState().removeDenyDomain('tracker.example.com');
     expect(useLinkPreviewStore.getState().policy.denyDomains).toEqual([]);
 
+    useLinkPreviewStore.getState().reset();
     useLinkPreviewStore.getState().hydrateFromRemote({
       mode: 'allow_exceptions',
       allowDomains: ['GitHub.com'],
@@ -183,5 +184,25 @@ describe('stores/ui/linkPreviewStore', () => {
     resolveFirst();
     await vi.waitFor(() => expect(patches).toEqual([true, false]));
     expect(usePrivacyStore.getState().settings.allowEmbeddedContent).toBe(false);
+  });
+
+  it('preserves an explicit pre-hydration deny_all choice when remote/privacy hydration finishes later', async () => {
+    usePrivacyStore.setState({
+      loaded: true,
+      settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: true },
+    });
+
+    useLinkPreviewStore.getState().setMode('deny_all');
+    expect(useLinkPreviewStore.getState().hydrated).toBe(true);
+
+    useLinkPreviewStore.getState().hydrateFromRemote({
+      mode: 'allow_all',
+      allowDomains: [],
+      denyDomains: [],
+    });
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+
+    await useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
   });
 });

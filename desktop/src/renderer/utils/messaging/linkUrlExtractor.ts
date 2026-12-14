@@ -100,23 +100,44 @@ function findMatchingBacktickSpan(text: string, afterOpen: number, openLen: numb
   return -1;
 }
 
+function isIndentedCodeLine(text: string, lineStart: number): boolean {
+  return text[lineStart] === '\t' || text.startsWith('    ', lineStart);
+}
+
+function isBlankLine(text: string, lineStart: number, lineEnd: number): boolean {
+  for (let k = lineStart; k < lineEnd; k += 1) {
+    if (text[k] !== ' ' && text[k] !== '\t' && text[k] !== '\r') return false;
+  }
+  return true;
+}
+
 /**
- * Strip fenced code blocks (``` / ~~~) and inline code spans (`...`, ``...``) in linear time
- * so URLs inside code snippets never trigger link preview cards.
+ * Strip fenced code blocks (``` / ~~~), indented code blocks (4 spaces / tab),
+ * and inline code spans (`...`, ``...``) in linear time so URLs inside code
+ * snippets never trigger link preview cards.
  */
 function stripMarkdownCode(text: string): string {
   let out = '';
   let i = 0;
+  let prevLineAllowsIndentedCode = true;
   const len = text.length;
   while (i < len) {
-    const atLineStart = i === 0 || text[i - 1] === '\n';
-    if (atLineStart) {
+    if (i === 0 || text[i - 1] === '\n') {
       const fence = matchFenceOpen(text, i);
       if (fence) {
         out += ' ';
         i = findFenceClose(text, fence.contentStart, fence.fenceChar, fence.fenceLen);
+        prevLineAllowsIndentedCode = true;
         continue;
       }
+      const nl = text.indexOf('\n', i);
+      const lineEnd = nl === -1 ? len : nl;
+      if (prevLineAllowsIndentedCode && isIndentedCodeLine(text, i)) {
+        out += ' ';
+        i = nl === -1 ? len : nl + 1;
+        continue;
+      }
+      prevLineAllowsIndentedCode = isBlankLine(text, i, lineEnd);
     }
     if (text[i] === '`') {
       const openLen = countRun(text, i, '`');
@@ -208,7 +229,7 @@ function countDelimiterRuns(prefix: string, ch: string, len: number): number {
 
 function matchClosingDelimiterLen(run: string, prefix: string, ch: string): number {
   let tailLen = 0;
-  while (tailLen < run.length && run[run.length - 1 - tailLen] === ch) {
+  while (tailLen < run.length && run.at(-1 - tailLen) === ch) {
     tailLen += 1;
   }
   if (countDelimiterRuns(prefix, ch, tailLen) % 2 === 1) return tailLen;
@@ -222,7 +243,7 @@ function trimMatchingMarkdownDelimiters(run: string, text: string, matchStart: n
   const prefix = text.slice(lineStart, matchStart);
   let trimmed = trimTrailing(run, TRAILING_PUNCTUATION);
   while (trimmed.length > 0) {
-    const ch = trimmed[trimmed.length - 1];
+    const ch = trimmed.at(-1);
     if (ch !== '_' && ch !== '*' && ch !== '~') break;
     const closeLen = matchClosingDelimiterLen(trimmed, prefix, ch);
     if (closeLen === 0) break;
