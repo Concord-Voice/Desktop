@@ -931,39 +931,43 @@ function buildLinkPreviewResult(
   };
 }
 
+interface HtmlFetchContext {
+  readonly mime: string;
+  readonly charset: string;
+  readonly matched: MatchedMediaProvider | null;
+  readonly thumbPolicyGate: ((domain: string) => boolean) | null;
+  readonly deps: LinkPreviewFetcherDeps;
+  readonly deadline: AbortSignal;
+}
+
 async function fetchHtmlLinkPreview(
   effectiveUrl: string,
   htmlHop: Awaited<ReturnType<typeof openHttpsWithRedirects>>,
-  mime: string,
-  charset: string,
-  matched: MatchedMediaProvider | null,
-  thumbPolicyGate: ((domain: string) => boolean) | null,
-  deps: LinkPreviewFetcherDeps,
-  deadline: AbortSignal
+  ctx: HtmlFetchContext
 ): Promise<LinkPreviewInternalResult> {
   let html: string;
   try {
-    if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
+    if (!ALLOWED_HTML_CONTENT_TYPES.has(ctx.mime)) {
       htmlHop.response.resume();
       htmlHop.response.destroy();
       return { ok: false, reason: 'unsupported_content' };
     }
-    html = await readBoundedHtml(htmlHop.response, charset, deadline);
+    html = await readBoundedHtml(htmlHop.response, ctx.charset, ctx.deadline);
   } finally {
     htmlHop.agent.destroy();
   }
 
   const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
   const thumbRes =
-    meta.imageUrl && !deadline.aborted
-      ? await fetchThumbnailBestEffort(meta.imageUrl, thumbPolicyGate, deps, deadline)
+    meta.imageUrl && !ctx.deadline.aborted
+      ? await fetchThumbnailBestEffort(meta.imageUrl, ctx.thumbPolicyGate, ctx.deps, ctx.deadline)
       : { thumbnail: null, thumbnailDomains: [] };
   const audioRes =
-    matched?.prefersHtmlAudio && meta.audioUrl && !deadline.aborted
-      ? await fetchAudioBestEffort(meta.audioUrl, thumbPolicyGate, deps, deadline)
+    ctx.matched?.prefersHtmlAudio && meta.audioUrl && !ctx.deadline.aborted
+      ? await fetchAudioBestEffort(meta.audioUrl, ctx.thumbPolicyGate, ctx.deps, ctx.deadline)
       : { media: null, mediaDomains: [] };
 
-  return buildLinkPreviewResult(effectiveUrl, htmlHop, meta, thumbRes, audioRes, matched);
+  return buildLinkPreviewResult(effectiveUrl, htmlHop, meta, thumbRes, audioRes, ctx.matched);
 }
 
 function mapFetchError(err: unknown, deadline: AbortSignal): LinkPreviewInternalResult {
@@ -1027,16 +1031,14 @@ export async function fetchLinkPreview(
       );
     }
 
-    return await fetchHtmlLinkPreview(
-      effectiveUrl,
-      htmlHop,
+    return await fetchHtmlLinkPreview(effectiveUrl, htmlHop, {
       mime,
       charset,
       matched,
       thumbPolicyGate,
       deps,
-      deadline
-    );
+      deadline,
+    });
   } catch (err) {
     return mapFetchError(err, deadline);
   }
