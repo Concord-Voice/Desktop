@@ -36,12 +36,18 @@ export function readClaudeAgentProfile(repoRoot: string, role: ConcordAgentRole)
   const base = AGENT_FILE_ALIASES[role] ?? role;
   for (const agent of [`fleet-${base}`, base]) {
     const file = path.join(repoRoot, ".claude", "agents", `${agent}.md`);
+    // One open, then fstat and read the same descriptor: a symlink fails the open, and the
+    // file checked is the file read. Windows has no O_NOFOLLOW; fstat still refuses non-files.
     let text: string;
+    let fd: number | undefined;
     try {
-      if (!fs.lstatSync(file).isFile()) continue;
-      text = fs.readFileSync(file, "utf8");
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      if (!fs.fstatSync(fd).isFile()) continue;
+      text = fs.readFileSync(fd, "utf8");
     } catch {
       continue;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
     const fields = frontmatter(text);
     const model = fields?.get("model");
