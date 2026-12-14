@@ -15,6 +15,8 @@ export interface ClaudeAgentProfile {
 const AGENT_FILE_ALIASES: Partial<Record<ConcordAgentRole, string>> = { "red-team-critical": "red-team" };
 
 const NAME = /^[a-z][a-z0-9-]*$/;
+/** `effort` reaches the runner argv, so only the levels Claude Code accepts pass. */
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 function frontmatter(text: string): Map<string, string> | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
@@ -52,11 +54,13 @@ export function readClaudeAgentProfile(repoRoot: string, role: ConcordAgentRole)
     const fields = frontmatter(text);
     const model = fields?.get("model");
     if (!fields || fields.get("name") !== agent || !model || !NAME.test(model)) continue;
+    const effort = fields.get("effort") || null;
+    if (effort !== null && !EFFORTS.has(effort)) continue;
     const turns = Number(fields.get("maxTurns"));
     return {
       agent,
       model,
-      effort: fields.get("effort") || null,
+      effort,
       maxTurns: Number.isSafeInteger(turns) && turns > 0 ? turns : null,
     };
   }

@@ -35,4 +35,15 @@ describe("readClaudeAgentProfile", () => {
     fs.symlinkSync(path.join(repo, "target.md"), path.join(dir, "architect.md"));
     expect(readClaudeAgentProfile(repo, "architect")).toBeNull();
   });
+
+  it("accepts only the known effort levels, because effort reaches argv", () => {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      writeAgentFile(repo, "architect", `model: opus\neffort: ${effort}`);
+      expect(readClaudeAgentProfile(repo, "architect")?.effort).toBe(effort);
+    }
+    for (const effort of ["extreme", "HIGH", "--dangerously-skip-permissions", "high --verbose", "high;x"]) {
+      writeAgentFile(repo, "architect", `model: opus\neffort: ${effort}`);
+      expect(readClaudeAgentProfile(repo, "architect")).toBeNull();
+    }
+  });
 });
