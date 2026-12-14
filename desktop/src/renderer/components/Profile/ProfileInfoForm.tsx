@@ -57,6 +57,15 @@ function getUsernameCadenceCopy(
   return 'Your plan sets the wait between username changes.';
 }
 
+function resolveProfileMediaUpdate(
+  removed: boolean,
+  imageUrl: string | null,
+  current: string | undefined
+): string | undefined {
+  if (removed) return ''; // Empty string signals "remove" to backend
+  return imageUrl && imageUrl !== current ? imageUrl : undefined;
+}
+
 const ProfileInfoForm: React.FC = () => {
   const user = useUserStore((state) => state.user);
   const updateProfile = useUserStore((state) => state.updateProfile);
@@ -86,6 +95,8 @@ const ProfileInfoForm: React.FC = () => {
   const effectiveBadgeServerId = badgeServerIdDirty
     ? badgeServerId
     : (user?.badge_server_id ?? null);
+  const hasBadgeServerChange =
+    badgeServerIdDirty && effectiveBadgeServerId !== (user?.badge_server_id ?? null);
   const [profileErrors, setProfileErrors] = useState<ProfileFormErrors>({});
   const [isProfileSubmitting, setIsProfileSubmitting] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -250,23 +261,26 @@ const ProfileInfoForm: React.FC = () => {
       if (bio !== (user?.bio || '')) {
         updates.bio = bio.trim() || null;
       }
-      if (avatar.removed) {
-        updates.avatar_url = ''; // Empty string signals "remove" to backend
-      } else if (avatar.imageUrl && avatar.imageUrl !== user?.avatar_url) {
-        updates.avatar_url = avatar.imageUrl;
-      }
-      if (header.removed) {
-        updates.header_image_url = ''; // Empty string signals "remove" to backend
-      } else if (header.imageUrl && header.imageUrl !== user?.header_image_url) {
-        updates.header_image_url = header.imageUrl;
-      }
+      const avatarUpdate = resolveProfileMediaUpdate(
+        avatar.removed,
+        avatar.imageUrl,
+        user?.avatar_url
+      );
+      if (avatarUpdate !== undefined) updates.avatar_url = avatarUpdate;
+
+      const headerUpdate = resolveProfileMediaUpdate(
+        header.removed,
+        header.imageUrl,
+        user?.header_image_url
+      );
+      if (headerUpdate !== undefined) updates.header_image_url = headerUpdate;
 
       const filteredLinks = links.filter((l) => l.trim());
       const currentLinks = user?.links || [];
       if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) {
         updates.links = filteredLinks;
       }
-      if (badgeServerIdDirty && effectiveBadgeServerId !== (user?.badge_server_id ?? null)) {
+      if (hasBadgeServerChange) {
         updates.badge_server_id = effectiveBadgeServerId;
       }
 
@@ -326,9 +340,7 @@ const ProfileInfoForm: React.FC = () => {
     const filteredLinks = links.filter((l) => l.trim());
     const currentLinks = user.links || [];
     if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) return true;
-    if (badgeServerIdDirty && effectiveBadgeServerId !== (user.badge_server_id ?? null)) {
-      return true;
-    }
+    if (hasBadgeServerChange) return true;
     return false;
   })();
 
