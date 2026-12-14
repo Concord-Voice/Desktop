@@ -23,8 +23,8 @@ function frontmatter(text: string): Map<string, string> | null {
   if (!match) return null;
   const fields = new Map<string, string>();
   for (const line of match[1].split(/\r?\n/)) {
-    const field = /^([A-Za-z]+):\s*(.*?)\s*$/.exec(line);
-    if (field) fields.set(field[1], field[2].replace(/^["']|["']$/g, ""));
+    const field = /^([A-Za-z]+):(.*)$/.exec(line);
+    if (field) fields.set(field[1], field[2].trim().replace(/^["']|["']$/g, ""));
   }
   return fields;
 }
@@ -53,7 +53,7 @@ export function readClaudeAgentProfile(repoRoot: string, role: ConcordAgentRole)
     }
     const fields = frontmatter(text);
     const model = fields?.get("model");
-    if (!fields || fields.get("name") !== agent || !model || !NAME.test(model)) continue;
+    if (fields?.get("name") !== agent || !model || !NAME.test(model)) continue;
     const effort = fields.get("effort") || null;
     if (effort !== null && !EFFORTS.has(effort)) continue;
     const turns = Number(fields.get("maxTurns"));
