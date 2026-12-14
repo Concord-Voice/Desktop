@@ -619,6 +619,54 @@ function createThumbPolicyGate(
   };
 }
 
+async function readHtmlFromHop(
+  htmlHop: Awaited<ReturnType<typeof openHttpsWithRedirects>>,
+  deadline: AbortSignal
+): Promise<string | null> {
+  try {
+    const { mime, charset } = parseContentType(htmlHop.response.headers['content-type']);
+    if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
+      htmlHop.response.resume();
+      htmlHop.response.destroy();
+      return null;
+    }
+    return await readBoundedHtml(htmlHop.response, charset, deadline);
+  } finally {
+    htmlHop.agent.destroy();
+  }
+}
+
+function buildLinkPreviewResult(
+  requestedUrl: string,
+  htmlHop: Awaited<ReturnType<typeof openHttpsWithRedirects>>,
+  meta: ReturnType<typeof extractHtmlMetadata>,
+  thumbRes: Awaited<ReturnType<typeof fetchThumbnailBestEffort>>
+): LinkPreviewInternalResult {
+  const { thumbnail, thumbnailDomains, skippedByPolicy } = thumbRes;
+  if (!meta.title && !meta.description && !thumbnail) {
+    return {
+      ok: false,
+      reason: 'no_metadata',
+      ...(skippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
+    };
+  }
+  return {
+    ok: true,
+    preview: {
+      requestedUrl,
+      finalUrl: htmlHop.finalUrl,
+      finalDomain: htmlHop.finalDomain,
+      title: meta.title,
+      description: meta.description,
+      siteName: meta.siteName,
+      thumbnail,
+    },
+    hopDomains: htmlHop.hopDomains,
+    thumbnailDomains,
+    ...(skippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
+  };
+}
+
 export async function fetchLinkPreview(
   input: LinkPreviewFetcherInput,
   deps: LinkPreviewFetcherDeps = {}
@@ -641,60 +689,23 @@ export async function fetchLinkPreview(
       deadline
     );
 
-    let html: string;
-    try {
-      const { mime, charset } = parseContentType(htmlHop.response.headers['content-type']);
-      if (!ALLOWED_HTML_CONTENT_TYPES.has(mime)) {
-        htmlHop.response.resume();
-        htmlHop.response.destroy();
-        return { ok: false, reason: 'unsupported_content' };
-      }
-
-      html = await readBoundedHtml(htmlHop.response, charset, deadline);
-    } finally {
-      htmlHop.agent.destroy();
+    const html = await readHtmlFromHop(htmlHop, deadline);
+    if (html === null) {
+      return { ok: false, reason: 'unsupported_content' };
     }
     const meta = extractHtmlMetadata(html, htmlHop.finalUrl);
 
-    let thumbnail: LinkPreviewThumbnail | null = null;
-    let thumbnailDomains: readonly string[] = [];
-    let thumbnailSkippedByPolicy = false;
+    const thumbRes =
+      meta.imageUrl && !deadline.aborted
+        ? await fetchThumbnailBestEffort(
+            meta.imageUrl,
+            createThumbPolicyGate(autoPolicy),
+            deps,
+            deadline
+          )
+        : { thumbnail: null, thumbnailDomains: [] };
 
-    if (meta.imageUrl && !deadline.aborted) {
-      const thumbRes = await fetchThumbnailBestEffort(
-        meta.imageUrl,
-        createThumbPolicyGate(autoPolicy),
-        deps,
-        deadline
-      );
-      thumbnail = thumbRes.thumbnail;
-      thumbnailDomains = thumbRes.thumbnailDomains;
-      thumbnailSkippedByPolicy = Boolean(thumbRes.skippedByPolicy);
-    }
-
-    if (!meta.title && !meta.description && !thumbnail) {
-      return {
-        ok: false,
-        reason: 'no_metadata',
-        ...(thumbnailSkippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
-      };
-    }
-
-    return {
-      ok: true,
-      preview: {
-        requestedUrl: input.url,
-        finalUrl: htmlHop.finalUrl,
-        finalDomain: htmlHop.finalDomain,
-        title: meta.title,
-        description: meta.description,
-        siteName: meta.siteName,
-        thumbnail,
-      },
-      hopDomains: htmlHop.hopDomains,
-      thumbnailDomains,
-      ...(thumbnailSkippedByPolicy ? { thumbnailSkippedByPolicy: true } : {}),
-    };
+    return buildLinkPreviewResult(input.url, htmlHop, meta, thumbRes);
   } catch (err) {
     if (err instanceof FetchReasonError) {
       return { ok: false, reason: err.reason };

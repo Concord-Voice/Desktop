@@ -188,20 +188,47 @@ function parseCandidateUrl(run: string): ExtractedPreviewLink | null {
   return { url, canonicalUrl: parsed.toString(), hostname };
 }
 
+function countDelimiterRuns(prefix: string, ch: string, len: number): number {
+  let count = 0;
+  let i = 0;
+  while (i < prefix.length) {
+    if (prefix[i] !== ch) {
+      i += 1;
+      continue;
+    }
+    const runLen = countRun(prefix, i, ch);
+    const intrawordUnderscore = ch === '_' && i > 0 && /[A-Za-z0-9]/.test(prefix[i - 1]);
+    if (!intrawordUnderscore && runLen === len) {
+      count += 1;
+    }
+    i += runLen;
+  }
+  return count;
+}
+
+function matchClosingDelimiterLen(run: string, prefix: string, ch: string): number {
+  let tailLen = 0;
+  while (tailLen < run.length && run[run.length - 1 - tailLen] === ch) {
+    tailLen += 1;
+  }
+  if (countDelimiterRuns(prefix, ch, tailLen) % 2 === 1) return tailLen;
+  if (tailLen > 2 && countDelimiterRuns(prefix, ch, 2) % 2 === 1) return 2;
+  if (tailLen > 1 && countDelimiterRuns(prefix, ch, 1) % 2 === 1) return 1;
+  return 0;
+}
+
 function trimMatchingMarkdownDelimiters(run: string, text: string, matchStart: number): string {
-  const delim = matchStart > 0 ? text[matchStart - 1] : '';
-  if (delim !== '_' && delim !== '*' && delim !== '~') return run;
-  let leading = 0;
-  while (matchStart - 1 - leading >= 0 && text[matchStart - 1 - leading] === delim) {
-    leading += 1;
+  const lineStart = text.lastIndexOf('\n', matchStart - 1) + 1;
+  const prefix = text.slice(lineStart, matchStart);
+  let trimmed = trimTrailing(run, TRAILING_PUNCTUATION);
+  while (trimmed.length > 0) {
+    const ch = trimmed[trimmed.length - 1];
+    if (ch !== '_' && ch !== '*' && ch !== '~') break;
+    const closeLen = matchClosingDelimiterLen(trimmed, prefix, ch);
+    if (closeLen === 0) break;
+    trimmed = trimmed.slice(0, trimmed.length - closeLen);
   }
-  let end = run.length;
-  let trimmed = 0;
-  while (end > 0 && trimmed < leading && run[end - 1] === delim) {
-    end -= 1;
-    trimmed += 1;
-  }
-  return run.slice(0, end);
+  return trimmed;
 }
 
 export function extractPreviewUrls(

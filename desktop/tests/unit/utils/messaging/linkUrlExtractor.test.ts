@@ -113,6 +113,28 @@ describe('utils/messaging/linkUrlExtractor', () => {
       },
     ]);
 
+    expect(
+      extractPreviewUrls(
+        '**See https://example.com/page** ~~see https://example.com/page2~~ **done** https://example.com/y*'
+      )
+    ).toEqual([
+      {
+        url: 'https://example.com/page',
+        canonicalUrl: 'https://example.com/page',
+        hostname: 'example.com',
+      },
+      {
+        url: 'https://example.com/page2',
+        canonicalUrl: 'https://example.com/page2',
+        hostname: 'example.com',
+      },
+      {
+        url: 'https://example.com/y*',
+        canonicalUrl: 'https://example.com/y*',
+        hostname: 'example.com',
+      },
+    ]);
+
     expect(extractPreviewUrls('https://example.com/x~ https://example.com/y*')).toEqual([
       {
         url: 'https://example.com/x~',
