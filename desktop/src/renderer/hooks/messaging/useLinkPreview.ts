@@ -29,11 +29,23 @@ interface SharedThumbnailEntry {
 const sharedThumbnailCache = new Map<string, SharedThumbnailEntry>();
 const MAX_TRANSIENT_AUTO_RETRIES = 4;
 
+function fingerprintBytes(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (const byte of bytes) {
+    h1 ^= byte;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= byte;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
+}
+
 function acquireThumbnailObjectUrl(
   canonicalUrl: string,
   thumbnail: LinkPreviewThumbnail
 ): { readonly key: string; readonly objectUrl: string } {
-  const key = `${canonicalUrl}\0${thumbnail.mimeType}\0${thumbnail.bytes.byteLength}`;
+  const key = `${canonicalUrl}\0${thumbnail.mimeType}\0${thumbnail.bytes.byteLength}\0${fingerprintBytes(thumbnail.bytes)}`;
   const existing = sharedThumbnailCache.get(key);
   if (existing) {
     existing.refCount += 1;

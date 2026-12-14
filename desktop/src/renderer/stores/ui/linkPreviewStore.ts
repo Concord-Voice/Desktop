@@ -19,7 +19,7 @@ const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 let storeGeneration = 0;
 let coarseSyncDesired: boolean | null = null;
 let coarseSyncActiveGen: number | null = null;
-let hasExplicitLocalChoice = false;
+let hasExplicitPreHydrationChoice = false;
 
 export type DomainMutationResult =
   { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
@@ -128,10 +128,13 @@ function flushPreferencesPush(): void {
 
 function commitPolicyMutation(
   set: (partial: Partial<LinkPreviewState>) => void,
+  get: () => LinkPreviewState,
   nextPolicy: LinkPreviewPolicy
 ): void {
   const gen = storeGeneration;
-  hasExplicitLocalChoice = true;
+  if (!get().hydrated) {
+    hasExplicitPreHydrationChoice = true;
+  }
   set({ policy: nextPolicy, hydrated: true, error: null });
   void persistEncryptedLocalBackup(nextPolicy, gen);
   syncCoarsePrivacyFlag(nextPolicy, gen);
@@ -149,8 +152,8 @@ export const useLinkPreviewStore = wrapStore(
 
         setMode: (mode) => {
           const current = get().policy;
-          if (current.mode === mode && (get().hydrated || hasExplicitLocalChoice)) return;
-          commitPolicyMutation(set, { ...current, mode });
+          if (current.mode === mode && get().hydrated) return;
+          commitPolicyMutation(set, get, { ...current, mode });
         },
 
         addAllowDomain: (raw) => {
@@ -168,7 +171,7 @@ export const useLinkPreviewStore = wrapStore(
               error: `Allowlist is limited to ${LINK_PREVIEW_LIMITS.maxDomainsPerList} domains.`,
             };
           }
-          commitPolicyMutation(set, {
+          commitPolicyMutation(set, get, {
             ...current,
             allowDomains: normalizeDomainList([...current.allowDomains, normalized]),
           });
@@ -178,7 +181,7 @@ export const useLinkPreviewStore = wrapStore(
         removeAllowDomain: (domain) => {
           const current = get().policy;
           if (!current.allowDomains.includes(domain)) return;
-          commitPolicyMutation(set, {
+          commitPolicyMutation(set, get, {
             ...current,
             allowDomains: current.allowDomains.filter((d) => d !== domain),
           });
@@ -199,7 +202,7 @@ export const useLinkPreviewStore = wrapStore(
               error: `Denylist is limited to ${LINK_PREVIEW_LIMITS.maxDomainsPerList} domains.`,
             };
           }
-          commitPolicyMutation(set, {
+          commitPolicyMutation(set, get, {
             ...current,
             denyDomains: normalizeDomainList([...current.denyDomains, normalized]),
           });
@@ -209,7 +212,7 @@ export const useLinkPreviewStore = wrapStore(
         removeDenyDomain: (domain) => {
           const current = get().policy;
           if (!current.denyDomains.includes(domain)) return;
-          commitPolicyMutation(set, {
+          commitPolicyMutation(set, get, {
             ...current,
             denyDomains: current.denyDomains.filter((d) => d !== domain),
           });
@@ -227,7 +230,7 @@ export const useLinkPreviewStore = wrapStore(
                   : 'Cannot trust an invalid domain.',
             };
           }
-          commitPolicyMutation(set, res.policy);
+          commitPolicyMutation(set, get, res.policy);
           return { ok: true, domain: res.domain };
         },
 
@@ -253,7 +256,10 @@ export const useLinkPreviewStore = wrapStore(
           get().unlockedKeys.has(makePreviewKey(messageId, canonicalUrl)),
 
         hydrateFromRemote: (rawPolicy) => {
-          if (hasExplicitLocalChoice) return;
+          if (hasExplicitPreHydrationChoice) {
+            hasExplicitPreHydrationChoice = false;
+            return;
+          }
           const gen = storeGeneration;
           const sanitized = sanitizeLinkPreviewPolicy(rawPolicy);
           set({ policy: sanitized, hydrated: true, error: null });
@@ -261,10 +267,16 @@ export const useLinkPreviewStore = wrapStore(
         },
 
         hydrateFromLocalBackupOrPrivacy: async () => {
-          if (hasExplicitLocalChoice) return;
+          if (hasExplicitPreHydrationChoice) {
+            hasExplicitPreHydrationChoice = false;
+            return;
+          }
           const gen = storeGeneration;
           const backup = await readEncryptedLocalBackup();
-          if (gen !== storeGeneration || hasExplicitLocalChoice) return;
+          if (gen !== storeGeneration || hasExplicitPreHydrationChoice) {
+            hasExplicitPreHydrationChoice = false;
+            return;
+          }
           if (backup) {
             set({ policy: backup, hydrated: true, error: null });
             return;
@@ -272,7 +284,10 @@ export const useLinkPreviewStore = wrapStore(
           let privacyState = usePrivacyStore.getState();
           if (!privacyState.loaded && typeof privacyState.fetchPrivacy === 'function') {
             await privacyState.fetchPrivacy().catch(() => undefined);
-            if (gen !== storeGeneration || hasExplicitLocalChoice) return;
+            if (gen !== storeGeneration || hasExplicitPreHydrationChoice) {
+              hasExplicitPreHydrationChoice = false;
+              return;
+            }
             privacyState = usePrivacyStore.getState();
           }
           if (privacyState.loaded) {
@@ -290,7 +305,7 @@ export const useLinkPreviewStore = wrapStore(
           storeGeneration += 1;
           coarseSyncDesired = null;
           coarseSyncActiveGen = null;
-          hasExplicitLocalChoice = false;
+          hasExplicitPreHydrationChoice = false;
           set({
             policy: DEFAULT_LINK_PREVIEW_POLICY,
             hydrated: false,

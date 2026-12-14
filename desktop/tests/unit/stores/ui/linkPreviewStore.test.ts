@@ -204,5 +204,14 @@ describe('stores/ui/linkPreviewStore', () => {
 
     await useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
     expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+
+    // Subsequent post-hydration cross-device updates must still apply
+    useLinkPreviewStore.getState().setMode('allow_all');
+    useLinkPreviewStore.getState().hydrateFromRemote({
+      mode: 'deny_all',
+      allowDomains: [],
+      denyDomains: [],
+    });
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
   });
 });

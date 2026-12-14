@@ -238,4 +238,45 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
     });
     expect(busyCalls).toBe(2);
   });
+
+  it('distinguishes equal-length thumbnails with different bytes for the same canonical URL', async () => {
+    let call = 0;
+    const fetchMock = vi.fn(async ({ url }: { url: string }) => {
+      call += 1;
+      const bytes =
+        call === 1
+          ? new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01])
+          : new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x02]);
+      return {
+        ok: true as const,
+        preview: {
+          requestedUrl: url,
+          finalUrl: url,
+          finalDomain: 'same.example.com',
+          title: `Version ${call}`,
+          description: null,
+          siteName: null,
+          thumbnail: { bytes, mimeType: 'image/png' as const },
+        },
+      };
+    });
+
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    useLinkPreviewStore.setState({
+      policy: { mode: 'allow_all', allowDomains: [], denyDomains: [] },
+    });
+
+    const links = extractPreviewUrls('https://same.example.com/img');
+    render(<LinkPreviewList message={{ id: 'v1' }} links={links} />);
+    await waitFor(() => expect(screen.getByText('Version 1')).toBeInTheDocument());
+
+    render(<LinkPreviewList message={{ id: 'v2' }} links={links} />);
+    await waitFor(() => expect(screen.getByText('Version 2')).toBeInTheDocument());
+
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+  });
 });

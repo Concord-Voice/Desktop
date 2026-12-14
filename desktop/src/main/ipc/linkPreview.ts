@@ -236,6 +236,29 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     return false;
   };
 
+  const evictForCapacity = (
+    connectionId: ConnectionId,
+    connCache: Map<string, CacheEntry>,
+    byteSize: number
+  ): void => {
+    while (
+      connCache.size >= MAX_CACHE_ENTRIES_PER_CONNECTION ||
+      (connectionBytes.get(connectionId) ?? 0) + byteSize > MAX_CACHE_BYTES_PER_CONNECTION
+    ) {
+      const oldest = connCache.values().next().value;
+      if (!oldest) break;
+      deleteCacheEntry(connCache, oldest);
+    }
+
+    while (totalCacheBytes + byteSize > MAX_CACHE_BYTES_GLOBAL) {
+      if (!evictOldestGlobal()) break;
+    }
+
+    if (!caches.has(connectionId)) {
+      caches.set(connectionId, connCache);
+    }
+  };
+
   const setCacheEntry = (
     connectionId: ConnectionId,
     key: string,
@@ -257,22 +280,7 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     const existing = connCache.get(key);
     if (existing) deleteCacheEntry(connCache, existing);
 
-    while (
-      connCache.size >= MAX_CACHE_ENTRIES_PER_CONNECTION ||
-      (connectionBytes.get(connectionId) ?? 0) + byteSize > MAX_CACHE_BYTES_PER_CONNECTION
-    ) {
-      const oldest = connCache.values().next().value;
-      if (!oldest) break;
-      deleteCacheEntry(connCache, oldest);
-    }
-
-    while (totalCacheBytes + byteSize > MAX_CACHE_BYTES_GLOBAL) {
-      if (!evictOldestGlobal()) break;
-    }
-
-    if (!caches.has(connectionId)) {
-      caches.set(connectionId, connCache);
-    }
+    evictForCapacity(connectionId, connCache, byteSize);
 
     const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
     const entry: CacheEntry = {
