@@ -1261,6 +1261,10 @@ export const ProfileUpdatedSchema = z.object({
     header_image_url: z.string().nullable().optional(),
     color_scheme: z.string().nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
+    // Included only on self-targeted frames so another device or admin clear
+    // reconciles badge_server_id in real time without extra /users/me fanout.
+    // Never emitted on peer frames.
+    badge_server_id: UUID.nullable().optional(),
   }),
 });
 

@@ -2167,9 +2167,6 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Profile updated — msg.data narrowed to ProfileUpdatedPayload.
     // user_id + username are schema-required; nullable fields normalized
     // null → undefined at the store boundary.
-    let pendingSelfBadgeRefresh = false;
-    let selfBadgeRefreshGen = 0;
-
     const unsubProfileUpdated = wsService.on('profile_updated', (msg) => {
       const data = msg.data;
       const userId = data.user_id;
@@ -2180,42 +2177,27 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const camelServerTagUpdate =
         data.server_tag !== undefined ? { serverTag: data.server_tag } : {};
 
-      // Keep self userStore's worn server_tag in sync (e.g. admin tag edit/clear
-      // or membership removal) without clobbering badge_server_id synchronously.
-      // When the effective server_tag changes (e.g. multi-device selection or
-      // external revocation), refresh /users/me so badge_server_id stays
-      // authoritative while preserving downgraded-paused state. Because setUser
-      // cancels any in-flight fetchUser, preserve pendingSelfBadgeRefresh across
-      // back-to-back profile_updated events and restart fetchUser until settled.
+      // Keep self userStore's worn server_tag and (when supplied on self frames)
+      // badge_server_id in sync synchronously with zero /users/me HTTP fanout.
+      // Older servers that omit badge_server_id preserve the existing value and
+      // reconcile once when ProfileInfoForm mounts.
       const currentSelf = useUserStore.getState().user;
-      if (currentSelf && currentSelf.id === userId && data.server_tag !== undefined) {
-        const prevTag = currentSelf.server_tag ?? null;
-        const nextTag = data.server_tag ?? null;
-        const serverTagChanged =
-          (prevTag === null) !== (nextTag === null) ||
-          (prevTag !== null &&
-            nextTag !== null &&
-            (prevTag.text !== nextTag.text ||
-              prevTag.icon !== nextTag.icon ||
-              prevTag.color !== nextTag.color));
-        const needsRefresh = serverTagChanged || pendingSelfBadgeRefresh;
+      if (
+        currentSelf &&
+        currentSelf.id === userId &&
+        (data.server_tag !== undefined || data.badge_server_id !== undefined)
+      ) {
+        const badgeServerUpdate =
+          data.badge_server_id !== undefined ? { badge_server_id: data.badge_server_id } : {};
         useUserStore.getState().setUser({
           ...currentSelf,
           username: data.username,
           display_name: data.display_name ?? undefined,
           avatar_url: data.avatar_url ?? undefined,
           header_image_url: data.header_image_url ?? undefined,
-          server_tag: data.server_tag,
+          ...serverTagUpdate,
+          ...badgeServerUpdate,
         });
-        if (needsRefresh) {
-          pendingSelfBadgeRefresh = true;
-          const gen = ++selfBadgeRefreshGen;
-          void Promise.resolve(useUserStore.getState().fetchUser?.()).finally(() => {
-            if (selfBadgeRefreshGen === gen) {
-              pendingSelfBadgeRefresh = false;
-            }
-          });
-        }
       }
 
       // Update all messages from this user across all channels

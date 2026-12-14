@@ -70,7 +70,7 @@ afterEach(() => {
 });
 
 describe('useWebSocketMessages — server_tag live sync (#2477)', () => {
-  it('profile_updated syncs self server_tag, preserves badge_server_id, and calls fetchUser only when server_tag changes', () => {
+  it('profile_updated syncs self server_tag and self-only badge_server_id synchronously with zero fetchUser fanout', () => {
     const fetchUserSpy = vi.fn().mockResolvedValue(undefined);
     useUserStore.setState({
       user: {
@@ -86,26 +86,7 @@ describe('useWebSocketMessages — server_tag live sync (#2477)', () => {
     const handler = ws.handlers.get('profile_updated');
     expect(handler).toBeDefined();
 
-    // Unchanged server_tag: updates display_name, keeps badge_server_id, skips fetchUser
-    act(() => {
-      handler?.({
-        type: 'profile_updated',
-        data: {
-          user_id: mockUser.id,
-          username: mockUser.username,
-          display_name: 'Renamed Self',
-          server_tag: SAMPLE_TAG,
-        },
-      });
-    });
-
-    expect(useUserStore.getState().user?.display_name).toBe('Renamed Self');
-    expect(useUserStore.getState().user?.badge_server_id).toBe('srv-1');
-    expect(useUserStore.getState().user?.server_tag).toEqual(SAMPLE_TAG);
-    expect(fetchUserSpy).not.toHaveBeenCalled();
-
-    // Changed server_tag (e.g. downgraded/revoked or multi-device badge switch): updates server_tag,
-    // preserves badge_server_id synchronously, and refreshes authoritative /users/me via fetchUser
+    // Older server omits badge_server_id: updates server_tag + display_name, preserves badge_server_id, zero fetchUser
     act(() => {
       handler?.({
         type: 'profile_updated',
@@ -118,95 +99,47 @@ describe('useWebSocketMessages — server_tag live sync (#2477)', () => {
       });
     });
 
+    expect(useUserStore.getState().user?.display_name).toBe('Renamed Self');
     expect(useUserStore.getState().user?.server_tag).toBeNull();
     expect(useUserStore.getState().user?.badge_server_id).toBe('srv-1');
-    expect(fetchUserSpy).toHaveBeenCalledTimes(1);
-  });
+    expect(fetchUserSpy).not.toHaveBeenCalled();
 
-  it('restarts an interrupted self badge refresh when a second profile_updated arrives mid-flight', async () => {
-    let resolveFirst!: () => void;
-    let resolveSecond!: () => void;
-    const fetchUserSpy = vi
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveFirst = resolve;
-          })
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveSecond = resolve;
-          })
-      );
-
-    useUserStore.setState({
-      user: {
-        ...mockUser,
-        badge_server_id: null,
-        server_tag: null,
-      },
-      fetchUser: fetchUserSpy,
-    });
-
-    const ws = createMockWsService();
-    renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('profile_updated');
-
-    // First event changes server_tag → starts fetchUser #1
+    // Self-targeted frame carries badge_server_id: switching to another server with the
+    // exact same visible tag reconciles badge_server_id immediately with zero HTTP calls
     act(() => {
       handler?.({
         type: 'profile_updated',
         data: {
           user_id: mockUser.id,
           username: mockUser.username,
-          display_name: 'Self',
+          display_name: 'Renamed Self',
           server_tag: SAMPLE_TAG,
+          badge_server_id: 'srv-2',
         },
       });
     });
-    expect(fetchUserSpy).toHaveBeenCalledTimes(1);
 
-    // Second event arrives before fetchUser #1 completes (same server_tag, e.g. display_name change)
-    // setUser cancels fetchUser #1, so the handler must restart fetchUser #2
+    expect(useUserStore.getState().user?.server_tag).toEqual(SAMPLE_TAG);
+    expect(useUserStore.getState().user?.badge_server_id).toBe('srv-2');
+    expect(fetchUserSpy).not.toHaveBeenCalled();
+
+    // Remote clear of a paused badge (server_tag stays null, badge_server_id becomes null)
     act(() => {
       handler?.({
         type: 'profile_updated',
         data: {
           user_id: mockUser.id,
           username: mockUser.username,
-          display_name: 'Self Updated',
-          server_tag: SAMPLE_TAG,
+          display_name: 'Renamed Self',
+          server_tag: null,
+          badge_server_id: null,
         },
       });
     });
-    expect(fetchUserSpy).toHaveBeenCalledTimes(2);
 
-    // Settling the canceled first fetch must not clear pending state before the second finishes
-    await act(async () => {
-      resolveFirst();
-      await Promise.resolve();
-    });
-
-    await act(async () => {
-      resolveSecond();
-      await Promise.resolve();
-    });
-
-    // Once the latest fetch settles, an unchanged event does NOT trigger another fetch
-    act(() => {
-      handler?.({
-        type: 'profile_updated',
-        data: {
-          user_id: mockUser.id,
-          username: mockUser.username,
-          display_name: 'Self Final',
-          server_tag: SAMPLE_TAG,
-        },
-      });
-    });
-    expect(fetchUserSpy).toHaveBeenCalledTimes(2);
+    expect(useUserStore.getState().user?.server_tag).toBeNull();
+    expect(useUserStore.getState().user?.badge_server_id).toBeNull();
+    expect(fetchUserSpy).not.toHaveBeenCalled();
   });
 
   it('server_updated updates server_tag when present and preserves it when omitted on legacy 4-field events', () => {

@@ -38,6 +38,29 @@ describe('server_tag WS schemas and capability check', () => {
       });
       expect(srv.success).toBe(true);
     }
+    for (const badge_server_id of [sampleId, null, undefined]) {
+      const prof = ProfileUpdatedSchema.safeParse({
+        type: 'profile_updated',
+        data: {
+          user_id: sampleId,
+          username: 'alice',
+          server_tag: sampleTag,
+          ...(badge_server_id !== undefined ? { badge_server_id } : {}),
+        },
+      });
+      expect(prof.success).toBe(true);
+    }
+
+    expect(
+      ProfileUpdatedSchema.safeParse({
+        type: 'profile_updated',
+        data: {
+          user_id: sampleId,
+          username: 'alice',
+          badge_server_id: 'not-a-uuid',
+        },
+      }).success
+    ).toBe(false);
   });
 
   it('accepts optional server_tag on message, dm_message, and member_joined', () => {

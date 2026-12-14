@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore, UpdateProfileData } from '../../stores/auth/userStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
@@ -67,7 +68,9 @@ function resolveProfileMediaUpdate(
 }
 
 const ProfileInfoForm: React.FC = () => {
+  const isAuthenticated = useAuthStore((state) => state.accessToken !== null);
   const user = useUserStore((state) => state.user);
+  const fetchUser = useUserStore((state) => state.fetchUser);
   const updateProfile = useUserStore((state) => state.updateProfile);
   const servers = useServerStore((state) => state.servers);
   const serverTagsUnsupported = useServerTagsUnsupported();
@@ -185,6 +188,15 @@ const ProfileInfoForm: React.FC = () => {
     }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- snapshot-on-switch; see block comment above effect
   }, [user?.id, avatarReset, headerReset]);
+
+  // Reconcile authoritative badge_server_id once when opening Profile Settings
+  // (covers older servers that omit self-only badge_server_id on profile_updated
+  // without causing WS-triggered /users/me fanout on tag edits/clears).
+  useEffect(() => {
+    if (isAuthenticated && !serverTagsUnsupported) {
+      void fetchUser();
+    }
+  }, [isAuthenticated, serverTagsUnsupported, fetchUser]);
 
   // Link handlers
   const handleAddLink = () => {
