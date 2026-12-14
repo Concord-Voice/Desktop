@@ -33,6 +33,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Added
 
+- **Security:** Added phone verification setup, replacement and removal in Security settings for compatible servers. Rollout awaits support for phone sign-in and recovery (Desktop [#390](https://github.com/Concord-Voice/Desktop/issues/390)).
 - **Chat:** Rich media link previews now render zero-iframe cards for YouTube, Spotify, Apple Music, TikTok, and Instagram (with native `blob:` audio previews when available), inline direct HTTPS image/audio/video previews, and an E2EE-synced **Strip tracking parameters** option (on by default) that removes sharer-identifying query parameters before fetching (Desktop [#15](https://github.com/Concord-Voice/Desktop/issues/15)).
 - **Chat:** Embedded Links settings now support four modes (**Deny All**, **Allow Exceptions**, **Deny Exceptions**, and **Allow All**) with encrypted per-account domain lists, direct-device guarded HTTPS link previews, and per-link **Preview link** and **Trust all links from [domain]** actions (Desktop [#15](https://github.com/Concord-Voice/Desktop/issues/15)).
 

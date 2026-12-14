@@ -201,9 +201,11 @@ vi.mock('@/renderer/components/Settings/MFATierSelector', () => ({
     onSetupTOTP: () => void;
     onSetupEmailSms: () => void;
     onSetupWebAuthn: (t: 'hardware' | 'platform') => void;
+    phoneMfaSetup?: import('react').ReactNode;
   }) => (
     <div data-testid="mfa-tier-selector">
       MFATierSelector
+      {props.phoneMfaSetup}
       <button data-testid="stub-setup-totp" onClick={() => props.onSetupTOTP()}>
         setup totp
       </button>
@@ -291,6 +293,7 @@ vi.mock('@/renderer/stores/ui/clientConfigStore', () => ({
   useClientConfigStore: vi.fn((s) =>
     s({ activityHistoryCapability: { status: 'confirmed-unsupported' } })
   ),
+  usePhoneMfa: vi.fn(() => undefined),
 }));
 
 import PrivacySecuritySection, {
@@ -450,6 +453,21 @@ describe('PrivacySecuritySection', () => {
   it('renders privacy section heading', async () => {
     render(<PrivacySecuritySection />);
     await vi.waitFor(() => expect(screen.getByText('Privacy Controls')).toBeInTheDocument());
+  });
+  it('hides phone controls and does not read phone status when capability is unavailable', async () => {
+    serveSection({ mfaMethods: ['totp'] });
+    render(<PrivacySecuritySection />);
+
+    await vi.waitFor(() => expect(screen.getByTestId('mfa-tier-selector')).toBeInTheDocument());
+    expect(
+      screen.queryByRole('button', { name: 'Set up phone verification' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Remove phone verification' })
+    ).not.toBeInTheDocument();
+    expect(
+      mockApiFetch.mock.calls.filter(([path]) => String(path).startsWith('/api/v1/mfa/phone'))
+    ).toEqual([]);
   });
   it('places Activity History immediately before Active Sessions', async () => {
     render(<PrivacySecuritySection />);

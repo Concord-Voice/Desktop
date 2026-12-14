@@ -1,13 +1,13 @@
 # Phone verification in Desktop
 
-[Desktop #390](https://github.com/Concord-Voice/Desktop/issues/390) · [Parent #615](https://github.com/Concord-Voice/Self-Hosted/issues/615) · Design for review · December 14, 2026
+[Desktop #390](https://github.com/Concord-Voice/Desktop/issues/390) · [Parent #615](https://github.com/Concord-Voice/Self-Hosted/issues/615) · Design approved · December 14, 2026
 
 A user can add a phone in Security, select a permitted delivery route and prove possession. At sign-in, users can choose a route for their enrolled phone without entering a phone number. Existing installations keep their email flow. The server owns eligibility, consent and attempt budgets.
 
-## Decisions needed before implementation
+## Approved scope
 
 1. **Sign-in contract.** Request a separate Self-Hosted change for challenge-specific eligible routes, a masked destination and retry information. Keep #390 open until the contract is verified in password and SSO sign-in. Current public capabilities describe the deployment. A person who consented only to text may be unable to use WhatsApp even when both routes are advertised. Generic wording alone cannot resolve this. The work below defines the client dependency without authorizing a server change.
-2. **Recovery.** Recommend including eligible phone recovery in the Desktop release. The current `AccountRecovery.tsx` parser accepts only `totp` and `webauthn`. A hardened account may need phone proof after email verification. Either include the conditional recovery task in #390 or require a separate verified recovery change before enabling enrollment for affected users. Do not ship an enrollment path that leaves those users without a working recovery flow.
+2. **Recovery.** Include eligible phone recovery in the Desktop release. The current `AccountRecovery.tsx` parser accepts only `totp` and `webauthn`. A hardened account may need phone proof after email verification. Verify the recovery task in #390 before enabling enrollment for affected users. Do not ship an enrollment path that leaves those users without a working recovery flow.
 
 [Implementation plan](../plans/2026-12-14-390-phone-mfa.md) separates these decisions from the existing settings contract. No provider configuration, Hosted pilot, email migration, or server implementation belongs to this Desktop branch.
 
@@ -27,7 +27,7 @@ The server permits withdrawal even with delivery disabled. #390 explicitly prohi
 
 ## Security settings
 
-Extend `SecuritySection`, `MFATierSelector` and the existing `EmailSmsSetup` entry. Preserve email's independent setup and disable actions. Replace the unconditional SMS “coming soon” copy. Use a dedicated phone branch within the existing dialog so consent, retries and proofs never enter the email-only wizard. Keep stronger methods prominent. If prerequisites are missing on a supporting server, explain how to enable a Standard method first.
+Mount a separate `PhoneMfaSetup` alongside the email action in `MFATierSelector` through `SecuritySection`. Keep the email wizard independent. Replace the SMS placeholder on compatible servers. [The combined disable endpoint](https://github.com/Concord-Voice/Self-Hosted/blob/874dc19f69972bc5d9191f4fd9eedb479430f770/services/control-plane/internal/mfa/handlers.go#L3963-L3993) also withdraws the phone. Label this action explicitly and keep phone-only withdrawal separate. Independent email removal while retaining an enrolled phone needs a server change. Keep stronger methods prominent. If prerequisites are missing on a supporting server, explain how to enable a Standard method first.
 
 1. Read authenticated `GET /api/v1/mfa/phone` for this account and issuer. An empty mask with `enabled: false` is a normal first enrollment. A failed read is an unknown state. Offer a status retry without starting a replacement. Use only server-provided masks for enrolled or pending numbers.
 2. Collect the number with country code. Offer **WhatsApp** and **Text message (RCS when available)** in that order when supported. Use a named radio group and an explicit Send code button even for a single available route. A selection alone sends nothing.

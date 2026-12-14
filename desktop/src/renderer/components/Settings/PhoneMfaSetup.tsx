@@ -1,0 +1,686 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
+import { useAuthStore } from '../../stores/auth/authStore';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  isAbortError,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
+import {
+  PhoneDisclosure,
+  PhoneRetry,
+  PhoneRoutePicker,
+  phoneRouteLabel,
+} from '../Auth/PhoneDelivery';
+import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
+import ErrorBanner from './ErrorBanner';
+import {
+  PhoneMfaRequestError,
+  disablePhoneMfa,
+  getPhoneMfaStatus,
+  retryPhoneMfaEnrollment,
+  startPhoneMfaEnrollment,
+  verifyPhoneMfaEnrollment,
+  type PhoneMfaOperation,
+  type PhoneMfaStatus,
+} from './phoneMfa';
+
+type Stage =
+  'status' | 'enroll' | 'enroll-step-up' | 'verify' | 'retry' | 'remove-confirm' | 'remove-step-up';
+
+export interface PhoneMfaSetupProps {
+  capability: PhoneMfaCapability;
+  hasStandardFactor: boolean;
+  onChanged: () => void;
+}
+
+function stableError(error: unknown, fallback: string): string {
+  if (error instanceof PhoneMfaRequestError) return error.message;
+  return fallback;
+}
+
+// The form can stay mounted across a cooldown or expiry without another input.
+function useDeadlinePassed(deadline: number): boolean {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!Number.isFinite(deadline) || deadline <= now) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline, now]);
+  return now >= deadline;
+}
+
+function codeIsComplete(code: string): boolean {
+  return code.length >= 4 && code.length <= 10;
+}
+
+/**
+ * Owns authenticated phone enrollment state. The capability is the sole gate:
+ * an old, disabled, or malformed server never mounts this component, and an
+ * account without a Standard factor does not even read the phone endpoint.
+ */
+const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
+  capability,
+  hasStandardFactor,
+  onChanged,
+}) => {
+  const [stage, setStage] = useState<Stage>('status');
+  const [status, setStatus] = useState<PhoneMfaStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(hasStandardFactor);
+  const [phone, setPhone] = useState('');
+  const [route, setRoute] = useState<PhoneRoute | null>(null);
+  const [consented, setConsented] = useState(false);
+  const [operation, setOperation] = useState<PhoneMfaOperation | null>(null);
+  const [operationContext, setOperationContext] = useState<ApiRequestContext | null>(null);
+  const [retryBlockedUntil, setRetryBlockedUntil] = useState(0);
+  const [verifyBlockedUntil, setVerifyBlockedUntil] = useState(0);
+  const expired = useDeadlinePassed(operation?.expiresAt ?? Infinity);
+  const canVerify = useDeadlinePassed(verifyBlockedUntil);
+  const [phoneCode, setPhoneCode] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [requesting, setRequesting] = useState(false);
+  const phoneCodeRef = useRef<HTMLInputElement>(null);
+  const enrollmentPrimaryRef = useRef<HTMLButtonElement>(null);
+  const disablePrimaryRef = useRef<HTMLButtonElement>(null);
+  const removeButtonRef = useRef<HTMLButtonElement>(null);
+  const generationRef = useRef(0);
+
+  const enrollmentFactor = useStepUpFactor({
+    enabled: stage === 'enroll-step-up',
+    purpose: 'mfa_settings.phone_enrollment',
+    passwordLeg: 'always', // pragma: allowlist secret
+    readFailure: 'passwordOnly',
+    allowBackup: true,
+  });
+  const disableFactor = useStepUpFactor({
+    enabled: stage === 'remove-step-up',
+    purpose: 'mfa_settings.phone_disable',
+    passwordLeg: 'always', // pragma: allowlist secret
+    readFailure: 'passwordOnly',
+    allowBackup: true,
+  });
+
+  const loadStatus = useCallback(async (): Promise<void> => {
+    const generation = ++generationRef.current;
+    const context = captureApiRequestContext();
+    setStatus(null);
+    setStatusLoading(true);
+    setError('');
+    try {
+      const next = await getPhoneMfaStatus(context);
+      if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) return;
+      setStatus(next);
+    } catch (caught) {
+      if (
+        isAbortError(caught) ||
+        generation !== generationRef.current ||
+        !apiRequestContextIsCurrent(context)
+      )
+        return;
+      setError(stableError(caught, 'We could not load phone verification status.'));
+    } finally {
+      if (generation === generationRef.current) setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasStandardFactor) return undefined;
+    void loadStatus();
+    return () => {
+      generationRef.current += 1;
+    };
+  }, [hasStandardFactor, loadStatus]);
+
+  useEffect(() => {
+    if (stage === 'verify') phoneCodeRef.current?.focus();
+  }, [stage]);
+
+  const resetEnrollment = (): void => {
+    generationRef.current += 1;
+    setPhone('');
+    setRoute(null);
+    setConsented(false);
+    setOperation(null);
+    setOperationContext(null);
+    setRetryBlockedUntil(0);
+    setVerifyBlockedUntil(0);
+    setPhoneCode('');
+    setEmailCode('');
+    setPassword('');
+    setError('');
+    setRequesting(false);
+    setStage('status');
+  };
+
+  const chooseRoute = (next: PhoneRoute): void => {
+    setRoute(next);
+    setConsented(false);
+  };
+
+  const startSubmit: StepUpSubmit = async (mfaCode, context) => {
+    if (!route || !consented || !phone.trim()) return { kind: 'answered' };
+    const generation = ++generationRef.current;
+    setError('');
+    try {
+      const next = await startPhoneMfaEnrollment(
+        {
+          phone,
+          route,
+          consentVersion: capability.consentVersion,
+          password,
+          mfaCode,
+        },
+        context
+      );
+      if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) {
+        return { kind: 'aborted' };
+      }
+      setPhone('');
+      setPassword('');
+      setOperation(next);
+      setOperationContext(context);
+      setPhoneCode('');
+      setEmailCode('');
+      setStage('verify');
+      if (next.emailDeliveryUnconfirmed) {
+        setError(
+          'The phone code was requested, but we could not confirm email-code delivery. Retry this enrollment to send a fresh email code.'
+        );
+      }
+      return { kind: 'success' };
+    } catch (caught) {
+      if (
+        isAbortError(caught) ||
+        generation !== generationRef.current ||
+        !apiRequestContextIsCurrent(context)
+      ) {
+        return { kind: 'aborted' };
+      }
+      setError(stableError(caught, 'Phone verification could not be started.'));
+      return caught instanceof PhoneMfaRequestError
+        ? { kind: 'refusal', refusal: caught.stepUpRefusal }
+        : { kind: 'answered' };
+    }
+  };
+
+  const disableSubmit: StepUpSubmit = async (mfaCode, context) => {
+    const generation = ++generationRef.current;
+    setError('');
+    try {
+      await disablePhoneMfa({ password, mfaCode }, context);
+      if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) {
+        return { kind: 'aborted' };
+      }
+      setPassword('');
+      resetEnrollment();
+      onChanged();
+      void loadStatus();
+      return { kind: 'success' };
+    } catch (caught) {
+      if (
+        isAbortError(caught) ||
+        generation !== generationRef.current ||
+        !apiRequestContextIsCurrent(context)
+      ) {
+        return { kind: 'aborted' };
+      }
+      setError(stableError(caught, 'Phone verification could not be removed.'));
+      return caught instanceof PhoneMfaRequestError
+        ? { kind: 'refusal', refusal: caught.stepUpRefusal }
+        : { kind: 'answered' };
+    }
+  };
+
+  const enrollmentActivation = stepUpActivation(enrollmentFactor, password, startSubmit);
+  const disableActivation = stepUpActivation(disableFactor, password, disableSubmit);
+
+  const verify = async (): Promise<void> => {
+    if (
+      !operation ||
+      requesting ||
+      Date.now() >= operation.expiresAt ||
+      operation.emailDeliveryUnconfirmed ||
+      !codeIsComplete(phoneCode) ||
+      (operation.requiresEmailCode && !codeIsComplete(emailCode))
+    )
+      return;
+    const generation = ++generationRef.current;
+    const context = operationContext;
+    if (!context || !apiRequestContextIsCurrent(context)) return;
+    if (Date.now() < verifyBlockedUntil) return;
+    setRequesting(true);
+    setError('');
+    try {
+      await verifyPhoneMfaEnrollment(
+        {
+          enrollmentId: operation.enrollmentId,
+          code: phoneCode,
+          ...(operation.requiresEmailCode ? { emailCode } : {}),
+        },
+        context
+      );
+      if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) return;
+      resetEnrollment();
+      onChanged();
+      void loadStatus();
+    } catch (caught) {
+      if (
+        !isAbortError(caught) &&
+        generation === generationRef.current &&
+        apiRequestContextIsCurrent(context)
+      ) {
+        setError(stableError(caught, 'Phone verification could not be completed.'));
+        if (caught instanceof PhoneMfaRequestError && caught.status === 429) {
+          const deadline = caught.retryAt ?? operation.expiresAt;
+          setVerifyBlockedUntil((current) => Math.max(current, deadline));
+          setError('Too many checks. Wait before verifying again.');
+        }
+      }
+    } finally {
+      if (generation === generationRef.current) setRequesting(false);
+    }
+  };
+
+  const retry = async (): Promise<void> => {
+    if (requesting || !operation || !operationContext || !route) return;
+    const now = Date.now();
+    if (now < Math.max(operation.retryAt, retryBlockedUntil) || now >= operation.expiresAt) return;
+    if (!apiRequestContextIsCurrent(operationContext)) return;
+    const changingRoute = route !== operation.route;
+    if (changingRoute && !consented) return;
+    const generation = ++generationRef.current;
+    const context = operationContext;
+    setRequesting(true);
+    setError('');
+    try {
+      const next = await retryPhoneMfaEnrollment(
+        {
+          enrollmentId: operation.enrollmentId,
+          route,
+          ...(changingRoute ? { consentVersion: capability.consentVersion } : {}),
+        },
+        context
+      );
+      if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) return;
+      setOperation(next);
+      setRetryBlockedUntil(0);
+      setPhoneCode('');
+      setEmailCode('');
+      setConsented(false);
+      setStage('verify');
+      if (next.emailDeliveryUnconfirmed) {
+        setError(
+          'We could not confirm email-code delivery. Retry this enrollment to send a fresh email code.'
+        );
+      }
+    } catch (caught) {
+      if (
+        !isAbortError(caught) &&
+        generation === generationRef.current &&
+        apiRequestContextIsCurrent(context)
+      ) {
+        setError(stableError(caught, 'Phone verification could not be retried.'));
+        if (caught instanceof PhoneMfaRequestError && caught.status === 429) {
+          const deadline = caught.retryAt ?? operation.expiresAt;
+          setRetryBlockedUntil((current) => Math.max(current, deadline));
+          setError('Please wait before requesting another code.');
+          setStage('verify');
+        }
+      }
+    } finally {
+      if (generation === generationRef.current) setRequesting(false);
+    }
+  };
+
+  if (!hasStandardFactor) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
+        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
+          Phone verification
+        </h4>
+        <p className="mfa-backup-email-hint">Enable a Standard or higher MFA method first.</p>
+      </section>
+    );
+  }
+
+  if (statusLoading)
+    return <p className="settings-section-description">Loading phone verification…</p>;
+
+  if (stage === 'status') {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
+        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
+          Phone verification
+        </h4>
+        {status &&
+          (status.enabled ? (
+            <>
+              <p className="mfa-backup-email-hint">{status.maskedDestination}</p>
+              <div className="mfa-backup-email-actions">
+                <button
+                  type="button"
+                  className="btn btn-xs btn-secondary"
+                  onClick={() => setStage('enroll')}
+                >
+                  Change phone number
+                </button>
+                {status.withdrawalAvailable && (
+                  <button
+                    ref={removeButtonRef}
+                    type="button"
+                    className="btn btn-xs btn-danger"
+                    onClick={() => setStage('remove-confirm')}
+                  >
+                    Remove phone verification
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="mfa-backup-email-hint">
+                Add a phone for verification using an available delivery method.
+              </p>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary"
+                onClick={() => setStage('enroll')}
+              >
+                Set up phone verification
+              </button>
+            </>
+          ))}
+        {error && <ErrorBanner error={error} />}
+        {!status && (
+          <button
+            type="button"
+            className="btn btn-xs btn-secondary"
+            onClick={() => void loadStatus()}
+          >
+            Retry phone status
+          </button>
+        )}
+      </section>
+    );
+  }
+
+  if (stage === 'remove-confirm') {
+    return (
+      <div role="dialog" aria-label="Remove phone verification?" className="mfa-action-body">
+        <h4>Remove phone verification?</h4>
+        <p>Your phone will no longer be available for verification or recovery.</p>
+        <div className="mfa-setup-actions">
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => setStage('remove-step-up')}
+          >
+            Remove phone verification
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setStage('status');
+              requestAnimationFrame(() => removeButtonRef.current?.focus());
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'remove-step-up') {
+    return (
+      <div className="mfa-setup-wizard">
+        <h3>Remove phone verification</h3>
+        <StepUpCredentials
+          factor={disableFactor}
+          password={password}
+          onPasswordChange={setPassword}
+          primaryRef={disablePrimaryRef}
+        />
+        <ErrorBanner error={error} />
+        <div className="mfa-setup-actions">
+          <button
+            type="button"
+            className="btn btn-danger"
+            aria-disabled={disableActivation.ariaDisabled || undefined}
+            onClick={disableActivation.activate}
+          >
+            Remove phone verification
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={resetEnrollment}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'enroll') {
+    return (
+      <div className="mfa-setup-wizard">
+        <h3>Set up phone verification</h3>
+        <div className="mfa-setup-step">
+          <label htmlFor="phone-mfa-number">Phone number</label>
+          <p id="phone-mfa-number-hint">
+            Include the country code, starting with +. You may also need a code sent to your primary
+            email.
+          </p>
+          <input
+            id="phone-mfa-number"
+            aria-describedby="phone-mfa-number-hint"
+            className="form-input"
+            type="tel"
+            autoComplete="tel"
+            value={phone}
+            onChange={(event) => {
+              setPhone(event.target.value);
+              setConsented(false);
+            }}
+          />
+          <PhoneRoutePicker routes={capability.routes} value={route} onChange={chooseRoute} />
+          {route && (
+            <label>
+              <input
+                type="checkbox"
+                checked={consented}
+                onChange={(event) => setConsented(event.target.checked)}
+              />{' '}
+              I agree to use this number for {phoneRouteLabel(route)} verification
+            </label>
+          )}
+          <PhoneDisclosure capability={capability} />
+          <ErrorBanner error={error} />
+          <div className="mfa-setup-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!phone.trim() || !route || !consented}
+              onClick={() => {
+                setError('');
+                setStage('enroll-step-up');
+              }}
+            >
+              Send code
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={resetEnrollment}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'enroll-step-up') {
+    return (
+      <div className="mfa-setup-wizard">
+        <h3>Confirm phone verification</h3>
+        <p>Confirm it&apos;s you before we send a verification code.</p>
+        <StepUpCredentials
+          factor={enrollmentFactor}
+          password={password}
+          onPasswordChange={setPassword}
+          primaryRef={enrollmentPrimaryRef}
+        />
+        <ErrorBanner error={error} />
+        <div className="mfa-setup-actions">
+          <button
+            ref={enrollmentPrimaryRef}
+            type="button"
+            className="btn btn-primary"
+            aria-disabled={enrollmentActivation.ariaDisabled || undefined}
+            onClick={enrollmentActivation.activate}
+          >
+            Send code
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              generationRef.current += 1;
+              setError('');
+              setPassword('');
+              setStage('enroll');
+            }}
+          >
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'retry' && operation) {
+    const changingRoute = route !== operation.route;
+    return (
+      <div className="mfa-setup-wizard">
+        <h3>Request another code</h3>
+        <PhoneRoutePicker
+          routes={capability.routes}
+          value={route}
+          onChange={chooseRoute}
+          disabled={requesting}
+        />
+        {changingRoute && route && (
+          <>
+            <PhoneDisclosure capability={capability} />
+            <label>
+              <input
+                type="checkbox"
+                checked={consented}
+                onChange={(event) => setConsented(event.target.checked)}
+              />{' '}
+              I agree to use this number for {phoneRouteLabel(route)} verification
+            </label>
+          </>
+        )}
+        <ErrorBanner error={error} />
+        <div className="mfa-setup-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={requesting || expired || !route || (changingRoute && !consented)}
+            onClick={() => void retry()}
+          >
+            Send code
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={requesting}
+            onClick={() => setStage('verify')}
+          >
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!operation) return null;
+  return (
+    <div className="mfa-setup-wizard">
+      <h3>Verify your phone</h3>
+      {operation.maskedDestination && <p>Enter the code sent to {operation.maskedDestination}.</p>}
+      {operation.emailDeliveryUnconfirmed && (
+        <p role="status">
+          Your phone code was requested. Request another code to send a fresh email code.
+        </p>
+      )}
+      <label htmlFor="phone-mfa-code">Phone verification code</label>
+      <input
+        id="phone-mfa-code"
+        ref={phoneCodeRef}
+        className="form-input"
+        value={phoneCode}
+        onChange={(event) => setPhoneCode(event.target.value)}
+        autoComplete="one-time-code"
+        maxLength={10}
+      />
+      {operation.requiresEmailCode && (
+        <>
+          <label htmlFor="phone-mfa-email-code">Email verification code</label>
+          <input
+            id="phone-mfa-email-code"
+            className="form-input"
+            value={emailCode}
+            onChange={(event) => setEmailCode(event.target.value)}
+            autoComplete="one-time-code"
+            maxLength={10}
+          />
+        </>
+      )}
+      <ErrorBanner error={error} />
+      <PhoneRetry
+        retryAt={Math.max(operation.retryAt, retryBlockedUntil)}
+        expiresAt={operation.expiresAt}
+        disabled={requesting}
+        onRetry={() => {
+          setRoute(operation.route);
+          setConsented(false);
+          setStage('retry');
+        }}
+      />
+      <div className="mfa-setup-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={
+            requesting ||
+            expired ||
+            !canVerify ||
+            operation.emailDeliveryUnconfirmed ||
+            !codeIsComplete(phoneCode) ||
+            (operation.requiresEmailCode && !codeIsComplete(emailCode))
+          }
+          onClick={() => void verify()}
+        >
+          {requesting ? 'Verifying...' : 'Verify phone'}
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={resetEnrollment}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default function PhoneMfaSetup(props: PhoneMfaSetupProps) {
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const capabilityKey = JSON.stringify(props.capability);
+  return (
+    <PhoneMfaSetupInner
+      key={`${authGeneration}:${capabilityKey}:${props.hasStandardFactor}`}
+      {...props}
+    />
+  );
+}

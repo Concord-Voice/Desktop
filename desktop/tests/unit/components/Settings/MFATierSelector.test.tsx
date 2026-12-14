@@ -18,12 +18,14 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
 vi.mock('@/renderer/components/Settings/ToggleSwitch', () => ({
   default: ({
     checked,
+    label,
     onChange,
     disabled,
     'aria-disabled': ariaDisabled,
     'aria-describedby': ariaDescribedBy,
   }: {
     checked: boolean;
+    label?: string;
     onChange: (v: boolean) => void;
     disabled?: boolean;
     'aria-disabled'?: boolean;
@@ -32,6 +34,7 @@ vi.mock('@/renderer/components/Settings/ToggleSwitch', () => ({
     <input
       type="checkbox"
       data-testid="toggle-switch"
+      aria-label={label}
       checked={checked}
       onChange={(e) => onChange(e.target.checked)}
       disabled={disabled}
@@ -1568,6 +1571,54 @@ describe('MFATierSelector', () => {
       );
       expect(screen.getByText(/^No recovery key configured/)).toBeInTheDocument();
       expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument();
+    });
+  });
+  describe('phone-aware last-resort controls (#390)', () => {
+    const phone = <div>Phone controls</div>;
+    it('keeps email setup available for a phone-only last-resort factor', () => {
+      render(
+        <MFATierSelector {...defaultProps} activeMethods={['totp', 'sms']} phoneMfaSetup={phone} />
+      );
+      expect(screen.getByRole('button', { name: 'Set up email' })).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Disable email and phone' })
+      ).not.toBeInTheDocument();
+    });
+    it('explains combined email and phone removal before submitting it', () => {
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'email', 'sms']}
+          phoneMfaSetup={phone}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Disable email and phone' }));
+      expect(
+        screen.getByText(/also withdraws consent for phone verification/i)
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'Disable email and phone' })
+      ).toBeInTheDocument();
+    });
+    it('keeps recovery-only switches individual and hides phone recovery without capability', () => {
+      const { rerender } = render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'email', 'sms']}
+          recoveryOnlyMethods={['sms']}
+          phoneMfaSetup={phone}
+        />
+      );
+      expect(screen.getByLabelText('Email recovery only')).not.toBeChecked();
+      expect(screen.getByLabelText('Phone recovery only')).toBeChecked();
+      rerender(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'email', 'sms']}
+          recoveryOnlyMethods={['sms']}
+        />
+      );
+      expect(screen.queryByLabelText('Phone recovery only')).not.toBeInTheDocument();
     });
   });
 });

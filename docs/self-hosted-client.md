@@ -3,6 +3,8 @@
 The desktop client can connect to a self-hosted Concord Voice control plane. The
 main process must validate the server origin first.
 
+See [Phone verification](phone-mfa.md) for enrollment, retry and withdrawal on compatible releases.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
