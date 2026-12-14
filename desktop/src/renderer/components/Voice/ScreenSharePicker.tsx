@@ -10,7 +10,9 @@ import CustomSelect from '../ui/CustomSelect';
 import { getFocusable } from '../ui/Modal';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
+import { useServerStore } from '../../stores/chat/serverStore';
 import { effectiveStreamAxis, clampScreenCapture } from '../../utils/policy/videoLimits';
+import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
 import {
   SCREEN_RES_DIMS,
   resolveScreenDims,
@@ -310,6 +312,33 @@ const LinuxAudioTargetChooser: React.FC<{
   </div>
 );
 
+/** Build the screen-share picker's resolution choices so any Mach-lifted ceiling
+ *  (e.g. 1440p on Mach 2, 4K on Mach 3/selfhost) offers a matching fixed option
+ *  when Source Native is clamped to it (Desktop #54). */
+function buildPickerResolutionOptions(args: {
+  sourceIsClamped: boolean;
+  sourceHeight: number;
+  streamHeightLimit: number;
+  effectiveResolution: string;
+}): { value: string; label: string; disabled?: boolean }[] {
+  const { sourceIsClamped, sourceHeight, streamHeightLimit, effectiveResolution } = args;
+  const offer4K =
+    (sourceHeight >= 2160 && streamHeightLimit >= 2160) || effectiveResolution === '4K';
+  const offer1440 =
+    (sourceHeight >= 1440 && streamHeightLimit >= 1440) || effectiveResolution === '1440p';
+  return [
+    {
+      value: 'source',
+      label: sourceIsClamped ? 'Source Native \u{1F512} Premium' : 'Source Native',
+      disabled: sourceIsClamped,
+    },
+    ...(offer4K ? [{ value: '4K', label: '4K' }] : []),
+    ...(offer1440 ? [{ value: '1440p', label: '1440p' }] : []),
+    { value: '1080p', label: '1080p' },
+    { value: '720p', label: '720p' },
+  ];
+}
+
 interface ScreenSharePickerProps {
   onSelect: (sourceId: string, options: ScreenShareOptions) => void;
   onCancel: () => void;
@@ -566,9 +595,15 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   const hydrated = useSubscriptionStore((s) => s.hydrated);
   const degraded = useSubscriptionStore((s) => s.degraded);
   const entitlement = useSubscriptionStore((s) => s.entitlement);
+  const voiceServerId = useVoiceStore((s) => s.activeServerId);
+  const voiceServerTier = useServerStore((s) => serverTierById(s.servers, voiceServerId));
+  const serverVideoFloor = useMemo(
+    () => serverVideoFloorForTier(voiceServerTier),
+    [voiceServerTier]
+  );
   const streamLimit = useMemo(
-    () => effectiveStreamAxis({ hydrated, degraded, entitlement }),
-    [hydrated, degraded, entitlement]
+    () => effectiveStreamAxis({ hydrated, degraded, entitlement }, serverVideoFloor),
+    [hydrated, degraded, entitlement, serverVideoFloor]
   );
 
   // null = getDisplayInfo has not resolved yet (distinct from a loaded-but-empty []).
@@ -667,16 +702,14 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   // which stays in the tab order; the option is still listed and announced unavailable,
   // and native disabled -- unlike aria-disabled on an <option> -- actually blocks the pick.
   const resolutionOptions = useMemo(
-    () => [
-      {
-        value: 'source',
-        label: sourceIsClamped ? 'Source Native \u{1F512} Premium' : 'Source Native',
-        disabled: sourceIsClamped,
-      },
-      { value: '1080p', label: '1080p' },
-      { value: '720p', label: '720p' },
-    ],
-    [sourceIsClamped]
+    () =>
+      buildPickerResolutionOptions({
+        sourceIsClamped,
+        sourceHeight: sourceDims.h,
+        streamHeightLimit: streamLimit.height,
+        effectiveResolution,
+      }),
+    [sourceIsClamped, sourceDims.h, streamLimit.height, effectiveResolution]
   );
 
   const handleScreenResolutionChange = (v: string) => {

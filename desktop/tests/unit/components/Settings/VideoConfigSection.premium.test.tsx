@@ -23,12 +23,22 @@ const { mockSetDraftVideoSetting } = vi.hoisted(() => ({
 
 // ─── Mocks (before component imports) ───────────────────────────────────────
 
+const mockVoiceState: {
+  activeCameraCodec: string | null;
+  activeScreenCodec: string | null;
+  connectionState: string;
+  activeServerId: string | null;
+} = {
+  activeCameraCodec: null,
+  activeScreenCodec: null,
+  connectionState: 'disconnected',
+  activeServerId: null,
+};
+
 vi.mock('@/renderer/stores/voice/voiceStore', () => ({
   useVoiceStore: Object.assign(
-    vi.fn((s: (state: Record<string, unknown>) => unknown) =>
-      s({ activeCameraCodec: null, activeScreenCodec: null })
-    ),
-    { getState: () => ({ reset: vi.fn() }), setState: vi.fn() }
+    vi.fn((s: (state: Record<string, unknown>) => unknown) => s(mockVoiceState)),
+    { getState: () => ({ ...mockVoiceState, reset: vi.fn() }), setState: vi.fn() }
   ),
 }));
 
@@ -122,10 +132,13 @@ vi.mock('@/renderer/hooks/ui/useEntitlement', () => ({
 
 // ─── Imports (after mocks) ──────────────────────────────────────────────────
 
-import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { render, screen, fireEvent, waitFor, act } from '../../../test-utils';
 import { useSettingsNavStore } from '@/renderer/stores/ui/settingsNavStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
+import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { SERVER_TIER_ENTITLEMENTS } from '@/renderer/utils/policy/serverEntitlements';
+import { mockServer } from '../../../mocks/fixtures';
 import VideoConfigSection from '@/renderer/components/Settings/VideoConfigSection';
 
 function setEntitlement(overrides: Record<string, unknown>) {
@@ -146,6 +159,10 @@ beforeEach(() => {
   resetAllStores();
   vi.clearAllMocks();
   videoAdvancedMode = false;
+  mockVoiceState.activeCameraCodec = null;
+  mockVoiceState.activeScreenCodec = null;
+  mockVoiceState.connectionState = 'disconnected';
+  mockVoiceState.activeServerId = null;
   setEntitlement({});
   // Reset draft snapshot to baseline.
   Object.assign(defaultVideoSettings, {
@@ -835,5 +852,82 @@ describe('VideoConfigSection — Settings Native gate', () => {
 
     expect(screenResolutionSelect().value).toBe('source');
     expect(nativeOption().disabled).toBe(false);
+  });
+});
+
+describe('VideoConfigSection — Mach server video floor composition (Desktop #54)', () => {
+  const screenResolutionSelect = () =>
+    document.querySelectorAll('select.settings-select')[1] as HTMLSelectElement;
+
+  it('switching active server between Groundspeed and Mach 1 updates 1080p fps ceiling reactively without mutating tier matrix', async () => {
+    useServerStore.setState({
+      servers: [
+        { ...mockServer, id: 'srv-gs', server_tier: 'groundspeed' },
+        { ...mockServer, id: 'srv-m1', server_tier: 'mach1' },
+      ],
+      activeServerId: 'srv-gs',
+    });
+    mockDraft({ screenResolution: '1080p', screenFrameRate: 30 });
+
+    render(<VideoConfigSection />);
+    openDetails();
+
+    // Groundspeed: 1080p caps at 30 FPS (60 FPS is not offered as an unmarked option)
+    await waitFor(() =>
+      expect(screen.queryByRole('option', { name: '60 FPS' })).not.toBeInTheDocument()
+    );
+
+    // Switch active server to Mach 1: 1080p60 floor unlocks unmarked 60 FPS
+    act(() => {
+      useServerStore.getState().setActiveServer('srv-m1');
+    });
+    await waitFor(() => expect(screen.getByRole('option', { name: '60 FPS' })).toBeInTheDocument());
+
+    // Switch back to Groundspeed: ceiling returns to 30 FPS and tier matrix stayed immutable
+    act(() => {
+      useServerStore.getState().setActiveServer('srv-gs');
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('option', { name: '60 FPS' })).not.toBeInTheDocument()
+    );
+    expect(SERVER_TIER_ENTITLEMENTS.mach1.videoFloor).toEqual({ height: 1080, fps: 60 });
+    expect(SERVER_TIER_ENTITLEMENTS.groundspeed.videoFloor).toBeNull();
+  });
+
+  it('Mach 2 server lifts 4K display Native clamp to 1440p while camera presets stay strictly personal-only', async () => {
+    useServerStore.setState({
+      servers: [{ ...mockServer, id: 'srv-m2', server_tier: 'mach2' }],
+      activeServerId: 'srv-m2',
+    });
+    mockDraft({ screenResolution: 'source', screenFrameRate: 60 });
+
+    render(<VideoConfigSection />);
+    openDetails();
+
+    // 4K display on Mach 2: Native clamps to 1440p and 1440p/60 FPS are offered
+    await waitFor(() => expect(screenResolutionSelect().value).toBe('1440p'));
+    expect(screen.getByRole('option', { name: '60 FPS' })).toBeInTheDocument();
+
+    // Camera presets remain strictly personal-only (720p60 ceiling): 1080p30 still marked Premium
+    const camOptions = Array.from(cameraPresetSelect().options);
+    const cam1080 = camOptions.find((o) => /1080p 30fps/.test(o.textContent ?? ''));
+    expect(cam1080?.textContent).toContain('Premium');
+  });
+
+  it('in a DM voice call (voice activeServerId null), Settings ignores viewed Mach 3 server and keeps personal floor', async () => {
+    mockVoiceState.connectionState = 'connected';
+    mockVoiceState.activeServerId = null;
+    useServerStore.setState({
+      servers: [{ ...mockServer, id: 'srv-m3', server_tier: 'mach3' }],
+      activeServerId: 'srv-m3',
+    });
+    mockDraft({ screenResolution: '1080p', screenFrameRate: 30 });
+
+    render(<VideoConfigSection />);
+    openDetails();
+
+    await waitFor(() =>
+      expect(screen.queryByRole('option', { name: '60 FPS' })).not.toBeInTheDocument()
+    );
   });
 });

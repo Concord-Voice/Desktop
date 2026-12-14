@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
+import { useServerStore } from '../../stores/chat/serverStore';
 import {
   useVideoSettingsStore,
   VIDEO_QUALITY_PRESETS,
@@ -39,6 +40,7 @@ import {
   shouldEnforceForSubscription,
   type VideoAxisLimit,
 } from '../../utils/policy/videoLimits';
+import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
 import {
   SCREEN_RES_DIMS,
   highestFreeScreenResolution,
@@ -634,6 +636,10 @@ const VideoConfigSection: React.FC = () => {
   const codecFloor = useVoiceStore((s) => s.codecFloor);
   const connectionState = useVoiceStore((s) => s.connectionState);
   const inVoiceCall = VOICE_CALL_STATES.has(connectionState);
+  const voiceServerId = useVoiceStore((s) => s.activeServerId);
+  const viewedServerId = useServerStore((s) => s.activeServerId);
+  const contextualServerId = inVoiceCall ? voiceServerId : viewedServerId;
+  const contextualServerTier = useServerStore((s) => serverTierById(s.servers, contextualServerId));
   const captureLease = useVoiceStore((s) => s.captureLease);
   const {
     isTesting,
@@ -690,20 +696,21 @@ const VideoConfigSection: React.FC = () => {
   // (#1301/#2172). Degraded is safe — the store preserves the last-known tier on reconnect.
   const hydrated = useSubscriptionStore((s) => s.hydrated);
   const degraded = useSubscriptionStore((s) => s.degraded);
-  // Server video floor (#1522) is not surfaced client-side yet; the stream axis is
-  // the personal ceiling only and the media-plane enforces the floor regardless.
+  const serverVideoFloor = useMemo(
+    () => serverVideoFloorForTier(contextualServerTier),
+    [contextualServerTier]
+  );
+  // Camera limits and L5 manual bitrate ceilings stay strictly personal-tier only.
   const videoLimits = useMemo(() => videoLimitsFromEntitlement(entitlement), [entitlement]);
   const streamLimit = videoLimits.stream;
   const cameraLimit = videoLimits.camera;
-  // The stream axis the DISPLAY seams enforce (fps tiering + the native-exceeds note).
-  // It fails OPEN through the shared effectiveStreamAxis gate exactly when the picker
-  // and produce boundary do (pre-hydrate, or a degraded premium), so Settings never
-  // strips a premium user's 60fps options or shows a spurious upsell computed from the
-  // pre-hydrate FREE default (#2172). The raw streamLimit above still fences the L5
-  // bitrate slider, which reads the authoritative entitlement axis directly.
+  // The stream axis the DISPLAY seams enforce (resolution/fps tiering + native-exceeds
+  // note). Composes the personal stream entitlement with the contextual server's Mach
+  // video floor (Desktop #54) and fails OPEN through effectiveStreamAxis exactly when
+  // the picker and produce boundary do (pre-hydrate, or a degraded premium).
   const effectiveStream = useMemo(
-    () => effectiveStreamAxis({ hydrated, degraded, entitlement }),
-    [hydrated, degraded, entitlement]
+    () => effectiveStreamAxis({ hydrated, degraded, entitlement }, serverVideoFloor),
+    [hydrated, degraded, entitlement, serverVideoFloor]
   );
   // Whether the camera-preset snap-back below may ENFORCE. It shares the same fail-open
   // gate as effectiveStream (shouldEnforceForSubscription): enforce when hydrated OR a
