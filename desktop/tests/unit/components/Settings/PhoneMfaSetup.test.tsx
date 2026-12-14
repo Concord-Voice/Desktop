@@ -8,13 +8,14 @@ const startPhoneMfaEnrollment = vi.fn();
 const disablePhoneMfa = vi.fn();
 const retryPhoneMfaEnrollment = vi.fn();
 const verifyPhoneMfaEnrollment = vi.fn();
-vi.mock('@/renderer/components/Settings/phoneMfa', () => ({
+type PhoneApi = typeof import('@/renderer/components/Settings/phoneMfa');
+vi.mock('@/renderer/components/Settings/phoneMfa', async (importOriginal) => ({
+  ...(await importOriginal<PhoneApi>()),
   getPhoneMfaStatus: (...args: unknown[]) => getPhoneMfaStatus(...args),
   startPhoneMfaEnrollment: (...args: unknown[]) => startPhoneMfaEnrollment(...args),
   disablePhoneMfa: (...args: unknown[]) => disablePhoneMfa(...args),
   retryPhoneMfaEnrollment: (...args: unknown[]) => retryPhoneMfaEnrollment(...args),
   verifyPhoneMfaEnrollment: (...args: unknown[]) => verifyPhoneMfaEnrollment(...args),
-  PhoneMfaRequestError: class PhoneMfaRequestError extends Error {},
 }));
 vi.mock('@/renderer/services/system/requestContext', () => ({
   captureApiRequestContext: () => ({}),
@@ -43,6 +44,7 @@ vi.mock('@/renderer/components/Auth/StepUpCredentials', () => ({
     submit: (code: undefined, context: unknown) => unknown
   ) => ({ ariaDisabled: false, activate: () => submit(undefined, {}) }),
 }));
+import { PhoneMfaRequestError } from '@/renderer/components/Settings/phoneMfa';
 import PhoneMfaSetup from '@/renderer/components/Settings/PhoneMfaSetup';
 
 const capability: PhoneMfaCapability = {
@@ -253,5 +255,80 @@ describe('PhoneMfaSetup (#390)', () => {
       .setup()
       .click(screen.getByRole('button', { name: 'Remove phone verification' }));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  });
+
+  async function enterProofsAndRequestRetry() {
+    const enrollment = {
+      enrollmentId: 'same-enrollment',
+      maskedDestination: '+1 ••• 0123',
+      route: 'whatsapp',
+      retryAt: Date.now() - 1,
+      expiresAt: Date.now() + 60000,
+      requiresEmailCode: true,
+      emailDeliveryUnconfirmed: false,
+    };
+    startPhoneMfaEnrollment.mockResolvedValue(enrollment);
+    renderSetup();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
+    await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
+    await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
+    await userEvent.setup().click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Phone verification code'), '0123');
+    await user.type(screen.getByLabelText('Email verification code'), '4567');
+    await user.click(screen.getByRole('button', { name: /didn.t receive a code/i }));
+    return enrollment;
+  }
+
+  it('keeps existing codes usable when the server throttles a resend', async () => {
+    const user = userEvent.setup();
+    await enterProofsAndRequestRetry();
+    retryPhoneMfaEnrollment.mockRejectedValueOnce(
+      new PhoneMfaRequestError('Wait', 429, Date.now() + 30000)
+    );
+    await user.click(screen.getByRole('button', { name: 'Send code' }));
+    expect(await screen.findByRole('timer')).toHaveTextContent(/request another code/i);
+    expect(
+      screen.queryByRole('button', { name: /didn.t receive a code/i })
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Phone verification code')).toHaveValue('0123');
+    expect(screen.getByLabelText('Email verification code')).toHaveValue('4567');
+    expect(screen.getByRole('button', { name: 'Verify phone' })).toBeEnabled();
+    expect(startPhoneMfaEnrollment).toHaveBeenCalledTimes(1);
+    expect(retryPhoneMfaEnrollment).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires renewed consent for a changed-route retry and keeps the enrollment identity', async () => {
+    const enrollment = await enterProofsAndRequestRetry();
+    retryPhoneMfaEnrollment.mockResolvedValue({
+      ...enrollment,
+      route: 'text',
+      retryAt: Date.now() + 30000,
+    });
+    await userEvent
+      .setup()
+      .click(screen.getByRole('radio', { name: 'Text message (RCS when available)' }));
+    expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /Text message.*verification/ }));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
+    await waitFor(() =>
+      expect(retryPhoneMfaEnrollment).toHaveBeenCalledWith(
+        {
+          enrollmentId: 'same-enrollment',
+          route: 'text',
+          consentVersion: capability.consentVersion,
+        },
+        expect.anything()
+      )
+    );
+    expect(retryPhoneMfaEnrollment.mock.calls[0][1]).toBe(startPhoneMfaEnrollment.mock.calls[0][1]);
+    expect(screen.getByLabelText('Phone verification code')).toHaveValue('');
+    expect(screen.getByLabelText('Email verification code')).toHaveValue('');
   });
 });
