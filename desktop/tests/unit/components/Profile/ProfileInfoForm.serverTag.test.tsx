@@ -28,7 +28,7 @@ vi.mock('@/renderer/hooks/messaging/useImageUpload', () => ({
   useImageUpload: vi.fn(() => makeImageUploadStub()),
 }));
 
-import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { render, screen, fireEvent, waitFor, act } from '../../../test-utils';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
@@ -126,5 +126,39 @@ describe('ProfileInfoForm — server tag badge selection (#2477)', () => {
 
     render(<ProfileInfoForm />);
     expect(screen.queryByText('Server Tag Badge')).not.toBeInTheDocument();
+  });
+
+  it('tracks live /users/me badge refreshes while pristine so unrelated saves do not revert remote selections', async () => {
+    render(<ProfileInfoForm />);
+
+    // Initially None (no badge)
+    expect(screen.getByLabelText(/None \(no badge\)/i)).toBeChecked();
+
+    // Another signed-in client selects SERVER_ID_1 and /users/me refreshes userStore
+    act(() => {
+      useUserStore.setState({
+        user: {
+          ...mockUser,
+          badge_server_id: SERVER_ID_1,
+          server_tag: { text: 'PILOT', icon: 'rocket', color: 'sky' },
+        },
+        updateProfile: updateProfileMock,
+      });
+    });
+
+    // Untouched picker follows authoritative store value and form stays pristine
+    expect(screen.getByLabelText(/Mach 2 Pilots/i)).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+    // Editing bio and saving must NOT send a stale badge_server_id
+    fireEvent.change(screen.getByLabelText('About'), { target: { value: 'Updated bio' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(updateProfileMock).toHaveBeenCalledTimes(1);
+      const payload = updateProfileMock.mock.calls[0][0] as Record<string, unknown>;
+      expect(payload).toEqual({ bio: 'Updated bio' });
+      expect('badge_server_id' in payload).toBe(false);
+    });
   });
 });

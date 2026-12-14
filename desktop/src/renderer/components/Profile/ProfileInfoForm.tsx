@@ -82,6 +82,10 @@ const ProfileInfoForm: React.FC = () => {
   const [bio, setBio] = useState('');
   const [links, setLinks] = useState<string[]>([]);
   const [badgeServerId, setBadgeServerId] = useState<string | null>(null);
+  const [badgeServerIdDirty, setBadgeServerIdDirty] = useState(false);
+  const effectiveBadgeServerId = badgeServerIdDirty
+    ? badgeServerId
+    : (user?.badge_server_id ?? null);
   const [profileErrors, setProfileErrors] = useState<ProfileFormErrors>({});
   const [isProfileSubmitting, setIsProfileSubmitting] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -165,6 +169,8 @@ const ProfileInfoForm: React.FC = () => {
       setLinks(user.links || []);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets badgeServerId from user prop when user identity changes; not a render loop
       setBadgeServerId(user.badge_server_id ?? null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets badgeServerIdDirty when user identity changes; not a render loop
+      setBadgeServerIdDirty(false);
     }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- snapshot-on-switch; see block comment above effect
   }, [user?.id, avatarReset, headerReset]);
@@ -260,8 +266,8 @@ const ProfileInfoForm: React.FC = () => {
       if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) {
         updates.links = filteredLinks;
       }
-      if (badgeServerId !== (user?.badge_server_id ?? null)) {
-        updates.badge_server_id = badgeServerId;
+      if (badgeServerIdDirty && effectiveBadgeServerId !== (user?.badge_server_id ?? null)) {
+        updates.badge_server_id = effectiveBadgeServerId;
       }
 
       if (Object.keys(updates).length === 0) {
@@ -271,6 +277,7 @@ const ProfileInfoForm: React.FC = () => {
       }
 
       await updateProfile(updates);
+      setBadgeServerIdDirty(false);
       setProfileSuccess('Profile updated successfully!');
 
       setTimeout(() => setProfileSuccess(null), 3000);
@@ -319,7 +326,9 @@ const ProfileInfoForm: React.FC = () => {
     const filteredLinks = links.filter((l) => l.trim());
     const currentLinks = user.links || [];
     if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) return true;
-    if (badgeServerId !== (user.badge_server_id ?? null)) return true;
+    if (badgeServerIdDirty && effectiveBadgeServerId !== (user.badge_server_id ?? null)) {
+      return true;
+    }
     return false;
   })();
 
@@ -333,6 +342,7 @@ const ProfileInfoForm: React.FC = () => {
       header.reset(user.header_image_url || null);
       setLinks(user.links || []);
       setBadgeServerId(user.badge_server_id ?? null);
+      setBadgeServerIdDirty(false);
       setProfileErrors({});
       setProfileSuccess(null);
     }
@@ -663,12 +673,13 @@ const ProfileInfoForm: React.FC = () => {
       {!serverTagsUnsupported && (
         <ServerTagBadgePicker
           servers={servers}
-          selectedBadgeServerId={badgeServerId}
+          selectedBadgeServerId={effectiveBadgeServerId}
           savedBadgeServerId={user?.badge_server_id}
           activeServerTag={user?.server_tag}
           disabled={isProfileSubmitting}
           onSelect={(next) => {
             setBadgeServerId(next);
+            setBadgeServerIdDirty(next !== (user?.badge_server_id ?? null));
             if (profileSuccess) setProfileSuccess(null);
           }}
         />
