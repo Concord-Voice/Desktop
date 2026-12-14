@@ -133,7 +133,7 @@ function parseFetchRequest(raw: unknown): {
 
 function isSameGenerationAndForeground(ref: ConnectionRef): boolean {
   const rec = recordFor(ref.connectionId);
-  if (!rec || rec.generation !== ref.generation) return false;
+  if (rec?.generation !== ref.generation) return false;
   return foreground()?.connectionId === ref.connectionId;
 }
 

@@ -199,6 +199,44 @@ function readTagName(rawTag: string): { readonly tagName: string; readonly nameE
   return { tagName: rawTag.slice(0, nameEnd).toLowerCase(), nameEnd };
 }
 
+function stepHtmlHeadToken(
+  html: string,
+  lowerHtml: string,
+  lt: number,
+  acc: MetaAccumulator
+): number {
+  if (html.startsWith('<!--', lt)) {
+    const endComment = html.indexOf('-->', lt + 4);
+    return endComment === -1 ? html.length : endComment + 3;
+  }
+
+  const gt = findTagEnd(html, lt + 1);
+  if (gt === -1) return html.length;
+
+  const rawTag = html.slice(lt + 1, gt).trim();
+  const next = gt + 1;
+  if (!rawTag || rawTag.startsWith('!') || rawTag.startsWith('?')) return next;
+
+  const { tagName, nameEnd } = readTagName(rawTag);
+  if (tagName === '/head') return -1;
+
+  if (tagName === 'script' || tagName === 'style') {
+    return skipToClosingTag(lowerHtml, next, tagName);
+  }
+  if (tagName === 'title' && acc.docTitle === undefined) {
+    const closeTitle = lowerHtml.indexOf('</title', next);
+    if (closeTitle !== -1) {
+      acc.docTitle = html.slice(next, closeTitle);
+      return skipToClosingTag(lowerHtml, closeTitle, 'title');
+    }
+    return next;
+  }
+  if (tagName === 'meta') {
+    recordMetaTag(rawTag.slice(nameEnd), acc);
+  }
+  return next;
+}
+
 export function extractHtmlMetadata(html: string, baseUrl: string): ParsedLinkMetadata {
   const acc: MetaAccumulator = {};
   const lowerHtml = html.toLowerCase();
@@ -207,35 +245,9 @@ export function extractHtmlMetadata(html: string, baseUrl: string): ParsedLinkMe
   while (i < html.length) {
     const lt = html.indexOf('<', i);
     if (lt === -1) break;
-
-    if (html.startsWith('<!--', lt)) {
-      const endComment = html.indexOf('-->', lt + 4);
-      if (endComment === -1) break;
-      i = endComment + 3;
-      continue;
-    }
-
-    const gt = findTagEnd(html, lt + 1);
-    if (gt === -1) break;
-
-    const rawTag = html.slice(lt + 1, gt).trim();
-    i = gt + 1;
-    if (!rawTag || rawTag.startsWith('!') || rawTag.startsWith('?')) continue;
-
-    const { tagName, nameEnd } = readTagName(rawTag);
-    if (tagName === '/head') break;
-
-    if (tagName === 'script' || tagName === 'style') {
-      i = skipToClosingTag(lowerHtml, i, tagName);
-    } else if (tagName === 'title' && acc.docTitle === undefined) {
-      const closeTitle = lowerHtml.indexOf('</title', i);
-      if (closeTitle !== -1) {
-        acc.docTitle = html.slice(i, closeTitle);
-        i = skipToClosingTag(lowerHtml, closeTitle, 'title');
-      }
-    } else if (tagName === 'meta') {
-      recordMetaTag(rawTag.slice(nameEnd), acc);
-    }
+    const next = stepHtmlHeadToken(html, lowerHtml, lt, acc);
+    if (next === -1) break;
+    i = next;
   }
 
   return {

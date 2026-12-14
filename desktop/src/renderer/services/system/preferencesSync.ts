@@ -233,50 +233,54 @@ class PreferencesSyncService {
       const data = (await res.json()) as PreferencesResponse;
       if (!isCurrent()) return;
 
-      if (!data.preferences) {
-        // First login — hydrate local backup/privacy fallback first, then push local state
-        await deps.onRemoteLinkPreviewsAbsent?.();
-        if (!isCurrent()) return;
-        console.debug('[PrefsSync] No server preferences, pushing local state');
-        await this.pushPreferences(guard, generation);
-        return;
-      }
-
-      const blob = await this.decryptRemotePreferences(
-        data.preferences.encrypted_data,
-        guard,
-        generation
-      );
-      if (blob === null) return;
-
-      if (blob.v !== 1) {
-        console.warn('[PrefsSync] Unknown preferences version:', blob.v);
-        return;
-      }
-      if (!isCurrent()) return;
-
-      // Apply remote preferences to stores with echo guard.
-      // Batch all updates into single setState calls to avoid cascading re-renders.
-      this.isApplyingRemote = true;
-      try {
-        applyRemoteBlob(blob, deps);
-      } finally {
-        // Clear after microtask so synchronous subscription callbacks see the flag
-        setTimeout(() => {
-          this.isApplyingRemote = false;
-        }, 0);
-      }
-
-      if (blob.linkPreviews === undefined) {
-        await deps.onRemoteLinkPreviewsAbsent?.();
-        if (!isCurrent()) return;
-      }
-
-      console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
+      await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
     } catch (err) {
       if (!isCurrent()) return;
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
     }
+  }
+
+  private async applyFetchedPreferencesResponse(
+    data: PreferencesResponse,
+    deps: PreferencesSyncDeps,
+    guard: HydrationLifecycleGuard | undefined,
+    generation: number,
+    isCurrent: () => boolean
+  ): Promise<void> {
+    if (!data.preferences) {
+      await deps.onRemoteLinkPreviewsAbsent?.();
+      if (!isCurrent()) return;
+      console.debug('[PrefsSync] No server preferences, pushing local state');
+      await this.pushPreferences(guard, generation);
+      return;
+    }
+
+    const blob = await this.decryptRemotePreferences(
+      data.preferences.encrypted_data,
+      guard,
+      generation
+    );
+    if (blob === null || blob.v !== 1) {
+      if (blob !== null) console.warn('[PrefsSync] Unknown preferences version:', blob.v);
+      return;
+    }
+    if (!isCurrent()) return;
+
+    this.isApplyingRemote = true;
+    try {
+      applyRemoteBlob(blob, deps);
+    } finally {
+      setTimeout(() => {
+        this.isApplyingRemote = false;
+      }, 0);
+    }
+
+    if (blob.linkPreviews === undefined) {
+      await deps.onRemoteLinkPreviewsAbsent?.();
+      if (!isCurrent()) return;
+    }
+
+    console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
   }
 
   private handleFetchFailure(

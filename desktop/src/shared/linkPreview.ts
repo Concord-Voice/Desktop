@@ -188,6 +188,12 @@ export function normalizeDomainEntry(raw: string): string | null {
   return MULTI_LABEL_PUBLIC_SUFFIXES.has(hostname) ? null : hostname;
 }
 
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 export function normalizeDomainList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -198,9 +204,7 @@ export function normalizeDomainList(raw: unknown): string[] {
       seen.add(normalized);
     }
   }
-  return Array.from(seen)
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, LINK_PREVIEW_LIMITS.maxDomainsPerList);
+  return Array.from(seen).sort(compareAscii).slice(0, LINK_PREVIEW_LIMITS.maxDomainsPerList);
 }
 
 export function sanitizeLinkPreviewPolicy(raw: unknown): LinkPreviewPolicy {
