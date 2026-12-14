@@ -84,4 +84,22 @@ describe('main/linkPreviewHtml', () => {
     ).toBeNull();
     expect(sniffImageMagicBytes(Buffer.from('<html><body></body></html>'))).toBeNull();
   });
+
+  it('stops scanning at </head> or <body> so body metadata cannot override head metadata', () => {
+    const html = `
+      <html>
+        <head><title>Head Title</title></head>
+        <body>
+          <meta property="og:title" content="Body Override" />
+          <meta property="og:image" content="https://evil.example.com/body.png" />
+        </body>
+      </html>
+    `;
+    expect(extractHtmlMetadata(html, 'https://example.com/page')).toEqual({
+      title: 'Head Title',
+      description: null,
+      siteName: null,
+      imageUrl: null,
+    });
+  });
 });

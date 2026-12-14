@@ -75,6 +75,7 @@ interface CacheEntry {
   readonly expiresAt: number;
   readonly byteSize: number;
   readonly result: LinkPreviewInternalResult;
+  readonly policyFingerprint?: string;
 }
 
 interface ConnectionBuckets {
@@ -237,7 +238,8 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
   const setCacheEntry = (
     connectionId: ConnectionId,
     key: string,
-    result: LinkPreviewInternalResult
+    result: LinkPreviewInternalResult,
+    policyFp?: string
   ): void => {
     if (!result.ok && NEVER_CACHE_REASONS.has(result.reason)) return;
 
@@ -276,6 +278,7 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
       expiresAt: now() + ttl,
       byteSize,
       result,
+      ...(policyFp !== undefined ? { policyFingerprint: policyFp } : {}),
     };
     connCache.set(key, entry);
     connectionBytes.set(connectionId, (connectionBytes.get(connectionId) ?? 0) + byteSize);
@@ -342,7 +345,8 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     const bypassForSkippedThumb =
       cached.result.ok &&
       cached.result.thumbnailSkippedByPolicy === true &&
-      (trigger === 'on-demand' || (policy !== undefined && policy.mode !== 'allow_exceptions'));
+      (trigger === 'on-demand' ||
+        (policy !== undefined && policyFingerprint(policy) !== cached.policyFingerprint));
     if (bypassForSkippedThumb) return null;
     connCache.delete(canonical);
     connCache.set(canonical, cached);
@@ -398,7 +402,8 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
           { signal: controller.signal }
         );
         if (!isSameGenerationAndForeground(ref)) return { ok: false, reason: 'not_foreground' };
-        setCacheEntry(ref.connectionId, canonical, result);
+        if (controller.signal.aborted) return result;
+        setCacheEntry(ref.connectionId, canonical, result, policyFingerprint(parsed.policy));
         return result;
       } finally {
         set.delete(flightEntry);

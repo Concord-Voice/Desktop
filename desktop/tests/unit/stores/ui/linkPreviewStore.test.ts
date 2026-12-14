@@ -138,4 +138,50 @@ describe('stores/ui/linkPreviewStore', () => {
     expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
     expect(useLinkPreviewStore.getState().hydrated).toBe(false);
   });
+
+  it('reconciles rapid coarse privacy flag toggles so the final policy selection wins', async () => {
+    const patches: boolean[] = [];
+    let resolveFirst!: () => void;
+    const updatePrivacy = vi.fn(
+      (patch: { allowEmbeddedContent?: boolean }) =>
+        new Promise<void>((resolve) => {
+          patches.push(Boolean(patch.allowEmbeddedContent));
+          if (patches.length === 1) {
+            resolveFirst = () => {
+              usePrivacyStore.setState({
+                settings: {
+                  ...usePrivacyStore.getState().settings,
+                  allowEmbeddedContent: Boolean(patch.allowEmbeddedContent),
+                },
+              });
+              resolve();
+            };
+          } else {
+            usePrivacyStore.setState({
+              settings: {
+                ...usePrivacyStore.getState().settings,
+                allowEmbeddedContent: Boolean(patch.allowEmbeddedContent),
+              },
+            });
+            resolve();
+          }
+        })
+    );
+
+    usePrivacyStore.setState({
+      loaded: true,
+      settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: false },
+      updatePrivacy: updatePrivacy as unknown as ReturnType<
+        typeof usePrivacyStore.getState
+      >['updatePrivacy'],
+    });
+
+    useLinkPreviewStore.getState().setMode('allow_all');
+    await vi.waitFor(() => expect(resolveFirst).toBeTypeOf('function'));
+    useLinkPreviewStore.getState().setMode('deny_all');
+
+    resolveFirst();
+    await vi.waitFor(() => expect(patches).toEqual([true, false]));
+    expect(usePrivacyStore.getState().settings.allowEmbeddedContent).toBe(false);
+  });
 });

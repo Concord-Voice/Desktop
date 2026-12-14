@@ -50,4 +50,43 @@ describe('utils/messaging/linkUrlExtractor', () => {
     expect(extractMessagePreviewUrls(four, { pendingKeys: true })).toEqual([]);
     expect(extractMessagePreviewUrls(four, { decryptFailed: true })).toEqual([]);
   });
+
+  it('excludes double-backtick inline code spans and tilde-fenced code blocks', () => {
+    const text = [
+      '``https://double-tick.example.com/a``',
+      '~~~\nhttps://tilde-fence.example.com/b\n~~~',
+      'https://real.example.com/c',
+    ].join('\n');
+    expect(extractPreviewUrls(text)).toEqual([
+      {
+        url: 'https://real.example.com/c',
+        canonicalUrl: 'https://real.example.com/c',
+        hostname: 'real.example.com',
+      },
+    ]);
+  });
+
+  it('preserves balanced parentheses in URLs while stripping surrounding prose/Markdown parens', () => {
+    expect(
+      extractPreviewUrls(
+        'See (https://en.wikipedia.org/wiki/Function_(mathematics)). Also [a](https://a.example.com/x_(1))[b](https://b.example.com/y)'
+      )
+    ).toEqual([
+      {
+        url: 'https://en.wikipedia.org/wiki/Function_(mathematics)',
+        canonicalUrl: 'https://en.wikipedia.org/wiki/Function_(mathematics)',
+        hostname: 'en.wikipedia.org',
+      },
+      {
+        url: 'https://a.example.com/x_(1)',
+        canonicalUrl: 'https://a.example.com/x_(1)',
+        hostname: 'a.example.com',
+      },
+      {
+        url: 'https://b.example.com/y',
+        canonicalUrl: 'https://b.example.com/y',
+        hostname: 'b.example.com',
+      },
+    ]);
+  });
 });

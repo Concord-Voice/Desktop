@@ -3,20 +3,60 @@ import type {
   LinkPreviewData,
   LinkPreviewErrorReason,
   LinkPreviewPolicy,
+  LinkPreviewThumbnail,
   LinkPreviewTrigger,
 } from '../../../shared/linkPreview';
+
+export type LinkPreviewHookPreview = Omit<LinkPreviewData, 'thumbnail'>;
 
 export type LinkPreviewHookState =
   | { readonly status: 'idle' }
   | { readonly status: 'loading' }
   | {
       readonly status: 'ready';
-      readonly preview: LinkPreviewData;
+      readonly preview: LinkPreviewHookPreview;
       readonly thumbnailUrl: string | null;
     }
   | { readonly status: 'error'; readonly reason: LinkPreviewErrorReason };
 
 type KeyedHookState = LinkPreviewHookState & { readonly requestKey: string };
+
+interface SharedThumbnailEntry {
+  readonly objectUrl: string;
+  refCount: number;
+}
+
+const sharedThumbnailCache = new Map<string, SharedThumbnailEntry>();
+const MAX_TRANSIENT_AUTO_RETRIES = 4;
+
+function acquireThumbnailObjectUrl(
+  canonicalUrl: string,
+  thumbnail: LinkPreviewThumbnail
+): { readonly key: string; readonly objectUrl: string } {
+  const key = `${canonicalUrl}\0${thumbnail.mimeType}\0${thumbnail.bytes.byteLength}`;
+  const existing = sharedThumbnailCache.get(key);
+  if (existing) {
+    existing.refCount += 1;
+    return { key, objectUrl: existing.objectUrl };
+  }
+  const blob = new Blob([new Uint8Array(thumbnail.bytes)], {
+    type: thumbnail.mimeType,
+  });
+  const objectUrl = URL.createObjectURL(blob);
+  sharedThumbnailCache.set(key, { objectUrl, refCount: 1 });
+  return { key, objectUrl };
+}
+
+function releaseThumbnailObjectUrl(key: string | null): void {
+  if (!key) return;
+  const entry = sharedThumbnailCache.get(key);
+  if (!entry) return;
+  entry.refCount -= 1;
+  if (entry.refCount <= 0) {
+    sharedThumbnailCache.delete(key);
+    URL.revokeObjectURL(entry.objectUrl);
+  }
+}
 
 export function useLinkPreview(args: {
   readonly canonicalUrl: string;
@@ -29,7 +69,9 @@ export function useLinkPreview(args: {
   const [state, setState] = useState<KeyedHookState>({ status: 'idle', requestKey: '' });
   const [isVisible, setIsVisible] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const blobUrlRef = useRef<string | null>(null);
+  const thumbKeyRef = useRef<string | null>(null);
+  const transientRetriesRef = useRef(0);
+  const baseKeyRef = useRef('');
 
   const effectiveVisible =
     trigger === 'on-demand' || typeof IntersectionObserver !== 'function' || isVisible;
@@ -37,12 +79,17 @@ export function useLinkPreview(args: {
     trigger === 'auto'
       ? `${policy.mode}|${policy.allowDomains.join(',')}|${policy.denyDomains.join(',')}`
       : 'on-demand';
-  const currentKey = `${canonicalUrl}\0${trigger}\0${policyKey}\0${retryNonce}`;
+  const baseKey = `${canonicalUrl}\0${trigger}\0${policyKey}`;
+  if (baseKeyRef.current !== baseKey) {
+    baseKeyRef.current = baseKey;
+    transientRetriesRef.current = 0;
+  }
+  const currentKey = `${baseKey}\0${retryNonce}`;
 
-  const revokeCurrentBlob = () => {
-    if (blobUrlRef.current) {
-      URL.revokeObjectURL(blobUrlRef.current);
-      blobUrlRef.current = null;
+  const releaseCurrentThumbnail = () => {
+    if (thumbKeyRef.current !== null) {
+      releaseThumbnailObjectUrl(thumbKeyRef.current);
+      thumbKeyRef.current = null;
     }
   };
 
@@ -67,7 +114,7 @@ export function useLinkPreview(args: {
 
   useEffect(() => {
     if (!enabled || !effectiveVisible) {
-      revokeCurrentBlob();
+      releaseCurrentThumbnail();
       return;
     }
 
@@ -91,22 +138,22 @@ export function useLinkPreview(args: {
         if (cancelled) return;
         settled = true;
         if (!res.ok) {
-          revokeCurrentBlob();
+          releaseCurrentThumbnail();
           setState({ status: 'error', reason: res.reason, requestKey: currentKey });
           return;
         }
-        revokeCurrentBlob();
+        transientRetriesRef.current = 0;
+        releaseCurrentThumbnail();
+        const { thumbnail, ...previewWithoutThumbnail } = res.preview;
         let nextBlobUrl: string | null = null;
-        if (res.preview.thumbnail) {
-          const blob = new Blob([new Uint8Array(res.preview.thumbnail.bytes)], {
-            type: res.preview.thumbnail.mimeType,
-          });
-          nextBlobUrl = URL.createObjectURL(blob);
-          blobUrlRef.current = nextBlobUrl;
+        if (thumbnail) {
+          const acquired = acquireThumbnailObjectUrl(canonicalUrl, thumbnail);
+          thumbKeyRef.current = acquired.key;
+          nextBlobUrl = acquired.objectUrl;
         }
         setState({
           status: 'ready',
-          preview: res.preview,
+          preview: previewWithoutThumbnail,
           thumbnailUrl: nextBlobUrl,
           requestKey: currentKey,
         });
@@ -114,13 +161,13 @@ export function useLinkPreview(args: {
       .catch(() => {
         if (cancelled) return;
         settled = true;
-        revokeCurrentBlob();
+        releaseCurrentThumbnail();
         setState({ status: 'error', reason: 'network_error', requestKey: currentKey });
       });
 
     return () => {
       cancelled = true;
-      revokeCurrentBlob();
+      releaseCurrentThumbnail();
     };
   }, [canonicalUrl, trigger, policy, enabled, effectiveVisible, retryNonce, currentKey]);
 
@@ -147,6 +194,25 @@ export function useLinkPreview(args: {
       window.removeEventListener('focus', onForeground);
       document.removeEventListener('visibilitychange', onForeground);
     };
+  }, [state, trigger, currentKey]);
+
+  useEffect(() => {
+    if (
+      state.requestKey !== currentKey ||
+      state.status !== 'error' ||
+      trigger !== 'auto' ||
+      (state.reason !== 'busy' && state.reason !== 'rate_limited') ||
+      transientRetriesRef.current >= MAX_TRANSIENT_AUTO_RETRIES
+    ) {
+      return;
+    }
+    const baseDelay = state.reason === 'busy' ? 400 : 1000;
+    const delayMs = baseDelay * 2 ** transientRetriesRef.current;
+    const timer = setTimeout(() => {
+      transientRetriesRef.current += 1;
+      setRetryNonce((n) => n + 1);
+    }, delayMs);
+    return () => clearTimeout(timer);
   }, [state, trigger, currentKey]);
 
   if (!enabled || !effectiveVisible) {

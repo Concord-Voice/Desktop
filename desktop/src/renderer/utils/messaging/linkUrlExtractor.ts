@@ -7,8 +7,8 @@ export interface ExtractedPreviewLink {
   readonly hostname: string;
 }
 
-const URL_DELIMITER = /[\s<>"')]/;
-const TRAILING_PUNCTUATION = new Set(['.', ',', '!', '?', ';', ':', "'", '"', ')', ']', '}']);
+const TRAILING_PUNCTUATION = new Set(['.', ',', '!', '?', ';', ':', "'", '"', ']', '}']);
+const HTTPS_SCHEME_RE = /https:\/\//gi;
 
 function trimTrailing(value: string, chars: ReadonlySet<string>): string {
   let end = value.length;
@@ -16,8 +16,92 @@ function trimTrailing(value: string, chars: ReadonlySet<string>): string {
   return value.slice(0, end);
 }
 
+function countRun(text: string, start: number, ch: string): number {
+  let end = start;
+  while (end < text.length && text[end] === ch) end += 1;
+  return end - start;
+}
+
+function matchFenceOpen(
+  text: string,
+  lineStart: number
+): {
+  readonly fenceChar: '`' | '~';
+  readonly fenceLen: number;
+  readonly contentStart: number;
+} | null {
+  let pos = lineStart;
+  let spaces = 0;
+  while (pos < text.length && text[pos] === ' ' && spaces < 3) {
+    pos += 1;
+    spaces += 1;
+  }
+  const ch = text[pos];
+  if (ch !== '`' && ch !== '~') return null;
+  const fenceLen = countRun(text, pos, ch);
+  if (fenceLen < 3) return null;
+
+  const nl = text.indexOf('\n', pos + fenceLen);
+  const infoEnd = nl === -1 ? text.length : nl;
+  if (ch === '`' && text.slice(pos + fenceLen, infoEnd).includes('`')) {
+    return null;
+  }
+  return {
+    fenceChar: ch,
+    fenceLen,
+    contentStart: nl === -1 ? text.length : nl + 1,
+  };
+}
+
+function isClosingFenceLine(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  fenceChar: '`' | '~',
+  minLen: number
+): boolean {
+  let pos = lineStart;
+  let spaces = 0;
+  while (pos < lineEnd && text[pos] === ' ' && spaces < 3) {
+    pos += 1;
+    spaces += 1;
+  }
+  const runLen = countRun(text, pos, fenceChar);
+  if (runLen < minLen) return false;
+  for (let k = pos + runLen; k < lineEnd; k += 1) {
+    if (text[k] !== ' ' && text[k] !== '\t' && text[k] !== '\r') return false;
+  }
+  return true;
+}
+
+function findFenceClose(text: string, from: number, fenceChar: '`' | '~', minLen: number): number {
+  let lineStart = from;
+  while (lineStart < text.length) {
+    const nl = text.indexOf('\n', lineStart);
+    const lineEnd = nl === -1 ? text.length : nl;
+    if (isClosingFenceLine(text, lineStart, lineEnd, fenceChar, minLen)) {
+      return nl === -1 ? text.length : nl + 1;
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return text.length;
+}
+
+function findMatchingBacktickSpan(text: string, afterOpen: number, openLen: number): number {
+  let pos = afterOpen;
+  while (pos < text.length) {
+    const tick = text.indexOf('`', pos);
+    if (tick === -1) return -1;
+    const runLen = countRun(text, tick, '`');
+    if (runLen === openLen) return tick + runLen;
+    pos = tick + runLen;
+  }
+  return -1;
+}
+
 /**
- * Strip fenced code blocks (```...```) and inline code spans (`...`) in linear time
+ * Strip fenced code blocks (``` / ~~~) and inline code spans (`...`, ``...``) in linear time
  * so URLs inside code snippets never trigger link preview cards.
  */
 function stripMarkdownCode(text: string): string {
@@ -25,29 +109,50 @@ function stripMarkdownCode(text: string): string {
   let i = 0;
   const len = text.length;
   while (i < len) {
-    if (text.startsWith('```', i)) {
-      const close = text.indexOf('```', i + 3);
-      if (close === -1) {
-        break;
+    const atLineStart = i === 0 || text[i - 1] === '\n';
+    if (atLineStart) {
+      const fence = matchFenceOpen(text, i);
+      if (fence) {
+        out += ' ';
+        i = findFenceClose(text, fence.contentStart, fence.fenceChar, fence.fenceLen);
+        continue;
       }
-      out += ' ';
-      i = close + 3;
-      continue;
     }
     if (text[i] === '`') {
-      const close = text.indexOf('`', i + 1);
-      if (close === -1) {
-        out += text.slice(i);
-        break;
+      const openLen = countRun(text, i, '`');
+      const closeEnd = findMatchingBacktickSpan(text, i + openLen, openLen);
+      if (closeEnd === -1) {
+        out += text.slice(i, i + openLen);
+        i += openLen;
+      } else {
+        out += ' ';
+        i = closeEnd;
       }
-      out += ' ';
-      i = close + 1;
       continue;
     }
     out += text[i];
     i += 1;
   }
   return out;
+}
+
+function scanUrlEnd(text: string, start: number): number {
+  let i = start;
+  let parenDepth = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch <= ' ' || ch === '<' || ch === '>' || ch === '"' || ch === "'") {
+      break;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    }
+    i += 1;
+  }
+  return i;
 }
 
 function isCanonicalInviteUrl(parsed: URL): boolean {
@@ -92,7 +197,12 @@ export function extractPreviewUrls(
   const out: ExtractedPreviewLink[] = [];
   const seen = new Set<string>();
 
-  for (const run of stripped.split(URL_DELIMITER)) {
+  HTTPS_SCHEME_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HTTPS_SCHEME_RE.exec(stripped)) !== null) {
+    const tokenEnd = scanUrlEnd(stripped, match.index);
+    const run = stripped.slice(match.index, tokenEnd);
+    HTTPS_SCHEME_RE.lastIndex = Math.max(tokenEnd, match.index + match[0].length);
     const extracted = parseCandidateUrl(run);
     if (!extracted || seen.has(extracted.canonicalUrl)) continue;
     seen.add(extracted.canonicalUrl);

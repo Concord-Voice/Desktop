@@ -202,23 +202,48 @@ async function resolvePinnedAddresses(
   let addresses: LookupAddress[];
   try {
     addresses = await new Promise<LookupAddress[]>((resolve, reject) => {
-      resolver(hostname, { all: true, verbatim: true }, (err, result) => {
-        if (err) {
+      if (signal.aborted) {
+        release();
+        reject(new FetchReasonError('timeout'));
+        return;
+      }
+
+      let settled = false;
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        reject(new FetchReasonError('timeout'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        resolver(hostname, { all: true, verbatim: true }, (err, result) => {
+          release();
+          signal.removeEventListener('abort', onAbort);
+          if (settled) return;
+          settled = true;
+          if (err) {
+            reject(err);
+            return;
+          }
+          if (Array.isArray(result) && result.length > 0) {
+            resolve(result);
+            return;
+          }
+          reject(new FetchReasonError('network_error'));
+        });
+      } catch (err) {
+        release();
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
           reject(err);
-          return;
         }
-        if (Array.isArray(result) && result.length > 0) {
-          resolve(result);
-          return;
-        }
-        reject(new FetchReasonError('network_error'));
-      });
+      }
     });
   } catch (err) {
     if (err instanceof FetchReasonError) throw err;
     throw new FetchReasonError('network_error');
-  } finally {
-    release();
   }
 
   if (addresses.length === 0) {

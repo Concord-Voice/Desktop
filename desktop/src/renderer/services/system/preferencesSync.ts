@@ -260,7 +260,7 @@ class PreferencesSyncService {
       guard,
       generation
     );
-    if (blob === null || blob.v !== 1) {
+    if (blob?.v !== 1) {
       if (blob !== null) console.warn('[PrefsSync] Unknown preferences version:', blob.v);
       return;
     }

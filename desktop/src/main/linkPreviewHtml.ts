@@ -194,7 +194,7 @@ function skipToClosingTag(lowerHtml: string, from: number, tagName: string): num
 }
 
 function readTagName(rawTag: string): { readonly tagName: string; readonly nameEnd: number } {
-  let nameEnd = 0;
+  let nameEnd = rawTag.startsWith('/') ? 1 : 0;
   while (nameEnd < rawTag.length && !/[\s/]/.test(rawTag[nameEnd])) nameEnd++;
   return { tagName: rawTag.slice(0, nameEnd).toLowerCase(), nameEnd };
 }
@@ -218,7 +218,7 @@ function stepHtmlHeadToken(
   if (!rawTag || rawTag.startsWith('!') || rawTag.startsWith('?')) return next;
 
   const { tagName, nameEnd } = readTagName(rawTag);
-  if (tagName === '/head') return -1;
+  if (tagName === '/head' || tagName === 'body') return -1;
 
   if (tagName === 'script' || tagName === 'style') {
     return skipToClosingTag(lowerHtml, next, tagName);

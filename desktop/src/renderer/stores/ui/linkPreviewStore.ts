@@ -17,6 +17,8 @@ import { usePrivacyStore } from './privacyStore';
 
 const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 let storeGeneration = 0;
+let coarseSyncDesired: boolean | null = null;
+let coarseSyncActiveGen: number | null = null;
 
 export type DomainMutationResult =
   { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
@@ -84,15 +86,33 @@ async function readEncryptedLocalBackup(): Promise<LinkPreviewPolicy | null> {
   }
 }
 
-function syncCoarsePrivacyFlag(policy: LinkPreviewPolicy): void {
+async function drainCoarsePrivacySync(gen: number): Promise<void> {
+  coarseSyncActiveGen = gen;
+  try {
+    while (coarseSyncDesired !== null && gen === storeGeneration) {
+      const target = coarseSyncDesired;
+      coarseSyncDesired = null;
+      const privacyState = usePrivacyStore.getState();
+      if (!privacyState.loaded) return;
+      if (target !== privacyState.settings.allowEmbeddedContent) {
+        await privacyState.updatePrivacy({ allowEmbeddedContent: target }).catch(() => {
+          // Best-effort coarse sync; E2EE preferencesSync remains authoritative.
+        });
+      }
+    }
+  } finally {
+    if (coarseSyncActiveGen === gen) {
+      coarseSyncActiveGen = null;
+    }
+  }
+}
+
+function syncCoarsePrivacyFlag(policy: LinkPreviewPolicy, gen: number): void {
   const privacyState = usePrivacyStore.getState();
   if (!privacyState.loaded) return;
-  const nextCoarse = deriveCoarseAllowEmbeddedContent(policy);
-  if (nextCoarse !== privacyState.settings.allowEmbeddedContent) {
-    void privacyState.updatePrivacy({ allowEmbeddedContent: nextCoarse }).catch(() => {
-      // Best-effort coarse sync; E2EE preferencesSync remains authoritative.
-    });
-  }
+  coarseSyncDesired = deriveCoarseAllowEmbeddedContent(policy);
+  if (coarseSyncActiveGen === gen) return;
+  void drainCoarsePrivacySync(gen);
 }
 
 function flushPreferencesPush(): void {
@@ -112,7 +132,7 @@ function commitPolicyMutation(
   const gen = storeGeneration;
   set({ policy: nextPolicy, hydrated: true, error: null });
   void persistEncryptedLocalBackup(nextPolicy, gen);
-  syncCoarsePrivacyFlag(nextPolicy);
+  syncCoarsePrivacyFlag(nextPolicy, gen);
   flushPreferencesPush();
 }
 
@@ -264,6 +284,8 @@ export const useLinkPreviewStore = wrapStore(
 
         reset: () => {
           storeGeneration += 1;
+          coarseSyncDesired = null;
+          coarseSyncActiveGen = null;
           set({
             policy: DEFAULT_LINK_PREVIEW_POLICY,
             hydrated: false,

@@ -348,4 +348,36 @@ describe('main/linkPreviewFetcher', () => {
       expect(largeRes.preview.title).toBe('Truncated OK');
     }
   });
+
+  it('aborts promptly while DNS lookup is pending without releasing semaphore until resolver completes', async () => {
+    let pendingCb!: (err: NodeJS.ErrnoException | null, a: dns.LookupAddress[]) => void;
+    const hungResolver = ((
+      _h: string,
+      _o: unknown,
+      cb: (err: NodeJS.ErrnoException | null, a: dns.LookupAddress[]) => void
+    ) => {
+      pendingCb = cb;
+    }) as unknown as typeof dns.lookup;
+
+    let released = false;
+    const trackingSemaphore = {
+      acquire: async () => () => {
+        released = true;
+      },
+    };
+
+    const controller = new AbortController();
+    const pending = fetchLinkPreview(
+      { url: 'https://example.com/hung-dns', trigger: 'on-demand' },
+      { resolver: hungResolver, dnsSemaphore: trackingSemaphore, signal: controller.signal }
+    );
+
+    await vi.waitFor(() => expect(pendingCb).toBeTypeOf('function'));
+    controller.abort();
+    expect(await pending).toEqual({ ok: false, reason: 'timeout' });
+    expect(released).toBe(false);
+
+    pendingCb(null, [{ address: '93.184.216.34', family: 4 }]);
+    expect(released).toBe(true);
+  });
 });

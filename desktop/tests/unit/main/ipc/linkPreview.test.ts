@@ -280,4 +280,137 @@ describe('main/ipc/linkPreview', () => {
     );
     expect(fifth).toEqual({ ok: false, reason: 'rate_limited' });
   });
+
+  it('does not negatively cache aborted clearCache fetches and re-evaluates skipped thumbnails on allowlist expansion', async () => {
+    let resolveAbortedFlight!: (res: LinkPreviewInternalResult) => void;
+    const abortableFetcher = vi.fn(
+      async (
+        _input: unknown,
+        deps?: { signal?: AbortSignal }
+      ): Promise<LinkPreviewInternalResult> => {
+        if (deps?.signal?.aborted) return { ok: false, reason: 'timeout' };
+        return new Promise((resolve) => {
+          resolveAbortedFlight = resolve;
+        });
+      }
+    );
+
+    cleanup = registerLinkPreviewIpc({ fetcher: abortableFetcher, now: () => nowMs });
+    const fetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+    const clearHandler = registeredHandlers.get(LINK_PREVIEW_CLEAR_CACHE)!.handler;
+    const senderA = {
+      ref: { connectionId: 'conn-a' as ConnectionId, generation: 1 as Generation },
+    };
+
+    const pending = fetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/c', trigger: 'on-demand' }
+    );
+    await vi.waitFor(() => expect(resolveAbortedFlight).toBeTypeOf('function'));
+    clearHandler(senderA, {});
+    resolveAbortedFlight({ ok: false, reason: 'timeout' });
+    expect(await pending).toEqual({ ok: false, reason: 'timeout' });
+
+    // Subsequent fetch should NOT hit a 60s negative timeout cache entry
+    const secondPending = fetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/c', trigger: 'on-demand' }
+    );
+    await vi.waitFor(() => expect(abortableFetcher).toHaveBeenCalledTimes(2));
+    resolveAbortedFlight({
+      ok: true,
+      preview: {
+        requestedUrl: 'https://example.com/c',
+        finalUrl: 'https://example.com/c',
+        finalDomain: 'example.com',
+        title: 'Fresh After Clear',
+        description: null,
+        siteName: null,
+        thumbnail: null,
+      },
+      hopDomains: ['example.com'],
+      thumbnailDomains: [],
+    });
+    expect(await secondPending).toMatchObject({
+      ok: true,
+      preview: { title: 'Fresh After Clear' },
+    });
+
+    // Now test thumbnailSkippedByPolicy cache bypass when allowDomains expands
+    cleanup();
+    let callIdx = 0;
+    const thumbFetcher = vi.fn(async (): Promise<LinkPreviewInternalResult> => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return {
+          ok: true,
+          preview: {
+            requestedUrl: 'https://example.com/img',
+            finalUrl: 'https://example.com/img',
+            finalDomain: 'example.com',
+            title: 'Page',
+            description: null,
+            siteName: null,
+            thumbnail: null,
+          },
+          hopDomains: ['example.com'],
+          thumbnailDomains: [],
+          thumbnailSkippedByPolicy: true,
+        };
+      }
+      return {
+        ok: true,
+        preview: {
+          requestedUrl: 'https://example.com/img',
+          finalUrl: 'https://example.com/img',
+          finalDomain: 'example.com',
+          title: 'Page',
+          description: null,
+          siteName: null,
+          thumbnail: { bytes: new Uint8Array([1, 2, 3, 4]), mimeType: 'image/png' },
+        },
+        hopDomains: ['example.com'],
+        thumbnailDomains: ['cdn.example.com'],
+      };
+    });
+
+    cleanup = registerLinkPreviewIpc({ fetcher: thumbFetcher, now: () => nowMs });
+    const thumbFetchHandler = registeredHandlers.get(LINK_PREVIEW_FETCH)!.handler;
+
+    const initialAllow: LinkPreviewPolicy = {
+      mode: 'allow_exceptions',
+      allowDomains: ['example.com'],
+      denyDomains: [],
+    };
+    const r1 = await thumbFetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img', trigger: 'auto', policy: initialAllow }
+    );
+    expect(r1).toMatchObject({ ok: true, preview: { thumbnail: null } });
+
+    // Same policy hits cache
+    await thumbFetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img', trigger: 'auto', policy: initialAllow }
+    );
+    expect(thumbFetcher).toHaveBeenCalledTimes(1);
+
+    // Expanding allowlist bypasses the skipped-thumbnail cache entry
+    const expandedAllow: LinkPreviewPolicy = {
+      mode: 'allow_exceptions',
+      allowDomains: ['cdn.example.com', 'example.com'],
+      denyDomains: [],
+    };
+    const r3 = await thumbFetchHandler(
+      senderA,
+      {},
+      { url: 'https://example.com/img', trigger: 'auto', policy: expandedAllow }
+    );
+    expect(thumbFetcher).toHaveBeenCalledTimes(2);
+    expect(r3).toMatchObject({ ok: true, preview: { thumbnail: { mimeType: 'image/png' } } });
+  });
 });

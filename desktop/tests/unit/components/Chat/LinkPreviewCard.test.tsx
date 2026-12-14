@@ -172,4 +172,70 @@ describe('components/Chat/LinkPreviewCard & LinkPreviewList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.getByRole('button', { name: 'Preview link' })).toBeInTheDocument();
   });
+
+  it('shares ref-counted thumbnail object URLs across duplicate cards and retries transient auto busy errors', async () => {
+    const thumbBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    let busyCalls = 0;
+    const fetchMock = vi.fn(async ({ url }: { url: string }) => {
+      if (url === 'https://retry.example.com/post') {
+        busyCalls += 1;
+        if (busyCalls === 1) {
+          return { ok: false, reason: 'busy' as const };
+        }
+        return {
+          ok: true as const,
+          preview: {
+            requestedUrl: url,
+            finalUrl: url,
+            finalDomain: 'retry.example.com',
+            title: 'Recovered After Busy',
+            description: null,
+            siteName: null,
+            thumbnail: null,
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        preview: {
+          requestedUrl: url,
+          finalUrl: url,
+          finalDomain: 'dup.example.com',
+          title: 'Duplicate Thumb',
+          description: null,
+          siteName: null,
+          thumbnail: { bytes: thumbBytes, mimeType: 'image/png' as const },
+        },
+      };
+    });
+
+    globalThis.electron = {
+      ...originalElectron,
+      linkPreview: { fetch: fetchMock, clearCache: vi.fn() },
+    } as typeof globalThis.electron;
+
+    useLinkPreviewStore.setState({
+      policy: { mode: 'allow_all', allowDomains: [], denyDomains: [] },
+    });
+
+    const dupLinks = extractPreviewUrls('https://dup.example.com/same');
+    const c1 = render(<LinkPreviewList message={{ id: 'd1' }} links={dupLinks} />);
+    const c2 = render(<LinkPreviewList message={{ id: 'd2' }} links={dupLinks} />);
+
+    await waitFor(() => expect(screen.getAllByText('Duplicate Thumb')).toHaveLength(2));
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+
+    c1.unmount();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    c2.unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+
+    const retryLinks = extractPreviewUrls('https://retry.example.com/post');
+    render(<LinkPreviewList message={{ id: 'r1' }} links={retryLinks} />);
+    await waitFor(() => expect(screen.getByText('Recovered After Busy')).toBeInTheDocument(), {
+      timeout: 2000,
+    });
+    expect(busyCalls).toBe(2);
+  });
 });
