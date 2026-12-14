@@ -137,6 +137,20 @@ function isSameGenerationAndForeground(ref: ConnectionRef): boolean {
   return foreground()?.connectionId === ref.connectionId;
 }
 
+function applyAutoThumbnailPolicy(
+  preview: LinkPreviewData,
+  thumbnailDomains: readonly string[],
+  policy: LinkPreviewPolicy
+): LinkPreviewData {
+  if (!preview.thumbnail || thumbnailDomains.length === 0) {
+    return preview;
+  }
+  const thumbAllowed = thumbnailDomains.every(
+    (d) => evaluateLinkPreviewPolicy(d, policy) === 'allow'
+  );
+  return thumbAllowed ? preview : { ...preview, thumbnail: null };
+}
+
 function applyAutoPolicyToCachedResult(
   entry: CacheEntry,
   trigger: LinkPreviewTrigger,
@@ -146,21 +160,20 @@ function applyAutoPolicyToCachedResult(
     return { ok: false, reason: entry.result.reason };
   }
   if (trigger === 'auto' && policy) {
-    for (const hopDomain of entry.result.hopDomains) {
-      if (evaluateLinkPreviewPolicy(hopDomain, policy) !== 'allow') {
-        return { ok: false, reason: 'policy_denied' };
-      }
+    const allHopsAllowed = entry.result.hopDomains.every(
+      (hopDomain) => evaluateLinkPreviewPolicy(hopDomain, policy) === 'allow'
+    );
+    if (!allHopsAllowed) {
+      return { ok: false, reason: 'policy_denied' };
     }
-    let preview: LinkPreviewData = entry.result.preview;
-    if (preview.thumbnail && entry.result.thumbnailDomains.length > 0) {
-      const thumbAllowed = entry.result.thumbnailDomains.every(
-        (d) => evaluateLinkPreviewPolicy(d, policy) === 'allow'
-      );
-      if (!thumbAllowed) {
-        preview = { ...preview, thumbnail: null };
-      }
-    }
-    return { ok: true, preview };
+    return {
+      ok: true,
+      preview: applyAutoThumbnailPolicy(
+        entry.result.preview,
+        entry.result.thumbnailDomains,
+        policy
+      ),
+    };
   }
   return { ok: true, preview: entry.result.preview };
 }
@@ -299,119 +312,112 @@ export function registerLinkPreviewIpc(deps: LinkPreviewIpcDeps = {}): () => voi
     }
   });
 
+  const validateAutoEntryPolicy = (
+    canonical: string,
+    trigger: LinkPreviewTrigger,
+    policy: LinkPreviewPolicy | undefined
+  ): LinkPreviewErrorReason | null => {
+    if (trigger !== 'auto' || !policy) return null;
+    try {
+      const host = new URL(canonical).hostname;
+      return evaluateLinkPreviewPolicy(host, policy) === 'allow' ? null : 'policy_denied';
+    } catch {
+      return 'invalid_url';
+    }
+  };
+
+  const tryReadCache = (
+    connectionId: ConnectionId,
+    canonical: string,
+    trigger: LinkPreviewTrigger,
+    policy: LinkPreviewPolicy | undefined
+  ): LinkPreviewFetchResult | null => {
+    const connCache = caches.get(connectionId);
+    const cached = connCache?.get(canonical);
+    if (!connCache || !cached) return null;
+    if (cached.expiresAt <= now()) {
+      deleteCacheEntry(connCache, cached);
+      return null;
+    }
+    const bypassForSkippedThumb =
+      cached.result.ok &&
+      cached.result.thumbnailSkippedByPolicy === true &&
+      (trigger === 'on-demand' || (policy !== undefined && policy.mode !== 'allow_exceptions'));
+    if (bypassForSkippedThumb) return null;
+    connCache.delete(canonical);
+    connCache.set(canonical, cached);
+    return applyAutoPolicyToCachedResult(cached, trigger, policy);
+  };
+
+  const handleFetch = async (
+    ref: ConnectionRef,
+    rawRequest: unknown
+  ): Promise<LinkPreviewFetchResult> => {
+    const parsed = parseFetchRequest(rawRequest);
+    const canonical = parsed ? canonicalizeRequestUrl(parsed.url) : null;
+    if (!parsed || !canonical) return { ok: false, reason: 'invalid_url' };
+
+    const policyError = validateAutoEntryPolicy(canonical, parsed.trigger, parsed.policy);
+    if (policyError) return { ok: false, reason: policyError };
+
+    const cachedResult = tryReadCache(ref.connectionId, canonical, parsed.trigger, parsed.policy);
+    if (cachedResult) return cachedResult;
+
+    const connBuckets = getOrCreateBuckets(ref.connectionId);
+    const allowedByRate =
+      parsed.trigger === 'auto' ? connBuckets.auto.consume() : connBuckets.onDemand.consume();
+    if (!allowedByRate) return { ok: false, reason: 'rate_limited' };
+
+    const sfKey = `${ref.connectionId}\0${canonical}\0${parsed.trigger}\0${policyFingerprint(parsed.policy)}`;
+    const existingFlight = singleFlight.get(sfKey);
+    if (existingFlight) {
+      const res = await existingFlight;
+      if (!isSameGenerationAndForeground(ref)) return { ok: false, reason: 'not_foreground' };
+      return res.ok ? { ok: true, preview: res.preview } : { ok: false, reason: res.reason };
+    }
+
+    const connInflightSet = inflightByConnection.get(ref.connectionId);
+    if (
+      globalInflight >= MAX_INFLIGHT_GLOBAL ||
+      (connInflightSet?.size ?? 0) >= MAX_INFLIGHT_PER_CONNECTION
+    ) {
+      return { ok: false, reason: 'busy' };
+    }
+
+    const controller = new AbortController();
+    const flightEntry: InFlightEntry = { controller, trigger: parsed.trigger };
+    const set = connInflightSet ?? new Set<InFlightEntry>();
+    if (!connInflightSet) inflightByConnection.set(ref.connectionId, set);
+    set.add(flightEntry);
+    globalInflight += 1;
+
+    const flightPromise = (async (): Promise<LinkPreviewInternalResult> => {
+      try {
+        const result = await fetcher(
+          { url: canonical, trigger: parsed.trigger, policy: parsed.policy },
+          { signal: controller.signal }
+        );
+        if (!isSameGenerationAndForeground(ref)) return { ok: false, reason: 'not_foreground' };
+        setCacheEntry(ref.connectionId, canonical, result);
+        return result;
+      } finally {
+        set.delete(flightEntry);
+        if (set.size === 0) inflightByConnection.delete(ref.connectionId);
+        globalInflight = Math.max(0, globalInflight - 1);
+        singleFlight.delete(sfKey);
+      }
+    })();
+
+    singleFlight.set(sfKey, flightPromise);
+    const result = await flightPromise;
+    return result.ok ? { ok: true, preview: result.preview } : { ok: false, reason: result.reason };
+  };
+
   registerIpc(
     'linkPreview:fetch',
     'app-global-mutate',
-    async (sender, _event, rawRequest: unknown): Promise<LinkPreviewFetchResult> => {
-      const parsed = parseFetchRequest(rawRequest);
-      if (!parsed) {
-        return { ok: false, reason: 'invalid_url' };
-      }
-
-      const ref = sender.ref;
-      const canonical = canonicalizeRequestUrl(parsed.url);
-      if (!canonical) {
-        return { ok: false, reason: 'invalid_url' };
-      }
-
-      if (parsed.trigger === 'auto' && parsed.policy) {
-        let host: string;
-        try {
-          host = new URL(canonical).hostname;
-        } catch {
-          return { ok: false, reason: 'invalid_url' };
-        }
-        if (evaluateLinkPreviewPolicy(host, parsed.policy) !== 'allow') {
-          return { ok: false, reason: 'policy_denied' };
-        }
-      }
-
-      const connCache = caches.get(ref.connectionId);
-      const cached = connCache?.get(canonical);
-      if (connCache && cached) {
-        const bypassForSkippedThumb =
-          cached.result.ok &&
-          cached.result.thumbnailSkippedByPolicy === true &&
-          (parsed.trigger === 'on-demand' ||
-            (parsed.policy !== undefined && parsed.policy.mode !== 'allow_exceptions'));
-        if (cached.expiresAt > now() && !bypassForSkippedThumb) {
-          // Refresh LRU position.
-          connCache.delete(canonical);
-          connCache.set(canonical, cached);
-          return applyAutoPolicyToCachedResult(cached, parsed.trigger, parsed.policy);
-        }
-        if (cached.expiresAt <= now()) {
-          deleteCacheEntry(connCache, cached);
-        }
-      }
-
-      const connBuckets = getOrCreateBuckets(ref.connectionId);
-      const allowedByRate =
-        parsed.trigger === 'auto' ? connBuckets.auto.consume() : connBuckets.onDemand.consume();
-      if (!allowedByRate) {
-        return { ok: false, reason: 'rate_limited' };
-      }
-
-      const sfKey = `${ref.connectionId}\0${canonical}\0${parsed.trigger}\0${policyFingerprint(parsed.policy)}`;
-      const existingFlight = singleFlight.get(sfKey);
-      if (existingFlight) {
-        const res = await existingFlight;
-        if (!isSameGenerationAndForeground(ref)) {
-          return { ok: false, reason: 'not_foreground' };
-        }
-        return res.ok ? { ok: true, preview: res.preview } : { ok: false, reason: res.reason };
-      }
-
-      const connInflightSet = inflightByConnection.get(ref.connectionId);
-      const connInflightCount = connInflightSet?.size ?? 0;
-      if (
-        globalInflight >= MAX_INFLIGHT_GLOBAL ||
-        connInflightCount >= MAX_INFLIGHT_PER_CONNECTION
-      ) {
-        return { ok: false, reason: 'busy' };
-      }
-
-      const controller = new AbortController();
-      const flightEntry: InFlightEntry = { controller, trigger: parsed.trigger };
-      let set = connInflightSet;
-      if (!set) {
-        set = new Set();
-        inflightByConnection.set(ref.connectionId, set);
-      }
-      set.add(flightEntry);
-      globalInflight += 1;
-
-      const flightPromise = (async (): Promise<LinkPreviewInternalResult> => {
-        try {
-          const result = await fetcher(
-            {
-              url: canonical,
-              trigger: parsed.trigger,
-              policy: parsed.policy,
-            },
-            { signal: controller.signal }
-          );
-
-          if (!isSameGenerationAndForeground(ref)) {
-            return { ok: false, reason: 'not_foreground' };
-          }
-
-          setCacheEntry(ref.connectionId, canonical, result);
-          return result;
-        } finally {
-          set.delete(flightEntry);
-          if (set.size === 0) inflightByConnection.delete(ref.connectionId);
-          globalInflight = Math.max(0, globalInflight - 1);
-          singleFlight.delete(sfKey);
-        }
-      })();
-
-      singleFlight.set(sfKey, flightPromise);
-      const result = await flightPromise;
-      return result.ok
-        ? { ok: true, preview: result.preview }
-        : { ok: false, reason: result.reason };
-    },
+    async (sender, _event, rawRequest: unknown): Promise<LinkPreviewFetchResult> =>
+      handleFetch(sender.ref, rawRequest),
     {
       refusal: async (reason): Promise<LinkPreviewFetchResult> => ({
         ok: false,

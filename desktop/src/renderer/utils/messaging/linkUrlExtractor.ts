@@ -57,6 +57,32 @@ function isCanonicalInviteUrl(parsed: URL): boolean {
   return isValidInviteCode(path);
 }
 
+function parseCandidateUrl(run: string): ExtractedPreviewLink | null {
+  const match = /https:\/\//i.exec(run);
+  if (!match || run.length <= match.index + match[0].length) return null;
+
+  const candidate = trimTrailing(run.slice(match.index), TRAILING_PUNCTUATION);
+  if (candidate.length === 0 || candidate.length > LINK_PREVIEW_LIMITS.maxUrlLength) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.port !== '' && parsed.port !== '443') return null;
+  if (parsed.username || parsed.password) return null;
+
+  const hostname = normalizeDomainEntry(parsed.hostname);
+  if (!hostname || isCanonicalInviteUrl(parsed)) return null;
+
+  const url = parsed.toString();
+  parsed.hash = '';
+  return { url, canonicalUrl: parsed.toString(), hostname };
+}
+
 export function extractPreviewUrls(
   text: string,
   max = LINK_PREVIEW_LIMITS.maxPreviewsPerMessage
@@ -67,36 +93,10 @@ export function extractPreviewUrls(
   const seen = new Set<string>();
 
   for (const run of stripped.split(URL_DELIMITER)) {
-    const match = /https:\/\//i.exec(run);
-    if (!match || run.length <= match.index + match[0].length) continue;
-
-    const candidate = trimTrailing(run.slice(match.index), TRAILING_PUNCTUATION);
-    if (candidate.length === 0 || candidate.length > LINK_PREVIEW_LIMITS.maxUrlLength) continue;
-
-    let parsed: URL;
-    try {
-      parsed = new URL(candidate);
-    } catch {
-      continue;
-    }
-
-    if (parsed.protocol !== 'https:') continue;
-    if (parsed.port !== '' && parsed.port !== '443') continue;
-    if (parsed.username || parsed.password) continue;
-
-    const hostname = normalizeDomainEntry(parsed.hostname);
-    if (!hostname) continue;
-
-    if (isCanonicalInviteUrl(parsed)) continue;
-
-    const rawUrl = parsed.toString();
-    parsed.hash = '';
-    const canonicalUrl = parsed.toString();
-
-    if (seen.has(canonicalUrl)) continue;
-    seen.add(canonicalUrl);
-    out.push({ url: rawUrl, canonicalUrl, hostname });
-
+    const extracted = parseCandidateUrl(run);
+    if (!extracted || seen.has(extracted.canonicalUrl)) continue;
+    seen.add(extracted.canonicalUrl);
+    out.push(extracted);
     if (out.length >= max) break;
   }
 

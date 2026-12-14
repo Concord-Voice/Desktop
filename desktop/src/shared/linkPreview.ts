@@ -123,6 +123,39 @@ export function isIpLiteralHost(hostname: string): boolean {
   return false;
 }
 
+function extractHostnameFromUrl(trimmed: string): string | null {
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password || parsed.origin === 'null') return null;
+    return parsed.hostname;
+  } catch {
+    return null;
+  }
+}
+
+function extractHostnameFromHostInput(trimmed: string): string | null {
+  let candidate = trimmed;
+  if (candidate.startsWith('*.')) {
+    candidate = candidate.slice(2);
+  } else if (candidate.startsWith('.')) {
+    candidate = candidate.slice(1);
+  }
+  while (candidate.endsWith('.')) {
+    candidate = candidate.slice(0, -1);
+  }
+  if (candidate.length === 0 || /[/?#@\\:]/.test(candidate)) {
+    return null;
+  }
+  if (isIpLiteralHost(candidate)) return null;
+  try {
+    const parsed = new URL(`https://${candidate}`);
+    if (parsed.username || parsed.password || parsed.port !== '') return null;
+    return parsed.hostname;
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeDomainEntry(raw: string): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -130,66 +163,29 @@ export function normalizeDomainEntry(raw: string): string | null {
     return null;
   }
 
-  let hostname: string;
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.username || parsed.password || parsed.origin === 'null') return null;
-      hostname = parsed.hostname;
-    } catch {
-      return null;
-    }
-  } else {
-    let candidate = trimmed;
-    if (candidate.startsWith('*.')) {
-      candidate = candidate.slice(2);
-    } else if (candidate.startsWith('.')) {
-      candidate = candidate.slice(1);
-    }
-    while (candidate.endsWith('.')) {
-      candidate = candidate.slice(0, -1);
-    }
-    if (
-      candidate.length === 0 ||
-      candidate.includes('/') ||
-      candidate.includes('?') ||
-      candidate.includes('#') ||
-      candidate.includes('@') ||
-      candidate.includes('\\') ||
-      candidate.includes(':')
-    ) {
-      return null;
-    }
-    if (isIpLiteralHost(candidate)) return null;
-    try {
-      const parsed = new URL(`https://${candidate}`);
-      if (parsed.username || parsed.password || parsed.port !== '') return null;
-      hostname = parsed.hostname;
-    } catch {
-      return null;
-    }
-  }
+  let hostname = /^https?:\/\//i.test(trimmed)
+    ? extractHostnameFromUrl(trimmed)
+    : extractHostnameFromHostInput(trimmed);
+  if (!hostname) return null;
 
   while (hostname.endsWith('.')) {
     hostname = hostname.slice(0, -1);
   }
 
-  if (hostname.length === 0 || hostname.length > LINK_PREVIEW_LIMITS.maxDomainLength) {
-    return null;
-  }
-  if (isIpLiteralHost(hostname)) return null;
-  if (!hostname.includes('.')) return null;
-
-  const labels = hostname.split('.');
-  for (const label of labels) {
-    if (!DNS_LABEL_RE.test(label)) return null;
-  }
-
-  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(hostname)) {
+  if (
+    hostname.length === 0 ||
+    hostname.length > LINK_PREVIEW_LIMITS.maxDomainLength ||
+    isIpLiteralHost(hostname) ||
+    !hostname.includes('.')
+  ) {
     return null;
   }
 
-  return hostname;
+  if (!hostname.split('.').every((label) => DNS_LABEL_RE.test(label))) {
+    return null;
+  }
+
+  return MULTI_LABEL_PUBLIC_SUFFIXES.has(hostname) ? null : hostname;
 }
 
 export function normalizeDomainList(raw: unknown): string[] {
@@ -212,10 +208,10 @@ export function sanitizeLinkPreviewPolicy(raw: unknown): LinkPreviewPolicy {
     return DEFAULT_LINK_PREVIEW_POLICY;
   }
   const obj = raw as Record<string, unknown>;
-  const mode: LinkPreviewPolicyMode =
-    typeof obj.mode === 'string' && VALID_MODES.has(obj.mode)
-      ? (obj.mode as LinkPreviewPolicyMode)
-      : 'deny_all';
+  let mode: LinkPreviewPolicyMode = 'deny_all';
+  if (typeof obj.mode === 'string' && VALID_MODES.has(obj.mode)) {
+    mode = obj.mode as LinkPreviewPolicyMode;
+  }
   return {
     mode,
     allowDomains: normalizeDomainList(obj.allowDomains),

@@ -128,7 +128,13 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 }
 
-/** Diff and apply remote layout preferences to the local layout store. */
+function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
+  applyRemoteAppearance(blob.settings, deps);
+  applyRemoteLayout(blob.layout, deps);
+  if (blob.linkPreviews !== undefined) {
+    deps.setLinkPreviewPolicy?.(blob.linkPreviews);
+  }
+}
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
   const patch: Record<string, unknown> = {};
@@ -253,11 +259,7 @@ class PreferencesSyncService {
       // Batch all updates into single setState calls to avoid cascading re-renders.
       this.isApplyingRemote = true;
       try {
-        applyRemoteAppearance(blob.settings, deps);
-        applyRemoteLayout(blob.layout, deps);
-        if (blob.linkPreviews !== undefined) {
-          deps.setLinkPreviewPolicy?.(blob.linkPreviews);
-        }
+        applyRemoteBlob(blob, deps);
       } finally {
         // Clear after microtask so synchronous subscription callbacks see the flag
         setTimeout(() => {

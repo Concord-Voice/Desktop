@@ -111,7 +111,7 @@
   font-weight: 600;
   color: var(--accent-color);
   cursor: pointer;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .link-preview-card__link:hover {

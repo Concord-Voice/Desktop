@@ -242,7 +242,7 @@ async function resolvePinnedAddresses(
 
   const pinned = addresses.map((a) => ({ address: a.address, family: a.family }));
   return (_host, options, callback) => {
-    if (options && options.all) {
+    if (options?.all) {
       callback(null, pinned);
       return;
     }
@@ -282,6 +282,78 @@ function createHopAgent(deps: LinkPreviewFetcherDeps): https.Agent {
   });
 }
 
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+function resolveNextHop(
+  location: string | undefined,
+  current: URL,
+  hop: number,
+  maxRedirects: number,
+  allowTestPort: boolean,
+  policyGate: ((domain: string) => boolean) | null
+): { readonly url: URL; readonly domain: string } {
+  if (!location || hop >= maxRedirects) {
+    throw new FetchReasonError('too_many_redirects');
+  }
+  let nextRaw: string;
+  try {
+    nextRaw = new URL(location, current).toString();
+  } catch {
+    throw new FetchReasonError('invalid_url');
+  }
+  const next = validateHttpsUrl(nextRaw, allowTestPort);
+  if (policyGate && !policyGate(next.domain)) {
+    throw new FetchReasonError('policy_denied');
+  }
+  return next;
+}
+
+async function dialSingleHop(
+  target: URL,
+  acceptHeader: string,
+  lookup: PinnedLookupFn,
+  agent: https.Agent,
+  signal: AbortSignal
+): Promise<http.IncomingMessage> {
+  return new Promise<http.IncomingMessage>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new FetchReasonError('timeout'));
+      return;
+    }
+    const req = https.request(
+      target,
+      {
+        method: 'GET',
+        headers: {
+          Accept: acceptHeader,
+          'Accept-Encoding': 'identity',
+          'Accept-Language': 'en-US,en;q=0.5',
+          'User-Agent': 'ConcordVoiceLinkPreview/1.0',
+        },
+        lookup: lookup as unknown as typeof dns.lookup,
+        agent,
+        signal,
+      },
+      resolve
+    );
+    req.setTimeout(SOCKET_TIMEOUT_MS, () => {
+      req.destroy(new FetchReasonError('timeout'));
+    });
+    req.on('error', (err) => {
+      if (err instanceof FetchReasonError) {
+        reject(err);
+      } else if (signal.aborted || (err as NodeJS.ErrnoException).name === 'AbortError') {
+        reject(new FetchReasonError('timeout'));
+      } else {
+        reject(new FetchReasonError('network_error'));
+      }
+    });
+    req.end();
+  });
+}
+
 async function openHttpsWithRedirects(
   initialUrl: string,
   acceptHeader: string,
@@ -310,65 +382,19 @@ async function openHttpsWithRedirects(
 
     let res: http.IncomingMessage;
     try {
-      res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-        if (signal.aborted) {
-          reject(new FetchReasonError('timeout'));
-          return;
-        }
-        const req = https.request(
-          current,
-          {
-            method: 'GET',
-            headers: {
-              Accept: acceptHeader,
-              'Accept-Encoding': 'identity',
-              'Accept-Language': 'en-US,en;q=0.5',
-              'User-Agent': 'ConcordVoiceLinkPreview/1.0',
-            },
-            lookup: lookup as unknown as typeof dns.lookup,
-            agent,
-            signal,
-          },
-          resolve
-        );
-        req.setTimeout(SOCKET_TIMEOUT_MS, () => {
-          req.destroy(new FetchReasonError('timeout'));
-        });
-        req.on('error', (err) => {
-          if (err instanceof FetchReasonError) {
-            reject(err);
-          } else if (signal.aborted || (err as NodeJS.ErrnoException).name === 'AbortError') {
-            reject(new FetchReasonError('timeout'));
-          } else {
-            reject(new FetchReasonError('network_error'));
-          }
-        });
-        req.end();
-      });
+      res = await dialSingleHop(current, acceptHeader, lookup, agent, signal);
     } catch (err) {
       agent.destroy();
       throw err;
     }
 
     const status = res.statusCode ?? 0;
-    if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
+    if (isRedirectStatus(status)) {
       const location = res.headers.location;
       res.resume();
       res.destroy();
       agent.destroy();
-      if (!location || hop >= maxRedirects) {
-        throw new FetchReasonError('too_many_redirects');
-      }
-      let nextRaw: string;
-      try {
-        nextRaw = new URL(location, current).toString();
-      } catch {
-        throw new FetchReasonError('invalid_url');
-      }
-      const next = validateHttpsUrl(nextRaw, allowTestPort);
-      if (policyGate && !policyGate(next.domain)) {
-        throw new FetchReasonError('policy_denied');
-      }
+      const next = resolveNextHop(location, current, hop, maxRedirects, allowTestPort, policyGate);
       hopDomains.push(next.domain);
       current = next.url;
       currentDomain = next.domain;
@@ -409,7 +435,7 @@ async function readBoundedHtml(
       settled = true;
       signal.removeEventListener('abort', onAbort);
       if (err) {
-        reject(err);
+        reject(err instanceof Error ? err : new FetchReasonError('network_error'));
       } else {
         resolve();
       }
@@ -507,7 +533,7 @@ async function fetchThumbnailBestEffort(
           if (settled) return;
           settled = true;
           signal.removeEventListener('abort', onAbort);
-          if (err) reject(err);
+          if (err) reject(err instanceof Error ? err : new FetchReasonError('network_error'));
           else resolve(tooBig);
         };
         const onAbort = (): void => {
@@ -555,6 +581,18 @@ async function fetchThumbnailBestEffort(
   }
 }
 
+function createThumbPolicyGate(
+  autoPolicy: LinkPreviewPolicy | undefined
+): ((domain: string) => boolean) | null {
+  if (!autoPolicy) return null;
+  return (domain: string): boolean => {
+    if (autoPolicy.mode === 'allow_exceptions' || autoPolicy.mode === 'deny_exceptions') {
+      return evaluateLinkPreviewPolicy(domain, autoPolicy) === 'allow';
+    }
+    return true;
+  };
+}
+
 export async function fetchLinkPreview(
   input: LinkPreviewFetcherInput,
   deps: LinkPreviewFetcherDeps = {}
@@ -597,18 +635,9 @@ export async function fetchLinkPreview(
     let thumbnailSkippedByPolicy = false;
 
     if (meta.imageUrl && !deadline.aborted) {
-      const thumbPolicyGate = autoPolicy
-        ? (domain: string): boolean => {
-            if (autoPolicy.mode === 'allow_exceptions' || autoPolicy.mode === 'deny_exceptions') {
-              return evaluateLinkPreviewPolicy(domain, autoPolicy) === 'allow';
-            }
-            return true;
-          }
-        : null;
-
       const thumbRes = await fetchThumbnailBestEffort(
         meta.imageUrl,
-        thumbPolicyGate,
+        createThumbPolicyGate(autoPolicy),
         deps,
         deadline
       );
