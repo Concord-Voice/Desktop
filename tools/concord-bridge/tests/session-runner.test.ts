@@ -101,9 +101,11 @@ const runOpts = (over: Partial<RunOptions> = {}): RunOptions & { nonce: string }
 
 describe("Harness argv builders", () => {
   it("Claude: verified flags, no MCP servers, prompt after --", () => {
-    const args = new ClaudeRunner().buildArgs(runOpts());
+    const args = new ClaudeRunner().buildArgs(runOpts({ agent: "fleet-code-reviewer" }));
     expect(args).toEqual([
       "-p",
+      "--agent",
+      "fleet-code-reviewer",
       "--model",
       "model-x",
       "--effort",

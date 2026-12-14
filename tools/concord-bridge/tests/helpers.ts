@@ -18,6 +18,13 @@ export function makeTmpRepo(): string {
   return dir;
 }
 
+/** Write a minimal .claude/agents/<name>.md with the given frontmatter pins. */
+export function writeAgentFile(repo: string, name: string, pins = "model: opus\neffort: max\nmaxTurns: 40"): void {
+  const dir = path.join(repo, ".claude", "agents");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${name}.md`), `---\nname: ${name}\n${pins}\n---\n\nbody\n`);
+}
+
 export function removeTmp(dir: string): void {
   if (dir.startsWith(fs.realpathSync(os.tmpdir()))) fs.rmSync(dir, { recursive: true, force: true });
 }

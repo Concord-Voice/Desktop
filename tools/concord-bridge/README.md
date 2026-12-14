@@ -42,11 +42,18 @@ One process per dispatch and one per reply, always with `shell: false`:
 
 | Harness | Command | Access mapping | Turn cap |
 |---|---|---|---|
-| claude | `claude -p --model … --effort … --permission-mode plan\|acceptEdits --max-turns N --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence -- <prompt>` | `read-only` becomes `plan`; both write tiers become `acceptEdits` | `--max-turns` |
+| claude | `claude -p --agent <role file> --model … --effort … --permission-mode plan\|acceptEdits --max-turns N --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence -- <prompt>` | `read-only` becomes `plan`; both write tiers become `acceptEdits` | `--max-turns` |
 | codex | `codex exec -m … -c model_reasoning_effort=… --sandbox read-only\|workspace-write -C <worktree> -- <prompt>` | `read-only` becomes `read-only`; both write tiers become `workspace-write` | not enforced (no flag) |
 | antigravity | `agy run --model … --effort … -- <prompt>` | read-only refused; write tiers not enforced | not enforced |
 
-Only the claude flags were checked against a live CLI (Claude Code 2.1.307).
+For claude, the bridge reads the role's agent file in the dispatching checkout
+(`.claude/agents/fleet-<role>.md`, else `.claude/agents/<role>.md`) and passes its
+name with `--agent` and its `model`, `effort` and `maxTurns` pins. A role with no
+agent file is refused on claude. `red-team-critical` runs as the `red-team` file
+behind its admission gate. Codex and Antigravity pins stay in `src/config/fleet-matrix.ts`.
+
+Only the claude flags were checked against a live CLI (Claude Code 2.1.307;
+`--agent` against 2.1.346).
 The codex flags come from the upstream CLI source. The `agy` argv is unverified.
 Read-only roles that default to Antigravity must use an explicit Claude or Codex
 override until Antigravity enforcement is verified.

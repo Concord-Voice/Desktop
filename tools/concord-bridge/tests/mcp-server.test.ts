@@ -5,11 +5,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createBridgeMcpServer, resolveExecution, type BridgeMcpServer, type ToolResult } from "../src/server.js";
-import { getAgentConfig } from "../src/config/fleet-matrix.js";
+import { AGENT_ROLES, getAgentConfig } from "../src/config/fleet-matrix.js";
 import { WORKER_ENV_FLAG } from "../src/runners/base.js";
 import { computeHash, GENESIS_HASH } from "../src/audit/ledger.js";
 import type { Elicitor } from "../src/gate/activation.js";
-import { FakeRunner, gitOut, makeTmpRepo, removeTmp } from "./helpers.js";
+import { FakeRunner, gitOut, makeTmpRepo, writeAgentFile, removeTmp } from "./helpers.js";
 
 function json(result: ToolResult): Record<string, unknown> {
   return JSON.parse(result.content[0].text) as Record<string, unknown>;
@@ -39,6 +39,9 @@ describe("Concord Bridge MCP server", () => {
   let repo: string;
   beforeEach(() => {
     repo = makeTmpRepo();
+    for (const role of AGENT_ROLES) if (role !== "red-team-critical") writeAgentFile(repo, role);
+    gitOut(repo, "add", ".claude");
+    gitOut(repo, "commit", "-q", "-m", "agents");
   });
   afterEach(() => removeTmp(repo));
 
@@ -135,6 +138,16 @@ describe("Concord Bridge MCP server", () => {
     expect(resolveExecution({ ...getAgentConfig("researcher"), agyEffort: null }, "antigravity")).toMatchObject({ ok: true, execution: { effort: "medium" } });
   });
 
+  it("refuses Claude for a role with no agent file and passes --agent pins from the file", async () => {
+    fs.rmSync(path.join(repo, ".claude/agents/senior-engineer.md"));
+    const { server, claude } = makeServer(repo);
+    const missing = await server.executeTool("bridge_dispatch_task", { agent_role: "senior-engineer", prompt: "x" });
+    expect(missing.content[0].text).toMatch(/unsupported on Claude/);
+    writeAgentFile(repo, "fleet-architect", "model: sonnet\neffort: high\nmaxTurns: 12");
+    await server.executeTool("bridge_dispatch_task", { agent_role: "architect", prompt: "x" });
+    expect(claude.calls.at(-1)).toMatchObject({ agent: "fleet-architect", model: "sonnet", effort: "high", maxTurns: 12 });
+  });
+
   it("rejects read-only Antigravity defaults and overrides before creating a worktree", async () => {
     const { server, agy } = makeServer(repo);
     for (const agent_role of ["scope-reviewer", "test-reviewer", "docs-reviewer"]) {
@@ -205,7 +218,7 @@ describe("Concord Bridge MCP server", () => {
       });
       expect(json(r).admitted_by).toBe("RC-1: path desktop/src/renderer/services/e2ee/epoch.ts");
       expect(elicitor).not.toHaveBeenCalled();
-      expect(claude.calls[0]).toMatchObject({ model: "claude-mythos-5-1", effort: "max", access: "isolated-write" });
+      expect(claude.calls[0]).toMatchObject({ agent: "red-team", model: "opus", effort: "max", access: "isolated-write" });
       expect(server.ledger.query()[0].admission).toEqual({ criterion: "RC-1" });
     });
 
