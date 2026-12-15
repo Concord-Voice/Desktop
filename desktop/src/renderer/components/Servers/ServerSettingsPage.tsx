@@ -746,7 +746,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         return canAssignRoles ? renderMembersSection() : null;
       case 'boost':
         return canAccessBoost && server ? (
-          <ServerBoostSection server={server} isOwner={isOwner} />
+          <ServerBoostSection key={server.id} server={server} isOwner={isOwner} />
         ) : null;
       default:
         return null;

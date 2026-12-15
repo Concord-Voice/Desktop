@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { apiFetch } from './apiClient';
+import { apiFetchInContext, type ApiRequestContext } from './requestContext';
 
 export type ServerBoostPlan = 'mach1' | 'mach2' | 'mach3';
 export type BillingInterval = 'month' | 'year';
@@ -25,8 +26,10 @@ export const ServerPlansResponseSchema = z.object({
 export type ServerPlanEntry = z.infer<typeof ServerPlanEntrySchema>;
 export type ServerPlansResponse = z.infer<typeof ServerPlansResponseSchema>;
 
+export const ServerTierSchema = z.enum(['groundspeed', 'mach1', 'mach2', 'mach3', 'selfhost']);
+
 export const ServerSubscriptionStatusSchema = z.object({
-  tier: z.string(),
+  tier: ServerTierSchema,
   status: z.string(),
   source: z.string(),
   current_period_start: z.string().nullable().optional(),
@@ -39,7 +42,7 @@ export const ServerSubscriptionStatusSchema = z.object({
 
 export const ServerBillingStatusResponseSchema = z.object({
   server_id: z.string(),
-  tier: z.enum(['groundspeed', 'mach1', 'mach2', 'mach3', 'selfhost']),
+  tier: ServerTierSchema,
   allow_role_subscription_management: z.boolean(),
   can_setup_subscription: z.boolean(),
   subscription: ServerSubscriptionStatusSchema.nullable(),
@@ -49,7 +52,10 @@ export type ServerSubscriptionStatus = z.infer<typeof ServerSubscriptionStatusSc
 export type ServerBillingStatusResponse = z.infer<typeof ServerBillingStatusResponseSchema>;
 
 const SessionUrlResponseSchema = z.object({
-  url: z.string().url(),
+  url: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith('https://'), 'Expected HTTPS URL'),
   expires_at: z.string().optional(),
 });
 
@@ -62,13 +68,21 @@ export class ServerBillingApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly mfaRequired?: boolean;
+  readonly rawBody?: unknown;
 
-  constructor(message: string, status: number, code?: string, mfaRequired?: boolean) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    mfaRequired?: boolean,
+    rawBody?: unknown
+  ) {
     super(message);
     this.name = 'ServerBillingApiError';
     this.status = status;
     this.code = code;
     this.mfaRequired = mfaRequired;
+    this.rawBody = rawBody;
   }
 }
 
@@ -76,10 +90,11 @@ async function throwBillingError(res: Response, fallback: string): Promise<never
   let message = fallback;
   let code: string | undefined;
   let mfaRequired: boolean | undefined;
+  let rawBody: unknown;
   try {
-    const raw: unknown = await res.json();
-    if (raw && typeof raw === 'object') {
-      const obj = raw as Record<string, unknown>;
+    rawBody = await res.json();
+    if (rawBody && typeof rawBody === 'object') {
+      const obj = rawBody as Record<string, unknown>;
       if (typeof obj.error === 'string' && obj.error.length > 0) message = obj.error;
       if (typeof obj.code === 'string' && obj.code.length > 0) code = obj.code;
       if (obj.mfa_required === true) mfaRequired = true;
@@ -87,7 +102,18 @@ async function throwBillingError(res: Response, fallback: string): Promise<never
   } catch {
     // non-JSON response
   }
-  throw new ServerBillingApiError(message, res.status, code, mfaRequired);
+  throw new ServerBillingApiError(message, res.status, code, mfaRequired, rawBody);
+}
+
+function billingFetch(
+  path: string,
+  init?: RequestInit,
+  context?: ApiRequestContext
+): Promise<Response> {
+  if (context) {
+    return apiFetchInContext(path, init ?? {}, context);
+  }
+  return init ? apiFetch(path, init) : apiFetch(path);
 }
 
 export async function fetchServerPlans(): Promise<ServerPlansResponse> {
@@ -99,9 +125,14 @@ export async function fetchServerPlans(): Promise<ServerPlansResponse> {
 }
 
 export async function fetchServerBillingStatus(
-  serverId: string
+  serverId: string,
+  context?: ApiRequestContext
 ): Promise<ServerBillingStatusResponse> {
-  const res = await apiFetch(`/api/v1/servers/${serverId}/billing/status`);
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/billing/status`,
+    undefined,
+    context
+  );
   if (!res.ok) {
     return throwBillingError(res, `Failed to load server billing status (${res.status})`);
   }
@@ -112,13 +143,18 @@ export async function createServerCheckoutSession(
   serverId: string,
   plan: ServerBoostPlan,
   interval: BillingInterval,
-  mfaCode?: string
+  mfaCode?: string,
+  context?: ApiRequestContext
 ): Promise<{ url: string; expires_at?: string }> {
-  const res = await apiFetch(`/api/v1/servers/${serverId}/billing/checkout-session`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ plan, interval, ...(mfaCode ? { mfa_code: mfaCode } : {}) }),
-  });
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/billing/checkout-session`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan, interval, ...(mfaCode ? { mfa_code: mfaCode } : {}) }),
+    },
+    context
+  );
   if (!res.ok) {
     return throwBillingError(res, `Failed to start server checkout (${res.status})`);
   }
@@ -126,9 +162,12 @@ export async function createServerCheckoutSession(
 }
 
 export async function createServerPortalSession(serverId: string): Promise<{ url: string }> {
-  const res = await apiFetch(`/api/v1/servers/${serverId}/billing/portal-session`, {
-    method: 'POST',
-  });
+  const res = await apiFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/billing/portal-session`,
+    {
+      method: 'POST',
+    }
+  );
   if (!res.ok) {
     return throwBillingError(res, `Failed to open billing portal (${res.status})`);
   }
@@ -137,17 +176,22 @@ export async function createServerPortalSession(serverId: string): Promise<{ url
 
 export async function cancelServerSubscription(
   serverId: string,
-  mfaCode?: string
+  mfaCode?: string,
+  context?: ApiRequestContext
 ): Promise<ServerSubscriptionStatus | null> {
-  const res = await apiFetch(`/api/v1/servers/${serverId}/billing/cancel`, {
-    method: 'POST',
-    ...(mfaCode
-      ? {
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mfa_code: mfaCode }),
-        }
-      : {}),
-  });
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/billing/cancel`,
+    {
+      method: 'POST',
+      ...(mfaCode
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mfa_code: mfaCode }),
+          }
+        : {}),
+    },
+    context
+  );
   if (!res.ok) {
     return throwBillingError(res, `Failed to cancel server subscription (${res.status})`);
   }

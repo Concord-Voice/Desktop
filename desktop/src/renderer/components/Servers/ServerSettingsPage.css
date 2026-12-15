@@ -93,10 +93,33 @@
 
 /* ─── Action Buttons ─── */
 
+fieldset.server-settings-actions {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .server-settings-actions {
   display: flex;
   gap: 12px;
   justify-content: flex-end;
+}
+
+.settings-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--text-secondary);
+  font-size: calc(14px * var(--font-scale, 1));
+}
+
+.settings-card {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  margin-bottom: 16px;
 }
 
 .server-settings-cancel-btn {

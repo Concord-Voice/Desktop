@@ -1,6 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ToggleSwitch from '../Settings/ToggleSwitch';
+import ErrorBanner from '../Settings/ErrorBanner';
 import LoadingSpinner from '../Auth/LoadingSpinner';
+import DangerousActionStepUpDialog, {
+  type DangerousActionSendResult,
+} from '../Auth/DangerousActionStepUpDialog';
+import type { StepUpPurpose } from '../Auth/stepUpPurpose';
+import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
 import {
   isBillingLauncherAvailable,
   openBillingSheet,
@@ -19,7 +25,13 @@ import {
   type ServerPlansResponse,
   type ServerSubscriptionStatus,
 } from '../../services/system/serverBillingApi';
-import { updateServer } from '../../services/system/serverUpdateApi';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import { adaptDangerousActionRefusal } from '../../services/system/stepUpRouteAdapters';
+import { resendServerUpdate, updateServer } from '../../services/system/serverUpdateApi';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
 import type { Server } from '../../types/server';
@@ -47,6 +59,21 @@ const TIER_HIGHLIGHTS: Record<ServerBoostPlan, string[]> = {
   mach3: ['4K60 video floor', '1 GiB file uploads', 'Server Tag & 500 emoji'],
 };
 
+interface PendingStepUp {
+  purpose: StepUpPurpose;
+  seed: StepUpFactorRefusal;
+  capture: ApiRequestContext;
+  intro: string;
+  primaryLabel: string;
+  busyLabel: string;
+  send: (mfaCode: string | undefined, ctx: ApiRequestContext) => Promise<DangerousActionSendResult>;
+  onSuccess: () => void;
+}
+
+function tierLabel(tier: string): string {
+  return Object.hasOwn(TIER_LABELS, tier) ? TIER_LABELS[tier] : tier;
+}
+
 function formatPriceCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
@@ -59,6 +86,20 @@ function formatPeriodEndHint(sub: ServerSubscriptionStatus): string {
   return ` · ${verb} ${new Date(sub.current_period_end).toLocaleDateString()}`;
 }
 
+function billingStepUpSeed(err: unknown): StepUpFactorRefusal | null {
+  if (!(err instanceof ServerBillingApiError)) {
+    return null;
+  }
+  return adaptDangerousActionRefusal(err.status, err.rawBody);
+}
+
+function describeBillingFailure(status: number, body: unknown): string {
+  if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
+    return body.error;
+  }
+  return `Request failed (${status})`;
+}
+
 const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner }) => {
   const [status, setStatus] = useState<ServerBillingStatusResponse | null>(null);
   const [plans, setPlans] = useState<ServerPlansResponse | null>(null);
@@ -67,29 +108,79 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [pendingStepUp, setPendingStepUp] = useState<PendingStepUp | null>(null);
+  const sectionRef = useRef<HTMLDivElement>(null);
 
   const loadData = useCallback(async () => {
+    const ctx = captureApiRequestContext();
     setLoading(true);
     setError(null);
     try {
-      const s = await fetchServerBillingStatus(server.id);
+      const s = await fetchServerBillingStatus(server.id, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
       setStatus(s);
+      useServerStore.getState().updateServer(server.id, {
+        server_tier: s.tier,
+        allow_role_subscription_management: s.allow_role_subscription_management,
+      });
       if (s.can_setup_subscription) {
         const p = await fetchServerPlans();
+        if (!apiRequestContextIsCurrent(ctx)) return;
         setPlans(p);
       } else {
         setPlans(null);
       }
     } catch (err) {
+      if (!apiRequestContextIsCurrent(ctx)) return;
       setError(err instanceof Error ? err.message : 'Failed to load server boost billing');
     } finally {
-      setLoading(false);
+      if (apiRequestContextIsCurrent(ctx)) {
+        setLoading(false);
+      }
     }
   }, [server.id]);
 
   useEffect(() => {
-    void loadData();
+    let active = true;
+    void (async () => {
+      if (active) {
+        await loadData();
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [loadData]);
+
+  const refreshAfterBilling = async () => {
+    const ctx = captureApiRequestContext();
+    try {
+      const refreshed = await fetchServerBillingStatus(server.id, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
+      setStatus(refreshed);
+      useServerStore.getState().updateServer(server.id, {
+        server_tier: refreshed.tier,
+        allow_role_subscription_management: refreshed.allow_role_subscription_management,
+      });
+    } catch {
+      // Best-effort refresh; live updates also arrive over WebSocket.
+    }
+  };
+
+  const launchBillingUrl = async (kind: 'checkout' | 'portal', url: string) => {
+    const outcome = await openBillingSheet(kind, url);
+    if (outcome === 'success' || outcome === 'returned' || outcome === 'already_subscribed') {
+      await refreshAfterBilling();
+    } else if (outcome === 'load_failed') {
+      setError(
+        kind === 'checkout'
+          ? 'Could not open the billing checkout window. Nothing was charged.'
+          : 'Could not open the billing portal window.'
+      );
+    } else if (outcome === 'busy') {
+      setError('A billing window is already open.');
+    }
+  };
 
   const handleToggleDelegation = async (next: boolean) => {
     setBusyAction('toggle');
@@ -104,11 +195,40 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
           allow_role_subscription_management: next,
         });
         setStatus((prev) => (prev ? { ...prev, allow_role_subscription_management: next } : prev));
-      } else if (res.kind === 'stepUp') {
-        setError('Step-up MFA verification is required in General settings to change this toggle.');
-      } else {
-        setError(res.message);
+        return;
       }
+      if (res.kind === 'stepUp') {
+        setPendingStepUp({
+          purpose: 'servers.update',
+          seed: res.refusal,
+          capture: res.context,
+          intro: 'Confirm your identity to update role subscription delegation for this server.',
+          primaryLabel: 'Save Setting',
+          busyLabel: 'Saving…',
+          send: async (mfaCode, ctx) => {
+            const r = await resendServerUpdate(
+              server.id,
+              { name: server.name, allow_role_subscription_management: next },
+              mfaCode,
+              ctx
+            );
+            return r.kind === 'ok'
+              ? { kind: 'ok' }
+              : { kind: 'refused', status: r.status, body: r.body };
+          },
+          onSuccess: () => {
+            useServerStore.getState().updateServer(server.id, {
+              allow_role_subscription_management: next,
+            });
+            setStatus((prev) =>
+              prev ? { ...prev, allow_role_subscription_management: next } : prev
+            );
+            setPendingStepUp(null);
+          },
+        });
+        return;
+      }
+      setError(res.message);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update delegation setting');
     } finally {
@@ -116,37 +236,46 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     }
   };
 
-  const launcherAvailable = isBillingLauncherAvailable();
-
-  const refreshAfterBilling = async () => {
-    try {
-      const refreshed = await fetchServerBillingStatus(server.id);
-      setStatus(refreshed);
-      useServerStore.getState().updateServer(server.id, {
-        server_tier: refreshed.tier,
-        allow_role_subscription_management: refreshed.allow_role_subscription_management,
-      });
-    } catch {
-      // Best-effort refresh; live updates also arrive over WebSocket.
-    }
-  };
-
   const handleCheckout = async (plan: ServerBoostPlan) => {
+    const ctx = captureApiRequestContext();
     setBusyAction(`checkout:${plan}`);
     setError(null);
     try {
-      const session = await createServerCheckoutSession(server.id, plan, interval);
-      const outcome = await openBillingSheet('checkout', session.url);
-      if (outcome === 'success' || outcome === 'returned' || outcome === 'already_subscribed') {
-        await refreshAfterBilling();
-      } else if (outcome === 'load_failed') {
-        setError('Could not open the billing checkout window. Nothing was charged.');
-      } else if (outcome === 'busy') {
-        setError('A billing window is already open.');
-      }
+      const session = await createServerCheckoutSession(server.id, plan, interval, undefined, ctx);
+      await launchBillingUrl('checkout', session.url);
     } catch (err) {
-      if (err instanceof ServerBillingApiError && err.mfaRequired) {
-        setError('MFA verification is required for server billing changes.');
+      const seed = billingStepUpSeed(err);
+      if (seed && apiRequestContextIsCurrent(ctx)) {
+        let verifiedUrl = '';
+        setPendingStepUp({
+          purpose: 'servers.billing_checkout',
+          seed,
+          capture: ctx,
+          intro: `Confirm your identity to start checkout for ${tierLabel(plan)}.`,
+          primaryLabel: 'Continue to Checkout',
+          busyLabel: 'Starting…',
+          send: async (mfaCode, stepCtx) => {
+            try {
+              const s = await createServerCheckoutSession(
+                server.id,
+                plan,
+                interval,
+                mfaCode,
+                stepCtx
+              );
+              verifiedUrl = s.url;
+              return { kind: 'ok' };
+            } catch (e) {
+              return e instanceof ServerBillingApiError
+                ? { kind: 'refused', status: e.status, body: e.rawBody }
+                : { kind: 'transport' };
+            }
+          },
+          onSuccess: () => {
+            setPendingStepUp(null);
+            if (verifiedUrl) void launchBillingUrl('checkout', verifiedUrl);
+          },
+        });
       } else {
         setError(err instanceof Error ? err.message : 'Failed to start checkout');
       }
@@ -160,14 +289,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     setError(null);
     try {
       const session = await createServerPortalSession(server.id);
-      const outcome = await openBillingSheet('portal', session.url);
-      if (outcome === 'returned' || outcome === 'success') {
-        await refreshAfterBilling();
-      } else if (outcome === 'load_failed') {
-        setError('Could not open the billing portal window.');
-      } else if (outcome === 'busy') {
-        setError('A billing window is already open.');
-      }
+      await launchBillingUrl('portal', session.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open billing portal');
     } finally {
@@ -176,15 +298,40 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
   };
 
   const handleCancel = async () => {
+    const ctx = captureApiRequestContext();
     setBusyAction('cancel');
     setError(null);
     try {
-      const updated = await cancelServerSubscription(server.id);
+      const updated = await cancelServerSubscription(server.id, undefined, ctx);
       setStatus((prev) => (prev ? { ...prev, subscription: updated } : prev));
       setConfirmCancel(false);
     } catch (err) {
-      if (err instanceof ServerBillingApiError && err.mfaRequired) {
-        setError('MFA verification is required to cancel the server subscription.');
+      const seed = billingStepUpSeed(err);
+      if (seed && apiRequestContextIsCurrent(ctx)) {
+        let canceledSub: ServerSubscriptionStatus | null = null;
+        setPendingStepUp({
+          purpose: 'servers.billing_cancel',
+          seed,
+          capture: ctx,
+          intro: 'Confirm your identity to cancel this server subscription at period end.',
+          primaryLabel: 'Confirm Cancel',
+          busyLabel: 'Canceling…',
+          send: async (mfaCode, stepCtx) => {
+            try {
+              canceledSub = await cancelServerSubscription(server.id, mfaCode, stepCtx);
+              return { kind: 'ok' };
+            } catch (e) {
+              return e instanceof ServerBillingApiError
+                ? { kind: 'refused', status: e.status, body: e.rawBody }
+                : { kind: 'transport' };
+            }
+          },
+          onSuccess: () => {
+            setStatus((prev) => (prev ? { ...prev, subscription: canceledSub } : prev));
+            setConfirmCancel(false);
+            setPendingStepUp(null);
+          },
+        });
       } else {
         setError(err instanceof Error ? err.message : 'Failed to cancel subscription');
       }
@@ -193,21 +340,24 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     }
   };
 
-  const currentTier = status?.tier ?? server.server_tier ?? 'groundspeed';
+  const launcherAvailable = isBillingLauncherAvailable();
+  const currentTier = server.server_tier ?? status?.tier ?? 'groundspeed';
+  const delegationChecked =
+    server.allow_role_subscription_management ??
+    status?.allow_role_subscription_management ??
+    false;
   const ent = serverEntitlementsFor(currentTier);
   const sub = status?.subscription ?? null;
   const filteredPlans: ServerPlanEntry[] =
     plans?.plans.filter((p) => p.interval === interval) ?? [];
 
   return (
-    <div className="settings-section" id="section-server-boost">
+    <div ref={sectionRef} className="settings-section" id="section-server-boost">
       <h2 className="settings-section-title">Server Boost</h2>
 
       <div className="settings-row">
         <div className="settings-row-info">
-          <span className="settings-row-label">
-            Current Tier: {TIER_LABELS[currentTier] ?? currentTier}
-          </span>
+          <span className="settings-row-label">Current Tier: {tierLabel(currentTier)}</span>
           <span className="settings-row-hint">
             Upload limit:{' '}
             {ent.maxUploadBytes === -1
@@ -219,11 +369,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
         </div>
       </div>
 
-      {error && (
-        <div className="settings-error-banner" role="alert">
-          {error}
-        </div>
-      )}
+      {error && <ErrorBanner error={error} />}
 
       {loading ? (
         <div className="settings-loading-row">
@@ -236,7 +382,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
               <div className="settings-row">
                 <div className="settings-row-info">
                   <span className="settings-row-label">
-                    Active Subscription ({TIER_LABELS[sub.tier] ?? sub.tier})
+                    Active Subscription ({tierLabel(sub.tier)})
                   </span>
                   <span className="settings-row-hint">
                     Status: {sub.status}
@@ -338,7 +484,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   <div key={`${p.plan}-${p.interval}`} className="settings-row">
                     <div className="settings-row-info">
                       <span className="settings-row-label">
-                        {TIER_LABELS[p.plan]} — {displayPrice}
+                        {tierLabel(p.plan)} — {displayPrice}
                         {isMach1 && p.trial_days > 0 ? ` · ${p.trial_days}-day free trial` : ''}
                       </span>
                       <span className="settings-row-hint">
@@ -355,7 +501,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                     >
                       {busyAction === `checkout:${p.plan}`
                         ? 'Opening...'
-                        : `Boost ${TIER_LABELS[p.plan]}`}
+                        : `Boost ${tierLabel(p.plan)}`}
                     </button>
                   </div>
                 );
@@ -366,23 +512,40 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
           {isOwner && (
             <div className="settings-row" id="section-role-subscription-delegation">
               <div className="settings-row-info">
-                <span className="settings-row-label">Allow Role Subscription Management</span>
+                <span id="delegation-toggle-label" className="settings-row-label">
+                  Allow Role Subscription Management
+                </span>
                 <span className="settings-row-hint">
                   Allow members with the Manage Server Subscription permission to set up a Mach
                   boost for this server. Existing subscription billing remains payer-controlled.
                 </span>
               </div>
               <ToggleSwitch
-                checked={
-                  status?.allow_role_subscription_management ??
-                  Boolean(server.allow_role_subscription_management)
-                }
+                checked={delegationChecked}
                 onChange={handleToggleDelegation}
                 disabled={busyAction !== null}
+                ariaLabelledBy="delegation-toggle-label"
               />
             </div>
           )}
         </>
+      )}
+
+      {pendingStepUp && (
+        <DangerousActionStepUpDialog
+          isOpen={true}
+          purpose={pendingStepUp.purpose}
+          seed={pendingStepUp.seed}
+          capture={pendingStepUp.capture}
+          intro={pendingStepUp.intro}
+          primaryLabel={pendingStepUp.primaryLabel}
+          busyLabel={pendingStepUp.busyLabel}
+          send={pendingStepUp.send}
+          describeFailure={describeBillingFailure}
+          onSuccess={pendingStepUp.onSuccess}
+          onClose={() => setPendingStepUp(null)}
+          focusFallback={() => sectionRef.current}
+        />
       )}
     </div>
   );

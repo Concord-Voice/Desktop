@@ -53,6 +53,8 @@ export const STEP_UP_PURPOSES = [
   'servers.delete',
   'overrides.channel_upsert',
   'overrides.category_upsert',
+  'servers.billing_checkout',
+  'servers.billing_cancel',
 ] as const;
 
 export type StepUpPurpose = (typeof STEP_UP_PURPOSES)[number];

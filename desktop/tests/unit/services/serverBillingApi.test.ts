@@ -137,6 +137,15 @@ describe('serverBillingApi', () => {
       }
     );
 
+    mockedApiFetch.mockResolvedValueOnce(jsonResponse({ url: 'http://insecure.example.com/p/1' }));
+    await expect(createServerPortalSession('srv/1')).rejects.toThrow('Expected HTTPS URL');
+    expect(mockedApiFetch).toHaveBeenLastCalledWith(
+      '/api/v1/servers/srv%2F1/billing/portal-session',
+      {
+        method: 'POST',
+      }
+    );
+
     mockedApiFetch.mockResolvedValueOnce(
       jsonResponse({ error: 'Payer only', code: 'payer_only' }, 403)
     );
