@@ -101,6 +101,13 @@ describe('dormant ADR-0051 reader', () => {
 
     const opened = await openNonmediaTextEnvelope('m1', envelope, key, expected as never);
     expect(Buffer.from(opened)).toEqual(Buffer.from(plaintext));
+
+    // One flipped ciphertext byte must fail GCM authentication, not decode quietly.
+    const tampered = Buffer.concat([iv, sealed]);
+    tampered[12] ^= 0x01;
+    await expect(
+      openNonmediaTextEnvelope('m1', `m1:${tampered.toString('base64')}`, key, expected as never)
+    ).rejects.toThrow();
   });
 
   it('does not choose the other recovery context for the shared rw1 prefix', async () => {
