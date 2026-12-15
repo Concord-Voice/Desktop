@@ -76,6 +76,15 @@ describe('encrypted link-preview recovery', () => {
     expect(localStorage.getItem(scopedKey)).toBe('older-value');
   });
 
+  it('never treats a device choice in the recovery slot as consent', async () => {
+    useLinkPreviewStore.getState().applyLocalOnlyPolicy(local);
+    await vi.waitFor(() => expect(localStorage.getItem(scopedKey)).toBe('encrypted-0'));
+    localStorage.setItem(scopedKey + ':legacy', 'encrypted-0');
+    localStorage.setItem(scopedKey, 'unreadable');
+    expect(await readEncryptedLocalBackup()).toBeNull();
+    expect(localStorage.getItem(scopedKey)).toBe('unreadable');
+  });
+
   it('does not persist a late encryption result across an account reset', async () => {
     let finish!: (value: string) => void;
     crypto.encryptPreferences.mockReturnValueOnce(

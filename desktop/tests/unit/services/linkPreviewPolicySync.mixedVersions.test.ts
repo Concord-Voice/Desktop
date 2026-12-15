@@ -556,6 +556,36 @@ describe('link preview policy mixed-version two-resource sync', () => {
     expect(policyPuts()).toHaveLength(0);
   });
 
+  it('recovers a restriction after a general save with an invalid primary document', async () => {
+    Object.assign(window.electron, {
+      connection: {
+        ...originalConnection,
+        preferenceScope: async () => ({ serviceId: 'service-a', accountKey: 'account-a' }),
+      },
+    });
+    useOlderServer();
+    const invalid = await fixture.encode({ v: 999, policy: explicitAllowAll });
+    localStorage.setItem(scopedKey, invalid);
+    const source = await loadRestrictedSource();
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: 1,
+    });
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.general()?.version).toBe(2);
+    expect(await fixture.decrypt(fixture.general()!.encrypted_data)).not.toHaveProperty(
+      'linkPreviews'
+    );
+
+    linkPreviewPolicySyncService.reset();
+    useLinkPreviewStore.getState().reset();
+    await linkPreviewPolicySyncService.hydrate();
+    expect(localStorage.getItem(scopedKey)).toBe(invalid);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
+    expect(policyPuts()).toHaveLength(0);
+  });
+
   it('restores the verified device choice after a successful 401 retry without a legacy field', async () => {
     Object.assign(window.electron, {
       connection: {
@@ -630,6 +660,8 @@ describe('link preview policy mixed-version two-resource sync', () => {
       decryptBlob<T>(value, active)
     );
     const slot = scopedKey + ':legacy';
+    const unreadable = await encryptBlob(explicitAllowAll, await key());
+    localStorage.setItem(scopedKey, unreadable);
     const previous = await encryptBlob(denyExceptions, original);
     localStorage.setItem(slot, previous);
     await linkPreviewPolicySyncService.hydrate();
@@ -642,7 +674,7 @@ describe('link preview policy mixed-version two-resource sync', () => {
     expect(rotated).not.toBe(previous);
     expect(await decryptBlob(rotated, active)).toEqual(denyExceptions);
     await expect(decryptBlob(rotated, original)).rejects.toThrow();
-    expect(localStorage.getItem(scopedKey)).toBeNull();
+    expect(localStorage.getItem(scopedKey)).toBe(unreadable);
 
     linkPreviewPolicySyncService.reset();
     useLinkPreviewStore.getState().reset();

@@ -152,22 +152,29 @@ export type LocalBackupRead = {
   readonly source: 'verified-local' | 'legacy-recovery';
 };
 
+async function readBackupSlot(key: string): Promise<unknown> {
+  try {
+    const ciphertext = globalThis.localStorage?.getItem(key);
+    return ciphertext ? await e2eeService.decryptPreferences<unknown>(ciphertext) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readEncryptedLocalBackup(): Promise<LocalBackupRead | null> {
   if (!e2eeService.isInitialized) return null;
   const key = await getBackupStorageKey();
   if (!key) return null;
-  try {
-    const ciphertext =
-      globalThis.localStorage?.getItem(key) ?? globalThis.localStorage?.getItem(key + ':legacy');
-    if (!ciphertext) return null;
-    const raw = await e2eeService.decryptPreferences<unknown>(ciphertext);
-    const verifiedLocal = parseLinkPreviewPolicyDocument(raw);
-    if (verifiedLocal) return { policy: verifiedLocal, source: 'verified-local' };
-    const legacyRecovery = parseRestrictiveLegacyLinkPreviewPolicy(raw);
-    return legacyRecovery ? { policy: legacyRecovery, source: 'legacy-recovery' } : null;
-  } catch {
-    return null;
-  }
+  const primary = await readBackupSlot(key);
+  const verifiedLocal = parseLinkPreviewPolicyDocument(primary);
+  if (verifiedLocal) return { policy: verifiedLocal, source: 'verified-local' };
+
+  // Neither an old-format primary nor the recovery slot can grant consent.
+  // Leave unreadable ciphertext intact in case its key becomes available again.
+  const recovery =
+    parseRestrictiveLegacyLinkPreviewPolicy(primary) ??
+    parseRestrictiveLegacyLinkPreviewPolicy(await readBackupSlot(key + ':legacy'));
+  return recovery ? { policy: recovery, source: 'legacy-recovery' } : null;
 }
 
 async function drainCoarsePrivacySync(gen: number): Promise<void> {
