@@ -238,7 +238,7 @@ const MFAChallengeModal: React.FC = () => {
       ? 'method-select'
       : available[0]
     : defaultMethod;
-  const [chosenMode, setMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
+  const [chosenMode, setChosenMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
   const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
   const mode =
     unavailable || (chosenMode === 'phone' && !phoneEligible) ? 'method-select' : chosenMode;
@@ -264,7 +264,7 @@ const MFAChallengeModal: React.FC = () => {
     prevTokenRef.current = challengeToken;
     prevMethodsRef.current = methods;
     if (challengeToken) {
-      if (methods.length > 0) setMode(initialMode);
+      if (methods.length > 0) setChosenMode(initialMode);
       setError('');
       setLoading(false);
       setWebauthnSpent(false);
@@ -273,7 +273,7 @@ const MFAChallengeModal: React.FC = () => {
     // A valid recovery partial keeps its token and WebAuthn ceremony, but the
     // fulfilled method must disappear before the next proof can be entered.
     prevMethodsRef.current = methods;
-    setMode(defaultMethod);
+    setChosenMode(defaultMethod);
     setError('');
     setWebauthnSpent(false);
   }
@@ -547,7 +547,7 @@ const MFAChallengeModal: React.FC = () => {
   if (!challengeToken) return null;
 
   const handleMethodSelect = (method: MFAMethodCategory) => {
-    setMode(method);
+    setChosenMode(method);
     setError('');
   };
 
@@ -612,7 +612,7 @@ const MFAChallengeModal: React.FC = () => {
             currentMethod={defaultMethod}
             onSelect={handleMethodSelect}
             onCancel={() => {
-              setMode(defaultMethod);
+              setChosenMode(defaultMethod);
               setError('');
             }}
           />
@@ -644,7 +644,7 @@ const MFAChallengeModal: React.FC = () => {
             onSuccess={handleWebAuthnSuccess}
             onError={handleWebAuthnError}
             onCancel={() => {
-              setMode('method-select');
+              setChosenMode('method-select');
               setError('');
             }}
           />
@@ -679,7 +679,7 @@ const MFAChallengeModal: React.FC = () => {
             type="button"
             className="mfa-choose-another"
             onClick={() => {
-              setMode('method-select');
+              setChosenMode('method-select');
               setError('');
             }}
             disabled={loading}
