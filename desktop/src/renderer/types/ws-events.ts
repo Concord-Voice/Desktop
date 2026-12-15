@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 86 schemas total: 82 subscriber events (handled via wsService.on) + 4
+ * 87 schemas total: 83 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1332,6 +1332,16 @@ export const ServerUpdatedSchema = z.object({
     banner_url: z.string().nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
     allow_embedded_content: z.boolean().optional(),
+    allow_role_subscription_management: z.boolean().optional(),
+  }),
+});
+
+export const ServerTierChangedSchema = z.object({
+  type: z.literal('server_tier_changed'),
+  data: z.object({
+    server_id: UUID,
+    tier: z.enum(['groundspeed', 'mach1', 'mach2', 'mach3', 'selfhost']),
+    previous_tier: z.string().optional(),
   }),
 });
 
@@ -2192,6 +2202,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   MemberRemovedSchema,
   MemberTimeoutSchema,
   ServerUpdatedSchema,
+  ServerTierChangedSchema,
   ServerDeletedSchema,
   ChannelUpdatedSchema,
   ChannelCreatedSchema,
@@ -2334,6 +2345,7 @@ export type MemberJoinedPayload = z.infer<typeof MemberJoinedSchema>['data'];
 export type MemberRemovedPayload = z.infer<typeof MemberRemovedSchema>['data'];
 export type MemberTimeoutPayload = z.infer<typeof MemberTimeoutSchema>['data'];
 export type ServerUpdatedPayload = z.infer<typeof ServerUpdatedSchema>['data'];
+export type ServerTierChangedPayload = z.infer<typeof ServerTierChangedSchema>['data'];
 export type ServerDeletedPayload = z.infer<typeof ServerDeletedSchema>['data'];
 export type ChannelUpdatedPayload = z.infer<typeof ChannelUpdatedSchema>['data'];
 export type ChannelCreatedPayload = z.infer<typeof ChannelCreatedSchema>['data'];

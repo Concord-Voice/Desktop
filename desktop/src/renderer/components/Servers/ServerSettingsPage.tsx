@@ -13,6 +13,7 @@ import IconUploadArea from './IconUploadArea';
 import BannerUploadArea from './BannerUploadArea';
 import MfaEnforcementSetting from './MfaEnforcementSetting';
 import ServerTagEditor from './ServerTagEditor';
+import ServerBoostSection from './ServerBoostSection';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
@@ -35,7 +36,7 @@ import {
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
-import { Permissions } from '../../utils/policy/permissions';
+import { Permissions, canManageServerSubscriptionSetup } from '../../utils/policy/permissions';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
 import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
 import { validateServerTagTextDraft } from '../../utils/ui/serverTagPresets';
@@ -75,6 +76,7 @@ const NAV_SUBSECTIONS: Record<string, { id: string; label: string }[]> = {
     { id: 'invite-code', label: 'Invite Code' },
   ],
   members: [{ id: 'member-list', label: 'Member List' }],
+  boost: [{ id: 'server-boost', label: 'Server Boost' }],
 };
 
 interface ServerSettingsPageProps {
@@ -178,8 +180,17 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   );
   // Only the Owner or an Administrator may change those bits (Security#71).
   const anyRankEditable = useAnyRankEditable(serverId);
-  // What the viewer holds, so the role editor can infer an escalation's bits (spec D8).
   const viewerPermissions = usePermissionStore((s) => s.serverPermissions[serverId]);
+  const isOwner = server?.role === 'owner';
+  const canAccessBoost = Boolean(
+    server &&
+    server.server_tier !== 'selfhost' &&
+    canManageServerSubscriptionSetup(
+      isOwner,
+      Boolean(server.allow_role_subscription_management),
+      viewerPermissions ?? 0n
+    )
+  );
 
   // Member store
   const members = useMemberStore((s) => s.members);
@@ -250,6 +261,22 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
             stroke="currentColor"
             strokeWidth="1.5"
             strokeLinecap="round"
+          />
+        </svg>
+      ),
+    },
+    {
+      id: 'boost',
+      label: 'Server Boost',
+      permCheck: canAccessBoost,
+      icon: (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path
+            d="M9 2l2.2 4.4 4.8.7-3.5 3.4.8 4.8L9 13l-4.3 2.3.8-4.8L2 7.1l4.8-.7L9 2z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       ),
@@ -717,6 +744,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         return canManageRoles ? renderRolesSection() : null;
       case 'members':
         return canAssignRoles ? renderMembersSection() : null;
+      case 'boost':
+        return canAccessBoost && server ? (
+          <ServerBoostSection key={server.id} server={server} isOwner={isOwner} />
+        ) : null;
       default:
         return null;
     }

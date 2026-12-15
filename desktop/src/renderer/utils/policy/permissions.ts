@@ -60,6 +60,9 @@ export const MANAGE_DEV_RESOURCES = 1n << 25n;
 // Channel and category permission overrides, per channel or server-wide (SH#452)
 export const MANAGE_CHANNEL_PERMISSIONS = 1n << 30n;
 
+// Server subscription management (bit 36)
+export const MANAGE_SUBSCRIPTION = 1n << 36n;
+
 // Administrator (superuser) - grants all permissions
 export const ADMINISTRATOR = 1n << 62n;
 
@@ -135,8 +138,23 @@ export const Permissions = {
   MANAGE_CHANNEL_PERMISSIONS,
   VIDEO,
   TIMEOUT_MEMBERS,
+  MANAGE_SUBSCRIPTION,
   ADMINISTRATOR,
 } as const;
+
+/**
+ * Reports whether a principal has ownership or delegated role authority to set
+ * up a new Mach server subscription.
+ */
+export function canManageServerSubscriptionSetup(
+  isOwner: boolean,
+  allowRoleManagement: boolean,
+  effectivePerms: bigint
+): boolean {
+  if (isOwner) return true;
+  if (!allowRoleManagement) return false;
+  return hasPermission(effectivePerms, MANAGE_SUBSCRIPTION);
+}
 
 /**
  * Count the number of set bits in a permission bitfield.
@@ -539,6 +557,13 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         label: 'Manage Developer Resources',
         description: 'Manage webhooks, API keys, and bot access for this server',
         dangerous: true,
+      },
+      {
+        key: 'MANAGE_SUBSCRIPTION',
+        bit: MANAGE_SUBSCRIPTION,
+        label: 'Manage Server Subscription',
+        description:
+          'Allow setting up a Mach server boost when the server owner enables role subscription management',
       },
       {
         key: 'ADMINISTRATOR',

@@ -13,6 +13,7 @@ export interface Server {
   server_tier?: 'groundspeed' | 'mach1' | 'mach2' | 'mach3' | 'selfhost'; // server-axis tier (ADR-0028 ladder); absent on stale cache
   server_tag?: ServerTag | null;
   allow_embedded_content: boolean;
+  allow_role_subscription_management?: boolean;
   created_at: string;
   updated_at: string;
 }

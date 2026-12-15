@@ -27,6 +27,7 @@ export interface ServerUpdateBody {
   icon_url?: string | null;
   banner_url?: string | null;
   allow_embedded_content?: boolean;
+  allow_role_subscription_management?: boolean;
   server_tag?: ServerTag | null;
 }
 
@@ -49,12 +50,18 @@ export interface ServerUpdateForm {
   icon: ImageField;
   banner: ImageField;
   allowEmbeddedContent: boolean;
+  allowRoleSubscriptionManagement?: boolean;
   serverTag?: ServerTagFormState;
 }
 
 type ServerBefore = Pick<
   ServerWithRole,
-  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content' | 'server_tag'
+  | 'name'
+  | 'icon_url'
+  | 'banner_url'
+  | 'allow_embedded_content'
+  | 'allow_role_subscription_management'
+  | 'server_tag'
 >;
 
 function changedImage(field: ImageField, current: string | undefined): string | null | undefined {
@@ -97,6 +104,12 @@ export function buildServerUpdateBody(
   if (form.allowEmbeddedContent !== server.allow_embedded_content) {
     body.allow_embedded_content = form.allowEmbeddedContent;
   }
+  if (
+    form.allowRoleSubscriptionManagement !== undefined &&
+    form.allowRoleSubscriptionManagement !== Boolean(server.allow_role_subscription_management)
+  ) {
+    body.allow_role_subscription_management = form.allowRoleSubscriptionManagement;
+  }
   const serverTag = changedServerTag(form.serverTag, server.server_tag);
   if (serverTag !== undefined) body.server_tag = serverTag;
   return body;
@@ -110,6 +123,7 @@ export function hasUnsavedChanges(server: ServerBefore, form: ServerUpdateForm):
     body.icon_url !== undefined ||
     body.banner_url !== undefined ||
     body.allow_embedded_content !== undefined ||
+    body.allow_role_subscription_management !== undefined ||
     body.server_tag !== undefined
   );
 }
@@ -117,7 +131,13 @@ export function hasUnsavedChanges(server: ServerBefore, form: ServerUpdateForm):
 /** What the page keeps of the saved server. A removed image is absent, as the route omits it. */
 export type UpdatedServer = Pick<
   ServerWithRole,
-  'name' | 'icon_url' | 'banner_url' | 'allow_embedded_content' | 'server_tag' | 'updated_at'
+  | 'name'
+  | 'icon_url'
+  | 'banner_url'
+  | 'allow_embedded_content'
+  | 'allow_role_subscription_management'
+  | 'server_tag'
+  | 'updated_at'
 >;
 
 const savedServerSchema = z.object({
@@ -126,6 +146,7 @@ const savedServerSchema = z.object({
     icon_url: z.string().nullish(),
     banner_url: z.string().nullish(),
     allow_embedded_content: z.boolean(),
+    allow_role_subscription_management: z.boolean().optional(),
     server_tag: ServerTagSchema.nullish(),
     updated_at: z.string(),
   }),
@@ -140,6 +161,9 @@ function savedServerOf(body: unknown): UpdatedServer | null {
     icon_url: server.icon_url ?? undefined,
     banner_url: server.banner_url ?? undefined,
     allow_embedded_content: server.allow_embedded_content,
+    ...(typeof server.allow_role_subscription_management === 'boolean'
+      ? { allow_role_subscription_management: server.allow_role_subscription_management }
+      : {}),
     ...(server.server_tag !== undefined ? { server_tag: server.server_tag } : {}),
     updated_at: server.updated_at,
   };

@@ -20,7 +20,7 @@ export function isSettingsOverlayDismissBlocked(open: SettingsOverlayKind | null
 }
 
 /** The Server Settings left-nav sections (`ServerSettingsPage`). */
-export type ServerSettingsSection = 'general' | 'roles' | 'members';
+export type ServerSettingsSection = 'general' | 'roles' | 'members' | 'boost';
 
 export interface SettingsOverlayPayload {
   /** Required when kind === 'server'. */
