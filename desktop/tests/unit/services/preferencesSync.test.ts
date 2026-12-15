@@ -420,10 +420,62 @@ describe('preferencesSyncService', () => {
         http.put(`${API_BASE}/api/v1/users/me/preferences`, () => HttpResponse.json({ version: 1 }))
       );
 
-      await preferencesSyncService.fetchAndApply();
+      await expect(preferencesSyncService.fetchAndApply()).resolves.toEqual({
+        legacyLinkPreviewCandidate: undefined,
+        expectedPreferencesVersion: undefined,
+      });
 
-      // Should have pushed since preferences was null
+      // Only an explicit server-null response permits the legacy general-preferences bootstrap.
       expect(e2eeService.encryptPreferences).toHaveBeenCalled();
+    });
+
+    it('re-reads a recovered v1 general record before a blocked local save without overwriting appearance or serializing policy', async () => {
+      let getCount = 0;
+      let encryptedBlob: unknown;
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: {
+          theme: 'dark',
+          colorScheme: 'concord',
+          fontSize: 'default',
+          compactMode: false,
+          reduceAnimations: false,
+        },
+        layout: {
+          serverBarHeight: 48,
+          folderBarHeight: 32,
+          serverFolders: [],
+          serverOrder: [],
+        },
+      });
+      vi.mocked(e2eeService.encryptPreferences).mockImplementationOnce(async (blob) => {
+        encryptedBlob = blob;
+        return 'encrypted-blob';
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () => {
+          getCount++;
+          if (getCount === 1)
+            return HttpResponse.json({ error: 'temporary outage' }, { status: 503 });
+          return HttpResponse.json({
+            preferences: { encrypted_data: 'recovered-v1-general-blob', version: 3 },
+          });
+        }),
+        http.put(`${API_BASE}/api/v1/users/me/preferences`, () => HttpResponse.json({ version: 4 }))
+      );
+
+      preferencesSyncService.startWatching(true);
+      await expect(preferencesSyncService.fetchAndApply()).resolves.toMatchObject({
+        readFailed: true,
+      });
+      useSettingsStore.getState().setTheme('light');
+
+      await preferencesSyncService.pushPreferences();
+
+      expect(getCount).toBe(2);
+      expect(useSettingsStore.getState().appearance.theme).toBe('light');
+      expect(encryptedBlob).toMatchObject({ settings: { theme: 'light' } });
+      expect(encryptedBlob).not.toHaveProperty('linkPreviews');
     });
 
     it('does not bootstrap-push after the auth lifecycle becomes stale', async () => {
@@ -856,8 +908,13 @@ describe('preferencesSyncService', () => {
         )
       );
 
-      // Should not throw on server error
-      await expect(preferencesSyncService.fetchAndApply()).resolves.toBeUndefined();
+      // Failure is explicitly marked so dedicated policy hydration fails closed rather than treating it as absence.
+      await expect(preferencesSyncService.fetchAndApply()).resolves.toEqual({
+        legacyLinkPreviewCandidate: undefined,
+        expectedPreferencesVersion: undefined,
+        readFailed: true,
+      });
+      expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
       // Local settings must remain unchanged when the server fetch fails
       expect(useSettingsStore.getState().appearance.theme).toBe('dark');
     });

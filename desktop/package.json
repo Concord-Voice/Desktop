@@ -45,7 +45,7 @@
     "electron-squirrel-startup": "^1.0.0",
     "electron-updater": "^6.8.11",
     "hash-wasm": "^4.13.0",
-    "jose": "6.3.0",
+    "jose": "6.3.1",
     "lucide-react": "^1.89.0",
     "mediasoup-client": "^3.27.0",
     "minisearch": "^7.2.0",

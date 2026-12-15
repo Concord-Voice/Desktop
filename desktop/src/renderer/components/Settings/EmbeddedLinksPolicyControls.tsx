@@ -1,6 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { LINK_PREVIEW_LIMITS, type LinkPreviewPolicyMode } from '../../../shared/linkPreview';
-import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
+import {
+  LINK_PREVIEW_LIMITS,
+  type LinkPreviewPolicy,
+  type LinkPreviewPolicyMode,
+} from '../../../shared/linkPreview';
+import { type LinkPreviewSyncStatus, useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import './EmbeddedLinksPolicyControls.css';
 
 const MODES: readonly {
@@ -41,6 +45,114 @@ const MODES: readonly {
 
 const EMBEDDED_LINKS_LABEL_ID = 'embedded-links-policy-label';
 
+function PolicyDetails({ policy }: { readonly policy: LinkPreviewPolicy }) {
+  return (
+    <>
+      <p>
+        Mode: <strong>{MODES.find((entry) => entry.mode === policy.mode)?.title}</strong>
+      </p>
+      <p>Trusted domains: {policy.allowDomains.join(', ') || 'None'}</p>
+      <p>Blocked domains: {policy.denyDomains.join(', ') || 'None'}</p>
+      <p>Remove tracking parameters: {policy.stripTrackingParams === false ? 'Off' : 'On'}</p>
+    </>
+  );
+}
+
+function getSyncStatusCopy(
+  status: LinkPreviewSyncStatus,
+  localBackupWarning: boolean
+): string | null {
+  switch (status) {
+    case 'checking':
+      return 'Checking your saved setting. Automatic previews are blocked until it is verified.';
+    case 'pending':
+      return 'Saving your link-preview setting…';
+    case 'local-only':
+      return localBackupWarning
+        ? 'This server does not support sync. This device could not save your setting. It applies only while the app stays open.'
+        : 'This server does not support sync. Your setting stays on this device.';
+    default:
+      return null;
+  }
+}
+
+function PolicySyncFeedback() {
+  const syncStatus = useLinkPreviewStore((s) => s.syncStatus);
+  const syncError = useLinkPreviewStore((s) => s.error);
+  const conflictPolicy = useLinkPreviewStore((s) => s.conflictPolicy);
+  const recoveryDraft = useLinkPreviewStore((s) => s.recoveryDraft);
+  const localBackupWarning = useLinkPreviewStore((s) => s.localBackupWarning);
+  const retrySync = useLinkPreviewStore((s) => s.retrySync);
+  const restoreRecoveryDraft = useLinkPreviewStore((s) => s.restoreRecoveryDraft);
+  const discardRecoveryDraft = useLinkPreviewStore((s) => s.discardRecoveryDraft);
+
+  const syncStatusCopy = getSyncStatusCopy(syncStatus, localBackupWarning);
+  return (
+    <>
+      {syncStatusCopy && (
+        <output className="embedded-links-sync-status" aria-live="polite" aria-atomic="true">
+          {syncStatusCopy}
+        </output>
+      )}
+
+      {localBackupWarning && syncStatus !== 'local-only' && (
+        <div className="embedded-links-backup-warning" role="status" aria-live="polite">
+          This device could not keep a local recovery backup. Your saved setting may still be
+          available on the server.
+        </div>
+      )}
+
+      {syncError && (
+        <div className="embedded-links-sync-error" role="alert">
+          <span>{syncError}</span>
+          <button type="button" onClick={retrySync}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {recoveryDraft && (
+        <div className="embedded-links-recovery" role="status" aria-live="polite">
+          <span>
+            {syncStatus === 'conflict'
+              ? 'Your saved setting changed elsewhere. Automatic previews are blocked until you review it.'
+              : 'A previous local setting is available to review and restore.'}
+          </span>
+          <details className="embedded-links-recovery-details">
+            <summary>
+              {syncStatus === 'conflict' ? 'Compare settings' : 'Review previous setting'}
+            </summary>
+            {syncStatus === 'conflict' && (
+              <>
+                <strong>Saved on your account</strong>
+                {conflictPolicy ? (
+                  <PolicyDetails policy={conflictPolicy} />
+                ) : (
+                  <p>{syncError ? 'Unavailable' : 'Checking…'}</p>
+                )}
+                <strong>Your draft</strong>
+              </>
+            )}
+            <PolicyDetails policy={recoveryDraft} />
+          </details>
+          <span className="embedded-links-recovery-actions">
+            <button
+              type="button"
+              onClick={restoreRecoveryDraft}
+              disabled={syncStatus === 'conflict' && !conflictPolicy}
+            >
+              {syncStatus === 'conflict' ? 'Re-apply draft' : 'Restore setting'}
+            </button>
+            <button type="button" onClick={discardRecoveryDraft}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+    </>
+  );
+}
+
 export const EmbeddedLinksPolicyControls = () => {
   const policy = useLinkPreviewStore((s) => s.policy);
   const setMode = useLinkPreviewStore((s) => s.setMode);
@@ -49,7 +161,6 @@ export const EmbeddedLinksPolicyControls = () => {
   const removeAllowDomain = useLinkPreviewStore((s) => s.removeAllowDomain);
   const addDenyDomain = useLinkPreviewStore((s) => s.addDenyDomain);
   const removeDenyDomain = useLinkPreviewStore((s) => s.removeDenyDomain);
-
   const [domainInput, setDomainInput] = useState('');
   const [domainError, setDomainError] = useState<string | null>(null);
 
@@ -62,7 +173,6 @@ export const EmbeddedLinksPolicyControls = () => {
   const showAllowList = policy.mode === 'allow_exceptions';
   const showDenyList = policy.mode === 'deny_exceptions';
   const activeList = showAllowList ? policy.allowDomains : policy.denyDomains;
-
   const handleAddDomain = (e: FormEvent) => {
     e.preventDefault();
     const res = showAllowList ? addAllowDomain(domainInput) : addDenyDomain(domainInput);
@@ -76,6 +186,8 @@ export const EmbeddedLinksPolicyControls = () => {
 
   return (
     <div className="embedded-links-controls">
+      <PolicySyncFeedback />
+
       <fieldset className="settings-tier-slider-container" aria-label="Embedded Links">
         <span className="settings-row-label" id={EMBEDDED_LINKS_LABEL_ID}>
           Embedded Links

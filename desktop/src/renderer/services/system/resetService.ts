@@ -53,6 +53,7 @@ import { preferencesSyncService } from './preferencesSync';
 import { savedGifsSyncService } from './savedGifsSync';
 import { friendOrgSyncService } from './friendOrgSync';
 import { presenceOverrideSyncService } from './presenceOverrideSync';
+import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
 import { clearFriendEligibilityCache } from './friendEligibility';
 import { clearMutualServersCache } from './mutualServers';
 import { stopExpirySweep } from './notificationPrefsService';
@@ -108,6 +109,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   preferencesSyncService.stopWatching();
   savedGifsSyncService.stopWatching();
   friendOrgSyncService.stopWatching();
+  linkPreviewPolicySyncService.reset();
   stopExpirySweep();
   // Clear renderer E2EE key custody. EVERY gracefulReset caller reaches the login
   // screen (rememberMe=true refresh failure → apiClient.ts; session-restore failure

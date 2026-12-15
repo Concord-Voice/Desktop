@@ -423,8 +423,12 @@ describe('preferencesSyncService — extended', () => {
         })
       );
 
-      // Should not throw — and no decrypt attempt happens because the fetch errored
-      await expect(preferencesSyncService.fetchAndApply()).resolves.toBeUndefined();
+      // Network failure is marked so it cannot be mistaken for confirmed absence.
+      await expect(preferencesSyncService.fetchAndApply()).resolves.toEqual({
+        legacyLinkPreviewCandidate: undefined,
+        expectedPreferencesVersion: undefined,
+        readFailed: true,
+      });
       expect(e2eeService.decryptPreferences).not.toHaveBeenCalled();
     });
   });
