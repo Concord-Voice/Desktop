@@ -202,7 +202,9 @@ describe('ServerBoostSection', () => {
       expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Billing launcher unavailable in this shell version.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Billing launcher unavailable in this shell version.')
+    ).toBeInTheDocument();
     expect(screen.getByText('Boost Mach 1')).toBeDisabled();
   });
 });

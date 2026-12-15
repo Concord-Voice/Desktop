@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import ToggleSwitch from '../Settings/ToggleSwitch';
 import LoadingSpinner from '../Auth/LoadingSpinner';
-import { isBillingLauncherAvailable, openBillingSheet } from '../../services/system/billingLauncher';
+import {
+  isBillingLauncherAvailable,
+  openBillingSheet,
+} from '../../services/system/billingLauncher';
 import {
   cancelServerSubscription,
   createServerCheckoutSession,
@@ -34,7 +37,11 @@ const TIER_LABELS: Record<string, string> = {
 };
 
 const TIER_HIGHLIGHTS: Record<ServerBoostPlan, string[]> = {
-  mach1: ['1080p60 video floor & studio audio', '256 MiB file uploads', '250 emoji, animated icon & banner'],
+  mach1: [
+    '1080p60 video floor & studio audio',
+    '256 MiB file uploads',
+    '250 emoji, animated icon & banner',
+  ],
   mach2: ['1440p60 video floor', '512 MiB file uploads', 'Server Tag & 350 emoji'],
   mach3: ['4K60 video floor', '1 GiB file uploads', 'Server Tag & 500 emoji'],
 };
@@ -87,9 +94,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
         useServerStore.getState().updateServer(server.id, {
           allow_role_subscription_management: next,
         });
-        setStatus((prev) =>
-          prev ? { ...prev, allow_role_subscription_management: next } : prev
-        );
+        setStatus((prev) => (prev ? { ...prev, allow_role_subscription_management: next } : prev));
       } else if (res.kind === 'stepUp') {
         setError('Step-up MFA verification is required in General settings to change this toggle.');
       } else {
@@ -299,14 +304,18 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                 <div className="server-settings-actions" role="group" aria-label="Billing interval">
                   <button
                     type="button"
-                    className={interval === 'month' ? 'server-settings-submit-btn' : 'invite-copy-btn'}
+                    className={
+                      interval === 'month' ? 'server-settings-submit-btn' : 'invite-copy-btn'
+                    }
                     onClick={() => setInterval('month')}
                   >
                     Monthly
                   </button>
                   <button
                     type="button"
-                    className={interval === 'year' ? 'server-settings-submit-btn' : 'invite-copy-btn'}
+                    className={
+                      interval === 'year' ? 'server-settings-submit-btn' : 'invite-copy-btn'
+                    }
                     onClick={() => setInterval('year')}
                   >
                     Yearly
@@ -334,10 +343,14 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                     <button
                       type="button"
                       className="server-settings-submit-btn"
-                      disabled={busyAction !== null || !plans?.purchase_available || !launcherAvailable}
+                      disabled={
+                        busyAction !== null || !plans?.purchase_available || !launcherAvailable
+                      }
                       onClick={() => handleCheckout(p.plan)}
                     >
-                      {busyAction === `checkout:${p.plan}` ? 'Opening...' : `Boost ${TIER_LABELS[p.plan]}`}
+                      {busyAction === `checkout:${p.plan}`
+                        ? 'Opening...'
+                        : `Boost ${TIER_LABELS[p.plan]}`}
                     </button>
                   </div>
                 );

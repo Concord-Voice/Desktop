@@ -184,12 +184,12 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const isOwner = server?.role === 'owner';
   const canAccessBoost = Boolean(
     server &&
-      server.server_tier !== 'selfhost' &&
-      canManageServerSubscriptionSetup(
-        isOwner,
-        Boolean(server.allow_role_subscription_management),
-        viewerPermissions ?? 0n
-      )
+    server.server_tier !== 'selfhost' &&
+    canManageServerSubscriptionSetup(
+      isOwner,
+      Boolean(server.allow_role_subscription_management),
+      viewerPermissions ?? 0n
+    )
   );
 
   // Member store
@@ -262,7 +262,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
             strokeWidth="1.5"
             strokeLinecap="round"
           />
-          </svg>
+        </svg>
       ),
     },
     {
