@@ -507,6 +507,8 @@ class PreferencesSyncService {
     if (!e2eeService.isInitialized || !this.isOperationCurrent(generation, guard)) return;
 
     if (this.initialReadPending && this.retrySourceRead) {
+      // A failed reread must leave this edit queued for a successful manual retry.
+      this.blockedPush = true;
       const source = await this.fetchAndApply(guard, 0, true);
       if (source.readFailed || !this.isOperationCurrent(generation, guard)) return;
     }

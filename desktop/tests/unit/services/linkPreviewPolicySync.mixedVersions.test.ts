@@ -641,61 +641,120 @@ describe('link preview policy mixed-version two-resource sync', () => {
     expect(saved).not.toHaveProperty('linkPreviews');
   });
 
-  it('re-encrypts a recovery-only restriction after rotation without granting consent', async () => {
-    Object.assign(window.electron, {
-      connection: {
-        ...originalConnection,
-        preferenceScope: async () => ({ serviceId: 'service-a', accountKey: 'account-a' }),
-      },
+  it('resumes the pending general save after the initial read and source reread both fail', async () => {
+    vi.useFakeTimers();
+    preferencesSyncService.startWatching(true);
+    fixture.queueGeneralRead(fixture.response({}, 503));
+    const source = await preferencesSyncService.fetchAndApply();
+    await linkPreviewPolicySyncService.hydrate({ readFailed: source.readFailed });
+    fixture.queueGeneralRead(fixture.response({}, 503));
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.general()).toBeNull();
+
+    fixture.setGeneral({
+      encrypted_data: await fixture.encode({ v: 1, linkPreviews: denyExceptions }),
+      version: 4,
     });
-    useOlderServer();
-    const key = () =>
-      crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    const original = await key();
-    let active = original;
-    vi.spyOn(e2eeService, 'encryptPreferences').mockImplementation((value) =>
-      encryptBlob(value, active)
-    );
-    vi.spyOn(e2eeService, 'decryptPreferences').mockImplementation(<T>(value: string) =>
-      decryptBlob<T>(value, active)
-    );
-    const slot = scopedKey + ':legacy';
-    const unreadable = await encryptBlob(explicitAllowAll, await key());
-    localStorage.setItem(scopedKey, unreadable);
-    const previous = await encryptBlob(denyExceptions, original);
-    localStorage.setItem(slot, previous);
-    await linkPreviewPolicySyncService.hydrate();
-    expect(useLinkPreviewStore.getState().syncStatus).toBe('recovering');
-
-    linkPreviewPolicySyncService.pauseForRotation();
-    active = await key();
-    await linkPreviewPolicySyncService.resumeAfterRotation();
-    const rotated = localStorage.getItem(slot)!;
-    expect(rotated).not.toBe(previous);
-    expect(await decryptBlob(rotated, active)).toEqual(denyExceptions);
-    await expect(decryptBlob(rotated, original)).rejects.toThrow();
-    expect(localStorage.getItem(scopedKey)).toBe(unreadable);
-
-    linkPreviewPolicySyncService.reset();
-    useLinkPreviewStore.getState().reset();
-    await linkPreviewPolicySyncService.hydrate();
-    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
-    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
-    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    await linkPreviewPolicySyncService.retry();
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(3100);
+    await vi.dynamicImportSettled();
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+    expect(policyPuts()).toHaveLength(1);
+    expect(fixture.general()?.version).toBe(5);
+    expect(await fixture.decrypt(fixture.general()!.encrypted_data)).toMatchObject({
+      settings: { theme: 'dark' },
+      layout: { serverBarHeight: 40 },
+    });
+    expect(setAppearance).not.toHaveBeenCalled();
+    expect(setLayout).not.toHaveBeenCalled();
   });
 
-  it('retains the draft and warns when rotation cannot save a new recovery copy', async () => {
-    useOlderServer();
-    Object.assign(window.electron, {
-      connection: { ...originalConnection, preferenceScope: async () => null },
-    });
+  it.each([false, true])(
+    're-encrypts a recovery-only restriction after rotation without granting consent (sync support %s)',
+    async (supported) => {
+      Object.assign(window.electron, {
+        connection: {
+          ...originalConnection,
+          preferenceScope: async () => ({ serviceId: 'service-a', accountKey: 'account-a' }),
+        },
+      });
+      if (!supported) useOlderServer();
+      const key = () =>
+        crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const original = await key();
+      let active = original;
+      vi.spyOn(e2eeService, 'encryptPreferences').mockImplementation((value) =>
+        encryptBlob(value, active)
+      );
+      vi.spyOn(e2eeService, 'decryptPreferences').mockImplementation(<T>(value: string) =>
+        decryptBlob<T>(value, active)
+      );
+      const slot = scopedKey + ':legacy';
+      const unreadable = await encryptBlob(explicitAllowAll, await key());
+      localStorage.setItem(scopedKey, unreadable);
+      const previous = await encryptBlob(denyExceptions, original);
+      localStorage.setItem(slot, previous);
+      await linkPreviewPolicySyncService.hydrate();
+      expect(useLinkPreviewStore.getState().syncStatus).toBe('recovering');
+
+      linkPreviewPolicySyncService.pauseForRotation();
+      active = await key();
+      await linkPreviewPolicySyncService.resumeAfterRotation();
+      const rotated = localStorage.getItem(slot)!;
+      expect(rotated).not.toBe(previous);
+      expect(await decryptBlob(rotated, active)).toEqual(denyExceptions);
+      await expect(decryptBlob(rotated, original)).rejects.toThrow();
+      expect(localStorage.getItem(scopedKey)).toBe(unreadable);
+
+      linkPreviewPolicySyncService.reset();
+      useLinkPreviewStore.getState().reset();
+      await linkPreviewPolicySyncService.hydrate();
+      expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+      expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
+      expect(policyPuts()).toHaveLength(0);
+      if (!supported) expect(fixture.apiFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([false, true])(
+    'retains the draft and warns when rotation cannot save a new recovery copy (sync support %s)',
+    async (supported) => {
+      if (!supported) useOlderServer();
+      Object.assign(window.electron, {
+        connection: { ...originalConnection, preferenceScope: async () => null },
+      });
+      useLinkPreviewStore.getState().setRecoveryDraft(denyExceptions);
+      linkPreviewPolicySyncService.pauseForRotation();
+      await linkPreviewPolicySyncService.resumeAfterRotation();
+      expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+      expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
+      expect(useLinkPreviewStore.getState().localBackupWarning).toBe(true);
+      expect(policyPuts()).toHaveLength(0);
+      if (!supported) expect(fixture.apiFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('prefers an authoritative policy that appears while rotating a recovery draft', async () => {
     useLinkPreviewStore.getState().setRecoveryDraft(denyExceptions);
     linkPreviewPolicySyncService.pauseForRotation();
+    fixture.queuePolicyRead(
+      fixture.response({
+        link_preview_policy: {
+          encrypted_data: await fixture.encode({
+            v: 1,
+            kind: 'link_preview_policy',
+            policy: allowExceptions,
+          }),
+          version: 1,
+          updated_at: '2026-12-14T00:00:00Z',
+        },
+      })
+    );
     await linkPreviewPolicySyncService.resumeAfterRotation();
-    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
-    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
-    expect(useLinkPreviewStore.getState().localBackupWarning).toBe(true);
-    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    expect(useLinkPreviewStore.getState().policy).toEqual(allowExceptions);
+    expect(useLinkPreviewStore.getState().recoveryDraft).toBeNull();
+    expect(policyPuts()).toHaveLength(0);
   });
 
   it('keeps the older server source when a local recovery copy cannot be saved', async () => {

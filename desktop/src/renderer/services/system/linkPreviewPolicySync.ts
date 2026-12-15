@@ -219,7 +219,12 @@ class LinkPreviewPolicySyncService {
         if (!isCurrent()) return;
         // A confirmed-absent server row does not make a local cache
         // authoritative. Keep it only as an explicit recovery choice.
-        if (backup) store.setRecoveryDraft(backup.policy);
+        // A failed rewrap can leave the live draft as the only readable copy.
+        const draft = store.localBackupWarning
+          ? parseRestrictiveLegacyLinkPreviewPolicy(store.recoveryDraft)
+          : null;
+        const recovery = draft ?? backup?.policy;
+        if (recovery) store.setRecoveryDraft(recovery);
         else store.setSyncState(null);
       }
       return;
@@ -322,23 +327,35 @@ class LinkPreviewPolicySyncService {
     // have atomically rotated the row. A queued old-version write is never safe.
     const local = this.localBeforeRotation;
     this.localBeforeRotation = null;
-    const capabilities = useClientConfigStore.getState().serverCapabilities;
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
     else if (useLinkPreviewStore.getState().syncStatus === 'conflict') {
       await this.refreshConflict();
-    } else if (capabilities && capabilities.features.linkPreviewPolicySync !== true) {
-      await this.resumeLocalAfterRotation(local);
-    } else await this.fetchAndApply();
+    } else await this.resumeHydrationAfterRotation(local);
   }
 
-  private async resumeLocalAfterRotation(local: LinkPreviewPolicy | null): Promise<void> {
+  private async resumeHydrationAfterRotation(local: LinkPreviewPolicy | null): Promise<void> {
+    const capabilities = useClientConfigStore.getState().serverCapabilities;
+    const localOnly = capabilities && capabilities.features.linkPreviewPolicySync !== true;
     const store = useLinkPreviewStore.getState();
-    if (local) store.applyLocalOnlyPolicy(local);
-    else if (store.syncStatus === 'recovering' && store.recoveryDraft) {
-      // The live draft is the only readable copy after the key changes.
-      // Rewrap it in the recovery slot without turning it into consent.
+    if (localOnly && local) {
+      store.applyLocalOnlyPolicy(local);
+      return;
+    }
+    if (store.syncStatus === 'recovering' && store.recoveryDraft) {
+      // Rewrap before hydration can clear the only copy readable with the old key.
+      // A supporting server still has the final say, even if a draft exists.
+      const generation = this.generation;
+      const read = this.readSequence;
       await store.refreshRecoveryBackup();
-    } else await this.fetchAndApply();
+      if (
+        localOnly ||
+        generation !== this.generation ||
+        read !== this.readSequence ||
+        store.editSequence !== useLinkPreviewStore.getState().editSequence
+      )
+        return;
+    }
+    await this.fetchAndApply();
   }
 
   reset(): void {
