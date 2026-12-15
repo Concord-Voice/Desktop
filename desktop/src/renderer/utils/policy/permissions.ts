@@ -564,7 +564,6 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         label: 'Manage Server Subscription',
         description:
           'Allow setting up a Mach server boost when the server owner enables role subscription management',
-        dangerous: true,
       },
       {
         key: 'ADMINISTRATOR',
