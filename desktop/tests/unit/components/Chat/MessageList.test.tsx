@@ -1191,6 +1191,15 @@ describe('MessageList', () => {
       rerender(<MessageList messages={[]} currentUserId="user-1" persistenceKey="k" />);
       expect(document.querySelector('.new-message-badge')).toBeNull();
     });
+    it('clears the unread badge on a loading transition while rows are shown', () => {
+      useUnreadStore.getState().setUnreadCount('k', 4);
+      const { rerender } = render(
+        <MessageList messages={rows} currentUserId="user-1" persistenceKey="k" />
+      );
+      expect(document.querySelector('.new-message-badge')).not.toBeNull();
+      rerender(<MessageList messages={rows} isLoading currentUserId="user-1" persistenceKey="k" />);
+      expect(document.querySelector('.new-message-badge')).toBeNull();
+    });
     it('keeps a first-unread landing and its badge when the echo of its own scroll samples a taller viewport', () => {
       useUnreadStore.getState().setUnreadCount('k', 4);
       render(<MessageList messages={rows} currentUserId="user-1" persistenceKey="k" />);
