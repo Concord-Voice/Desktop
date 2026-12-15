@@ -575,6 +575,11 @@ function disableTargetFor(
   return undefined;
 }
 
+function recoveryLabel(isPhoneTier: boolean, method: string): string {
+  if (!isPhoneTier) return 'Recovery only';
+  return method === 'email' ? 'Email recovery only' : 'Phone recovery only';
+}
+
 function disableButtonLabel(target: DisableTarget | undefined): string {
   switch (target) {
     case 'both':
@@ -632,6 +637,51 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   // Sole-MFA protection: if only one real MFA type and Email/SMS is also on,
   // disabling that sole MFA type would leave only Email/SMS (which isn't real MFA).
   const soleRealMFAWithEmailSms = realMFATypeCount === 1 && hasEmailOrSms;
+
+  function tierOptions(tier: MFATier) {
+    const isLocked = tier.locked && !hasRealMFA;
+    const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
+    const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
+    const isActive = isTierActive(
+      tier,
+      hasTotp,
+      hasWebauthn,
+      hasEmailOrSms,
+      hasHardwareKeys,
+      hasPlatformKeys
+    );
+    const cardClass = `mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`;
+    // A phone alone can make the combined tier active. Email remains independently available.
+    const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
+    const canAddEmail = isPhoneTier && !hasEmail;
+    // Keep legacy removal available only after a successful status read
+    // has ruled out a modern phone, or on servers without phone controls.
+    const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
+    const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
+    const canDisableEmailSms = hasEmail || legacySms;
+    const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
+    const recoveryMethods = tier.recoveryOnlyEligible
+      ? activeMethods.filter(
+          (method) =>
+            method === 'email' || (isPhoneTier && phoneEnrolled === true && method === 'sms')
+        )
+      : [];
+    const isRecoveryOnly =
+      recoveryMethods.length > 0 &&
+      recoveryMethods.every((method) => recoveryOnlyMethods.includes(method));
+    return {
+      isActive,
+      isLocked,
+      cardClass,
+      canAddEmail,
+      isPhoneTier,
+      disableTarget,
+      canDisableEmailSms,
+      methods,
+      recoveryMethods,
+      isRecoveryOnly,
+    };
+  }
 
   // The open action; the modal itself owns the rest of its state.
   const [actionModal, setActionModal] = useState<ActionModalState | null>(null);
@@ -810,42 +860,22 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   return (
     <div className="mfa-tier-selector">
       {tiers.map((tier) => {
-        const isLocked = tier.locked && !hasRealMFA;
-        // A phone alone can make the combined tier active. Email remains independently available.
-        const canAddEmail = tier.level === 'last-resort' && !hasEmail && Boolean(phoneMfaSetup);
-        const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
-        const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
-        const isActive = isTierActive(
-          tier,
-          hasTotp,
-          hasWebauthn,
-          hasEmailOrSms,
-          hasHardwareKeys,
-          hasPlatformKeys
-        );
-        const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
-        // Keep legacy removal available only after a successful status read
-        // has ruled out a modern phone, or on servers without phone controls.
-        const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
-        const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
-        const canDisableEmailSms = hasEmail || legacySms;
-        const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
-        const recoveryMethods = tier.recoveryOnlyEligible
-          ? activeMethods.filter(
-              (method) =>
-                method === 'email' || (isPhoneTier && phoneEnrolled === true && method === 'sms')
-            )
-          : [];
-        const isRecoveryOnly =
-          recoveryMethods.length > 0 &&
-          recoveryMethods.every((method) => recoveryOnlyMethods.includes(method));
+        const {
+          isActive,
+          isLocked,
+          cardClass,
+          canAddEmail,
+          isPhoneTier,
+          disableTarget,
+          canDisableEmailSms,
+          methods,
+          recoveryMethods,
+          isRecoveryOnly,
+        } = tierOptions(tier);
         const tierCredentials = getTierCredentials(tier, isActive, webauthnCredentials);
 
         return (
-          <div
-            key={tier.level}
-            className={`mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`}
-          >
+          <div key={tier.level} className={cardClass}>
             <div className="mfa-tier-header">
               <h4 className="mfa-tier-name">
                 {isPhoneTier ? 'Last Resort — Email / Phone' : tier.name}
@@ -983,11 +1013,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 
             {onToggleRecoveryOnly &&
               recoveryMethods.map((method) => {
-                const label = isPhoneTier
-                  ? method === 'email'
-                    ? 'Email recovery only'
-                    : 'Phone recovery only'
-                  : 'Recovery only';
+                const label = recoveryLabel(isPhoneTier, method);
                 return (
                   <div className="mfa-toggle-row" key={method}>
                     <div className="mfa-toggle-text">

@@ -5,6 +5,24 @@ import PhoneIcon from './icons/PhoneIcon';
 /** MFA method categories in priority order (highest security first) */
 export type MFAMethodCategory = 'webauthn' | 'totp' | 'phone' | 'email-sms' | 'backup';
 
+const METHOD_SUBTITLES = {
+  totp: 'Enter the 6-digit code from your authenticator app',
+  backup: 'Enter one of your backup codes',
+  webauthn: 'Use your security key or biometrics',
+  'email-sms': 'Enter the verification code sent to you',
+} as const;
+
+export function mfaMethodSubtitle(
+  mode: MFAMethodCategory | 'method-select',
+  unavailable: boolean,
+  phonePrompt: string
+): string {
+  if (unavailable) return 'No verification method is available';
+  if (mode === 'method-select') return 'Select a verification method';
+  if (mode === 'phone') return phonePrompt;
+  return METHOD_SUBTITLES[mode];
+}
+
 interface MethodOption {
   category: MFAMethodCategory;
   label: string;

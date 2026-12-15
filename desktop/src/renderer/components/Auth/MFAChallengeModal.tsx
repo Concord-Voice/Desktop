@@ -6,7 +6,10 @@ import { useModalStack } from '../ui/ModalContext';
 // the modals under it go inert and their Escape and Tab handlers stand down.
 import { TOP_LAYER_DEPTH } from '../../hooks/ui/useTopLayerDialog';
 import { ensureMachineId, safeJson } from '../../services/system/apiClient';
-import { runtimeServerSelectionIsCurrent } from '../../services/system/runtimeServerBase';
+import {
+  runtimeServerSelectionIsCurrent,
+  type RuntimeServerSelection,
+} from '../../services/system/runtimeServerBase';
 import { challengeIssuerFor } from '../../services/system/challengeIssuer';
 import {
   completeSSOMFA,
@@ -17,6 +20,7 @@ import TOTPInput from './TOTPInput';
 import BackupCodeInput from './BackupCodeInput';
 import WebAuthnPrompt from './WebAuthnPrompt';
 import MFAMethodPicker, {
+  mfaMethodSubtitle,
   getDefaultMethod,
   getAvailableCategories,
   MFAMethodCategory,
@@ -192,6 +196,52 @@ const WebAuthnPanel: React.FC<{
   );
 };
 
+function initialChallengeMode(
+  mixed: boolean,
+  first: MFAMethodCategory | undefined,
+  fallback: MFAMethodCategory
+): MFAMethodCategory | 'method-select' {
+  if (!mixed) return fallback;
+  return first === 'totp' || first === 'webauthn' ? first : 'method-select';
+}
+
+function checkProofOrigin(
+  selection: RuntimeServerSelection,
+  res: Response,
+  data: MFAVerifyResponse
+): void {
+  if (!runtimeServerSelectionIsCurrent(selection)) {
+    // An answer accepted after the move is not acted on, so any session
+    // it issued is revoked at the server that issued it. This branch's
+    // only purpose today (suspicious_refresh) returns no tokens, so this
+    // is defence in depth. Not awaited: revokeAbortedSession has no
+    // timeout, and Cancel stays disabled while the proof is loading.
+    if (res.ok) {
+      void revokeMalformedLoginSession(data, selection.apiBase, responseIssuedSessionID(res));
+    }
+    throw new ChallengeOriginChangedError();
+  }
+}
+
+function continueRecovery(
+  token: string,
+  data: unknown,
+  options: PublicKeyCredentialRequestOptions | null,
+  capability: PhoneMfaCapability | null | undefined,
+  setError: (message: string) => void
+): void {
+  if (!isLiveChallenge(token)) return;
+  const continuation =
+    capability?.recoverySupported === true ? recoveryContinuation(data, options, capability) : null;
+  if (!continuation) {
+    setError('Recovery verification is incomplete. Cancel and start again.');
+    return;
+  }
+  useMFAChallengeStore
+    .getState()
+    .continueRecoveryChallenge(continuation.methods, continuation.phoneMfa, token);
+}
+
 const MFAChallengeModal: React.FC = () => {
   const challengeToken = useMFAChallengeStore((s) => s.challengeToken);
   const methods = useMFAChallengeStore((s) => s.methods);
@@ -239,11 +289,7 @@ const MFAChallengeModal: React.FC = () => {
     methods.includes('sms') &&
     !recoveryOnlyMethods.includes('sms') &&
     available.includes('email-sms');
-  const initialMode = mixed
-    ? available[0] === 'totp' || available[0] === 'webauthn'
-      ? available[0]
-      : 'method-select'
-    : defaultMethod;
+  const initialMode = initialChallengeMode(Boolean(mixed), available[0], defaultMethod);
   const [chosenMode, setChosenMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
   const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
   const mode =
@@ -354,34 +400,9 @@ const MFAChallengeModal: React.FC = () => {
         });
 
         const data = await safeJson<MFAVerifyResponse & { error?: string }>(res);
-        if (!runtimeServerSelectionIsCurrent(selection)) {
-          // An answer accepted after the move is not acted on, so any session
-          // it issued is revoked at the server that issued it. This branch's
-          // only purpose today (suspicious_refresh) returns no tokens, so this
-          // is defence in depth. Not awaited: revokeAbortedSession has no
-          // timeout, and Cancel stays disabled while the proof is loading.
-          if (res.ok) {
-            void revokeMalformedLoginSession(data, selection.apiBase, responseIssuedSessionID(res));
-          }
-          throw new ChallengeOriginChangedError();
-        }
+        checkProofOrigin(selection, res, data);
         if (res.ok && purpose === 'recovery' && isPartialRecoveryResponse(data)) {
-          if (!isCurrent()) return;
-          const continuation =
-            includeRemainingMethods && phoneCapability
-              ? recoveryContinuation(data, webauthnOptions, phoneCapability)
-              : null;
-          if (continuation) {
-            useMFAChallengeStore
-              .getState()
-              .continueRecoveryChallenge(
-                continuation.methods,
-                continuation.phoneMfa,
-                challengeToken
-              );
-            return;
-          }
-          setError('Recovery verification is incomplete. Cancel and start again.');
+          continueRecovery(challengeToken, data, webauthnOptions, phoneCapability, setError);
           return;
         }
         if (res.ok) {
@@ -557,14 +578,11 @@ const MFAChallengeModal: React.FC = () => {
     setError('');
   };
 
-  let subtitle: string;
-  if (unavailable) subtitle = 'No verification method is available';
-  else if (mode === 'totp') subtitle = 'Enter the 6-digit code from your authenticator app';
-  else if (mode === 'backup') subtitle = 'Enter one of your backup codes';
-  else if (mode === 'webauthn') subtitle = 'Use your security key or biometrics';
-  else if (mode === 'email-sms') subtitle = 'Enter the verification code sent to you';
-  else if (mode === 'phone') subtitle = 'Choose how to receive your phone verification code';
-  else subtitle = 'Select a verification method';
+  const subtitle = mfaMethodSubtitle(
+    mode,
+    unavailable,
+    'Choose how to receive your phone verification code'
+  );
 
   // No portal: #root goes inert while a ui/Modal is open, but a showModal()
   // dialog escapes an inert ancestor (measured, Chromium 152).

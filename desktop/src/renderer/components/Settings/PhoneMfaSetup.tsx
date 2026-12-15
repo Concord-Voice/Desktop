@@ -57,6 +57,15 @@ function codeIsComplete(code: string): boolean {
   return code.length >= 4 && code.length <= 10;
 }
 
+function enrollmentCodesReady(
+  operation: PhoneMfaOperation,
+  phoneCode: string,
+  emailCode: string
+): boolean {
+  if (operation.emailDeliveryUnconfirmed || !codeIsComplete(phoneCode)) return false;
+  return !operation.requiresEmailCode || codeIsComplete(emailCode);
+}
+
 /**
  * Owns authenticated phone enrollment state. The capability is the sole gate:
  * an old, disabled, or malformed server never mounts this component, and an
@@ -118,14 +127,14 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) return;
       setStatus(next);
       onEnrollmentStatus?.(next.enabled);
-    } catch (caught) {
+    } catch (error_) {
       if (
-        isAbortError(caught) ||
+        isAbortError(error_) ||
         generation !== generationRef.current ||
         !apiRequestContextIsCurrent(context)
       )
         return;
-      setError(stableError(caught, 'We could not load phone verification status.'));
+      setError(stableError(error_, 'We could not load phone verification status.'));
     } finally {
       if (generation === generationRef.current) setStatusLoading(false);
     }
@@ -197,17 +206,17 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
         );
       }
       return { kind: 'success' };
-    } catch (caught) {
+    } catch (error_) {
       if (
-        isAbortError(caught) ||
+        isAbortError(error_) ||
         generation !== generationRef.current ||
         !apiRequestContextIsCurrent(context)
       ) {
         return { kind: 'aborted' };
       }
-      setError(stableError(caught, 'Phone verification could not be started.'));
-      return caught instanceof PhoneMfaRequestError
-        ? { kind: 'refusal', refusal: caught.stepUpRefusal }
+      setError(stableError(error_, 'Phone verification could not be started.'));
+      return error_ instanceof PhoneMfaRequestError
+        ? { kind: 'refusal', refusal: error_.stepUpRefusal }
         : { kind: 'answered' };
     }
   };
@@ -225,17 +234,17 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       onChanged();
       void loadStatus();
       return { kind: 'success' };
-    } catch (caught) {
+    } catch (error_) {
       if (
-        isAbortError(caught) ||
+        isAbortError(error_) ||
         generation !== generationRef.current ||
         !apiRequestContextIsCurrent(context)
       ) {
         return { kind: 'aborted' };
       }
-      setError(stableError(caught, 'Phone verification could not be removed.'));
-      return caught instanceof PhoneMfaRequestError
-        ? { kind: 'refusal', refusal: caught.stepUpRefusal }
+      setError(stableError(error_, 'Phone verification could not be removed.'));
+      return error_ instanceof PhoneMfaRequestError
+        ? { kind: 'refusal', refusal: error_.stepUpRefusal }
         : { kind: 'answered' };
     }
   };
@@ -248,9 +257,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       !operation ||
       requesting ||
       Date.now() >= operation.expiresAt ||
-      operation.emailDeliveryUnconfirmed ||
-      !codeIsComplete(phoneCode) ||
-      (operation.requiresEmailCode && !codeIsComplete(emailCode))
+      !enrollmentCodesReady(operation, phoneCode, emailCode)
     )
       return;
     const generation = ++generationRef.current;
@@ -272,15 +279,15 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       resetEnrollment();
       onChanged();
       void loadStatus();
-    } catch (caught) {
+    } catch (error_) {
       if (
-        !isAbortError(caught) &&
+        !isAbortError(error_) &&
         generation === generationRef.current &&
         apiRequestContextIsCurrent(context)
       ) {
-        setError(stableError(caught, 'Phone verification could not be completed.'));
-        if (caught instanceof PhoneMfaRequestError && caught.status === 429) {
-          const deadline = caught.retryAt ?? operation.expiresAt;
+        setError(stableError(error_, 'Phone verification could not be completed.'));
+        if (error_ instanceof PhoneMfaRequestError && error_.status === 429) {
+          const deadline = error_.retryAt ?? operation.expiresAt;
           setVerifyBlockedUntil((current) => Math.max(current, deadline));
           setError('Too many checks. Wait before verifying again.');
         }
@@ -288,6 +295,17 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
     } finally {
       if (generation === generationRef.current) setRequesting(false);
     }
+  };
+
+  const handleRetryError = (error_: unknown, expiresAt: number) => {
+    if (error_ instanceof PhoneMfaRequestError && error_.status === 429) {
+      const deadline = error_.retryAt ?? expiresAt;
+      setRetryBlockedUntil((current) => Math.max(current, deadline));
+      setError('Please wait before requesting another code.');
+      setStage('verify');
+      return;
+    }
+    setError(stableError(error_, 'Phone verification could not be retried.'));
   };
 
   const retry = async (): Promise<void> => {
@@ -322,19 +340,13 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
           'We could not confirm email-code delivery. Retry this enrollment to send a fresh email code.'
         );
       }
-    } catch (caught) {
+    } catch (error_) {
       if (
-        !isAbortError(caught) &&
+        !isAbortError(error_) &&
         generation === generationRef.current &&
         apiRequestContextIsCurrent(context)
       ) {
-        setError(stableError(caught, 'Phone verification could not be retried.'));
-        if (caught instanceof PhoneMfaRequestError && caught.status === 429) {
-          const deadline = caught.retryAt ?? operation.expiresAt;
-          setRetryBlockedUntil((current) => Math.max(current, deadline));
-          setError('Please wait before requesting another code.');
-          setStage('verify');
-        }
+        handleRetryError(error_, operation.expiresAt);
       }
     } finally {
       if (generation === generationRef.current) setRequesting(false);
@@ -663,9 +675,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
             requesting ||
             expired ||
             !canVerify ||
-            operation.emailDeliveryUnconfirmed ||
-            !codeIsComplete(phoneCode) ||
-            (operation.requiresEmailCode && !codeIsComplete(emailCode))
+            !enrollmentCodesReady(operation, phoneCode, emailCode)
           }
           onClick={() => void verify()}
         >
@@ -679,7 +689,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   );
 };
 
-export default function PhoneMfaSetup(props: PhoneMfaSetupProps) {
+export default function PhoneMfaSetup(props: Readonly<PhoneMfaSetupProps>) {
   const authGeneration = useAuthStore((state) => state.authGeneration);
   const capabilityKey = JSON.stringify(props.capability);
   return (

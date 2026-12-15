@@ -37,6 +37,7 @@ import TOTPInput from './TOTPInput';
 import BackupCodeInput from './BackupCodeInput';
 import WebAuthnPrompt from './WebAuthnPrompt';
 import MFAMethodPicker, {
+  mfaMethodSubtitle,
   getDefaultMethod,
   getAvailableCategories,
   MFAMethodCategory,
@@ -1416,14 +1417,11 @@ const Login: React.FC<LoginProps> = ({
     }
   };
 
-  let mfaSubtitle: string;
-  if (activeMfaMode === 'totp') mfaSubtitle = 'Enter the 6-digit code from your authenticator app';
-  else if (activeMfaMode === 'backup') mfaSubtitle = 'Enter one of your backup codes';
-  else if (activeMfaMode === 'webauthn') mfaSubtitle = 'Use your security key or biometrics';
-  else if (activeMfaMode === 'email-sms') mfaSubtitle = 'Enter the verification code sent to you';
-  else if (activeMfaMode === 'phone') mfaSubtitle = 'Choose how to receive a verification code';
-  else if (available.length === 0) mfaSubtitle = 'No verification method is available';
-  else mfaSubtitle = 'Select a verification method';
+  const mfaSubtitle = mfaMethodSubtitle(
+    activeMfaMode,
+    available.length === 0,
+    'Choose how to receive a verification code'
+  );
 
   // Rendered on both pages: a key unwrap that fails after an MFA challenge
   // prompts from the two-factor page, which would otherwise never show it.

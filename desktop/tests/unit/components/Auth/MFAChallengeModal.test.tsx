@@ -190,6 +190,7 @@ vi.mock('@/renderer/components/Auth/MFAMethodPicker', async () => {
 
   return {
     default: component,
+    mfaMethodSubtitle: actual.mfaMethodSubtitle,
     getDefaultMethod: actual.getDefaultMethod,
     getAvailableCategories: actual.getAvailableCategories,
   };
