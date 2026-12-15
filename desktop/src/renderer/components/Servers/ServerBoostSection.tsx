@@ -17,6 +17,7 @@ import {
   type ServerBoostPlan,
   type ServerPlanEntry,
   type ServerPlansResponse,
+  type ServerSubscriptionStatus,
 } from '../../services/system/serverBillingApi';
 import { updateServer } from '../../services/system/serverUpdateApi';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -48,6 +49,14 @@ const TIER_HIGHLIGHTS: Record<ServerBoostPlan, string[]> = {
 
 function formatPriceCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
+}
+
+function formatPeriodEndHint(sub: ServerSubscriptionStatus): string {
+  if (!sub.current_period_end) {
+    return '';
+  }
+  const verb = sub.cancel_at_period_end ? 'Ends' : 'Renews';
+  return ` · ${verb} ${new Date(sub.current_period_end).toLocaleDateString()}`;
 }
 
 const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner }) => {
@@ -231,11 +240,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   </span>
                   <span className="settings-row-hint">
                     Status: {sub.status}
-                    {sub.current_period_end
-                      ? ` · ${sub.cancel_at_period_end ? 'Ends' : 'Renews'} ${new Date(
-                          sub.current_period_end
-                        ).toLocaleDateString()}`
-                      : ''}
+                    {formatPeriodEndHint(sub)}
                     {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
                   </span>
                 </div>
@@ -301,7 +306,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
               )}
               <div className="settings-row">
                 <span className="settings-row-label">Choose a Mach Tier</span>
-                <div className="server-settings-actions" role="group" aria-label="Billing interval">
+                <fieldset className="server-settings-actions" aria-label="Billing interval">
                   <button
                     type="button"
                     className={
@@ -320,7 +325,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   >
                     Yearly
                   </button>
-                </div>
+                </fieldset>
               </div>
 
               {filteredPlans.map((p) => {

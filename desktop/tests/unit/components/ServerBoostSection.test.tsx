@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ServerBoostSection from '@/renderer/components/Servers/ServerBoostSection';
 import * as serverBillingApi from '@/renderer/services/system/serverBillingApi';
+import * as serverUpdateApi from '@/renderer/services/system/serverUpdateApi';
 import type { Server } from '@/renderer/types/server';
 
 const baseServer: Server = {
@@ -206,5 +207,238 @@ describe('ServerBoostSection', () => {
       screen.getByText('Billing launcher unavailable in this shell version.')
     ).toBeInTheDocument();
     expect(screen.getByText('Boost Mach 1')).toBeDisabled();
+  });
+
+  it('shows load error banner and handles interval toggle', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockRejectedValueOnce(
+      new Error('Network down')
+    );
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Network down');
+    });
+
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValueOnce({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValueOnce({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+        { plan: 'mach1', interval: 'year', currency: 'usd', unit_amount: 5489, trial_days: 30 },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => {
+      expect(screen.getByText(/\$4\.99\/month/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Yearly'));
+    expect(screen.getByText(/\$54\.89\/year/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Monthly'));
+    expect(screen.getByText(/\$4\.99\/month/)).toBeInTheDocument();
+  });
+
+  it('handles delegation toggle ok, stepUp, error, and thrown branches', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: null,
+    });
+
+    const updateSpy = vi
+      .spyOn(serverUpdateApi, 'updateServer')
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        server: { ...baseServer, allow_role_subscription_management: true },
+      })
+      .mockResolvedValueOnce({ kind: 'stepUp', methods: ['totp'] })
+      .mockResolvedValueOnce({ kind: 'error', message: 'Forbidden toggle', status: 403 })
+      .mockRejectedValueOnce(new Error('Update crashed'));
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+    });
+
+    const toggle = screen.getByRole('checkbox');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Step-up MFA verification is required in General settings to change this toggle.'
+      );
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Forbidden toggle');
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Update crashed');
+    });
+  });
+
+  it('handles checkout load_failed, busy, mfaRequired, and generic error', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+    vi.spyOn(serverBillingApi, 'createServerCheckoutSession')
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_fail' })
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_busy' })
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true)
+      )
+      .mockRejectedValueOnce(new Error('Checkout failed'));
+
+    const openBilling = vi
+      .fn()
+      .mockResolvedValueOnce({ result: 'load_failed' })
+      .mockResolvedValueOnce({ result: 'busy' });
+    globalThis.electron = { ...originalElectron, openBilling } as typeof globalThis.electron;
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => expect(screen.getByText('Boost Mach 1')).toBeEnabled());
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Could not open the billing checkout window. Nothing was charged.'
+      );
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('A billing window is already open.');
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'MFA verification is required for server billing changes.'
+      );
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Checkout failed');
+    });
+  });
+
+  it('handles portal and cancel flows including Keep Boost and errors', async () => {
+    const activeSub: serverBillingApi.ServerSubscriptionStatus = {
+      tier: 'mach2',
+      status: 'active',
+      source: 'stripe',
+      current_period_end: '2027-01-01T00:00:00Z',
+      cancel_at_period_end: false,
+      is_payer: true,
+      can_open_portal: true,
+      can_cancel_at_period_end: true,
+    };
+    const fetchStatus = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: activeSub,
+    });
+    vi.spyOn(serverBillingApi, 'createServerPortalSession')
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/1' })
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/2' })
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/3' })
+      .mockRejectedValueOnce(new Error('Portal failed'));
+
+    const openBilling = vi
+      .fn()
+      .mockResolvedValueOnce({ result: 'returned' })
+      .mockResolvedValueOnce({ result: 'load_failed' })
+      .mockResolvedValueOnce({ result: 'busy' });
+    globalThis.electron = { ...originalElectron, openBilling } as typeof globalThis.electron;
+
+    render(<ServerBoostSection server={baseServer} isOwner={false} />);
+    await waitFor(() => expect(screen.getByText('Manage Billing')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => expect(fetchStatus).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Could not open the billing portal window.'
+      );
+    });
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('A billing window is already open.');
+    });
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Portal failed');
+    });
+
+    // Cancel confirmation -> Keep Boost -> Confirm Cancel errors & success.
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    expect(screen.getByText('Confirm Cancel')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Keep Boost'));
+    expect(screen.queryByText('Confirm Cancel')).not.toBeInTheDocument();
+
+    const cancelSpy = vi
+      .spyOn(serverBillingApi, 'cancelServerSubscription')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true)
+      )
+      .mockRejectedValueOnce(new Error('Cancel failed'))
+      .mockResolvedValueOnce({
+        ...activeSub,
+        cancel_at_period_end: true,
+        can_cancel_at_period_end: false,
+      });
+
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'MFA verification is required to cancel the server subscription.'
+      );
+    });
+
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Cancel failed');
+    });
+
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(3);
+      expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
+    });
   });
 });
