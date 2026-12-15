@@ -7,6 +7,7 @@
 // under the legacy names during migration.
 
 import type { CredentialOwner } from '../main/ipcContract';
+import type { PhoneMfaOffer } from './phoneMfaOffer';
 
 export type SSOSignInErrorCode =
   | 'sso_initiate_failed'
@@ -41,6 +42,8 @@ export type SSOSignInResult =
       webauthnOptions?: unknown;
       /** The server's advisory `default_method`: the factor used most recently. */
       defaultMethod?: string;
+      /** Parsed account-specific phone routes and mask; absent when the optional wire field is invalid. */
+      phoneMfa?: PhoneMfaOffer;
       // #2424: the SSO CredentialOwner reserved at sign-in is preserved across the
       // MFA challenge and returned as opaque challenge context. The renderer must
       // pass it back to sso:completeMFA so main can conditionally store the MFA
@@ -108,6 +111,8 @@ export type SSOCompletionResult =
       recoveryOnlyMethods?: string[];
       webauthnOptions?: unknown;
       defaultMethod?: string;
+      /** Parsed account-specific phone routes and mask; absent when the optional wire field is invalid. */
+      phoneMfa?: PhoneMfaOffer;
       credentialOwner: CredentialOwner;
     }
   | {

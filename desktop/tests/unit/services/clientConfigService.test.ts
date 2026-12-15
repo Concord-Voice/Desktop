@@ -1,5 +1,9 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { useClientConfigStore, usePurgeKeepsPinned } from '@/renderer/stores/ui/clientConfigStore';
+import {
+  useClientConfigStore,
+  usePhoneMfa,
+  usePurgeKeepsPinned,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { renderHook } from '@testing-library/react';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -1576,5 +1580,68 @@ describe('captured renderer discovery channel', () => {
     await clientConfigService.fetch();
     expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
     expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('phone MFA capability — THROUGH THE PARSER (#390)', () => {
+  const withPhoneMfa = (phoneMfa: unknown): unknown => ({
+    server: { name: 'Concord Voice', version: 'test', instanceType: 'saas' },
+    auth: { emailVerificationRequired: true, oauthProviders: ['google'], phoneMfa },
+    features: { voiceTiersSupported: true, chunkedAttachmentUpload: true },
+    policyVersion: 'test',
+  });
+  const valid = {
+    enabled: true,
+    routes: ['whatsapp', 'text', 'unknown-route'],
+    consentVersion: '2026-12-14',
+    consentRetentionDays: 30,
+    termsUrl: 'https://operator.example/terms',
+    privacyUrl: 'https://operator.example/privacy',
+    recoverySupported: true,
+  };
+
+  it('preserves a valid capability through an actual service refresh for subscribed consumers', async () => {
+    mockApiFetch.mockResolvedValueOnce(jsonResponse(withPhoneMfa(valid)));
+
+    await clientConfigService.refreshServerCapabilities();
+
+    expect(renderHook(() => usePhoneMfa()).result.current).toEqual({
+      ...valid,
+      routes: ['whatsapp', 'text'],
+    });
+  });
+
+  it.each([
+    ['disabled', { ...valid, enabled: false }],
+    [
+      'credential-bearing disclosure URL',
+      { ...valid, privacyUrl: 'https://user:pass@operator.example/privacy' },
+    ],
+    ['fragment disclosure URL', { ...valid, termsUrl: 'https://operator.example/terms#hidden' }],
+    ['unknown-only route list', { ...valid, routes: ['pager'] }],
+    ['out-of-range retention', { ...valid, consentRetentionDays: 3651 }],
+  ])(
+    'does not expose phone MFA for %s payloads, while OAuth remains available',
+    async (_label, phoneMfa) => {
+      mockApiFetch.mockResolvedValueOnce(jsonResponse(withPhoneMfa(phoneMfa)));
+
+      await clientConfigService.refreshServerCapabilities();
+
+      expect(renderHook(() => usePhoneMfa()).result.current).toBeUndefined();
+      expect(useClientConfigStore.getState().serverCapabilities?.auth.oauthProviders).toEqual([
+        'google',
+      ]);
+    }
+  );
+
+  it('clears phone eligibility after a failed refresh rather than retaining a previous server answer', async () => {
+    mockApiFetch.mockResolvedValueOnce(jsonResponse(withPhoneMfa(valid)));
+    await clientConfigService.refreshServerCapabilities();
+    expect(renderHook(() => usePhoneMfa()).result.current).toBeDefined();
+
+    mockApiFetch.mockRejectedValueOnce(new Error('offline'));
+    await clientConfigService.refreshServerCapabilities();
+
+    expect(renderHook(() => usePhoneMfa()).result.current).toBeUndefined();
   });
 });

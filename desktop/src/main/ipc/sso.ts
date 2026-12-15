@@ -98,6 +98,7 @@ import { isTier2DialApproved, isValidatedSelfHostedApiBase } from '../selfHosted
 import { startLoopback, type LoopbackHandle } from '../ssoLoopback';
 
 import type { MainSSOSignInResult } from '../oauth/ssoFlowShared';
+import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 import type { CredentialOwner } from '../ipcContract';
 import type {
   SSOCompleteLinkPayload,
@@ -365,6 +366,7 @@ function parseLinkChallenge(
     value.session_id !== undefined
   )
     return null;
+  const phoneMfa = parsePhoneMfaOffer(value.phone_mfa);
   return {
     kind: 'mfa_challenge',
     mfaChallengeToken: value.mfa_challenge_token,
@@ -374,6 +376,7 @@ function parseLinkChallenge(
       : {}),
     ...(value.webauthn_options !== undefined ? { webauthnOptions: value.webauthn_options } : {}),
     ...(value.default_method !== undefined ? { defaultMethod: value.default_method } : {}),
+    ...(phoneMfa ? { phoneMfa } : {}),
   };
 }
 

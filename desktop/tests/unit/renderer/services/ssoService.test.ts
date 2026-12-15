@@ -134,6 +134,34 @@ describe('startSSOFlow', () => {
       });
     });
 
+    it('keeps the parsed phone offer and credential owner on an ordinary SSO challenge', async () => {
+      electron.sso.googleSignIn.mockResolvedValueOnce({
+        kind: 'mfa_challenge',
+        mfaChallengeToken: 'mfa-g-phone',
+        methods: ['sms'],
+        defaultMethod: 'sms',
+        phoneMfa: {
+          masked_destination: '+*******0123',
+          routes: ['whatsapp', 'text'],
+        },
+        credentialOwner: 42,
+      });
+
+      await expect(startSSOFlow('google', API_BASE)).resolves.toEqual({
+        kind: 'mfa_required',
+        mfaChallengeToken: 'mfa-g-phone',
+        methods: ['sms'],
+        recoveryOnlyMethods: undefined,
+        webauthnOptions: undefined,
+        defaultMethod: 'sms',
+        phoneMfa: {
+          masked_destination: '+*******0123',
+          routes: ['whatsapp', 'text'],
+        },
+        credentialOwner: 42,
+      });
+    });
+
     it('maps sso_token/new_user → register_required', async () => {
       electron.sso.googleSignIn.mockResolvedValueOnce({
         kind: 'sso_token',
@@ -354,6 +382,38 @@ describe('completeSSOLink', () => {
       credentialOwner: 44,
     });
     expect(result).not.toHaveProperty('refreshToken');
+  });
+
+  it('keeps the parsed phone offer and owner on a password-confirmed link challenge', async () => {
+    electron.sso.completeLink.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'link-mfa-phone',
+      methods: ['sms'],
+      phoneMfa: {
+        masked_destination: '+*******0123',
+        routes: ['text'],
+      },
+      credentialOwner: 44,
+    });
+
+    await expect(
+      completeSSOLink(
+        { provider: 'google', ssoToken: 'link-tok', password: 'CorrectPW!' }, // pragma: allowlist secret
+        { apiBase: API_BASE, epoch: 0 }
+      )
+    ).resolves.toEqual({
+      kind: 'mfa_required',
+      mfaChallengeToken: 'link-mfa-phone',
+      methods: ['sms'],
+      recoveryOnlyMethods: undefined,
+      webauthnOptions: undefined,
+      defaultMethod: undefined,
+      phoneMfa: {
+        masked_destination: '+*******0123',
+        routes: ['text'],
+      },
+      credentialOwner: 44,
+    });
   });
 
   it('returns only the main-custodied credential reference', async () => {

@@ -520,6 +520,43 @@ describe('useSSOFlow', () => {
     expect(Array.from(new Uint8Array(options?.challenge as ArrayBuffer))).toEqual([1, 2, 3]);
   });
 
+  it('mfa_required: passes a phone offer with defaultMethod without losing the SSO provider or owner', async () => {
+    const offer = {
+      masked_destination: '+*******0123',
+      routes: ['text'] as const,
+    };
+    mockedStartSSOFlow.mockResolvedValueOnce({
+      kind: 'mfa_required',
+      mfaChallengeToken: 'mfa-chal-phone',
+      methods: ['sms'],
+      defaultMethod: 'sms',
+      phoneMfa: offer,
+      credentialOwner: 72,
+    });
+    const showChallenge = vi
+      .spyOn(useMFAChallengeStore.getState(), 'showChallenge')
+      .mockResolvedValue({ verified: false });
+
+    try {
+      const { result } = renderHook(() => useSSOFlow());
+      await act(async () => {
+        await result.current.begin('google');
+      });
+
+      expect(showChallenge).toHaveBeenCalledWith(
+        'mfa-chal-phone',
+        ['sms'],
+        'sso_login',
+        undefined,
+        { provider: 'google', credentialOwner: 72 },
+        null,
+        { defaultMethod: 'sms', phoneMfa: offer }
+      );
+    } finally {
+      showChallenge.mockRestore();
+    }
+  });
+
   it('mfa_required: malformed WebAuthn options still open the challenge, without a security key', async () => {
     mockedStartSSOFlow.mockResolvedValueOnce({
       kind: 'mfa_required',

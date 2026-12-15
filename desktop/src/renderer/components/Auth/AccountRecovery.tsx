@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { useMFAChallengeStore } from '../../stores/auth/mfaChallengeStore';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
+import { usePhoneMfa } from '../../stores/ui/clientConfigStore';
+import { eligiblePhoneOffer } from './PhoneChallenge';
 import {
   unwrapWithRecoveryKey,
   generateRegistrationKeys,
@@ -60,11 +62,13 @@ const RecoveryResponseSchema = z
 const RecoveryChallengeSchema = z.object({
   mfa_required: z.literal(true),
   mfa_challenge_token: z.string().min(1),
-  methods: z.array(z.enum(['totp', 'webauthn'])).min(1),
+  methods: z.array(z.enum(['totp', 'webauthn', 'sms'])).min(1),
   webauthn_options: z.unknown().optional(),
+  phone_mfa: z.unknown().optional(),
 });
 
 const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete }) => {
+  const phoneMfa = usePhoneMfa();
   const [step, setStep] = useState<RecoveryStep>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -202,9 +206,18 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     selection: ReturnType<typeof captureRuntimeServerSelection>,
     assertCurrent: () => void
   ) => {
-    const { mfa_challenge_token: token, methods, webauthn_options: options } = challenge;
+    const {
+      mfa_challenge_token: token,
+      methods,
+      webauthn_options: options,
+      phone_mfa: rawPhoneOffer,
+    } = challenge;
     const webauthn = webauthnOptionsOrNull(options, selection.apiBase);
-    const offered = methodsForOptions(methods, webauthn);
+    const phoneOffer = eligiblePhoneOffer(rawPhoneOffer, methods, phoneMfa, true);
+    const offered = methodsForOptions(
+      phoneOffer ? methods : methods.filter((method) => method !== 'sms'),
+      webauthn
+    );
     if (offered.length === 0 || (offered.includes('webauthn') && !webauthn)) {
       setCode('');
       setStep('email');
@@ -212,9 +225,12 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     }
     recordChallengeIssuer(token, selection);
     recoveryChallengeRef.current = token;
-    const result = await useMFAChallengeStore
-      .getState()
-      .showChallenge(token, offered, 'recovery', [], undefined, webauthn);
+    const store = useMFAChallengeStore.getState();
+    const result = phoneOffer
+      ? await store.showChallenge(token, offered, 'recovery', [], undefined, webauthn, {
+          phoneMfa: phoneOffer,
+        })
+      : await store.showChallenge(token, offered, 'recovery', [], undefined, webauthn);
     recoveryChallengeRef.current = null;
     assertCurrent();
     return result;

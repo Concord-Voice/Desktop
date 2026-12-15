@@ -468,7 +468,7 @@ describe('apiClient', () => {
         ['recovery'],
         undefined,
         expect.objectContaining({ rpId: 'localhost' }),
-        'totp'
+        { defaultMethod: 'totp' }
       );
       const options = showChallengeSpy.mock.calls[0][5];
       expect(Array.from(new Uint8Array(options?.challenge as ArrayBuffer))).toEqual([1, 2, 3]);
@@ -506,7 +506,7 @@ describe('apiClient', () => {
         [],
         undefined,
         null,
-        undefined
+        { defaultMethod: undefined }
       );
 
       showChallengeSpy.mockRestore();
@@ -537,7 +537,7 @@ describe('apiClient', () => {
         [],
         undefined,
         null,
-        undefined
+        { defaultMethod: undefined }
       );
       showChallengeSpy.mockRestore();
     });
@@ -564,7 +564,7 @@ describe('apiClient', () => {
         [],
         undefined,
         null,
-        undefined
+        { defaultMethod: undefined }
       );
       showChallengeSpy.mockRestore();
     });

@@ -10,6 +10,7 @@ import {
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { deferred } from '../../../helpers/deferred';
 import Login from '@/renderer/components/Auth/Login';
 import { __resetSignInEmailCodeForTests } from '@/renderer/components/Auth/signInEmailCode';
@@ -54,6 +55,7 @@ const props = {
 interface Challenge {
   token: string;
   methods: string[];
+  phone_mfa?: unknown;
 }
 
 interface SendRecord {
@@ -90,6 +92,7 @@ function serveChallenges(challenges: Challenge[]) {
         mfa_challenge_token: challenge.token,
         methods: challenge.methods,
         recovery_only_methods: [],
+        ...(challenge.phone_mfa === undefined ? {} : { phone_mfa: challenge.phone_mfa }),
       });
     })
   );
@@ -166,16 +169,121 @@ describe('Login two-factor step requests the sign-in email code', () => {
     expect(sends, 'the same challenge is never sent twice').toHaveLength(1);
   });
 
-  it('never sends for an sms-only challenge', async () => {
-    serveChallenges([{ token: 'tok-sms-1', methods: ['sms'] }]);
+  it('does not imply email for an SMS-only challenge without a phone offer', async () => {
+    serveChallenges([{ token: 'tok-sms-unoffered', methods: ['sms'] }]);
     const sends = recordSends();
     const user = userEvent.setup();
     renderLogin();
     await signIn(user);
 
-    expect(screen.getByText('Enter the verification code sent to you')).toBeInTheDocument();
+    expect(screen.queryByText('Enter the verification code sent to you')).toBeNull();
+    expect(
+      screen.getByText('No available verification method. Start sign-in again.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '← Back to login' })).toBeEnabled();
     await settle();
     expect(sends).toHaveLength(0);
+  });
+
+  it('shows a restart path when phone becomes unavailable during a phone-only challenge', async () => {
+    enableText();
+    serveChallenges([
+      {
+        token: 'tok-phone-disabled',
+        methods: ['sms'],
+        phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    const user = userEvent.setup();
+    renderLogin();
+    await signIn(user);
+    expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
+    act(() => useClientConfigStore.getState().setServerCapabilities(null));
+    expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull();
+    expect(
+      screen.getByText('No available verification method. Start sign-in again.')
+    ).toBeInTheDocument();
+    expect(sends).toHaveLength(0);
+  });
+
+  it('keeps the authenticator first when both phone and email are alternatives', async () => {
+    enableText();
+    serveChallenges([
+      {
+        token: 'tok-strong-choice',
+        methods: ['email', 'sms', 'totp'],
+        phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    const user = userEvent.setup();
+    renderLogin();
+    await signIn(user);
+    expect(screen.getByText(/6-digit code from your authenticator app/)).toBeInTheDocument();
+    expect(sends).toHaveLength(0);
+  });
+
+  function enableText() {
+    useClientConfigStore.getState().setServerCapabilities({
+      auth: {
+        oauthProviders: [],
+        phoneMfa: {
+          enabled: true,
+          routes: ['text'],
+          consentVersion: '2026-12-14',
+          consentRetentionDays: 30,
+          termsUrl: 'https://operator.example/terms',
+          privacyUrl: 'https://operator.example/privacy',
+          recoverySupported: false,
+        },
+      },
+      features: {},
+    });
+  }
+
+  it('does not auto-send email while a mixed challenge waits for capabilities', async () => {
+    useClientConfigStore.getState().setServerCapabilities(null);
+    serveChallenges([
+      {
+        token: 'delayed-mixed',
+        methods: ['email', 'sms'],
+        phone_mfa: { masked_destination: '+******1234', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    renderLogin();
+    await signIn(userEvent.setup());
+    await settle();
+    expect(sends).toHaveLength(0);
+    act(() => enableText());
+    expect(screen.getByRole('button', { name: /Phone Code/ })).toBeInTheDocument();
+    await settle();
+    expect(sends).toHaveLength(0);
+  });
+
+  it('requires a deliberate choice for mixed email and phone before sending email', async () => {
+    enableText();
+    serveChallenges([
+      {
+        token: 'tok-mixed-choice',
+        methods: ['email', 'sms'],
+        phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    const user = userEvent.setup();
+    renderLogin();
+    await signIn(user);
+
+    expect(screen.getByText('Choose verification method')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Phone Code/ })).toBeInTheDocument();
+    await settle();
+    expect(sends, 'mixed factors must not auto-send email').toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: /Email Code/ }));
+    await waitFor(() => expect(sends).toHaveLength(1));
+    expect(sends[0].body).toEqual({ mfa_challenge_token: 'tok-mixed-choice' });
   });
 
   it.each([
