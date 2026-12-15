@@ -352,13 +352,9 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
     const [showScrollButton, setShowScrollButton] = useState(false);
     const [shiftHeld, setShiftHeld] = useState(false);
     const [newMessageCount, setNewMessageCount] = useState(0);
-    // Every loading transition clears the badge (as the old isLoading effect did),
-    // done during render from the previous value instead of in an effect.
-    const [prevIsLoading, setPrevIsLoading] = useState(isLoading);
-    if (prevIsLoading !== isLoading) {
-      setPrevIsLoading(isLoading);
-      setNewMessageCount(0);
-    }
+    // An empty list has nothing new to count (main reset this in noteEmptyList):
+    // clear the badge during render rather than in the messages effect.
+    if (messages.length === 0 && newMessageCount !== 0) setNewMessageCount(0);
     const prevLastMessageIdRef = useRef<string | null>(null);
     const newMessageCountRef = useRef(0);
     const onUnseenOnLeaveRef = useRef(onUnseenOnLeave);
