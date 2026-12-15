@@ -324,8 +324,18 @@ class LinkPreviewPolicySyncService {
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
     else if (useLinkPreviewStore.getState().syncStatus === 'conflict') {
       await this.refreshConflict();
-    } else if (local && capabilities && capabilities.features.linkPreviewPolicySync !== true) {
-      useLinkPreviewStore.getState().applyLocalOnlyPolicy(local);
+    } else if (capabilities && capabilities.features.linkPreviewPolicySync !== true) {
+      await this.resumeLocalAfterRotation(local);
+    } else await this.fetchAndApply();
+  }
+
+  private async resumeLocalAfterRotation(local: LinkPreviewPolicy | null): Promise<void> {
+    const store = useLinkPreviewStore.getState();
+    if (local) store.applyLocalOnlyPolicy(local);
+    else if (store.syncStatus === 'recovering' && store.recoveryDraft) {
+      // The live draft is the only readable copy after the key changes.
+      // Rewrap it in the recovery slot without turning it into consent.
+      await store.refreshRecoveryBackup();
     } else await this.fetchAndApply();
   }
 

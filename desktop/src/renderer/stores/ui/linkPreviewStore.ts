@@ -22,6 +22,7 @@ import { usePrivacyStore } from './privacyStore';
 const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 let storeGeneration = 0;
 let backupSequence = 0;
+let recoverySequence = 0;
 let coarseSyncDesired: boolean | null = null;
 let coarseSyncActiveGen: number | null = null;
 let storeEditSequence = 0;
@@ -68,6 +69,7 @@ export interface LinkPreviewState {
   setSyncError: (message: string) => void;
   setRecoveryDraft: (policy: LinkPreviewPolicy | null) => void;
   retrySync: () => void;
+  refreshRecoveryBackup: () => Promise<void>;
   restoreRecoveryDraft: () => void;
   discardRecoveryDraft: () => void;
 
@@ -123,11 +125,17 @@ export async function retainLegacyPolicy(
 ): Promise<boolean> {
   const gen = storeGeneration;
   const editSequence = storeEditSequence;
+  const sequence = ++recoverySequence;
   try {
     const key = await getBackupStorageKey();
     if (!key || gen !== storeGeneration) return false;
     const ciphertext = await e2eeService.encryptPreferences(policy);
-    if (!isCurrentPolicyOperation(gen, editSequence) || !globalThis.localStorage) return false;
+    if (
+      sequence !== recoverySequence ||
+      !isCurrentPolicyOperation(gen, editSequence) ||
+      !globalThis.localStorage
+    )
+      return false;
     globalThis.localStorage.setItem(key + ':legacy', ciphertext);
     if (retireConflictingChoice) {
       backupSequence++;
@@ -437,6 +445,20 @@ export const useLinkPreviewStore = wrapStore(
                 set({ error: 'We could not verify your previous setting. Try again.' });
               }
             });
+        },
+
+        refreshRecoveryBackup: async () => {
+          const { recoveryDraft, editSequence } = get();
+          const policy = parseRestrictiveLegacyLinkPreviewPolicy(recoveryDraft);
+          if (!policy) return;
+          const gen = storeGeneration;
+          const saved = await retainLegacyPolicy(policy);
+          if (
+            isCurrentPolicyOperation(gen, editSequence) &&
+            get().recoveryDraft === recoveryDraft
+          ) {
+            set({ localBackupWarning: !saved });
+          }
         },
 
         restoreRecoveryDraft: () => {
