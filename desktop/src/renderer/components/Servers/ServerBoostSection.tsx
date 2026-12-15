@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import ToggleSwitch from '../Settings/ToggleSwitch';
 import LoadingSpinner from '../Auth/LoadingSpinner';
+import { isBillingLauncherAvailable, openBillingSheet } from '../../services/system/billingLauncher';
 import {
   cancelServerSubscription,
   createServerCheckoutSession,
@@ -101,12 +102,34 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     }
   };
 
+  const launcherAvailable = isBillingLauncherAvailable();
+
+  const refreshAfterBilling = async () => {
+    try {
+      const refreshed = await fetchServerBillingStatus(server.id);
+      setStatus(refreshed);
+      useServerStore.getState().updateServer(server.id, {
+        server_tier: refreshed.tier,
+        allow_role_subscription_management: refreshed.allow_role_subscription_management,
+      });
+    } catch {
+      // Best-effort refresh; live updates also arrive over WebSocket.
+    }
+  };
+
   const handleCheckout = async (plan: ServerBoostPlan) => {
     setBusyAction(`checkout:${plan}`);
     setError(null);
     try {
       const session = await createServerCheckoutSession(server.id, plan, interval);
-      await globalThis.electron?.openExternal?.(session.url);
+      const outcome = await openBillingSheet('checkout', session.url);
+      if (outcome === 'success' || outcome === 'returned' || outcome === 'already_subscribed') {
+        await refreshAfterBilling();
+      } else if (outcome === 'load_failed') {
+        setError('Could not open the billing checkout window. Nothing was charged.');
+      } else if (outcome === 'busy') {
+        setError('A billing window is already open.');
+      }
     } catch (err) {
       if (err instanceof ServerBillingApiError && err.mfaRequired) {
         setError('MFA verification is required for server billing changes.');
@@ -123,7 +146,14 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     setError(null);
     try {
       const session = await createServerPortalSession(server.id);
-      await globalThis.electron?.openExternal?.(session.url);
+      const outcome = await openBillingSheet('portal', session.url);
+      if (outcome === 'returned' || outcome === 'success') {
+        await refreshAfterBilling();
+      } else if (outcome === 'load_failed') {
+        setError('Could not open the billing portal window.');
+      } else if (outcome === 'busy') {
+        setError('A billing window is already open.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open billing portal');
     } finally {
@@ -205,7 +235,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   </span>
                 </div>
                 <div className="server-settings-actions">
-                  {sub.is_payer && sub.can_open_portal && (
+                  {sub.is_payer && sub.can_open_portal && launcherAvailable && (
                     <button
                       type="button"
                       className="server-settings-submit-btn"
@@ -257,6 +287,13 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
 
           {!sub && status?.can_setup_subscription && (
             <div data-testid="server-boost-plans">
+              {!launcherAvailable && (
+                <div className="settings-row">
+                  <span className="settings-row-hint">
+                    Billing launcher unavailable in this shell version.
+                  </span>
+                </div>
+              )}
               <div className="settings-row">
                 <span className="settings-row-label">Choose a Mach Tier</span>
                 <div className="server-settings-actions" role="group" aria-label="Billing interval">
@@ -297,7 +334,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                     <button
                       type="button"
                       className="server-settings-submit-btn"
-                      disabled={busyAction !== null || !plans?.purchase_available}
+                      disabled={busyAction !== null || !plans?.purchase_available || !launcherAvailable}
                       onClick={() => handleCheckout(p.plan)}
                     >
                       {busyAction === `checkout:${p.plan}` ? 'Opening...' : `Boost ${TIER_LABELS[p.plan]}`}
