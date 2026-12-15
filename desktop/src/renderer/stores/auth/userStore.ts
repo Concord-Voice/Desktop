@@ -894,9 +894,10 @@ async function repushDomainsUnderLiveKey(
 }
 
 /**
- * Returns true when the response carries a well-formed sync_domain_versions
- * object; false when it is ABSENT (the version-skew signal — an old server
- * ignored the submitted sync_domains); throws on present-but-malformed.
+ * Only the legacy three-domain request may treat absent versions as server
+ * version skew. A submitted policy rotation requires an exact acknowledgement.
+ * Invalid or missing confirmation after commit requires reauthentication
+ * with the new password and must never trigger a policy repair write.
  */
 function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainRotation): boolean {
   if (value === undefined && !policyRotation) return false;
@@ -1307,7 +1308,7 @@ export const useUserStore = wrapStore(
             // (checked BEFORE finishPasswordChange nulls the lifecycle); a
             // superseded/aborted change leaves them to account teardown.
             if (isCurrent()) {
-              preferencesSyncService.startWatching();
+              preferencesSyncService.startWatching('refresh-before-save');
               savedGifsSyncService.startWatching();
               friendOrgSyncService.startWatching();
               if (policyPaused) {

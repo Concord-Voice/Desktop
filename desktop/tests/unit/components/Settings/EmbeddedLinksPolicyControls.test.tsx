@@ -16,6 +16,13 @@ describe('EmbeddedLinksPolicyControls policy-sync status', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/this device/i);
   });
 
+  it('reports a session-only choice when an older server and this device cannot save it', () => {
+    useLinkPreviewStore.setState({ syncStatus: 'local-only', localBackupWarning: true });
+    render(<EmbeddedLinksPolicyControls />);
+    expect(screen.getByRole('status')).toHaveTextContent(/only while the app stays open/i);
+    expect(screen.queryByText(/stays on this device|available on the server/i)).toBeNull();
+  });
+
   it('announces pending changes and backup failures separately', () => {
     useLinkPreviewStore.setState({ syncStatus: 'pending', localBackupWarning: true });
     render(<EmbeddedLinksPolicyControls />);

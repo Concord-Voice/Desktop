@@ -28,6 +28,7 @@ interface PolicyRow {
 
 interface HydrateOptions {
   readonly guard?: HydrationLifecycleGuard;
+  readonly readFailed?: true;
   readonly legacyCandidate?: unknown;
   readonly retriedImport?: boolean;
   readonly expectedPreferencesVersion?: number;
@@ -88,8 +89,9 @@ class LinkPreviewPolicySyncService {
 
   private importSource: Pick<
     HydrateOptions,
-    'legacyCandidate' | 'expectedPreferencesVersion'
+    'legacyCandidate' | 'expectedPreferencesVersion' | 'readFailed'
   > | null = null;
+  private localChoiceMade = false;
   private confirmedRecord = false;
   private readonly controllers = new Set<AbortController>();
   private deferredRemoteVersion: number | null = null;
@@ -101,7 +103,10 @@ class LinkPreviewPolicySyncService {
     if (!capabilities || this.paused) return false;
     if (capabilities.features.linkPreviewPolicySync !== true) {
       // Only a confirmed older server lacks a place to import this record.
-      return retainLegacyPolicy(legacy);
+      const generation = this.generation;
+      const backup = await readEncryptedLocalBackup();
+      if (generation !== this.generation || this.paused) return false;
+      return this.protectLocalSource(legacy, backup);
     }
     await this.hydrate(options);
     return this.confirmedRecord;
@@ -110,6 +115,10 @@ class LinkPreviewPolicySyncService {
   private confirmRecord(): void {
     this.confirmedRecord = true;
     this.importSource = null;
+    this.resumeGeneralSave();
+  }
+
+  private resumeGeneralSave(): void {
     const generation = this.generation;
     void import('./preferencesSync').then(({ preferencesSyncService }) => {
       if (generation === this.generation) preferencesSyncService.resumeAfterPolicySync();
@@ -117,6 +126,10 @@ class LinkPreviewPolicySyncService {
   }
 
   private rememberImportSource(options: HydrateOptions): void {
+    if (options.readFailed) {
+      this.importSource = { readFailed: true };
+      return;
+    }
     if (options.expectedPreferencesVersion === undefined && !options.retriedImport) return;
     const candidate = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
     this.importSource =
@@ -193,6 +206,10 @@ class LinkPreviewPolicySyncService {
     const store = useLinkPreviewStore.getState();
     this.remoteVersion = 0;
     this.confirmedRecord = false;
+    if (this.importSource?.readFailed) {
+      this.blockUnverifiedPolicy(editSequence);
+      return;
+    }
     const legacy = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
     if (!legacy || !isPositiveInteger(options.expectedPreferencesVersion)) {
       if (store.applyFailClosedPolicy(editSequence)) {
@@ -230,7 +247,9 @@ class LinkPreviewPolicySyncService {
     }
     if (capabilities.features.linkPreviewPolicySync !== true) {
       this.pendingPolicy = null;
+      this.localChoiceMade = true;
       store.applyLocalOnlyPolicy(policy);
+      this.resumeGeneralSave();
       return;
     }
     store.setSyncState('pending');
@@ -248,7 +267,27 @@ class LinkPreviewPolicySyncService {
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
     else if (useLinkPreviewStore.getState().syncStatus === 'conflict') {
       await this.refreshConflict();
+    } else if (this.importSource?.readFailed) {
+      await this.retrySourceRead(generation);
     } else await this.hydrate(this.importSource ?? {});
+  }
+
+  private async retrySourceRead(generation: number): Promise<void> {
+    const read = this.readSequence;
+    const isCurrent = () =>
+      generation === this.generation && read === this.readSequence && !this.paused;
+    const { preferencesSyncService } = await import('./preferencesSync');
+    if (!isCurrent()) return;
+    const source = await preferencesSyncService.fetchAndApply(undefined, 0, true);
+    if (!isCurrent()) return;
+    this.importSource = null;
+    await this.hydrate({
+      readFailed: source.readFailed,
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: source.expectedPreferencesVersion,
+    });
+    if (generation === this.generation && !source.readFailed)
+      preferencesSyncService.resumeAfterPolicySync();
   }
 
   async handleRemoteUpdate(version: number): Promise<void> {
@@ -299,23 +338,67 @@ class LinkPreviewPolicySyncService {
     this.pendingPolicy = null;
     this.localBeforeRotation = null;
     this.importSource = null;
+    this.localChoiceMade = false;
     this.confirmedRecord = false;
     this.deferredRemoteVersion = null;
+  }
+
+  private protectLocalSource(
+    legacy: LinkPreviewPolicy,
+    backup: Awaited<ReturnType<typeof readEncryptedLocalBackup>>
+  ): Promise<boolean> {
+    // A conflicting previous device choice has no ordering information. Retire
+    // it only after saving recovery, and never retire a new deliberate edit.
+    const retire =
+      !this.localChoiceMade &&
+      backup?.source === 'verified-local' &&
+      !policiesEqual(backup.policy, legacy);
+    return retainLegacyPolicy(legacy, retire);
   }
 
   private async applyLocalOnlyFallback(
     isCurrent: () => boolean,
     editSequence: number
   ): Promise<void> {
-    const store = useLinkPreviewStore.getState();
+    if (this.importSource?.readFailed) {
+      this.blockUnverifiedPolicy(editSequence);
+      return;
+    }
+    const legacy = parseRestrictiveLegacyLinkPreviewPolicy(this.importSource?.legacyCandidate);
     const backup = await readEncryptedLocalBackup();
     if (!isCurrent()) return;
-    if (backup?.source === 'verified-local') {
-      if (store.editSequence === editSequence) store.applyLocalOnlyPolicy(backup.policy);
-    } else if (store.applyFailClosedPolicy(editSequence)) {
-      if (backup?.source === 'legacy-recovery') store.setRecoveryDraft(backup.policy);
-      else store.setSyncState('local-only');
+    if (legacy) {
+      const saved = await this.protectLocalSource(legacy, backup);
+      if (!isCurrent()) return;
+      if (!saved) {
+        this.blockUnverifiedPolicy(
+          editSequence,
+          'This device could not keep your previous setting. Automatic previews are blocked.'
+        );
+        return;
+      }
     }
+    this.applyLocalChoice(legacy, backup, editSequence);
+    this.resumeGeneralSave();
+  }
+
+  private applyLocalChoice(
+    legacy: LinkPreviewPolicy | null,
+    backup: Awaited<ReturnType<typeof readEncryptedLocalBackup>>,
+    editSequence: number
+  ): void {
+    const store = useLinkPreviewStore.getState();
+    if (
+      backup?.source === 'verified-local' &&
+      (!legacy || this.localChoiceMade || policiesEqual(backup.policy, legacy))
+    ) {
+      store.applyLocalOnlyPolicy(backup.policy);
+      return;
+    }
+    if (!store.applyFailClosedPolicy(editSequence)) return;
+    const recovery = legacy ?? backup?.policy;
+    if (recovery) store.setRecoveryDraft(recovery);
+    else store.setSyncState('local-only');
   }
 
   private async readRemote(
@@ -400,6 +483,7 @@ class LinkPreviewPolicySyncService {
       await this.hydrate({
         retriedImport: true,
         guard: options.guard,
+        readFailed: refreshed.readFailed,
         legacyCandidate: refreshed.legacyLinkPreviewCandidate,
         expectedPreferencesVersion: refreshed.expectedPreferencesVersion,
       });
@@ -429,16 +513,18 @@ class LinkPreviewPolicySyncService {
 
   private async saveExplicitPolicy(
     policy: LinkPreviewPolicy,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    isSuperseded: () => boolean
   ): Promise<boolean> {
     if (this.remoteVersion === null) {
       await this.establishWriteBase(policy, isCurrent);
       if (!isCurrent() || this.remoteVersion === null) return false;
     }
+    if (isSuperseded()) return true;
     const version = this.remoteVersion;
-    const outcome = await this.write(policy, version, undefined, isCurrent);
+    const outcome = await this.write(policy, version, undefined, isCurrent, isSuperseded);
     if (!isCurrent()) return false;
-    if (outcome === 'ok') return true;
+    if (outcome === 'ok' || outcome === 'superseded') return true;
     if (outcome === 'conflict') {
       this.showConflict(policy);
       return false;
@@ -448,8 +534,8 @@ class LinkPreviewPolicySyncService {
     return saved;
   }
 
-  // Serialize writes by session. A newer edit can replace a waiting snapshot,
-  // but the previous PUT acknowledgement still establishes its base version.
+  // Coalesce edits until the PUT starts. After that, use the acknowledged
+  // version or a verified read-back as the base for the next write.
   private async drainPending(): Promise<void> {
     if (this.isSaving || this.paused) return;
     const generation = this.generation;
@@ -459,9 +545,14 @@ class LinkPreviewPolicySyncService {
       while (this.pendingPolicy && isCurrent()) {
         const policy = this.pendingPolicy;
         this.pendingPolicy = null;
-        const saved = await this.saveExplicitPolicy(policy, isCurrent);
+        // The store commits edits synchronously, before the lazy service
+        // import can enqueue them. Check both sides of that interval.
+        const edit = useLinkPreviewStore.getState().editSequence;
+        const isSuperseded = () =>
+          this.pendingPolicy !== null || useLinkPreviewStore.getState().editSequence !== edit;
+        const saved = await this.saveExplicitPolicy(policy, isCurrent, isSuperseded);
         if (!saved || !isCurrent()) return;
-        if (!this.pendingPolicy) useLinkPreviewStore.getState().setSyncState(null);
+        if (!isSuperseded()) useLinkPreviewStore.getState().setSyncState(null);
       }
     } finally {
       if (isCurrent()) {
@@ -549,8 +640,9 @@ class LinkPreviewPolicySyncService {
     policy: LinkPreviewPolicy,
     expectedVersion: number,
     expectedPreferencesVersion: number | undefined,
-    isCurrent: () => boolean
-  ): Promise<'ok' | 'conflict' | 'failure'> {
+    isCurrent: () => boolean,
+    isSuperseded?: () => boolean
+  ): Promise<'ok' | 'conflict' | 'failure' | 'superseded'> {
     if (!isCurrent() || !e2eeService.isInitialized) return 'failure';
     const controller = new AbortController();
     this.controllers.add(controller);
@@ -559,6 +651,7 @@ class LinkPreviewPolicySyncService {
         createLinkPreviewPolicyDocument(policy)
       );
       if (!isCurrent()) return 'failure';
+      if (isSuperseded?.()) return 'superseded';
       const body: Record<string, unknown> = {
         encrypted_data: encrypted,
         expected_version: expectedVersion,

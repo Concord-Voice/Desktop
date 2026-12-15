@@ -58,14 +58,19 @@ function PolicyDetails({ policy }: { readonly policy: LinkPreviewPolicy }) {
   );
 }
 
-function getSyncStatusCopy(status: LinkPreviewSyncStatus): string | null {
+function getSyncStatusCopy(
+  status: LinkPreviewSyncStatus,
+  localBackupWarning: boolean
+): string | null {
   switch (status) {
     case 'checking':
       return 'Checking your saved setting. Automatic previews are blocked until it is verified.';
     case 'pending':
       return 'Saving your link-preview setting…';
     case 'local-only':
-      return 'This server does not support sync. Your setting stays on this device.';
+      return localBackupWarning
+        ? 'This server does not support sync. This device could not save your setting. It applies only while the app stays open.'
+        : 'This server does not support sync. Your setting stays on this device.';
     default:
       return null;
   }
@@ -81,7 +86,7 @@ function PolicySyncFeedback() {
   const restoreRecoveryDraft = useLinkPreviewStore((s) => s.restoreRecoveryDraft);
   const discardRecoveryDraft = useLinkPreviewStore((s) => s.discardRecoveryDraft);
 
-  const syncStatusCopy = getSyncStatusCopy(syncStatus);
+  const syncStatusCopy = getSyncStatusCopy(syncStatus, localBackupWarning);
   return (
     <>
       {syncStatusCopy && (
@@ -90,7 +95,7 @@ function PolicySyncFeedback() {
         </output>
       )}
 
-      {localBackupWarning && (
+      {localBackupWarning && syncStatus !== 'local-only' && (
         <div className="embedded-links-backup-warning" role="status" aria-live="polite">
           This device could not keep a local recovery backup. Your saved setting may still be
           available on the server.

@@ -117,14 +117,22 @@ async function persistEncryptedLocalBackup(
 
 // Keep the import source separate from an explicit device choice. It can
 // only be offered for manual recovery, never applied as new consent.
-export async function retainLegacyPolicy(policy: LinkPreviewPolicy): Promise<boolean> {
+export async function retainLegacyPolicy(
+  policy: LinkPreviewPolicy,
+  retireConflictingChoice = false
+): Promise<boolean> {
   const gen = storeGeneration;
+  const editSequence = storeEditSequence;
   try {
     const key = await getBackupStorageKey();
     if (!key || gen !== storeGeneration) return false;
     const ciphertext = await e2eeService.encryptPreferences(policy);
-    if (gen !== storeGeneration || !globalThis.localStorage) return false;
+    if (!isCurrentPolicyOperation(gen, editSequence) || !globalThis.localStorage) return false;
     globalThis.localStorage.setItem(key + ':legacy', ciphertext);
+    if (retireConflictingChoice) {
+      backupSequence++;
+      globalThis.localStorage.removeItem(key);
+    }
     return true;
   } catch {
     return false;

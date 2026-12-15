@@ -117,6 +117,18 @@ describe('hydratePostLogin', () => {
     expect(useSubscriptionStore.getState().hydrate).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards a failed preferences read so absence still offers recovery', async () => {
+    vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValueOnce({
+      readFailed: true,
+      legacyLinkPreviewCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    });
+    await hydratePostLogin();
+    expect(linkPreviewPolicySyncService.hydrate).toHaveBeenCalledWith(
+      expect.objectContaining({ readFailed: true })
+    );
+  });
+
   it('starts retry-safe general watching before capturing the candidate, then hydrates policy before other domains', async () => {
     const legacyCandidate = { mode: 'deny_all', denyDomains: ['blocked.example'] };
     vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValueOnce({

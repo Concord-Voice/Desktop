@@ -1766,6 +1766,8 @@ describe('userStore - changePassword', () => {
         const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
 
         expect(result.success).toBe(false);
+        expect(result.error).toContain('sign in again with your new password');
+        expect(mockNuclearReset).toHaveBeenCalledTimes(1);
         expect(
           mockApiFetch.mock.calls.filter(
             ([, init]) => (init as RequestInit | undefined)?.method === 'PUT'
@@ -1783,6 +1785,8 @@ describe('userStore - changePassword', () => {
         const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
 
         expect(result.success).toBe(false);
+        expect(result.error).toContain('sign in again with your new password');
+        expect(mockNuclearReset).toHaveBeenCalledTimes(1);
         expect(
           mockApiFetch.mock.calls.filter(
             ([, init]) => (init as RequestInit | undefined)?.method === 'PUT'
@@ -1790,6 +1794,22 @@ describe('userStore - changePassword', () => {
         ).toHaveLength(0);
       });
 
+      it('fails closed without a policy repair when the entire versions object is absent', async () => {
+        confirmLinkPreviewPolicySupport();
+        mockApiFetch.mockResolvedValueOnce(keysResponse).mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ presence_override_version: 0, ...CONTINUATION_FIELDS }),
+        } as Response);
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        expect(result.error).toContain('sign in again with your new password');
+        expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+        expect(
+          mockApiFetch.mock.calls.filter(
+            ([, init]) => (init as RequestInit | undefined)?.method === 'PUT'
+          )
+        ).toHaveLength(0);
+      });
       it('does not submit password or policy rotation when refreshed capabilities are unknown', async () => {
         mockRefreshServerCapabilities.mockImplementationOnce(async () => {
           useClientConfigStore.getState().setServerCapabilities(null);

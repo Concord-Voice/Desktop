@@ -95,6 +95,33 @@ describe('linkPreviewPolicySyncService', () => {
     linkPreviewPolicySyncService.reset();
   });
 
+  it('skips a superseded draft when encryption finishes before dispatch', async () => {
+    mocks.apiFetch
+      .mockResolvedValueOnce(jsonResponse({ link_preview_policy: null }))
+      .mockResolvedValueOnce(jsonResponse({ version: 1 }));
+    let finish!: (value: string) => void;
+    mocks.encryptPreferences.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        })
+    );
+    linkPreviewPolicySyncService.queueExplicitPolicy(policy);
+    await vi.waitFor(() => expect(mocks.encryptPreferences).toHaveBeenCalledOnce());
+    const newer = { ...policy, mode: 'deny_all' as const };
+    linkPreviewPolicySyncService.queueExplicitPolicy(newer);
+    finish('obsolete');
+    await vi.waitFor(() => expect(mocks.linkPreviewState.syncStatus).toBeNull());
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.encryptPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ policy: newer })
+    );
+    expect(JSON.parse(mocks.apiFetch.mock.calls[1][1].body)).toEqual({
+      encrypted_data: 'encrypted-policy',
+      expected_version: 0,
+    });
+  });
+
   it('hydrates a valid dedicated encrypted record without sending plaintext policy fields', async () => {
     mocks.apiFetch.mockResolvedValue(
       jsonResponse({

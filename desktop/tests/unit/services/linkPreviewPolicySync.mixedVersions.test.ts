@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluateLinkPreviewPolicy, type LinkPreviewPolicy } from '@/shared/linkPreview';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -132,6 +132,32 @@ function policyPuts(): unknown[][] {
       String(url).endsWith('/link-preview-policy') &&
       (init as RequestInit | undefined)?.method === 'PUT'
   );
+}
+
+const originalConnection = window.electron.connection;
+const scopedKey = 'concord:link-preview-policy:service-a:account-a';
+
+afterEach(() => {
+  preferencesSyncService.stopWatching();
+  Object.assign(window.electron, { connection: originalConnection });
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+function useOlderServer() {
+  useClientConfigStore.getState().setServerCapabilities({
+    auth: { oauthProviders: [] },
+    features: { linkPreviewPolicySync: false },
+  });
+}
+
+async function loadRestrictedSource() {
+  fixture.setGeneral({
+    encrypted_data: await fixture.encode({ v: 1, linkPreviews: denyExceptions }),
+    version: 1,
+  });
+  preferencesSyncService.startWatching(true);
+  return preferencesSyncService.fetchAndApply(undefined, 0, true);
 }
 
 beforeEach(() => {
@@ -403,7 +429,7 @@ describe('link preview policy mixed-version two-resource sync', () => {
     });
   });
 
-  it('drains a newer explicit edit after the in-flight write finishes', async () => {
+  it('coalesces a newer explicit edit while reading the base version', async () => {
     let resolveRead!: (response: Response) => void;
     fixture.deferNextPolicyRead(
       () =>
@@ -417,10 +443,11 @@ describe('link preview policy mixed-version two-resource sync', () => {
     useLinkPreviewStore.getState().applyExplicitPolicy(denyExceptions);
     resolveRead(fixture.response({ link_preview_policy: null }));
 
-    await vi.waitFor(() => expect(policyPuts()).toHaveLength(2));
+    await vi.waitFor(() => expect(useLinkPreviewStore.getState().syncStatus).toBeNull());
+    expect(policyPuts()).toHaveLength(1);
     expect(
       await fixture.decrypt(
-        JSON.parse(String((policyPuts()[1][1] as RequestInit).body)).encrypted_data
+        JSON.parse(String((policyPuts()[0][1] as RequestInit).body)).encrypted_data
       )
     ).toEqual({
       v: 1,
@@ -428,6 +455,116 @@ describe('link preview policy mixed-version two-resource sync', () => {
       policy: denyExceptions,
     });
     expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+  });
+
+  it('re-checks the legacy source after restarting password-change watchers', async () => {
+    const source = await loadRestrictedSource();
+    fixture.queuePolicyRead(fixture.response({}, 503));
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: 1,
+    });
+    preferencesSyncService.stopWatching();
+    preferencesSyncService.startWatching('refresh-before-save');
+    fixture.queuePolicyRead(fixture.response({}, 503));
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.general()?.version).toBe(1);
+    expect(fixture.policy()).toBeNull();
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.policy()?.version).toBe(1);
+    expect(fixture.general()?.version).toBe(2);
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+  });
+
+  it('offers retry for a failed general read and recovers its restriction without a general edit', async () => {
+    preferencesSyncService.startWatching(true);
+    fixture.queueGeneralRead(fixture.response({}, 503));
+    const source = await preferencesSyncService.fetchAndApply();
+    await linkPreviewPolicySyncService.hydrate({ readFailed: source.readFailed });
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().error).toMatch(/blocked/);
+    fixture.queueGeneralRead(fixture.response({}, 503));
+    await linkPreviewPolicySyncService.retry();
+    expect(useLinkPreviewStore.getState().error).toMatch(/blocked/);
+    fixture.setGeneral({
+      encrypted_data: await fixture.encode({ v: 1, linkPreviews: denyExceptions }),
+      version: 4,
+    });
+    await linkPreviewPolicySyncService.retry();
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+    expect(useLinkPreviewStore.getState().error).toBeNull();
+    expect(fixture.general()?.version).toBe(4);
+    expect(policyPuts()).toHaveLength(1);
+  });
+
+  it('still uses a verified dedicated record after a failed general read', async () => {
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: denyExceptions,
+      expectedPreferencesVersion: 1,
+    });
+    useLinkPreviewStore.getState().reset();
+    linkPreviewPolicySyncService.reset();
+    await linkPreviewPolicySyncService.hydrate({ readFailed: true });
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+    expect(useLinkPreviewStore.getState().error).toBeNull();
+  });
+
+  it('keeps a local-only conflict blocked after saving general settings and reopening', async () => {
+    Object.assign(window.electron, {
+      connection: {
+        ...originalConnection,
+        preferenceScope: async () => ({ serviceId: 'service-a', accountKey: 'account-a' }),
+      },
+    });
+    useOlderServer();
+    useLinkPreviewStore.getState().applyLocalOnlyPolicy(explicitAllowAll);
+    await vi.waitFor(() => expect(localStorage.getItem(scopedKey)).toBeTruthy());
+    useLinkPreviewStore.getState().reset();
+    linkPreviewPolicySyncService.reset();
+    const source = await loadRestrictedSource();
+    useClientConfigStore.getState().setServerCapabilities(null);
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: 1,
+    });
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.general()?.version).toBe(1);
+    vi.useFakeTimers();
+    useOlderServer();
+    await linkPreviewPolicySyncService.retry();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
+    expect(localStorage.getItem(scopedKey)).toBeNull();
+    expect(localStorage.getItem(scopedKey + ':legacy')).toBeTruthy();
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(3100);
+    await vi.dynamicImportSettled();
+    expect(fixture.general()?.version).toBe(2);
+    expect(await fixture.decrypt(fixture.general()!.encrypted_data)).not.toHaveProperty(
+      'linkPreviews'
+    );
+    linkPreviewPolicySyncService.reset();
+    useLinkPreviewStore.getState().reset();
+    await linkPreviewPolicySyncService.hydrate();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
+    expect(policyPuts()).toHaveLength(0);
+  });
+
+  it('keeps the older server source when a local recovery copy cannot be saved', async () => {
+    Object.assign(window.electron, {
+      connection: { ...originalConnection, preferenceScope: async () => null },
+    });
+    useOlderServer();
+    const source = await loadRestrictedSource();
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: 1,
+    });
+    expect(useLinkPreviewStore.getState().error).toMatch(/blocked/);
+    await preferencesSyncService.pushPreferences();
+    expect(fixture.general()?.version).toBe(1);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
   });
 
   it('reconciles a lost acknowledgement without a duplicate retry write', async () => {

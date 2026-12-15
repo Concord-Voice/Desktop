@@ -287,7 +287,6 @@ class PreferencesSyncService {
         : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
     if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
     this.initialReadPending = false;
-    this.blockedPush = false;
     this.legacySource = {
       legacyLinkPreviewCandidate: blob?.linkPreviews,
       expectedPreferencesVersion: row?.version,
@@ -405,9 +404,12 @@ class PreferencesSyncService {
   /**
    * Start watching local stores for changes and schedule debounced pushes.
    */
-  startWatching(initialReadPending = false): void {
+  startWatching(initialReadPending: boolean | 'refresh-before-save' = false): void {
     this.stopWatching();
-    this.initialReadPending = initialReadPending;
+    // A temporary password-change pause cancels the old read. Recheck the
+    // current source before the next write without replaying layout or theme.
+    this.initialReadPending = initialReadPending !== false;
+    this.retrySourceRead = initialReadPending === 'refresh-before-save';
 
     this.requireDeps(); // throws if init() was not called
 
@@ -513,6 +515,7 @@ class PreferencesSyncService {
       this.blockedPush = true;
       return;
     }
+    this.blockedPush = false;
     await this.pushAfterPolicyMigration(guard, generation);
   }
 

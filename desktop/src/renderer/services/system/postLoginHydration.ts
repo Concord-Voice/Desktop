@@ -71,6 +71,7 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
   if (!isCurrent()) return;
   await linkPreviewPolicySyncService.hydrate({
     guard,
+    readFailed: preferences.readFailed,
     legacyCandidate: preferences.legacyLinkPreviewCandidate,
     expectedPreferencesVersion: preferences.expectedPreferencesVersion,
   });
