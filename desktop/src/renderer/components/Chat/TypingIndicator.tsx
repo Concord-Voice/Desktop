@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useChatStore, TypingUser } from '../../stores/chat/chatStore';
 import './TypingIndicator.css';
 
@@ -7,42 +7,19 @@ export interface TypingIndicatorProps {
 }
 
 const TypingIndicator: React.FC<TypingIndicatorProps> = ({ channelId }) => {
-  const getTypingUsers = useChatStore((state) => state.getTypingUsers);
+  // The store replaces the outer map on every typing change (the per-channel map is
+  // mutated in place), so this selector re-renders on each change and the list is
+  // derived during render.
+  const typingByChannel = useChatStore((state) => state.typingByChannel);
   const clearOldTypingIndicators = useChatStore((state) => state.clearOldTypingIndicators);
-  const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
+  const channelTyping = typingByChannel.get(channelId);
+  const typingUsers: TypingUser[] = channelTyping ? Array.from(channelTyping.values()) : [];
 
-  // Subscribe to typing changes and periodically clean stale indicators
+  // Prune stale indicators every 2 seconds; a prune replaces the outer map, which re-renders.
   useEffect(() => {
-    const updateTyping = () => {
-      const users = getTypingUsers(channelId);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: refreshes typingUsers from store snapshot on each poll tick and channelId change; not a render loop
-      setTypingUsers(users);
-    };
-
-    // Initial check
-    updateTyping();
-
-    // Poll for updates and clean stale indicators every 2 seconds
-    const interval = setInterval(() => {
-      clearOldTypingIndicators(channelId);
-      updateTyping();
-    }, 2000);
-
-    // Subscribe to typing map changes only (not all store changes)
-    let prev = useChatStore.getState().typingByChannel.get(channelId);
-    const unsub = useChatStore.subscribe((state) => {
-      const next = state.typingByChannel.get(channelId);
-      if (next !== prev) {
-        prev = next;
-        updateTyping();
-      }
-    });
-
-    return () => {
-      clearInterval(interval);
-      unsub();
-    };
-  }, [channelId, getTypingUsers, clearOldTypingIndicators]);
+    const interval = setInterval(() => clearOldTypingIndicators(channelId), 2000);
+    return () => clearInterval(interval);
+  }, [channelId, clearOldTypingIndicators]);
 
   const formatTypingText = (users: TypingUser[]): string => {
     if (users.length === 0) return '';

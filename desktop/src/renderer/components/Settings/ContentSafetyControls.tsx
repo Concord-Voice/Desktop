@@ -51,22 +51,39 @@ const ContentSafetyControls = () => {
   const rotationCooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contextEpochRef = useRef(0);
 
-  const invalidateIdUi = useCallback(() => {
+  // Retire in-flight ID work: results tagged with an older epoch are dropped.
+  const invalidateIdContext = useCallback(() => {
     contextEpochRef.current += 1;
     if (rotationCooldownRef.current !== null) {
       clearTimeout(rotationCooldownRef.current);
       rotationCooldownRef.current = null;
     }
-    /* eslint-disable @eslint-react/set-state-in-effect -- a mode or server change must clear the prior rotation result */
+  }, []);
+
+  const resetIdUi = () => {
     setRotationState('idle');
     setRotationError(null);
     setIdLoadFailed(false);
-    /* eslint-enable @eslint-react/set-state-in-effect -- reset complete */
-  }, []);
+  };
+
+  // A server change or a toggle (event paths) retires the work and clears the result.
+  const invalidateIdUi = () => {
+    invalidateIdContext();
+    resetIdUi();
+  };
+
+  // A mode change from the store clears the prior rotation result during render, so no
+  // frame shows the old mode's result; the effect below retires the in-flight work.
+  const idMode = `${privacyLoaded}:${privacySettings.sharePersonalizationWithGifProvider}`;
+  const [shownIdMode, setShownIdMode] = useState(idMode);
+  if (shownIdMode !== idMode) {
+    setShownIdMode(idMode);
+    resetIdUi();
+  }
 
   useEffect(() => {
     let active = true;
-    invalidateIdUi();
+    invalidateIdContext();
     if (!privacyLoaded) {
       // The pre-fetch ON value is a placeholder, not the account's preference.
       klipyClient.setPersonalizationEnabled(false);
@@ -100,15 +117,18 @@ const ContentSafetyControls = () => {
     };
     loadId();
     const unsubscribeServer = onRuntimeServerSelectionChange(() => {
-      invalidateIdUi();
+      invalidateIdContext();
+      resetIdUi();
       loadId();
     });
     return () => {
       active = false;
       contextEpochRef.current += 1;
       unsubscribeServer();
+      // Clears a result the old mode's work set between the render-time reset and here.
+      resetIdUi();
     };
-  }, [invalidateIdUi, privacyLoaded, privacySettings.sharePersonalizationWithGifProvider]);
+  }, [invalidateIdContext, privacyLoaded, privacySettings.sharePersonalizationWithGifProvider]);
 
   const handleRotateCustomerId = useCallback(async () => {
     const contextEpoch = ++contextEpochRef.current;

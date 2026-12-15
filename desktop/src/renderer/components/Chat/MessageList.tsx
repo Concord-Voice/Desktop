@@ -352,6 +352,9 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
     const [showScrollButton, setShowScrollButton] = useState(false);
     const [shiftHeld, setShiftHeld] = useState(false);
     const [newMessageCount, setNewMessageCount] = useState(0);
+    // An empty list has nothing new to count (main reset this in noteEmptyList):
+    // clear the badge during render rather than in the messages effect.
+    if (messages.length === 0 && newMessageCount !== 0) setNewMessageCount(0);
     const prevLastMessageIdRef = useRef<string | null>(null);
     const newMessageCountRef = useRef(0);
     const onUnseenOnLeaveRef = useRef(onUnseenOnLeave);
@@ -791,8 +794,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
         hydratedRef.current = true;
       }
       prevLoadingRef.current = isLoading;
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets newMessageCount to 0 when messages list clears; not a render loop
-      setNewMessageCount(0);
     }, [isLoading]);
 
     // Follow the latest row: pin, clear the badge, and note an arrival from

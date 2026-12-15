@@ -143,6 +143,21 @@ describe('ContentSafetyControls', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('clears a rotation error when the privacy mode changes from the store', async () => {
+    vi.mocked(klipyClient.rotateCustomerId).mockRejectedValueOnce(new Error('server unavailable'));
+    render(<ContentSafetyControls />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+    act(() => {
+      usePrivacyStore.setState((state) => ({
+        settings: { ...state.settings, sharePersonalizationWithGifProvider: false },
+      }));
+    });
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('renders 4-state Embedded Links controls, direct-device disclosure, and domain list editor', () => {
     usePrivacyStore.setState({ updatePrivacy: vi.fn().mockResolvedValue(undefined) });
     render(<ContentSafetyControls />);

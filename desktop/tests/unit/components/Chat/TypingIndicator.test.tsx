@@ -1,4 +1,4 @@
-import { render, screen } from '../../../test-utils';
+import { act, render, screen } from '../../../test-utils';
 import TypingIndicator from '@/renderer/components/Chat/TypingIndicator';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -47,6 +47,26 @@ describe('TypingIndicator', () => {
     useChatStore.getState().setTyping('channel-2', 'user-2', true, 'testuser2');
     const { container } = render(<TypingIndicator channelId="channel-1" />);
     expect(container.querySelector('.typing-indicator-text')).toBeNull();
+  });
+
+  it('shows a user who starts typing after mount without waiting for a poll tick', () => {
+    useChatStore.getState().setTyping('channel-1', 'u1', true, 'alice');
+    render(<TypingIndicator channelId="channel-1" />);
+    act(() => useChatStore.getState().setTyping('channel-1', 'u2', true, 'bob'));
+    expect(screen.getByText(/alice.*bob.*typing/i)).toBeInTheDocument();
+  });
+
+  it('prunes a stale typer on the 2 s tick', () => {
+    vi.useFakeTimers();
+    try {
+      useChatStore.getState().setTyping('channel-1', 'u1', true, 'alice');
+      const { container } = render(<TypingIndicator channelId="channel-1" />);
+      expect(screen.getByText(/alice.*typing/i)).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(6000));
+      expect(container.querySelector('.typing-indicator-text')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders typing dots when someone is typing', () => {
