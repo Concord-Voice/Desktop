@@ -20,6 +20,7 @@
  */
 
 import type { CredentialOwner } from '../../../main/ipcContract';
+import type { PhoneMfaOffer } from '@/shared/phoneMfaOffer';
 import type { RuntimeServerSelection } from './runtimeServerBase';
 import type { AppleSignInResult } from '@/shared/appleSso';
 import type {
@@ -62,6 +63,8 @@ export type SSOResult =
       webauthnOptions?: unknown;
       /** The server's advisory `default_method`: the factor used most recently. */
       defaultMethod?: string;
+      /** Parsed account-specific phone routes and mask from this MFA challenge. */
+      phoneMfa?: PhoneMfaOffer;
       /**
        * #2424: the opaque owner reserved at SSO sign-in, preserved across the MFA
        * challenge. The renderer carries it to `sso:completeMFA` so main stores the
@@ -140,6 +143,7 @@ function mapSSOResult(result: SSOSignInResult): SSOResult {
         recoveryOnlyMethods: result.recoveryOnlyMethods,
         webauthnOptions: result.webauthnOptions,
         defaultMethod: result.defaultMethod,
+        phoneMfa: result.phoneMfa,
         credentialOwner: result.credentialOwner,
       };
     case 'sso_token':
@@ -213,6 +217,7 @@ export async function completeSSOLink(
       recoveryOnlyMethods: result.recoveryOnlyMethods,
       webauthnOptions: result.webauthnOptions,
       defaultMethod: result.defaultMethod,
+      phoneMfa: result.phoneMfa,
       credentialOwner: result.credentialOwner,
     };
   }

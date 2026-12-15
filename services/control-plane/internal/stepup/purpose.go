@@ -35,6 +35,8 @@ const (
 	PurposeRecoveryHardenedSet    Purpose = "mfa_settings.recovery_hardened_set"
 	PurposeEmailSmsSetup          Purpose = "mfa_settings.email_sms_setup"
 	PurposeEmailSmsDisable        Purpose = "mfa_settings.email_sms_disable"
+	PurposePhoneEnrollment        Purpose = "mfa_settings.phone_enrollment"
+	PurposePhoneDisable           Purpose = "mfa_settings.phone_disable"
 	PurposeBackupEmailSet         Purpose = "mfa_settings.backup_email_set"
 	PurposeRecoveryKeyReplace     Purpose = "mfa_settings.recovery_key_replace"
 	PurposeRecoveryKeyRemove      Purpose = "mfa_settings.recovery_key_remove"
@@ -95,6 +97,8 @@ const (
 	PurposeServerDelete             Purpose = "servers.delete"
 	PurposeChannelOverrideUpsert    Purpose = "overrides.channel_upsert"
 	PurposeCategoryOverrideUpsert   Purpose = "overrides.category_upsert"
+	PurposeServerBillingCheckout    Purpose = "servers.billing_checkout"
+	PurposeServerBillingCancel      Purpose = "servers.billing_cancel"
 )
 
 // allPurposes is the closed set Valid checks. A constant missing from it can
@@ -109,6 +113,8 @@ var allPurposes = [...]Purpose{
 	PurposeRecoveryHardenedSet,
 	PurposeEmailSmsSetup,
 	PurposeEmailSmsDisable,
+	PurposePhoneEnrollment,
+	PurposePhoneDisable,
 	PurposeBackupEmailSet,
 	PurposeRecoveryKeyReplace,
 	PurposeRecoveryKeyRemove,
@@ -148,6 +154,8 @@ var allPurposes = [...]Purpose{
 	PurposeServerDelete,
 	PurposeChannelOverrideUpsert,
 	PurposeCategoryOverrideUpsert,
+	PurposeServerBillingCheckout,
+	PurposeServerBillingCancel,
 }
 
 // ownRulePurposes are the routes stepup.VerifyOwnRuleTx guards: the only

@@ -18,6 +18,8 @@ export const STEP_UP_PURPOSES = [
   'mfa_settings.recovery_hardened_set',
   'mfa_settings.email_sms_setup',
   'mfa_settings.email_sms_disable',
+  'mfa_settings.phone_enrollment',
+  'mfa_settings.phone_disable',
   'mfa_settings.backup_email_set',
   'mfa_settings.recovery_key_replace',
   'mfa_settings.recovery_circle_upsert',
@@ -53,6 +55,8 @@ export const STEP_UP_PURPOSES = [
   'servers.delete',
   'overrides.channel_upsert',
   'overrides.category_upsert',
+  'servers.billing_checkout',
+  'servers.billing_cancel',
 ] as const;
 
 export type StepUpPurpose = (typeof STEP_UP_PURPOSES)[number];

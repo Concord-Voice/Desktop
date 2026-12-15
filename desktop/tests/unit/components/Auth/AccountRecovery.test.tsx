@@ -6,6 +6,7 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import MFAChallengeModal from '@/renderer/components/Auth/MFAChallengeModal';
 import { useMFAChallengeStore } from '@/renderer/stores/auth/mfaChallengeStore';
 import { apiUrl } from '@/renderer/services/system/runtimeServerBase';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 // Queue API responses at the HTTP boundary; retain real fetch.
 const mockApiResponse = vi.fn();
@@ -249,6 +250,133 @@ describe('AccountRecovery', () => {
     await screen.findByText('Recovery verification is incomplete. Start again.');
     expect(screen.getByRole('button', { name: 'Send Recovery Code' })).toBeEnabled();
     expect(screen.queryByLabelText('Verification Code')).not.toBeInTheDocument();
+  });
+
+  it('forwards an eligible advertised phone offer for verified-email recovery', async () => {
+    const showChallenge = vi
+      .spyOn(useMFAChallengeStore.getState(), 'showChallenge')
+      .mockResolvedValue({ verified: false });
+    useClientConfigStore.setState({
+      serverCapabilities: {
+        auth: {
+          oauthProviders: [],
+          phoneMfa: {
+            enabled: true,
+            routes: ['text'],
+            consentVersion: 'test-consent',
+            consentRetentionDays: 30,
+            termsUrl: 'https://operator.example/terms',
+            privacyUrl: 'https://operator.example/privacy',
+            recoverySupported: true,
+          },
+        },
+        features: {},
+      } as never,
+    });
+    try {
+      await advanceToVerifyStep();
+      mockApiResponse.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          mfa_required: true,
+          mfa_challenge_token: 'recovery-phone-offer',
+          methods: ['sms'],
+          phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+        }),
+      });
+
+      fireEvent.change(screen.getByLabelText('Verification Code'), { target: { value: '123456' } });
+      fireEvent.click(screen.getByText('Verify Code'));
+
+      await waitFor(() =>
+        expect(showChallenge).toHaveBeenCalledWith(
+          'recovery-phone-offer',
+          ['sms'],
+          'recovery',
+          [],
+          undefined,
+          null,
+          { phoneMfa: { masked_destination: '+*******0123', routes: ['text'] } }
+        )
+      );
+    } finally {
+      showChallenge.mockRestore();
+    }
+  });
+
+  it.each([
+    [
+      'the server does not advertise an enabled phone capability',
+      undefined,
+      { masked_destination: '+*******0123', routes: ['text'] },
+    ],
+    [
+      'the capability does not advertise recovery support',
+      {
+        enabled: true,
+        routes: ['text'],
+        consentVersion: 'test-consent',
+        consentRetentionDays: 30,
+        termsUrl: 'https://operator.example/terms',
+        privacyUrl: 'https://operator.example/privacy',
+        recoverySupported: false,
+      },
+      { masked_destination: '+*******0123', routes: ['text'] },
+    ],
+    [
+      'the offer routes do not intersect current capability routes',
+      {
+        enabled: true,
+        routes: ['whatsapp'],
+        consentVersion: 'test-consent',
+        consentRetentionDays: 30,
+        termsUrl: 'https://operator.example/terms',
+        privacyUrl: 'https://operator.example/privacy',
+        recoverySupported: true,
+      },
+      { masked_destination: '+*******0123', routes: ['text'] },
+    ],
+    [
+      'the challenge omits a valid masked phone offer',
+      {
+        enabled: true,
+        routes: ['text'],
+        consentVersion: 'test-consent',
+        consentRetentionDays: 30,
+        termsUrl: 'https://operator.example/terms',
+        privacyUrl: 'https://operator.example/privacy',
+        recoverySupported: true,
+      },
+      { masked_destination: '+15555550123', routes: ['text'] },
+    ],
+  ])('does not infer a recovery phone factor when %s', async (_reason, phoneMfa, phoneOffer) => {
+    const showChallenge = vi
+      .spyOn(useMFAChallengeStore.getState(), 'showChallenge')
+      .mockResolvedValue({ verified: false });
+    useClientConfigStore.setState({
+      serverCapabilities: { auth: { oauthProviders: [], phoneMfa }, features: {} } as never,
+    });
+    try {
+      await advanceToVerifyStep();
+      mockApiResponse.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          mfa_required: true,
+          mfa_challenge_token: 'ineligible-recovery-phone-offer',
+          methods: ['sms'],
+          phone_mfa: phoneOffer,
+        }),
+      });
+
+      fireEvent.change(screen.getByLabelText('Verification Code'), { target: { value: '123456' } });
+      fireEvent.click(screen.getByText('Verify Code'));
+
+      await screen.findByText('Recovery verification is unavailable. Request a new email code.');
+      expect(showChallenge).not.toHaveBeenCalled();
+      expect(useMFAChallengeStore.getState().challengeToken).toBeNull();
+    } finally {
+      showChallenge.mockRestore();
+    }
   });
 
   // --- Step 1: Email ---

@@ -158,6 +158,36 @@ describe('SSOAccountLinkConfirm', () => {
     expect(storeRefreshToken).not.toHaveBeenCalled();
   });
 
+  it('keeps the issued phone offer and owner for a phone-only account-link challenge', async () => {
+    const phoneMfa = { masked_destination: '+******1234', routes: ['text'] };
+    completeLink.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'phone-link-challenge',
+      methods: ['sms'],
+      defaultMethod: 'sms',
+      phoneMfa,
+      credentialOwner: 41,
+    });
+    render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/password/i), {
+      target: { value: 'test input' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /link account/i }));
+    await waitFor(() =>
+      expect(useMFAChallengeStore.getState().challengeToken).toBe('phone-link-challenge')
+    );
+    expect(useMFAChallengeStore.getState()).toMatchObject({
+      methods: ['sms'],
+      purpose: 'sso_login',
+      defaultMethod: 'sms',
+      phoneMfa,
+      ssoContext: { provider: 'google', credentialOwner: 41 },
+    });
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    useMFAChallengeStore.getState().clearChallenge();
+    await waitFor(() => expect(abandonSSOReservation).toHaveBeenCalledTimes(1));
+  });
+
   it('abandons the reservation when complete-link MFA is cancelled', async () => {
     completeLink.mockResolvedValueOnce({
       kind: 'mfa_challenge',

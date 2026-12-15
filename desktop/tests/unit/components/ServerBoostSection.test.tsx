@@ -1,0 +1,703 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import ServerBoostSection from '@/renderer/components/Servers/ServerBoostSection';
+import * as serverBillingApi from '@/renderer/services/system/serverBillingApi';
+import * as serverUpdateApi from '@/renderer/services/system/serverUpdateApi';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '@/renderer/services/system/requestContext';
+import type { Server } from '@/renderer/types/server';
+
+interface MockStepUpProps {
+  isOpen: boolean;
+  purpose: string;
+  primaryLabel: string;
+  send: (mfaCode: string | undefined, ctx: ApiRequestContext) => Promise<unknown>;
+  describeFailure: (status: number, body: unknown) => string;
+  onSuccess: () => void;
+  onClose: () => void;
+  focusFallback: () => HTMLElement | null;
+}
+
+let latestStepUpProps: MockStepUpProps | null = null;
+
+vi.mock('@/renderer/components/Auth/DangerousActionStepUpDialog', () => ({
+  default: (props: MockStepUpProps) => {
+    latestStepUpProps = props.isOpen ? props : null;
+    return props.isOpen ? (
+      <div data-testid="step-up-dialog" data-purpose={props.purpose}>
+        <span>{props.primaryLabel}</span>
+        <button type="button" onClick={props.onClose}>
+          Close Step-Up
+        </button>
+      </div>
+    ) : null;
+  },
+}));
+
+const baseServer: Server = {
+  id: '11111111-1111-4111-8111-111111111111',
+  name: 'Test Server',
+  owner_id: '22222222-2222-4222-8222-222222222222',
+  server_tier: 'groundspeed',
+  allow_embedded_content: false,
+  allow_role_subscription_management: false,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+};
+
+describe('ServerBoostSection', () => {
+  let originalElectron: typeof globalThis.electron;
+
+  beforeEach(() => {
+    latestStepUpProps = null;
+    vi.restoreAllMocks();
+    originalElectron = globalThis.electron;
+    globalThis.electron = {
+      ...originalElectron,
+      openBilling: vi.fn().mockResolvedValue({ result: 'success' }),
+    } as typeof globalThis.electron;
+  });
+
+  afterEach(() => {
+    globalThis.electron = originalElectron;
+  });
+
+  it('shows Founders-50 and 30-day trial only on Mach 1', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: true, ends_at: '2027-05-01T00:00:00Z' },
+      plans: [
+        {
+          plan: 'mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 499,
+          founders_unit_amount: 249,
+          trial_days: 30,
+        },
+        {
+          plan: 'mach2',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 1499,
+          trial_days: 0,
+        },
+        {
+          plan: 'mach3',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 3499,
+          trial_days: 0,
+        },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/Founders 50% off/i)).toBeInTheDocument();
+    expect(screen.getByText(/30-day free trial/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mach 2 — \$14\.99\/month$/)).toBeInTheDocument();
+    expect(screen.getByText(/Mach 3 — \$34\.99\/month$/)).toBeInTheDocument();
+    expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
+  });
+
+  it('hides Manage Billing for non-payer owner and hides delegation toggle for non-owners', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: true,
+      can_setup_subscription: false,
+      subscription: {
+        tier: 'mach2',
+        status: 'active',
+        source: 'stripe',
+        current_period_end: '2027-01-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: false,
+        can_open_portal: false,
+        can_cancel_at_period_end: true,
+      },
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('server-active-subscription')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('Manage Billing')).not.toBeInTheDocument();
+    expect(screen.getByText('Cancel at Period End')).toBeInTheDocument();
+    expect(screen.queryByText('Allow Role Subscription Management')).not.toBeInTheDocument();
+  });
+
+  it('opens Checkout via openBilling and refreshes status on success', async () => {
+    const fetchStatus = vi
+      .spyOn(serverBillingApi, 'fetchServerBillingStatus')
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'groundspeed',
+        allow_role_subscription_management: false,
+        can_setup_subscription: true,
+        subscription: null,
+      })
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'mach1',
+        allow_role_subscription_management: false,
+        can_setup_subscription: false,
+        subscription: {
+          tier: 'mach1',
+          status: 'trialing',
+          source: 'stripe',
+          current_period_end: '2027-01-01T00:00:00Z',
+          cancel_at_period_end: false,
+          is_payer: true,
+          can_open_portal: true,
+          can_cancel_at_period_end: true,
+        },
+      });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: true, ends_at: '2027-05-01T00:00:00Z' },
+      plans: [
+        {
+          plan: 'mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 499,
+          founders_unit_amount: 249,
+          trial_days: 30,
+        },
+      ],
+    });
+    const checkoutSpy = vi
+      .spyOn(serverBillingApi, 'createServerCheckoutSession')
+      .mockResolvedValue({ url: 'https://pay.concordvoice.com/c/pay/cs_test_1' });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Boost Mach 1')).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+
+    await waitFor(() => {
+      expect(checkoutSpy).toHaveBeenCalledWith(
+        baseServer.id,
+        'mach1',
+        'month',
+        undefined,
+        expect.anything()
+      );
+      expect(globalThis.electron?.openBilling).toHaveBeenCalledWith({
+        kind: 'checkout',
+        url: 'https://pay.concordvoice.com/c/pay/cs_test_1',
+      });
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('disables checkout and omits portal when openBilling launcher is unavailable', async () => {
+    globalThis.electron = {} as typeof globalThis.electron;
+
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false, ends_at: '2027-05-01T00:00:00Z' },
+      plans: [
+        {
+          plan: 'mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 499,
+          trial_days: 0,
+        },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText('Billing launcher unavailable in this shell version.')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Boost Mach 1')).toBeDisabled();
+  });
+
+  it('shows load error banner and handles interval toggle', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockRejectedValueOnce(
+      new Error('Network down')
+    );
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Network down')).toBeInTheDocument();
+    });
+
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValueOnce({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValueOnce({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+        { plan: 'mach1', interval: 'year', currency: 'usd', unit_amount: 5489, trial_days: 30 },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => {
+      expect(screen.getByText(/\$4\.99\/month/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Yearly'));
+    expect(screen.getByText(/\$54\.89\/year/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Monthly'));
+    expect(screen.getByText(/\$4\.99\/month/)).toBeInTheDocument();
+  });
+
+  it('handles delegation toggle ok, stepUp, error, and thrown branches', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: null,
+    });
+
+    const mockContext = captureApiRequestContext();
+
+    const updateSpy = vi
+      .spyOn(serverUpdateApi, 'updateServer')
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        server: { ...baseServer, allow_role_subscription_management: true },
+      })
+      .mockResolvedValueOnce({
+        kind: 'stepUp',
+        refusal: { kind: 'mfaRequired', methods: ['totp'] },
+        context: mockContext,
+      })
+      .mockResolvedValueOnce({ kind: 'failed', message: 'Forbidden toggle' })
+      .mockRejectedValueOnce(new Error('Update crashed'));
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+    });
+
+    const toggle = screen.getByRole('checkbox');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByTestId('step-up-dialog')).toHaveAttribute(
+        'data-purpose',
+        'servers.update'
+      );
+    });
+    fireEvent.click(screen.getByText('Close Step-Up'));
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByText('Forbidden toggle')).toBeInTheDocument();
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByText('Update crashed')).toBeInTheDocument();
+    });
+  });
+
+  it('updates displayed tier when live server.server_tier prop changes via WebSocket', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: null,
+    });
+
+    const { rerender } = render(
+      <ServerBoostSection server={{ ...baseServer, server_tier: 'mach1' }} isOwner={true} />
+    );
+    await waitFor(() => expect(screen.getByText(/Current Tier:.*Mach 1/)).toBeInTheDocument());
+
+    rerender(
+      <ServerBoostSection server={{ ...baseServer, server_tier: 'mach3' }} isOwner={true} />
+    );
+    await waitFor(() => expect(screen.getByText(/Current Tier:.*Mach 3/)).toBeInTheDocument());
+  });
+
+  it('handles checkout load_failed, busy, mfaRequired, and generic error', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+    vi.spyOn(serverBillingApi, 'createServerCheckoutSession')
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_fail' })
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_busy' })
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Too many attempts', 429, undefined, false, {
+          error: 'Too many attempts',
+          step_up_budget_exhausted: true,
+        })
+      )
+      .mockRejectedValueOnce(new Error('Checkout failed'));
+
+    const openBilling = vi
+      .fn()
+      .mockResolvedValueOnce({ result: 'load_failed' })
+      .mockResolvedValueOnce({ result: 'busy' });
+    globalThis.electron = { ...originalElectron, openBilling } as typeof globalThis.electron;
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => expect(screen.getByText('Boost Mach 1')).toBeEnabled());
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Could not open the billing checkout window. Nothing was charged.')
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByText('A billing window is already open.')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('step-up-dialog')).toHaveAttribute(
+        'data-purpose',
+        'servers.billing_checkout'
+      );
+    });
+    fireEvent.click(screen.getByText('Close Step-Up'));
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByText('Too many attempts')).toBeInTheDocument();
+      expect(screen.queryByTestId('step-up-dialog')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByText('Checkout failed')).toBeInTheDocument();
+    });
+  });
+
+  it('handles portal and cancel flows including Keep Boost and errors', async () => {
+    const activeSub: serverBillingApi.ServerSubscriptionStatus = {
+      tier: 'mach2',
+      status: 'active',
+      source: 'stripe',
+      current_period_end: '2027-01-01T00:00:00Z',
+      cancel_at_period_end: false,
+      is_payer: true,
+      can_open_portal: true,
+      can_cancel_at_period_end: true,
+    };
+    const fetchStatus = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: activeSub,
+    });
+    vi.spyOn(serverBillingApi, 'createServerPortalSession')
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/1' })
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/2' })
+      .mockResolvedValueOnce({ url: 'https://billing.concordvoice.com/p/3' })
+      .mockRejectedValueOnce(new Error('Portal failed'));
+
+    const openBilling = vi
+      .fn()
+      .mockResolvedValueOnce({ result: 'returned' })
+      .mockResolvedValueOnce({ result: 'load_failed' })
+      .mockResolvedValueOnce({ result: 'busy' });
+    globalThis.electron = { ...originalElectron, openBilling } as typeof globalThis.electron;
+
+    render(<ServerBoostSection server={baseServer} isOwner={false} />);
+    await waitFor(() => expect(screen.getByText('Manage Billing')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => expect(fetchStatus).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByText('Could not open the billing portal window.')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByText('A billing window is already open.')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Manage Billing'));
+    await waitFor(() => {
+      expect(screen.getByText('Portal failed')).toBeInTheDocument();
+    });
+
+    // Cancel confirmation -> Keep Boost -> Confirm Cancel errors & success.
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    expect(screen.getByText('Confirm Cancel')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Keep Boost'));
+    expect(screen.queryByText('Confirm Cancel')).not.toBeInTheDocument();
+
+    const cancelSpy = vi
+      .spyOn(serverBillingApi, 'cancelServerSubscription')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(new Error('Cancel failed'))
+      .mockResolvedValueOnce({
+        ...activeSub,
+        cancel_at_period_end: true,
+        can_cancel_at_period_end: false,
+      });
+
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(screen.getByTestId('step-up-dialog')).toHaveAttribute(
+        'data-purpose',
+        'servers.billing_cancel'
+      );
+    });
+    fireEvent.click(screen.getByText('Close Step-Up'));
+
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(screen.getByText('Cancel failed')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(3);
+      expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
+    });
+  });
+
+  it('exercises step-up send, describeFailure, focusFallback, and onSuccess callbacks across delegation, checkout, and cancel', async () => {
+    const mockContext = captureApiRequestContext();
+    const activeSub: serverBillingApi.ServerSubscriptionStatus = {
+      tier: 'mach2',
+      status: 'active',
+      source: 'stripe',
+      current_period_end: '2027-01-01T00:00:00Z',
+      cancel_at_period_end: false,
+      is_payer: true,
+      can_open_portal: true,
+      can_cancel_at_period_end: true,
+    };
+
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus')
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'groundspeed',
+        allow_role_subscription_management: false,
+        can_setup_subscription: true,
+        subscription: null,
+      })
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'mach2',
+        allow_role_subscription_management: true,
+        can_setup_subscription: false,
+        subscription: activeSub,
+      });
+
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+
+    // 1. Delegation toggle step-up
+    vi.spyOn(serverUpdateApi, 'updateServer').mockResolvedValueOnce({
+      kind: 'stepUp',
+      refusal: { kind: 'mfaRequired', methods: ['totp'] },
+      context: mockContext,
+    });
+    vi.spyOn(serverUpdateApi, 'resendServerUpdate')
+      .mockResolvedValueOnce({ kind: 'refused', status: 403, body: { error: 'Invalid MFA code' } })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        server: { ...baseServer, allow_role_subscription_management: true },
+      });
+
+    const { rerender } = render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => expect(screen.getByRole('checkbox')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.update'));
+
+    expect(latestStepUpProps?.focusFallback()).not.toBeNull();
+    expect(latestStepUpProps?.describeFailure(400, { error: 'Bad' })).toBe('Bad');
+    expect(latestStepUpProps?.describeFailure(500, null)).toBe('Request failed (500)');
+
+    await expect(latestStepUpProps?.send('000000', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid MFA code' },
+    });
+    await expect(latestStepUpProps?.send('123456', mockContext)).resolves.toEqual({ kind: 'ok' });
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => expect(screen.queryByTestId('step-up-dialog')).not.toBeInTheDocument());
+
+    // 2. Checkout step-up
+    vi.spyOn(serverBillingApi, 'createServerCheckoutSession')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Invalid code', 403, 'invalid_mfa', true, {
+          error: 'Invalid code',
+        })
+      )
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_verified' });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.billing_checkout'));
+
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid code' },
+    });
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'aborted',
+    });
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'transport',
+    });
+    await expect(latestStepUpProps?.send('123456', mockContext)).resolves.toEqual({ kind: 'ok' });
+
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => {
+      expect(globalThis.electron?.openBilling).toHaveBeenCalledWith({
+        kind: 'checkout',
+        url: 'https://pay.concordvoice.com/c/pay/cs_verified',
+      });
+    });
+
+    // 3. Cancel step-up
+    vi.spyOn(serverBillingApi, 'cancelServerSubscription')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Invalid code', 403, 'invalid_mfa', true, {
+          error: 'Invalid code',
+        })
+      )
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({
+        ...activeSub,
+        cancel_at_period_end: true,
+        can_cancel_at_period_end: false,
+      });
+
+    // Trigger active subscription view for cancel
+    rerender(
+      <ServerBoostSection
+        server={{ ...baseServer, id: baseServer.id, server_tier: 'mach2' }}
+        isOwner={true}
+      />
+    );
+    await waitFor(() => expect(screen.getByText('Cancel at Period End')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.billing_cancel'));
+
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid code' },
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'aborted',
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'transport',
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({ kind: 'ok' });
+
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
+    });
+  });
+});

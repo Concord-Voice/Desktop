@@ -18,6 +18,41 @@ interface TURNConfig {
   realm: string;
 }
 
+const disclosureUrl = z.string().refine((raw) => {
+  if (!/^https:\/\/[^/\s]/i.test(raw) || /[\s\\#]/.test(raw) || !URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  const host = url.hostname.replace(/\.$/, '');
+  return (
+    !url.username &&
+    !url.password &&
+    host.includes('.') &&
+    !host.endsWith('.localhost') &&
+    !host.endsWith('.local') &&
+    !/^[\d.]+$/.test(host)
+  );
+});
+
+const phoneRoutes = ['whatsapp', 'text'] as const;
+export type PhoneRoute = (typeof phoneRoutes)[number];
+
+const phoneMfaSchema = z.object({
+  enabled: z.literal(true),
+  routes: z
+    .array(z.string())
+    .transform((routes) => phoneRoutes.filter((route) => routes.includes(route)))
+    .refine((routes) => routes.length > 0),
+  consentVersion: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim() === value),
+  consentRetentionDays: z.number().int().min(1).max(3650),
+  termsUrl: disclosureUrl,
+  privacyUrl: disclosureUrl,
+  recoverySupported: z.boolean(),
+});
+
+export type PhoneMfaCapability = z.infer<typeof phoneMfaSchema>;
+
 /**
  * The parser IS the type. Not a hand-written interface alongside a zod schema:
  * that pair silently diverged and made this feature unreachable in production.
@@ -35,6 +70,8 @@ interface TURNConfig {
 export const ServerCapabilitiesSchema = z.object({
   auth: z.object({
     oauthProviders: z.array(z.string()),
+    // A bad optional disclosure must disable only phone, preserving email and OAuth.
+    phoneMfa: phoneMfaSchema.optional().catch(undefined),
   }),
   features: z.object({
     activityHistorySupported: z.boolean().optional(),
@@ -227,4 +264,8 @@ export function isServerTagsUnsupported(capabilities: ServerCapabilities | null)
 
 export function useServerTagsUnsupported(): boolean {
   return useClientConfigStore((s) => isServerTagsUnsupported(s.serverCapabilities));
+}
+
+export function usePhoneMfa(): PhoneMfaCapability | undefined {
+  return useClientConfigStore((s) => s.serverCapabilities?.auth.phoneMfa);
 }

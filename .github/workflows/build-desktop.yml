@@ -4,7 +4,7 @@ on:
   # N: unsigned PR artifacts exercise the D1 packaging lane before merge.
   pull_request:
     branches: [main]
-    # C: signing and publication move to Hosted / Release-Ops in D2.
+    # C: signing and publication are not used in this repository.
   # This workflow only builds unsigned artifacts; the update feed is unchanged.
   workflow_dispatch:
     inputs:
@@ -200,7 +200,7 @@ jobs:
       #
       # Revisit this exact version on the next Node 24.x security release.
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.20.0
           cache: 'npm'
@@ -797,6 +797,6 @@ jobs:
           retention-days: 7 # #643: GitHub Release persists binaries; shrink signed-artifact exposure window
 
   # ─── Job 3: Create GitHub Release ─────────────────────────────────────
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed release.
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed sync-releases.
-    # C: signing and publication belong to Hosted / Release-Ops (D2). Removed public-release-mirror.
+    # C: signing and publication are not used in this repository. Removed release.
+    # C: signing and publication are not used in this repository. Removed sync-releases.
+    # C: signing and publication are not used in this repository. Removed public-release-mirror.

@@ -82,7 +82,7 @@ jobs:
       # D: Go analysis belongs to Self-Hosted.
       # D: Go analysis belongs to Self-Hosted.
       - name: Initialize CodeQL
-        # first-party, SHA-pinned for Alpha Code Scanning Gate (#1431).
+        # first-party, SHA-pinned for the Code Scanning Gate (#1431).
         # Keep the trailing version comment bare: dependabot only rewrites that
         # exact shape, so an annotated one silently rots on every bump (#2309).
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -98,7 +98,7 @@ jobs:
 
       # D: Go analysis belongs to Self-Hosted.
       - name: Perform CodeQL Analysis
-        # first-party, SHA-pinned for Alpha Code Scanning Gate (#1431).
+        # first-party, SHA-pinned for the Code Scanning Gate (#1431).
         # Keep the trailing version comment bare: dependabot only rewrites that
         # exact shape, so an annotated one silently rots on every bump (#2309).
         id: analyze

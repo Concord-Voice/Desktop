@@ -1,6 +1,6 @@
 name: Nightly Native Audiocap
 
-# Desktop owns the native backstop formerly run by Hosted's nightly CI.
+# Desktop owns the native backstop formerly run by a separate nightly CI.
 # Keep its 07:00 UTC cadence and IOC-first ordering. This workflow only verifies
 # native audio; release authorization, signing and deployment are separate.
 on:

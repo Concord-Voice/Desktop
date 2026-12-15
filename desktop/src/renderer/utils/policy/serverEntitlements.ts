@@ -65,7 +65,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxCustomEmoji: 500,
     maxStickers: 150,
     maxSoundboards: 55,
-    maxUploadBytes: 536_870_912,
+    maxUploadBytes: 1_073_741_824,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
     allowServerTag: true,

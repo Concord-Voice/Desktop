@@ -9,6 +9,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import type { SSOSignInErrorCode, SSOSignInResult } from '../../shared/sso';
+import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 
 /**
  * Main-only response shape. Refresh credentials are removed by the IPC handler.
@@ -46,6 +47,7 @@ export function constantTimeEquals(a: string, b: string): boolean {
  */
 /** The SSO MFA challenge, each field projected explicitly so an unknown key is dropped. */
 function mapMfaChallenge(body: Record<string, unknown>, token: string): MainSSOSignInResult {
+  const phoneMfa = parsePhoneMfaOffer(body.phone_mfa);
   return {
     kind: 'mfa_challenge',
     mfaChallengeToken: token,
@@ -55,6 +57,7 @@ function mapMfaChallenge(body: Record<string, unknown>, token: string): MainSSOS
       : undefined,
     webauthnOptions: body.webauthn_options,
     defaultMethod: typeof body.default_method === 'string' ? body.default_method : undefined,
+    ...(phoneMfa ? { phoneMfa } : {}),
   };
 }
 

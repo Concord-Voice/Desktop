@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { AuditLedger, type JsonValue, type LedgerRecord } from "./audit/ledger.js";
+import { readClaudeAgentProfile, type ClaudeAgentProfile } from "./config/agent-profile.js";
 import { getAgentConfig, normalizeRole, type AgentConfig, type HarnessType } from "./config/fleet-matrix.js";
 import {
   evaluateActivationGate,
@@ -83,10 +84,13 @@ function field(record: { [key: string]: JsonValue }, ...keys: string[]): JsonVal
 export function resolveExecution(
   config: AgentConfig,
   harness: HarnessType,
+  claude: ClaudeAgentProfile | null = null,
 ): { ok: true; execution: SessionExecution } | { ok: false; reason: string } {
   const common = { access: config.access, maxTurns: config.maxTurns };
   if (harness === "claude") {
-    return { ok: true, execution: { harness, model: config.claudeModel, effort: config.claudeEffort, ...common } };
+    if (!claude) return { ok: false, reason: `Role ${config.role} is unsupported on Claude: no .claude/agents file declares it.` };
+    const { agent, model, effort, maxTurns } = claude;
+    return { ok: true, execution: { harness, agent, model, effort: effort ?? "medium", access: config.access, maxTurns: maxTurns ?? config.maxTurns } };
   }
   if (harness === "codex") {
     if (!config.codexModel) return { ok: false, reason: `Role ${config.role} is unsupported on Codex.` };
@@ -300,7 +304,7 @@ export class BridgeMcpServer {
     };
     if (sm.isCircuitBroken()) {
       view.recommendation =
-        "Dialogue budget exhausted. Recommendation only (the bridge has NOT dispatched anything): escalate to @senior-engineer under E4.";
+        "Dialogue budget exhausted. Recommendation only (the bridge has NOT dispatched anything): escalate to the user under E4.";
     }
     return view;
   }
@@ -345,7 +349,7 @@ export class BridgeMcpServer {
     if (role === null) return text(`Invalid agent role: ${args.agent_role}`, true);
     const config = getAgentConfig(role);
 
-    const resolved = resolveExecution(config, args.harness_override ?? config.defaultHarness);
+    const resolved = resolveExecution(config, args.harness_override ?? config.defaultHarness, readClaudeAgentProfile(this.repoRoot, role));
     if (!resolved.ok) return text(resolved.reason, true);
 
     const sessionId = `dispatch_${randomUUID()}`;
@@ -435,7 +439,7 @@ export class BridgeMcpServer {
     }
     if (block === "budget-exhausted") {
       return text(
-        `Dialogue budget exhausted: ${sm.repliesUsed} of ${sm.maxDialogueTurns} replies used. Recommendation only (the bridge has NOT dispatched anything): escalate to @senior-engineer under E4.`,
+        `Dialogue budget exhausted: ${sm.repliesUsed} of ${sm.maxDialogueTurns} replies used. Recommendation only (the bridge has NOT dispatched anything): escalate to the user under E4.`,
         true,
       );
     }

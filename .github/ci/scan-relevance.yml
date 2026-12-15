@@ -604,8 +604,6 @@ dev_checks:
   - 'infrastructure/docker/buildtools/**'
   - 'scripts/check-counts.sh'
   - 'scripts/test-check-counts.sh'
-  - 'scripts/check-claude-md-counts-drift.sh'
-  - 'scripts/update-claude-md-counts.sh'
   - 'desktop/src/renderer/stores/**'
   - 'desktop/tests/**'
   - 'desktop/src/**/*.test.ts'

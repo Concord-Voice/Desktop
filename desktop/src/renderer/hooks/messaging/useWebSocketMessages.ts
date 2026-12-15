@@ -2293,6 +2293,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         ...(typeof data.allow_embedded_content === 'boolean'
           ? { allow_embedded_content: data.allow_embedded_content }
           : {}),
+        ...(typeof data.allow_role_subscription_management === 'boolean'
+          ? { allow_role_subscription_management: data.allow_role_subscription_management }
+          : {}),
+      });
+    });
+
+    const unsubServerTierChanged = wsService.on('server_tier_changed', (msg) => {
+      const data = msg.data;
+      useServerStore.getState().updateServer(data.server_id, {
+        server_tier: data.tier,
       });
     });
 
@@ -3375,6 +3385,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubMemberJoined();
       unsubProfileUpdated();
       unsubServerUpdated();
+      unsubServerTierChanged();
       unsubChannelUpdated();
       unsubChannelCreated();
       unsubChannelDeleted();

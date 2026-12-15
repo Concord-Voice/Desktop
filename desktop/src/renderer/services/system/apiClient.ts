@@ -371,7 +371,7 @@ async function handleMfaChallengeIfNeeded(
       result.mfaRecoveryOnlyMethods || [],
       undefined,
       webauthnOptions,
-      result.mfaDefaultMethod
+      { defaultMethod: result.mfaDefaultMethod }
     );
   if (!mfaResult.verified || !authLifecycleIsCurrent(lifecycle)) return null;
 

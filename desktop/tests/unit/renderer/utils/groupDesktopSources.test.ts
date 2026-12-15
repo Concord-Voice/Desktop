@@ -55,7 +55,7 @@ describe('groupDesktopSources', () => {
   // back, this fails and whoever brings it back has to confront B1 again.
   it('exposes no app-name grouping at all', () => {
     const out = groupDesktopSources([
-      src({ id: 'window:1', name: 'Concord-Voice-Alpha — -zsh — 183×62' }),
+      src({ id: 'window:1', name: 'Desktop — -zsh — 183×62' }),
       src({ id: 'window:2', name: 'other-project — -zsh — 183×62' }),
     ]);
 
@@ -63,7 +63,7 @@ describe('groupDesktopSources', () => {
     // Both survive, with their titles untouched — no segment is ever treated as
     // an application name, so nothing can collapse them.
     expect(out.windows.map((w) => w.name)).toEqual([
-      'Concord-Voice-Alpha — -zsh — 183×62',
+      'Desktop — -zsh — 183×62',
       'other-project — -zsh — 183×62',
     ]);
   });

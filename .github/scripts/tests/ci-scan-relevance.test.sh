@@ -401,7 +401,7 @@ workflow = yaml.load((Path(sys.argv[1]) / '.github/workflows/pr-ci.yml').read_te
 steps = workflow['jobs']['static-guards']['steps']
 native = next(step for step in steps if step.get('name') == 'Native addon IOC-gate wiring (ADR-0018)')
 assert '.advisory.native_ioc' in native['if'], 'native IOC guard must run for its implementation inputs'
-assert not any(step.get('name') == 'Catalog/skill discipline regression tests' for step in steps), 'private agent tooling remains in Alpha'
+assert not any(step.get('name') == 'Catalog/skill discipline regression tests' for step in steps), 'private agent tooling is not used in this repository'
 
 PY
 run_policy_case guard-sonar-profile semgrep_community,sonar scripts/sonar/check-narrowed-profile.sh scripts/sonar/test-check-narrowed-profile.sh

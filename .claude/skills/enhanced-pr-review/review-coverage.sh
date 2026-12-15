@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# review-coverage.sh <PR> — does the PR's CURRENT head SHA have review coverage?
+# review-coverage.sh <PR> [<owner/repo>] — does the PR's CURRENT head SHA have review coverage?
+# <owner/repo> defaults to the current directory's repository (gh repo view); /weekly-deps --org
+# passes it so each PR is checked in its own repository.
 #
 # Coverage is SHA-bound evidence from a trusted reviewer. One of:
 #   - a submitted PR review (APPROVED / CHANGES_REQUESTED / COMMENTED) whose commit_id is the
@@ -10,20 +12,17 @@
 #     .claude/repo-config.json `.review_coverage.reviewer_bots`. A login on the default branch's
 #     `.bots[]` roster (exact `.login`, or a case-insensitive `.match` substring) is a bot here
 #     even when GitHub types it `User` (a machine-user account), so it needs the allowlist too.
-#     A bot review that says it could not review the PR as a whole (Copilot's "wasn't able to
-#     review any files") and left no inline finding, or whose body matches the roster entry's
-#     `decline_pattern` / `ack_pattern`, does not count. Other bots do not count —
+#     A review whose body is a refusal (Copilot's "wasn't able to review any files", or the
+#     roster entry's `decline_pattern` / `ack_pattern`) does not count. Other bots do not count —
 #     a code-scanning bot's review is an alert, not a review — and neither does a drive-by
 #     account's review on a public repo. A COMMENTED review counts only when it has a body or
 #     at least one top-level inline comment: GitHub files every thread reply as its own empty
-#     COMMENTED review at the head of the moment, and a reply is not a review of that head.
-#     A body of only format characters (zero-width space, word joiner) is no body;
+#     COMMENTED review at the head of the moment, and a reply is not a review of that head;
 #   - a first-party coverage record: a PR conversation comment with, on a line of its own,
 #       <!-- cv-review-coverage: sha=<40-hex head SHA> reviewer=<login> suite=<skill> -->
-#     posted BY <login> (the reviewer's identity is the poster's GitHub identity), a human
-#     with author_association OWNER or MEMBER who is not the PR author. A bot, even an
-#     allowlisted one, counts only through a submitted review. Nothing may follow the marker
-#     on its line. An edited record
+#     posted BY <login> (the reviewer's identity is the poster's GitHub identity) with
+#     author_association OWNER or MEMBER, and who is not the PR author — the
+#     same trust rule as reviews, so a bot poster must also be allowlisted. An edited record
 #     (updated_at != created_at) does not count: an edit keeps the original poster's identity,
 #     and anyone with write access can edit anyone's comment.
 # author_association is GitHub's relationship field, not a permission check. COLLABORATOR is
@@ -52,9 +51,12 @@ set -uo pipefail
 PR="${1:-}"
 unknown() { echo "UNKNOWN: #${PR:-?}: $*" >&2; exit 2; }
 case "$PR" in
-  ''|*[!0-9]*) unknown "usage: review-coverage.sh <pr-number>" ;;
+  ''|*[!0-9]*) unknown "usage: review-coverage.sh <pr-number> [<owner/repo>]" ;;
   *) ;;
 esac
+repo="${2:-}"
+re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+[[ -z "$repo" || "$repo" =~ $re ]] || unknown "usage: review-coverage.sh <pr-number> [<owner/repo>]"
 command -v jq >/dev/null 2>&1 || unknown "jq required"
 
 suffix=""
@@ -63,7 +65,7 @@ if [[ -n "${CV_COVERAGE_FIXTURE:-}" ]]; then
   data=$(cat "$CV_COVERAGE_FIXTURE" 2>/dev/null) || unknown "fixture unreadable: $CV_COVERAGE_FIXTURE"
   suffix=" (fixture)"
 else
-  repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || unknown "cannot resolve repo"
+  [[ -n "$repo" ]] || repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || unknown "cannot resolve repo"
   pr=$(gh api "repos/$repo/pulls/$PR") || unknown "cannot read PR #$PR"
   base=$(printf '%s' "$pr" | jq -r '.base.repo.default_branch // empty') || unknown "cannot read the default branch"
   [[ -n "$base" ]] || unknown "PR #$PR: no default branch in the PR's base repo"
@@ -102,30 +104,27 @@ out=$(printf '%s' "$data" | jq -r --arg n "$PR" --arg sfx "$suffix" '
     | $l != "" and $l != $author
       and (if (.user.type // "") == "Bot" or (entries_for($l) | length) > 0
            then ($bots | index($l)) != null else insider end);
+  def refusal: (.body // "") as $b
+    | ((.user.login // "") == "copilot-pull-request-reviewer[bot]"   # the Copilot boilerplate applies to Copilot only
+       and ($b | test("(?i)(wasn.t|was not|unable to|could not|couldn.t) (able to )?review any files")))
+      or any(entries_for(.user.login // "")[] | (.decline_pattern?, .ack_pattern?) | strings; . as $p | $b | test($p; "i"));   # case-insensitive, as dev-lifecycle matches them
   [ .review_comments[]? | select(.in_reply_to_id == null) | .pull_request_review_id ] as $roots |
-  def rooted: .id as $i | $i != null and any($roots[]; . == $i);
-  # A bot that says it could not review the PR as a whole, and left no inline finding, posted a
-  # status notice. A partial notice ("unable to review the binary asset") on a real review counts,
-  # and so does a human review that quotes the phrase. Roster patterns are case-insensitive, as
-  # dev-lifecycle matches them.
-  def refusal: (.body // "") as $b | (.user.login // "") as $l
-    | (((.user.type // "") == "Bot" or (entries_for($l) | length) > 0) and (rooted | not)
-       and ($b | test("((was not|wasn.t|were not|weren.t) able to|unable to) review (any files|this (pull request|PR)|these changes)"; "i")))
-      or any(entries_for($l)[] | (.decline_pattern?, .ack_pattern?) | strings; . as $p | $b | test($p; "i"));
-  # Format characters (zero-width space, word joiner, BOM) and blank-looking fillers are not a body.
+  # Copilot files its quota-limit and too-large notices as bodied COMMENTED reviews that
+  # reviewed nothing, so a Copilot COMMENTED review needs a top-level inline comment or its
+  # "reviewed N out of M changed files" body with N >= 1. A rewording reads ZERO, never covered.
   def substantive: .state != "COMMENTED"
-    or ((.body // "") | gsub("[\\p{Cf}\\x{3164}\\x{2800}]"; "") | test("\\S")) or rooted;
+    or (.id as $i | $i != null and any($roots[]; . == $i))
+    or (if (.user.login // "") == "copilot-pull-request-reviewer[bot]"
+        then (.body // "") | test("reviewed [1-9][0-9]* out of [0-9]+ changed files")
+        else (.body // "") | test("\\S") end);
   if ((.reviews | type) != "array" or (.comments | type) != "array"
-      or ((.review_comments // []) | type) != "array" or ((.config.bots // []) | type) != "array" or $author == "") then "BADDATA"
+      or ((.review_comments // []) | type) != "array" or ((.config.bots // []) | type) != "array") then "BADDATA"
   elif ($h | test("^[0-9a-f]{40}$") | not) then "BADSHA" else
   [ .reviews[]? | select(trusted and (.state | IN("APPROVED", "CHANGES_REQUESTED", "COMMENTED")) and substantive and (refusal | not)) ] as $trev
   | [ $trev[] | select(.commit_id == $h) | "\(.user.login) (\(.state))" ] as $rev
-  # Records count from human posters only: an allowlisted bot covers a PR by submitting a
-  # review, never by echoing a marker into a comment.
-  | [ .comments[]? | select(trusted and (.user.type // "") != "Bot" and (entries_for(.user.login // "") | length) == 0
-      and (.updated_at // "") == (.created_at // ""))
+  | [ .comments[]? | select(trusted and (.updated_at // "") == (.created_at // ""))
       | .user.login as $u
-      | (.body // "") | capture("(^|\n)<!-- cv-review-coverage: sha=(?<sha>[0-9a-f]{40}) reviewer=(?<who>[A-Za-z0-9-]+) suite=(?<suite>[A-Za-z0-9/:._-]{1,64}) -->[ \t\r]*(?=\n|$)"; "g")
+      | (.body // "") | capture("(^|\n)<!-- cv-review-coverage: sha=(?<sha>[0-9a-f]{40}) reviewer=(?<who>[^ ]+) suite=(?<suite>[^ ]+) -->"; "g")
       | select(.who == $u) ] as $recs
   | [ $recs[] | select(.sha == $h) | "\(.who) (first-party \(.suite))" ] as $fp
   | ([ $trev[] | select(.commit_id != $h) | "\(.user.login)@\((.commit_id // "")[0:7])" ]
@@ -143,7 +142,7 @@ nl='
 case "$out" in
   *"$nl"*|'') unknown "unexpected output for #$PR" ;;
   BADSHA) unknown "PR #$PR has no readable head SHA" ;;
-  BADDATA) unknown "PR #$PR has no readable author, or its reviews, comments or roster are not arrays" ;;
+  BADDATA) unknown "reviews or comments for #$PR are not arrays" ;;
   "#$PR @"*" covered: "*) echo "$out"; exit 0 ;;
   "#$PR @"*" ZERO coverage"*) echo "$out"; exit 1 ;;
   *) unknown "unexpected output for #$PR: $out" ;;
