@@ -14,7 +14,12 @@ interface RoutePickerProps {
   disabled?: boolean;
 }
 
-export function PhoneRoutePicker({ routes, value, onChange, disabled }: RoutePickerProps) {
+export function PhoneRoutePicker({
+  routes,
+  value,
+  onChange,
+  disabled,
+}: Readonly<RoutePickerProps>) {
   const groupId = useId();
   if (!routes.length) return null;
   return (
@@ -38,7 +43,7 @@ export function PhoneRoutePicker({ routes, value, onChange, disabled }: RoutePic
   );
 }
 
-export function PhoneDisclosure({ capability }: { capability: PhoneMfaCapability }) {
+export function PhoneDisclosure({ capability }: Readonly<{ capability: PhoneMfaCapability }>) {
   const days = capability.consentRetentionDays;
   return (
     <div className="phone-delivery-disclosure">
@@ -63,7 +68,7 @@ interface RetryProps {
   onRetry: () => void;
 }
 
-export function PhoneRetry({ retryAt, expiresAt, disabled, onRetry }: RetryProps) {
+export function PhoneRetry({ retryAt, expiresAt, disabled, onRetry }: Readonly<RetryProps>) {
   const [now, setNow] = useState(Date.now);
   // Keep the exact boundary separate from the visual countdown. Re-read wall
   // time on wake and on click, without dispatching anything from an effect.
@@ -82,10 +87,18 @@ export function PhoneRetry({ retryAt, expiresAt, disabled, onRetry }: RetryProps
   }, [retryAt, expiresAt, waiting, expired]);
 
   if (!Number.isFinite(expiresAt) || now >= expiresAt) {
-    return <p role="status">This request has expired. Start again to get a new code.</p>;
+    return (
+      <p>
+        <output>This request has expired. Start again to get a new code.</output>
+      </p>
+    );
   }
   if (!Number.isFinite(retryAt) || retryAt >= expiresAt) {
-    return <p role="status">No more codes can be requested for this attempt.</p>;
+    return (
+      <p>
+        <output>No more codes can be requested for this attempt.</output>
+      </p>
+    );
   }
   if (now < retryAt) {
     const seconds = Math.ceil((retryAt - now) / 1000);
@@ -97,7 +110,7 @@ export function PhoneRetry({ retryAt, expiresAt, disabled, onRetry }: RetryProps
   }
   return (
     <div>
-      <span role="status">You can request another code.</span>{' '}
+      <output>You can request another code.</output>{' '}
       <button
         type="button"
         className="totp-backup-link"

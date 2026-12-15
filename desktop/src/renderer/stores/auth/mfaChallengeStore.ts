@@ -111,7 +111,7 @@ interface MFAChallengeState {
    * Null when the WebAuthn flow is not active or the caller has not supplied
    * options. The MFAChallengeModal mounts WebAuthnPrompt only when this is
    * non-null (otherwise it shows the fallback message). Callers pass the
-   * parsed server options as showChallenge's last argument.
+   * parsed server options separately from the optional method preferences.
    */
   webauthnOptions: PublicKeyCredentialRequestOptions | null;
   /**
@@ -137,8 +137,7 @@ interface MFAChallengeState {
     recoveryOnlyMethods?: string[],
     ssoContext?: MFASSOContext,
     webauthnOptions?: PublicKeyCredentialRequestOptions | null,
-    defaultMethod?: string | null,
-    phoneMfa?: PhoneMfaOffer
+    options?: { defaultMethod?: string | null; phoneMfa?: PhoneMfaOffer }
   ) => Promise<MFAChallengeResult>;
   /**
    * Called by the modal after successful MFA verification. `forToken` (#2424)
@@ -180,8 +179,7 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
     recoveryOnlyMethods,
     ssoContext,
     webauthnOptions,
-    defaultMethod,
-    phoneMfa
+    options
   ) => {
     // Every caller awaits this promise, so each one must settle. A challenge
     // this one replaces is settled not-verified rather than dropped, and an
@@ -199,8 +197,8 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
         recoveryOnlyMethods: recoveryOnlyMethods || [],
         purpose,
         webauthnOptions: webauthnOptions ?? null,
-        defaultMethod: defaultMethod ?? null,
-        phoneMfa: phoneMfa ?? null,
+        defaultMethod: options?.defaultMethod ?? null,
+        phoneMfa: options?.phoneMfa ?? null,
         ssoContext: ssoContext ?? null,
         resolve,
       });

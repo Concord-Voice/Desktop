@@ -51,13 +51,13 @@ import {
 import type { CredentialOwner } from '../../../main/ipcContract';
 import './SSOAccountLinkConfirm.css';
 
-const WRONG_PASSWORD = 'Wrong password. Sign in again to try once more.';
+const INVALID_CREDENTIALS_MESSAGE = 'Wrong password. Sign in again to try once more.';
 const LOCKED = 'Too many failed attempts. Try again in 15 minutes.';
 
 // Copy by `error_code`: the server's complete-link codes, then the two main
 // raises itself (409 completion gone, 502 server answer refused).
 const LINK_ERRORS: Record<string, string> = {
-  invalid_credentials: WRONG_PASSWORD,
+  invalid_credentials: INVALID_CREDENTIALS_MESSAGE,
   sso_token_invalid: 'This sign-in expired. Please sign in again.',
   account_locked: LOCKED,
   account_disabled: 'This account is disabled.',
@@ -65,7 +65,10 @@ const LINK_ERRORS: Record<string, string> = {
   sso_session_rejected: "The account couldn't be linked. Please sign in again.",
 };
 // Fallbacks by status, for a server that sends no recognised code.
-const LINK_STATUS_ERRORS: Record<number, string> = { 401: WRONG_PASSWORD, 423: LOCKED };
+const LINK_STATUS_ERRORS: Record<number, string> = {
+  401: INVALID_CREDENTIALS_MESSAGE,
+  423: LOCKED,
+};
 const LINK_TERMINAL_ERROR = "Couldn't link your account. Please sign in again.";
 const LINK_RETRYABLE_ERROR = "Couldn't reach the server. Please try again.";
 
@@ -188,7 +191,7 @@ const SSOAccountLinkConfirm: React.FC = () => {
             result.recoveryOnlyMethods,
             { provider: state.provider, credentialOwner: result.credentialOwner },
             webauthnOptions,
-            result.defaultMethod
+            { defaultMethod: result.defaultMethod }
           );
       } catch {
         // The phase is already mfa_required, which this form does not render:

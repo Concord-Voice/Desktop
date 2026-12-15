@@ -115,15 +115,9 @@ describe('mfaChallengeStore', () => {
   it('stores the server default a challenge carries, and clears it with the challenge', () => {
     void useMFAChallengeStore
       .getState()
-      .showChallenge(
-        'token-d',
-        ['webauthn', 'totp'],
-        'suspicious_refresh',
-        [],
-        undefined,
-        null,
-        'totp'
-      );
+      .showChallenge('token-d', ['webauthn', 'totp'], 'suspicious_refresh', [], undefined, null, {
+        defaultMethod: 'totp',
+      });
     expect(useMFAChallengeStore.getState().defaultMethod).toBe('totp');
 
     useMFAChallengeStore.getState().clearChallenge();
@@ -131,7 +125,9 @@ describe('mfaChallengeStore', () => {
 
     void useMFAChallengeStore
       .getState()
-      .showChallenge('token-e', ['totp'], 'suspicious_refresh', [], undefined, null, 'totp');
+      .showChallenge('token-e', ['totp'], 'suspicious_refresh', [], undefined, null, {
+        defaultMethod: 'totp',
+      });
     useMFAChallengeStore
       .getState()
       .completeChallenge({ verified: true, payload: { access_token: 'tok' } });
@@ -149,16 +145,10 @@ describe('mfaChallengeStore', () => {
 
     void useMFAChallengeStore
       .getState()
-      .showChallenge(
-        'token-phone',
-        ['sms'],
-        'suspicious_refresh',
-        [],
-        undefined,
-        null,
-        null,
-        phoneMfa
-      );
+      .showChallenge('token-phone', ['sms'], 'suspicious_refresh', [], undefined, null, {
+        defaultMethod: null,
+        phoneMfa,
+      });
     expect(useMFAChallengeStore.getState().phoneMfa).toEqual(phoneMfa);
 
     useMFAChallengeStore

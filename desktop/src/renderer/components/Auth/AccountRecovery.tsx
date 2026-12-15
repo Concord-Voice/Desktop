@@ -227,16 +227,9 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     recoveryChallengeRef.current = token;
     const store = useMFAChallengeStore.getState();
     const result = phoneOffer
-      ? await store.showChallenge(
-          token,
-          offered,
-          'recovery',
-          [],
-          undefined,
-          webauthn,
-          undefined,
-          phoneOffer
-        )
+      ? await store.showChallenge(token, offered, 'recovery', [], undefined, webauthn, {
+          phoneMfa: phoneOffer,
+        })
       : await store.showChallenge(token, offered, 'recovery', [], undefined, webauthn);
     recoveryChallengeRef.current = null;
     assertCurrent();

@@ -201,7 +201,8 @@ describe('PhoneMfaSetup (#390)', () => {
     await userEvent
       .setup()
       .click(await screen.findByRole('button', { name: 'Remove phone verification' }));
-    expect(screen.getByRole('dialog', { name: 'Remove phone verification?' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Remove phone verification?' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }));
     expect(disablePhoneMfa).not.toHaveBeenCalled();
   });

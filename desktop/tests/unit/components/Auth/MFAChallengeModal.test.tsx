@@ -758,16 +758,9 @@ describe('MFAChallengeModal', () => {
     act(() => {
       challenge = useMFAChallengeStore
         .getState()
-        .showChallenge(
-          'recovery-phone-first',
-          ['sms', 'totp'],
-          'recovery',
-          [],
-          undefined,
-          null,
-          undefined,
-          { masked_destination: '+******1234', routes: ['text'] }
-        );
+        .showChallenge('recovery-phone-first', ['sms', 'totp'], 'recovery', [], undefined, null, {
+          phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+        });
     });
     fireEvent.click(screen.getByText('Choose another form of verification'));
     fireEvent.click(screen.getByTestId('pick-phone'));
@@ -810,8 +803,10 @@ describe('MFAChallengeModal', () => {
           [],
           { provider: 'google', credentialOwner: 17 },
           null,
-          'email',
-          { masked_destination: '+******1234', routes: ['text'] }
+          {
+            defaultMethod: 'email',
+            phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+          }
         );
     });
 
@@ -837,8 +832,7 @@ describe('MFAChallengeModal', () => {
           [],
           { provider: 'google', credentialOwner: 17 },
           null,
-          'totp',
-          phoneMfa
+          { defaultMethod: 'totp', phoneMfa }
         );
     });
 

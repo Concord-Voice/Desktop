@@ -79,7 +79,15 @@ function afterSend(previous: Delivery, result: DeliveryResult): Delivery {
   }
 }
 
-function PhoneAttempt({ token, offer, selection, onSubmit, disabled, error, active }: Props) {
+function PhoneAttempt({
+  token,
+  offer,
+  selection,
+  onSubmit,
+  disabled,
+  error,
+  active,
+}: Readonly<Props>) {
   const [route, setRoute] = useState<PhoneRoute | null>(null);
   const [sending, setSending] = useState(false);
   const pendingRef = useRef<AbortController | null>(null);
@@ -151,10 +159,16 @@ function PhoneAttempt({ token, offer, selection, onSubmit, disabled, error, acti
           {delivery.message}
         </p>
       )}
-      {sending && <p role="status">Requesting a code…</p>}
+      {sending && (
+        <p>
+          <output>Requesting a code…</output>
+        </p>
+      )}
       {delivery.accepted && (
         <>
-          <p role="status">Request accepted. Enter the six-digit code when it arrives.</p>
+          <p>
+            <output>Request accepted. Enter the six-digit code when it arrives.</output>
+          </p>
           <TOTPInput
             key={inputKey}
             error={error}
@@ -189,7 +203,7 @@ function PhoneAttempt({ token, offer, selection, onSubmit, disabled, error, acti
   );
 }
 
-export function PhoneChallenge(props: Props) {
+export function PhoneChallenge(props: Readonly<Props>) {
   const capability = usePhoneMfa();
   const offer = eligiblePhoneOffer(props.offer, ['sms'], capability, false);
   if (!offer || !capability) return null;

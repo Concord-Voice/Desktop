@@ -520,7 +520,7 @@ describe('useSSOFlow', () => {
     expect(Array.from(new Uint8Array(options?.challenge as ArrayBuffer))).toEqual([1, 2, 3]);
   });
 
-  it('mfa_required: passes a phone offer after defaultMethod without losing the SSO provider or owner', async () => {
+  it('mfa_required: passes a phone offer with defaultMethod without losing the SSO provider or owner', async () => {
     const offer = {
       masked_destination: '+*******0123',
       routes: ['text'] as const,
@@ -550,8 +550,7 @@ describe('useSSOFlow', () => {
         undefined,
         { provider: 'google', credentialOwner: 72 },
         null,
-        'sms',
-        offer
+        { defaultMethod: 'sms', phoneMfa: offer }
       );
     } finally {
       showChallenge.mockRestore();

@@ -296,8 +296,7 @@ describe('AccountRecovery', () => {
           [],
           undefined,
           null,
-          undefined,
-          { masked_destination: '+*******0123', routes: ['text'] }
+          { phoneMfa: { masked_destination: '+*******0123', routes: ['text'] } }
         )
       );
     } finally {

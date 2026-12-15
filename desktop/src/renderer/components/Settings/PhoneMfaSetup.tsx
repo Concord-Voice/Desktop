@@ -97,6 +97,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   const phoneCodeRef = useRef<HTMLInputElement>(null);
   const enrollmentPrimaryRef = useRef<HTMLButtonElement>(null);
   const disablePrimaryRef = useRef<HTMLButtonElement>(null);
+  const cancelRemovalRef = useRef<HTMLButtonElement>(null);
   const removeButtonRef = useRef<HTMLButtonElement>(null);
   const generationRef = useRef(0);
 
@@ -151,6 +152,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
 
   useEffect(() => {
     if (stage === 'verify') phoneCodeRef.current?.focus();
+    if (stage === 'remove-confirm') cancelRemovalRef.current?.focus();
   }, [stage]);
 
   const resetEnrollment = (): void => {
@@ -427,7 +429,11 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
 
   if (stage === 'remove-confirm') {
     return (
-      <div role="dialog" aria-label="Remove phone verification?" className="mfa-action-body">
+      <dialog
+        open
+        aria-label="Remove phone verification?"
+        className="mfa-action-body phone-remove-confirm"
+      >
         <h4>Remove phone verification?</h4>
         <p>Your phone will no longer be available for verification or recovery.</p>
         <div className="mfa-setup-actions">
@@ -441,6 +447,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
           <button
             type="button"
             className="btn btn-secondary"
+            ref={cancelRemovalRef}
             onClick={() => {
               setStage('status');
               requestAnimationFrame(() => removeButtonRef.current?.focus());
@@ -449,7 +456,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
             Cancel
           </button>
         </div>
-      </div>
+      </dialog>
     );
   }
 
@@ -629,8 +636,10 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       <h3>Verify your phone</h3>
       {operation.maskedDestination && <p>Enter the code sent to {operation.maskedDestination}.</p>}
       {operation.emailDeliveryUnconfirmed && (
-        <p role="status">
-          Your phone code was requested. Request another code to send a fresh email code.
+        <p>
+          <output>
+            Your phone code was requested. Request another code to send a fresh email code.
+          </output>
         </p>
       )}
       <label htmlFor="phone-mfa-code">Phone verification code</label>

@@ -60,3 +60,14 @@
   color: var(--text-primary);
   text-decoration: underline;
 }
+
+/* The confirmation stays in the Settings flow, inside the existing modal. */
+dialog.phone-remove-confirm[open] {
+  position: static;
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}

@@ -207,8 +207,10 @@ describe('MFAChallengeModal requests the sign-in email code', () => {
           [],
           { provider: 'google', credentialOwner: 5 },
           null,
-          'email',
-          { masked_destination: '+******1234', routes: ['text'] }
+          {
+            defaultMethod: 'email',
+            phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+          }
         );
     });
     await settle();
