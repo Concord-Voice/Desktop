@@ -209,6 +209,46 @@ describe('link preview policy mixed-version two-resource sync', () => {
     await vi.waitFor(() => expect(useLinkPreviewStore.getState().syncStatus).toBe('conflict'));
     expect(policyPuts()).toHaveLength(1);
     expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(explicit);
+    await vi.waitFor(() =>
+      expect(useLinkPreviewStore.getState().conflictPolicy).toEqual(allowExceptions)
+    );
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    useLinkPreviewStore.getState().restoreRecoveryDraft();
+    await vi.waitFor(() => expect(policyPuts()).toHaveLength(2));
+    expect(useLinkPreviewStore.getState().conflictPolicy).toBeNull();
+    expect(useLinkPreviewStore.getState().policy).toEqual(explicit);
+  });
+
+  it('retries only the read after a conflict and requires explicit re-application', async () => {
+    await linkPreviewPolicySyncService.hydrate();
+    fixture.apiFetch.mockResolvedValueOnce(fixture.response({ code: 'version_conflict' }, 409));
+    fixture.queuePolicyRead(fixture.response({}, 503));
+    useLinkPreviewStore.getState().applyExplicitPolicy(explicitAllowAll);
+    await vi.waitFor(() => expect(useLinkPreviewStore.getState().error).toMatch(/saved setting/i));
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    useLinkPreviewStore.getState().restoreRecoveryDraft();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(explicitAllowAll);
+
+    const encrypted = await fixture.encode({
+      v: 1,
+      kind: 'link_preview_policy',
+      policy: denyExceptions,
+    });
+    fixture.queuePolicyRead(
+      fixture.response({
+        link_preview_policy: {
+          encrypted_data: encrypted,
+          version: 1,
+          updated_at: '2026-12-14T00:00:00Z',
+        },
+      })
+    );
+    await linkPreviewPolicySyncService.retry();
+    expect(useLinkPreviewStore.getState().conflictPolicy).toEqual(denyExceptions);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().error).toBeNull();
+    expect(policyPuts()).toHaveLength(1);
   });
 
   it('ignores a late old GET after reset and applies the current session row', async () => {

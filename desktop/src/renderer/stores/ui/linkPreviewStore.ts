@@ -38,6 +38,8 @@ export interface LinkPreviewState {
   error: string | null;
   syncStatus: LinkPreviewSyncStatus;
   recoveryDraft: LinkPreviewPolicy | null;
+  conflictPolicy: LinkPreviewPolicy | null;
+  setConflictResult: (policy: LinkPreviewPolicy | null, error: string | null) => void;
   /** A local recovery copy could not be encrypted or persisted. */
   localBackupWarning: boolean;
   /** Monotonic within the renderer lifetime; fences stale remote continuations. */
@@ -219,6 +221,7 @@ function commitPolicyMutation(
     error: null,
     syncStatus: 'pending',
     recoveryDraft: null,
+    conflictPolicy: null,
     localBackupWarning: false,
     editSequence,
   });
@@ -236,6 +239,7 @@ export const useLinkPreviewStore = wrapStore(
         error: null,
         syncStatus: 'checking',
         recoveryDraft: null,
+        conflictPolicy: null,
         localBackupWarning: false,
         editSequence: storeEditSequence,
         unlockedKeys: new Set<string>(),
@@ -368,6 +372,7 @@ export const useLinkPreviewStore = wrapStore(
             error: null,
             syncStatus: null,
             recoveryDraft: null,
+            conflictPolicy: null,
             localBackupWarning: false,
           });
           persistLocalBackup(set, policy, gen, get().editSequence);
@@ -382,6 +387,7 @@ export const useLinkPreviewStore = wrapStore(
             error: null,
             syncStatus: 'local-only',
             recoveryDraft: null,
+            conflictPolicy: null,
             localBackupWarning: false,
           });
           persistLocalBackup(set, policy, gen, get().editSequence);
@@ -398,6 +404,7 @@ export const useLinkPreviewStore = wrapStore(
             hydrated: true,
             syncStatus: null,
             recoveryDraft: null,
+            conflictPolicy: null,
             error: null,
           });
           return true;
@@ -405,6 +412,7 @@ export const useLinkPreviewStore = wrapStore(
 
         setSyncState: (syncStatus) => set({ syncStatus, error: null }),
         setSyncError: (error) => set({ error, syncStatus: null }),
+        setConflictResult: (conflictPolicy, error) => set({ conflictPolicy, error }),
         setRecoveryDraft: (recoveryDraft) =>
           set({ recoveryDraft, syncStatus: recoveryDraft ? 'recovering' : null }),
 
@@ -425,13 +433,13 @@ export const useLinkPreviewStore = wrapStore(
 
         restoreRecoveryDraft: () => {
           const draft = get().recoveryDraft;
-          if (!draft) return;
+          if (!draft || (get().syncStatus === 'conflict' && !get().conflictPolicy)) return;
           get().applyExplicitPolicy(draft);
         },
 
         discardRecoveryDraft: () => {
           const conflict = get().syncStatus === 'conflict';
-          set({ recoveryDraft: null, syncStatus: null });
+          set({ recoveryDraft: null, conflictPolicy: null, error: null, syncStatus: null });
           if (conflict) get().retrySync();
         },
 
@@ -445,6 +453,7 @@ export const useLinkPreviewStore = wrapStore(
             error: null,
             syncStatus: 'checking',
             recoveryDraft: null,
+            conflictPolicy: null,
             localBackupWarning: false,
             editSequence: storeEditSequence,
             unlockedKeys: new Set<string>(),

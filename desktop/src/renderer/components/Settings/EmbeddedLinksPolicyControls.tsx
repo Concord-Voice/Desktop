@@ -1,5 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import { LINK_PREVIEW_LIMITS, type LinkPreviewPolicyMode } from '../../../shared/linkPreview';
+import {
+  LINK_PREVIEW_LIMITS,
+  type LinkPreviewPolicy,
+  type LinkPreviewPolicyMode,
+} from '../../../shared/linkPreview';
 import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import './EmbeddedLinksPolicyControls.css';
 
@@ -41,10 +45,24 @@ const MODES: readonly {
 
 const EMBEDDED_LINKS_LABEL_ID = 'embedded-links-policy-label';
 
+function PolicyDetails({ policy }: { policy: LinkPreviewPolicy }) {
+  return (
+    <>
+      <p>
+        Mode: <strong>{MODES.find((entry) => entry.mode === policy.mode)?.title}</strong>
+      </p>
+      <p>Trusted domains: {policy.allowDomains.join(', ') || 'None'}</p>
+      <p>Blocked domains: {policy.denyDomains.join(', ') || 'None'}</p>
+      <p>Remove tracking parameters: {policy.stripTrackingParams === false ? 'Off' : 'On'}</p>
+    </>
+  );
+}
+
 export const EmbeddedLinksPolicyControls = () => {
   const policy = useLinkPreviewStore((s) => s.policy);
   const syncStatus = useLinkPreviewStore((s) => s.syncStatus);
   const syncError = useLinkPreviewStore((s) => s.error);
+  const conflictPolicy = useLinkPreviewStore((s) => s.conflictPolicy);
   const recoveryDraft = useLinkPreviewStore((s) => s.recoveryDraft);
   const localBackupWarning = useLinkPreviewStore((s) => s.localBackupWarning);
   const setMode = useLinkPreviewStore((s) => s.setMode);
@@ -121,16 +139,28 @@ export const EmbeddedLinksPolicyControls = () => {
               : 'A previous local setting is available to review and restore.'}
           </span>
           <details className="embedded-links-recovery-details">
-            <summary>Review previous setting</summary>
-            <p>
-              Mode:{' '}
-              <strong>{MODES.find((entry) => entry.mode === recoveryDraft.mode)?.title}</strong>
-            </p>
-            <p>Trusted domains: {recoveryDraft.allowDomains.join(', ') || 'None'}</p>
-            <p>Blocked domains: {recoveryDraft.denyDomains.join(', ') || 'None'}</p>
+            <summary>
+              {syncStatus === 'conflict' ? 'Compare settings' : 'Review previous setting'}
+            </summary>
+            {syncStatus === 'conflict' && (
+              <>
+                <strong>Saved on your account</strong>
+                {conflictPolicy ? (
+                  <PolicyDetails policy={conflictPolicy} />
+                ) : (
+                  <p>{syncError ? 'Unavailable' : 'Checking…'}</p>
+                )}
+                <strong>Your draft</strong>
+              </>
+            )}
+            <PolicyDetails policy={recoveryDraft} />
           </details>
           <span className="embedded-links-recovery-actions">
-            <button type="button" onClick={restoreRecoveryDraft}>
+            <button
+              type="button"
+              onClick={restoreRecoveryDraft}
+              disabled={syncStatus === 'conflict' && !conflictPolicy}
+            >
               {syncStatus === 'conflict' ? 'Re-apply draft' : 'Restore setting'}
             </button>
             <button type="button" onClick={discardRecoveryDraft}>

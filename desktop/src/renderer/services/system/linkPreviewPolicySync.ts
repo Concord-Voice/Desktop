@@ -235,7 +235,9 @@ class LinkPreviewPolicySyncService {
       if (generation !== this.generation) return;
     }
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
-    else await this.hydrate(this.importSource ?? {});
+    else if (useLinkPreviewStore.getState().syncStatus === 'conflict') {
+      await this.refreshConflict();
+    } else await this.hydrate(this.importSource ?? {});
   }
 
   async handleRemoteUpdate(version: number): Promise<void> {
@@ -268,11 +270,11 @@ class LinkPreviewPolicySyncService {
     // have atomically rotated the row. A queued old-version write is never safe.
     const local = this.localBeforeRotation;
     this.localBeforeRotation = null;
+    const capabilities = useClientConfigStore.getState().serverCapabilities;
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
-    else if (
-      local &&
-      useClientConfigStore.getState().serverCapabilities?.features.linkPreviewPolicySync !== true
-    ) {
+    else if (useLinkPreviewStore.getState().syncStatus === 'conflict') {
+      await this.refreshConflict();
+    } else if (local && capabilities && capabilities.features.linkPreviewPolicySync !== true) {
       useLinkPreviewStore.getState().applyLocalOnlyPolicy(local);
     } else await this.fetchAndApply();
   }
@@ -426,8 +428,7 @@ class LinkPreviewPolicySyncService {
           if (!isCurrent()) return;
           if (row.kind === 'present') {
             // No observed base: the local selection cannot supersede an unseen choice.
-            this.remoteVersion = row.row.version;
-            this.showConflict(policy);
+            this.showConflict(policy, row.row);
             return;
           }
           if (row.kind === 'failure') {
@@ -440,9 +441,6 @@ class LinkPreviewPolicySyncService {
         const outcome = await this.write(policy, version, undefined, isCurrent);
         if (!isCurrent()) return;
         if (outcome === 'conflict') {
-          const winner = await this.readRemote(undefined, isCurrent);
-          if (!isCurrent()) return;
-          this.remoteVersion = winner.kind === 'present' ? winner.row.version : null;
           this.showConflict(policy);
           return;
         }
@@ -473,13 +471,59 @@ class LinkPreviewPolicySyncService {
       .setSyncError('This change has not synced. Try again to save it to your account.');
   }
 
-  private showConflict(policy: LinkPreviewPolicy): void {
+  private showConflict(policy: LinkPreviewPolicy, row?: PolicyRow): void {
     const store = useLinkPreviewStore.getState();
     const draft = this.pendingPolicy ?? policy;
     this.pendingPolicy = null;
     store.applyFailClosedPolicy();
     store.setRecoveryDraft(draft);
     store.setSyncState('conflict');
+    void this.refreshConflict(row);
+  }
+
+  // The version is usable only once the saved choice can be shown alongside
+  // the draft. A failed refresh must never turn a retry into a write.
+  private async refreshConflict(row?: PolicyRow): Promise<void> {
+    const generation = this.generation;
+    const read = ++this.readSequence;
+    const store = useLinkPreviewStore.getState();
+    const isCurrent = () =>
+      generation === this.generation &&
+      read === this.readSequence &&
+      !this.paused &&
+      useLinkPreviewStore.getState().syncStatus === 'conflict' &&
+      useLinkPreviewStore.getState().editSequence === store.editSequence;
+    this.remoteVersion = null;
+    store.setConflictResult(null, null);
+    if (
+      useClientConfigStore.getState().serverCapabilities?.features.linkPreviewPolicySync === true
+    ) {
+      const result = row
+        ? { kind: 'present' as const, row }
+        : await this.readRemote(undefined, isCurrent);
+      if (!isCurrent()) return;
+      if (result.kind === 'present') {
+        try {
+          const document = await e2eeService.decryptPreferences<unknown>(result.row.encrypted_data);
+          if (!isCurrent()) return;
+          const saved = parseLinkPreviewPolicyDocument(document);
+          if (saved) {
+            this.remoteVersion = result.row.version;
+            this.confirmRecord();
+            store.setConflictResult(saved, null);
+            return;
+          }
+        } catch {
+          // Keep the draft separate from unreadable account data.
+        }
+      }
+    }
+    if (isCurrent()) {
+      store.setConflictResult(
+        null,
+        'We could not verify the saved setting. Automatic previews are blocked.'
+      );
+    }
   }
 
   private async reconcileLostAcknowledgement(

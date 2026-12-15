@@ -146,6 +146,15 @@
   padding: 5px 9px;
 }
 
+.embedded-links-recovery {
+  flex-wrap: wrap;
+}
+
+.embedded-links-recovery button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .embedded-links-recovery-actions {
   display: inline-flex;
   flex: 0 0 auto;

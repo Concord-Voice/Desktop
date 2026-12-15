@@ -25,6 +25,39 @@ describe('EmbeddedLinksPolicyControls policy-sync status', () => {
     expect(retrySync).toHaveBeenCalledOnce();
   });
 
+  it('keeps a conflict blocked until the saved choice can be compared with the draft', () => {
+    const draft = {
+      mode: 'allow_all' as const,
+      allowDomains: [],
+      denyDomains: [],
+      stripTrackingParams: false,
+    };
+    useLinkPreviewStore.setState({
+      syncStatus: 'conflict',
+      recoveryDraft: draft,
+      conflictPolicy: null,
+    });
+    const { rerender } = render(<EmbeddedLinksPolicyControls />);
+    const apply = screen.getByRole('button', { name: /re-apply draft/i });
+    expect(apply).toBeDisabled();
+    fireEvent.click(screen.getByText('Compare settings'));
+    useLinkPreviewStore.getState().setConflictResult(
+      {
+        ...draft,
+        mode: 'deny_exceptions',
+        denyDomains: ['blocked.example.test'],
+        stripTrackingParams: true,
+      },
+      null
+    );
+    rerender(<EmbeddedLinksPolicyControls />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(
+      /Saved on your account.*Deny Exceptions.*blocked.example.test.*On.*Your draft.*Allow All.*Off/
+    );
+    expect(apply).toBeEnabled();
+  });
+
   it('requires explicit restore or discard for a recovery draft', () => {
     const restoreRecoveryDraft = vi.fn();
     const discardRecoveryDraft = vi.fn();
