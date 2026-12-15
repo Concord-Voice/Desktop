@@ -34,6 +34,7 @@ Voice participation now updates in real time across channel lists, DM call views
 ### Added
 
 - **Security:** On compatible servers, you can add, replace or remove a phone in Security settings and use it for sign-in, single sign-on and account recovery. Choose WhatsApp or text when offered. The first message may arrive by SMS (Desktop [#390](https://github.com/Concord-Voice/Desktop/issues/390)).
+- **Servers:** Added Mach 2+ Server Tags and opt-in user-worn tag badges across server headers, tooltips, invite previews, member lists, friends lists, profiles, channel messages, and DMs, with Server Settings tag editing and User Settings badge selection.
 - **Chat:** Rich media link previews now render zero-iframe cards for YouTube, Spotify, Apple Music, TikTok, and Instagram (with native `blob:` audio previews when available), inline direct HTTPS image/audio/video previews, and an E2EE-synced **Strip tracking parameters** option (on by default) that removes sharer-identifying query parameters before fetching (Desktop [#15](https://github.com/Concord-Voice/Desktop/issues/15)).
 - **Chat:** Embedded Links settings now support four modes (**Deny All**, **Allow Exceptions**, **Deny Exceptions**, and **Allow All**) with encrypted per-account domain lists, direct-device guarded HTTPS link previews, and per-link **Preview link** and **Trust all links from [domain]** actions (Desktop [#15](https://github.com/Concord-Voice/Desktop/issues/15)).
 
@@ -42,6 +43,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Fixed
 
+- **Voice:** Screen-share quality options and capture limits in Settings, the screen-share picker, and active voice sessions now compose the active server's Mach video floor (`1080p/60` on Mach 1, `1440p/60` on Mach 2, `4K/60` on Mach 3 and self-hosted) with personal stream limits while keeping camera limits personal-only (Desktop [#54](https://github.com/Concord-Voice/Desktop/issues/54)).
 - **Security:** Signed macOS builds can use Touch ID for platform authenticator enrollment. Desktop checks availability before asking for your password and offers another method when the built-in authenticator is unavailable.
 - **Voice:** Participant details refresh from the channel roster when a legacy joined event omits its connection state.
 - **Voice:** Group DM mute and deafen events now apply moderation flags without resetting soft-disconnected participants to connected or clearing their disconnect timestamps.

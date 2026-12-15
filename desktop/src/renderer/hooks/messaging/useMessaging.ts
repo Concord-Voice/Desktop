@@ -207,6 +207,7 @@ export function useMessaging() {
         username,
         display_name: displayName,
         avatar_url: avatarUrl,
+        server_tag: useUserStore.getState().user?.server_tag ?? undefined,
         content,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),

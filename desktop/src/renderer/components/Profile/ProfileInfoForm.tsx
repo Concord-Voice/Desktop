@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useUserStore, UpdateProfileData } from '../../stores/auth/userStore';
+import { useServerStore } from '../../stores/chat/serverStore';
+import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
 import { useEntitlement } from '../../hooks/ui/useEntitlement';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
@@ -8,6 +10,7 @@ import { addCalendarMonthsUTC, addElapsedSeconds } from '../../utils/time/calend
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import Modal from '../ui/Modal';
 import ImageCropEditor from '../ui/ImageCropEditor';
+import ServerTagBadgePicker from './ServerTagBadgePicker';
 import {
   ALLOWED_TYPES,
   USERNAME_MIN,
@@ -54,9 +57,20 @@ function getUsernameCadenceCopy(
   return 'Your plan sets the wait between username changes.';
 }
 
+function resolveProfileMediaUpdate(
+  removed: boolean,
+  imageUrl: string | null,
+  current: string | undefined
+): string | undefined {
+  if (removed) return ''; // Empty string signals "remove" to backend
+  return imageUrl && imageUrl !== current ? imageUrl : undefined;
+}
+
 const ProfileInfoForm: React.FC = () => {
   const user = useUserStore((state) => state.user);
   const updateProfile = useUserStore((state) => state.updateProfile);
+  const servers = useServerStore((state) => state.servers);
+  const serverTagsUnsupported = useServerTagsUnsupported();
 
   // L8/L9 (#1301): informational-only premium caps. The username-change cadence
   // and avatar/banner size limits are server-authoritative; these only drive UX
@@ -76,6 +90,13 @@ const ProfileInfoForm: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [links, setLinks] = useState<string[]>([]);
+  const [badgeServerId, setBadgeServerId] = useState<string | null>(null);
+  const [badgeServerIdDirty, setBadgeServerIdDirty] = useState(false);
+  const effectiveBadgeServerId = badgeServerIdDirty
+    ? badgeServerId
+    : (user?.badge_server_id ?? null);
+  const hasBadgeServerChange =
+    badgeServerIdDirty && effectiveBadgeServerId !== (user?.badge_server_id ?? null);
   const [profileErrors, setProfileErrors] = useState<ProfileFormErrors>({});
   const [isProfileSubmitting, setIsProfileSubmitting] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
@@ -157,6 +178,10 @@ const ProfileInfoForm: React.FC = () => {
       headerReset(user.header_image_url || null);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets links from user prop when user identity changes; not a render loop
       setLinks(user.links || []);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets badgeServerId from user prop when user identity changes; not a render loop
+      setBadgeServerId(user.badge_server_id ?? null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets badgeServerIdDirty when user identity changes; not a render loop
+      setBadgeServerIdDirty(false);
     }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- snapshot-on-switch; see block comment above effect
   }, [user?.id, avatarReset, headerReset]);
@@ -236,21 +261,27 @@ const ProfileInfoForm: React.FC = () => {
       if (bio !== (user?.bio || '')) {
         updates.bio = bio.trim() || null;
       }
-      if (avatar.removed) {
-        updates.avatar_url = ''; // Empty string signals "remove" to backend
-      } else if (avatar.imageUrl && avatar.imageUrl !== user?.avatar_url) {
-        updates.avatar_url = avatar.imageUrl;
-      }
-      if (header.removed) {
-        updates.header_image_url = ''; // Empty string signals "remove" to backend
-      } else if (header.imageUrl && header.imageUrl !== user?.header_image_url) {
-        updates.header_image_url = header.imageUrl;
-      }
+      const avatarUpdate = resolveProfileMediaUpdate(
+        avatar.removed,
+        avatar.imageUrl,
+        user?.avatar_url
+      );
+      if (avatarUpdate !== undefined) updates.avatar_url = avatarUpdate;
+
+      const headerUpdate = resolveProfileMediaUpdate(
+        header.removed,
+        header.imageUrl,
+        user?.header_image_url
+      );
+      if (headerUpdate !== undefined) updates.header_image_url = headerUpdate;
 
       const filteredLinks = links.filter((l) => l.trim());
       const currentLinks = user?.links || [];
       if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) {
         updates.links = filteredLinks;
+      }
+      if (hasBadgeServerChange) {
+        updates.badge_server_id = effectiveBadgeServerId;
       }
 
       if (Object.keys(updates).length === 0) {
@@ -260,6 +291,7 @@ const ProfileInfoForm: React.FC = () => {
       }
 
       await updateProfile(updates);
+      setBadgeServerIdDirty(false);
       setProfileSuccess('Profile updated successfully!');
 
       setTimeout(() => setProfileSuccess(null), 3000);
@@ -308,6 +340,7 @@ const ProfileInfoForm: React.FC = () => {
     const filteredLinks = links.filter((l) => l.trim());
     const currentLinks = user.links || [];
     if (JSON.stringify(filteredLinks) !== JSON.stringify(currentLinks)) return true;
+    if (hasBadgeServerChange) return true;
     return false;
   })();
 
@@ -320,6 +353,8 @@ const ProfileInfoForm: React.FC = () => {
       avatar.reset(user.avatar_url || null);
       header.reset(user.header_image_url || null);
       setLinks(user.links || []);
+      setBadgeServerId(user.badge_server_id ?? null);
+      setBadgeServerIdDirty(false);
       setProfileErrors({});
       setProfileSuccess(null);
     }
@@ -645,6 +680,22 @@ const ProfileInfoForm: React.FC = () => {
           {links.length}/{MAX_LINKS} links
         </span>
       </div>
+
+      {/* Server Tag Badge opt-in selector (#2477) */}
+      {!serverTagsUnsupported && (
+        <ServerTagBadgePicker
+          servers={servers}
+          selectedBadgeServerId={effectiveBadgeServerId}
+          savedBadgeServerId={user?.badge_server_id}
+          activeServerTag={user?.server_tag}
+          disabled={isProfileSubmitting}
+          onSelect={(next) => {
+            setBadgeServerId(next);
+            setBadgeServerIdDirty(next !== (user?.badge_server_id ?? null));
+            if (profileSuccess) setProfileSuccess(null);
+          }}
+        />
+      )}
 
       {/* General Error */}
       {profileErrors.general && (

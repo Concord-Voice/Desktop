@@ -1686,6 +1686,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         username: data.username || 'Unknown',
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        server_tag: data.server_tag ?? undefined,
         key_version: keyVersion,
         reply_to_id: data.reply_to_id || undefined,
         replied_to: data.replied_to
@@ -2155,6 +2156,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           username: data.username || 'Unknown',
           display_name: data.display_name ?? undefined,
           avatar_url: data.avatar_url ?? undefined,
+          server_tag: data.server_tag ?? undefined,
           role,
           joined_at: new Date().toISOString(),
           roles: [],
@@ -2171,11 +2173,38 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       invalidateAuthenticatedMediaUrl(data.avatar_url ?? '');
       invalidateAuthenticatedMediaUrl(data.header_image_url ?? '');
 
+      const serverTagUpdate = data.server_tag !== undefined ? { server_tag: data.server_tag } : {};
+      const camelServerTagUpdate =
+        data.server_tag !== undefined ? { serverTag: data.server_tag } : {};
+
+      // Keep self userStore's worn server_tag and self-only badge_server_id in
+      // sync synchronously from the WebSocket frame with zero /users/me HTTP
+      // fanout. Servers that omit badge_server_id preserve the existing value.
+      const currentSelf = useUserStore.getState().user;
+      if (
+        currentSelf &&
+        currentSelf.id === userId &&
+        (data.server_tag !== undefined || data.badge_server_id !== undefined)
+      ) {
+        const badgeServerUpdate =
+          data.badge_server_id !== undefined ? { badge_server_id: data.badge_server_id } : {};
+        useUserStore.getState().setUser({
+          ...currentSelf,
+          username: data.username,
+          display_name: data.display_name ?? undefined,
+          avatar_url: data.avatar_url ?? undefined,
+          header_image_url: data.header_image_url ?? undefined,
+          ...serverTagUpdate,
+          ...badgeServerUpdate,
+        });
+      }
+
       // Update all messages from this user across all channels
       updateUserInMessages(userId, {
         username: data.username,
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        ...serverTagUpdate,
       });
 
       // Update member list if applicable
@@ -2185,6 +2214,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         avatar_url: data.avatar_url ?? undefined,
         header_image_url: data.header_image_url ?? undefined,
         color_scheme: data.color_scheme ?? undefined,
+        ...serverTagUpdate,
       });
 
       // Update DM participant profiles
@@ -2193,6 +2223,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: data.display_name ?? undefined,
         avatarUrl: data.avatar_url ?? undefined,
         colorScheme: data.color_scheme ?? undefined,
+        ...camelServerTagUpdate,
       });
 
       // Update friend profiles
@@ -2201,6 +2232,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: data.display_name ?? undefined,
         avatarUrl: data.avatar_url ?? undefined,
         colorScheme: data.color_scheme ?? undefined,
+        ...camelServerTagUpdate,
       });
 
       // Update voice participant (active call tiles)
@@ -2256,6 +2288,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         name: data.name,
         icon_url: data.icon_url ?? undefined,
         banner_url: data.banner_url ?? undefined,
+        ...(data.server_tag !== undefined ? { server_tag: data.server_tag } : {}),
         ...(typeof data.allow_embedded_content === 'boolean'
           ? { allow_embedded_content: data.allow_embedded_content }
           : {}),
@@ -2743,6 +2776,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         username: data.username || 'Unknown',
         display_name: data.display_name ?? undefined,
         avatar_url: data.avatar_url ?? undefined,
+        server_tag: data.server_tag ?? undefined,
         key_version: dmKeyVersion,
         attachments: data.attachments || undefined,
         created_at: data.created_at || new Date().toISOString(),
@@ -2941,6 +2975,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         displayName: p.display_name ?? undefined,
         avatarUrl: p.avatar_url ?? undefined,
         colorScheme: p.color_scheme ?? undefined,
+        serverTag: p.server_tag ?? undefined,
         role: p.role,
       }));
 
@@ -3087,10 +3122,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         fromUsername: data.from_username,
         fromDisplayName: data.from_display_name ?? undefined,
         fromAvatarUrl: data.from_avatar_url ?? undefined,
+        fromServerTag: data.from_server_tag ?? null,
         toUserId: data.to_user_id,
         toUsername: data.to_username,
         toDisplayName: data.to_display_name ?? undefined,
         toAvatarUrl: data.to_avatar_url ?? undefined,
+        toServerTag: data.to_server_tag ?? null,
         direction: 'received',
         createdAt: data.created_at,
       });
@@ -3118,6 +3155,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.friend.display_name ?? undefined,
           avatarUrl: data.friend.avatar_url ?? undefined,
           colorScheme: data.friend.color_scheme ?? undefined,
+          serverTag: data.friend.server_tag ?? null,
           status: data.friend.status || 'offline',
         });
       } else if (data.user_id && data.username) {
@@ -3128,6 +3166,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.display_name ?? undefined,
           avatarUrl: data.avatar_url ?? undefined,
           colorScheme: data.color_scheme ?? undefined,
+          serverTag: data.server_tag ?? null,
           status: 'online',
         });
       }
@@ -3162,6 +3201,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           displayName: data.friend.display_name ?? undefined,
           avatarUrl: data.friend.avatar_url ?? undefined,
           colorScheme: data.friend.color_scheme ?? undefined,
+          serverTag: data.friend.server_tag ?? null,
           status: data.friend.status || 'offline',
         });
       } else if (data.status === 'pending' && data.request) {
@@ -3173,10 +3213,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           fromUsername: data.request.from_username,
           fromDisplayName: data.request.from_display_name ?? undefined,
           fromAvatarUrl: data.request.from_avatar_url ?? undefined,
+          fromServerTag: data.request.from_server_tag ?? null,
           toUserId: data.request.to_user_id ?? '',
           toUsername: data.request.to_username ?? '',
           toDisplayName: data.request.to_display_name ?? undefined,
           toAvatarUrl: data.request.to_avatar_url ?? undefined,
+          toServerTag: data.request.to_server_tag ?? null,
           direction: 'received',
           createdAt: data.request.created_at,
         });

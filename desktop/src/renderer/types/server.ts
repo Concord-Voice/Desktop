@@ -1,3 +1,9 @@
+export interface ServerTag {
+  text: string;
+  icon: string;
+  color: string;
+}
+
 export interface Server {
   id: string;
   name: string;
@@ -5,6 +11,7 @@ export interface Server {
   banner_url?: string;
   owner_id: string;
   server_tier?: 'groundspeed' | 'mach1' | 'mach2' | 'mach3' | 'selfhost'; // server-axis tier (ADR-0028 ladder); absent on stale cache
+  server_tag?: ServerTag | null;
   allow_embedded_content: boolean;
   created_at: string;
   updated_at: string;
@@ -221,6 +228,7 @@ export interface InviteInfoResponse {
   server_name: string;
   server_icon: string | null;
   server_banner: string | null;
+  server_tag?: ServerTag | null;
   member_count: number;
   valid: boolean;
 }

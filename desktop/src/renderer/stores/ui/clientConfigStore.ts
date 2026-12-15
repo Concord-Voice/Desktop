@@ -97,6 +97,9 @@ export const ServerCapabilitiesSchema = z.object({
      *  400s the field under its closed request schema and mutates nothing. A UX
      *  gate for the "Include pinned messages" option, not a safety gate. */
     expirationPinnedPolicySupported: z.boolean().optional(),
+    /** Whether this control plane supports Mach 2+ server tags and opt-in
+     *  user-worn badges (#2477). Absent on older self-hosted servers. */
+    serverTagsSupported: z.boolean().optional(),
   }),
 });
 
@@ -246,6 +249,18 @@ export function isExpirationPinnedPolicyUnsupported(
 
 export function useExpirationPinnedPolicyUnsupported(): boolean {
   return useClientConfigStore((s) => isExpirationPinnedPolicyUnsupported(s.serverCapabilities));
+}
+
+/** Whether the connected server is CONFIRMED not to support server tags (#2477):
+ *  a capabilities payload that parsed without `serverTagsSupported: true`.
+ *  Fails open while capabilities are loading or transiently unavailable so UX
+ *  controls do not flicker; the server remains authoritative on every write. */
+export function isServerTagsUnsupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities !== null && capabilities.features.serverTagsSupported !== true;
+}
+
+export function useServerTagsUnsupported(): boolean {
+  return useClientConfigStore((s) => isServerTagsUnsupported(s.serverCapabilities));
 }
 
 export function usePhoneMfa(): PhoneMfaCapability | undefined {

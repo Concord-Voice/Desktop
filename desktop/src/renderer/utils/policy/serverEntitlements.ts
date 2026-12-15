@@ -13,6 +13,12 @@
 // accidental consumer mutation throw (strict mode) instead of silently
 // corrupting every reader.
 
+/** Server-granted screen-share video floor (minimum resolution height & fps). */
+export interface ServerVideoFloor {
+  readonly height: number;
+  readonly fps: number;
+}
+
 export interface ServerTierEntitlements {
   readonly maxCustomEmoji: number; // includes animated at every tier
   readonly maxStickers: number;
@@ -20,6 +26,8 @@ export interface ServerTierEntitlements {
   readonly maxUploadBytes: number; // per-file, server-wide
   readonly allowAnimatedBanner: boolean; // animated GIF server BANNER, Mach 1+ (#1302)
   readonly allowAnimatedIcon: boolean; // animated GIF server ICON, Mach 1+
+  readonly allowServerTag: boolean; // customizable server tag + opt-in user badge, Mach 2+ (#2477)
+  readonly videoFloor: ServerVideoFloor | null; // server-wide screen-share floor (Desktop #54)
 }
 
 export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = Object.freeze({
@@ -30,6 +38,8 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 33_554_432,
     allowAnimatedBanner: false,
     allowAnimatedIcon: false,
+    allowServerTag: false,
+    videoFloor: null,
   }),
   mach1: Object.freeze({
     maxCustomEmoji: 250,
@@ -38,6 +48,8 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 268_435_456,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: false,
+    videoFloor: Object.freeze({ height: 1080, fps: 60 }),
   }),
   mach2: Object.freeze({
     maxCustomEmoji: 350,
@@ -46,6 +58,8 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 536_870_912,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
+    videoFloor: Object.freeze({ height: 1440, fps: 60 }),
   }),
   mach3: Object.freeze({
     maxCustomEmoji: 500,
@@ -54,6 +68,8 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: 536_870_912,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
+    videoFloor: Object.freeze({ height: 2160, fps: 60 }),
   }),
   selfhost: Object.freeze({
     maxCustomEmoji: -1,
@@ -62,10 +78,29 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     maxUploadBytes: -1,
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
+    allowServerTag: true,
+    videoFloor: Object.freeze({ height: 2160, fps: 60 }),
   }),
 });
 
 /** Fail-closed accessor: unknown/absent/retired tiers resolve to groundspeed. */
 export function serverEntitlementsFor(tier?: string): ServerTierEntitlements {
-  return SERVER_TIER_ENTITLEMENTS[tier ?? ''] ?? SERVER_TIER_ENTITLEMENTS.groundspeed;
+  if (tier && Object.hasOwn(SERVER_TIER_ENTITLEMENTS, tier)) {
+    return SERVER_TIER_ENTITLEMENTS[tier];
+  }
+  return SERVER_TIER_ENTITLEMENTS.groundspeed;
+}
+
+/** Fail-closed server video floor accessor: groundspeed/unknown/absent tiers return undefined. */
+export function serverVideoFloorForTier(tier?: string): ServerVideoFloor | undefined {
+  return serverEntitlementsFor(tier).videoFloor ?? undefined;
+}
+
+/** Pure server-tier lookup by server ID for Zustand selectors and imperative callers. */
+export function serverTierById(
+  servers: readonly { id: string; server_tier?: string }[],
+  serverId: string | null | undefined
+): string | undefined {
+  if (!serverId) return undefined;
+  return servers.find((srv) => srv.id === serverId)?.server_tier;
 }

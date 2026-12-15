@@ -143,6 +143,43 @@ describe('#2163 tiered screenshare limits — videoLimits', () => {
         fps: 60,
       });
     });
+
+    it('composes Mach 1/2/3 server video floors for an authoritative free user (Desktop #54)', () => {
+      const freeSub = { hydrated: true, degraded: false, entitlement: FREE_ENTITLEMENT };
+
+      // Mach 1 (1080p60): admits 1080p60, clamps 4K/60 to 1080p60
+      expect(
+        clampScreenForSubscription(1920, 1080, 60, freeSub, { height: 1080, fps: 60 })
+      ).toEqual({ width: 1920, height: 1080, fps: 60 });
+      expect(
+        clampScreenForSubscription(3840, 2160, 60, freeSub, { height: 1080, fps: 60 })
+      ).toEqual({ width: 1920, height: 1080, fps: 60 });
+
+      // Mach 2 (1440p60): admits 1440p60, clamps 4K/60 to 1440p60
+      expect(
+        clampScreenForSubscription(2560, 1440, 60, freeSub, { height: 1440, fps: 60 })
+      ).toEqual({ width: 2560, height: 1440, fps: 60 });
+      expect(
+        clampScreenForSubscription(3840, 2160, 60, freeSub, { height: 1440, fps: 60 })
+      ).toEqual({ width: 2560, height: 1440, fps: 60 });
+
+      // Mach 3 / selfhost (2160p60): admits 4K/60
+      expect(
+        clampScreenForSubscription(3840, 2160, 60, freeSub, { height: 2160, fps: 60 })
+      ).toEqual({ width: 3840, height: 2160, fps: 60 });
+
+      // Premium already above Mach 1 floor remains uncapped
+      const premSub = { hydrated: true, degraded: false, entitlement: PREMIUM_ENTITLEMENT };
+      expect(
+        clampScreenForSubscription(3840, 2160, 120, premSub, { height: 1080, fps: 60 })
+      ).toEqual({ width: 3840, height: 2160, fps: 120 });
+    });
+
+    it('keeps camera limits strictly personal-only even when a Mach 3 floor is supplied', () => {
+      const lifted = videoLimitsFromEntitlement(FREE_ENTITLEMENT, { height: 2160, fps: 60 });
+      const base = videoLimitsFromEntitlement(FREE_ENTITLEMENT);
+      expect(lifted.camera).toEqual(base.camera);
+    });
   });
 
   describe('effectiveStreamAxis — the shared authoritative-vs-fail-open gate (#2172)', () => {
@@ -151,6 +188,16 @@ describe('#2163 tiered screenshare limits — videoLimits', () => {
       expect(
         effectiveStreamAxis({ hydrated: false, degraded: false, entitlement: FREE_ENTITLEMENT })
       ).toEqual(NATIVE);
+    });
+    it('authoritative free + Mach 1 floor → lifts pixelRate to 1080p60 while preserving personal bitrate', () => {
+      const a = effectiveStreamAxis(
+        { hydrated: true, degraded: false, entitlement: FREE_ENTITLEMENT },
+        { height: 1080, fps: 60 }
+      );
+      expect(a.height).toBe(1080);
+      expect(a.fps).toBe(60);
+      expect(a.pixelRate).toBe(124_416_000);
+      expect(a.bitrate).toBe(FREE_ENTITLEMENT.streamMaxBitrate);
     });
     it('authoritative free → the free stream axis (clamps)', () => {
       const a = effectiveStreamAxis({

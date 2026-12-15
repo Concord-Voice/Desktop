@@ -30,6 +30,7 @@ import {
 import { useUserStore } from '../../stores/auth/userStore';
 import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
+import { useServerStore } from '../../stores/chat/serverStore';
 import {
   useVoiceStore,
   AUDIO_QUALITY_TIERS,
@@ -169,6 +170,7 @@ import {
   effectiveCameraSpatialCap,
   resolveSessionCameraCap,
 } from '../../utils/policy/videoLimits';
+import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
 import {
   SCREEN_RES_DIMS,
   resolveScreenDims,
@@ -1746,16 +1748,26 @@ class VoiceService {
   }
 
   /**
-   * Clamp screen-capture (w, h, fps) to the stream entitlement (#2163). Reads the
-   * live subscription snapshot; premium/native and the pre-hydrate window are
-   * no-ops (fail-open premium safety, mirroring useLaunchReset).
+   * Clamp screen-capture (w, h, fps) to the stream entitlement composed with the
+   * active voice server's Mach video floor (#2163, Desktop #54). Reads the live
+   * subscription and active voice server snapshots; DM calls (activeServerId ===
+   * null), Groundspeed, and unknown/absent tiers receive no floor. Premium/native
+   * and the pre-hydrate window are no-ops (fail-open premium safety).
    */
   private clampScreenToEntitlement(
     w: number,
     h: number,
     fps: number
   ): { width: number; height: number; fps: number } {
-    return clampScreenForSubscription(w, h, fps, useSubscriptionStore.getState());
+    const voiceServerId = useVoiceStore.getState().activeServerId;
+    const serverTier = serverTierById(useServerStore.getState().servers, voiceServerId);
+    return clampScreenForSubscription(
+      w,
+      h,
+      fps,
+      useSubscriptionStore.getState(),
+      serverVideoFloorForTier(serverTier)
+    );
   }
 
   /**

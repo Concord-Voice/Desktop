@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
+import ServerTagBadge from '../common/ServerTagBadge';
 import { useNavigate, useLocation } from 'react-router';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -106,7 +107,15 @@ const ServerList: React.FC<ServerListProps> = ({ onOpenActionModal, onContextMen
               )}
             </button>
             <div className="server-tooltip">
-              <span className="server-tooltip-name">{server.name}</span>
+              <span className="server-tooltip-name">
+                {server.name}
+                {server.server_tag ? (
+                  <>
+                    {' '}
+                    <ServerTagBadge tag={server.server_tag} size="sm" />
+                  </>
+                ) : null}
+              </span>
               <span className={`server-tooltip-role role-${server.role}`}>{server.role}</span>
             </div>
           </div>

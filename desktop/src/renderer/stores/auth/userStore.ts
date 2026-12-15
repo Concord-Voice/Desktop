@@ -42,6 +42,7 @@ import {
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
 import type { CredentialOwner } from '../../../main/ipcContract';
+import type { ServerTag } from '../../types/server';
 
 export interface UserProfile {
   id: string;
@@ -53,6 +54,8 @@ export interface UserProfile {
   avatar_url?: string;
   header_image_url?: string;
   links?: string[];
+  badge_server_id?: string | null;
+  server_tag?: ServerTag | null;
   created_at?: string;
   username_changed_at?: string;
   username_change_eligible_at?: string;
@@ -66,6 +69,7 @@ export interface UpdateProfileData {
   header_image_url?: string | null;
   color_scheme?: string | null;
   links?: string[];
+  badge_server_id?: string | null;
 }
 
 interface UserState {

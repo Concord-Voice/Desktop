@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { MessageWithStatus, type ChatContextType } from '../../types/chat';
+import type { ServerTag } from '../../types/server';
 import { useMemberStore, type ServerMember } from '../../stores/chat/memberStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
@@ -22,6 +23,7 @@ export interface ResolvedProfileCardMember {
   display_name?: string;
   avatar_url?: string;
   color_scheme?: string;
+  server_tag?: ServerTag | null;
 }
 
 export interface ProfileCardSelection {
@@ -105,6 +107,7 @@ export function useMessageProfileCard({
             display_name: friend.displayName,
             avatar_url: friend.avatarUrl,
             color_scheme: friend.colorScheme,
+            server_tag: friend.serverTag ?? message.server_tag ?? null,
           },
           serverMember: null,
           position,
@@ -138,6 +141,7 @@ export function useMessageProfileCard({
           display_name: message.display_name,
           avatar_url: message.avatar_url,
           color_scheme: colorScheme,
+          server_tag: message.server_tag ?? null,
         },
         serverMember: null,
         position,
@@ -149,6 +153,7 @@ export function useMessageProfileCard({
       message.username,
       message.display_name,
       message.avatar_url,
+      message.server_tag,
       currentUserId,
       selectedMember,
       chatContext,

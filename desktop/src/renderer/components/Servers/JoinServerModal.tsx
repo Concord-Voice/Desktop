@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
+import ServerTagBadge from '../common/ServerTagBadge';
 import Modal from '../ui/Modal';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useInviteStore } from '../../stores/chat/inviteStore';
@@ -285,7 +286,15 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
               )}
             </div>
             <div className="join-preview-info">
-              <span className="join-preview-name">{preview.server_name}</span>
+              <span className="join-preview-name">
+                {preview.server_name}
+                {preview.server_tag ? (
+                  <>
+                    {' '}
+                    <ServerTagBadge tag={preview.server_tag} size="sm" />
+                  </>
+                ) : null}
+              </span>
               <span className="join-preview-members">
                 {preview.member_count} {preview.member_count === 1 ? 'member' : 'members'}
               </span>

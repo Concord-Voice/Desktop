@@ -1,6 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { ServerWithRole } from '../../types/server';
+import ServerTagBadge from '../common/ServerTagBadge';
 
 export interface ServerHoverTooltipProps {
   server: ServerWithRole;
@@ -42,7 +43,15 @@ const ServerHoverTooltip: React.FC<ServerHoverTooltipProps> = ({
 
   return createPortal(
     <div className="server-bar-tooltip-fixed" style={style}>
-      <span className="server-bar-tooltip-name">{server.name}</span>
+      <span className="server-bar-tooltip-name">
+        {server.name}
+        {server.server_tag ? (
+          <>
+            {' '}
+            <ServerTagBadge tag={server.server_tag} size="sm" />
+          </>
+        ) : null}
+      </span>
       <div className="server-bar-tooltip-stats">
         <span>{server.member_count ?? 0} Members</span>
         <span className="server-bar-tooltip-dot" />
