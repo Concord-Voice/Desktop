@@ -355,6 +355,23 @@ describe('AccessibilitySection', () => {
     ).toBeInTheDocument();
   });
 
+  it('enables Preview when voices arrive after mount through voiceschanged', () => {
+    const voices = mockGetVoices();
+    mockGetVoices.mockReturnValue([]);
+
+    render(<AccessibilitySection />);
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+    expect(screen.queryByText(/Loading text-to-speech voices/)).toBeNull();
+
+    mockGetVoices.mockReturnValue(voices);
+    const onVoicesChanged = mockAddEventListener.mock.calls.find(
+      ([type]) => type === 'voiceschanged'
+    )?.[1] as () => void;
+    act(() => onVoicesChanged());
+
+    expect(screen.getByRole('button', { name: 'Preview' })).not.toBeDisabled();
+  });
+
   it('shows and clears a speaking state around preview playback', async () => {
     render(<AccessibilitySection />);
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));

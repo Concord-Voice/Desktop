@@ -178,6 +178,53 @@ describe('useAuthenticatedMediaUrl', () => {
     expect(revokeObjectURL).toHaveBeenCalledOnce();
   });
 
+  it('gives a later mount the already-loaded blob URL on its first render, without a new request', async () => {
+    let requests = 0;
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () => {
+        requests++;
+        return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const first = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(first.result.current).toBe('blob:authenticated-avatar'));
+
+    const seen: Array<string | undefined> = [];
+    const later = renderHook(() => {
+      const url = useAuthenticatedMediaUrl(mediaPath);
+      seen.push(url);
+      return url;
+    });
+
+    expect(seen[0]).toBe('blob:authenticated-avatar');
+    expect(requests).toBe(1);
+    later.unmount();
+    first.unmount();
+  });
+
+  it('never hands a loaded blob URL to a consumer under another account generation', async () => {
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const first = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(first.result.current).toBe('blob:authenticated-avatar'));
+
+    act(() => {
+      useAuthStore.setState((state) => ({ authGeneration: state.authGeneration + 1 }));
+    });
+
+    expect(first.result.current).toBeUndefined();
+    first.unmount();
+  });
+
   it('refreshes mounted consumers when a fixed-key image is overwritten', async () => {
     let requests = 0;
     createObjectURL.mockReturnValueOnce('blob:old').mockReturnValueOnce('blob:new');

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
@@ -21,7 +21,6 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'
 interface MediaRequest {
   controller: AbortController;
   exhausted: boolean;
-  listeners: Set<(url: string) => void>;
   refs: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
   url: string | null;
@@ -29,13 +28,16 @@ interface MediaRequest {
 
 const mediaRequests = new Map<string, MediaRequest>();
 const mediaRevisions = new Map<string, number>();
-const revisionListeners = new Set<() => void>();
+// Notified when a revision changes or a shared request's blob URL lands; mounted hooks
+// re-read both through useSyncExternalStore.
+const mediaListeners = new Set<() => void>();
 const retryAttempts = new Map<string, number>();
 
-const subscribeRevisions = (listener: () => void) => {
-  revisionListeners.add(listener);
-  return () => revisionListeners.delete(listener);
+const subscribeMedia = (listener: () => void) => {
+  mediaListeners.add(listener);
+  return () => mediaListeners.delete(listener);
 };
+const notifyMedia = () => mediaListeners.forEach((listener) => listener());
 
 function authenticatedPath(source: string | null | undefined): string | undefined {
   if (!source) return undefined;
@@ -63,7 +65,7 @@ export function invalidateAuthenticatedMediaUrl(source: string): void {
   const path = authenticatedPath(source);
   if (!path) return;
   mediaRevisions.set(path, (mediaRevisions.get(path) ?? 0) + 1);
-  revisionListeners.forEach((listener) => listener());
+  notifyMedia();
 }
 
 /** Fetch identity media with the account session; only the resulting Blob URL reaches img.src. */
@@ -72,12 +74,13 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
   const hasSession = useAuthStore((state) => Boolean(state.accessToken));
   const serverEpoch = useSyncExternalStore(onRuntimeServerSelectionChange, readServerEpoch);
   const path = authenticatedPath(source);
-  const revision = useSyncExternalStore(
-    subscribeRevisions,
-    () => mediaRevisions.get(path ?? '') ?? 0
-  );
+  const revision = useSyncExternalStore(subscribeMedia, () => mediaRevisions.get(path ?? '') ?? 0);
   const key = path ? `${authGeneration}:${serverEpoch}:${revision}:${path}` : undefined;
-  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(null);
+  // The blob URL of the request for exactly this key (account generation, server epoch,
+  // revision, path), so a URL can never cross accounts, servers or revisions.
+  const loadedUrl = useSyncExternalStore(subscribeMedia, () =>
+    key ? (mediaRequests.get(key)?.url ?? undefined) : undefined
+  );
 
   useEffect(() => {
     if (!path || !key || !hasSession) return;
@@ -87,7 +90,6 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
       request = {
         controller: new AbortController(),
         exhausted: false,
-        listeners: new Set(),
         refs: 0,
         retryTimer: null,
         url: null,
@@ -158,7 +160,7 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
           }
           shared.url = url;
           retryAttempts.delete(retryKey);
-          shared.listeners.forEach((listener) => listener(url));
+          notifyMedia();
         } catch (error) {
           if (error instanceof AttachmentTooLargeError) {
             shared.exhausted = true;
@@ -170,13 +172,8 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
       })();
     }
     request.refs++;
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- a new image must read a blob already loaded by another mount
-    const onLoaded = (url: string) => setLoaded({ key, url });
-    request.listeners.add(onLoaded);
-    if (request.url) onLoaded(request.url);
     if (request.exhausted) invalidateAuthenticatedMediaUrl(path);
     return () => {
-      request.listeners.delete(onLoaded);
       if (--request.refs === 0) {
         request.controller.abort();
         if (request.retryTimer) clearTimeout(request.retryTimer);
@@ -187,7 +184,7 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
     };
   }, [authGeneration, hasSession, key, path, revision, serverEpoch]);
 
-  if (path) return hasSession && loaded && loaded.key === key ? loaded.url : undefined;
+  if (path) return hasSession ? loadedUrl : undefined;
   if (
     source?.startsWith('data:image/') ||
     source?.startsWith('blob:') ||
