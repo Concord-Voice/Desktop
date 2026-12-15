@@ -1599,7 +1599,9 @@ describe('MFATierSelector', () => {
       expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
       rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
       expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
+      expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
       rerender(<MFATierSelector {...props} phoneEnrolled />);
+      expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
     });
 
@@ -1640,6 +1642,7 @@ describe('MFATierSelector', () => {
           {...defaultProps}
           activeMethods={['totp', 'email', 'sms']}
           recoveryOnlyMethods={['sms']}
+          phoneEnrolled
           phoneMfaSetup={phone}
         />
       );

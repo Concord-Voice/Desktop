@@ -832,7 +832,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
         const recoveryMethods = tier.recoveryOnlyEligible
           ? activeMethods.filter(
-              (method) => method === 'email' || (isPhoneTier && method === 'sms')
+              (method) =>
+                method === 'email' || (isPhoneTier && phoneEnrolled === true && method === 'sms')
             )
           : [];
         const isRecoveryOnly =
@@ -1010,7 +1011,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 );
               })}
 
-            {/* Keep hardened mode dormant until the full recovery flow ships. */}
+            {/* Keep the existing hardened-mode configuration control dormant. */}
             {tier.level === 'last-resort' && isActive && onToggleRecoveryHardened && (
               <div className="mfa-toggle-row mfa-hardened-toggle">
                 <div className="mfa-toggle-text">
@@ -1022,14 +1023,14 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                   </span>
                   <span className="mfa-recovery-only-hint">
                     {isPhoneTier
-                      ? 'Require email and phone verification for recovery. Available once Desktop supports both recovery steps.'
+                      ? 'Require email and phone verification for recovery. Changing this setting is unavailable.'
                       : 'Require BOTH an email code AND an SMS code for recovery. Available once SMS verification launches.'}
                   </span>
                 </div>
                 <ToggleSwitch
                   checked={false}
                   onChange={() => {
-                    // Dormant until phone recovery ships.
+                    // Changing hardened mode is unavailable.
                   }}
                   label="Hardened mode"
                   aria-disabled
