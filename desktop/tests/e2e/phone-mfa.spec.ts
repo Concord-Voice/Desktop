@@ -311,7 +311,7 @@ test.describe('phone MFA settings (#390)', () => {
   }) => {
     await openLoginPhoneChallenge(page, 'login-mixed');
     await expect(page.getByRole('button', { name: /Phone Code/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Email \/ SMS Code/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Email Code/ })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Send code' })).toHaveCount(0);
 
     await page.getByRole('button', { name: /Phone Code/ }).click();

@@ -715,7 +715,7 @@ describe('MFAChallengeModal', () => {
     expect(screen.getByTestId('totp-input')).toBeInTheDocument();
   });
 
-  it('requires an explicit choice for a mixed SSO email and phone challenge', () => {
+  function enablePhoneRecovery() {
     useClientConfigStore.setState({
       serverCapabilities: {
         auth: {
@@ -731,8 +731,73 @@ describe('MFAChallengeModal', () => {
           },
         },
         features: {},
-      } as never,
+      },
     });
+  }
+
+  it('offers a restart instead of an unadvertised authenticator for unavailable phone-only SSO', () => {
+    render(<MFAChallengeModal />);
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge('unavailable-sso', ['sms'], 'sso_login', [], {
+          provider: 'google',
+          credentialOwner: 17,
+        });
+    });
+    expect(screen.queryByTestId('totp-input')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('No available verification method');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original recovery promise until phone and authenticator proofs both finish', async () => {
+    enablePhoneRecovery();
+    render(<MFAChallengeModal />);
+    let challenge!: Promise<MFAChallengeResult>;
+    act(() => {
+      challenge = useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          'recovery-phone-first',
+          ['sms', 'totp'],
+          'recovery',
+          [],
+          undefined,
+          null,
+          undefined,
+          { masked_destination: '+******1234', routes: ['text'] }
+        );
+    });
+    fireEvent.click(screen.getByText('Choose another form of verification'));
+    fireEvent.click(screen.getByTestId('pick-phone'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        verified: true,
+        purpose: 'recovery_challenge',
+        mfa_required: true,
+        methods: ['totp'],
+      }),
+    });
+    fireEvent.click(screen.getByTestId('phone-submit'));
+    await waitFor(() => expect(useMFAChallengeStore.getState().methods).toEqual(['totp']));
+    expect(screen.queryByTestId('phone-challenge')).toBeNull();
+    const payload = {
+      verified: true,
+      purpose: 'recovery_challenge',
+      recovery_token: 'final-fixture',
+    };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => payload });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('totp-submit'));
+      await expect(challenge).resolves.toMatchObject({ verified: true, payload });
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(useMFAChallengeStore.getState().challengeToken).toBeNull();
+  });
+
+  it('requires an explicit choice for a mixed SSO email and phone challenge', () => {
+    enablePhoneRecovery();
     render(<MFAChallengeModal />);
     act(() => {
       void useMFAChallengeStore
@@ -814,23 +879,7 @@ describe('MFAChallengeModal', () => {
   });
 
   it('keeps a recovery challenge live after an opted-in partial proof', async () => {
-    useClientConfigStore.setState({
-      serverCapabilities: {
-        auth: {
-          oauthProviders: [],
-          phoneMfa: {
-            enabled: true,
-            routes: ['text'],
-            consentVersion: 'test-consent',
-            consentRetentionDays: 30,
-            termsUrl: 'https://operator.example/terms',
-            privacyUrl: 'https://operator.example/privacy',
-            recoverySupported: true,
-          },
-        },
-        features: {},
-      } as never,
-    });
+    enablePhoneRecovery();
     let settled = false;
     render(<MFAChallengeModal />);
     let challenge!: Promise<MFAChallengeResult>;

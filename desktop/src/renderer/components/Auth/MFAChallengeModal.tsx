@@ -226,18 +226,22 @@ const MFAChallengeModal: React.FC = () => {
     [methods, recoveryOnlyMethods, serverDefault, phoneEligible]
   );
 
-  // Email and phone are equal-strength delivery choices. When they are the
-  // only choices, require an explicit route/factor decision instead of using
-  // the server's legacy email default and starting a send as the dialog opens.
-  const mixedEmailPhone =
-    phoneEligible === true &&
-    methods.includes('email') &&
-    methods.includes('sms') &&
-    !methods.some((method) => method === 'webauthn' || method === 'totp');
-  const initialMode: MFAMethodCategory | 'method-select' = mixedEmailPhone
-    ? 'method-select'
+  const available = useMemo(
+    () => getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible),
+    [methods, recoveryOnlyMethods, phoneEligible]
+  );
+  // Mixed delivery options require an explicit choice. Prefer an available
+  // authenticator or security key over the server's previous email default.
+  const mixed = available.includes('phone') && available.includes('email-sms');
+  const initialMode = mixed
+    ? available[0] === 'phone'
+      ? 'method-select'
+      : available[0]
     : defaultMethod;
-  const [mode, setMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
+  const [chosenMode, setMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
+  const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
+  const mode =
+    unavailable || (chosenMode === 'phone' && !phoneEligible) ? 'method-select' : chosenMode;
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   // Bumped when a code is refused, remounting the code input empty: each code
@@ -274,14 +278,6 @@ const MFAChallengeModal: React.FC = () => {
     setWebauthnSpent(false);
   }
 
-  useEffect(() => {
-    if (mode === 'phone' && !phoneEligible) setMode(defaultMethod);
-  }, [defaultMethod, mode, phoneEligible]);
-
-  const available = useMemo(
-    () => getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible),
-    [methods, recoveryOnlyMethods, phoneEligible]
-  );
   const hasMultipleMethods = available.length > 1;
 
   // #2424: single verification path for both TOTP/backup and WebAuthn proofs.
@@ -363,8 +359,12 @@ const MFAChallengeModal: React.FC = () => {
           }
           throw new ChallengeOriginChangedError();
         }
-        if (res.ok && includeRemainingMethods && phoneCapability) {
-          const continuation = recoveryContinuation(data, webauthnOptions, phoneCapability);
+        if (res.ok && purpose === 'recovery' && isPartialRecoveryResponse(data)) {
+          if (!isCurrent()) return;
+          const continuation =
+            includeRemainingMethods && phoneCapability
+              ? recoveryContinuation(data, webauthnOptions, phoneCapability)
+              : null;
           if (continuation) {
             useMFAChallengeStore
               .getState()
@@ -375,10 +375,8 @@ const MFAChallengeModal: React.FC = () => {
               );
             return;
           }
-          if (isPartialRecoveryResponse(data)) {
-            setError('Recovery continuation was invalid. Cancel and start again.');
-            return;
-          }
+          setError('Recovery verification is incomplete. Cancel and start again.');
+          return;
         }
         if (res.ok) {
           completeChallenge({ verified: true, payload: data }, challengeToken);
@@ -554,7 +552,8 @@ const MFAChallengeModal: React.FC = () => {
   };
 
   let subtitle: string;
-  if (mode === 'totp') subtitle = 'Enter the 6-digit code from your authenticator app';
+  if (unavailable) subtitle = 'No verification method is available';
+  else if (mode === 'totp') subtitle = 'Enter the 6-digit code from your authenticator app';
   else if (mode === 'backup') subtitle = 'Enter one of your backup codes';
   else if (mode === 'webauthn') subtitle = 'Use your security key or biometrics';
   else if (mode === 'email-sms') subtitle = 'Enter the verification code sent to you';
@@ -600,7 +599,12 @@ const MFAChallengeModal: React.FC = () => {
           {subtitle}
         </p>
 
-        {mode === 'method-select' && (
+        {unavailable && (
+          <p className="totp-error" role="alert">
+            No available verification method. Cancel and start again.
+          </p>
+        )}
+        {!unavailable && mode === 'method-select' && (
           <MFAMethodPicker
             methods={methods}
             excludeMethods={recoveryOnlyMethods}
