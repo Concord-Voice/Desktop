@@ -8,12 +8,21 @@ import {
   ServerBillingApiError,
 } from '@/renderer/services/system/serverBillingApi';
 import { apiFetch } from '@/renderer/services/system/apiClient';
+import {
+  apiFetchInContext,
+  type ApiRequestContext,
+} from '@/renderer/services/system/requestContext';
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: vi.fn(),
 }));
 
+vi.mock('@/renderer/services/system/requestContext', () => ({
+  apiFetchInContext: vi.fn(),
+}));
+
 const mockedApiFetch = vi.mocked(apiFetch);
+const mockedApiFetchInContext = vi.mocked(apiFetchInContext);
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -186,5 +195,39 @@ describe('serverBillingApi', () => {
       status: 403,
       mfaRequired: true,
     });
+  });
+
+  it('routes requests through apiFetchInContext when ApiRequestContext is provided', async () => {
+    const ctx = {
+      authLifecycle: { accessToken: 'tok', authGeneration: 1, sessionId: 'sess-1' },
+      serverSelection: { apiBase: 'https://concord.test', epoch: 1 },
+    } as unknown as ApiRequestContext;
+
+    const statusPayload = {
+      server_id: 'srv-1',
+      tier: 'mach1',
+      allow_role_subscription_management: true,
+      can_setup_subscription: false,
+      subscription: null,
+    };
+    mockedApiFetchInContext.mockResolvedValueOnce(jsonResponse(statusPayload));
+    await expect(fetchServerBillingStatus('srv-1', ctx)).resolves.toEqual(statusPayload);
+    expect(mockedApiFetchInContext).toHaveBeenCalledWith(
+      '/api/v1/servers/srv-1/billing/status',
+      {},
+      ctx
+    );
+
+    mockedApiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ url: 'https://billing.concordvoice.com/p/ctx' })
+    );
+    await expect(createServerPortalSession('srv-1', ctx)).resolves.toEqual({
+      url: 'https://billing.concordvoice.com/p/ctx',
+    });
+    expect(mockedApiFetchInContext).toHaveBeenLastCalledWith(
+      '/api/v1/servers/srv-1/billing/portal-session',
+      { method: 'POST' },
+      ctx
+    );
   });
 });

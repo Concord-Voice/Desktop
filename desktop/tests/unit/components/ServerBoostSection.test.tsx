@@ -1,27 +1,39 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ServerBoostSection from '@/renderer/components/Servers/ServerBoostSection';
 import * as serverBillingApi from '@/renderer/services/system/serverBillingApi';
 import * as serverUpdateApi from '@/renderer/services/system/serverUpdateApi';
-import { captureApiRequestContext } from '@/renderer/services/system/requestContext';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '@/renderer/services/system/requestContext';
 import type { Server } from '@/renderer/types/server';
 
+interface MockStepUpProps {
+  isOpen: boolean;
+  purpose: string;
+  primaryLabel: string;
+  send: (mfaCode: string | undefined, ctx: ApiRequestContext) => Promise<unknown>;
+  describeFailure: (status: number, body: unknown) => string;
+  onSuccess: () => void;
+  onClose: () => void;
+  focusFallback: () => HTMLElement | null;
+}
+
+let latestStepUpProps: MockStepUpProps | null = null;
+
 vi.mock('@/renderer/components/Auth/DangerousActionStepUpDialog', () => ({
-  default: (props: {
-    isOpen: boolean;
-    purpose: string;
-    primaryLabel: string;
-    onSuccess: (result: unknown) => void;
-    onClose: () => void;
-  }) =>
-    props.isOpen ? (
+  default: (props: MockStepUpProps) => {
+    latestStepUpProps = props.isOpen ? props : null;
+    return props.isOpen ? (
       <div data-testid="step-up-dialog" data-purpose={props.purpose}>
         <span>{props.primaryLabel}</span>
         <button type="button" onClick={props.onClose}>
           Close Step-Up
         </button>
       </div>
-    ) : null,
+    ) : null;
+  },
 }));
 
 const baseServer: Server = {
@@ -39,6 +51,7 @@ describe('ServerBoostSection', () => {
   let originalElectron: typeof globalThis.electron;
 
   beforeEach(() => {
+    latestStepUpProps = null;
     vi.restoreAllMocks();
     originalElectron = globalThis.electron;
     globalThis.electron = {
@@ -513,6 +526,177 @@ describe('ServerBoostSection', () => {
     fireEvent.click(screen.getByText('Confirm Cancel'));
     await waitFor(() => {
       expect(cancelSpy).toHaveBeenCalledTimes(3);
+      expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
+    });
+  });
+
+  it('exercises step-up send, describeFailure, focusFallback, and onSuccess callbacks across delegation, checkout, and cancel', async () => {
+    const mockContext = captureApiRequestContext();
+    const activeSub: serverBillingApi.ServerSubscriptionStatus = {
+      tier: 'mach2',
+      status: 'active',
+      source: 'stripe',
+      current_period_end: '2027-01-01T00:00:00Z',
+      cancel_at_period_end: false,
+      is_payer: true,
+      can_open_portal: true,
+      can_cancel_at_period_end: true,
+    };
+
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus')
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'groundspeed',
+        allow_role_subscription_management: false,
+        can_setup_subscription: true,
+        subscription: null,
+      })
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        tier: 'mach2',
+        allow_role_subscription_management: true,
+        can_setup_subscription: false,
+        subscription: activeSub,
+      });
+
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+
+    // 1. Delegation toggle step-up
+    vi.spyOn(serverUpdateApi, 'updateServer').mockResolvedValueOnce({
+      kind: 'stepUp',
+      refusal: { kind: 'mfaRequired', methods: ['totp'] },
+      context: mockContext,
+    });
+    vi.spyOn(serverUpdateApi, 'resendServerUpdate')
+      .mockResolvedValueOnce({ kind: 'refused', status: 403, body: { error: 'Invalid MFA code' } })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        server: { ...baseServer, allow_role_subscription_management: true },
+      });
+
+    const { rerender } = render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() => expect(screen.getByRole('checkbox')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.update'));
+
+    expect(latestStepUpProps?.focusFallback()).not.toBeNull();
+    expect(latestStepUpProps?.describeFailure(400, { error: 'Bad' })).toBe('Bad');
+    expect(latestStepUpProps?.describeFailure(500, null)).toBe('Request failed (500)');
+
+    await expect(latestStepUpProps?.send('000000', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid MFA code' },
+    });
+    await expect(latestStepUpProps?.send('123456', mockContext)).resolves.toEqual({ kind: 'ok' });
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => expect(screen.queryByTestId('step-up-dialog')).not.toBeInTheDocument());
+
+    // 2. Checkout step-up
+    vi.spyOn(serverBillingApi, 'createServerCheckoutSession')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Invalid code', 403, 'invalid_mfa', true, {
+          error: 'Invalid code',
+        })
+      )
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({ url: 'https://pay.concordvoice.com/c/pay/cs_verified' });
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.billing_checkout'));
+
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid code' },
+    });
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'aborted',
+    });
+    await expect(latestStepUpProps?.send('111111', mockContext)).resolves.toEqual({
+      kind: 'transport',
+    });
+    await expect(latestStepUpProps?.send('123456', mockContext)).resolves.toEqual({ kind: 'ok' });
+
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => {
+      expect(globalThis.electron?.openBilling).toHaveBeenCalledWith({
+        kind: 'checkout',
+        url: 'https://pay.concordvoice.com/c/pay/cs_verified',
+      });
+    });
+
+    // 3. Cancel step-up
+    vi.spyOn(serverBillingApi, 'cancelServerSubscription')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+          error: 'MFA needed',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Invalid code', 403, 'invalid_mfa', true, {
+          error: 'Invalid code',
+        })
+      )
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({
+        ...activeSub,
+        cancel_at_period_end: true,
+        can_cancel_at_period_end: false,
+      });
+
+    // Trigger active subscription view for cancel
+    rerender(
+      <ServerBoostSection
+        server={{ ...baseServer, id: baseServer.id, server_tier: 'mach2' }}
+        isOwner={true}
+      />
+    );
+    await waitFor(() => expect(screen.getByText('Cancel at Period End')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Cancel at Period End'));
+    fireEvent.click(screen.getByText('Confirm Cancel'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.billing_cancel'));
+
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Invalid code' },
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'aborted',
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({
+      kind: 'transport',
+    });
+    await expect(latestStepUpProps?.send('654321', mockContext)).resolves.toEqual({ kind: 'ok' });
+
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+    await waitFor(() => {
       expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
     });
   });
