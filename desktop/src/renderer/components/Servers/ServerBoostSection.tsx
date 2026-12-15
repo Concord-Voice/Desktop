@@ -28,6 +28,7 @@ import {
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
+  isAbortError,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
 import { adaptDangerousActionRefusal } from '../../services/system/stepUpRouteAdapters';
@@ -90,7 +91,11 @@ function billingStepUpSeed(err: unknown): StepUpFactorRefusal | null {
   if (!(err instanceof ServerBillingApiError)) {
     return null;
   }
-  return adaptDangerousActionRefusal(err.status, err.rawBody);
+  const refusal = adaptDangerousActionRefusal(err.status, err.rawBody);
+  if (refusal === null) {
+    return null;
+  }
+  return refusal.kind === 'enrollmentRequired' || refusal.kind === 'mfaRequired' ? refusal : null;
 }
 
 function describeBillingFailure(status: number, body: unknown): string {
@@ -183,13 +188,13 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
   };
 
   const handleToggleDelegation = async (next: boolean) => {
+    const ctx = captureApiRequestContext();
+    const body = { name: server.name, allow_role_subscription_management: next };
     setBusyAction('toggle');
     setError(null);
     try {
-      const res = await updateServer(server.id, {
-        name: server.name,
-        allow_role_subscription_management: next,
-      });
+      const res = await updateServer(server.id, body);
+      if (!apiRequestContextIsCurrent(ctx)) return;
       if (res.kind === 'ok') {
         useServerStore.getState().updateServer(server.id, {
           allow_role_subscription_management: next,
@@ -205,13 +210,8 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
           intro: 'Confirm your identity to update role subscription delegation for this server.',
           primaryLabel: 'Save Setting',
           busyLabel: 'Saving…',
-          send: async (mfaCode, ctx) => {
-            const r = await resendServerUpdate(
-              server.id,
-              { name: server.name, allow_role_subscription_management: next },
-              mfaCode,
-              ctx
-            );
+          send: async (mfaCode, stepCtx) => {
+            const r = await resendServerUpdate(server.id, body, mfaCode, stepCtx);
             return r.kind === 'ok'
               ? { kind: 'ok' }
               : { kind: 'refused', status: r.status, body: r.body };
@@ -242,6 +242,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     setError(null);
     try {
       const session = await createServerCheckoutSession(server.id, plan, interval, undefined, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
       await launchBillingUrl('checkout', session.url);
     } catch (err) {
       const seed = billingStepUpSeed(err);
@@ -266,6 +267,9 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
               verifiedUrl = s.url;
               return { kind: 'ok' };
             } catch (e) {
+              if (isAbortError(e)) {
+                return { kind: 'aborted' };
+              }
               return e instanceof ServerBillingApiError
                 ? { kind: 'refused', status: e.status, body: e.rawBody }
                 : { kind: 'transport' };
@@ -285,12 +289,15 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
   };
 
   const handlePortal = async () => {
+    const ctx = captureApiRequestContext();
     setBusyAction('portal');
     setError(null);
     try {
-      const session = await createServerPortalSession(server.id);
+      const session = await createServerPortalSession(server.id, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
       await launchBillingUrl('portal', session.url);
     } catch (err) {
+      if (!apiRequestContextIsCurrent(ctx)) return;
       setError(err instanceof Error ? err.message : 'Failed to open billing portal');
     } finally {
       setBusyAction(null);
@@ -303,6 +310,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     setError(null);
     try {
       const updated = await cancelServerSubscription(server.id, undefined, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
       setStatus((prev) => (prev ? { ...prev, subscription: updated } : prev));
       setConfirmCancel(false);
     } catch (err) {
@@ -321,6 +329,9 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
               canceledSub = await cancelServerSubscription(server.id, mfaCode, stepCtx);
               return { kind: 'ok' };
             } catch (e) {
+              if (isAbortError(e)) {
+                return { kind: 'aborted' };
+              }
               return e instanceof ServerBillingApiError
                 ? { kind: 'refused', status: e.status, body: e.rawBody }
                 : { kind: 'transport' };

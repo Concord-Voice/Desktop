@@ -161,12 +161,16 @@ export async function createServerCheckoutSession(
   return SessionUrlResponseSchema.parse(await res.json());
 }
 
-export async function createServerPortalSession(serverId: string): Promise<{ url: string }> {
-  const res = await apiFetch(
+export async function createServerPortalSession(
+  serverId: string,
+  context?: ApiRequestContext
+): Promise<{ url: string }> {
+  const res = await billingFetch(
     `/api/v1/servers/${encodeURIComponent(serverId)}/billing/portal-session`,
     {
       method: 'POST',
-    }
+    },
+    context
   );
   if (!res.ok) {
     return throwBillingError(res, `Failed to open billing portal (${res.status})`);

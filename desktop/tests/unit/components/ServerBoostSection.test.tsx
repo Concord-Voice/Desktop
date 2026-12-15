@@ -371,6 +371,12 @@ describe('ServerBoostSection', () => {
           methods: ['totp'],
         })
       )
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('Too many attempts', 429, undefined, false, {
+          error: 'Too many attempts',
+          step_up_budget_exhausted: true,
+        })
+      )
       .mockRejectedValueOnce(new Error('Checkout failed'));
 
     const openBilling = vi
@@ -402,6 +408,12 @@ describe('ServerBoostSection', () => {
       );
     });
     fireEvent.click(screen.getByText('Close Step-Up'));
+
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await waitFor(() => {
+      expect(screen.getByText('Too many attempts')).toBeInTheDocument();
+      expect(screen.queryByTestId('step-up-dialog')).not.toBeInTheDocument();
+    });
 
     fireEvent.click(screen.getByText('Boost Mach 1'));
     await waitFor(() => {
