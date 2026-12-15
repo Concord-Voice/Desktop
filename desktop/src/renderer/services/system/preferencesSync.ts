@@ -193,7 +193,7 @@ class PreferencesSyncService {
   private initialReadPending = false;
   private blockedPush = false;
   private retrySourceRead = false;
-  private legacyCandidate: unknown;
+  private legacySource: PreferencesHydrationResult = NO_LEGACY_POLICY;
   private readSequence = 0;
   private readonly activePushControllers = new Set<AbortController>();
 
@@ -262,13 +262,13 @@ class PreferencesSyncService {
             ? null
             : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
         if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
-        this.legacyCandidate = blob?.linkPreviews;
         this.initialReadPending = false;
         this.blockedPush = false;
-        return {
+        this.legacySource = {
           legacyLinkPreviewCandidate: blob?.linkPreviews,
           expectedPreferencesVersion: row?.version,
         };
+        return this.legacySource;
       }
       return await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
     } catch (err) {
@@ -294,7 +294,7 @@ class PreferencesSyncService {
       if (!isCurrent()) return READ_FAILED;
       this.initialReadPending = false;
       this.blockedPush = false;
-      this.legacyCandidate = undefined;
+      this.legacySource = NO_LEGACY_POLICY;
       console.debug('[PrefsSync] No server preferences, pushing local state');
       await this.pushPreferences(guard, generation);
       return NO_LEGACY_POLICY;
@@ -321,16 +321,16 @@ class PreferencesSyncService {
     }
 
     this.initialReadPending = false;
-    this.legacyCandidate = blob.linkPreviews;
+    this.legacySource = {
+      legacyLinkPreviewCandidate: blob.linkPreviews,
+      expectedPreferencesVersion: data.preferences.version,
+    };
     if (this.blockedPush) {
       this.blockedPush = false;
       this.schedulePush(true);
     }
     console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
-    return {
-      legacyLinkPreviewCandidate: blob.linkPreviews,
-      expectedPreferencesVersion: data.preferences.version,
-    };
+    return this.legacySource;
   }
 
   private handleFetchFailure(
@@ -459,7 +459,7 @@ class PreferencesSyncService {
     this.retrySourceRead = false;
     this.initialReadPending = false;
     this.blockedPush = false;
-    this.legacyCandidate = undefined;
+    this.legacySource = NO_LEGACY_POLICY;
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -476,6 +476,12 @@ class PreferencesSyncService {
       controller.abort();
     }
     this.activePushControllers.clear();
+  }
+
+  resumeAfterPolicySync(): void {
+    if (!this.blockedPush || this.initialReadPending) return;
+    this.blockedPush = false;
+    this.schedulePush(true);
   }
 
   /**
@@ -495,13 +501,22 @@ class PreferencesSyncService {
       this.blockedPush = true;
       return;
     }
-    if (this.legacyCandidate !== undefined) {
-      const candidate = this.legacyCandidate;
+    if (this.legacySource.legacyLinkPreviewCandidate !== undefined) {
+      const source = this.legacySource;
       const { linkPreviewPolicySyncService } = await import('./linkPreviewPolicySync');
-      if (!this.isOperationCurrent(generation, guard) || this.legacyCandidate !== candidate) return;
-      if (!(await linkPreviewPolicySyncService.canReplaceLegacy(candidate))) return;
-      if (!this.isOperationCurrent(generation, guard) || this.legacyCandidate !== candidate) return;
-      this.legacyCandidate = undefined;
+      if (!this.isOperationCurrent(generation, guard) || this.legacySource !== source) return;
+      const ready = await linkPreviewPolicySyncService.canReplaceLegacy({
+        guard,
+        legacyCandidate: source.legacyLinkPreviewCandidate,
+        expectedPreferencesVersion: source.expectedPreferencesVersion,
+      });
+      if (!this.isOperationCurrent(generation, guard) || this.legacySource !== source) return;
+      if (!ready) {
+        this.blockedPush = true;
+        return;
+      }
+      this.blockedPush = false;
+      this.legacySource = NO_LEGACY_POLICY;
     }
 
     const deps = this.requireDeps();

@@ -12,6 +12,8 @@ const fixture = vi.hoisted(() => {
   let loseNextPolicyAcknowledgement = false;
   const values = new Map<string, unknown>();
   const deferredPolicyReads: Array<() => Promise<Response>> = [];
+  const queuedPolicyReads: Response[] = [];
+  const queuedGeneralReads: Response[] = [];
 
   const response = (body: unknown, status = 200): Response =>
     ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response;
@@ -30,8 +32,16 @@ const fixture = vi.hoisted(() => {
       loseNextPolicyAcknowledgement = false;
       values.clear();
       deferredPolicyReads.splice(0);
+      queuedPolicyReads.splice(0);
+      queuedGeneralReads.splice(0);
     },
     deferNextPolicyRead: (read: () => Promise<Response>) => deferredPolicyReads.push(read),
+    queuePolicyRead: (next: Response) => queuedPolicyReads.push(next),
+    queueGeneralRead: (next: Response) => queuedGeneralReads.push(next),
+    response,
+    setGeneral: (next: GeneralRow | null) => {
+      general = next;
+    },
     loseNextPolicyWriteAcknowledgement: () => {
       loseNextPolicyAcknowledgement = true;
     },
@@ -42,7 +52,7 @@ const fixture = vi.hoisted(() => {
         if (!init?.method) {
           const deferred = deferredPolicyReads.shift();
           if (deferred) return deferred();
-          return response({ link_preview_policy: policy });
+          return queuedPolicyReads.shift() ?? response({ link_preview_policy: policy });
         }
 
         const body = JSON.parse(String(init.body)) as { encrypted_data: string };
@@ -58,7 +68,7 @@ const fixture = vi.hoisted(() => {
         return response({ version: policy.version });
       }
 
-      if (!init?.method) return response({ preferences: general });
+      if (!init?.method) return queuedGeneralReads.shift() ?? response({ preferences: general });
       const body = JSON.parse(String(init.body)) as { encrypted_data: string };
       general = { encrypted_data: body.encrypted_data, version: (general?.version ?? 0) + 1 };
       return response({ version: general.version });
@@ -108,6 +118,7 @@ function policyPuts(): unknown[][] {
 }
 
 beforeEach(() => {
+  preferencesSyncService.stopWatching();
   resetAllStores();
   vi.clearAllMocks();
   fixture.reset();
@@ -207,6 +218,86 @@ describe('link preview policy mixed-version two-resource sync', () => {
 
     expect(fixture.policy()).toEqual(currentRow);
     expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+  });
+
+  it('retries a failed dedicated read with the exact v1 general-policy candidate', async () => {
+    const generalCiphertext = await fixture.encode({
+      v: 1,
+      linkPreviews: allowExceptions,
+    });
+    fixture.setGeneral({ encrypted_data: generalCiphertext, version: 1 });
+    fixture.queuePolicyRead(fixture.response({ error: 'temporary failure' }, 503));
+
+    const source = await preferencesSyncService.fetchAndApply(undefined, 0, true);
+    await linkPreviewPolicySyncService.hydrate({
+      legacyCandidate: source.legacyLinkPreviewCandidate,
+      expectedPreferencesVersion: source.expectedPreferencesVersion,
+    });
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+
+    await linkPreviewPolicySyncService.retry();
+
+    expect(policyPuts()).toHaveLength(1);
+    const put = JSON.parse(String((policyPuts()[0][1] as RequestInit).body));
+    expect(put).toMatchObject({ expected_version: 0, expected_preferences_version: 1 });
+    expect(await fixture.decrypt(put.encrypted_data)).toEqual({
+      v: 1,
+      kind: 'link_preview_policy',
+      policy: allowExceptions,
+    });
+  });
+
+  it('re-reads a failed initial general source and migrates its policy before the local general PUT', async () => {
+    const generalCiphertext = await fixture.encode({
+      v: 1,
+      linkPreviews: denyExceptions,
+    });
+    fixture.queueGeneralRead(fixture.response({ error: 'temporary failure' }, 503));
+    fixture.setGeneral({ encrypted_data: generalCiphertext, version: 1 });
+
+    preferencesSyncService.startWatching(true);
+    await preferencesSyncService.fetchAndApply();
+    await preferencesSyncService.pushPreferences();
+
+    const policyPut = fixture.apiFetch.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/link-preview-policy') &&
+        (init as RequestInit | undefined)?.method === 'PUT'
+    );
+    const generalPut = fixture.apiFetch.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/preferences') && (init as RequestInit | undefined)?.method === 'PUT'
+    );
+    expect(policyPut).toBeDefined();
+    expect(generalPut).toBeDefined();
+    expect(fixture.apiFetch.mock.calls.indexOf(policyPut!)).toBeLessThan(
+      fixture.apiFetch.mock.calls.indexOf(generalPut!)
+    );
+
+    preferencesSyncService.stopWatching();
+  });
+
+  it('does not PUT general preferences when the re-read dedicated policy source fails', async () => {
+    const generalCiphertext = await fixture.encode({
+      v: 1,
+      linkPreviews: denyExceptions,
+    });
+    fixture.queueGeneralRead(fixture.response({ error: 'temporary failure' }, 503));
+    fixture.setGeneral({ encrypted_data: generalCiphertext, version: 1 });
+    fixture.queuePolicyRead(fixture.response({ error: 'temporary failure' }, 503));
+
+    preferencesSyncService.startWatching(true);
+    await preferencesSyncService.fetchAndApply();
+    await preferencesSyncService.pushPreferences();
+
+    expect(
+      fixture.apiFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith('/preferences') &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      )
+    ).toHaveLength(0);
+    preferencesSyncService.stopWatching();
   });
 
   it('reconciles a lost acknowledgement without a duplicate retry write', async () => {

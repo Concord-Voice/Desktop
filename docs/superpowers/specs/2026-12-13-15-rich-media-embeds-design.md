@@ -10,7 +10,7 @@
 - **Zero third-party iframes / zero third-party JS:** All provider metadata, thumbnails, audio previews, and direct media assets are fetched in the main process (`desktop/src/main/linkPreviewFetcher.ts`) and rendered via local `blob:` URLs. `desktop/index.html` CSP requires zero loosening (`frame-src` is never added) and Self-Hosted SOCKS5 egress isolation (`connectionSession.ts`) remains intact.
 - **Secondary-host policy enforcement (`auto` trigger):** On `'auto'` triggers, every secondary API/oEmbed/CDN/audio host (e.g., `i.ytimg.com`, `itunes.apple.com`, `audio-ssl.itunes.apple.com`, `i.scdn.co`, `is1-ssl.mzstatic.com`) is evaluated against `evaluateLinkPreviewPolicy(host, policy)` BEFORE dialing. Unapproved secondary hosts are never contacted silently; adapters fall back cleanly and mark `thumbnailSkippedByPolicy` / `mediaSkippedByPolicy`.
 - **Tracking-parameter stripping (`stripTrackingParams`, default `true`):**
-  - Stored in `LinkPreviewPolicy` (E2EE-synced in `PreferencesBlob` and encrypted local backup).
+  - Stored in `LinkPreviewPolicy`. The [independent encrypted policy sync design](2026-12-14-link-preview-policy-sync-design.md) supersedes the original `PreferencesBlob` storage plan.
   - Strips sharer-identifying query parameters (`si`, `igsh`, `igshid`, `utm_*`, `fbclid`, `gclid`, `_t`, `_r`, `sender_device`, `feature`, `pp`, etc.) via `stripUrlTrackingParams()` before cache lookup and network requests, while preserving functional parameters (`v`, `t`, `list`, `i`, etc.).
   - Configurable in Settings → Privacy & Security → Embedded Links.
 

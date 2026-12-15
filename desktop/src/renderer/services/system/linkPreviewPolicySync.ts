@@ -86,13 +86,35 @@ class LinkPreviewPolicySyncService {
   private readSequence = 0;
   private localBeforeRotation: LinkPreviewPolicy | null = null;
 
-  async canReplaceLegacy(candidate: unknown): Promise<boolean> {
-    const legacy = parseRestrictiveLegacyLinkPreviewPolicy(candidate);
-    if (!legacy || (this.remoteVersion ?? 0) > 0) return true;
-    return retainLegacyPolicy(legacy);
-  }
+  private importSource: Pick<
+    HydrateOptions,
+    'legacyCandidate' | 'expectedPreferencesVersion'
+  > | null = null;
+  private confirmedRecord = false;
   private readonly controllers = new Set<AbortController>();
   private deferredRemoteVersion: number | null = null;
+
+  async canReplaceLegacy(options: HydrateOptions): Promise<boolean> {
+    const legacy = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
+    if (!legacy || this.confirmedRecord) return true;
+    const capabilities = useClientConfigStore.getState().serverCapabilities;
+    if (!capabilities || this.paused) return false;
+    if (capabilities.features.linkPreviewPolicySync !== true) {
+      // Only a confirmed older server lacks a place to import this record.
+      return retainLegacyPolicy(legacy);
+    }
+    await this.hydrate(options);
+    return this.confirmedRecord;
+  }
+
+  private confirmRecord(): void {
+    this.confirmedRecord = true;
+    this.importSource = null;
+    const generation = this.generation;
+    void import('./preferencesSync').then(({ preferencesSyncService }) => {
+      if (generation === this.generation) preferencesSyncService.resumeAfterPolicySync();
+    });
+  }
 
   async hydrate(options: HydrateOptions = {}): Promise<void> {
     const generation = this.generation;
@@ -116,6 +138,16 @@ class LinkPreviewPolicySyncService {
       useLinkPreviewStore.getState().editSequence === editSequence &&
       isHydrationLifecycleCurrent(options.guard);
     if (!isCurrent() || !e2eeService.isInitialized) return;
+    if (options.expectedPreferencesVersion !== undefined || options.retriedImport) {
+      const candidate = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
+      this.importSource =
+        candidate && isPositiveInteger(options.expectedPreferencesVersion)
+          ? {
+              legacyCandidate: candidate,
+              expectedPreferencesVersion: options.expectedPreferencesVersion,
+            }
+          : null;
+    }
     store.setSyncState('checking');
     const capabilities = useClientConfigStore.getState().serverCapabilities;
     const supported =
@@ -149,6 +181,7 @@ class LinkPreviewPolicySyncService {
     }
 
     this.remoteVersion = 0;
+    this.confirmedRecord = false;
     const legacy = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
     if (!legacy || !isPositiveInteger(options.expectedPreferencesVersion)) {
       if (store.applyFailClosedPolicy(editSequence)) {
@@ -202,7 +235,7 @@ class LinkPreviewPolicySyncService {
       if (generation !== this.generation) return;
     }
     if (this.pendingPolicy) this.queueExplicitPolicy(this.pendingPolicy);
-    else await this.fetchAndApply();
+    else await this.hydrate(this.importSource ?? {});
   }
 
   async handleRemoteUpdate(version: number): Promise<void> {
@@ -229,6 +262,7 @@ class LinkPreviewPolicySyncService {
   async resumeAfterRotation(): Promise<void> {
     this.paused = false;
     this.remoteVersion = null;
+    this.confirmedRecord = false;
     this.deferredRemoteVersion = null;
     // Re-read first: a password rotation changes the encryption key and may
     // have atomically rotated the row. A queued old-version write is never safe.
@@ -251,6 +285,8 @@ class LinkPreviewPolicySyncService {
     this.remoteVersion = null;
     this.pendingPolicy = null;
     this.localBeforeRotation = null;
+    this.importSource = null;
+    this.confirmedRecord = false;
     this.deferredRemoteVersion = null;
   }
 
@@ -320,6 +356,7 @@ class LinkPreviewPolicySyncService {
         return;
       }
       this.remoteVersion = row.version;
+      this.confirmRecord();
       if (useLinkPreviewStore.getState().applyRemotePolicy(policy, editSequence)) {
         useLinkPreviewStore.getState().setSyncState(null);
       }
@@ -459,6 +496,7 @@ class LinkPreviewPolicySyncService {
       const remotePolicy = parseLinkPreviewPolicyDocument(document);
       if (!remotePolicy || !policiesEqual(remotePolicy, expectedPolicy)) return false;
       this.remoteVersion = result.row.version;
+      this.confirmRecord();
       return true;
     } catch {
       return false;
@@ -508,6 +546,7 @@ class LinkPreviewPolicySyncService {
       )
         return 'failure';
       this.remoteVersion = result.version;
+      this.confirmRecord();
       return 'ok';
     } catch {
       return 'failure';
