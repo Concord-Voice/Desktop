@@ -130,7 +130,9 @@ class LinkPreviewPolicySyncService {
       this.importSource = { readFailed: true };
       return;
     }
-    if (options.expectedPreferencesVersion === undefined && !options.retriedImport) return;
+    // A successful source read can also confirm that no general row exists.
+    // A policy-only refresh supplies no source at all and must keep the barrier.
+    if (!('expectedPreferencesVersion' in options) && !options.retriedImport) return;
     const candidate = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
     this.importSource =
       candidate && isPositiveInteger(options.expectedPreferencesVersion)
@@ -488,7 +490,9 @@ class LinkPreviewPolicySyncService {
       // retry the stale candidate unconditionally.
       const { preferencesSyncService } = await import('./preferencesSync');
       if (!isCurrent()) return;
-      const refreshed = await preferencesSyncService.fetchAndApply(options.guard);
+      // Only refresh the migration input. Applying the full document here
+      // would replace appearance and layout edits awaiting this import.
+      const refreshed = await preferencesSyncService.fetchAndApply(options.guard, 0, true);
       if (!isCurrent()) return;
       await this.hydrate({
         retriedImport: true,

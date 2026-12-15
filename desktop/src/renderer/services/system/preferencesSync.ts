@@ -387,8 +387,7 @@ class PreferencesSyncService {
       if (!this.isOperationCurrent(generation, guard)) return;
       void this.fetchAndApply(guard, nextAttempt)
         .then(async (result) => {
-          if (!result.legacyLinkPreviewCandidate || !this.isOperationCurrent(generation, guard))
-            return;
+          if (result.readFailed || !this.isOperationCurrent(generation, guard)) return;
           const { linkPreviewPolicySyncService } = await import('./linkPreviewPolicySync');
           if (!this.isOperationCurrent(generation, guard)) return;
           await linkPreviewPolicySyncService.hydrate({
@@ -534,7 +533,15 @@ class PreferencesSyncService {
         legacyCandidate: source.legacyLinkPreviewCandidate,
         expectedPreferencesVersion: source.expectedPreferencesVersion,
       });
-      if (!isCurrentSource()) return;
+      if (!this.isOperationCurrent(generation, guard)) return;
+      if (this.legacySource !== source) {
+        // A conflict refresh replaced the source while this save was awaiting
+        // migration. Re-evaluate the user's pending edit against the new source.
+        this.blockedPush = true;
+        if (ready || this.legacySource.legacyLinkPreviewCandidate === undefined)
+          this.resumeAfterPolicySync();
+        return;
+      }
       if (!ready) {
         this.blockedPush = true;
         return;

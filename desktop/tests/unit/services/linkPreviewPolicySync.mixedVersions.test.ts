@@ -136,6 +136,8 @@ function policyPuts(): unknown[][] {
   );
 }
 
+const setAppearance = vi.fn();
+const setLayout = vi.fn();
 const originalConnection = window.electron.connection;
 const scopedKey = 'concord:link-preview-policy:service-a:account-a';
 
@@ -175,9 +177,9 @@ beforeEach(() => {
   (preferencesSyncService as unknown as { deps: unknown }).deps = null;
   preferencesSyncService.init({
     getAppearance: () => ({ theme: 'dark' }) as never,
-    setAppearance: () => {},
+    setAppearance,
     getLayout: () => baseLayout,
-    setLayout: () => {},
+    setLayout,
     applySidebarPreferences: () => {},
   });
   linkPreviewPolicySyncService.reset();
@@ -552,6 +554,61 @@ describe('link preview policy mixed-version two-resource sync', () => {
     expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
     expect(useLinkPreviewStore.getState().recoveryDraft).toEqual(denyExceptions);
     expect(policyPuts()).toHaveLength(0);
+  });
+
+  it('restores the verified device choice after a successful 401 retry without a legacy field', async () => {
+    Object.assign(window.electron, {
+      connection: {
+        ...originalConnection,
+        preferenceScope: async () => ({ serviceId: 'service-a', accountKey: 'account-a' }),
+      },
+    });
+    useOlderServer();
+    useLinkPreviewStore.getState().applyLocalOnlyPolicy(denyExceptions);
+    await vi.waitFor(() => expect(localStorage.getItem(scopedKey)).toBeTruthy());
+    useLinkPreviewStore.getState().reset();
+    linkPreviewPolicySyncService.reset();
+    vi.useFakeTimers();
+    preferencesSyncService.startWatching(true);
+    fixture.queueGeneralRead(fixture.response({}, 401));
+    const failed = await preferencesSyncService.fetchAndApply();
+    await linkPreviewPolicySyncService.hydrate({ readFailed: failed.readFailed });
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(useLinkPreviewStore.getState().error).toMatch(/blocked/);
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.dynamicImportSettled();
+    expect(useLinkPreviewStore.getState().error).toBeNull();
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
+    expect(policyPuts()).toHaveLength(0);
+  });
+
+  it('preserves unsaved appearance and layout through a source version conflict and resumes the save', async () => {
+    vi.useFakeTimers();
+    await loadRestrictedSource();
+    fixture.setGeneral({
+      encrypted_data: await fixture.encode({
+        v: 1,
+        settings: { theme: 'light' },
+        layout: { ...baseLayout, serverBarHeight: 55 },
+        linkPreviews: allowExceptions,
+      }),
+      version: 2,
+    });
+    fixture.apiFetch
+      .mockResolvedValueOnce(fixture.response({ link_preview_policy: null }))
+      .mockResolvedValueOnce(fixture.response({ code: 'version_conflict' }, 409));
+    await preferencesSyncService.pushPreferences();
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(3100);
+    await vi.dynamicImportSettled();
+    expect(setAppearance).not.toHaveBeenCalled();
+    expect(setLayout).not.toHaveBeenCalled();
+    expect(policyPuts()).toHaveLength(2);
+    expect(useLinkPreviewStore.getState().policy).toEqual(allowExceptions);
+    expect(fixture.general()?.version).toBe(3);
+    const saved = await fixture.decrypt(fixture.general()!.encrypted_data);
+    expect(saved).toMatchObject({ settings: { theme: 'dark' }, layout: { serverBarHeight: 40 } });
+    expect(saved).not.toHaveProperty('linkPreviews');
   });
 
   it('re-encrypts a recovery-only restriction after rotation without granting consent', async () => {
