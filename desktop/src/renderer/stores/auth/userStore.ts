@@ -7,6 +7,13 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { getWebSocketService } from '../../services/messaging/websocketService';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
+import { clientConfigService } from '../../services/system/clientConfigService';
+import { useClientConfigStore } from '../ui/clientConfigStore';
+import {
+  LINK_PREVIEW_POLICY_ENDPOINT,
+  LINK_PREVIEW_POLICY_RESPONSE_KEY,
+  linkPreviewPolicySyncService,
+} from '../../services/system/linkPreviewPolicySync';
 import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
 import { friendOrgSyncService } from '../../services/system/friendOrgSync';
@@ -449,7 +456,9 @@ const SYNC_DOMAIN_ENDPOINTS = [
 
 type SyncDomainRotation = { encrypted_data?: string; expected_version: number };
 type SyncDomainName = (typeof SYNC_DOMAIN_ENDPOINTS)[number]['name'];
-type SyncDomainsPayload = Record<SyncDomainName, SyncDomainRotation>;
+type SyncDomainsPayload = Record<SyncDomainName, SyncDomainRotation> & {
+  link_preview_policy?: SyncDomainRotation;
+};
 type SyncDomainPlaintexts = Partial<Record<SyncDomainName, unknown>>;
 
 /** Narrow an untyped JSON body to a record; anything else yields an empty one. */
@@ -472,7 +481,12 @@ async function assembleSyncDomainRotations(
   signal: AbortSignal,
   isCurrent: () => boolean
 ): Promise<{ payload: SyncDomainsPayload; plaintexts: SyncDomainPlaintexts } | null> {
-  const payload = {} as Record<string, SyncDomainRotation>;
+  await clientConfigService.refreshServerCapabilities();
+  assertPasswordChangeCurrent(isCurrent);
+  const capabilities = useClientConfigStore.getState().serverCapabilities;
+  if (!capabilities) return null;
+
+  const payload = {} as SyncDomainsPayload;
   const plaintexts: SyncDomainPlaintexts = {};
   for (const domain of SYNC_DOMAIN_ENDPOINTS) {
     const row = await fetchBlobRowForRotation(domain.endpoint, domain.responseKey, signal);
@@ -492,7 +506,25 @@ async function assembleSyncDomainRotations(
       plaintexts[domain.name] = row.plaintext;
     }
   }
-  return { payload: payload as SyncDomainsPayload, plaintexts };
+  // A policy write requires a verified version. Never include it in the
+  // unconditional legacy repair loop, even if the password response is lost.
+  if (capabilities.features.linkPreviewPolicySync === true) {
+    const row = await fetchBlobRowForRotation(
+      LINK_PREVIEW_POLICY_ENDPOINT,
+      LINK_PREVIEW_POLICY_RESPONSE_KEY,
+      signal
+    );
+    assertPasswordChangeCurrent(isCurrent);
+    if (row.kind === 'error') return null;
+    payload.link_preview_policy = {
+      expected_version: row.kind === 'absent' ? 0 : row.version,
+      ...(row.kind === 'present'
+        ? { encrypted_data: await encryptBlob(row.plaintext, newPreferencesKey) }
+        : {}),
+    };
+    assertPasswordChangeCurrent(isCurrent);
+  }
+  return { payload, plaintexts };
 }
 
 /**
@@ -639,7 +671,8 @@ async function classifyPasswordChangeResponse(
   response: Response,
   finalAttempt: boolean,
   isCurrent: () => boolean,
-  onSessionExpired: () => void
+  onSessionExpired: () => void,
+  policyRotation: SyncDomainRotation | undefined
 ): Promise<PasswordResponseClassification> {
   if (response.status === 401) {
     const raw: unknown = await response.json();
@@ -674,7 +707,7 @@ async function classifyPasswordChangeResponse(
       // sync_domain_versions means a version-skewed server ignored the field and
       // committed the password change without rotating the domains (#2200 review).
       // A present-but-malformed value fails closed here (was a throw pre-#2422).
-      const skew = !validateSyncDomainVersions(data.sync_domain_versions);
+      const skew = !validateSyncDomainVersions(data.sync_domain_versions, policyRotation);
       return {
         kind: 'committed',
         presenceOverrideVersion: version as number,
@@ -687,11 +720,30 @@ async function classifyPasswordChangeResponse(
     }
   }
 
+  return classifyRejectedPasswordChange(response, finalAttempt, isCurrent);
+}
+
+async function classifyRejectedPasswordChange(
+  response: Response,
+  finalAttempt: boolean,
+  isCurrent: () => boolean
+): Promise<PasswordResponseClassification> {
   // Non-2xx (non-401): parse for the 409 conflict codes / error message. A parse
   // failure here is a non-commit error, NOT promoted to a committed outcome (#2422).
   const raw: unknown = await response.json();
   assertPasswordChangeCurrent(isCurrent);
   const data = asRecord(raw);
+
+  if (response.status === 409 && data.code === 'client_update_required') {
+    return {
+      kind: 'terminal',
+      result: {
+        success: false,
+        error:
+          'Update your app before changing your password to keep your encrypted link preview settings.',
+      },
+    };
+  }
 
   if (response.status === 409 && data.code === 'presence_override_version_conflict') {
     await presenceOverrideSyncService.fetchAndApply();
@@ -780,7 +832,8 @@ async function submitAtomicPasswordChange(
       response,
       attempt === 2,
       ctx.isCurrent,
-      ctx.onSessionExpired
+      ctx.onSessionExpired,
+      assembled.payload.link_preview_policy
     );
     if (classified.kind === 'retry') continue;
     if (classified.kind === 'committed' && classified.skew) {
@@ -841,14 +894,21 @@ async function repushDomainsUnderLiveKey(
 }
 
 /**
- * Returns true when the response carries a well-formed sync_domain_versions
- * object; false when it is ABSENT (the version-skew signal — an old server
- * ignored the submitted sync_domains); throws on present-but-malformed.
+ * Only the legacy three-domain request may treat absent versions as server
+ * version skew. A submitted policy rotation requires an exact acknowledgement.
+ * Invalid or missing confirmation after commit requires reauthentication
+ * with the new password and must never trigger a policy repair write.
  */
-function validateSyncDomainVersions(value: unknown): boolean {
-  if (value === undefined) return false;
+function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainRotation): boolean {
+  if (value === undefined && !policyRotation) return false;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Server returned invalid sync domain versions');
+  }
+  if (policyRotation) {
+    const expected = policyRotation.expected_version + (policyRotation.encrypted_data ? 1 : 0);
+    if (asRecord(value).link_preview_policy !== expected) {
+      throw new Error('Server did not confirm link preview policy rotation');
+    }
   }
   for (const domain of ['preferences', 'saved_gifs', 'friend_organization']) {
     const version = (value as Record<string, unknown>)[domain];
@@ -938,6 +998,7 @@ export const useUserStore = wrapStore(
           savedGifsSyncService.stopWatching();
           friendOrgSyncService.stopWatching();
           presenceOverrideSyncService.reset();
+          linkPreviewPolicySyncService.reset();
           // Stop the mute-prefs expiry sweep timer and clear any in-memory
           // prefs so the next user's session doesn't inherit the previous
           // user's mute list.
@@ -1045,6 +1106,7 @@ export const useUserStore = wrapStore(
           }
 
           const lifecycle = beginPasswordChange(initiatingUserId);
+          let policyPaused = false;
           const isCurrent = (): boolean =>
             activePasswordChange === lifecycle &&
             !lifecycle.controller.signal.aborted &&
@@ -1132,6 +1194,9 @@ export const useUserStore = wrapStore(
             preferencesSyncService.stopWatching();
             savedGifsSyncService.stopWatching();
             friendOrgSyncService.stopWatching();
+
+            linkPreviewPolicySyncService.pauseForRotation();
+            policyPaused = true;
 
             // Step 4: atomic submission with retry-once + ambiguity
             // reconciliation lives in submitAtomicPasswordChange (#2200).
@@ -1243,9 +1308,16 @@ export const useUserStore = wrapStore(
             // (checked BEFORE finishPasswordChange nulls the lifecycle); a
             // superseded/aborted change leaves them to account teardown.
             if (isCurrent()) {
-              preferencesSyncService.startWatching();
+              preferencesSyncService.startWatching('refresh-before-save');
               savedGifsSyncService.startWatching();
               friendOrgSyncService.startWatching();
+              if (policyPaused) {
+                void linkPreviewPolicySyncService.resumeAfterRotation().catch(() => {
+                  console.warn(
+                    'Could not refresh encrypted link preview settings after password change'
+                  );
+                });
+              }
             }
             finishPasswordChange(lifecycle);
           }

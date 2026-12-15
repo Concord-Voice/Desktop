@@ -63,7 +63,10 @@ vi.mock('@/renderer/services/system/preferencesSync', () => ({
   preferencesSyncService: {
     init: vi.fn(),
     startWatching: vi.fn(),
-    fetchAndApply: vi.fn().mockResolvedValue(undefined),
+    fetchAndApply: vi.fn().mockResolvedValue({
+      legacyLinkPreviewCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    }),
   },
 }));
 

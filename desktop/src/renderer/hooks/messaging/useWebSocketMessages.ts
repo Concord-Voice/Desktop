@@ -36,6 +36,7 @@ import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
 import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
+import { linkPreviewPolicySyncService } from '../../services/system/linkPreviewPolicySync';
 import { apiFetch } from '../../services/system/apiClient';
 import { invalidateAuthenticatedMediaUrl } from '../ui/useAuthenticatedMediaUrl';
 import {
@@ -2292,6 +2293,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         ...(typeof data.allow_embedded_content === 'boolean'
           ? { allow_embedded_content: data.allow_embedded_content }
           : {}),
+        ...(typeof data.allow_role_subscription_management === 'boolean'
+          ? { allow_role_subscription_management: data.allow_role_subscription_management }
+          : {}),
+      });
+    });
+
+    const unsubServerTierChanged = wsService.on('server_tier_changed', (msg) => {
+      const data = msg.data;
+      useServerStore.getState().updateServer(data.server_id, {
+        server_tier: data.tier,
       });
     });
 
@@ -2563,6 +2574,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Friend organization updated — another device changed categories (#324)
     const unsubFriendOrgUpdated = wsService.on('friend_organization_updated', () => {
       void friendOrgSyncService.fetchAndApply();
+    });
+
+    const unsubLinkPreviewPolicyUpdated = wsService.on('link_preview_policy_updated', (msg) => {
+      void linkPreviewPolicySyncService.handleRemoteUpdate(msg.data.version);
     });
 
     const unsubPresenceOverridesUpdated = wsService.on('presence_overrides_updated', (msg) => {
@@ -3370,6 +3385,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubMemberJoined();
       unsubProfileUpdated();
       unsubServerUpdated();
+      unsubServerTierChanged();
       unsubChannelUpdated();
       unsubChannelCreated();
       unsubChannelDeleted();
@@ -3396,6 +3412,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubPreferencesUpdated();
       unsubSavedGifsUpdated();
       unsubFriendOrgUpdated();
+      unsubLinkPreviewPolicyUpdated();
       unsubPresenceOverridesUpdated();
       unsubEntitlements();
       unsubSeatInvite();

@@ -8,26 +8,43 @@ import {
   deriveCoarseAllowEmbeddedContent,
   normalizeDomainEntry,
   normalizeDomainList,
-  sanitizeLinkPreviewPolicy,
   type LinkPreviewPolicy,
   type LinkPreviewPolicyMode,
 } from '../../../shared/linkPreview';
 import { e2eeService } from '../../services/e2ee/e2eeService';
+import {
+  createLinkPreviewPolicyDocument,
+  parseLinkPreviewPolicyDocument,
+  parseRestrictiveLegacyLinkPreviewPolicy,
+} from '../../utils/policy/linkPreviewPolicyDocument';
 import { usePrivacyStore } from './privacyStore';
 
 const LOCAL_BACKUP_PREFIX = 'concord:link-preview-policy:';
 let storeGeneration = 0;
+let backupSequence = 0;
+let recoverySequence = 0;
 let coarseSyncDesired: boolean | null = null;
 let coarseSyncActiveGen: number | null = null;
-let hasExplicitPreHydrationChoice = false;
+let storeEditSequence = 0;
 
 export type DomainMutationResult =
   { readonly ok: true; readonly domain?: string } | { readonly ok: false; readonly error: string };
 
-interface LinkPreviewState {
+export type LinkPreviewSyncStatus =
+  'checking' | 'pending' | 'local-only' | 'conflict' | 'recovering' | null;
+
+export interface LinkPreviewState {
   policy: LinkPreviewPolicy;
   hydrated: boolean;
   error: string | null;
+  syncStatus: LinkPreviewSyncStatus;
+  recoveryDraft: LinkPreviewPolicy | null;
+  conflictPolicy: LinkPreviewPolicy | null;
+  setConflictResult: (policy: LinkPreviewPolicy | null, error: string | null) => void;
+  /** A local recovery copy could not be encrypted or persisted. */
+  localBackupWarning: boolean;
+  /** Monotonic within the renderer lifetime; fences stale remote continuations. */
+  editSequence: number;
   unlockedKeys: ReadonlySet<string>;
 
   setMode: (mode: LinkPreviewPolicyMode) => void;
@@ -42,8 +59,20 @@ interface LinkPreviewState {
   dismissPreview: (messageId: string, canonicalUrl: string) => void;
   isPreviewUnlocked: (messageId: string, canonicalUrl: string) => boolean;
 
-  hydrateFromRemote: (rawPolicy: unknown) => void;
-  hydrateFromLocalBackupOrPrivacy: () => Promise<void>;
+  /** Applies validated remote data without scheduling another write. */
+  applyRemotePolicy: (policy: LinkPreviewPolicy, expectedEditSequence: number) => boolean;
+  /** Applies a deliberate policy that can only remain on this device. */
+  applyLocalOnlyPolicy: (policy: LinkPreviewPolicy) => void;
+  applyExplicitPolicy: (policy: LinkPreviewPolicy) => void;
+  applyFailClosedPolicy: (expectedEditSequence?: number) => boolean;
+  setSyncState: (status: LinkPreviewSyncStatus) => void;
+  setSyncError: (message: string) => void;
+  setRecoveryDraft: (policy: LinkPreviewPolicy | null) => void;
+  retrySync: () => void;
+  refreshRecoveryBackup: () => Promise<void>;
+  restoreRecoveryDraft: () => void;
+  discardRecoveryDraft: () => void;
+
   reset: () => void;
 }
 
@@ -61,31 +90,91 @@ async function getBackupStorageKey(): Promise<string | null> {
   }
 }
 
-async function persistEncryptedLocalBackup(policy: LinkPreviewPolicy, gen: number): Promise<void> {
-  if (!e2eeService.isInitialized || gen !== storeGeneration) return;
+function isCurrentPolicyOperation(gen: number, editSequence: number): boolean {
+  return gen === storeGeneration && useLinkPreviewStore.getState().editSequence === editSequence;
+}
+
+async function persistEncryptedLocalBackup(
+  policy: LinkPreviewPolicy,
+  gen: number,
+  editSequence: number
+): Promise<boolean> {
+  if (!e2eeService.isInitialized || !isCurrentPolicyOperation(gen, editSequence)) return false;
+  const sequence = ++backupSequence;
   const key = await getBackupStorageKey();
-  if (!key || gen !== storeGeneration) return;
+  if (!key || sequence !== backupSequence || !isCurrentPolicyOperation(gen, editSequence))
+    return false;
   try {
-    const ciphertext = await e2eeService.encryptPreferences(policy);
-    if (gen !== storeGeneration) return;
-    globalThis.localStorage?.setItem(key, ciphertext);
+    const ciphertext = await e2eeService.encryptPreferences(
+      createLinkPreviewPolicyDocument(policy)
+    );
+    if (sequence !== backupSequence || !isCurrentPolicyOperation(gen, editSequence)) return true;
+    if (!globalThis.localStorage) return false;
+    globalThis.localStorage.setItem(key, ciphertext);
+    return true;
   } catch {
-    // Best-effort encrypted backup; remote E2EE PreferencesBlob remains primary.
+    return false;
   }
 }
 
-async function readEncryptedLocalBackup(): Promise<LinkPreviewPolicy | null> {
-  if (!e2eeService.isInitialized) return null;
-  const key = await getBackupStorageKey();
-  if (!key) return null;
+// Keep the import source separate from an explicit device choice. It can
+// only be offered for manual recovery, never applied as new consent.
+export async function retainLegacyPolicy(
+  policy: LinkPreviewPolicy,
+  retireConflictingChoice = false
+): Promise<boolean> {
+  const gen = storeGeneration;
+  const editSequence = storeEditSequence;
+  const sequence = ++recoverySequence;
+  try {
+    const key = await getBackupStorageKey();
+    if (!key || gen !== storeGeneration) return false;
+    const ciphertext = await e2eeService.encryptPreferences(policy);
+    if (
+      sequence !== recoverySequence ||
+      !isCurrentPolicyOperation(gen, editSequence) ||
+      !globalThis.localStorage
+    )
+      return false;
+    globalThis.localStorage.setItem(key + ':legacy', ciphertext);
+    if (retireConflictingChoice) {
+      backupSequence++;
+      globalThis.localStorage.removeItem(key);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type LocalBackupRead = {
+  readonly policy: LinkPreviewPolicy;
+  readonly source: 'verified-local' | 'legacy-recovery';
+};
+
+async function readBackupSlot(key: string): Promise<unknown> {
   try {
     const ciphertext = globalThis.localStorage?.getItem(key);
-    if (!ciphertext) return null;
-    const raw = await e2eeService.decryptPreferences<unknown>(ciphertext);
-    return sanitizeLinkPreviewPolicy(raw);
+    return ciphertext ? await e2eeService.decryptPreferences<unknown>(ciphertext) : null;
   } catch {
     return null;
   }
+}
+
+export async function readEncryptedLocalBackup(): Promise<LocalBackupRead | null> {
+  if (!e2eeService.isInitialized) return null;
+  const key = await getBackupStorageKey();
+  if (!key) return null;
+  const primary = await readBackupSlot(key);
+  const verifiedLocal = parseLinkPreviewPolicyDocument(primary);
+  if (verifiedLocal) return { policy: verifiedLocal, source: 'verified-local' };
+
+  // Neither an old-format primary nor the recovery slot can grant consent.
+  // Leave unreadable ciphertext intact in case its key becomes available again.
+  const recovery =
+    parseRestrictiveLegacyLinkPreviewPolicy(primary) ??
+    parseRestrictiveLegacyLinkPreviewPolicy(await readBackupSlot(key + ':legacy'));
+  return recovery ? { policy: recovery, source: 'legacy-recovery' } : null;
 }
 
 async function drainCoarsePrivacySync(gen: number): Promise<void> {
@@ -98,7 +187,7 @@ async function drainCoarsePrivacySync(gen: number): Promise<void> {
       if (!privacyState.loaded) return;
       if (target !== privacyState.settings.allowEmbeddedContent) {
         await privacyState.updatePrivacy({ allowEmbeddedContent: target }).catch(() => {
-          // Best-effort coarse sync; E2EE preferencesSync remains authoritative.
+          // The compatibility flag cannot authorize a preview.
         });
       }
     }
@@ -109,6 +198,17 @@ async function drainCoarsePrivacySync(gen: number): Promise<void> {
   }
 }
 
+function persistLocalBackup(
+  set: (partial: Partial<LinkPreviewState>) => void,
+  policy: LinkPreviewPolicy,
+  gen: number,
+  editSequence: number
+): void {
+  void persistEncryptedLocalBackup(policy, gen, editSequence).then((saved) => {
+    if (!saved && isCurrentPolicyOperation(gen, editSequence)) set({ localBackupWarning: true });
+  });
+}
+
 function syncCoarsePrivacyFlag(policy: LinkPreviewPolicy, gen: number): void {
   const privacyState = usePrivacyStore.getState();
   if (!privacyState.loaded) return;
@@ -117,29 +217,40 @@ function syncCoarsePrivacyFlag(policy: LinkPreviewPolicy, gen: number): void {
   void drainCoarsePrivacySync(gen);
 }
 
-function flushPreferencesPush(): void {
-  void import('../../services/system/preferencesSync')
-    .then(({ preferencesSyncService }) => {
-      preferencesSyncService.flushPush();
+function queueExplicitPolicySave(
+  policy: LinkPreviewPolicy,
+  gen: number,
+  editSequence: number
+): void {
+  void import('../../services/system/linkPreviewPolicySync')
+    .then(({ linkPreviewPolicySyncService }) => {
+      if (!isCurrentPolicyOperation(gen, editSequence)) return;
+      linkPreviewPolicySyncService.queueExplicitPolicy(policy);
     })
     .catch(() => {
-      // Ignore if preferencesSync is not initialized in unit tests.
+      // A stale import failure must not surface over a later deliberate choice.
     });
 }
 
 function commitPolicyMutation(
   set: (partial: Partial<LinkPreviewState>) => void,
-  get: () => LinkPreviewState,
   nextPolicy: LinkPreviewPolicy
 ): void {
   const gen = storeGeneration;
-  if (!get().hydrated) {
-    hasExplicitPreHydrationChoice = true;
-  }
-  set({ policy: nextPolicy, hydrated: true, error: null });
-  void persistEncryptedLocalBackup(nextPolicy, gen);
+  const editSequence = ++storeEditSequence;
+  set({
+    policy: nextPolicy,
+    hydrated: true,
+    error: null,
+    syncStatus: 'pending',
+    recoveryDraft: null,
+    conflictPolicy: null,
+    localBackupWarning: false,
+    editSequence,
+  });
+  persistLocalBackup(set, nextPolicy, gen, editSequence);
   syncCoarsePrivacyFlag(nextPolicy, gen);
-  flushPreferencesPush();
+  queueExplicitPolicySave(nextPolicy, gen, editSequence);
 }
 
 export const useLinkPreviewStore = wrapStore(
@@ -149,19 +260,31 @@ export const useLinkPreviewStore = wrapStore(
         policy: DEFAULT_LINK_PREVIEW_POLICY,
         hydrated: false,
         error: null,
+        syncStatus: 'checking',
+        recoveryDraft: null,
+        conflictPolicy: null,
+        localBackupWarning: false,
+        editSequence: storeEditSequence,
         unlockedKeys: new Set<string>(),
 
         setMode: (mode) => {
           const current = get().policy;
-          if (current.mode === mode && get().hydrated) return;
-          commitPolicyMutation(set, get, { ...current, mode });
+          if (
+            current.mode === mode &&
+            get().hydrated &&
+            !get().error &&
+            !get().recoveryDraft &&
+            get().syncStatus === null
+          )
+            return;
+          commitPolicyMutation(set, { ...current, mode });
         },
 
         setStripTrackingParams: (enabled) => {
           const current = get().policy;
           const currentEnabled = current.stripTrackingParams !== false;
           if (currentEnabled === enabled && get().hydrated) return;
-          commitPolicyMutation(set, get, { ...current, stripTrackingParams: enabled });
+          commitPolicyMutation(set, { ...current, stripTrackingParams: enabled });
         },
 
         addAllowDomain: (raw) => {
@@ -179,7 +302,7 @@ export const useLinkPreviewStore = wrapStore(
               error: `Allowlist is limited to ${LINK_PREVIEW_LIMITS.maxDomainsPerList} domains.`,
             };
           }
-          commitPolicyMutation(set, get, {
+          commitPolicyMutation(set, {
             ...current,
             allowDomains: normalizeDomainList([...current.allowDomains, normalized]),
           });
@@ -189,7 +312,7 @@ export const useLinkPreviewStore = wrapStore(
         removeAllowDomain: (domain) => {
           const current = get().policy;
           if (!current.allowDomains.includes(domain)) return;
-          commitPolicyMutation(set, get, {
+          commitPolicyMutation(set, {
             ...current,
             allowDomains: current.allowDomains.filter((d) => d !== domain),
           });
@@ -210,7 +333,7 @@ export const useLinkPreviewStore = wrapStore(
               error: `Denylist is limited to ${LINK_PREVIEW_LIMITS.maxDomainsPerList} domains.`,
             };
           }
-          commitPolicyMutation(set, get, {
+          commitPolicyMutation(set, {
             ...current,
             denyDomains: normalizeDomainList([...current.denyDomains, normalized]),
           });
@@ -220,7 +343,7 @@ export const useLinkPreviewStore = wrapStore(
         removeDenyDomain: (domain) => {
           const current = get().policy;
           if (!current.denyDomains.includes(domain)) return;
-          commitPolicyMutation(set, get, {
+          commitPolicyMutation(set, {
             ...current,
             denyDomains: current.denyDomains.filter((d) => d !== domain),
           });
@@ -238,7 +361,7 @@ export const useLinkPreviewStore = wrapStore(
                   : 'Cannot trust an invalid domain.',
             };
           }
-          commitPolicyMutation(set, get, res.policy);
+          commitPolicyMutation(set, res.policy);
           return { ok: true, domain: res.domain };
         },
 
@@ -263,62 +386,113 @@ export const useLinkPreviewStore = wrapStore(
         isPreviewUnlocked: (messageId, canonicalUrl) =>
           get().unlockedKeys.has(makePreviewKey(messageId, canonicalUrl)),
 
-        hydrateFromRemote: (rawPolicy) => {
-          if (hasExplicitPreHydrationChoice) {
-            hasExplicitPreHydrationChoice = false;
-            return;
-          }
+        applyRemotePolicy: (policy, expectedEditSequence) => {
+          if (expectedEditSequence !== get().editSequence) return false;
           const gen = storeGeneration;
-          const sanitized = sanitizeLinkPreviewPolicy(rawPolicy);
-          set({ policy: sanitized, hydrated: true, error: null });
-          void persistEncryptedLocalBackup(sanitized, gen);
+          set({
+            policy,
+            hydrated: true,
+            error: null,
+            syncStatus: null,
+            recoveryDraft: null,
+            conflictPolicy: null,
+            localBackupWarning: false,
+          });
+          persistLocalBackup(set, policy, gen, get().editSequence);
+          return true;
         },
 
-        hydrateFromLocalBackupOrPrivacy: async () => {
-          if (hasExplicitPreHydrationChoice) {
-            hasExplicitPreHydrationChoice = false;
-            return;
-          }
+        applyLocalOnlyPolicy: (policy) => {
           const gen = storeGeneration;
-          const backup = await readEncryptedLocalBackup();
-          if (gen !== storeGeneration || hasExplicitPreHydrationChoice) {
-            hasExplicitPreHydrationChoice = false;
-            return;
+          set({
+            policy,
+            hydrated: true,
+            error: null,
+            syncStatus: 'local-only',
+            recoveryDraft: null,
+            conflictPolicy: null,
+            localBackupWarning: false,
+          });
+          persistLocalBackup(set, policy, gen, get().editSequence);
+        },
+
+        applyExplicitPolicy: (policy) => commitPolicyMutation(set, policy),
+
+        applyFailClosedPolicy: (expectedEditSequence) => {
+          if (expectedEditSequence !== undefined && expectedEditSequence !== get().editSequence) {
+            return false;
           }
-          if (backup) {
-            set({ policy: backup, hydrated: true, error: null });
-            return;
+          set({
+            policy: DEFAULT_LINK_PREVIEW_POLICY,
+            hydrated: true,
+            syncStatus: null,
+            recoveryDraft: null,
+            conflictPolicy: null,
+            error: null,
+          });
+          return true;
+        },
+
+        setSyncState: (syncStatus) => set({ syncStatus, error: null }),
+        setSyncError: (error) => set({ error, syncStatus: null }),
+        setConflictResult: (conflictPolicy, error) => set({ conflictPolicy, error }),
+        setRecoveryDraft: (recoveryDraft) =>
+          set({ recoveryDraft, syncStatus: recoveryDraft ? 'recovering' : null }),
+
+        retrySync: () => {
+          const gen = storeGeneration;
+          const editSequence = get().editSequence;
+          void import('../../services/system/linkPreviewPolicySync')
+            .then(({ linkPreviewPolicySyncService }) => {
+              if (!isCurrentPolicyOperation(gen, editSequence)) return;
+              return linkPreviewPolicySyncService.retry();
+            })
+            .catch(() => {
+              if (isCurrentPolicyOperation(gen, editSequence)) {
+                set({ error: 'We could not verify your previous setting. Try again.' });
+              }
+            });
+        },
+
+        refreshRecoveryBackup: async () => {
+          const { recoveryDraft, editSequence } = get();
+          const policy = parseRestrictiveLegacyLinkPreviewPolicy(recoveryDraft);
+          if (!policy) return;
+          const gen = storeGeneration;
+          const saved = await retainLegacyPolicy(policy);
+          if (
+            isCurrentPolicyOperation(gen, editSequence) &&
+            get().recoveryDraft === recoveryDraft
+          ) {
+            set({ localBackupWarning: !saved });
           }
-          let privacyState = usePrivacyStore.getState();
-          if (!privacyState.loaded && typeof privacyState.fetchPrivacy === 'function') {
-            await privacyState.fetchPrivacy().catch(() => undefined);
-            if (gen !== storeGeneration || hasExplicitPreHydrationChoice) {
-              hasExplicitPreHydrationChoice = false;
-              return;
-            }
-            privacyState = usePrivacyStore.getState();
-          }
-          if (privacyState.loaded) {
-            const migrated: LinkPreviewPolicy = {
-              mode: privacyState.settings.allowEmbeddedContent ? 'allow_all' : 'deny_all',
-              allowDomains: [],
-              denyDomains: [],
-              stripTrackingParams: true,
-            };
-            set({ policy: migrated, hydrated: true, error: null });
-            void persistEncryptedLocalBackup(migrated, gen);
-          }
+        },
+
+        restoreRecoveryDraft: () => {
+          const draft = get().recoveryDraft;
+          if (!draft || (get().syncStatus === 'conflict' && !get().conflictPolicy)) return;
+          get().applyExplicitPolicy(draft);
+        },
+
+        discardRecoveryDraft: () => {
+          const conflict = get().syncStatus === 'conflict';
+          set({ recoveryDraft: null, conflictPolicy: null, error: null, syncStatus: null });
+          if (conflict) get().retrySync();
         },
 
         reset: () => {
           storeGeneration += 1;
           coarseSyncDesired = null;
           coarseSyncActiveGen = null;
-          hasExplicitPreHydrationChoice = false;
           set({
             policy: DEFAULT_LINK_PREVIEW_POLICY,
             hydrated: false,
             error: null,
+            syncStatus: 'checking',
+            recoveryDraft: null,
+            conflictPolicy: null,
+            localBackupWarning: false,
+            editSequence: storeEditSequence,
             unlockedKeys: new Set<string>(),
           });
         },
