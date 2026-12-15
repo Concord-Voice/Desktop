@@ -221,6 +221,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          # The runner image's packages.microsoft.com source can 403 and fail the update.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libpipewire-0.3-dev
       - name: Build the addon
@@ -397,6 +399,8 @@ jobs:
       - name: Install PipeWire runtime and dev headers
         shell: bash
         run: |
+          # The runner image's packages.microsoft.com source can 403 and fail the update.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             g++ pkg-config libpipewire-0.3-dev pipewire pipewire-bin \
