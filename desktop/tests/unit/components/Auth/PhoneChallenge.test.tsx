@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
+import { act, fireEvent, render, screen } from '../../../test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhoneMfaOffer } from '@/shared/phoneMfaOffer';
 import type { PhoneMfaCapability } from '@/renderer/stores/ui/clientConfigStore';

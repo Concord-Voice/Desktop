@@ -191,7 +191,7 @@ const SSOAccountLinkConfirm: React.FC = () => {
             result.recoveryOnlyMethods,
             { provider: state.provider, credentialOwner: result.credentialOwner },
             webauthnOptions,
-            { defaultMethod: result.defaultMethod }
+            { defaultMethod: result.defaultMethod, phoneMfa: result.phoneMfa }
           );
       } catch {
         // The phase is already mfa_required, which this form does not render:

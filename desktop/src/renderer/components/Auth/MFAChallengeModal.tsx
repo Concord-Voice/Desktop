@@ -205,6 +205,19 @@ function initialChallengeMode(
   return first === 'totp' || first === 'webauthn' ? first : 'method-select';
 }
 
+// A capability response can change the choices without changing the token or
+// methods. Never open a fallback panel that the live challenge does not offer.
+function activeChallengeMode(
+  chosen: MFAMethodCategory | 'method-select',
+  available: readonly MFAMethodCategory[],
+  unavailable: boolean
+): MFAMethodCategory | 'method-select' {
+  if (chosen === 'method-select' || available.includes(chosen)) return chosen;
+  // Legacy challenges without a method list keep their existing non-phone panel.
+  if (!available.length && !unavailable && chosen !== 'phone') return chosen;
+  return 'method-select';
+}
+
 function checkProofOrigin(
   selection: RuntimeServerSelection,
   res: Response,
@@ -292,8 +305,7 @@ const MFAChallengeModal: React.FC = () => {
   const initialMode = initialChallengeMode(Boolean(mixed), available[0], defaultMethod);
   const [chosenMode, setChosenMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
   const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
-  const mode =
-    unavailable || (chosenMode === 'phone' && !phoneEligible) ? 'method-select' : chosenMode;
+  const mode = activeChallengeMode(chosenMode, available, unavailable);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   // Bumped when a code is refused, remounting the code input empty: each code

@@ -191,51 +191,67 @@ function recordLogouts(): LogoutRecord[] {
 }
 
 describe('MFAChallengeModal requests the sign-in email code', () => {
-  it('holds a mixed email default until the user chooses, even with delayed capability', async () => {
-    const sends = recordSends();
-    useClientConfigStore.getState().setServerCapabilities(null);
-    renderModal();
-    const token = 'delayed-sso';
-    recordChallengeIssuer(token, captureRuntimeServerSelection());
-    act(() => {
-      void useMFAChallengeStore
-        .getState()
-        .showChallenge(
-          token,
-          ['email', 'sms'],
-          'sso_login',
-          [],
-          { provider: 'google', credentialOwner: 5 },
-          null,
-          {
-            defaultMethod: 'email',
-            phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
-          }
-        );
-    });
-    await settle();
-    expect(sends).toHaveLength(0);
-    act(() =>
-      useClientConfigStore.getState().setServerCapabilities({
-        auth: {
-          oauthProviders: [],
-          phoneMfa: {
-            enabled: true,
-            routes: ['text'],
-            consentVersion: 'v1',
-            consentRetentionDays: 30,
-            termsUrl: 'https://operator.example/terms',
-            privacyUrl: 'https://operator.example/privacy',
-            recoverySupported: true,
+  it.each([
+    { kind: 'mixed', methods: ['email', 'sms'], defaultMethod: 'email' },
+    { kind: 'phone-only', methods: ['sms'], defaultMethod: 'sms' },
+  ])(
+    'offers phone selection without auto-sending after delayed $kind SSO capability',
+    async ({ methods, defaultMethod }) => {
+      const sends = recordSends();
+      const phoneSend = vi.fn(() => new HttpResponse(null, { status: 503 }));
+      server.use(http.post('*/api/v1/auth/mfa/phone/send', phoneSend));
+      useClientConfigStore.getState().setServerCapabilities(null);
+      renderModal();
+      const token = 'delayed-sso';
+      recordChallengeIssuer(token, captureRuntimeServerSelection());
+      act(() => {
+        void useMFAChallengeStore
+          .getState()
+          .showChallenge(
+            token,
+            methods,
+            'sso_login',
+            [],
+            { provider: 'google', credentialOwner: 5 },
+            null,
+            {
+              defaultMethod,
+              phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+            }
+          );
+      });
+      await settle();
+      expect(sends).toHaveLength(0);
+      act(() =>
+        useClientConfigStore.getState().setServerCapabilities({
+          auth: {
+            oauthProviders: [],
+            phoneMfa: {
+              enabled: true,
+              routes: ['text'],
+              consentVersion: 'v1',
+              consentRetentionDays: 30,
+              termsUrl: 'https://operator.example/terms',
+              privacyUrl: 'https://operator.example/privacy',
+              recoverySupported: true,
+            },
           },
-        },
-        features: {},
-      })
-    );
-    expect(screen.getByRole('button', { name: /Phone Code/ })).toBeInTheDocument();
-    await settle();
-    expect(sends).toHaveLength(0);
-  });
+          features: {},
+        })
+      );
+      expect(screen.queryByText(/code from your authenticator app/i)).not.toBeInTheDocument();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: /Phone Code/ }));
+      expect(screen.getByText('+******1234')).toBeVisible();
+      const send = screen.getByRole('button', { name: 'Send code' });
+      expect(send).toBeDisabled();
+      await user.click(screen.getByRole('radio', { name: /Text message/ }));
+      expect(send).toBeEnabled();
+      await settle();
+      expect(phoneSend).not.toHaveBeenCalled();
+      expect(sends).toHaveLength(0);
+    }
+  );
 
   it.each(['suspicious_refresh', 'sso_login'] as const)(
     'sends once, with the token only in the JSON body, when email is the default (%s)',
