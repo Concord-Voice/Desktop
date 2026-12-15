@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LinkPreviewPolicy } from '@/shared/linkPreview';
+import { evaluateLinkPreviewPolicy, type LinkPreviewPolicy } from '@/shared/linkPreview';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 const fixture = vi.hoisted(() => {
@@ -98,14 +98,20 @@ const baseLayout = {
 } as never;
 const allowExceptions: LinkPreviewPolicy = {
   mode: 'allow_exceptions',
-  allowDomains: ['active.example.test'],
-  denyDomains: [],
+  allowDomains: ['active-allow.example.test'],
+  denyDomains: ['inactive-deny.example.test'],
   stripTrackingParams: false,
 };
 const denyExceptions: LinkPreviewPolicy = {
   mode: 'deny_exceptions',
-  allowDomains: [],
-  denyDomains: ['blocked.example.test'],
+  allowDomains: ['inactive-allow.example.test'],
+  denyDomains: ['active-deny.example.test'],
+  stripTrackingParams: false,
+};
+const explicitAllowAll: LinkPreviewPolicy = {
+  mode: 'allow_all',
+  allowDomains: ['saved-allow.example.test'],
+  denyDomains: ['saved-deny.example.test'],
   stripTrackingParams: false,
 };
 
@@ -157,10 +163,36 @@ describe('link preview policy mixed-version two-resource sync', () => {
       localStorage.clear();
       await linkPreviewPolicySyncService.hydrate();
 
-      expect(useLinkPreviewStore.getState().policy).toEqual(policy);
+      const hydrated = useLinkPreviewStore.getState().policy;
+      expect(hydrated).toEqual(policy);
+      expect(evaluateLinkPreviewPolicy(policy.allowDomains[0]!, hydrated)).toBe('allow');
+      expect(evaluateLinkPreviewPolicy(policy.denyDomains[0]!, hydrated)).toBe('deny');
       expect(policyPuts()).toHaveLength(1);
     }
   );
+
+  it('round-trips a new explicit allow_all policy through the dedicated resource without a backup', async () => {
+    useLinkPreviewStore.getState().applyExplicitPolicy(explicitAllowAll);
+    await vi.waitFor(() => expect(useLinkPreviewStore.getState().syncStatus).toBeNull());
+    expect(policyPuts()).toHaveLength(1);
+    expect(
+      fixture.apiFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith('/preferences') &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      )
+    ).toHaveLength(0);
+
+    linkPreviewPolicySyncService.reset();
+    useLinkPreviewStore.getState().reset();
+    localStorage.clear();
+    await linkPreviewPolicySyncService.hydrate();
+
+    expect(useLinkPreviewStore.getState().policy).toEqual(explicitAllowAll);
+    expect(
+      evaluateLinkPreviewPolicy('anywhere.example.test', useLinkPreviewStore.getState().policy)
+    ).toBe('allow');
+  });
 
   it('keeps an explicit draft when an unseen positive dedicated row already exists', async () => {
     await linkPreviewPolicySyncService.hydrate({
