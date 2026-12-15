@@ -17,7 +17,7 @@ name: Native Audiocap
 #
 # They are VISIBLE, NOT MERGE-BLOCKING, and saying otherwise here was wrong. The
 # org baseline ruleset's (17153062) required_status_checks names exactly two
-# contexts, `Gitar` and `SonarCloud Code Analysis`, and the Alpha-only 24957423
+# contexts, `Gitar` and `SonarCloud Code Analysis`, and the default-branch ruleset
 # adds `Required PR build result`; nothing in this file is among them. Adding them is
 # also not the one-line follow-up it looks like: the caller node is path-gated, so
 # on a PR touching no native path this workflow's jobs never materialise as check
@@ -211,7 +211,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Install desktop dependencies

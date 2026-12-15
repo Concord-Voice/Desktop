@@ -157,6 +157,7 @@ vi.mock('@/renderer/stores/ui/clientConfigStore', () => ({
   useClientConfigStore: vi.fn((s) =>
     s({ activityHistoryCapability: { status: 'confirmed-unsupported' } })
   ),
+  usePhoneMfa: vi.fn(() => undefined),
 }));
 
 import PrivacySecuritySection from '@/renderer/components/Settings/PrivacySecuritySection';

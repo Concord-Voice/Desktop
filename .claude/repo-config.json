@@ -198,5 +198,10 @@
       "workerd",
       "miniflare"
     ]
+  },
+  "release": {
+    "frontend_dir": "desktop",
+    "tag_prefix": "v",
+    "workflow": "release.yml"
   }
 }

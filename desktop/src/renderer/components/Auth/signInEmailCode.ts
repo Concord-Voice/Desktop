@@ -137,7 +137,7 @@ interface SignInEmailCodeOptions {
   serverSelection: RuntimeServerSelection | null;
   /** The method the surface is showing. */
   mode: MFAMethodCategory | 'method-select';
-  /** The challenge's `methods`. `email-sms` also covers SMS, which has no send route. */
+  /** The challenge's methods. Only a literal `email` permits this send route. */
   methods: readonly string[];
   /**
    * The surface's message for a challenge whose selection has moved on, shown
@@ -171,8 +171,9 @@ interface SendState {
 }
 
 /**
- * Requests the email code when the surface shows `email-sms` for a challenge
- * that lists `email`: as its default, or after a switch into it. Success shows
+ * Requests the email code only when the surface shows `email-sms` for a
+ * challenge that lists `email`: as its default, or after a switch into it.
+ * The separate `phone` category never reaches this hook's send condition. Success shows
  * nothing new, since the subtitle already says a code was sent. A result is
  * shown only while its challenge is still on screen, in email mode, under the
  * selection it arrived under. After a `failed` send the surface offers

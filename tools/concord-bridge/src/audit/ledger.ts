@@ -180,7 +180,7 @@ function projectLegacyRecord(record: LedgerRecord): LedgerRecord {
       status: allowlisted(execution.status, ["RUNNING", "COMPLETED", "AWAITING_INPUT", "PERMISSION_GATE", "FAILED", "CIRCUIT_BREAKER_EXHAUSTED"]),
       harnessUsed: allowlisted(execution.harnessUsed, ["claude", "codex", "antigravity"]),
       sovereignOwner: allowlisted(execution.sovereignOwner, fleet.map((row) => row.sovereignOwner)),
-      modelResolved: allowlisted(execution.modelResolved, fleet.flatMap((row) => [row.claudeModel, row.codexModel, row.agyModel])),
+      modelResolved: allowlisted(execution.modelResolved, ["opus", "sonnet", "haiku", ...fleet.flatMap((row) => [row.codexModel, row.agyModel])]),
       effortPinned: allowlisted(execution.effortPinned, ["low", "medium", "high", "xhigh", "max"]),
       access: allowlisted(execution.access, ["read-only", "workspace-write", "isolated-write"]),
       durationMs: typeof execution.durationMs === "number" && Number.isFinite(execution.durationMs) ? execution.durationMs : null,

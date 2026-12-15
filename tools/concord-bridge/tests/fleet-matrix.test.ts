@@ -18,12 +18,11 @@ describe("Fleet Matrix Configuration", () => {
     expect(config.maxDialogueTurns).toBe(2);
   });
 
-  it("resolves red-team-critical to Mythos on claude with max effort and no codex profile", () => {
+  it("keeps red-team-critical on claude with no codex profile and no Claude pin in the matrix", () => {
     const config = getAgentConfig("@red-team-critical");
     expect(config.defaultHarness).toBe("claude");
-    expect(config.claudeModel).toBe("claude-mythos-5-1");
-    expect(config.claudeEffort).toBe("max");
     expect(config.codexModel).toBeNull();
+    expect(config).not.toHaveProperty("claudeModel");
   });
 
   it("has exactly one matrix entry per declared role, keyed by its own role", () => {

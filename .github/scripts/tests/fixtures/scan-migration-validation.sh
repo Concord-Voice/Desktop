@@ -1,4 +1,4 @@
-# Read-only migration validation excerpts; administrative rollout stays in Hosted.
+# Read-only migration validation excerpts; administrative rollout is not covered here.
 readonly CANARY_CASES='[
   {"id":"docs-baseline-pass","protected":"pass"},
   {"id":"selector-mask-01","protected":"pass"},

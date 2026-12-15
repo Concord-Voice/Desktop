@@ -101,13 +101,12 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.20.0
           # `cache: 'npm'` deliberately omitted — see the restore-only step
           # below. setup-node's built-in cache always SAVES as well, and this
-          # is the only macOS job in the repo, so it runs GitHub-hosted and its
-          # entries land in GitHub's 10 GB store rather than Blacksmith's.
+          # smoke job only needs to read the shared GitHub cache.
           #
           # package-manager-cache: false is NOT redundant with that omission.
           # setup-node v7 added this input defaulting to TRUE: with `cache:`

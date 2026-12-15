@@ -111,6 +111,8 @@ const tiers: MFATier[] = [
   },
 ];
 
+type DisableTarget = 'both' | 'email' | 'sms';
+
 type ActionType =
   | 'reset-totp'
   | 'revoke-webauthn'
@@ -121,6 +123,8 @@ type ActionType =
 
 interface ActionModalState {
   type: ActionType;
+  /** The actual active methods the destructive route will remove. */
+  disableTarget?: DisableTarget;
   credentialId?: string;
   credentialName?: string;
   toggleMethod?: string;
@@ -146,7 +150,16 @@ function getActionTitle(modal: ActionModalState | null): string {
     case 'toggle-hardened':
       return modal.toggleValue ? 'Enable Hardened Mode' : 'Disable Hardened Mode';
     case 'disable-emailsms':
-      return 'Disable Email/SMS verification';
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'Disable email and phone verification';
+        case 'email':
+          return 'Disable email verification';
+        case 'sms':
+          return 'Disable SMS verification';
+        default:
+          return 'Disable Email/SMS verification';
+      }
     case 'set-backup-email':
       return modal.pendingBackupEmail ? 'Save backup email' : 'Remove backup email';
   }
@@ -175,7 +188,16 @@ function getActionDesc(modal: ActionModalState | null): string {
         ? 'Recovery will require BOTH email and SMS codes simultaneously.'
         : 'Recovery will accept either an email code or an SMS code individually.';
     case 'disable-emailsms':
-      return "You'll no longer be able to use email or text codes to sign in.";
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'This disables email codes. If you have an enrolled phone, this also withdraws consent for phone verification and removes the phone from your account.';
+        case 'email':
+          return 'This removes email verification.';
+        case 'sms':
+          return 'This removes SMS verification from your account.';
+        default:
+          return "You'll no longer be able to use email or text codes to sign in.";
+      }
     case 'set-backup-email':
       return '';
   }
@@ -187,7 +209,16 @@ function getActionConfirmLabel(modal: ActionModalState | null): string {
   if (!modal) return 'Confirm';
   switch (modal.type) {
     case 'disable-emailsms':
-      return 'Disable Email/SMS';
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'Disable email and phone';
+        case 'email':
+          return 'Disable email';
+        case 'sms':
+          return 'Disable SMS';
+        default:
+          return 'Disable Email/SMS';
+      }
     case 'set-backup-email':
       return modal.pendingBackupEmail ? 'Save backup email' : 'Remove backup email';
     default:
@@ -521,14 +552,6 @@ function isTierActive(
   }
 }
 
-/** Determine whether a tier is in recovery-only mode */
-function isTierRecoveryOnly(tier: MFATier, recoveryOnlyMethods: string[]): boolean {
-  if (tier.level === 'last-resort') {
-    return recoveryOnlyMethods.includes('email') || recoveryOnlyMethods.includes('sms');
-  }
-  return tier.methodKey ? recoveryOnlyMethods.includes(tier.methodKey) : false;
-}
-
 /** Get the filtered WebAuthn credentials for a tier */
 function getTierCredentials(
   tier: MFATier,
@@ -541,6 +564,35 @@ function getTierCredentials(
   );
 }
 
+function disableTargetFor(
+  hasModernPhoneControls: boolean,
+  hasEmail: boolean,
+  hasSms: boolean
+): DisableTarget | undefined {
+  if (hasModernPhoneControls && hasEmail && hasSms) return 'both';
+  if (hasModernPhoneControls && hasEmail) return 'email';
+  if (!hasModernPhoneControls && hasSms && !hasEmail) return 'sms';
+  return undefined;
+}
+
+function recoveryLabel(isPhoneTier: boolean, method: string): string {
+  if (!isPhoneTier) return 'Recovery only';
+  return method === 'email' ? 'Email recovery only' : 'Phone recovery only';
+}
+
+function disableButtonLabel(target: DisableTarget | undefined): string {
+  switch (target) {
+    case 'both':
+      return 'Disable email and phone';
+    case 'email':
+      return 'Disable email';
+    case 'sms':
+      return 'Disable SMS';
+    default:
+      return 'Disable';
+  }
+}
+
 interface MFATierSelectorProps extends ActionHandlers {
   activeMethods: string[];
   recoveryOnlyMethods?: string[];
@@ -550,6 +602,10 @@ interface MFATierSelectorProps extends ActionHandlers {
   onSetupTOTP: () => void;
   onSetupWebAuthn: (credentialType: 'hardware' | 'platform') => void;
   onSetupEmailSms?: () => void;
+  /** Capability-gated phone controls owned by SecuritySection. */
+  phoneMfaSetup?: React.ReactNode;
+  /** An SMS method can be a legacy marker even on a phone-capable server. */
+  phoneEnrolled?: boolean | null;
 }
 
 const MFATierSelector: React.FC<MFATierSelectorProps> = ({
@@ -561,6 +617,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   onSetupTOTP,
   onSetupWebAuthn,
   onSetupEmailSms,
+  phoneMfaSetup,
+  phoneEnrolled,
   onToggleRecoveryOnly,
   onToggleRecoveryHardened,
   onResetTOTP,
@@ -579,6 +637,51 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   // Sole-MFA protection: if only one real MFA type and Email/SMS is also on,
   // disabling that sole MFA type would leave only Email/SMS (which isn't real MFA).
   const soleRealMFAWithEmailSms = realMFATypeCount === 1 && hasEmailOrSms;
+
+  function tierOptions(tier: MFATier) {
+    const isLocked = tier.locked && !hasRealMFA;
+    const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
+    const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
+    const isActive = isTierActive(
+      tier,
+      hasTotp,
+      hasWebauthn,
+      hasEmailOrSms,
+      hasHardwareKeys,
+      hasPlatformKeys
+    );
+    const cardClass = `mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`;
+    // A phone alone can make the combined tier active. Email remains independently available.
+    const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
+    const canAddEmail = isPhoneTier && !hasEmail;
+    // Keep legacy removal available only after a successful status read
+    // has ruled out a modern phone, or on servers without phone controls.
+    const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
+    const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
+    const canDisableEmailSms = hasEmail || legacySms;
+    const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
+    const recoveryMethods = tier.recoveryOnlyEligible
+      ? activeMethods.filter(
+          (method) =>
+            method === 'email' || (isPhoneTier && phoneEnrolled === true && method === 'sms')
+        )
+      : [];
+    const isRecoveryOnly =
+      recoveryMethods.length > 0 &&
+      recoveryMethods.every((method) => recoveryOnlyMethods.includes(method));
+    return {
+      isActive,
+      isLocked,
+      cardClass,
+      canAddEmail,
+      isPhoneTier,
+      disableTarget,
+      canDisableEmailSms,
+      methods,
+      recoveryMethods,
+      isRecoveryOnly,
+    };
+  }
 
   // The open action; the modal itself owns the rest of its state.
   const [actionModal, setActionModal] = useState<ActionModalState | null>(null);
@@ -757,27 +860,26 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   return (
     <div className="mfa-tier-selector">
       {tiers.map((tier) => {
-        const isLocked = tier.locked && !hasRealMFA;
-        const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
-        const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
-        const isActive = isTierActive(
-          tier,
-          hasTotp,
-          hasWebauthn,
-          hasEmailOrSms,
-          hasHardwareKeys,
-          hasPlatformKeys
-        );
-        const isRecoveryOnly = isTierRecoveryOnly(tier, recoveryOnlyMethods);
+        const {
+          isActive,
+          isLocked,
+          cardClass,
+          canAddEmail,
+          isPhoneTier,
+          disableTarget,
+          canDisableEmailSms,
+          methods,
+          recoveryMethods,
+          isRecoveryOnly,
+        } = tierOptions(tier);
         const tierCredentials = getTierCredentials(tier, isActive, webauthnCredentials);
 
         return (
-          <div
-            key={tier.level}
-            className={`mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`}
-          >
+          <div key={tier.level} className={cardClass}>
             <div className="mfa-tier-header">
-              <h4 className="mfa-tier-name">{tier.name}</h4>
+              <h4 className="mfa-tier-name">
+                {isPhoneTier ? 'Last Resort — Email / Phone' : tier.name}
+              </h4>
               {isActive && !isRecoveryOnly && <span className="mfa-tier-badge">Configured</span>}
               {isActive && isRecoveryOnly && (
                 <span className="mfa-tier-badge mfa-tier-badge-recovery">Recovery Only</span>
@@ -786,7 +888,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
             <p className="mfa-tier-desc">{tier.description}</p>
             <div className="mfa-tier-methods-row">
               <div className="mfa-tier-methods">
-                {tier.methods.map((m) => (
+                {methods.map((m) => (
                   <span key={m} className="mfa-tier-method">
                     {m}
                     {tier.comingSoon?.includes(m) && (
@@ -890,55 +992,52 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               </div>
             )}
 
-            {/* Email/SMS Disable button */}
-            {tier.level === 'last-resort' && isActive && onDisableEmailSms && (
-              <div className="mfa-tier-actions">
-                <button
-                  type="button"
-                  className="btn btn-uniform btn-danger"
-                  onClick={() => setActionModal({ type: 'disable-emailsms' })}
-                >
-                  Disable
-                </button>
-              </div>
-            )}
-
-            {/* Recovery-Only toggle */}
-            {tier.recoveryOnlyEligible && isActive && onToggleRecoveryOnly && (
-              <div className="mfa-toggle-row">
-                <div className="mfa-toggle-text">
-                  <span className="mfa-recovery-only-label">Recovery only</span>
-                  <span className="mfa-recovery-only-hint">
-                    Can verify your identity for account recovery, but won&apos;t be accepted for
-                    login or sensitive actions. Like a spare key that unlocks the door but
-                    doesn&apos;t start the engine.
-                  </span>
+            {/* The legacy route still owns legacy SMS. Modern phone removal is
+                dedicated; only an active phone makes this a combined action. */}
+            {tier.level === 'last-resort' &&
+              isActive &&
+              onDisableEmailSms &&
+              canDisableEmailSms && (
+                <div className="mfa-tier-actions">
+                  <button
+                    type="button"
+                    className="btn btn-uniform btn-danger"
+                    onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget })}
+                  >
+                    {disableButtonLabel(disableTarget)}
+                  </button>
                 </div>
-                <ToggleSwitch
-                  checked={isRecoveryOnly}
-                  onChange={(checked) => {
-                    let method: string;
-                    if (tier.level === 'last-resort') {
-                      method = hasEmail ? 'email' : 'sms';
-                    } else {
-                      method = tier.methodKey || '';
-                    }
-                    setActionModal({
-                      type: 'toggle-recovery-only',
-                      toggleMethod: method,
-                      toggleValue: checked,
-                    });
-                  }}
-                />
-              </div>
-            )}
+              )}
 
-            {/* Hardened mode needs an SMS code, and SMS is not offered yet, so the
-                toggle is dormant: focusable, aria-disabled, and described by its
-                "Coming soon" tag (the PremiumGate a11y rule). When SMS ships, restore
-                its onChange (it opened the 'toggle-hardened' action modal, which
-                runToggleHardened still serves) and pass the server's
-                recovery_hardened back in for checked. */}
+            {tier.level === 'last-resort' && phoneMfaSetup}
+
+            {onToggleRecoveryOnly &&
+              recoveryMethods.map((method) => {
+                const label = recoveryLabel(isPhoneTier, method);
+                return (
+                  <div className="mfa-toggle-row" key={method}>
+                    <div className="mfa-toggle-text">
+                      <span className="mfa-recovery-only-label">{label}</span>
+                      <span className="mfa-recovery-only-hint">
+                        Use this method for account recovery and exclude it from sign-in.
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      label={label}
+                      checked={recoveryOnlyMethods.includes(method)}
+                      onChange={(checked) =>
+                        setActionModal({
+                          type: 'toggle-recovery-only',
+                          toggleMethod: method,
+                          toggleValue: checked,
+                        })
+                      }
+                    />
+                  </div>
+                );
+              })}
+
+            {/* Keep the existing hardened-mode configuration control dormant. */}
             {tier.level === 'last-resort' && isActive && onToggleRecoveryHardened && (
               <div className="mfa-toggle-row mfa-hardened-toggle">
                 <div className="mfa-toggle-text">
@@ -949,14 +1048,15 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     </span>
                   </span>
                   <span className="mfa-recovery-only-hint">
-                    Require BOTH an email code AND an SMS code for recovery. Available once SMS
-                    verification launches.
+                    {isPhoneTier
+                      ? 'Require email and phone verification for recovery. Changing this setting is unavailable.'
+                      : 'Require BOTH an email code AND an SMS code for recovery. Available once SMS verification launches.'}
                   </span>
                 </div>
                 <ToggleSwitch
                   checked={false}
                   onChange={() => {
-                    // Dormant until SMS verification ships; see the comment above.
+                    // Changing hardened mode is unavailable.
                   }}
                   label="Hardened mode"
                   aria-disabled
@@ -1050,7 +1150,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 <span>{tier.lockReason}</span>
               </div>
             )}
-            {!isLocked && !isActive && (
+            {!isLocked && (!isActive || canAddEmail) && (
               <div className="mfa-tier-actions mfa-tier-actions-left">
                 {tier.level === 'standard' && (
                   <button
@@ -1078,7 +1178,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     className="btn btn-uniform btn-primary"
                     onClick={onSetupEmailSms}
                   >
-                    Set Up
+                    {phoneMfaSetup ? 'Set up email' : 'Set Up'}
                   </button>
                 )}
               </div>

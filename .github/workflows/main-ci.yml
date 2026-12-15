@@ -203,7 +203,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/codeql.yml
 
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed govulncheck.
+  # D: server, deployment and admin code is not used in this repository. Removed govulncheck.
   scorecard:
     name: scorecard
     needs: [changes, ioc]

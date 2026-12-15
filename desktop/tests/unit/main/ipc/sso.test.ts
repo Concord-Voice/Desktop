@@ -970,6 +970,33 @@ describe('sso IPC handlers', () => {
         session_id: SUCCESS_SESSION_ID,
       });
 
+    it('preserves a parsed phone offer through the password-confirmed link challenge', async () => {
+      await beginAppleCompletion('account_link');
+      vi.mocked(net.fetch).mockResolvedValueOnce(
+        jsonResponse({
+          ...linkChallengeBody,
+          phone_mfa: {
+            masked_destination: '+*******0123',
+            routes: ['text'],
+          },
+          untrusted_phone_metadata: 'must-not-cross-ipc',
+        })
+      );
+
+      await expect(
+        completeLinkHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, linkPayload)
+      ).resolves.toEqual({
+        kind: 'mfa_challenge',
+        mfaChallengeToken: 'link-mfa-token',
+        methods: ['totp'],
+        phoneMfa: {
+          masked_destination: '+*******0123',
+          routes: ['text'],
+        },
+        credentialOwner: 41,
+      });
+    });
+
     it.each([
       [
         'a refresh_token beside the challenge',

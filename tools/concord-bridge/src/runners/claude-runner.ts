@@ -17,7 +17,8 @@ export function claudePermissionMode(access: AccessType): string {
  * Flags verified against `claude --help` (Claude Code 2.1.307): -p, --model,
  * --effort, --permission-mode, --strict-mcp-config, --mcp-config,
  * --no-session-persistence. --max-turns is accepted by the parser but is not
- * listed in --help.
+ * listed in --help. --agent (Claude Code 2.1.346) loads the role's .claude/agents
+ * file; --model, --effort and --max-turns repeat that file's pins.
  */
 export class ClaudeRunner extends BaseRunner {
   public readonly command = "claude";
@@ -25,6 +26,7 @@ export class ClaudeRunner extends BaseRunner {
   public buildArgs(options: RunOptions & { nonce: string }): string[] {
     return [
       "-p",
+      ...(options.agent ? ["--agent", options.agent] : []),
       "--model",
       options.model,
       "--effort",

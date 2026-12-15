@@ -160,6 +160,32 @@ class ProtectedSonarWorkflowTests(unittest.TestCase):
         self.assertGreater(int(caller["timeout-minutes"]),
                            (module.MAX_POLLS * module.POLL_SECONDS + module.DEADLINE_SLACK) / 60 + 2)
 
+    def test_desktop_coverage_merges_every_shard(self):
+        jobs = workflow("build.yml")["jobs"]
+        desktop = jobs["desktop"]
+        self.assertEqual(desktop["runs-on"], "ubuntu-24.04")
+        self.assertEqual(desktop["strategy"]["matrix"]["shard"], ["1", "2", "3", "4"])
+        compatibility = next(step for step in desktop["steps"]
+                             if step.get("name") == "Verify packaging dependency compatibility")
+        self.assertEqual(compatibility["if"], "matrix.shard == 1")
+
+        merge = jobs["desktop-coverage-merge"]
+        downloads = [step for step in merge["steps"]
+                     if step.get("name", "").startswith("Download shard ")]
+        self.assertEqual([step["name"] for step in downloads], [
+            "Download shard 1 coverage", "Download shard 2 coverage",
+            "Download shard 3 coverage", "Download shard 4 coverage",
+        ])
+        self.assertEqual([step["with"]["name"] for step in downloads], [
+            "desktop-coverage-shard-1", "desktop-coverage-shard-2",
+            "desktop-coverage-shard-3", "desktop-coverage-shard-4",
+        ])
+        merger = next(step for step in merge["steps"]
+                      if step.get("name") == "Merge coverage reports")
+        self.assertIn('for shard in 1 2 3 4; do', merger["run"])
+        self.assertIn('test -s "coverage/shard-${shard}/lcov.info"', merger["run"])
+        self.assertIn("test -s coverage/lcov.info", merger["run"])
+
 
 if __name__ == "__main__":
     unittest.main()

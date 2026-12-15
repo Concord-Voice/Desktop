@@ -2,10 +2,10 @@ name: PR CI
 
 # PR-time CI orchestrator (#919 §5.2). Calls build.yml via workflow_call to
 # run the PR-time suite. The live org baseline ruleset (17153062) requires
-# Gitar and SonarCloud Code Analysis; the live Alpha ruleset (17541948)
+# Gitar and SonarCloud Code Analysis; the default-branch ruleset
 # requires per-tool code-scanning analyses. The trusted required build
-# workflow is sourced from protected main by an Alpha-only organization
-# ruleset (24957423), which also requires `Required PR build result` to be
+# workflow is sourced from protected main by an organization
+# ruleset, which also requires `Required PR build result` to be
 # current once internal-reference has been applied.
 # The Go lint, static-guards, and workflow-lint jobs remain advisory; the West
 # deployment-access lab is required when deployment inputs change. It also
@@ -108,7 +108,7 @@ jobs:
   # ─── concord-dev unit/smoke suite + buildtools age (#1475) ───────────
   # Orchestrated (not standalone): the native smoke installs repo
   # dependencies via concord-dev.sh, so the IOC-first invariant applies.
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed unit-smoke.
+  # D: server, deployment and admin code is not used in this repository. Removed unit-smoke.
   semgrep:
     name: semgrep
     needs: [ioc, detect-changes]
@@ -221,7 +221,7 @@ jobs:
     with:
       external-verdict: ${{ inputs.enforcement-only == true }}
 
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed govulncheck.
+  # D: server, deployment and admin code is not used in this repository. Removed govulncheck.
   secret-scanning:
     name: secret-scanning
     needs: [ioc]
@@ -246,7 +246,7 @@ jobs:
   # make a version pin supply-chain-equivalent to a SHA pin (govulncheck.yml).
   # Whole module, never --new-from-*: `golangci-lint run ./...` is 0 issues on
   # main, so any finding is one this PR introduced or a rev bump surfaced.
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed golangci-lint.
+  # D: server, deployment and admin code is not used in this repository. Removed golangci-lint.
   native-audiocap:
     name: native-audiocap
     needs: [ioc, detect-changes]
@@ -263,9 +263,9 @@ jobs:
   # fails pr-ci and so blocks "Required PR build result", which reads
   # needs.pr-ci.result: a fixable HIGH/CRITICAL finding, or a scan that saw no
   # OS packages, blocks any PR on this path.
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed container-image-scan.
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed west-deployment-lab.
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed managed-firewall.
+  # D: server, deployment and admin code is not used in this repository. Removed container-image-scan.
+  # D: server, deployment and admin code is not used in this repository. Removed west-deployment-lab.
+  # D: server, deployment and admin code is not used in this repository. Removed managed-firewall.
   static-guards:
     name: static-guards
     needs: [ioc, detect-changes]
@@ -297,39 +297,11 @@ jobs:
 
       # The staging dry runs previously occupied their own sub-minute job.
       # Keep each path gate and run both even if the first fails.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - name: Ensure PyYAML for static guards
         if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.go_toolchain || needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.secrets_contract || needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.dispatch_trust) }}
         run: >-
           python3 -m pip install --user --quiet --disable-pip-version-check --require-hashes --only-binary=:all: -r .github/requirements-pyyaml.txt
 
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - name: Native addon IOC-gate wiring (ADR-0018)
         if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
         run: bash scripts/check-native-ioc-gate.sh
@@ -338,21 +310,7 @@ jobs:
         if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
         run: bash scripts/test-check-native-ioc-gate.sh
 
-      # Copilot-mirror drift guard: .github/instructions/claude-<rule>.instructions.md
-      # bodies must match their internal-reference<rule>.md canonical. `--fix`
-      # regenerates locally.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
+      # Copilot mirror guard: not used in this repository.
       - name: Verify CHANGELOG discipline (#1857)
         # `!cancelled()` restores the independence this check had as its own
         # job. Steps inherit an implicit success(), so without it an earlier
@@ -645,7 +603,6 @@ jobs:
           assert re.fullmatch(rf'{re.escape(action.group(1))}@sha256:[0-9a-f]{{64}}', runtime), f'TruffleHog runtime must match action v{action.group(1)} and be digest-pinned; got {runtime}'
           PY
 
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - name: Desktop PR/release trust boundary (#2274)
         run: bash .github/scripts/lint-pr-release-trust.sh --unsigned .
 
@@ -655,9 +612,6 @@ jobs:
       - name: §5.3 — always() requires justification comment
         run: bash .github/scripts/lint-always-needs-comment.sh .github/workflows/
 
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - name: G3 — workflow_dispatch boolean comparison enforcement (#1000)
         run: bash .github/scripts/lint-boolean-coercion.sh .github/workflows/
 
@@ -667,9 +621,6 @@ jobs:
       - name: Test suites are both invoked and reachable by their filter (#3139)
         run: bash .github/scripts/lint-test-suite-wiring.sh
 
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - name: G4 — empty expression tokens inside run-block bash comments (#1001)
         run: bash .github/scripts/lint-empty-expression.sh .github/workflows/
 
@@ -701,8 +652,6 @@ jobs:
       - name: P14 — actionlint workflow-injection scan (#836)
         run: actionlint -config-file=.actionlint.yaml
 
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/sonar-caller-proof/go.mod
@@ -725,35 +674,35 @@ jobs:
           bash .github/scripts/tests/resolve-hotfix-label.test.sh
           bash .github/scripts/tests/lint-multisecret-andcheck.test.sh
           bash .github/scripts/tests/lint-always-needs-comment.test.sh
-          # D: lint-branch-protection.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: sonar-required-gate.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: lint-deploy-app-bypass.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
+          # D: lint-branch-protection.test.sh is not used in this repository.
+          # D: sonar-required-gate.test.sh is not used in this repository.
+          # D: lint-deploy-app-bypass.test.sh is not used in this repository.
           bash .github/scripts/tests/lint-boolean-coercion.test.sh
           bash .github/scripts/tests/lint-empty-expression.test.sh
           bash .github/scripts/tests/lint-gh-repo-flag.test.sh
           bash .github/scripts/tests/lint-workflow-injection.test.sh
-          # D: lint-sync-releases-secret-path.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: lint-spa-real-asset-retry.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
+          # D: lint-sync-releases-secret-path.test.sh is not used in this repository.
+          # D: lint-spa-real-asset-retry.test.sh is not used in this repository.
           bash .github/scripts/tests/parse-dispatched-workflow.test.sh
           bash .github/scripts/tests/workflow-validate-report.test.sh
-          # D: deploy-canary.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: deployment-access-west.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
+          # D: deploy-canary.test.sh is not used in this repository.
+          # D: deployment-access-west.test.sh is not used in this repository.
           python3 .github/scripts/tests/test_print_codeql_results.py
           bash .github/scripts/tests/classify-release.test.sh
           bash .github/scripts/tests/verify-changelog.test.sh
           bash .github/scripts/tests/promote-unreleased-changelog.test.sh
           # Both of these existed with NO runner at all — not this step, not
           # pre-commit — so they had never executed in CI or locally.
-          # D: check-pattern-register.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: check-required-statuses.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: deployment-client.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
+          # D: check-pattern-register.test.sh is not used in this repository.
+          # D: check-required-statuses.test.sh is not used in this repository.
+          # D: deployment-client.test.sh is not used in this repository.
           bash .github/scripts/tests/lint-test-suite-wiring.test.sh
           bash .github/scripts/tests/ci-scan-relevance.test.sh
           bash .github/scripts/tests/generate-desktop-sbom.test.sh
           bash .github/scripts/tests/npm-lockfile-flush.test.sh
-          # D: trivy-assert-os.test.sh remains with Self-Hosted / Hosted and private Alpha policy.
-          # D: server bootstrap and secret catalog tests remain with Self-Hosted / Hosted.
-          # D: server bootstrap and secret catalog tests remain with Self-Hosted / Hosted.
+          # D: trivy-assert-os.test.sh is not used in this repository.
+          # D: server bootstrap and secret catalog tests are not used in this repository.
+          # D: server bootstrap and secret catalog tests are not used in this repository.
 
       - name: Protected workflow pin contract
         # Bootstrap pins intentionally fail until this port reaches main. Run every contract.
@@ -864,4 +813,3 @@ jobs:
           PY
 
       # always() preserves scan outputs before a selected lab failure blocks the verdict.
-      # D: this guard and its suite belong to Self-Hosted / Hosted or the private Alpha tooling repository.

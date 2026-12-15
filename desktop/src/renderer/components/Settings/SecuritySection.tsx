@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
+import { usePhoneMfa } from '../../stores/ui/clientConfigStore';
 import { hasPendingDrafts, useDraftSettingsStore } from '../../stores/ui/draftSettingsStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { getApiBase } from '../../services/system/runtimeServerBase';
@@ -29,6 +30,7 @@ import SessionStepUpDialog, {
   type SessionStepUpAction,
 } from './SessionStepUpDialog';
 import EmailSmsSetup from './EmailSmsSetup';
+import PhoneMfaSetup from './PhoneMfaSetup';
 import CollapsibleSection from './CollapsibleSection';
 import LinkedAccountsList from './LinkedAccountsList';
 import ToggleSwitch from './ToggleSwitch';
@@ -626,6 +628,8 @@ const SecuritySection: React.FC = () => {
   const accessToken = useAuthStore((s) => s.accessToken);
   const logout = useUserStore((s) => s.logout);
   const navigate = useNavigate();
+  const phoneMfaCapability = usePhoneMfa();
+  const [phoneEnrolled, setPhoneEnrolled] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -943,7 +947,11 @@ const SecuritySection: React.FC = () => {
       { password, mfaCode },
       { context }
     );
-    if (result.kind === 'accepted' && apiRequestContextIsCurrent(context)) fetchMFAStatus();
+    if (result.kind === 'accepted' && apiRequestContextIsCurrent(context)) {
+      // The combined endpoint also withdraws any enrolled phone. Discard its old status.
+      if (phoneMfaCapability) setMfaStatusLoad('loading');
+      void fetchMFAStatus();
+    }
     return result;
   };
 
@@ -1075,6 +1083,17 @@ const SecuritySection: React.FC = () => {
           onSetBackupEmail={handleSetBackupEmail}
           onToggleRecoveryHardened={handleToggleRecoveryHardened}
           onToggleRecoveryOnly={handleToggleRecoveryOnly}
+          phoneEnrolled={phoneEnrolled}
+          phoneMfaSetup={
+            phoneMfaCapability ? (
+              <PhoneMfaSetup
+                capability={phoneMfaCapability}
+                onEnrollmentStatus={setPhoneEnrolled}
+                hasStandardFactor={mfaMethods.includes('totp') || mfaMethods.includes('webauthn')}
+                onChanged={() => void fetchMFAStatus()}
+              />
+            ) : undefined
+          }
         />
       )}
     </>

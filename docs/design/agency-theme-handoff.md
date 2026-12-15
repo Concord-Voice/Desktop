@@ -5,7 +5,7 @@
 **Status:** Shipped 2026-05-29 in PR #1247. Retained as the design record for the Agency scheme.
 **Type:** Color scheme + font stack addition to `client/desktop`
 
-> **Imported from Concord-Voice-Alpha (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. `CLAUDE.md`, `docs/superpowers/**` and `docs/runbooks/**` references point at Alpha or the private ops repos.
+> **Imported from the pre-split repository (@771eb3c) at the repo split.** `client/desktop/` there is `desktop/` here. `CLAUDE.md`, `docs/superpowers/**` and `docs/runbooks/**` references point at files outside this repository.
 
 ---
 

@@ -3,7 +3,25 @@ import KeyIcon from './icons/KeyIcon';
 import PhoneIcon from './icons/PhoneIcon';
 
 /** MFA method categories in priority order (highest security first) */
-export type MFAMethodCategory = 'webauthn' | 'totp' | 'email-sms' | 'backup';
+export type MFAMethodCategory = 'webauthn' | 'totp' | 'phone' | 'email-sms' | 'backup';
+
+const METHOD_SUBTITLES = {
+  totp: 'Enter the 6-digit code from your authenticator app',
+  backup: 'Enter one of your backup codes',
+  webauthn: 'Use your security key or biometrics',
+  'email-sms': 'Enter the verification code sent to you',
+} as const;
+
+export function mfaMethodSubtitle(
+  mode: MFAMethodCategory | 'method-select',
+  unavailable: boolean,
+  phonePrompt: string
+): string {
+  if (unavailable) return 'No verification method is available';
+  if (mode === 'method-select') return 'Select a verification method';
+  if (mode === 'phone') return phonePrompt;
+  return METHOD_SUBTITLES[mode];
+}
 
 interface MethodOption {
   category: MFAMethodCategory;
@@ -23,6 +41,12 @@ const ALL_METHODS: MethodOption[] = [
     category: 'totp',
     label: 'Authenticator App',
     description: '6-digit code from your authenticator',
+    icon: <PhoneIcon />,
+  },
+  {
+    category: 'phone',
+    label: 'Phone Code',
+    description: 'Verification code sent to your phone',
     icon: <PhoneIcon />,
   },
   {
@@ -64,18 +88,29 @@ const ALL_METHODS: MethodOption[] = [
 ];
 
 /** Security priority: higher index = lower security */
-const PRIORITY: MFAMethodCategory[] = ['webauthn', 'totp', 'email-sms', 'backup'];
+const PRIORITY: MFAMethodCategory[] = ['webauthn', 'totp', 'phone', 'email-sms', 'backup'];
 
-/** Maps raw server method strings to our categories */
-function methodToCategory(method: string): MFAMethodCategory | null {
+/** Maps raw server method strings to our categories.
+ *
+ * `phoneEligible` is deliberately tri-state. Older step-up callers omit it
+ * and retain the legacy combined email/SMS category. Sign-in and SSO provide
+ * it: `true` means a challenge-specific phone offer survived validation, and
+ * `false` means SMS is not a usable factor for this challenge.
+ */
+function methodToCategory(
+  method: string,
+  phoneEligible: boolean | undefined
+): MFAMethodCategory | null {
   switch (method) {
     case 'webauthn':
       return 'webauthn';
     case 'totp':
       return 'totp';
     case 'email':
-    case 'sms':
       return 'email-sms';
+    case 'sms':
+      if (phoneEligible === undefined) return 'email-sms';
+      return phoneEligible ? 'phone' : null;
     default:
       return null;
   }
@@ -93,13 +128,14 @@ function methodToCategory(method: string): MFAMethodCategory | null {
  *  recovery-only TOTP too, so when excluding leaves nothing, `totp` stays. */
 export function getAvailableCategories(
   methods: string[],
-  excludeMethods?: string[]
+  excludeMethods?: string[],
+  phoneEligible?: boolean
 ): MFAMethodCategory[] {
   const excluded = excludeMethods ? new Set(excludeMethods) : null;
   const categories = new Set<MFAMethodCategory>();
   for (const m of methods) {
     if (excluded?.has(m)) continue;
-    const cat = methodToCategory(m);
+    const cat = methodToCategory(m, phoneEligible);
     if (cat) categories.add(cat);
   }
   if (methods.includes('totp')) {
@@ -110,8 +146,12 @@ export function getAvailableCategories(
 }
 
 /** Returns the highest-security category available */
-export function getDefaultMethod(methods: string[], excludeMethods?: string[]): MFAMethodCategory {
-  const available = getAvailableCategories(methods, excludeMethods);
+export function getDefaultMethod(
+  methods: string[],
+  excludeMethods?: string[],
+  phoneEligible?: boolean
+): MFAMethodCategory {
+  const available = getAvailableCategories(methods, excludeMethods, phoneEligible);
   return available[0] || 'totp';
 }
 
@@ -121,6 +161,8 @@ interface MFAMethodPickerProps {
   onSelect: (method: MFAMethodCategory) => void;
   onCancel?: () => void;
   excludeMethods?: string[];
+  /** Present only on sign-in / SSO challenges with a validated phone offer. */
+  phoneEligible?: boolean;
 }
 
 const MFAMethodPicker: React.FC<MFAMethodPickerProps> = ({
@@ -129,9 +171,14 @@ const MFAMethodPicker: React.FC<MFAMethodPickerProps> = ({
   onSelect,
   onCancel,
   excludeMethods,
+  phoneEligible,
 }) => {
-  const available = getAvailableCategories(methods, excludeMethods);
-  const options = ALL_METHODS.filter((m) => available.includes(m.category));
+  const available = getAvailableCategories(methods, excludeMethods, phoneEligible);
+  const options = ALL_METHODS.filter((m) => available.includes(m.category)).map((option) =>
+    option.category === 'email-sms' && available.includes('phone')
+      ? { ...option, label: 'Email Code', description: 'Verification code sent to your email' }
+      : option
+  );
 
   return (
     <div className="mfa-method-picker">
