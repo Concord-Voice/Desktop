@@ -227,6 +227,10 @@ updates:
       # Version updates only: update-types never filters security updates.
       - dependency-name: "semgrep"
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      # mcp 2.x imports mcp_types, which the lock does not carry, so Semgrep
+      # fails at import. The lock header caps it at 'mcp>=1.30.0,<2'.
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]
       # Capped by Semgrep 1.186.0's declared ranges (click~=8.4.2,
       # exceptiongroup~=1.2.0, jsonschema~=4.25.1, tomli~=2.4.0). Lift these caps
       # when Semgrep is bumped, then regenerate the lock with uv.

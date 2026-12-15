@@ -160,6 +160,18 @@
       "authority": ".github/dependabot.yml and .github/requirements-semgrep.txt",
       "recorded": "2026-12-12",
       "review_by": "2027-03-03"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
+      "package": "mcp",
+      "pinned": "1.30.0",
+      "available": "2.3.0",
+      "reason": "mcp 2.x imports mcp_types, which the Semgrep lock does not carry, so Semgrep fails at import (seen on the 2.3.0 Dependabot PRs). The lock overrides Semgrep's own mcp pin to 1.30.0 for its advisory fixes and caps it below 2. The ignore covers only semver-major version updates, so 1.x releases and security updates still arrive. Re-check when SEMGREP_VERSION moves or when Semgrep supports mcp 2.",
+      "authority": ".github/dependabot.yml pip entry; .github/requirements-semgrep.txt",
+      "recorded": "2026-12-15",
+      "review_by": "2027-03-15"
     }
   ]
 }
