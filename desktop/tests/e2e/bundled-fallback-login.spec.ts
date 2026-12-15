@@ -82,6 +82,7 @@ test.describe(
 
     test('renderer loads at app://concord origin in bundled mode', async () => {
       expect(app).not.toBeNull();
+      const isPackaged = await app!.evaluate(({ app: electronApp }) => electronApp.isPackaged);
 
       // The `app://` scheme is only registered when `app.isPackaged === true`
       // (see main.ts: `if (app.isPackaged) { protocol.registerSchemesAsPrivileged([...]) }`),
@@ -94,7 +95,6 @@ test.describe(
       // wires up packaged-build E2E (issue #829) will exercise the assertion
       // for real. The other two tests in this describe block still run and
       // provide partial coverage (no Failed-to-fetch error, no overlay).
-      const isPackaged = await app!.evaluate(({ app: electronApp }) => electronApp.isPackaged);
       test.skip(
         !isPackaged,
         'Electron launched in non-packaged mode (Playwright runs from node_modules); ' +
@@ -118,6 +118,7 @@ test.describe(
 
     test('does not log TypeError: Failed to fetch on /client/config call', async () => {
       expect(app).not.toBeNull();
+      const isPackaged = await app!.evaluate(({ app: electronApp }) => electronApp.isPackaged);
 
       // Same packaged-mode gate as the origin test. The CORS-failure regression
       // (#830 root cause) is only reachable when the renderer loads from a
@@ -126,7 +127,6 @@ test.describe(
       // (Playwright's default), the renderer loads from `http://localhost:3001`
       // and Vite serves with permissive CORS, so this assertion would pass
       // trivially. Skip in non-packaged mode rather than report false coverage.
-      const isPackaged = await app!.evaluate(({ app: electronApp }) => electronApp.isPackaged);
       test.skip(
         !isPackaged,
         'Electron launched in non-packaged mode; CORS regression is only reachable ' +

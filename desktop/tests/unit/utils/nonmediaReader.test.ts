@@ -79,6 +79,37 @@ describe('dormant ADR-0051 reader', () => {
     }
   );
 
+  it('decodes every byte value 0x00-0xFF of the payload exactly', async () => {
+    const sample = vector('aead/decrypt/message-v1/base');
+    const expected = parseNonmediaContext(base64(sample.input.expected_context_b64));
+    const aad = encodeNonmediaContext(expected as never);
+    const rawKey = base64(sample.input.key_b64);
+    const key = await webcrypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const iv = new Uint8Array(12).fill(7);
+    const gcm = { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 };
+    // GCM is a stream cipher: choose the plaintext so the ciphertext is exactly 0..255.
+    const keystream = new Uint8Array(
+      await webcrypto.subtle.encrypt(gcm, key, new Uint8Array(256))
+    ).slice(0, 256);
+    const plaintext = keystream.map((k, i) => k ^ i);
+    const sealed = new Uint8Array(await webcrypto.subtle.encrypt(gcm, key, plaintext));
+    expect([...sealed.slice(0, 256)]).toEqual([...Array(256).keys()]);
+    const envelope = `m1:${Buffer.concat([iv, sealed]).toString('base64')}`;
+
+    const opened = await openNonmediaTextEnvelope('m1', envelope, key, expected as never);
+    expect(Buffer.from(opened)).toEqual(Buffer.from(plaintext));
+
+    // One flipped ciphertext byte must fail GCM authentication, not decode quietly.
+    const tampered = Buffer.concat([iv, sealed]);
+    tampered[12] ^= 0x01;
+    await expect(
+      openNonmediaTextEnvelope('m1', `m1:${tampered.toString('base64')}`, key, expected as never)
+    ).rejects.toThrow();
+  });
+
   it('does not choose the other recovery context for the shared rw1 prefix', async () => {
     const sample = vector('aead/decrypt/recovery-wrap-v1/base');
     const privateContext = parseNonmediaContext(base64(sample.input.expected_context_b64));

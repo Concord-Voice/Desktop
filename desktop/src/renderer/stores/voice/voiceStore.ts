@@ -982,8 +982,7 @@ function matchesExistingInProcessPrompt(
   authGeneration: number
 ): existing is SoftDisconnectPromptState {
   if (
-    existing === null ||
-    existing.coldStart !== false ||
+    existing?.coldStart !== false ||
     existing.authGeneration !== authGeneration ||
     existing.scope !== slot.scope
   ) {
@@ -1218,8 +1217,7 @@ function reduceDMCallEntry(
   const curIds = existing?.participantIds ?? [];
   const curParticipants = existing?.participants ?? {};
   const callId = options?.callId === undefined ? (existing?.callId ?? null) : options.callId;
-  const isGroup =
-    options?.isGroup === undefined ? (existing?.isGroup ?? total > 2) : options.isGroup;
+  const isGroup = options?.isGroup ?? existing?.isGroup ?? total > 2;
 
   if (action === 'joined') {
     return {
