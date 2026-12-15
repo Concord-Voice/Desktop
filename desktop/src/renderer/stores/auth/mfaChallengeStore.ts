@@ -2,6 +2,7 @@ import { createStore } from '../../utils/runtime/createStore';
 import type { UserProfile } from './userStore';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import type { SSOCompletionResult, SSOProvider } from '../../services/system/ssoService';
+import type { PhoneMfaOffer } from '../../../shared/phoneMfaOffer';
 
 /**
  * Purpose discriminates which interceptor / flow is awaiting the MFA result.
@@ -118,6 +119,8 @@ interface MFAChallengeState {
    * recently. The modal opens on it when it is offered, else on the strongest.
    */
   defaultMethod: string | null;
+  /** Optional challenge-specific phone routes and masked destination. */
+  phoneMfa: PhoneMfaOffer | null;
   /**
    * SSO routing context (#2424). Non-null only for the 'sso_login' purpose;
    * carries the provider + owner the modal needs to call `sso:completeMFA`.
@@ -134,7 +137,8 @@ interface MFAChallengeState {
     recoveryOnlyMethods?: string[],
     ssoContext?: MFASSOContext,
     webauthnOptions?: PublicKeyCredentialRequestOptions | null,
-    defaultMethod?: string | null
+    defaultMethod?: string | null,
+    phoneMfa?: PhoneMfaOffer
   ) => Promise<MFAChallengeResult>;
   /**
    * Called by the modal after successful MFA verification. `forToken` (#2424)
@@ -144,6 +148,16 @@ interface MFAChallengeState {
    * challenge B (AC-11). Omitted → unconditional (back-compat).
    */
   completeChallenge: (result: MFAChallengeResult, forToken?: string) => void;
+  /**
+   * Replace the remaining recovery factors after a verified partial proof.
+   * The original token, resolver and WebAuthn ceremony deliberately remain
+   * live; only an eventual recovery authority may settle the promise.
+   */
+  continueRecoveryChallenge: (
+    methods: string[],
+    phoneMfa: PhoneMfaOffer | null,
+    forToken: string
+  ) => void;
   /** Clear the challenge state (cancel path) */
   clearChallenge: () => void;
 }
@@ -155,6 +169,7 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
   purpose: null,
   webauthnOptions: null,
   defaultMethod: null,
+  phoneMfa: null,
   ssoContext: null,
   resolve: null,
 
@@ -165,7 +180,8 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
     recoveryOnlyMethods,
     ssoContext,
     webauthnOptions,
-    defaultMethod
+    defaultMethod,
+    phoneMfa
   ) => {
     // Every caller awaits this promise, so each one must settle. A challenge
     // this one replaces is settled not-verified rather than dropped, and an
@@ -184,6 +200,7 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
         purpose,
         webauthnOptions: webauthnOptions ?? null,
         defaultMethod: defaultMethod ?? null,
+        phoneMfa: phoneMfa ?? null,
         ssoContext: ssoContext ?? null,
         resolve,
       });
@@ -203,9 +220,17 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
       purpose: null,
       webauthnOptions: null,
       defaultMethod: null,
+      phoneMfa: null,
       ssoContext: null,
       resolve: null,
     });
+  },
+
+  continueRecoveryChallenge: (methods, phoneMfa, forToken) => {
+    const state = get();
+    // A partial response must never revive or replace a superseding challenge.
+    if (state.challengeToken !== forToken || state.purpose !== 'recovery') return;
+    set({ methods, phoneMfa });
   },
 
   clearChallenge: () => {
@@ -218,6 +243,7 @@ export const useMFAChallengeStore = createStore<MFAChallengeState>()((set, get) 
       purpose: null,
       webauthnOptions: null,
       defaultMethod: null,
+      phoneMfa: null,
       ssoContext: null,
       resolve: null,
     });

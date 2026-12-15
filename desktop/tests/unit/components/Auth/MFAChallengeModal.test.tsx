@@ -6,6 +6,7 @@ import {
 } from '@/renderer/stores/auth/mfaChallengeStore';
 import { completeSSOMFA, abandonSSOReservation } from '@/renderer/services/system/ssoService';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { recordIssuerOnPublish } from '../../../helpers/challengeIssuer';
 import { __resetChallengeIssuersForTests } from '@/renderer/services/system/challengeIssuer';
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
@@ -35,6 +36,8 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
 // Mock child components to isolate MFAChallengeModal behavior
 // Counts mounts, so a test can see the modal remount the input to clear it.
 const totpMounts = vi.hoisted(() => ({ count: 0 }));
+const phoneChallengeMounts = vi.hoisted(() => ({ count: 0 }));
+const mockUseChallengePhoneOffer = vi.hoisted(() => vi.fn((raw: unknown) => raw));
 vi.mock('@/renderer/components/Auth/TOTPInput', async () => {
   const React = await import('react');
   return {
@@ -126,6 +129,30 @@ vi.mock('@/renderer/components/Auth/WebAuthnPrompt', () => ({
   ),
 }));
 
+vi.mock('@/renderer/components/Auth/PhoneChallenge', async () => {
+  const React = await import('react');
+  return {
+    eligiblePhoneOffer: (raw: unknown) => raw,
+    useChallengePhoneOffer: mockUseChallengePhoneOffer,
+    PhoneChallenge: ({
+      onSubmit,
+      active,
+    }: {
+      onSubmit: (code: string) => void;
+      active: boolean;
+    }) => {
+      const [mount] = React.useState(() => ++phoneChallengeMounts.count);
+      return (
+        <div data-testid="phone-challenge" data-active={String(active)} data-mount={mount}>
+          <button data-testid="phone-submit" onClick={() => onSubmit('654321')}>
+            Submit phone
+          </button>
+        </div>
+      );
+    },
+  };
+});
+
 vi.mock('@/renderer/components/Auth/MFAMethodPicker', async () => {
   const React = require('react');
   // The category rules are the real ones: which methods a sign-in challenge
@@ -149,6 +176,9 @@ vi.mock('@/renderer/components/Auth/MFAMethodPicker', async () => {
       </button>
       <button data-testid="pick-backup" onClick={() => onSelect('backup')}>
         Pick Backup
+      </button>
+      <button data-testid="pick-phone" onClick={() => onSelect('phone')}>
+        Pick phone
       </button>
       {onCancel && (
         <button data-testid="picker-cancel" onClick={onCancel}>
@@ -191,6 +221,7 @@ describe('MFAChallengeModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    phoneChallengeMounts.count = 0;
     resetAllStores();
     __resetChallengeIssuersForTests();
     stopRecordingIssuers = recordIssuerOnPublish();
@@ -682,6 +713,167 @@ describe('MFAChallengeModal', () => {
     render(<MFAChallengeModal />);
     expect(screen.getByText('Enter the verification code sent to you')).toBeInTheDocument();
     expect(screen.getByTestId('totp-input')).toBeInTheDocument();
+  });
+
+  it('requires an explicit choice for a mixed SSO email and phone challenge', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: {
+        auth: {
+          oauthProviders: [],
+          phoneMfa: {
+            enabled: true,
+            routes: ['text'],
+            consentVersion: 'test-consent',
+            consentRetentionDays: 30,
+            termsUrl: 'https://operator.example/terms',
+            privacyUrl: 'https://operator.example/privacy',
+            recoverySupported: true,
+          },
+        },
+        features: {},
+      } as never,
+    });
+    render(<MFAChallengeModal />);
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          'mixed-sso-token',
+          ['email', 'sms'],
+          'sso_login',
+          [],
+          { provider: 'google', credentialOwner: 17 },
+          null,
+          'email',
+          { masked_destination: '+******1234', routes: ['text'] }
+        );
+    });
+
+    expect(screen.getByText('Select a verification method')).toBeInTheDocument();
+    expect(screen.getByTestId('method-picker')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an eligible phone attempt mounted across method changes and submits it as sms', async () => {
+    const phoneMfa = {
+      masked_destination: '+******1234',
+      routes: ['text'] as ('text' | 'whatsapp')[],
+    };
+    render(<MFAChallengeModal />);
+
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          'phone-token',
+          ['totp', 'sms'],
+          'sso_login',
+          [],
+          { provider: 'google', credentialOwner: 17 },
+          null,
+          'totp',
+          phoneMfa
+        );
+    });
+
+    expect(mockUseChallengePhoneOffer).toHaveBeenCalledWith(phoneMfa, ['totp', 'sms'], false);
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'false');
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-mount', '1');
+
+    fireEvent.click(screen.getByText('Choose another form of verification'));
+    fireEvent.click(screen.getByTestId('pick-phone'));
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'true');
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-mount', '1');
+
+    fireEvent.click(screen.getByText('Choose another form of verification'));
+    fireEvent.click(screen.getByTestId('pick-totp'));
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'false');
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-mount', '1');
+
+    fireEvent.click(screen.getByText('Choose another form of verification'));
+    fireEvent.click(screen.getByTestId('pick-phone'));
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'true');
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-mount', '1');
+
+    const completion = { accessToken: 'sso-a', sessionId: 'sso-s', credentialOwner: 17 };
+    vi.mocked(completeSSOMFA).mockResolvedValueOnce(completion);
+    fireEvent.click(screen.getByTestId('phone-submit'));
+    await waitFor(() =>
+      expect(completeSSOMFA).toHaveBeenCalledWith(
+        {
+          provider: 'google',
+          mfaChallengeToken: 'phone-token',
+          credentialOwner: 17,
+          method: 'sms',
+          code: '654321',
+        },
+        expect.anything()
+      )
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a recovery challenge live after an opted-in partial proof', async () => {
+    useClientConfigStore.setState({
+      serverCapabilities: {
+        auth: {
+          oauthProviders: [],
+          phoneMfa: {
+            enabled: true,
+            routes: ['text'],
+            consentVersion: 'test-consent',
+            consentRetentionDays: 30,
+            termsUrl: 'https://operator.example/terms',
+            privacyUrl: 'https://operator.example/privacy',
+            recoverySupported: true,
+          },
+        },
+        features: {},
+      } as never,
+    });
+    let settled = false;
+    render(<MFAChallengeModal />);
+    let challenge!: Promise<MFAChallengeResult>;
+    act(() => {
+      challenge = useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          'recovery-partial-token',
+          ['totp', 'sms'],
+          'recovery',
+          [],
+          undefined,
+          mockWebAuthnOptions
+        );
+      void challenge.then(() => {
+        settled = true;
+      });
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        verified: true,
+        purpose: 'recovery_challenge',
+        mfa_required: true,
+        methods: ['sms'],
+        phone_mfa: { masked_destination: '+******1234', routes: ['text'] },
+      }),
+    });
+
+    fireEvent.click(screen.getByTestId('totp-submit'));
+    await waitFor(() => expect(useMFAChallengeStore.getState().methods).toEqual(['sms']));
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toMatchObject({
+      mfa_challenge_token: 'recovery-partial-token',
+      method: 'totp',
+      include_remaining_methods: true,
+    });
+    expect(useMFAChallengeStore.getState()).toMatchObject({
+      challengeToken: 'recovery-partial-token',
+      phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+      webauthnOptions: mockWebAuthnOptions,
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
   });
 
   it('disables TOTP submit AND Cancel button while loading', async () => {

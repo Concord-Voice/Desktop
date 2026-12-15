@@ -28,7 +28,7 @@
 }
 
 .phone-delivery-route:focus-within {
-  outline: 2px solid var(--text-primary);
+  outline: 2px solid var(--state-focused);
   outline-offset: 2px;
 }
 

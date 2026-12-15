@@ -275,19 +275,30 @@ export function useSSOFlow(): { begin: (provider: SSOProvider) => Promise<void> 
               result.webauthnOptions,
               serverSelection.apiBase
             );
-            useMFAChallengeStore
-              .getState()
-              .showChallenge(
-                result.mfaChallengeToken,
-                methodsForOptions(result.methods ?? [], webauthnOptions),
-                'sso_login',
-                result.recoveryOnlyMethods,
-                // #2424: carry the reserved owner + provider so the modal can
-                // route the MFA proof through sso:completeMFA under this owner.
-                { provider, credentialOwner: result.credentialOwner },
-                webauthnOptions,
-                result.defaultMethod
-              )
+            const challengeStore = useMFAChallengeStore.getState();
+            const challengeResult = result.phoneMfa
+              ? challengeStore.showChallenge(
+                  result.mfaChallengeToken,
+                  methodsForOptions(result.methods ?? [], webauthnOptions),
+                  'sso_login',
+                  result.recoveryOnlyMethods,
+                  // #2424: carry the reserved owner + provider so the modal can
+                  // route the MFA proof through sso:completeMFA under this owner.
+                  { provider, credentialOwner: result.credentialOwner },
+                  webauthnOptions,
+                  result.defaultMethod,
+                  result.phoneMfa
+                )
+              : challengeStore.showChallenge(
+                  result.mfaChallengeToken,
+                  methodsForOptions(result.methods ?? [], webauthnOptions),
+                  'sso_login',
+                  result.recoveryOnlyMethods,
+                  { provider, credentialOwner: result.credentialOwner },
+                  webauthnOptions,
+                  result.defaultMethod
+                );
+            challengeResult
               .then((mfaResult) =>
                 handleSSOMfaResult(mfaResult, reservationGeneration, serverSelection, setState)
               )

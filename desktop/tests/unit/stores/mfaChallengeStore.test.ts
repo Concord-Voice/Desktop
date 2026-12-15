@@ -141,6 +141,82 @@ describe('mfaChallengeStore', () => {
     expect(useMFAChallengeStore.getState().defaultMethod).toBeNull();
   });
 
+  it('stores a phone offer with its challenge and clears it on both completion paths', () => {
+    const phoneMfa = {
+      masked_destination: '+******1234',
+      routes: ['text', 'whatsapp'] as ('text' | 'whatsapp')[],
+    };
+
+    void useMFAChallengeStore
+      .getState()
+      .showChallenge(
+        'token-phone',
+        ['sms'],
+        'suspicious_refresh',
+        [],
+        undefined,
+        null,
+        null,
+        phoneMfa
+      );
+    expect(useMFAChallengeStore.getState().phoneMfa).toEqual(phoneMfa);
+
+    useMFAChallengeStore
+      .getState()
+      .completeChallenge({ verified: true, payload: { access_token: 'tok' } });
+    expect(useMFAChallengeStore.getState().phoneMfa).toBeNull();
+
+    void useMFAChallengeStore
+      .getState()
+      .showChallenge('token-without-phone', ['totp'], 'suspicious_refresh');
+    expect(useMFAChallengeStore.getState().phoneMfa).toBeNull();
+
+    useMFAChallengeStore.getState().clearChallenge();
+    expect(useMFAChallengeStore.getState().phoneMfa).toBeNull();
+  });
+
+  it('continues a recovery challenge under its original token and WebAuthn ceremony', async () => {
+    const options = {
+      challenge: new Uint8Array([1, 2, 3]).buffer,
+      rpId: 'localhost',
+    } as PublicKeyCredentialRequestOptions;
+    const promise = useMFAChallengeStore
+      .getState()
+      .showChallenge('recovery-token', ['totp', 'webauthn'], 'recovery', [], undefined, options);
+    let settled = false;
+    void promise.then(() => {
+      settled = true;
+    });
+
+    useMFAChallengeStore
+      .getState()
+      .continueRecoveryChallenge(
+        ['sms'],
+        { masked_destination: '+******1234', routes: ['text'] },
+        'recovery-token'
+      );
+    await Promise.resolve();
+
+    expect(settled).toBe(false);
+    expect(useMFAChallengeStore.getState()).toMatchObject({
+      challengeToken: 'recovery-token',
+      methods: ['sms'],
+      phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+      webauthnOptions: options,
+    });
+
+    useMFAChallengeStore
+      .getState()
+      .completeChallenge(
+        { verified: true, payload: { recovery_token: 'recovery-authority' } },
+        'recovery-token'
+      );
+    await expect(promise).resolves.toEqual({
+      verified: true,
+      payload: { recovery_token: 'recovery-authority' },
+    });
+  });
+
   it('stores ssoContext and resolves the ssoCompletion variant for sso_login (#2424)', async () => {
     const promise = useMFAChallengeStore
       .getState()

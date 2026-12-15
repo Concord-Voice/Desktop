@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useMemo, useEffect, useId, useRef } from 'react';
+import { z } from 'zod';
 import { useMFAChallengeStore, type MFAVerifyResponse } from '../../stores/auth/mfaChallengeStore';
 import { useModalStack } from '../ui/ModalContext';
 // The challenge registers at the global overlays' depth, above any ui/Modal, so
@@ -22,9 +23,11 @@ import MFAMethodPicker, {
 } from './MFAMethodPicker';
 import { useSignInEmailCode, type SignInEmailCode } from './signInEmailCode';
 import SendNewCodeButton from './SendNewCodeButton';
+import { PhoneChallenge, eligiblePhoneOffer, useChallengePhoneOffer } from './PhoneChallenge';
 import { responseIssuedSessionID, revokeMalformedLoginSession } from './loginSessionRevoke';
 import { intersectInline, pickDefaultMethod } from '../../services/system/stepUpRequirements';
 import { bufferToBase64url } from '../../utils/crypto/base64url';
+import { usePhoneMfa, type PhoneMfaCapability } from '../../stores/ui/clientConfigStore';
 import './TOTPInput.css';
 // The challenge's own styles. MFA.css otherwise arrives only with the lazy
 // Settings chunk, so a challenge raised before Settings was ever opened (login,
@@ -104,15 +107,55 @@ function emailCodeForIssuer(
 function challengeDefaultMethod(
   methods: string[],
   recoveryOnlyMethods: string[],
-  serverDefault: string | null
+  serverDefault: string | null,
+  phoneEligible: boolean | undefined
 ): MFAMethodCategory {
-  const offered = intersectInline(getAvailableCategories(methods, recoveryOnlyMethods));
+  const offered = intersectInline(
+    getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible)
+  );
   return (
-    pickDefaultMethod(offered, serverDefault) ?? getDefaultMethod(methods, recoveryOnlyMethods)
+    pickDefaultMethod(offered, serverDefault) ??
+    getDefaultMethod(methods, recoveryOnlyMethods, phoneEligible)
   );
 }
 
 const WEBAUTHN_SPENT = 'This security key request can no longer be used. Cancel and try again.';
+
+const RecoveryPartialResponseSchema = z.strictObject({
+  verified: z.literal(true),
+  purpose: z.literal('recovery_challenge'),
+  mfa_required: z.literal(true),
+  methods: z
+    .array(z.enum(['totp', 'webauthn', 'sms']))
+    .min(1)
+    .refine((methods) => new Set(methods).size === methods.length),
+  phone_mfa: z.unknown().optional(),
+});
+
+function recoveryContinuation(
+  value: unknown,
+  webauthnOptions: PublicKeyCredentialRequestOptions | null,
+  capability: PhoneMfaCapability
+): {
+  methods: string[];
+  phoneMfa: import('../../../shared/phoneMfaOffer').PhoneMfaOffer | null;
+} | null {
+  const parsed = RecoveryPartialResponseSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const { methods, phone_mfa: rawPhoneMfa } = parsed.data;
+  if (methods.includes('webauthn') && !webauthnOptions) return null;
+  const phoneMfa = eligiblePhoneOffer(rawPhoneMfa, methods, capability, true);
+  if (methods.includes('sms') ? !phoneMfa : rawPhoneMfa !== undefined) return null;
+  return { methods, phoneMfa: phoneMfa ?? null };
+}
+
+function isPartialRecoveryResponse(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).mfa_required === true
+  );
+}
 
 /**
  * The security-key method. The prompt runs only with options for a ceremony
@@ -158,16 +201,43 @@ const MFAChallengeModal: React.FC = () => {
   const completeChallenge = useMFAChallengeStore((s) => s.completeChallenge);
   const clearChallenge = useMFAChallengeStore((s) => s.clearChallenge);
   const serverDefault = useMFAChallengeStore((s) => s.defaultMethod);
+  const phoneMfa = useMFAChallengeStore((s) => s.phoneMfa);
+  const phoneCapability = usePhoneMfa();
+  const phoneOffer = useChallengePhoneOffer(phoneMfa, methods, purpose === 'recovery');
+
+  // Phone delivery is available only for the sign-in and recovery owners. A
+  // mid-session challenge retains the legacy SMS category and never gains a
+  // phone send surface from challenge metadata.
+  const phoneChallengePurpose = purpose === 'sso_login' || purpose === 'recovery';
+  // A phone offer belongs to the issuer captured with this token. Do not show
+  // a phone route after a server change, even though the offer itself parses.
+  const challengeSelection = challengeIssuerFor(challengeToken);
+  const phoneEligible = phoneChallengePurpose
+    ? Boolean(
+        phoneOffer && challengeSelection && runtimeServerSelectionIsCurrent(challengeSelection)
+      )
+    : undefined;
 
   const defaultMethod = useMemo(
     () =>
       methods.length > 0
-        ? challengeDefaultMethod(methods, recoveryOnlyMethods, serverDefault)
+        ? challengeDefaultMethod(methods, recoveryOnlyMethods, serverDefault, phoneEligible)
         : 'totp',
-    [methods, recoveryOnlyMethods, serverDefault]
+    [methods, recoveryOnlyMethods, serverDefault, phoneEligible]
   );
 
-  const [mode, setMode] = useState<MFAMethodCategory | 'method-select'>(defaultMethod);
+  // Email and phone are equal-strength delivery choices. When they are the
+  // only choices, require an explicit route/factor decision instead of using
+  // the server's legacy email default and starting a send as the dialog opens.
+  const mixedEmailPhone =
+    phoneEligible === true &&
+    methods.includes('email') &&
+    methods.includes('sms') &&
+    !methods.some((method) => method === 'webauthn' || method === 'totp');
+  const initialMode: MFAMethodCategory | 'method-select' = mixedEmailPhone
+    ? 'method-select'
+    : defaultMethod;
+  const [mode, setMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   // Bumped when a code is refused, remounting the code input empty: each code
@@ -181,30 +251,36 @@ const MFAChallengeModal: React.FC = () => {
   // when they change.
   const webauthnOptions = useMFAChallengeStore((s) => s.webauthnOptions);
 
-  // The server selection the challenge was raised under, recorded by the code
-  // that raised it before publishing it (see challengeIssuer.ts). Null when
-  // none was recorded or the record has outlived the challenge. Nothing is
-  // sent for the token then: taking the selection here instead would send it
-  // to whichever server is selected when the modal renders.
-  const challengeSelection = challengeIssuerFor(challengeToken);
-
   // The modal stays mounted between challenges, so a new one starts clean: its
   // own default method, no error, and no spinner left from a proof that
   // belonged to the challenge before it.
   const prevTokenRef = React.useRef(challengeToken);
+  const prevMethodsRef = React.useRef(methods);
   if (challengeToken !== prevTokenRef.current) {
     prevTokenRef.current = challengeToken;
+    prevMethodsRef.current = methods;
     if (challengeToken) {
-      if (methods.length > 0) setMode(defaultMethod);
+      if (methods.length > 0) setMode(initialMode);
       setError('');
       setLoading(false);
       setWebauthnSpent(false);
     }
+  } else if (methods !== prevMethodsRef.current) {
+    // A valid recovery partial keeps its token and WebAuthn ceremony, but the
+    // fulfilled method must disappear before the next proof can be entered.
+    prevMethodsRef.current = methods;
+    setMode(defaultMethod);
+    setError('');
+    setWebauthnSpent(false);
   }
 
+  useEffect(() => {
+    if (mode === 'phone' && !phoneEligible) setMode(defaultMethod);
+  }, [defaultMethod, mode, phoneEligible]);
+
   const available = useMemo(
-    () => getAvailableCategories(methods, recoveryOnlyMethods),
-    [methods, recoveryOnlyMethods]
+    () => getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible),
+    [methods, recoveryOnlyMethods, phoneEligible]
   );
   const hasMultipleMethods = available.length > 1;
 
@@ -258,6 +334,8 @@ const MFAChallengeModal: React.FC = () => {
 
         const machineId = await ensureMachineId(selection.apiBase);
         requireOrigin();
+        const includeRemainingMethods =
+          purpose === 'recovery' && phoneCapability?.recoverySupported === true;
         const res = await fetch(`${selection.apiBase}/api/v1/auth/mfa/verify`, {
           method: 'POST',
           headers: {
@@ -265,7 +343,11 @@ const MFAChallengeModal: React.FC = () => {
             ...(machineId ? { 'X-Machine-Id': machineId } : {}),
           },
           credentials: 'include',
-          body: JSON.stringify({ mfa_challenge_token: challengeToken, ...proof }),
+          body: JSON.stringify({
+            mfa_challenge_token: challengeToken,
+            ...proof,
+            ...(includeRemainingMethods ? { include_remaining_methods: true } : {}),
+          }),
           signal: timeout,
         });
 
@@ -280,6 +362,23 @@ const MFAChallengeModal: React.FC = () => {
             void revokeMalformedLoginSession(data, selection.apiBase, responseIssuedSessionID(res));
           }
           throw new ChallengeOriginChangedError();
+        }
+        if (res.ok && includeRemainingMethods && phoneCapability) {
+          const continuation = recoveryContinuation(data, webauthnOptions, phoneCapability);
+          if (continuation) {
+            useMFAChallengeStore
+              .getState()
+              .continueRecoveryChallenge(
+                continuation.methods,
+                continuation.phoneMfa,
+                challengeToken
+              );
+            return;
+          }
+          if (isPartialRecoveryResponse(data)) {
+            setError('Recovery continuation was invalid. Cancel and start again.');
+            return;
+          }
         }
         if (res.ok) {
           completeChallenge({ verified: true, payload: data }, challengeToken);
@@ -297,7 +396,15 @@ const MFAChallengeModal: React.FC = () => {
         if (isCurrent()) setLoading(false);
       }
     },
-    [challengeToken, challengeSelection, completeChallenge, purpose, ssoContext]
+    [
+      challengeToken,
+      challengeSelection,
+      completeChallenge,
+      phoneCapability,
+      purpose,
+      ssoContext,
+      webauthnOptions,
+    ]
   );
 
   const handleVerify = useCallback(
@@ -451,6 +558,7 @@ const MFAChallengeModal: React.FC = () => {
   else if (mode === 'backup') subtitle = 'Enter one of your backup codes';
   else if (mode === 'webauthn') subtitle = 'Use your security key or biometrics';
   else if (mode === 'email-sms') subtitle = 'Enter the verification code sent to you';
+  else if (mode === 'phone') subtitle = 'Choose how to receive your phone verification code';
   else subtitle = 'Select a verification method';
 
   // No portal: #root goes inert while a ui/Modal is open, but a showModal()
@@ -496,6 +604,7 @@ const MFAChallengeModal: React.FC = () => {
           <MFAMethodPicker
             methods={methods}
             excludeMethods={recoveryOnlyMethods}
+            phoneEligible={phoneEligible}
             currentMethod={defaultMethod}
             onSelect={handleMethodSelect}
             onCancel={() => {
@@ -547,6 +656,18 @@ const MFAChallengeModal: React.FC = () => {
             />
             <SendNewCodeButton emailCode={emailCode} disabled={loading} />
           </>
+        )}
+
+        {phoneOffer && challengeSelection && phoneEligible && (
+          <PhoneChallenge
+            token={challengeToken}
+            offer={phoneOffer}
+            selection={challengeSelection}
+            onSubmit={(code) => handleVerify(code, 'sms')}
+            disabled={loading}
+            error={error}
+            active={mode === 'phone'}
+          />
         )}
 
         {mode !== 'method-select' && hasMultipleMethods && (

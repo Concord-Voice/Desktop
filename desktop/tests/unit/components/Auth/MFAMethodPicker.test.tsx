@@ -26,6 +26,25 @@ describe('getAvailableCategories', () => {
     expect(result.filter((c) => c === 'email-sms')).toHaveLength(1);
   });
 
+  // #390: callers that do not know about the optional per-challenge phone
+  // offer retain the legacy combined category. Login and SSO pass an explicit
+  // value, so an unoffered SMS method can never masquerade as email.
+  it('keeps the legacy email-sms category when phone eligibility is omitted', () => {
+    expect(getAvailableCategories(['sms'])).toEqual(['email-sms']);
+  });
+
+  it('splits an eligible phone offer from email', () => {
+    expect(getAvailableCategories(['email', 'sms'], undefined, true)).toEqual([
+      'phone',
+      'email-sms',
+    ]);
+  });
+
+  it('drops an explicitly ineligible SMS method instead of treating it as email', () => {
+    expect(getAvailableCategories(['sms'], undefined, false)).toEqual([]);
+    expect(getAvailableCategories(['email', 'sms'], undefined, false)).toEqual(['email-sms']);
+  });
+
   it('returns categories in priority order (webauthn > totp > email-sms > backup)', () => {
     const result = getAvailableCategories(['email', 'totp', 'webauthn']);
     expect(result).toEqual(['webauthn', 'totp', 'email-sms', 'backup']);
@@ -168,6 +187,20 @@ describe('MFAMethodPicker', () => {
         excludeMethods={['email']}
       />
     );
+    expect(screen.queryByText('Email / SMS Code')).not.toBeInTheDocument();
+  });
+
+  it('shows an eligible phone method separately from email', () => {
+    render(
+      <MFAMethodPicker
+        methods={['email', 'sms']}
+        currentMethod="phone"
+        onSelect={onSelect}
+        phoneEligible
+      />
+    );
+    expect(screen.getByText('Phone Code')).toBeInTheDocument();
+    expect(screen.getByText('Email Code')).toBeInTheDocument();
     expect(screen.queryByText('Email / SMS Code')).not.toBeInTheDocument();
   });
 });

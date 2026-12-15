@@ -30,6 +30,7 @@ import {
   runtimeServerSelectionIsCurrent,
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
+import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import type { UserProfile } from '../../stores/auth/userStore';
 import TOTPInput from './TOTPInput';
@@ -41,6 +42,8 @@ import MFAMethodPicker, {
   MFAMethodCategory,
 } from './MFAMethodPicker';
 import { useSignInEmailCode } from './signInEmailCode';
+import { useChallengePhoneOffer, PhoneChallenge } from './PhoneChallenge';
+import { parsePhoneMfaOffer, type PhoneMfaOffer } from '../../../shared/phoneMfaOffer';
 import SendNewCodeButton from './SendNewCodeButton';
 import { responseIssuedSessionID, revokeMalformedLoginSession } from './loginSessionRevoke';
 import LoadingSpinner from './LoadingSpinner';
@@ -88,6 +91,7 @@ const MFARequiredResponseSchema = z.object({
   mfa_challenge_token: z.string().min(1),
   methods: z.array(z.string()),
   recovery_only_methods: z.array(z.string()).optional(),
+  phone_mfa: z.unknown().optional(),
   webauthn_options: z.unknown().optional(),
 });
 const LoginErrorResponseSchema = z
@@ -360,6 +364,10 @@ const Login: React.FC<LoginProps> = ({
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
   const [mfaMode, setMfaMode] = useState<MFAMethodCategory | 'method-select'>('totp');
   const [mfaRecoveryOnly, setMfaRecoveryOnly] = useState<string[]>([]);
+  // Only the server's masked, challenge-scoped offer is retained. A full
+  // number, routes from a previous challenge, or authenticated settings never
+  // participate in pre-login delivery.
+  const [mfaPhoneOffer, setMfaPhoneOffer] = useState<PhoneMfaOffer | undefined>(undefined);
   const [mfaError, setMfaError] = useState('');
   // Bumped when a sign-in code is refused, remounting the code input empty:
   // each code is accepted once, so a refused code is either wrong or spent.
@@ -590,11 +598,24 @@ const Login: React.FC<LoginProps> = ({
       throw new Error('Server returned invalid WebAuthn options.');
     }
     const recoveryOnly = data.recovery_only_methods ?? [];
+    // The issuer is recorded before publishing the token to React state. The
+    // phone delivery helper therefore cannot race a render and send this
+    // bearer token to a newly selected server.
+    recordChallengeIssuer(data.mfa_challenge_token, requestSelection);
+    const parsedPhoneOffer = parsePhoneMfaOffer(data.phone_mfa);
+    const hasPhoneOffer = parsedPhoneOffer !== undefined;
+    const offered = getAvailableCategories(serverMethods, recoveryOnly, hasPhoneOffer);
+    const mustChoosePhoneOrEmail = offered[0] === 'phone' && offered.includes('email-sms');
     setMfaChallengeToken(data.mfa_challenge_token);
     setMfaMethods(serverMethods);
     setMfaRecoveryOnly(recoveryOnly);
+    setMfaPhoneOffer(parsedPhoneOffer);
     setMfaServerSelection(requestSelection);
-    setMfaMode(getDefaultMethod(serverMethods, recoveryOnly));
+    setMfaMode(
+      offered.length === 0 || mustChoosePhoneOrEmail
+        ? 'method-select'
+        : getDefaultMethod(serverMethods, recoveryOnly, hasPhoneOffer)
+    );
     setWebauthnOptions(parsedWebAuthnOptions);
     setMfaRequired(true);
     setIsSubmitting(false);
@@ -1303,15 +1324,34 @@ const Login: React.FC<LoginProps> = ({
     }
   };
 
+  const phoneOffer = useChallengePhoneOffer(mfaPhoneOffer, mfaMethods, false);
+  // Login always supplies an explicit eligibility decision. This differs from
+  // non-login consumers, which omit the third picker argument and preserve
+  // their legacy combined SMS behavior.
+  const phoneEligible = phoneOffer !== undefined;
   const available = useMemo(
-    () => getAvailableCategories(mfaMethods, mfaRecoveryOnly),
-    [mfaMethods, mfaRecoveryOnly]
+    () => getAvailableCategories(mfaMethods, mfaRecoveryOnly, phoneEligible),
+    [mfaMethods, mfaRecoveryOnly, phoneEligible]
   );
   const hasMultipleMethods = available.length > 1;
   const defaultMethod = useMemo(
-    () => getDefaultMethod(mfaMethods, mfaRecoveryOnly),
-    [mfaMethods, mfaRecoveryOnly]
+    () => getDefaultMethod(mfaMethods, mfaRecoveryOnly, phoneEligible),
+    [mfaMethods, mfaRecoveryOnly, phoneEligible]
   );
+
+  // A valid server offer can be tentatively held until the local capability
+  // gate has loaded. Derive the visible mode rather than synchronously changing
+  // state in an Effect: a sole email factor keeps its established automatic
+  // delivery behavior, while SMS-only becomes unavailable when the offer is
+  // rejected. A capability loss also ejects an active phone panel immediately.
+  const activeMfaMode =
+    mfaMode === 'method-select'
+      ? available.length === 1
+        ? defaultMethod
+        : mfaMode
+      : available.includes(mfaMode)
+        ? mfaMode
+        : 'method-select';
 
   // The email code goes to the server that issued the challenge, as verify
   // does. The selection is null whenever the two-factor step is not open. A
@@ -1320,7 +1360,7 @@ const Login: React.FC<LoginProps> = ({
   const emailCode = useSignInEmailCode({
     challengeToken: mfaChallengeToken,
     serverSelection: mfaServerSelection,
-    mode: mfaMode,
+    mode: activeMfaMode,
     methods: mfaMethods,
     originChangedError: TEARDOWN_ABORT_NOTICE,
   });
@@ -1386,10 +1426,12 @@ const Login: React.FC<LoginProps> = ({
   };
 
   let mfaSubtitle: string;
-  if (mfaMode === 'totp') mfaSubtitle = 'Enter the 6-digit code from your authenticator app';
-  else if (mfaMode === 'backup') mfaSubtitle = 'Enter one of your backup codes';
-  else if (mfaMode === 'webauthn') mfaSubtitle = 'Use your security key or biometrics';
-  else if (mfaMode === 'email-sms') mfaSubtitle = 'Enter the verification code sent to you';
+  if (activeMfaMode === 'totp') mfaSubtitle = 'Enter the 6-digit code from your authenticator app';
+  else if (activeMfaMode === 'backup') mfaSubtitle = 'Enter one of your backup codes';
+  else if (activeMfaMode === 'webauthn') mfaSubtitle = 'Use your security key or biometrics';
+  else if (activeMfaMode === 'email-sms') mfaSubtitle = 'Enter the verification code sent to you';
+  else if (activeMfaMode === 'phone') mfaSubtitle = 'Choose how to receive a verification code';
+  else if (available.length === 0) mfaSubtitle = 'No verification method is available';
   else mfaSubtitle = 'Select a verification method';
 
   // Rendered on both pages: a key unwrap that fails after an MFA challenge
@@ -1415,10 +1457,11 @@ const Login: React.FC<LoginProps> = ({
           </div>
 
           <div className="login-form">
-            {mfaMode === 'method-select' && (
+            {activeMfaMode === 'method-select' && available.length > 0 && (
               <MFAMethodPicker
                 methods={mfaMethods}
                 excludeMethods={mfaRecoveryOnly}
+                phoneEligible={phoneEligible}
                 currentMethod={defaultMethod}
                 onSelect={(method) => {
                   setMfaMode(method);
@@ -1431,7 +1474,25 @@ const Login: React.FC<LoginProps> = ({
               />
             )}
 
-            {mfaMode === 'totp' && (
+            {activeMfaMode === 'method-select' && available.length === 0 && (
+              <p className="totp-error" role="alert">
+                No available verification method. Start sign-in again.
+              </p>
+            )}
+
+            {phoneOffer && mfaServerSelection && (
+              <PhoneChallenge
+                token={mfaChallengeToken}
+                offer={phoneOffer}
+                selection={mfaServerSelection}
+                onSubmit={(code) => handleMFAVerify(code, 'sms')}
+                disabled={isSubmitting}
+                error={mfaError}
+                active={activeMfaMode === 'phone'}
+              />
+            )}
+
+            {activeMfaMode === 'totp' && (
               <TOTPInput
                 key={mfaInputKey}
                 onSubmit={(code) => handleMFAVerify(code, 'totp')}
@@ -1440,7 +1501,7 @@ const Login: React.FC<LoginProps> = ({
               />
             )}
 
-            {mfaMode === 'backup' && (
+            {activeMfaMode === 'backup' && (
               <BackupCodeInput
                 key={mfaInputKey}
                 onSubmit={(code) => handleMFAVerify(code, 'backup_code')}
@@ -1449,7 +1510,7 @@ const Login: React.FC<LoginProps> = ({
               />
             )}
 
-            {mfaMode === 'webauthn' && (
+            {activeMfaMode === 'webauthn' && (
               <>
                 {webauthnOptions ? (
                   <WebAuthnPrompt
@@ -1472,7 +1533,7 @@ const Login: React.FC<LoginProps> = ({
               </>
             )}
 
-            {mfaMode === 'email-sms' && (
+            {activeMfaMode === 'email-sms' && (
               <>
                 <TOTPInput
                   key={mfaInputKey}
@@ -1487,7 +1548,7 @@ const Login: React.FC<LoginProps> = ({
             )}
 
             {/* "Choose another form" link */}
-            {mfaMode !== 'method-select' && hasMultipleMethods && (
+            {activeMfaMode !== 'method-select' && hasMultipleMethods && (
               <button
                 type="button"
                 className="mfa-choose-another"
@@ -1512,7 +1573,9 @@ const Login: React.FC<LoginProps> = ({
               className="login-back-btn"
               onClick={() => {
                 setMfaRequired(false);
+                setMfaChallengeToken('');
                 setMfaError('');
+                setMfaPhoneOffer(undefined);
                 setMfaServerSelection(null);
               }}
               disabled={isSubmitting}
