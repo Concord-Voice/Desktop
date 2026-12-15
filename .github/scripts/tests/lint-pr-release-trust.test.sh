@@ -1433,7 +1433,7 @@ remove_fixed_workflow() {
 }
 
 assert_selfhost_publisher_dry_run_behavior() {
-  # D: the self-hosted publisher lives in Hosted. Desktop must have no publisher.
+  # D: a self-hosted publisher is not used here. Desktop must have no publisher.
   python3 "$REPO_ROOT/.github/scripts/verify-unsigned-desktop.py" "$REPO_ROOT"
   printf 'PASS: Desktop has no signing or publishing consumers\n'
 }

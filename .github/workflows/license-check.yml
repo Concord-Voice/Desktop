@@ -219,4 +219,4 @@ jobs:
             scripts/update-notice-md.py --desktop-only --check --scope npm --workspace "$workspace"
           done
 
-  # D: server, deployment and admin code belongs to Self-Hosted / Hosted. Removed check-go-licenses.
+  # D: server, deployment and admin code is not used in this repository. Removed check-go-licenses.

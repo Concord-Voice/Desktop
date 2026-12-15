@@ -19,6 +19,8 @@ export interface RunnerResult {
 }
 
 export interface RunOptions {
+  /** Claude only: agent file name for `--agent`. */
+  agent?: string;
   model: string;
   effort: string;
   workdir: string;

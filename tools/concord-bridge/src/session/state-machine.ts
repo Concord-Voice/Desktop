@@ -21,6 +21,8 @@ export type ReplyBlock = "not-paused" | "terminal" | "budget-exhausted";
 
 export interface SessionExecution {
   harness: HarnessType;
+  /** Claude only: the agent file name passed to `claude --agent`. */
+  agent?: string;
   model: string;
   effort: string;
   access: AccessType;
