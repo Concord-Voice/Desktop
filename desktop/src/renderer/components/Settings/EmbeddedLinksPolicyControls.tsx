@@ -4,7 +4,7 @@ import {
   type LinkPreviewPolicy,
   type LinkPreviewPolicyMode,
 } from '../../../shared/linkPreview';
-import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
+import { type LinkPreviewSyncStatus, useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import './EmbeddedLinksPolicyControls.css';
 
 const MODES: readonly {
@@ -45,7 +45,7 @@ const MODES: readonly {
 
 const EMBEDDED_LINKS_LABEL_ID = 'embedded-links-policy-label';
 
-function PolicyDetails({ policy }: { policy: LinkPreviewPolicy }) {
+function PolicyDetails({ policy }: { readonly policy: LinkPreviewPolicy }) {
   return (
     <>
       <p>
@@ -58,57 +58,32 @@ function PolicyDetails({ policy }: { policy: LinkPreviewPolicy }) {
   );
 }
 
-export const EmbeddedLinksPolicyControls = () => {
-  const policy = useLinkPreviewStore((s) => s.policy);
+function getSyncStatusCopy(status: LinkPreviewSyncStatus): string | null {
+  switch (status) {
+    case 'checking':
+      return 'Checking your saved setting. Automatic previews are blocked until it is verified.';
+    case 'pending':
+      return 'Saving your link-preview setting…';
+    case 'local-only':
+      return 'This server does not support sync. Your setting stays on this device.';
+    default:
+      return null;
+  }
+}
+
+function PolicySyncFeedback() {
   const syncStatus = useLinkPreviewStore((s) => s.syncStatus);
   const syncError = useLinkPreviewStore((s) => s.error);
   const conflictPolicy = useLinkPreviewStore((s) => s.conflictPolicy);
   const recoveryDraft = useLinkPreviewStore((s) => s.recoveryDraft);
   const localBackupWarning = useLinkPreviewStore((s) => s.localBackupWarning);
-  const setMode = useLinkPreviewStore((s) => s.setMode);
-  const setStripTrackingParams = useLinkPreviewStore((s) => s.setStripTrackingParams);
-  const addAllowDomain = useLinkPreviewStore((s) => s.addAllowDomain);
-  const removeAllowDomain = useLinkPreviewStore((s) => s.removeAllowDomain);
-  const addDenyDomain = useLinkPreviewStore((s) => s.addDenyDomain);
-  const removeDenyDomain = useLinkPreviewStore((s) => s.removeDenyDomain);
   const retrySync = useLinkPreviewStore((s) => s.retrySync);
   const restoreRecoveryDraft = useLinkPreviewStore((s) => s.restoreRecoveryDraft);
   const discardRecoveryDraft = useLinkPreviewStore((s) => s.discardRecoveryDraft);
 
-  const [domainInput, setDomainInput] = useState('');
-  const [domainError, setDomainError] = useState<string | null>(null);
-
-  const activeIndex = Math.max(
-    0,
-    MODES.findIndex((m) => m.mode === policy.mode)
-  );
-  const activeMeta = MODES[activeIndex];
-
-  const showAllowList = policy.mode === 'allow_exceptions';
-  const showDenyList = policy.mode === 'deny_exceptions';
-  const activeList = showAllowList ? policy.allowDomains : policy.denyDomains;
-  const syncStatusCopy =
-    syncStatus === 'checking'
-      ? 'Checking your saved setting. Automatic previews are blocked until it is verified.'
-      : syncStatus === 'pending'
-        ? 'Saving your link-preview setting…'
-        : syncStatus === 'local-only'
-          ? 'This server does not support sync. Your setting stays on this device.'
-          : null;
-
-  const handleAddDomain = (e: FormEvent) => {
-    e.preventDefault();
-    const res = showAllowList ? addAllowDomain(domainInput) : addDenyDomain(domainInput);
-    if (!res.ok) {
-      setDomainError(res.error);
-      return;
-    }
-    setDomainInput('');
-    setDomainError(null);
-  };
-
+  const syncStatusCopy = getSyncStatusCopy(syncStatus);
   return (
-    <div className="embedded-links-controls">
+    <>
       {syncStatusCopy && (
         <output className="embedded-links-sync-status" aria-live="polite" aria-atomic="true">
           {syncStatusCopy}
@@ -169,6 +144,44 @@ export const EmbeddedLinksPolicyControls = () => {
           </span>
         </div>
       )}
+    </>
+  );
+}
+
+export const EmbeddedLinksPolicyControls = () => {
+  const policy = useLinkPreviewStore((s) => s.policy);
+  const setMode = useLinkPreviewStore((s) => s.setMode);
+  const setStripTrackingParams = useLinkPreviewStore((s) => s.setStripTrackingParams);
+  const addAllowDomain = useLinkPreviewStore((s) => s.addAllowDomain);
+  const removeAllowDomain = useLinkPreviewStore((s) => s.removeAllowDomain);
+  const addDenyDomain = useLinkPreviewStore((s) => s.addDenyDomain);
+  const removeDenyDomain = useLinkPreviewStore((s) => s.removeDenyDomain);
+  const [domainInput, setDomainInput] = useState('');
+  const [domainError, setDomainError] = useState<string | null>(null);
+
+  const activeIndex = Math.max(
+    0,
+    MODES.findIndex((m) => m.mode === policy.mode)
+  );
+  const activeMeta = MODES[activeIndex];
+
+  const showAllowList = policy.mode === 'allow_exceptions';
+  const showDenyList = policy.mode === 'deny_exceptions';
+  const activeList = showAllowList ? policy.allowDomains : policy.denyDomains;
+  const handleAddDomain = (e: FormEvent) => {
+    e.preventDefault();
+    const res = showAllowList ? addAllowDomain(domainInput) : addDenyDomain(domainInput);
+    if (!res.ok) {
+      setDomainError(res.error);
+      return;
+    }
+    setDomainInput('');
+    setDomainError(null);
+  };
+
+  return (
+    <div className="embedded-links-controls">
+      <PolicySyncFeedback />
 
       <fieldset className="settings-tier-slider-container" aria-label="Embedded Links">
         <span className="settings-row-label" id={EMBEDDED_LINKS_LABEL_ID}>

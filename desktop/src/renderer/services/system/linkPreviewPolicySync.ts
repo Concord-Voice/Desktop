@@ -116,19 +116,28 @@ class LinkPreviewPolicySyncService {
     });
   }
 
+  private rememberImportSource(options: HydrateOptions): void {
+    if (options.expectedPreferencesVersion === undefined && !options.retriedImport) return;
+    const candidate = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
+    this.importSource =
+      candidate && isPositiveInteger(options.expectedPreferencesVersion)
+        ? {
+            legacyCandidate: candidate,
+            expectedPreferencesVersion: options.expectedPreferencesVersion,
+          }
+        : null;
+  }
+
   async hydrate(options: HydrateOptions = {}): Promise<void> {
     const generation = this.generation;
     const store = useLinkPreviewStore.getState();
-    if (
-      this.pendingPolicy &&
-      !this.isSaving &&
-      !this.paused &&
-      useClientConfigStore.getState().serverCapabilities
-    ) {
-      this.queueExplicitPolicy(this.pendingPolicy);
+    if (this.isSaving || this.paused) return;
+    if (this.pendingPolicy) {
+      if (useClientConfigStore.getState().serverCapabilities)
+        this.queueExplicitPolicy(this.pendingPolicy);
       return;
     }
-    if (this.isSaving || this.pendingPolicy || store.syncStatus === 'conflict') return;
+    if (store.syncStatus === 'conflict') return;
     const editSequence = store.editSequence;
     const read = ++this.readSequence;
     const isCurrent = (): boolean =>
@@ -138,48 +147,50 @@ class LinkPreviewPolicySyncService {
       useLinkPreviewStore.getState().editSequence === editSequence &&
       isHydrationLifecycleCurrent(options.guard);
     if (!isCurrent() || !e2eeService.isInitialized) return;
-    if (options.expectedPreferencesVersion !== undefined || options.retriedImport) {
-      const candidate = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
-      this.importSource =
-        candidate && isPositiveInteger(options.expectedPreferencesVersion)
-          ? {
-              legacyCandidate: candidate,
-              expectedPreferencesVersion: options.expectedPreferencesVersion,
-            }
-          : null;
-    }
+    this.rememberImportSource(options);
     store.setSyncState('checking');
+    if (!isCurrent()) return;
     const capabilities = useClientConfigStore.getState().serverCapabilities;
-    const supported =
-      capabilities === null ? undefined : capabilities.features.linkPreviewPolicySync === true;
-    if (supported !== true) {
-      if (supported === false) {
-        await this.applyLocalOnlyFallback(isCurrent, editSequence);
-      } else if (isCurrent()) {
-        if (store.applyFailClosedPolicy(editSequence)) {
-          store.setSyncError(
-            'We could not verify your link-preview sync support. Automatic previews are blocked.'
-          );
-        }
-      }
+    if (!capabilities) {
+      this.blockUnverifiedPolicy(
+        editSequence,
+        'We could not verify your link-preview sync support. Automatic previews are blocked.'
+      );
+      return;
+    }
+    if (capabilities.features.linkPreviewPolicySync !== true) {
+      await this.applyLocalOnlyFallback(isCurrent, editSequence);
       return;
     }
 
     const result = await this.readRemote(options.guard, isCurrent);
     if (!isCurrent()) return;
-    if (result.kind === 'failure') {
-      if (store.applyFailClosedPolicy(editSequence)) {
-        store.setSyncError(
-          'We could not verify your previous link-preview setting. Automatic previews are blocked.'
-        );
-      }
-      return;
+    switch (result.kind) {
+      case 'failure':
+        this.blockUnverifiedPolicy(editSequence);
+        return;
+      case 'present':
+        await this.applyPresentRow(result.row, isCurrent, editSequence);
+        return;
+      case 'absent':
+        await this.applyAbsentRow(options, isCurrent, editSequence);
     }
-    if (result.kind === 'present') {
-      await this.applyPresentRow(result.row, isCurrent, editSequence);
-      return;
-    }
+  }
 
+  private blockUnverifiedPolicy(
+    editSequence: number,
+    message = 'We could not verify your previous link-preview setting. Automatic previews are blocked.'
+  ): void {
+    const store = useLinkPreviewStore.getState();
+    if (store.applyFailClosedPolicy(editSequence)) store.setSyncError(message);
+  }
+
+  private async applyAbsentRow(
+    options: HydrateOptions,
+    isCurrent: () => boolean,
+    editSequence: number
+  ): Promise<void> {
+    const store = useLinkPreviewStore.getState();
     this.remoteVersion = 0;
     this.confirmedRecord = false;
     const legacy = parseRestrictiveLegacyLinkPreviewPolicy(options.legacyCandidate);
@@ -338,39 +349,30 @@ class LinkPreviewPolicySyncService {
     }
   }
 
+  private async decryptPolicy(row: PolicyRow): Promise<LinkPreviewPolicy | null> {
+    try {
+      const document = await e2eeService.decryptPreferences<unknown>(row.encrypted_data);
+      return parseLinkPreviewPolicyDocument(document);
+    } catch {
+      return null;
+    }
+  }
+
   private async applyPresentRow(
     row: PolicyRow,
     isCurrent: () => boolean,
     editSequence: number
   ): Promise<void> {
-    try {
-      const document = await e2eeService.decryptPreferences<unknown>(row.encrypted_data);
-      if (!isCurrent()) return;
-      const policy = parseLinkPreviewPolicyDocument(document);
-      if (!policy) {
-        if (useLinkPreviewStore.getState().applyFailClosedPolicy(editSequence)) {
-          useLinkPreviewStore
-            .getState()
-            .setSyncError(
-              'We could not verify your previous link-preview setting. Automatic previews are blocked.'
-            );
-        }
-        return;
-      }
-      this.remoteVersion = row.version;
-      this.confirmRecord();
-      if (useLinkPreviewStore.getState().applyRemotePolicy(policy, editSequence)) {
-        useLinkPreviewStore.getState().setSyncState(null);
-      }
-    } catch {
-      if (!isCurrent()) return;
-      if (useLinkPreviewStore.getState().applyFailClosedPolicy(editSequence)) {
-        useLinkPreviewStore
-          .getState()
-          .setSyncError(
-            'We could not verify your previous link-preview setting. Automatic previews are blocked.'
-          );
-      }
+    const policy = await this.decryptPolicy(row);
+    if (!isCurrent()) return;
+    if (!policy) {
+      this.blockUnverifiedPolicy(editSequence);
+      return;
+    }
+    this.remoteVersion = row.version;
+    this.confirmRecord();
+    if (useLinkPreviewStore.getState().applyRemotePolicy(policy, editSequence)) {
+      useLinkPreviewStore.getState().setSyncState(null);
     }
   }
 
@@ -402,14 +404,48 @@ class LinkPreviewPolicySyncService {
         expectedPreferencesVersion: refreshed.expectedPreferencesVersion,
       });
     } else {
-      if (useLinkPreviewStore.getState().applyFailClosedPolicy(editSequence)) {
-        useLinkPreviewStore
-          .getState()
-          .setSyncError(
-            'We could not verify your previous link-preview setting. Automatic previews are blocked.'
-          );
-      }
+      this.blockUnverifiedPolicy(editSequence);
     }
+  }
+
+  // Without a known version, an existing row must be reviewed before it can be replaced.
+  private async establishWriteBase(
+    policy: LinkPreviewPolicy,
+    isCurrent: () => boolean
+  ): Promise<void> {
+    const result = await this.readRemote(undefined, isCurrent);
+    if (!isCurrent()) return;
+    switch (result.kind) {
+      case 'present':
+        this.showConflict(policy, result.row);
+        return;
+      case 'failure':
+        this.keepPending(policy);
+        return;
+      case 'absent':
+        this.remoteVersion = 0;
+    }
+  }
+
+  private async saveExplicitPolicy(
+    policy: LinkPreviewPolicy,
+    isCurrent: () => boolean
+  ): Promise<boolean> {
+    if (this.remoteVersion === null) {
+      await this.establishWriteBase(policy, isCurrent);
+      if (!isCurrent() || this.remoteVersion === null) return false;
+    }
+    const version = this.remoteVersion;
+    const outcome = await this.write(policy, version, undefined, isCurrent);
+    if (!isCurrent()) return false;
+    if (outcome === 'ok') return true;
+    if (outcome === 'conflict') {
+      this.showConflict(policy);
+      return false;
+    }
+    const saved = await this.reconcileLostAcknowledgement(policy, version, isCurrent);
+    if (isCurrent() && !saved) this.keepPending(policy);
+    return saved;
   }
 
   // Serialize writes by session. A newer edit can replace a waiting snapshot,
@@ -423,35 +459,8 @@ class LinkPreviewPolicySyncService {
       while (this.pendingPolicy && isCurrent()) {
         const policy = this.pendingPolicy;
         this.pendingPolicy = null;
-        if (this.remoteVersion === null) {
-          const row = await this.readRemote(undefined, isCurrent);
-          if (!isCurrent()) return;
-          if (row.kind === 'present') {
-            // No observed base: the local selection cannot supersede an unseen choice.
-            this.showConflict(policy, row.row);
-            return;
-          }
-          if (row.kind === 'failure') {
-            this.keepPending(policy);
-            return;
-          }
-          this.remoteVersion = 0;
-        }
-        const version = this.remoteVersion;
-        const outcome = await this.write(policy, version, undefined, isCurrent);
-        if (!isCurrent()) return;
-        if (outcome === 'conflict') {
-          this.showConflict(policy);
-          return;
-        }
-        if (outcome === 'failure') {
-          const saved = await this.reconcileLostAcknowledgement(policy, version, isCurrent);
-          if (!isCurrent()) return;
-          if (!saved) {
-            this.keepPending(policy);
-            return;
-          }
-        }
+        const saved = await this.saveExplicitPolicy(policy, isCurrent);
+        if (!saved || !isCurrent()) return;
         if (!this.pendingPolicy) useLinkPreviewStore.getState().setSyncState(null);
       }
     } finally {
@@ -495,26 +504,21 @@ class LinkPreviewPolicySyncService {
       useLinkPreviewStore.getState().editSequence === store.editSequence;
     this.remoteVersion = null;
     store.setConflictResult(null, null);
-    if (
-      useClientConfigStore.getState().serverCapabilities?.features.linkPreviewPolicySync === true
-    ) {
+    const supported =
+      useClientConfigStore.getState().serverCapabilities?.features.linkPreviewPolicySync;
+    if (supported === true) {
       const result = row
         ? { kind: 'present' as const, row }
         : await this.readRemote(undefined, isCurrent);
       if (!isCurrent()) return;
       if (result.kind === 'present') {
-        try {
-          const document = await e2eeService.decryptPreferences<unknown>(result.row.encrypted_data);
-          if (!isCurrent()) return;
-          const saved = parseLinkPreviewPolicyDocument(document);
-          if (saved) {
-            this.remoteVersion = result.row.version;
-            this.confirmRecord();
-            store.setConflictResult(saved, null);
-            return;
-          }
-        } catch {
-          // Keep the draft separate from unreadable account data.
+        const saved = await this.decryptPolicy(result.row);
+        if (!isCurrent()) return;
+        if (saved) {
+          this.remoteVersion = result.row.version;
+          this.confirmRecord();
+          store.setConflictResult(saved, null);
+          return;
         }
       }
     }
@@ -534,17 +538,11 @@ class LinkPreviewPolicySyncService {
     const result = await this.readRemote(undefined, isCurrent);
     if (!isCurrent() || result.kind !== 'present' || result.row.version <= expectedVersion)
       return false;
-    try {
-      const document = await e2eeService.decryptPreferences<unknown>(result.row.encrypted_data);
-      if (!isCurrent()) return false;
-      const remotePolicy = parseLinkPreviewPolicyDocument(document);
-      if (!remotePolicy || !policiesEqual(remotePolicy, expectedPolicy)) return false;
-      this.remoteVersion = result.row.version;
-      this.confirmRecord();
-      return true;
-    } catch {
-      return false;
-    }
+    const remotePolicy = await this.decryptPolicy(result.row);
+    if (!isCurrent() || !remotePolicy || !policiesEqual(remotePolicy, expectedPolicy)) return false;
+    this.remoteVersion = result.row.version;
+    this.confirmRecord();
+    return true;
   }
 
   private async write(

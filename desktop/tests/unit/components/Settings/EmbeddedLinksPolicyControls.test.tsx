@@ -16,6 +16,36 @@ describe('EmbeddedLinksPolicyControls policy-sync status', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/this device/i);
   });
 
+  it('announces pending changes and backup failures separately', () => {
+    useLinkPreviewStore.setState({ syncStatus: 'pending', localBackupWarning: true });
+    render(<EmbeddedLinksPolicyControls />);
+    expect(screen.getByText(/saving your link-preview setting/i)).toBeInTheDocument();
+    expect(screen.getByText(/could not keep a local recovery backup/i)).toBeInTheDocument();
+  });
+
+  it('shows the draft but disables re-apply while the account choice is unreadable', () => {
+    const restoreRecoveryDraft = vi.fn();
+    useLinkPreviewStore.setState({
+      syncStatus: 'conflict',
+      error: 'Unable to verify the saved setting.',
+      recoveryDraft: {
+        mode: 'allow_all',
+        allowDomains: [],
+        denyDomains: [],
+        stripTrackingParams: true,
+      },
+      conflictPolicy: null,
+      restoreRecoveryDraft,
+    });
+    render(<EmbeddedLinksPolicyControls />);
+    fireEvent.click(screen.getByText('Compare settings'));
+    expect(screen.getByText('Unavailable')).toBeVisible();
+    const apply = screen.getByRole('button', { name: /re-apply draft/i });
+    expect(apply).toBeDisabled();
+    fireEvent.click(apply);
+    expect(restoreRecoveryDraft).not.toHaveBeenCalled();
+  });
+
   it('exposes a retryable failure as an alert', () => {
     const retrySync = vi.fn();
     useLinkPreviewStore.setState({ error: 'Automatic previews are blocked.', retrySync });

@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => {
   let policy: PolicyRow | null = null;
   let general: GeneralRow | null = null;
   let loseNextPolicyAcknowledgement = false;
+  let replacementAfterLostAcknowledgement: string | null = null;
   const values = new Map<string, unknown>();
   const deferredPolicyReads: Array<() => Promise<Response>> = [];
   const queuedPolicyReads: Response[] = [];
@@ -30,6 +31,7 @@ const fixture = vi.hoisted(() => {
       policy = null;
       general = null;
       loseNextPolicyAcknowledgement = false;
+      replacementAfterLostAcknowledgement = null;
       values.clear();
       deferredPolicyReads.splice(0);
       queuedPolicyReads.splice(0);
@@ -42,8 +44,9 @@ const fixture = vi.hoisted(() => {
     setGeneral: (next: GeneralRow | null) => {
       general = next;
     },
-    loseNextPolicyWriteAcknowledgement: () => {
+    loseNextPolicyWriteAcknowledgement: (replacement?: string) => {
       loseNextPolicyAcknowledgement = true;
+      replacementAfterLostAcknowledgement = replacement ?? null;
     },
     policy: () => policy,
     general: () => general,
@@ -63,6 +66,14 @@ const fixture = vi.hoisted(() => {
         };
         if (loseNextPolicyAcknowledgement) {
           loseNextPolicyAcknowledgement = false;
+          if (replacementAfterLostAcknowledgement) {
+            policy = {
+              encrypted_data: replacementAfterLostAcknowledgement,
+              version: policy.version,
+              updated_at: policy.updated_at,
+            };
+            replacementAfterLostAcknowledgement = null;
+          }
           return response({ error: 'lost acknowledgement' }, 500);
         }
         return response({ version: policy.version });
@@ -370,6 +381,53 @@ describe('link preview policy mixed-version two-resource sync', () => {
       )
     ).toHaveLength(0);
     preferencesSyncService.stopWatching();
+  });
+
+  it('keeps a write pending when a lost acknowledgement reveals a different remote policy', async () => {
+    const otherCiphertext = await fixture.encode({
+      v: 1,
+      kind: 'link_preview_policy',
+      policy: allowExceptions,
+    });
+    fixture.loseNextPolicyWriteAcknowledgement(otherCiphertext);
+    linkPreviewPolicySyncService.queueExplicitPolicy(denyExceptions);
+
+    await vi.waitFor(() => expect(useLinkPreviewStore.getState().error).toMatch(/has not synced/i));
+
+    expect(policyPuts()).toHaveLength(1);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(await fixture.decrypt(fixture.policy()!.encrypted_data)).toEqual({
+      v: 1,
+      kind: 'link_preview_policy',
+      policy: allowExceptions,
+    });
+  });
+
+  it('drains a newer explicit edit after the in-flight write finishes', async () => {
+    let resolveRead!: (response: Response) => void;
+    fixture.deferNextPolicyRead(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRead = resolve;
+        })
+    );
+
+    useLinkPreviewStore.getState().applyExplicitPolicy(allowExceptions);
+    await vi.waitFor(() => expect(fixture.apiFetch).toHaveBeenCalledTimes(1));
+    useLinkPreviewStore.getState().applyExplicitPolicy(denyExceptions);
+    resolveRead(fixture.response({ link_preview_policy: null }));
+
+    await vi.waitFor(() => expect(policyPuts()).toHaveLength(2));
+    expect(
+      await fixture.decrypt(
+        JSON.parse(String((policyPuts()[1][1] as RequestInit).body)).encrypted_data
+      )
+    ).toEqual({
+      v: 1,
+      kind: 'link_preview_policy',
+      policy: denyExceptions,
+    });
+    expect(useLinkPreviewStore.getState().policy).toEqual(denyExceptions);
   });
 
   it('reconciles a lost acknowledgement without a duplicate retry write', async () => {

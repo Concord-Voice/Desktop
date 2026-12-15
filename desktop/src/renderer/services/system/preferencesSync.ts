@@ -254,21 +254,7 @@ class PreferencesSyncService {
       if (!isCurrent()) return READ_FAILED;
 
       if (sourceOnly) {
-        // A startup read failed and the user has edited local settings since.
-        // Protect any legacy policy without replaying stale appearance or layout.
-        const row = data.preferences;
-        const blob =
-          row === null
-            ? null
-            : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
-        if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
-        this.initialReadPending = false;
-        this.blockedPush = false;
-        this.legacySource = {
-          legacyLinkPreviewCandidate: blob?.linkPreviews,
-          expectedPreferencesVersion: row?.version,
-        };
-        return this.legacySource;
+        return await this.readLegacySource(data, guard, generation, isCurrent);
       }
       return await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
     } catch (err) {
@@ -276,11 +262,37 @@ class PreferencesSyncService {
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
       return READ_FAILED;
     } finally {
-      if (isCurrent() && this.initialReadPending && !this.authRetryTimer) {
-        this.retrySourceRead = true;
-        if (this.blockedPush && !sourceOnly) this.schedulePush(true);
-      }
+      if (isCurrent()) this.scheduleSourceRecovery(sourceOnly);
     }
+  }
+
+  private scheduleSourceRecovery(sourceOnly: boolean): void {
+    if (!this.initialReadPending || this.authRetryTimer) return;
+    this.retrySourceRead = true;
+    if (this.blockedPush && !sourceOnly) this.schedulePush(true);
+  }
+
+  private async readLegacySource(
+    data: PreferencesResponse,
+    guard: HydrationLifecycleGuard | undefined,
+    generation: number,
+    isCurrent: () => boolean
+  ): Promise<PreferencesHydrationResult> {
+    // A startup read failed and the user has edited local settings since.
+    // Protect any legacy policy without replaying stale appearance or layout.
+    const row = data.preferences;
+    const blob =
+      row === null
+        ? null
+        : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
+    if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
+    this.initialReadPending = false;
+    this.blockedPush = false;
+    this.legacySource = {
+      legacyLinkPreviewCandidate: blob?.linkPreviews,
+      expectedPreferencesVersion: row?.version,
+    };
+    return this.legacySource;
   }
 
   private async applyFetchedPreferencesResponse(
@@ -501,16 +513,25 @@ class PreferencesSyncService {
       this.blockedPush = true;
       return;
     }
+    await this.pushAfterPolicyMigration(guard, generation);
+  }
+
+  private async pushAfterPolicyMigration(
+    guard: HydrationLifecycleGuard | undefined,
+    generation: number
+  ): Promise<void> {
     if (this.legacySource.legacyLinkPreviewCandidate !== undefined) {
       const source = this.legacySource;
+      const isCurrentSource = () =>
+        this.isOperationCurrent(generation, guard) && this.legacySource === source;
       const { linkPreviewPolicySyncService } = await import('./linkPreviewPolicySync');
-      if (!this.isOperationCurrent(generation, guard) || this.legacySource !== source) return;
+      if (!isCurrentSource()) return;
       const ready = await linkPreviewPolicySyncService.canReplaceLegacy({
         guard,
         legacyCandidate: source.legacyLinkPreviewCandidate,
         expectedPreferencesVersion: source.expectedPreferencesVersion,
       });
-      if (!this.isOperationCurrent(generation, guard) || this.legacySource !== source) return;
+      if (!isCurrentSource()) return;
       if (!ready) {
         this.blockedPush = true;
         return;
@@ -518,7 +539,13 @@ class PreferencesSyncService {
       this.blockedPush = false;
       this.legacySource = NO_LEGACY_POLICY;
     }
+    await this.sendPreferences(guard, generation);
+  }
 
+  private async sendPreferences(
+    guard: HydrationLifecycleGuard | undefined,
+    generation: number
+  ): Promise<void> {
     const deps = this.requireDeps();
     const controller = new AbortController();
     const abortPush = (): void => controller.abort();

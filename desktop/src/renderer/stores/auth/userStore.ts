@@ -720,6 +720,14 @@ async function classifyPasswordChangeResponse(
     }
   }
 
+  return classifyRejectedPasswordChange(response, finalAttempt, isCurrent);
+}
+
+async function classifyRejectedPasswordChange(
+  response: Response,
+  finalAttempt: boolean,
+  isCurrent: () => boolean
+): Promise<PasswordResponseClassification> {
   // Non-2xx (non-401): parse for the 409 conflict codes / error message. A parse
   // failure here is a non-commit error, NOT promoted to a committed outcome (#2422).
   const raw: unknown = await response.json();
