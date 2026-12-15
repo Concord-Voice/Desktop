@@ -6,7 +6,13 @@ const MASKED_DESTINATION = '+******1234';
 const ENROLLMENT_ID = '00000000-0000-4000-8000-000000000390';
 
 type FixtureMode =
-  'withdraw' | 'accepted' | 'rate-limited' | 'partial-outage' | 'login-single' | 'login-mixed';
+  | 'legacy-sms'
+  | 'withdraw'
+  | 'accepted'
+  | 'rate-limited'
+  | 'partial-outage'
+  | 'login-single'
+  | 'login-mixed';
 
 function operation(route: 'text' | 'whatsapp', retryInMs = 80) {
   const now = Date.now();
@@ -65,7 +71,10 @@ async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> 
       });
     }
     if (path === '/api/v1/mfa/status')
-      return fulfillJson(route, 200, { methods: enrolled ? ['totp', 'email', 'sms'] : ['totp'] });
+      return fulfillJson(route, 200, {
+        methods:
+          mode === 'legacy-sms' ? ['totp', 'sms'] : enrolled ? ['totp', 'email', 'sms'] : ['totp'],
+      });
     if (path === '/api/v1/mfa/email-sms/disable' && request.method() === 'POST') {
       enrolled = false;
       return fulfillJson(route, 200, {});
@@ -257,6 +266,13 @@ test.describe('phone MFA settings (#390)', () => {
       }, theme);
       await expect(page.getByRole('heading', { name: 'Set up phone verification' })).toBeVisible();
     }
+  });
+
+  test('offers legacy SMS removal on a capable server with no verified phone', async ({ page }) => {
+    await openNormalSecuritySettings(page, 'legacy-sms');
+    await expect(page.getByRole('button', { name: 'Set up phone verification' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Disable SMS' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove phone verification' })).toHaveCount(0);
   });
 
   test('combined withdrawal refreshes the phone card while the authenticator stays active', async ({

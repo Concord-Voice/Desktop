@@ -1593,6 +1593,16 @@ describe('MFATierSelector', () => {
       ).toBeInTheDocument();
     });
 
+    it('distinguishes an old SMS marker from a verified phone on the same capable server', () => {
+      const props = { ...defaultProps, activeMethods: ['totp', 'sms'], phoneMfaSetup: phone };
+      const { rerender } = render(<MFATierSelector {...props} />);
+      expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
+      expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
+      rerender(<MFATierSelector {...props} phoneEnrolled />);
+      expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+    });
+
     it('uses email-only removal copy when modern controls exist without an active phone', () => {
       render(
         <MFATierSelector

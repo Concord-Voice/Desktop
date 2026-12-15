@@ -34,6 +34,7 @@ export interface PhoneMfaSetupProps {
   capability: PhoneMfaCapability;
   hasStandardFactor: boolean;
   onChanged: () => void;
+  onEnrollmentStatus?: (enabled: boolean | null) => void;
 }
 
 function stableError(error: unknown, fallback: string): string {
@@ -64,6 +65,7 @@ function codeIsComplete(code: string): boolean {
 const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   capability,
   hasStandardFactor,
+  onEnrollmentStatus,
   onChanged,
 }) => {
   const [stage, setStage] = useState<Stage>('status');
@@ -108,12 +110,14 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
     const generation = ++generationRef.current;
     const context = captureApiRequestContext();
     setStatus(null);
+    onEnrollmentStatus?.(null);
     setStatusLoading(true);
     setError('');
     try {
       const next = await getPhoneMfaStatus(context);
       if (generation !== generationRef.current || !apiRequestContextIsCurrent(context)) return;
       setStatus(next);
+      onEnrollmentStatus?.(next.enabled);
     } catch (caught) {
       if (
         isAbortError(caught) ||
@@ -125,15 +129,16 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
     } finally {
       if (generation === generationRef.current) setStatusLoading(false);
     }
-  }, []);
+  }, [onEnrollmentStatus]);
 
   useEffect(() => {
     if (!hasStandardFactor) return undefined;
     void loadStatus();
     return () => {
       generationRef.current += 1;
+      onEnrollmentStatus?.(null);
     };
-  }, [hasStandardFactor, loadStatus]);
+  }, [hasStandardFactor, loadStatus, onEnrollmentStatus]);
 
   useEffect(() => {
     if (stage === 'verify') phoneCodeRef.current?.focus();

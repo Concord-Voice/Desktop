@@ -629,6 +629,7 @@ const SecuritySection: React.FC = () => {
   const logout = useUserStore((s) => s.logout);
   const navigate = useNavigate();
   const phoneMfaCapability = usePhoneMfa();
+  const [phoneEnrolled, setPhoneEnrolled] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -1082,10 +1083,12 @@ const SecuritySection: React.FC = () => {
           onSetBackupEmail={handleSetBackupEmail}
           onToggleRecoveryHardened={handleToggleRecoveryHardened}
           onToggleRecoveryOnly={handleToggleRecoveryOnly}
+          phoneEnrolled={phoneEnrolled}
           phoneMfaSetup={
             phoneMfaCapability ? (
               <PhoneMfaSetup
                 capability={phoneMfaCapability}
+                onEnrollmentStatus={setPhoneEnrolled}
                 hasStandardFactor={mfaMethods.includes('totp') || mfaMethods.includes('webauthn')}
                 onChanged={() => void fetchMFAStatus()}
               />

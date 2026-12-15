@@ -599,6 +599,8 @@ interface MFATierSelectorProps extends ActionHandlers {
   onSetupEmailSms?: () => void;
   /** Capability-gated phone controls owned by SecuritySection. */
   phoneMfaSetup?: React.ReactNode;
+  /** An SMS method can be a legacy marker even on a phone-capable server. */
+  phoneEnrolled?: boolean | null;
 }
 
 const MFATierSelector: React.FC<MFATierSelectorProps> = ({
@@ -611,6 +613,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   onSetupWebAuthn,
   onSetupEmailSms,
   phoneMfaSetup,
+  phoneEnrolled,
   onToggleRecoveryOnly,
   onToggleRecoveryHardened,
   onResetTOTP,
@@ -821,8 +824,11 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           hasPlatformKeys
         );
         const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
-        const disableTarget = disableTargetFor(isPhoneTier, hasEmail, hasSms);
-        const canDisableEmailSms = hasEmail || (!isPhoneTier && hasSms);
+        // Keep legacy removal available only after a successful status read
+        // has ruled out a modern phone, or on servers without phone controls.
+        const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
+        const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
+        const canDisableEmailSms = hasEmail || legacySms;
         const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
         const recoveryMethods = tier.recoveryOnlyEligible
           ? activeMethods.filter(
