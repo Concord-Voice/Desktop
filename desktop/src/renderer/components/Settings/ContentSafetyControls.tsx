@@ -125,6 +125,8 @@ const ContentSafetyControls = () => {
       active = false;
       contextEpochRef.current += 1;
       unsubscribeServer();
+      // Clears a result the old mode's work set between the render-time reset and here.
+      resetIdUi();
     };
   }, [invalidateIdContext, privacyLoaded, privacySettings.sharePersonalizationWithGifProvider]);
 
