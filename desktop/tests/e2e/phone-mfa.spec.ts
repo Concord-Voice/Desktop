@@ -5,7 +5,8 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 const MASKED_DESTINATION = '+******1234';
 const ENROLLMENT_ID = '00000000-0000-4000-8000-000000000390';
 
-type FixtureMode = 'accepted' | 'rate-limited' | 'partial-outage' | 'login-single' | 'login-mixed';
+type FixtureMode =
+  'withdraw' | 'accepted' | 'rate-limited' | 'partial-outage' | 'login-single' | 'login-mixed';
 
 function operation(route: 'text' | 'whatsapp', retryInMs = 80) {
   const now = Date.now();
@@ -34,6 +35,7 @@ async function fulfillJson(
 }
 
 async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> {
+  let enrolled = mode === 'withdraw';
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -62,15 +64,20 @@ async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> 
         features: {},
       });
     }
-    if (path === '/api/v1/mfa/status') return fulfillJson(route, 200, { methods: ['totp'] });
+    if (path === '/api/v1/mfa/status')
+      return fulfillJson(route, 200, { methods: enrolled ? ['totp', 'email', 'sms'] : ['totp'] });
+    if (path === '/api/v1/mfa/email-sms/disable' && request.method() === 'POST') {
+      enrolled = false;
+      return fulfillJson(route, 200, {});
+    }
     if (path === '/api/v1/users/me/sso-identities')
       return fulfillJson(route, 200, { identities: [] });
     if (path === '/api/v1/mfa/webauthn/credentials')
       return fulfillJson(route, 200, { credentials: [] });
     if (path === '/api/v1/mfa/phone' && request.method() === 'GET') {
       return fulfillJson(route, 200, {
-        enabled: false,
-        masked_destination: '',
+        enabled: enrolled,
+        masked_destination: enrolled ? MASKED_DESTINATION : '',
         routes: ['whatsapp', 'text'],
         consent_version: '2026-12-14',
         withdrawal_available: true,
@@ -250,6 +257,27 @@ test.describe('phone MFA settings (#390)', () => {
       }, theme);
       await expect(page.getByRole('heading', { name: 'Set up phone verification' })).toBeVisible();
     }
+  });
+
+  test('combined withdrawal refreshes the phone card while the authenticator stays active', async ({
+    page,
+  }) => {
+    await openNormalSecuritySettings(page, 'withdraw');
+    await expect(page.getByRole('button', { name: 'Change phone number' })).toBeVisible();
+    await page.getByRole('button', { name: 'Disable email and phone' }).click();
+    const dialog = page.getByRole('dialog').filter({ hasText: 'also withdraws consent' }).last();
+    await dialog
+      .getByRole('textbox', { name: 'Password', exact: true })
+      .fill('synthetic-password', { timeout: 5000 });
+    const refresh = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/v1/mfa/phone' && r.request().method() === 'GET',
+      { timeout: 5000 }
+    );
+    await dialog.getByRole('button', { name: 'Disable email and phone' }).click();
+    expect((await refresh).ok()).toBe(true);
+    await expect(page.getByRole('button', { name: 'Set up phone verification' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Change phone number' })).toHaveCount(0);
+    await expect(page.getByText(MASKED_DESTINATION)).toHaveCount(0);
   });
 
   test('requires explicit Send code, focuses paired proof, and preserves a 429 retry cooldown', async ({

@@ -25,6 +25,7 @@ import {
   challengeIssuerFor,
   recordChallengeIssuer,
 } from '@/renderer/services/system/challengeIssuer';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { _resetRefreshState, refreshAccessToken } from '@/renderer/services/system/apiClient';
 import type { RefreshResult } from '@/main/ipcContract';
@@ -190,6 +191,50 @@ function recordLogouts(): LogoutRecord[] {
 }
 
 describe('MFAChallengeModal requests the sign-in email code', () => {
+  it('holds a mixed email default until the user chooses, even with delayed capability', async () => {
+    const sends = recordSends();
+    useClientConfigStore.getState().setServerCapabilities(null);
+    renderModal();
+    const token = 'delayed-sso';
+    recordChallengeIssuer(token, captureRuntimeServerSelection());
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          token,
+          ['email', 'sms'],
+          'sso_login',
+          [],
+          { provider: 'google', credentialOwner: 5 },
+          null,
+          'email',
+          { masked_destination: '+******1234', routes: ['text'] }
+        );
+    });
+    await settle();
+    expect(sends).toHaveLength(0);
+    act(() =>
+      useClientConfigStore.getState().setServerCapabilities({
+        auth: {
+          oauthProviders: [],
+          phoneMfa: {
+            enabled: true,
+            routes: ['text'],
+            consentVersion: 'v1',
+            consentRetentionDays: 30,
+            termsUrl: 'https://operator.example/terms',
+            privacyUrl: 'https://operator.example/privacy',
+            recoverySupported: true,
+          },
+        },
+        features: {},
+      })
+    );
+    expect(screen.getByRole('button', { name: /Phone Code/ })).toBeInTheDocument();
+    await settle();
+    expect(sends).toHaveLength(0);
+  });
+
   it.each(['suspicious_refresh', 'sso_login'] as const)(
     'sends once, with the token only in the JSON body, when email is the default (%s)',
     async (purpose) => {

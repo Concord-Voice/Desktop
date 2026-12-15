@@ -230,13 +230,19 @@ const MFAChallengeModal: React.FC = () => {
     () => getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible),
     [methods, recoveryOnlyMethods, phoneEligible]
   );
-  // Mixed delivery options require an explicit choice. Prefer an available
-  // authenticator or security key over the server's previous email default.
-  const mixed = available.includes('phone') && available.includes('email-sms');
+  // Base the initial choice on the issued offer. A pending capability
+  // lookup must never turn a mixed challenge into an automatic email send.
+  // Only the live intersection above can enable the actual phone controls.
+  const mixed =
+    phoneChallengePurpose &&
+    phoneMfa &&
+    methods.includes('sms') &&
+    !recoveryOnlyMethods.includes('sms') &&
+    available.includes('email-sms');
   const initialMode = mixed
-    ? available[0] === 'phone'
-      ? 'method-select'
-      : available[0]
+    ? available[0] === 'totp' || available[0] === 'webauthn'
+      ? available[0]
+      : 'method-select'
     : defaultMethod;
   const [chosenMode, setChosenMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
   const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
@@ -611,10 +617,14 @@ const MFAChallengeModal: React.FC = () => {
             phoneEligible={phoneEligible}
             currentMethod={defaultMethod}
             onSelect={handleMethodSelect}
-            onCancel={() => {
-              setChosenMode(defaultMethod);
-              setError('');
-            }}
+            onCancel={
+              mixed
+                ? undefined
+                : () => {
+                    setChosenMode(defaultMethod);
+                    setError('');
+                  }
+            }
           />
         )}
 

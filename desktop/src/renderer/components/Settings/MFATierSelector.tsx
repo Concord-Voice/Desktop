@@ -111,6 +111,8 @@ const tiers: MFATier[] = [
   },
 ];
 
+type DisableTarget = 'both' | 'email' | 'sms';
+
 type ActionType =
   | 'reset-totp'
   | 'revoke-webauthn'
@@ -121,7 +123,8 @@ type ActionType =
 
 interface ActionModalState {
   type: ActionType;
-  includesPhone?: boolean;
+  /** The actual active methods the destructive route will remove. */
+  disableTarget?: DisableTarget;
   credentialId?: string;
   credentialName?: string;
   toggleMethod?: string;
@@ -147,9 +150,16 @@ function getActionTitle(modal: ActionModalState | null): string {
     case 'toggle-hardened':
       return modal.toggleValue ? 'Enable Hardened Mode' : 'Disable Hardened Mode';
     case 'disable-emailsms':
-      return modal.includesPhone
-        ? 'Disable email and phone verification'
-        : 'Disable Email/SMS verification';
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'Disable email and phone verification';
+        case 'email':
+          return 'Disable email verification';
+        case 'sms':
+          return 'Disable SMS verification';
+        default:
+          return 'Disable Email/SMS verification';
+      }
     case 'set-backup-email':
       return modal.pendingBackupEmail ? 'Save backup email' : 'Remove backup email';
   }
@@ -178,9 +188,16 @@ function getActionDesc(modal: ActionModalState | null): string {
         ? 'Recovery will require BOTH email and SMS codes simultaneously.'
         : 'Recovery will accept either an email code or an SMS code individually.';
     case 'disable-emailsms':
-      return modal.includesPhone
-        ? 'This disables email codes. If you have an enrolled phone, this also withdraws consent for phone verification and removes the phone from your account.'
-        : "You'll no longer be able to use email or text codes to sign in.";
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'This disables email codes. If you have an enrolled phone, this also withdraws consent for phone verification and removes the phone from your account.';
+        case 'email':
+          return 'This removes email verification.';
+        case 'sms':
+          return 'This removes SMS verification from your account.';
+        default:
+          return "You'll no longer be able to use email or text codes to sign in.";
+      }
     case 'set-backup-email':
       return '';
   }
@@ -192,7 +209,16 @@ function getActionConfirmLabel(modal: ActionModalState | null): string {
   if (!modal) return 'Confirm';
   switch (modal.type) {
     case 'disable-emailsms':
-      return modal.includesPhone ? 'Disable email and phone' : 'Disable Email/SMS';
+      switch (modal.disableTarget) {
+        case 'both':
+          return 'Disable email and phone';
+        case 'email':
+          return 'Disable email';
+        case 'sms':
+          return 'Disable SMS';
+        default:
+          return 'Disable Email/SMS';
+      }
     case 'set-backup-email':
       return modal.pendingBackupEmail ? 'Save backup email' : 'Remove backup email';
     default:
@@ -538,6 +564,30 @@ function getTierCredentials(
   );
 }
 
+function disableTargetFor(
+  hasModernPhoneControls: boolean,
+  hasEmail: boolean,
+  hasSms: boolean
+): DisableTarget | undefined {
+  if (hasModernPhoneControls && hasEmail && hasSms) return 'both';
+  if (hasModernPhoneControls && hasEmail) return 'email';
+  if (!hasModernPhoneControls && hasSms && !hasEmail) return 'sms';
+  return undefined;
+}
+
+function disableButtonLabel(target: DisableTarget | undefined): string {
+  switch (target) {
+    case 'both':
+      return 'Disable email and phone';
+    case 'email':
+      return 'Disable email';
+    case 'sms':
+      return 'Disable SMS';
+    default:
+      return 'Disable';
+  }
+}
+
 interface MFATierSelectorProps extends ActionHandlers {
   activeMethods: string[];
   recoveryOnlyMethods?: string[];
@@ -771,6 +821,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           hasPlatformKeys
         );
         const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
+        const disableTarget = disableTargetFor(isPhoneTier, hasEmail, hasSms);
+        const canDisableEmailSms = hasEmail || (!isPhoneTier && hasSms);
         const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
         const recoveryMethods = tier.recoveryOnlyEligible
           ? activeMethods.filter(
@@ -903,23 +955,22 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               </div>
             )}
 
-            {/* Email/SMS Disable button */}
-            {tier.level === 'last-resort' && isActive && hasEmail && onDisableEmailSms && (
-              <div className="mfa-tier-actions">
-                <button
-                  type="button"
-                  className="btn btn-uniform btn-danger"
-                  onClick={() =>
-                    setActionModal({
-                      type: 'disable-emailsms',
-                      includesPhone: hasSms || isPhoneTier,
-                    })
-                  }
-                >
-                  {hasSms || isPhoneTier ? 'Disable email and phone' : 'Disable'}
-                </button>
-              </div>
-            )}
+            {/* The legacy route still owns legacy SMS. Modern phone removal is
+                dedicated; only an active phone makes this a combined action. */}
+            {tier.level === 'last-resort' &&
+              isActive &&
+              onDisableEmailSms &&
+              canDisableEmailSms && (
+                <div className="mfa-tier-actions">
+                  <button
+                    type="button"
+                    className="btn btn-uniform btn-danger"
+                    onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget })}
+                  >
+                    {disableButtonLabel(disableTarget)}
+                  </button>
+                </div>
+              )}
 
             {tier.level === 'last-resort' && phoneMfaSetup}
 

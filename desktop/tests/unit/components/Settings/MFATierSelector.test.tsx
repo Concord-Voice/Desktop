@@ -1584,6 +1584,30 @@ describe('MFATierSelector', () => {
         screen.queryByRole('button', { name: 'Disable email and phone' })
       ).not.toBeInTheDocument();
     });
+    it('keeps legacy SMS-only removal available without modern phone controls', () => {
+      render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'sms']} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable SMS' }));
+      expect(screen.getByRole('dialog', { name: 'Disable SMS verification' })).toBeInTheDocument();
+      expect(
+        screen.getByText('This removes SMS verification from your account.')
+      ).toBeInTheDocument();
+    });
+
+    it('uses email-only removal copy when modern controls exist without an active phone', () => {
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'email']}
+          phoneMfaSetup={phone}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Disable email' }));
+      expect(
+        screen.getByRole('dialog', { name: 'Disable email verification' })
+      ).toBeInTheDocument();
+      expect(screen.getByText('This removes email verification.')).toBeInTheDocument();
+    });
+
     it('explains combined email and phone removal before submitting it', () => {
       render(
         <MFATierSelector

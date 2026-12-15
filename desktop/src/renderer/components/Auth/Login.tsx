@@ -1339,19 +1339,10 @@ const Login: React.FC<LoginProps> = ({
     [mfaMethods, mfaRecoveryOnly, phoneEligible]
   );
 
-  // A valid server offer can be tentatively held until the local capability
-  // gate has loaded. Derive the visible mode rather than synchronously changing
-  // state in an Effect: a sole email factor keeps its established automatic
-  // delivery behavior, while SMS-only becomes unavailable when the offer is
-  // rejected. A capability loss also ejects an active phone panel immediately.
+  // A mixed challenge must stay on the picker while capability loading
+  // temporarily leaves only email. Entering the email panel sends a code.
   const activeMfaMode =
-    mfaMode === 'method-select'
-      ? available.length === 1
-        ? defaultMethod
-        : mfaMode
-      : available.includes(mfaMode)
-        ? mfaMode
-        : 'method-select';
+    mfaMode !== 'method-select' && available.includes(mfaMode) ? mfaMode : 'method-select';
 
   // The email code goes to the server that issued the challenge, as verify
   // does. The selection is null whenever the two-factor step is not open. A
@@ -1467,10 +1458,14 @@ const Login: React.FC<LoginProps> = ({
                   setMfaMode(method);
                   setMfaError('');
                 }}
-                onCancel={() => {
-                  setMfaMode(defaultMethod);
-                  setMfaError('');
-                }}
+                onCancel={
+                  defaultMethod === 'email-sms' && mfaPhoneOffer
+                    ? undefined
+                    : () => {
+                        setMfaMode(defaultMethod);
+                        setMfaError('');
+                      }
+                }
               />
             )}
 

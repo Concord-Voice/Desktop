@@ -242,6 +242,26 @@ describe('Login two-factor step requests the sign-in email code', () => {
     });
   }
 
+  it('does not auto-send email while a mixed challenge waits for capabilities', async () => {
+    useClientConfigStore.getState().setServerCapabilities(null);
+    serveChallenges([
+      {
+        token: 'delayed-mixed',
+        methods: ['email', 'sms'],
+        phone_mfa: { masked_destination: '+******1234', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    renderLogin();
+    await signIn(userEvent.setup());
+    await settle();
+    expect(sends).toHaveLength(0);
+    act(() => enableText());
+    expect(screen.getByRole('button', { name: /Phone Code/ })).toBeInTheDocument();
+    await settle();
+    expect(sends).toHaveLength(0);
+  });
+
   it('requires a deliberate choice for mixed email and phone before sending email', async () => {
     enableText();
     serveChallenges([
