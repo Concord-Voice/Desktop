@@ -78,6 +78,7 @@ import {
   PreferencesUpdatedSchema,
   SavedGifsUpdatedSchema,
   FriendOrganizationUpdatedSchema,
+  LinkPreviewPolicyUpdatedSchema,
   // System + envelope (5)
   SubscribedSchema,
   ErrorSchema,
@@ -1083,6 +1084,21 @@ describe('ws-events schemas — happy path (one per event)', () => {
       data: { version: 1 },
     });
     expect(result.success).toBe(true);
+  });
+
+  it('LinkPreviewPolicyUpdatedSchema accepts only the version notification and rejects invalid versions', () => {
+    const notification = { type: 'link_preview_policy_updated', data: { version: 4 } };
+    expect(LinkPreviewPolicyUpdatedSchema.safeParse(notification).success).toBe(true);
+    expect(WebSocketEventSchema.safeParse(notification).success).toBe(true);
+
+    for (const data of [{ version: -1 }, {}]) {
+      expect(
+        LinkPreviewPolicyUpdatedSchema.safeParse({
+          type: 'link_preview_policy_updated',
+          data,
+        }).success
+      ).toBe(false);
+    }
   });
 
   // ──────────── System + envelope (5) ──────────────────────────────────
@@ -2696,10 +2712,10 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 86 members', () => {
+  it('WebSocketEventSchema has exactly 87 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(86);
+    expect(WebSocketEventSchema.options).toHaveLength(87);
   });
 });
 

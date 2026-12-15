@@ -227,6 +227,7 @@ describe('useWebSocket', () => {
       expect(registeredHandlers.has('key_needed')).toBe(true);
       expect(registeredHandlers.has('key_delivered')).toBe(true);
       expect(registeredHandlers.has('preferences_updated')).toBe(true);
+      expect(registeredHandlers.has('link_preview_policy_updated')).toBe(true);
       expect(registeredHandlers.has('presence_snapshot')).toBe(true);
       expect(registeredHandlers.has('presence')).toBe(true);
       expect(registeredHandlers.has('server_online_counts')).toBe(true);

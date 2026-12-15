@@ -127,6 +127,25 @@ describe('clientConfigStore', () => {
     expect(state.configRequestRevision).toBe(requestRevision);
     expect(state.acceptedConfigRevision).toBe(0);
   });
+
+  it('preserves the dedicated link-preview policy-sync capability without inferring support', () => {
+    const supported = ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: [] },
+      features: { linkPreviewPolicySync: true },
+    });
+    const unsupported = ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: [] },
+      features: { linkPreviewPolicySync: false },
+    });
+    const absent = ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: [] },
+      features: {},
+    });
+
+    expect(supported.features.linkPreviewPolicySync).toBe(true);
+    expect(unsupported.features.linkPreviewPolicySync).toBe(false);
+    expect(absent.features.linkPreviewPolicySync).toBeUndefined();
+  });
 });
 
 // #3459: the capability behind the "Include pinned messages" option. It is a UX gate, so the

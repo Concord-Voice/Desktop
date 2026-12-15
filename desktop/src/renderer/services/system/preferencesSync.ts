@@ -11,7 +11,6 @@
 
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
-import type { LinkPreviewPolicy } from '../../../shared/linkPreview';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
@@ -53,21 +52,32 @@ export interface PreferencesSyncDeps {
   getLayout: () => LayoutPersistedState;
   setLayout: (patch: Partial<LayoutPersistedState>) => void;
   applySidebarPreferences: (profiles: SidebarProfiles, decoupled: boolean) => void;
-  getLinkPreviewPolicy?: () => LinkPreviewPolicy;
-  setLinkPreviewPolicy?: (raw: unknown) => void;
-  onRemoteLinkPreviewsAbsent?: () => void | Promise<void>;
 }
 
 interface PreferencesBlob {
   v: 1;
   settings: AppearanceSettings;
   layout: LayoutPersistedState;
-  linkPreviews?: LinkPreviewPolicy;
+  // Read-only one-time migration source. New policy writes never enter this blob.
+  linkPreviews?: unknown;
 }
 
 interface PreferencesResponse {
   preferences: { encrypted_data: string; version: number } | null;
 }
+
+export interface PreferencesHydrationResult {
+  readonly readFailed?: true;
+  readonly legacyLinkPreviewCandidate: unknown;
+  readonly expectedPreferencesVersion: number | undefined;
+}
+
+const NO_LEGACY_POLICY: PreferencesHydrationResult = {
+  legacyLinkPreviewCandidate: undefined,
+  expectedPreferencesVersion: undefined,
+};
+
+const READ_FAILED = { ...NO_LEGACY_POLICY, readFailed: true } as const;
 
 function projectLegacyMode(dock: SidebarDockPreference): LegacyPanelMode {
   if (!dock.pinned) return 'hidden';
@@ -131,9 +141,6 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
 function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
   applyRemoteAppearance(blob.settings, deps);
   applyRemoteLayout(blob.layout, deps);
-  if (blob.linkPreviews !== undefined) {
-    deps.setLinkPreviewPolicy?.(blob.linkPreviews);
-  }
 }
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
@@ -182,6 +189,12 @@ class PreferencesSyncService {
   private isApplyingRemote = false;
   private deps: PreferencesSyncDeps | null = null;
   private watchGeneration = 0;
+  // A whole-document PUT must not discard an unread or unmigrated legacy policy.
+  private initialReadPending = false;
+  private blockedPush = false;
+  private retrySourceRead = false;
+  private legacyCandidate: unknown;
+  private readSequence = 0;
   private readonly activePushControllers = new Set<AbortController>();
 
   init(deps: PreferencesSyncDeps): void {
@@ -202,10 +215,17 @@ class PreferencesSyncService {
    * Fetch preferences from server, decrypt, and apply to local stores.
    * If the server has no preferences yet, pushes current local state as initial sync.
    */
-  async fetchAndApply(guard?: HydrationLifecycleGuard, attempt = 0): Promise<void> {
+  async fetchAndApply(
+    guard?: HydrationLifecycleGuard,
+    attempt = 0,
+    sourceOnly = false
+  ): Promise<PreferencesHydrationResult> {
     const generation = this.watchGeneration;
-    const isCurrent = (): boolean => this.isOperationCurrent(generation, guard);
-    if (!e2eeService.isInitialized || !isCurrent()) return;
+    const sequence = ++this.readSequence;
+    this.retrySourceRead = false;
+    const isCurrent = (): boolean =>
+      sequence === this.readSequence && this.isOperationCurrent(generation, guard);
+    if (!e2eeService.isInitialized || !isCurrent()) return READ_FAILED;
 
     // A fresh fetch supersedes any pending bounded auth-retry — clear it so a
     // stale retry can't fire after a newer trigger (e.g. a cross-device
@@ -224,19 +244,42 @@ class PreferencesSyncService {
         guard ? { signal: guard.signal } : undefined,
         { authoritative: false }
       );
-      if (!isCurrent()) return;
+      if (!isCurrent()) return READ_FAILED;
       if (!res.ok) {
-        this.handleFetchFailure(res.status, attempt, guard, generation);
-        return;
+        if (!sourceOnly) this.handleFetchFailure(res.status, attempt, guard, generation);
+        return READ_FAILED;
       }
 
       const data = (await res.json()) as PreferencesResponse;
-      if (!isCurrent()) return;
+      if (!isCurrent()) return READ_FAILED;
 
-      await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
+      if (sourceOnly) {
+        // A startup read failed and the user has edited local settings since.
+        // Protect any legacy policy without replaying stale appearance or layout.
+        const row = data.preferences;
+        const blob =
+          row === null
+            ? null
+            : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
+        if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
+        this.legacyCandidate = blob?.linkPreviews;
+        this.initialReadPending = false;
+        this.blockedPush = false;
+        return {
+          legacyLinkPreviewCandidate: blob?.linkPreviews,
+          expectedPreferencesVersion: row?.version,
+        };
+      }
+      return await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
     } catch (err) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return READ_FAILED;
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
+      return READ_FAILED;
+    } finally {
+      if (isCurrent() && this.initialReadPending && !this.authRetryTimer) {
+        this.retrySourceRead = true;
+        if (this.blockedPush && !sourceOnly) this.schedulePush(true);
+      }
     }
   }
 
@@ -246,13 +289,15 @@ class PreferencesSyncService {
     guard: HydrationLifecycleGuard | undefined,
     generation: number,
     isCurrent: () => boolean
-  ): Promise<void> {
-    if (!data.preferences) {
-      await deps.onRemoteLinkPreviewsAbsent?.();
-      if (!isCurrent()) return;
+  ): Promise<PreferencesHydrationResult> {
+    if (data.preferences === null) {
+      if (!isCurrent()) return READ_FAILED;
+      this.initialReadPending = false;
+      this.blockedPush = false;
+      this.legacyCandidate = undefined;
       console.debug('[PrefsSync] No server preferences, pushing local state');
       await this.pushPreferences(guard, generation);
-      return;
+      return NO_LEGACY_POLICY;
     }
 
     const blob = await this.decryptRemotePreferences(
@@ -262,9 +307,9 @@ class PreferencesSyncService {
     );
     if (blob?.v !== 1) {
       if (blob !== null) console.warn('[PrefsSync] Unknown preferences version:', blob.v);
-      return;
+      return READ_FAILED;
     }
-    if (!isCurrent()) return;
+    if (!isCurrent()) return READ_FAILED;
 
     this.isApplyingRemote = true;
     try {
@@ -275,12 +320,17 @@ class PreferencesSyncService {
       }, 0);
     }
 
-    if (blob.linkPreviews === undefined) {
-      await deps.onRemoteLinkPreviewsAbsent?.();
-      if (!isCurrent()) return;
+    this.initialReadPending = false;
+    this.legacyCandidate = blob.linkPreviews;
+    if (this.blockedPush) {
+      this.blockedPush = false;
+      this.schedulePush(true);
     }
-
     console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
+    return {
+      legacyLinkPreviewCandidate: blob.linkPreviews,
+      expectedPreferencesVersion: data.preferences.version,
+    };
   }
 
   private handleFetchFailure(
@@ -324,15 +374,28 @@ class PreferencesSyncService {
     this.authRetryTimer = setTimeout(() => {
       this.authRetryTimer = null;
       if (!this.isOperationCurrent(generation, guard)) return;
-      void this.fetchAndApply(guard, nextAttempt);
+      void this.fetchAndApply(guard, nextAttempt)
+        .then(async (result) => {
+          if (!result.legacyLinkPreviewCandidate || !this.isOperationCurrent(generation, guard))
+            return;
+          const { linkPreviewPolicySyncService } = await import('./linkPreviewPolicySync');
+          if (!this.isOperationCurrent(generation, guard)) return;
+          await linkPreviewPolicySyncService.hydrate({
+            guard,
+            legacyCandidate: result.legacyLinkPreviewCandidate,
+            expectedPreferencesVersion: result.expectedPreferencesVersion,
+          });
+        })
+        .catch(() => console.warn('[PrefsSync] Unable to retry policy migration'));
     }, PreferencesSyncService.AUTH_RETRY_DELAY_MS);
   }
 
   /**
    * Start watching local stores for changes and schedule debounced pushes.
    */
-  startWatching(): void {
+  startWatching(initialReadPending = false): void {
     this.stopWatching();
+    this.initialReadPending = initialReadPending;
 
     this.requireDeps(); // throws if init() was not called
 
@@ -385,37 +448,6 @@ class PreferencesSyncService {
       .catch(() => {
         /* module already loaded — should not fail */
       });
-
-    import('../../stores/ui/linkPreviewStore')
-      .then(({ useLinkPreviewStore }) => {
-        if (gen !== this.watchGeneration) return;
-        const unsubLinkPreview = useLinkPreviewStore.subscribe(
-          (state) => state.policy,
-          () => this.schedulePush(),
-          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
-        );
-        this.unsubscribers.push(unsubLinkPreview);
-      })
-      .catch(() => {
-        /* module already loaded — should not fail */
-      });
-  }
-
-  /**
-   * Immediately flush any pending or newly-mutated preferences push
-   * (used by explicit link-preview policy/domain edits).
-   */
-  flushPush(): void {
-    if (this.isApplyingRemote || this.deps === null) return;
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-    for (const controller of this.activePushControllers) {
-      controller.abort();
-    }
-    this.activePushControllers.clear();
-    void this.pushPreferences();
   }
 
   /**
@@ -423,6 +455,11 @@ class PreferencesSyncService {
    */
   stopWatching(): void {
     this.watchGeneration++;
+    this.readSequence++;
+    this.retrySourceRead = false;
+    this.initialReadPending = false;
+    this.blockedPush = false;
+    this.legacyCandidate = undefined;
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -449,6 +486,23 @@ class PreferencesSyncService {
     generation = this.watchGeneration
   ): Promise<void> {
     if (!e2eeService.isInitialized || !this.isOperationCurrent(generation, guard)) return;
+
+    if (this.initialReadPending && this.retrySourceRead) {
+      const source = await this.fetchAndApply(guard, 0, true);
+      if (source.readFailed || !this.isOperationCurrent(generation, guard)) return;
+    }
+    if (this.initialReadPending) {
+      this.blockedPush = true;
+      return;
+    }
+    if (this.legacyCandidate !== undefined) {
+      const candidate = this.legacyCandidate;
+      const { linkPreviewPolicySyncService } = await import('./linkPreviewPolicySync');
+      if (!this.isOperationCurrent(generation, guard) || this.legacyCandidate !== candidate) return;
+      if (!(await linkPreviewPolicySyncService.canReplaceLegacy(candidate))) return;
+      if (!this.isOperationCurrent(generation, guard) || this.legacyCandidate !== candidate) return;
+      this.legacyCandidate = undefined;
+    }
 
     const deps = this.requireDeps();
     const controller = new AbortController();
@@ -513,7 +567,6 @@ class PreferencesSyncService {
           serverFolders: layout.serverFolders,
           serverOrder: layout.serverOrder,
         },
-        ...(deps.getLinkPreviewPolicy ? { linkPreviews: deps.getLinkPreviewPolicy() } : {}),
       };
 
       const encrypted = await e2eeService.encryptPreferences(blob);
@@ -547,8 +600,8 @@ class PreferencesSyncService {
     }
   }
 
-  private schedulePush(): void {
-    if (this.isApplyingRemote) return;
+  private schedulePush(deferred = false): void {
+    if (this.isApplyingRemote && !deferred) return;
 
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);

@@ -76,6 +76,27 @@ vi.mock('@/renderer/services/e2ee/e2eeBlobTransport', () => ({
   pushEncryptedBlob: (...args: unknown[]) => mockPushEncryptedBlob(...args),
 }));
 
+// Password rotation must refresh this capability rather than trust a stale
+// discovery result. Default to a confirmed older server for the pre-policy tests.
+const mockRefreshServerCapabilities = vi.fn();
+vi.mock('@/renderer/services/system/clientConfigService', () => ({
+  clientConfigService: {
+    refreshServerCapabilities: (...args: unknown[]) => mockRefreshServerCapabilities(...args),
+  },
+}));
+
+const mockPauseLinkPreviewPolicyRotation = vi.fn();
+const mockResumeLinkPreviewPolicyRotation = vi.fn().mockResolvedValue(undefined);
+vi.mock('@/renderer/services/system/linkPreviewPolicySync', () => ({
+  LINK_PREVIEW_POLICY_ENDPOINT: '/api/v1/users/me/link-preview-policy',
+  LINK_PREVIEW_POLICY_RESPONSE_KEY: 'link_preview_policy',
+  linkPreviewPolicySyncService: {
+    pauseForRotation: (...args: unknown[]) => mockPauseLinkPreviewPolicyRotation(...args),
+    resumeAfterRotation: (...args: unknown[]) => mockResumeLinkPreviewPolicyRotation(...args),
+    reset: vi.fn(),
+  },
+}));
+
 // Mock all crypto functions
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
   deriveKeyFromPassword: vi.fn().mockResolvedValue({} as CryptoKey),
@@ -107,6 +128,7 @@ import {
 import { usePresenceOverrideStore } from '@/renderer/stores/ui/presenceOverrideStore';
 import { useSavedGifsStore } from '@/renderer/stores/chat/savedGifsStore';
 import { useFriendOrgStore } from '@/renderer/stores/chat/friendOrgStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { mockUser } from '../../mocks/fixtures';
 import { deferred } from '../../helpers/deferred';
 
@@ -142,6 +164,11 @@ describe('userStore - changePassword', () => {
     vi.mocked(presenceOverrideSyncService.save).mockResolvedValue(true);
     mockFetchBlobRowForRotation.mockResolvedValue({ kind: 'absent' });
     mockPushEncryptedBlob.mockResolvedValue(undefined);
+    mockRefreshServerCapabilities.mockResolvedValue(undefined);
+    useClientConfigStore.getState().setServerCapabilities({
+      auth: { oauthProviders: [] },
+      features: { linkPreviewPolicySync: false },
+    } as any);
     // vi.clearAllMocks() clears usage data only, so restate the defaults here.
     // Every persistent implementation a later test installs (`mockResolvedValue`,
     // not `...Once`) outlives that test and silently becomes the module default
@@ -1623,6 +1650,160 @@ describe('userStore - changePassword', () => {
       expect(realElectron?.storeE2EEKeysIfOwner).not.toHaveBeenCalled();
       // A success still restarts the watchers for the adopted session.
       expect(preferencesSyncService.startWatching).toHaveBeenCalled();
+    });
+
+    describe('link-preview policy password rotation', () => {
+      const keysResponse = {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          e2ee_keys: {
+            wrapped_private_key: 'old-wrapped-key',
+            key_derivation_salt: 'old-salt',
+          },
+        }),
+      } as Response;
+
+      function confirmLinkPreviewPolicySupport(): void {
+        useClientConfigStore.getState().setServerCapabilities({
+          auth: { oauthProviders: [] },
+          features: { linkPreviewPolicySync: true },
+        } as any);
+      }
+
+      function passwordPostBody(): Record<string, any> {
+        const call = mockApiFetch.mock.calls.find(([url]) => url === '/api/v1/users/me/password');
+        expect(call).toBeDefined();
+        return JSON.parse((call![1] as RequestInit).body as string);
+      }
+
+      function committedResponse(syncDomainVersions: Record<string, number>): Response {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: 'Password changed successfully',
+            presence_override_version: 0,
+            ...CONTINUATION_FIELDS,
+            sync_domain_versions: syncDomainVersions,
+          }),
+        } as Response;
+      }
+
+      it('refreshes support, rotates the authoritative policy row, and verifies its next version', async () => {
+        confirmLinkPreviewPolicySupport();
+        mockFetchBlobRowForRotation.mockImplementation(
+          async (_endpoint: unknown, responseKey: unknown) =>
+            responseKey === 'link_preview_policy'
+              ? { kind: 'present', version: 7, plaintext: { v: 1, kind: 'link_preview_policy' } }
+              : { kind: 'absent' }
+        );
+        mockApiFetch.mockResolvedValueOnce(keysResponse);
+        mockApiFetch.mockResolvedValueOnce(
+          committedResponse({
+            preferences: 0,
+            saved_gifs: 0,
+            friend_organization: 0,
+            link_preview_policy: 8,
+          })
+        );
+
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+        expect(result).toEqual({ success: true });
+        expect(mockRefreshServerCapabilities).toHaveBeenCalledTimes(1);
+        expect(mockFetchBlobRowForRotation).toHaveBeenCalledWith(
+          '/api/v1/users/me/link-preview-policy',
+          'link_preview_policy',
+          expect.any(AbortSignal)
+        );
+        expect(passwordPostBody().sync_domains.link_preview_policy).toEqual({
+          encrypted_data: 'new-preference-key-ciphertext',
+          expected_version: 7,
+        });
+        expect(mockPauseLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
+        expect(mockResumeLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
+      });
+
+      it('submits version zero and accepts version zero when the authoritative policy row is absent', async () => {
+        confirmLinkPreviewPolicySupport();
+        mockApiFetch.mockResolvedValueOnce(keysResponse);
+        mockApiFetch.mockResolvedValueOnce(
+          committedResponse({
+            preferences: 0,
+            saved_gifs: 0,
+            friend_organization: 0,
+            link_preview_policy: 0,
+          })
+        );
+
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+        expect(result).toEqual({ success: true });
+        expect(passwordPostBody().sync_domains.link_preview_policy).toEqual({
+          expected_version: 0,
+        });
+      });
+
+      it('fails closed without a policy repair when the returned policy version is not its verified next version', async () => {
+        confirmLinkPreviewPolicySupport();
+        mockFetchBlobRowForRotation.mockImplementation(
+          async (_endpoint: unknown, responseKey: unknown) =>
+            responseKey === 'link_preview_policy'
+              ? { kind: 'present', version: 7, plaintext: { v: 1, kind: 'link_preview_policy' } }
+              : { kind: 'absent' }
+        );
+        mockApiFetch.mockResolvedValueOnce(keysResponse);
+        mockApiFetch.mockResolvedValueOnce(
+          committedResponse({
+            preferences: 0,
+            saved_gifs: 0,
+            friend_organization: 0,
+            link_preview_policy: 7,
+          })
+        );
+
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+        expect(result.success).toBe(false);
+        expect(
+          mockApiFetch.mock.calls.filter(
+            ([, init]) => (init as RequestInit | undefined)?.method === 'PUT'
+          )
+        ).toHaveLength(0);
+      });
+
+      it('fails closed without a policy repair when a supporting server omits the policy acknowledgement', async () => {
+        confirmLinkPreviewPolicySupport();
+        mockApiFetch.mockResolvedValueOnce(keysResponse);
+        mockApiFetch.mockResolvedValueOnce(
+          committedResponse({ preferences: 0, saved_gifs: 0, friend_organization: 0 })
+        );
+
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+        expect(result.success).toBe(false);
+        expect(
+          mockApiFetch.mock.calls.filter(
+            ([, init]) => (init as RequestInit | undefined)?.method === 'PUT'
+          )
+        ).toHaveLength(0);
+      });
+
+      it('does not submit password or policy rotation when refreshed capabilities are unknown', async () => {
+        mockRefreshServerCapabilities.mockImplementationOnce(async () => {
+          useClientConfigStore.getState().setServerCapabilities(null);
+        });
+        mockApiFetch.mockResolvedValueOnce(keysResponse);
+
+        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+        expect(result.success).toBe(false);
+        expect(mockApiFetch.mock.calls.map(([url]) => url)).toEqual([
+          '/api/v1/users/me/keys/reveal',
+        ]);
+        expect(mockFetchBlobRowForRotation).not.toHaveBeenCalled();
+      });
     });
   });
 });

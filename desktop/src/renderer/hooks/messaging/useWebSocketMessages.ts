@@ -36,6 +36,7 @@ import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
 import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
+import { linkPreviewPolicySyncService } from '../../services/system/linkPreviewPolicySync';
 import { apiFetch } from '../../services/system/apiClient';
 import { invalidateAuthenticatedMediaUrl } from '../ui/useAuthenticatedMediaUrl';
 import {
@@ -2565,6 +2566,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       void friendOrgSyncService.fetchAndApply();
     });
 
+    const unsubLinkPreviewPolicyUpdated = wsService.on('link_preview_policy_updated', (msg) => {
+      void linkPreviewPolicySyncService.handleRemoteUpdate(msg.data.version);
+    });
+
     const unsubPresenceOverridesUpdated = wsService.on('presence_overrides_updated', (msg) => {
       void presenceOverrideSyncService.handleRemoteUpdate(msg.data.version).catch(() => {
         console.warn('[PresenceOverrideSync] remote-update refetch failed');
@@ -3396,6 +3401,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubPreferencesUpdated();
       unsubSavedGifsUpdated();
       unsubFriendOrgUpdated();
+      unsubLinkPreviewPolicyUpdated();
       unsubPresenceOverridesUpdated();
       unsubEntitlements();
       unsubSeatInvite();

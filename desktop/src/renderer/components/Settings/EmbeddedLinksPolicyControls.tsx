@@ -43,12 +43,19 @@ const EMBEDDED_LINKS_LABEL_ID = 'embedded-links-policy-label';
 
 export const EmbeddedLinksPolicyControls = () => {
   const policy = useLinkPreviewStore((s) => s.policy);
+  const syncStatus = useLinkPreviewStore((s) => s.syncStatus);
+  const syncError = useLinkPreviewStore((s) => s.error);
+  const recoveryDraft = useLinkPreviewStore((s) => s.recoveryDraft);
+  const localBackupWarning = useLinkPreviewStore((s) => s.localBackupWarning);
   const setMode = useLinkPreviewStore((s) => s.setMode);
   const setStripTrackingParams = useLinkPreviewStore((s) => s.setStripTrackingParams);
   const addAllowDomain = useLinkPreviewStore((s) => s.addAllowDomain);
   const removeAllowDomain = useLinkPreviewStore((s) => s.removeAllowDomain);
   const addDenyDomain = useLinkPreviewStore((s) => s.addDenyDomain);
   const removeDenyDomain = useLinkPreviewStore((s) => s.removeDenyDomain);
+  const retrySync = useLinkPreviewStore((s) => s.retrySync);
+  const restoreRecoveryDraft = useLinkPreviewStore((s) => s.restoreRecoveryDraft);
+  const discardRecoveryDraft = useLinkPreviewStore((s) => s.discardRecoveryDraft);
 
   const [domainInput, setDomainInput] = useState('');
   const [domainError, setDomainError] = useState<string | null>(null);
@@ -62,6 +69,14 @@ export const EmbeddedLinksPolicyControls = () => {
   const showAllowList = policy.mode === 'allow_exceptions';
   const showDenyList = policy.mode === 'deny_exceptions';
   const activeList = showAllowList ? policy.allowDomains : policy.denyDomains;
+  const syncStatusCopy =
+    syncStatus === 'checking'
+      ? 'Checking your saved setting. Automatic previews are blocked until it is verified.'
+      : syncStatus === 'pending'
+        ? 'Saving your link-preview setting…'
+        : syncStatus === 'local-only'
+          ? 'This server does not support sync. Your setting stays on this device.'
+          : null;
 
   const handleAddDomain = (e: FormEvent) => {
     e.preventDefault();
@@ -76,6 +91,55 @@ export const EmbeddedLinksPolicyControls = () => {
 
   return (
     <div className="embedded-links-controls">
+      {syncStatusCopy && (
+        <output className="embedded-links-sync-status" aria-live="polite" aria-atomic="true">
+          {syncStatusCopy}
+        </output>
+      )}
+
+      {localBackupWarning && (
+        <div className="embedded-links-backup-warning" role="status" aria-live="polite">
+          This device could not keep a local recovery backup. Your saved setting may still be
+          available on the server.
+        </div>
+      )}
+
+      {syncError && (
+        <div className="embedded-links-sync-error" role="alert">
+          <span>{syncError}</span>
+          <button type="button" onClick={retrySync}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {recoveryDraft && (
+        <div className="embedded-links-recovery" role="status" aria-live="polite">
+          <span>
+            {syncStatus === 'conflict'
+              ? 'Your saved setting changed elsewhere. Automatic previews are blocked until you review it.'
+              : 'A previous local setting is available to review and restore.'}
+          </span>
+          <details className="embedded-links-recovery-details">
+            <summary>Review previous setting</summary>
+            <p>
+              Mode:{' '}
+              <strong>{MODES.find((entry) => entry.mode === recoveryDraft.mode)?.title}</strong>
+            </p>
+            <p>Trusted domains: {recoveryDraft.allowDomains.join(', ') || 'None'}</p>
+            <p>Blocked domains: {recoveryDraft.denyDomains.join(', ') || 'None'}</p>
+          </details>
+          <span className="embedded-links-recovery-actions">
+            <button type="button" onClick={restoreRecoveryDraft}>
+              {syncStatus === 'conflict' ? 'Re-apply draft' : 'Restore setting'}
+            </button>
+            <button type="button" onClick={discardRecoveryDraft}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+
       <fieldset className="settings-tier-slider-container" aria-label="Embedded Links">
         <span className="settings-row-label" id={EMBEDDED_LINKS_LABEL_ID}>
           Embedded Links

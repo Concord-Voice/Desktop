@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 86 schemas total: 82 subscriber events (handled via wsService.on) + 4
+ * 87 schemas total: 83 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1645,7 +1645,7 @@ export const KeyDeliveredSchema = z.object({
   }),
 });
 
-// ──────────── Preferences sync (4 events) — Task A10 / #1234 ──────────
+// ──────────── Preferences sync (5 events) — Task A10 / #1234 ──────────
 
 /**
  * `preferences_updated` — server emits `{version: int}`; handler currently ignores
@@ -1680,6 +1680,14 @@ export const SavedGifsUpdatedSchema = z.object({
 export const FriendOrganizationUpdatedSchema = z.object({
   type: z.literal('friend_organization_updated'),
   data: z.object({
+    version: z.number().int().positive(),
+  }),
+});
+
+/** Dedicated encrypted link-preview policy changed on another device. */
+export const LinkPreviewPolicyUpdatedSchema = z.strictObject({
+  type: z.literal('link_preview_policy_updated'),
+  data: z.strictObject({
     version: z.number().int().positive(),
   }),
 });
@@ -2034,7 +2042,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (86 schemas: 82 subscriber + 4 envelope)
+// 4. The discriminated union (87 schemas: 83 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2219,10 +2227,11 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   KeyRevocationSchema,
   KeyDeliveredSchema,
 
-  // Preferences sync (4)
+  // Preferences sync (5)
   PreferencesUpdatedSchema,
   SavedGifsUpdatedSchema,
   FriendOrganizationUpdatedSchema,
+  LinkPreviewPolicyUpdatedSchema,
   PresenceOverridesUpdatedSchema,
 
   // Entitlements (1)
@@ -2246,7 +2255,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 86 schemas (82 subscriber + 4 envelope-only;
+// TOTAL: 87 schemas (83 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
@@ -2368,6 +2377,9 @@ export type PreferencesUpdatedPayload = z.infer<typeof PreferencesUpdatedSchema>
 export type SavedGifsUpdatedPayload = z.infer<typeof SavedGifsUpdatedSchema>['data'];
 export type FriendOrganizationUpdatedPayload = z.infer<
   typeof FriendOrganizationUpdatedSchema
+>['data'];
+export type LinkPreviewPolicyUpdatedPayload = z.infer<
+  typeof LinkPreviewPolicyUpdatedSchema
 >['data'];
 export type PresenceOverridesUpdatedPayload = z.infer<
   typeof PresenceOverridesUpdatedSchema

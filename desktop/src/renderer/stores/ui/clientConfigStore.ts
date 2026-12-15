@@ -63,6 +63,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane supports Mach 2+ server tags and opt-in
      *  user-worn badges (#2477). Absent on older self-hosted servers. */
     serverTagsSupported: z.boolean().optional(),
+    /** Whether this server implements the complete independent encrypted
+     *  link-preview policy contract, including password rotation. */
+    linkPreviewPolicySync: z.boolean().optional(),
   }),
 });
 

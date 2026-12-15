@@ -13,11 +13,12 @@ import { preferencesSyncService, type PreferencesSyncDeps } from './preferencesS
 import { savedGifsSyncService } from './savedGifsSync';
 import { friendOrgSyncService } from './friendOrgSync';
 import { presenceOverrideSyncService } from './presenceOverrideSync';
+import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
+import { clientConfigService } from './clientConfigService';
 import { tryHydrateNotificationPrefs } from './notificationPrefsService';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
-import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import {
   beginPostLoginHydrationGuard,
   type HydrationLifecycleGuard,
@@ -43,10 +44,6 @@ export function buildPreferencesSyncDeps(): PreferencesSyncDeps {
     setLayout: (patch) => useLayoutStore.setState(patch),
     applySidebarPreferences: (profiles, decoupled) =>
       useLayoutStore.getState().applySidebarPreferences(profiles, decoupled),
-    getLinkPreviewPolicy: () => useLinkPreviewStore.getState().policy,
-    setLinkPreviewPolicy: (raw) => useLinkPreviewStore.getState().hydrateFromRemote(raw),
-    onRemoteLinkPreviewsAbsent: () =>
-      useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy(),
   };
 }
 
@@ -65,11 +62,20 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
   if (!isCurrent()) return;
   preferencesSyncService.init(buildPreferencesSyncDeps());
   if (!isCurrent()) return;
-  preferencesSyncService.startWatching();
+  // Watch immediately so a delayed startup 401 keeps its retry timer. General
+  // saves wait for the source read and for any legacy policy to be protected.
+  preferencesSyncService.startWatching(true);
+  const preferences = await preferencesSyncService.fetchAndApply(guard);
   if (!isCurrent()) return;
-  await preferencesSyncService.fetchAndApply(guard);
+  await clientConfigService.refreshServerCapabilities();
+  if (!isCurrent()) return;
+  await linkPreviewPolicySyncService.hydrate({
+    guard,
+    legacyCandidate: preferences.legacyLinkPreviewCandidate,
+    expectedPreferencesVersion: preferences.expectedPreferencesVersion,
+  });
+  if (!isCurrent()) return;
 
-  if (!isCurrent()) return;
   savedGifsSyncService.startWatching();
   if (!isCurrent()) return;
   await savedGifsSyncService.fetchAndApply(guard);
