@@ -2,12 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useLinkPreviewStore } from '../../../../src/renderer/stores/ui/linkPreviewStore';
 import { usePrivacyStore } from '../../../../src/renderer/stores/ui/privacyStore';
 import { DEFAULT_LINK_PREVIEW_POLICY } from '../../../../src/shared/linkPreview';
+import { resetAllStores } from '../../../helpers/store-helpers';
 
 describe('stores/ui/linkPreviewStore', () => {
   beforeEach(() => {
-    useLinkPreviewStore.getState().reset();
-    usePrivacyStore.getState().clearPrivacy();
-    localStorage.clear();
+    resetAllStores();
   });
 
   it('starts fail-closed at deny_all and supports 4-state transitions and domain lists', () => {
@@ -58,18 +57,22 @@ describe('stores/ui/linkPreviewStore', () => {
     expect(updateSpy).not.toHaveBeenCalled();
   });
 
-  it('migrates legacy allowEmbeddedContent=true users to allow_all when remote blob lacks linkPreviews', async () => {
+  it('keeps an ambiguous legacy Allow All flag fail-closed without an implicit write', () => {
+    const updatePrivacy = vi.fn();
     usePrivacyStore.setState({
       loaded: true,
       settings: {
         ...usePrivacyStore.getState().settings,
         allowEmbeddedContent: true,
       },
+      updatePrivacy,
     });
 
-    await useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
-    expect(useLinkPreviewStore.getState().policy.mode).toBe('allow_all');
+    const editSequence = useLinkPreviewStore.getState().editSequence;
+    expect(useLinkPreviewStore.getState().applyFailClosedPolicy(editSequence)).toBe(true);
+    expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
     expect(useLinkPreviewStore.getState().hydrated).toBe(true);
+    expect(updatePrivacy).not.toHaveBeenCalled();
   });
 
   it('manages session-only on-demand preview unlocks and clears everything on reset()', () => {
@@ -92,7 +95,7 @@ describe('stores/ui/linkPreviewStore', () => {
     );
   });
 
-  it('supports deny_exceptions add/remove, hydrateFromRemote, and reset() generation guard', async () => {
+  it('supports deny_exceptions add/remove, validated remote application, and reset()', () => {
     useLinkPreviewStore.getState().setMode('deny_exceptions');
     expect(useLinkPreviewStore.getState().addDenyDomain('tracker.example.com')).toEqual({
       ok: true,
@@ -102,12 +105,18 @@ describe('stores/ui/linkPreviewStore', () => {
     useLinkPreviewStore.getState().removeDenyDomain('tracker.example.com');
     expect(useLinkPreviewStore.getState().policy.denyDomains).toEqual([]);
 
-    useLinkPreviewStore.getState().reset();
-    useLinkPreviewStore.getState().hydrateFromRemote({
-      mode: 'allow_exceptions',
-      allowDomains: ['GitHub.com'],
-      denyDomains: [],
-    });
+    const editSequence = useLinkPreviewStore.getState().editSequence;
+    expect(
+      useLinkPreviewStore.getState().applyRemotePolicy(
+        {
+          mode: 'allow_exceptions',
+          allowDomains: ['github.com'],
+          denyDomains: [],
+          stripTrackingParams: true,
+        },
+        editSequence
+      )
+    ).toBe(true);
     expect(useLinkPreviewStore.getState().policy).toEqual({
       mode: 'allow_exceptions',
       allowDomains: ['github.com'],
@@ -115,30 +124,7 @@ describe('stores/ui/linkPreviewStore', () => {
       stripTrackingParams: true,
     });
 
-    let resolveFetch!: () => void;
-    usePrivacyStore.setState({
-      loaded: false,
-      fetchPrivacy: vi.fn(
-        () =>
-          new Promise<void>((r) => {
-            resolveFetch = () => {
-              usePrivacyStore.setState({
-                loaded: true,
-                settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: true },
-              });
-              r();
-            };
-          })
-      ),
-    });
-
-    const hydrationPromise = useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
-    await vi.waitFor(() => expect(resolveFetch).toBeTypeOf('function'));
     useLinkPreviewStore.getState().reset();
-    resolveFetch();
-    await hydrationPromise;
-
-    expect(useLinkPreviewStore.getState().policy).toEqual(DEFAULT_LINK_PREVIEW_POLICY);
     expect(useLinkPreviewStore.getState().hydrated).toBe(false);
   });
 
@@ -188,33 +174,54 @@ describe('stores/ui/linkPreviewStore', () => {
     expect(usePrivacyStore.getState().settings.allowEmbeddedContent).toBe(false);
   });
 
-  it('preserves an explicit pre-hydration deny_all choice when remote/privacy hydration finishes later', async () => {
+  it('rejects stale remote and fail-closed results after an explicit deny_all edit', () => {
     usePrivacyStore.setState({
       loaded: true,
       settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: true },
     });
 
+    const capturedEditSequence = useLinkPreviewStore.getState().editSequence;
     useLinkPreviewStore.getState().setMode('deny_all');
     expect(useLinkPreviewStore.getState().hydrated).toBe(true);
 
-    useLinkPreviewStore.getState().hydrateFromRemote({
-      mode: 'allow_all',
-      allowDomains: [],
-      denyDomains: [],
+    expect(
+      useLinkPreviewStore.getState().applyRemotePolicy(
+        {
+          mode: 'allow_all',
+          allowDomains: [],
+          denyDomains: [],
+          stripTrackingParams: true,
+        },
+        capturedEditSequence
+      )
+    ).toBe(false);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+
+    expect(useLinkPreviewStore.getState().applyFailClosedPolicy(capturedEditSequence)).toBe(false);
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+
+    // A response tied to the current state can apply, without causing a write.
+    const updatePrivacy = vi.fn().mockResolvedValue(undefined);
+    usePrivacyStore.setState({
+      loaded: true,
+      settings: { ...usePrivacyStore.getState().settings, allowEmbeddedContent: false },
+      updatePrivacy,
     });
-    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
-
-    await useLinkPreviewStore.getState().hydrateFromLocalBackupOrPrivacy();
-    expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
-
-    // Subsequent post-hydration cross-device updates must still apply
     useLinkPreviewStore.getState().setMode('allow_all');
-    useLinkPreviewStore.getState().hydrateFromRemote({
-      mode: 'deny_all',
-      allowDomains: [],
-      denyDomains: [],
-    });
+    const currentEditSequence = useLinkPreviewStore.getState().editSequence;
+    expect(
+      useLinkPreviewStore.getState().applyRemotePolicy(
+        {
+          mode: 'deny_all',
+          allowDomains: [],
+          denyDomains: [],
+          stripTrackingParams: true,
+        },
+        currentEditSequence
+      )
+    ).toBe(true);
     expect(useLinkPreviewStore.getState().policy.mode).toBe('deny_all');
+    expect(updatePrivacy).not.toHaveBeenCalled();
   });
 
   it('toggles stripTrackingParams cleanly and preserves it across trustDomain', () => {

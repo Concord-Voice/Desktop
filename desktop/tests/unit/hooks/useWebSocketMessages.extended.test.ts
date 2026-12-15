@@ -53,6 +53,10 @@ vi.mock('@/renderer/services/system/preferencesSync', () => ({
   preferencesSyncService: { fetchAndApply: vi.fn() },
 }));
 
+vi.mock('@/renderer/services/system/linkPreviewPolicySync', () => ({
+  linkPreviewPolicySyncService: { handleRemoteUpdate: vi.fn().mockResolvedValue(undefined) },
+}));
+
 vi.mock('@/renderer/services/system/notificationSoundService', () => ({
   notificationSoundService: {
     play: vi.fn(),
@@ -73,6 +77,7 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
 
 import { useWebSocketMessages } from '@/renderer/hooks/messaging/useWebSocketMessages';
 import { preferencesSyncService } from '@/renderer/services/system/preferencesSync';
+import { linkPreviewPolicySyncService } from '@/renderer/services/system/linkPreviewPolicySync';
 import { notificationSoundService } from '@/renderer/services/system/notificationSoundService';
 import { createMockWsService } from '../../helpers/wsServiceMock';
 
@@ -697,6 +702,22 @@ describe('useWebSocketMessages — extended handlers', () => {
       });
 
       expect(preferencesSyncService.fetchAndApply).toHaveBeenCalled();
+    });
+  });
+
+  describe('link_preview_policy_updated handler', () => {
+    it('refetches the dedicated encrypted policy by its announced version', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      act(() => {
+        ws.handlers.get('link_preview_policy_updated')!({
+          type: 'link_preview_policy_updated',
+          data: { version: 4 },
+        });
+      });
+
+      expect(linkPreviewPolicySyncService.handleRemoteUpdate).toHaveBeenCalledWith(4);
     });
   });
 
@@ -1691,6 +1712,7 @@ describe('useWebSocketMessages — extended handlers', () => {
         'key_revocation',
         'key_delivered',
         'preferences_updated',
+        'link_preview_policy_updated',
         'presence_snapshot',
         'presence',
         'server_online_counts',

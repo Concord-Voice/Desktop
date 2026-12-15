@@ -33,6 +33,12 @@ vi.mock('@/renderer/services/system/presenceOverrideSync', () => ({
   },
 }));
 
+vi.mock('@/renderer/services/system/linkPreviewPolicySync', () => ({
+  linkPreviewPolicySyncService: {
+    reset: vi.fn(() => resetOrder.push('link-preview-policy-reset')),
+  },
+}));
+
 vi.mock('@/renderer/services/system/notificationPrefsService', () => ({
   stopExpirySweep: vi.fn(() => resetOrder.push('notification-sweep-stop')),
 }));
@@ -81,6 +87,7 @@ import { preferencesSyncService } from '@/renderer/services/system/preferencesSy
 import { savedGifsSyncService } from '@/renderer/services/system/savedGifsSync';
 import { friendOrgSyncService } from '@/renderer/services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '@/renderer/services/system/presenceOverrideSync';
+import { linkPreviewPolicySyncService } from '@/renderer/services/system/linkPreviewPolicySync';
 import { stopExpirySweep } from '@/renderer/services/system/notificationPrefsService';
 import { clearFriendEligibilityCache } from '@/renderer/services/system/friendEligibility';
 import { stopProactiveRefresh } from '@/renderer/services/system/apiClient';
@@ -105,6 +112,7 @@ beforeEach(() => {
   vi.mocked(friendOrgSyncService.stopWatching).mockClear();
   vi.mocked(preferencesSyncService.stopWatching).mockClear();
   vi.mocked(savedGifsSyncService.stopWatching).mockClear();
+  vi.mocked(linkPreviewPolicySyncService.reset).mockClear();
   vi.mocked(stopExpirySweep).mockClear();
   vi.mocked(stopProactiveRefresh).mockClear();
   vi.mocked(clearFriendEligibilityCache).mockClear();
@@ -293,6 +301,14 @@ describe('resetService', () => {
     expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
   });
 
+  it('cancels link-preview policy work only for account-transition resets', () => {
+    recoveryReset();
+    expect(linkPreviewPolicySyncService.reset).not.toHaveBeenCalled();
+
+    gracefulReset();
+    expect(linkPreviewPolicySyncService.reset).toHaveBeenCalledOnce();
+  });
+
   describe('gracefulReset', () => {
     it('gracefulReset clears the preserved media-policy interrupt so it cannot leak into the next account (#2153)', () => {
       useVoiceStore.getState().setMediaPolicyInterrupt({ reason: 'evicted', rejoinAt: 1_900_000 });
@@ -447,6 +463,7 @@ describe('resetService', () => {
         'preferences-sync-stop',
         'saved-gifs-sync-stop',
         'friend-sync-stop',
+        'link-preview-policy-reset',
         'notification-sweep-stop',
         'presence-sync-reset',
         'presence-store-reset',
@@ -655,10 +672,11 @@ describe('resetService', () => {
 
       nuclearReset();
 
-      expect(resetOrder.slice(0, 5)).toEqual([
+      expect(resetOrder.slice(0, 6)).toEqual([
         'preferences-sync-stop',
         'saved-gifs-sync-stop',
         'friend-sync-stop',
+        'link-preview-policy-reset',
         'notification-sweep-stop',
         'presence-sync-reset',
       ]);

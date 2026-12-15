@@ -9,7 +9,10 @@ vi.mock('@/renderer/services/system/preferencesSync', () => ({
     init: vi.fn(),
     startWatching: vi.fn(),
     stopWatching: vi.fn(),
-    fetchAndApply: vi.fn().mockResolvedValue(undefined),
+    fetchAndApply: vi.fn().mockResolvedValue({
+      legacyLinkPreviewCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    }),
   },
 }));
 
@@ -34,6 +37,14 @@ vi.mock('@/renderer/services/system/presenceOverrideSync', () => ({
     fetchAndApply: vi.fn().mockResolvedValue(true),
     reset: vi.fn(),
   },
+}));
+
+vi.mock('@/renderer/services/system/clientConfigService', () => ({
+  clientConfigService: { refreshServerCapabilities: vi.fn().mockResolvedValue(undefined) },
+}));
+
+vi.mock('@/renderer/services/system/linkPreviewPolicySync', () => ({
+  linkPreviewPolicySyncService: { hydrate: vi.fn().mockResolvedValue(undefined), reset: vi.fn() },
 }));
 
 vi.mock('@/renderer/services/system/notificationPrefsService', () => ({
@@ -61,6 +72,8 @@ import { savedGifsSyncService } from '@/renderer/services/system/savedGifsSync';
 import { friendOrgSyncService } from '@/renderer/services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '@/renderer/services/system/presenceOverrideSync';
 import { tryHydrateNotificationPrefs } from '@/renderer/services/system/notificationPrefsService';
+import { clientConfigService } from '@/renderer/services/system/clientConfigService';
+import { linkPreviewPolicySyncService } from '@/renderer/services/system/linkPreviewPolicySync';
 import { useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
 import { useLayoutStore, type SidebarProfiles } from '@/renderer/stores/ui/layoutStore';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -69,7 +82,12 @@ describe('hydratePostLogin', () => {
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
-    vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValue(undefined);
+    vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValue({
+      legacyLinkPreviewCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    });
+    vi.mocked(clientConfigService.refreshServerCapabilities).mockResolvedValue(undefined);
+    vi.mocked(linkPreviewPolicySyncService.hydrate).mockResolvedValue(undefined);
     vi.mocked(savedGifsSyncService.fetchAndApply).mockResolvedValue(undefined);
     vi.mocked(friendOrgSyncService.fetchAndApply).mockResolvedValue(true);
     vi.mocked(presenceOverrideSyncService.fetchAndApply).mockResolvedValue(true);
@@ -79,8 +97,15 @@ describe('hydratePostLogin', () => {
     await hydratePostLogin();
 
     expect(preferencesSyncService.init).toHaveBeenCalledTimes(1);
-    expect(preferencesSyncService.startWatching).toHaveBeenCalledTimes(1);
     expect(preferencesSyncService.fetchAndApply).toHaveBeenCalledTimes(1);
+    expect(clientConfigService.refreshServerCapabilities).toHaveBeenCalledTimes(1);
+    expect(linkPreviewPolicySyncService.hydrate).toHaveBeenCalledWith({
+      guard: expect.objectContaining({ isCurrent: expect.any(Function) }),
+      legacyCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    });
+    expect(preferencesSyncService.startWatching).toHaveBeenCalledOnce();
+    expect(preferencesSyncService.startWatching).toHaveBeenCalledWith(true);
     expect(savedGifsSyncService.startWatching).toHaveBeenCalledTimes(1);
     expect(savedGifsSyncService.fetchAndApply).toHaveBeenCalledTimes(1);
     expect(friendOrgSyncService.startWatching).toHaveBeenCalledTimes(1);
@@ -90,6 +115,48 @@ describe('hydratePostLogin', () => {
     // useSubscriptionStore.getState().hydrate() is the entitlement hydration.
     expect(useSubscriptionStore.getState).toHaveBeenCalled();
     expect(useSubscriptionStore.getState().hydrate).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards a failed preferences read so absence still offers recovery', async () => {
+    vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValueOnce({
+      readFailed: true,
+      legacyLinkPreviewCandidate: undefined,
+      expectedPreferencesVersion: undefined,
+    });
+    await hydratePostLogin();
+    expect(linkPreviewPolicySyncService.hydrate).toHaveBeenCalledWith(
+      expect.objectContaining({ readFailed: true })
+    );
+  });
+
+  it('starts retry-safe general watching before capturing the candidate, then hydrates policy before other domains', async () => {
+    const legacyCandidate = { mode: 'deny_all', denyDomains: ['blocked.example'] };
+    vi.mocked(preferencesSyncService.fetchAndApply).mockResolvedValueOnce({
+      legacyLinkPreviewCandidate: legacyCandidate,
+      expectedPreferencesVersion: 7,
+    });
+
+    await hydratePostLogin();
+
+    expect(linkPreviewPolicySyncService.hydrate).toHaveBeenCalledWith({
+      guard: expect.objectContaining({ isCurrent: expect.any(Function) }),
+      legacyCandidate,
+      expectedPreferencesVersion: 7,
+    });
+    expect(
+      vi.mocked(preferencesSyncService.startWatching).mock.invocationCallOrder[0]
+    ).toBeLessThan(vi.mocked(preferencesSyncService.fetchAndApply).mock.invocationCallOrder[0]);
+    expect(
+      vi.mocked(preferencesSyncService.fetchAndApply).mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      vi.mocked(clientConfigService.refreshServerCapabilities).mock.invocationCallOrder[0]
+    );
+    expect(
+      vi.mocked(clientConfigService.refreshServerCapabilities).mock.invocationCallOrder[0]
+    ).toBeLessThan(vi.mocked(linkPreviewPolicySyncService.hydrate).mock.invocationCallOrder[0]);
+    expect(
+      vi.mocked(linkPreviewPolicySyncService.hydrate).mock.invocationCallOrder[0]
+    ).toBeLessThan(vi.mocked(savedGifsSyncService.startWatching).mock.invocationCallOrder[0]);
   });
 
   it('keeps the authenticated guard current until the lifecycle is reset', async () => {
