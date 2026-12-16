@@ -500,8 +500,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
 
   if (statusLoading)
     return (
-      <p role="status" className="settings-section-description">
-        Loading phone verification…
+      <p className="settings-section-description">
+        <output>Loading phone verification…</output>
       </p>
     );
 
@@ -518,8 +518,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
         </h4>
         {status?.enabled && <p className="mfa-backup-email-hint">{status.maskedDestination}</p>}
         {status && !canEnroll && (
-          <p role="status" className="mfa-backup-email-hint">
-            Phone setup is unavailable right now.
+          <p className="mfa-backup-email-hint">
+            <output>Phone setup is unavailable right now.</output>
           </p>
         )}
         {canEnroll && !status?.enabled && (

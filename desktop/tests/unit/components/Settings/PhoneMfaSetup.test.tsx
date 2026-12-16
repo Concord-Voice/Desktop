@@ -287,7 +287,7 @@ describe('PhoneMfaSetup (#390)', () => {
     expect(await screen.findByText('+1 ••• 0123')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Change phone number' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove phone verification' })).toBeEnabled();
-    expect(screen.getByText(/phone setup is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/phone setup is unavailable/i);
   });
 
   it('checks current eligibility after step-up and does not send when it was revoked', async () => {
@@ -380,6 +380,7 @@ describe('PhoneMfaSetup (#390)', () => {
     );
     render(<PhoneMfaSetup capability={policyCapability} hasStandardFactor onChanged={vi.fn()} />);
 
+    expect(screen.getByRole('status')).toHaveTextContent(/loading phone verification/i);
     requestContextCurrent = false;
     await act(async () => {
       resolve({
