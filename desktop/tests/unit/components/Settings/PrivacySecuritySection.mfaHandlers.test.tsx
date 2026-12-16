@@ -1,4 +1,4 @@
-import { render, screen } from '../../../test-utils';
+import { act, render, screen } from '../../../test-utils';
 import { vi } from 'vitest';
 import {
   resetRuntimeServerBase,
@@ -29,6 +29,10 @@ const mockApiFetch = vi.fn();
 const captured = vi.hoisted(() => ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test prop-capture box; the captured props are the component's own typed MFATierSelector props, re-typed at the call site
   props: null as any,
+}));
+
+const phoneCapability = vi.hoisted(() => ({
+  current: undefined as undefined | Record<string, unknown>,
 }));
 
 const mockSsoIdentitiesFetch = vi.fn(async () => ({
@@ -157,7 +161,7 @@ vi.mock('@/renderer/stores/ui/clientConfigStore', () => ({
   useClientConfigStore: vi.fn((s) =>
     s({ activityHistoryCapability: { status: 'confirmed-unsupported' } })
   ),
-  usePhoneMfa: vi.fn(() => undefined),
+  usePhoneMfa: vi.fn(() => phoneCapability.current),
 }));
 
 import PrivacySecuritySection from '@/renderer/components/Settings/PrivacySecuritySection';
@@ -174,6 +178,8 @@ interface MFASelectorProps {
   onSetBackupEmail: MfaSeamHandler<[email: string]>;
   onToggleRecoveryHardened: MfaSeamHandler<[enabled: boolean]>;
   onToggleRecoveryOnly: MfaSeamHandler<[method: string, recoveryOnly: boolean]>;
+  phoneEnrolled?: boolean | null;
+  phoneMfaSetup: React.ReactElement<{ onEnrollmentStatus: (enabled: boolean) => void }>;
 }
 
 /** ok-response helper. */
@@ -205,6 +211,8 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     captured.props = null;
+    phoneCapability.current = undefined;
+    resetRuntimeServerBase();
     // Three mount fetches: sessions, MFA status, webauthn credentials.
     mockApiFetch
       .mockResolvedValueOnce(ok({ sessions: [], past_sessions: [], revocation_mode: 'secure' }))
@@ -229,6 +237,31 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
           backup_email: '',
         })
       );
+  });
+
+  it('clears the enrolled-phone observation when the selected server changes (#416)', async () => {
+    phoneCapability.current = {
+      enabled: true,
+      routes: ['text'],
+      consentVersion: '2026-12-15',
+      consentRetentionDays: 30,
+      termsUrl: 'https://operator.example/terms',
+      privacyUrl: 'https://operator.example/privacy',
+      recoverySupported: true,
+      enrollmentPolicyVersion: 1,
+    };
+
+    const before = await renderAndCaptureHandlers();
+    const report = before.phoneMfaSetup.props.onEnrollmentStatus;
+    const latest = () => captured.props as MFASelectorProps;
+    act(() => report(true));
+    expect(latest().phoneEnrolled).toBe(true);
+
+    act(() => setRuntimeServerBase('https://voice.example.test'));
+    expect(latest().phoneEnrolled).toBeNull();
+    act(() => latest().phoneMfaSetup.props.onEnrollmentStatus(false));
+    act(() => report(true));
+    expect(latest().phoneEnrolled).toBe(false);
   });
 
   // All six handlers now resolve an MfaStepUpResult through submitMfaStepUp

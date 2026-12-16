@@ -5,6 +5,12 @@ main process must validate the server origin first.
 
 See [Phone verification](phone-mfa.md) for enrollment, retry and withdrawal on compatible releases.
 
+## Phone verification compatibility
+
+Desktop reads the public phone-MFA capability before it displays phone controls. Servers that advertise enrollment policy version 1 also provide an authenticated account decision. Desktop uses that decision before it offers phone setup or replacement. A missing or unsupported decision keeps new setup unavailable.
+
+Existing phone factors remain visible when the authenticated status permits them, and authorized removal stays available independently of new enrollment. **Retry phone status** only refreshes this status. It does not send a verification message. Compatible older servers that omit both policy fields keep the established phone setup behavior.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).

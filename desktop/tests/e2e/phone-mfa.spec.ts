@@ -9,6 +9,9 @@ type FixtureMode =
   | 'legacy-sms'
   | 'withdraw'
   | 'accepted'
+  | 'policy-allowed'
+  | 'policy-denied'
+  | 'policy-status-retry'
   | 'rate-limited'
   | 'partial-outage'
   | 'login-single'
@@ -40,8 +43,11 @@ async function fulfillJson(
   });
 }
 
-async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> {
-  let enrolled = mode === 'withdraw';
+async function installPhoneMfaApi(page: Page, mode: FixtureMode) {
+  let enrolled = mode === 'withdraw' || mode === 'policy-denied';
+  const policyAware = mode.startsWith('policy-');
+  // Keep the simulated server state stable through repeated mount reads.
+  const policy = { allowed: mode !== 'policy-denied', unavailable: mode === 'policy-status-retry' };
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -65,6 +71,7 @@ async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> 
             termsUrl: 'https://example.invalid/terms',
             privacyUrl: 'https://example.invalid/privacy',
             recoverySupported: true,
+            ...(policyAware ? { enrollmentPolicyVersion: 1 } : {}),
           },
         },
         features: {},
@@ -84,12 +91,16 @@ async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> 
     if (path === '/api/v1/mfa/webauthn/credentials')
       return fulfillJson(route, 200, { credentials: [] });
     if (path === '/api/v1/mfa/phone' && request.method() === 'GET') {
+      if (policy.unavailable) {
+        return fulfillJson(route, 503, { error: 'synthetic status failure' });
+      }
       return fulfillJson(route, 200, {
         enabled: enrolled,
         masked_destination: enrolled ? MASKED_DESTINATION : '',
-        routes: ['whatsapp', 'text'],
+        routes: enrolled ? ['whatsapp', 'text'] : [],
         consent_version: '2026-12-14',
         withdrawal_available: true,
+        ...(policyAware ? { enrollment_allowed: policy.allowed } : {}),
       });
     }
     // Password-only step-up keeps the fixture ordinary while exercising the
@@ -141,12 +152,13 @@ async function installPhoneMfaApi(page: Page, mode: FixtureMode): Promise<void> 
     if (path === '/api/v1/mfa/phone/verify') return fulfillJson(route, 200, { enabled: true });
     return fulfillJson(route, 200, {});
   });
+  return policy;
 }
 
-async function openNormalSecuritySettings(page: Page, mode: FixtureMode): Promise<void> {
-  await installPhoneMfaApi(page, mode);
+async function openNormalSecuritySettings(page: Page, mode: FixtureMode) {
+  const policy = await installPhoneMfaApi(page, mode);
   await page.goto('/');
-  await page.evaluate(async () => {
+  await page.evaluate(async (fixtureMode) => {
     const [auth, users, config, settings] = await Promise.all([
       import('/src/renderer/stores/auth/authStore.ts'),
       import('/src/renderer/stores/auth/userStore.ts'),
@@ -166,21 +178,32 @@ async function openNormalSecuritySettings(page: Page, mode: FixtureMode): Promis
           termsUrl: 'https://example.invalid/terms',
           privacyUrl: 'https://example.invalid/privacy',
           recoverySupported: true,
+          ...(fixtureMode.startsWith('policy-') ? { enrollmentPolicyVersion: 1 } : {}),
         },
       },
       features: {},
     });
     settings.useSettingsOverlayStore.getState().openSettings('app');
-  });
+  }, mode);
   await page
     .getByRole('dialog', { name: 'Settings' })
     .getByRole('button', { name: 'Security', exact: true })
     .click();
   await page.getByRole('button', { name: 'Multi-Factor Authentication' }).click();
   await expect(page.getByRole('heading', { name: 'Phone verification' })).toBeVisible();
+  return policy;
 }
 
-async function beginEnrollment(page: Page): Promise<void> {
+function trackPhoneWrites(page: Page) {
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path.startsWith('/api/v1/mfa/phone/')) writes.push(path);
+  });
+  return writes;
+}
+
+async function prepareEnrollment(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Set up phone verification' }).click();
   await page.getByLabel('Phone number').fill('+15555550123');
   await page.getByRole('radio', { name: 'WhatsApp' }).check();
@@ -188,6 +211,10 @@ async function beginEnrollment(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Send code' }).click();
   await expect(page.getByRole('heading', { name: 'Confirm phone verification' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('synthetic-password');
+}
+
+async function beginEnrollment(page: Page): Promise<void> {
+  await prepareEnrollment(page);
   await page.getByRole('button', { name: 'Send code' }).click();
 }
 
@@ -266,6 +293,53 @@ test.describe('phone MFA settings (#390)', () => {
       }, theme);
       await expect(page.getByRole('heading', { name: 'Set up phone verification' })).toBeVisible();
     }
+  });
+
+  test('renders policy-aware enrollment only after an explicit action', async ({ page }) => {
+    const writes = trackPhoneWrites(page);
+
+    await openNormalSecuritySettings(page, 'policy-allowed');
+    await expect(page.getByRole('button', { name: 'Set up phone verification' })).toBeVisible();
+    expect(writes).toEqual([]);
+  });
+
+  test('keeps an enrolled phone removable when account policy denies enrollment', async ({
+    page,
+  }) => {
+    const writes = trackPhoneWrites(page);
+
+    await openNormalSecuritySettings(page, 'policy-denied');
+    await expect(page.getByText(MASKED_DESTINATION)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove phone verification' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Change phone number' })).toHaveCount(0);
+    await expect(page.getByText('Phone setup is unavailable right now.')).toBeVisible();
+    expect(writes).toEqual([]);
+  });
+
+  test('retries a policy status read without sending a code', async ({ page }) => {
+    const writes = trackPhoneWrites(page);
+
+    const policy = await openNormalSecuritySettings(page, 'policy-status-retry');
+    await expect(page.getByRole('button', { name: 'Retry phone status' })).toBeVisible();
+    policy.unavailable = false;
+    await page.getByRole('button', { name: 'Retry phone status' }).press('Enter');
+    await expect(page.getByRole('button', { name: 'Set up phone verification' })).toBeVisible();
+    expect(writes).toEqual([]);
+  });
+
+  test('stops a revoked policy before setup dispatch and restores keyboard focus', async ({
+    page,
+  }) => {
+    const writes = trackPhoneWrites(page);
+    const policy = await openNormalSecuritySettings(page, 'policy-allowed');
+    await prepareEnrollment(page);
+    policy.allowed = false;
+    const submit = page.getByRole('button', { name: 'Send code' });
+    await expect(submit).toBeEnabled();
+    await submit.press('Enter');
+    await expect(page.getByText('Phone setup is unavailable right now.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Phone verification' })).toBeFocused();
+    expect(writes).toEqual([]);
   });
 
   test('offers legacy SMS removal on a capable server with no verified phone', async ({ page }) => {

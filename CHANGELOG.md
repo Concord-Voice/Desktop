@@ -53,6 +53,7 @@ Voice participation now updates in real time across channel lists, DM call views
 
 ### Security
 
+- **Security:** Phone verification settings now use your account's server-issued eligibility decision before offering setup or replacement. An existing phone can still be removed when permitted, and retrying phone status does not send a code (Desktop [#416](https://github.com/Concord-Voice/Desktop/issues/416)).
 - **Build tools:** Updated Undici in the Electron download, native build and test tools to address HTTP client vulnerabilities.
 - **Build tools:** Updated the tools that extract archives and match file paths when building Desktop to address vulnerabilities in tar and minimatch.
 - **Build tools:** Updated Hono in the developer bridge tool and parse5 in the test tools to address vulnerabilities.

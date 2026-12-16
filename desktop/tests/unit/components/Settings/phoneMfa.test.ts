@@ -12,13 +12,37 @@ vi.mock('@/renderer/services/system/requestContext', () => ({
 import {
   disablePhoneMfa,
   getPhoneMfaStatus,
+  phoneEnrollmentDecision,
   PhoneMfaRequestError,
   retryPhoneMfaEnrollment,
   startPhoneMfaEnrollment,
+  type PhoneMfaStatus,
   verifyPhoneMfaEnrollment,
 } from '@/renderer/components/Settings/phoneMfa';
+import type { PhoneMfaCapability } from '@/renderer/stores/ui/clientConfigStore';
 
 const context = {} as ApiRequestContext;
+const samplePhrase = 'correct horse battery staple';
+const sampleWord = 'password';
+const capability = (enrollmentPolicyVersion?: 1 | null): PhoneMfaCapability => ({
+  enabled: true,
+  routes: ['text'],
+  consentVersion: '2026-12-14',
+  consentRetentionDays: 30,
+  termsUrl: 'https://operator.example/terms',
+  privacyUrl: 'https://operator.example/privacy',
+  recoverySupported: false,
+  enrollmentPolicyVersion,
+});
+
+const phoneStatus = (enrollmentAllowed?: boolean | null): PhoneMfaStatus => ({
+  enabled: false,
+  maskedDestination: '',
+  routes: [],
+  consentVersion: '2026-12-14',
+  withdrawalAvailable: true,
+  enrollmentAllowed,
+});
 const NOW = new Date('2026-12-14T12:00:00Z').valueOf();
 const ENROLLMENT_ID = '11111111-1111-4111-8111-111111111111';
 const MASKED_DESTINATION = '+*******0123';
@@ -75,6 +99,7 @@ describe('phoneMfa adapter (#390)', () => {
       routes: [],
       consentVersion: '2026-12-14',
       withdrawalAvailable: true,
+      enrollmentAllowed: undefined,
     });
     expect(apiFetchInContext).toHaveBeenCalledExactlyOnceWith(
       '/api/v1/mfa/phone',
@@ -82,6 +107,62 @@ describe('phoneMfa adapter (#390)', () => {
       context
     );
   });
+
+  it.each([true, false])('preserves the explicit enrollment decision %s', async (decision) => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({
+        enabled: false,
+        masked_destination: '',
+        routes: [],
+        consent_version: '2026-12-14',
+        withdrawal_available: true,
+        enrollment_allowed: decision,
+      })
+    );
+
+    await expect(getPhoneMfaStatus(context)).resolves.toMatchObject({
+      enabled: false,
+      enrollmentAllowed: decision,
+    });
+  });
+  it.each([
+    ['both policy fields are absent on a legacy server', undefined, undefined, 'legacy'],
+    ['version one allows the account', 1, true, 'allowed'],
+    ['version one denies the account', 1, false, 'denied'],
+    ['an explicit denial without a revision', undefined, false, 'denied'],
+    ['version one omits the account decision', 1, undefined, 'unavailable'],
+    ['a decision without a revision', undefined, true, 'unavailable'],
+    ['an invalid revision', null, true, 'unavailable'],
+    ['a malformed account decision', 1, null, 'unavailable'],
+  ])('classifies enrollment eligibility when %s', (_label, revision, allowed, expected) => {
+    expect(phoneEnrollmentDecision(capability(revision), phoneStatus(allowed))).toBe(expected);
+  });
+
+  it.each([
+    ['a string decision', 'yes'],
+    ['a numeric decision', 1],
+    ['a null decision', null],
+  ])(
+    'preserves a malformed enrollment decision as unavailable for %s',
+    async (_label, decision) => {
+      apiFetchInContext.mockResolvedValueOnce(
+        jsonResponse({
+          enabled: false,
+          masked_destination: '',
+          routes: [],
+          consent_version: '2026-12-14',
+          withdrawal_available: true,
+          enrollment_allowed: decision,
+        })
+      );
+
+      await expect(getPhoneMfaStatus(context)).resolves.toMatchObject({
+        enabled: false,
+        withdrawalAvailable: true,
+        enrollmentAllowed: null,
+      });
+    }
+  );
 
   it('starts enrollment from a 201 operation without exposing the submitted number', async () => {
     apiFetchInContext.mockResolvedValueOnce(jsonResponse(operation(), 201));
@@ -92,7 +173,7 @@ describe('phoneMfa adapter (#390)', () => {
           phone: '+15555550123',
           route: 'whatsapp',
           consentVersion: '2026-12-14',
-          password: 'correct horse battery staple',
+          password: samplePhrase,
           mfaCode: undefined,
         },
         context
@@ -116,7 +197,7 @@ describe('phoneMfa adapter (#390)', () => {
       route: 'whatsapp',
       consent_version: '2026-12-14',
       consented: true,
-      password: 'correct horse battery staple',
+      password: samplePhrase,
     });
   });
 
@@ -138,7 +219,7 @@ describe('phoneMfa adapter (#390)', () => {
           phone: '+15555550123',
           route: 'text',
           consentVersion: '2026-12-14',
-          password: 'password',
+          password: sampleWord,
           mfaCode: undefined,
         },
         context
@@ -161,7 +242,7 @@ describe('phoneMfa adapter (#390)', () => {
         phone: '+15555550123',
         route: 'text',
         consentVersion: '2026-12-14',
-        password: 'password',
+        password: sampleWord,
         mfaCode: undefined,
       },
       context
@@ -217,7 +298,7 @@ describe('phoneMfa adapter (#390)', () => {
         phone: '+15555550123',
         route: 'whatsapp',
         consentVersion: '2026-12-14',
-        password: 'password',
+        password: sampleWord,
         mfaCode: undefined,
       },
       context
@@ -251,7 +332,7 @@ describe('phoneMfa adapter (#390)', () => {
     apiFetchInContext.mockResolvedValueOnce(new Response(null, { status: 204 }));
 
     await expect(
-      disablePhoneMfa({ password: 'password', mfaCode: undefined }, context)
+      disablePhoneMfa({ password: sampleWord, mfaCode: undefined }, context)
     ).resolves.toBeUndefined();
     expect(apiFetchInContext).toHaveBeenCalledExactlyOnceWith(
       '/api/v1/mfa/phone/disable',
@@ -283,7 +364,7 @@ describe('phoneMfa adapter (#390)', () => {
           phone: '+15555550123',
           route: 'whatsapp',
           consentVersion: '2026-12-14',
-          password: 'password',
+          password: sampleWord,
           mfaCode: undefined,
         },
         context
