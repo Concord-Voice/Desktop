@@ -4,7 +4,7 @@ import {
   isAbortError,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
-import type { PhoneRoute } from '../../stores/ui/clientConfigStore';
+import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
 import { classifyStepUpRefusal, type StepUpRefusal } from '../../services/system/stepUpRefusal';
 
 const routeSchema = z.enum(['text', 'whatsapp']);
@@ -18,6 +18,14 @@ const statusSchema = z
     routes: z.array(routeSchema),
     consent_version: z.string(),
     withdrawal_available: z.boolean(),
+    // Keep omitted legacy data distinct from a present malformed policy answer.
+    enrollment_allowed: z
+      .unknown()
+      .optional()
+      .transform((value) => {
+        if (value === undefined) return undefined;
+        return typeof value === 'boolean' ? value : null;
+      }),
   })
   .refine((value) => value.enabled === Boolean(value.masked_destination));
 
@@ -43,6 +51,28 @@ export interface PhoneMfaStatus {
   routes: readonly PhoneRoute[];
   consentVersion: string;
   withdrawalAvailable: boolean;
+  enrollmentAllowed?: boolean | null;
+}
+
+export type PhoneEnrollmentDecision = 'legacy' | 'allowed' | 'denied' | 'unavailable';
+
+/**
+ * Returns whether a current account may begin a new phone ceremony. The
+ * authenticated decision is independent from an enrolled factor and routes.
+ */
+export function phoneEnrollmentDecision(
+  capability: PhoneMfaCapability | undefined,
+  status: PhoneMfaStatus | null | undefined
+): PhoneEnrollmentDecision {
+  if (status?.enrollmentAllowed === false) return 'denied';
+  if (!capability || !status) return 'unavailable';
+  if (capability.enrollmentPolicyVersion === 1 && status.enrollmentAllowed === true) {
+    return 'allowed';
+  }
+  if (capability.enrollmentPolicyVersion === undefined && status.enrollmentAllowed === undefined) {
+    return 'legacy';
+  }
+  return 'unavailable';
 }
 
 export interface PhoneMfaOperation {
@@ -116,6 +146,7 @@ export async function getPhoneMfaStatus(context: ApiRequestContext): Promise<Pho
     routes: [...new Set(status.data.routes)],
     consentVersion: status.data.consent_version,
     withdrawalAvailable: status.data.withdrawal_available,
+    enrollmentAllowed: status.data.enrollment_allowed,
   };
 }
 

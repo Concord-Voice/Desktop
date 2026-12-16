@@ -35,6 +35,18 @@ const disclosureUrl = z.string().refine((raw) => {
 const phoneRoutes = ['whatsapp', 'text'] as const;
 export type PhoneRoute = (typeof phoneRoutes)[number];
 
+// A policy revision is additive to the deployment-wide capability. Preserve an
+// omitted field for compatible servers, while treating every present value
+// outside the only understood revision as invalid. Keeping this parsing local
+// prevents malformed policy metadata from suppressing unrelated capabilities.
+const enrollmentPolicyVersion = z
+  .unknown()
+  .optional()
+  .transform((value) => {
+    if (value === undefined) return undefined;
+    return value === 1 ? 1 : null;
+  });
+
 const phoneMfaSchema = z.object({
   enabled: z.literal(true),
   routes: z
@@ -49,6 +61,7 @@ const phoneMfaSchema = z.object({
   termsUrl: disclosureUrl,
   privacyUrl: disclosureUrl,
   recoverySupported: z.boolean(),
+  enrollmentPolicyVersion,
 });
 
 export type PhoneMfaCapability = z.infer<typeof phoneMfaSchema>;

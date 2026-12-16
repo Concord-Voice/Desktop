@@ -31,6 +31,7 @@ import SessionStepUpDialog, {
 } from './SessionStepUpDialog';
 import EmailSmsSetup from './EmailSmsSetup';
 import PhoneMfaSetup from './PhoneMfaSetup';
+import { usePhoneEnrollmentStatus } from './usePhoneMfaOwner';
 import CollapsibleSection from './CollapsibleSection';
 import LinkedAccountsList from './LinkedAccountsList';
 import ToggleSwitch from './ToggleSwitch';
@@ -629,7 +630,6 @@ const SecuritySection: React.FC = () => {
   const logout = useUserStore((s) => s.logout);
   const navigate = useNavigate();
   const phoneMfaCapability = usePhoneMfa();
-  const [phoneEnrolled, setPhoneEnrolled] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -650,6 +650,11 @@ const SecuritySection: React.FC = () => {
 
   // MFA state
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
+  const hasStandardFactor = mfaMethods.includes('totp') || mfaMethods.includes('webauthn');
+  const [phoneEnrolled, setPhoneEnrolled] = usePhoneEnrollmentStatus(
+    phoneMfaCapability,
+    hasStandardFactor
+  );
   const [mfaRecoveryOnly, setMfaRecoveryOnly] = useState<string[]>([]);
   const [mfaBackupRemaining, setMfaBackupRemaining] = useState<number | undefined>();
   const [mfaWebauthnCredentials, setMfaWebauthnCredentials] = useState<WebAuthnCredential[]>([]);
@@ -1089,7 +1094,7 @@ const SecuritySection: React.FC = () => {
               <PhoneMfaSetup
                 capability={phoneMfaCapability}
                 onEnrollmentStatus={setPhoneEnrolled}
-                hasStandardFactor={mfaMethods.includes('totp') || mfaMethods.includes('webauthn')}
+                hasStandardFactor={hasStandardFactor}
                 onChanged={() => void fetchMFAStatus()}
               />
             ) : undefined

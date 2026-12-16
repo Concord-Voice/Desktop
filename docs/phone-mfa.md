@@ -12,6 +12,14 @@ Phone verification requires a compatible Desktop release and a server that has e
 4. Follow the prompts to confirm your identity and request a code. Check the masked destination. If the app also asks for an email code, use the code sent to your primary email address. Enter both codes in their labeled fields.
 5. Complete verification. When replacing a phone, your previous number remains active until the new one is verified.
 
+## When setup is unavailable
+
+Your server can make phone setup available to some accounts while keeping it unavailable to others. If **Set up phone verification** or **Change phone number** is not shown, the app has not received permission to start a new phone setup for your account. It does not send a code while it checks this status.
+
+Select **Retry phone status** after a temporary connection problem. This checks status only. It does not start, repeat, or send a phone verification request. A compatible older server can continue using its existing phone setup behavior when it does not provide the newer account-level decision.
+
+If you already have phone verification enabled, the app can still show your masked number and offer **Remove phone verification** when your server permits removal. Removing a phone remains separate from permission to add or replace one.
+
 ## Sign in or recover an account
 
 1. After entering your password or using single sign-on, choose phone verification if offered. When both email and phone are available, choose which to use. Your authenticator or security key may be the first option.

@@ -239,6 +239,26 @@ describe('phone MFA capability (#390)', () => {
     });
   });
 
+  it.each([
+    ['a version-one policy contract', 1, 1],
+    ['a legacy capability with no policy contract', undefined, undefined],
+    ['an invalid or unsupported policy contract', '2', null],
+    ['a malformed policy contract', null, null],
+  ])('keeps the phone policy revision distinct for %s', (_label, revision, expected) => {
+    const { result } = renderHook(() => usePhoneMfa());
+
+    act(() =>
+      useClientConfigStore.getState().setServerCapabilities(
+        capabilities({
+          ...validPhoneMfa,
+          ...(revision === undefined ? {} : { enrollmentPolicyVersion: revision }),
+        })
+      )
+    );
+
+    expect(result.current?.enrollmentPolicyVersion).toBe(expected);
+  });
+
   it('retains recognized routes when a valid capability also contains unknown routes', () => {
     const { result } = renderHook(() => usePhoneMfa());
 
@@ -260,7 +280,7 @@ describe('phone MFA capability (#390)', () => {
     ['unknown-only routes', { ...validPhoneMfa, routes: ['carrier-pigeon'] }],
     [
       'a malformed credential disclosure link',
-      { ...validPhoneMfa, termsUrl: 'https://user:pass@operator.example/terms' },
+      { ...validPhoneMfa, termsUrl: 'https://user:pass@operator.example/terms' }, // pragma: allowlist secret -- invalid example URL
     ],
     [
       'a disclosure fragment',
