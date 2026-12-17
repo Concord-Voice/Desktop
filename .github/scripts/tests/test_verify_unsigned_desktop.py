@@ -15,6 +15,12 @@ unsigned = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(unsigned)
 
 
+def copy_inputs(root):
+    shutil.copytree(ROOT / '.github/workflows', root / '.github/workflows')
+    (root / '.github/scripts').mkdir()
+    shutil.copy(ROOT / '.github/scripts/classify-release.sh', root / '.github/scripts')
+
+
 class UnsignedDesktopTest(unittest.TestCase):
     def test_checked_in_workflows(self):
         unsigned.verify(ROOT)
@@ -84,7 +90,6 @@ class UnsignedDesktopTest(unittest.TestCase):
 
     def test_rejects_release_capabilities_and_missing_checks(self):
         mutations = {
-            'smoke concurrency collision': lambda w: w['concurrency'].update(group='desktop-build-${{ github.ref }}'),
             'environment': lambda w: w['jobs']['release-build'].update(environment='release'),
             'oidc': lambda w: w['jobs']['release-build']['permissions'].update({'id-token': 'write'}),
             'write token': lambda w: w['permissions'].update(contents='write'),
@@ -98,12 +103,16 @@ class UnsignedDesktopTest(unittest.TestCase):
             'unfiltered PRs': lambda w: w['on']['pull_request'].pop('paths'),
             'narrowed PR paths': lambda w: w['on']['pull_request']['paths'].__setitem__(0, 'desktop/src/**'),
             'shell path excluded': lambda w: w['on']['pull_request']['paths'].append('!desktop/src/main/**'),
-            'smoke workflow dropped': lambda w: w['on']['pull_request']['paths'].remove('.github/workflows/desktop-pr-smoke.yml'),
+            'workflow path dropped': lambda w: w['on']['pull_request']['paths'].remove('.github/workflows/build-desktop.yml'),
+            'probe dropped': lambda w: w['jobs']['release-build'].update(steps=[
+                s for s in w['jobs']['release-build']['steps']
+                if s.get('name') != 'Run packaged preload and Electron runtime probes']),
+            'IOC scope widened': lambda w: w['jobs']['ioc']['permissions'].update({'pull-requests': 'write'}),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 root = pathlib.Path(directory)
-                shutil.copytree(ROOT / '.github/workflows', root / '.github/workflows')
+                copy_inputs(root)
                 path = root / '.github/workflows/build-desktop.yml'
                 workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
                 mutate(workflow)
@@ -115,21 +124,20 @@ class UnsignedDesktopTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(OSError):
             unsigned.verify(pathlib.Path(directory))
 
-    def test_rejects_smoke_ioc_bypasses(self):
+    def test_rejects_ioc_bypasses(self):
         mutations = {
             'missing gate': lambda jobs: jobs.pop('ioc'),
-            'missing dependency': lambda jobs: jobs['pr-smoke-build'].update(needs=['pr-paths-filter']),
-            'failed gate bypass': lambda jobs: jobs['pr-smoke-build'].update({'if': 'always()'}),
+            'missing dependency': lambda jobs: jobs['release-build'].update(needs=['detect-release']),
+            'failed gate bypass': lambda jobs: jobs['release-build'].update({'if': 'always()'}),
             'ignored scan failure': lambda jobs: jobs['ioc'].update({'continue-on-error': 'true'}),
             'conditional scan': lambda jobs: jobs['ioc'].update({'if': 'false'}),
             'untrusted scanner': lambda jobs: jobs['ioc'].update(uses='other/repo/.github/workflows/ioc.yml@main'),
-            'aggregate bypass': lambda jobs: jobs['pr-smoke-result'].update(needs=['pr-paths-filter', 'pr-smoke-build']),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 root = pathlib.Path(directory)
-                shutil.copytree(ROOT / '.github/workflows', root / '.github/workflows')
-                path = root / '.github/workflows/desktop-pr-smoke.yml'
+                copy_inputs(root)
+                path = root / '.github/workflows/build-desktop.yml'
                 workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
                 mutate(workflow['jobs'])
                 path.write_text(yaml.safe_dump(workflow))
@@ -182,40 +190,13 @@ class UnsignedDesktopTest(unittest.TestCase):
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 root = pathlib.Path(directory)
-                shutil.copytree(ROOT / '.github/workflows', root / '.github/workflows')
+                copy_inputs(root)
                 path = root / '.github/workflows/release.yml'
                 workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
                 mutate(workflow)
                 path.write_text(yaml.safe_dump(workflow))
                 with self.assertRaises(ValueError):
                     unsigned.verify(root)
-
-    def test_smoke_aggregate_fails_closed_on_ioc_and_preserves_path_filter(self):
-        workflow = yaml.load((ROOT / '.github/workflows/desktop-pr-smoke.yml').read_text(), Loader=yaml.BaseLoader)
-        job = workflow['jobs']['pr-smoke-result']
-        self.assertEqual(job['if'], "${{ github.event_name == 'pull_request' && always() }}")
-        step = next(step for step in job['steps'] if step.get('name') == 'Aggregate result')
-        self.assertEqual(step['env']['IOC_RESULT'], '${{ needs.ioc.result }}')
-        cases = [
-            ('success', 'success', 'true', 'success', True),
-            ('success', 'success', 'false', 'skipped', True),
-            ('success', 'failure', '', 'skipped', False),
-            ('success', 'success', 'true', 'skipped', False),
-            ('success', 'success', 'true', 'failure', False),
-        ]
-        for ioc in ['failure', 'cancelled', 'skipped', '']:
-            for paths in ['true', 'false']:
-                cases.append((ioc, 'success', paths, 'skipped', False))
-        for ioc, filtered, paths, built, success in cases:
-            with self.subTest(ioc=ioc, filtered=filtered, paths=paths, built=built):
-                result = subprocess.run(
-                    ['bash', '-e', '-o', 'pipefail', '-c', step['run']],
-                    env={**os.environ, 'IOC_RESULT': ioc, 'PATHS_FILTER_RESULT': filtered,
-                         'DESKTOP_SHELL': paths, 'SMOKE_BUILD_RESULT': built},
-                    capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
-
 
     def test_rejects_pull_request_target_checkout_weakening(self):
         def checkout(w, job='classify-data'):
@@ -240,7 +221,7 @@ class UnsignedDesktopTest(unittest.TestCase):
             for label, mutate in mutations.items():
                 with self.subTest(workflow=name, label=label), tempfile.TemporaryDirectory() as directory:
                     root = pathlib.Path(directory)
-                    shutil.copytree(ROOT / '.github/workflows', root / '.github/workflows')
+                    copy_inputs(root)
                     path = root / '.github/workflows' / name
                     workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
                     mutate(workflow)

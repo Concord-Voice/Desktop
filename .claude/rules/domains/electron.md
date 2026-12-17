@@ -53,11 +53,10 @@ paths:
 - **CI reads the fuses and the asar integrity digest back from the PRODUCED
   app.** Both layers that set them fail open, so `forge.config.ts` and
   `packagingIdentity.test.ts` prove only what we asked for. After packaging,
-  `pr-smoke-build` and all six `release-build` legs run
+  all six `release-build` legs of `build-desktop.yml` and `release.yml` run
   `desktop/scripts/verify-packaged-app.mts` (change the two workflow
   copies together; the checks live in `verify-packaged-app.lib.mts`, which has
-  its own unit test, and both files are in the `desktop-shell` paths-filter and
-  in `classify-release.sh`):
+  its own unit test, and both files are in `classify-release.sh`'s shell list):
   - `fuses` reads the wire from the packaged binary with `@electron/fuses`' own
     reader and asserts exactly the fuses `FusesPlugin` configures, **derived at
     run time from the plugin's `fusesConfig`** rather than from a second list,
@@ -237,8 +236,8 @@ the checklist before editing the ignore array.
 assertions over the regexes prove the config holds a value; they cannot prove
 Forge honours it through path normalization, directory traversal and archive
 construction. `build-desktop.yml`'s `Verify asar integrity` step does the real
-check, and it exists in **both** `pr-smoke-build` and `release-build` — change
-the two together. It asserts the top-level set AND, separately, that no file
+check, and it exists in the `release-build` job of **both** `build-desktop.yml`
+and `release.yml` — change the two together. It asserts the top-level set AND, separately, that no file
 matching either suffix rule survives anywhere in the archive (use `grep -E` there
 — `[cm]?` is a literal `?` in a basic regex, so a BRE spelling matches nothing and
 the check passes vacuously). The same step also asserts
@@ -261,23 +260,20 @@ DEPTH assertion is not redundant: the top-level set treats everything beneath
 declaration files ship through a green unit suite and a green archive check at
 the same time. Two traps live in that step: `asar list` builds entries with
 Node's platform-dependent `path.join`, so the Windows legs emit backslashes and
-the listing must be normalized before matching; and `pr-smoke-build` is
-macOS-only, so nothing in PR CI exercises the `release-build` copy on Windows or
-Linux.
+the listing must be normalized before matching; and PR packaging runs only when
+a packaging input changed, so a PR outside `build-desktop.yml`'s
+`pull_request.paths` exercises no leg at all.
 
 A third trap sits one level up, now that the check lives in
-`desktop/scripts/verify-asar-payload.sh`: the
-`desktop-shell` paths-filter in the same workflow enumerates
-`desktop/scripts/*` **file by file**, so a script that did not exist when
-that list was written is not on it. A PR touching only the verifier then sets
-`desktop-shell=false`, skips `pr-smoke-build` through the sentinel and goes
-green — and a wrong expected-entry set or a broken normalization first runs in a
-release build, on the Windows legs no PR job covers. The filter is the CANONICAL
-source; `.github/scripts/classify-release.sh`'s `SHELL_FILES` is a hand-copied
-mirror whose only sanctioned difference is `desktop/package.json`, and
-`.github/scripts/tests/classify-release.test.sh` asserts exactly that symmetric
-difference. Any new file under `desktop/scripts/` that CI depends on goes
-in both lists, in the same commit.
+`desktop/scripts/verify-asar-payload.sh`: `.github/scripts/classify-release.sh`'s
+`SHELL_FILES` is the canonical desktop-shell list and enumerates
+`desktop/scripts/*` **file by file**, so a script that did not exist when that
+list was written is not on it, and a PR touching only it needs no changelog note.
+PR packaging does not depend on that list: `build-desktop.yml` packages on any
+`desktop/**` change outside renderer source and tests, and
+`verify-unsigned-desktop.py` requires those paths to cover every `SHELL_FILES`
+entry. Any new file under `desktop/scripts/` that the release axis depends on
+still goes in `SHELL_FILES`.
 
 ## Linux packaging and Wayland launch
 
@@ -1682,10 +1678,14 @@ Windows ships an **NSIS** installer produced by the LOCAL maker `desktop/build/m
 
 ## Desktop packaging trust split
 
-Pull requests package only through the fixed `pr-smoke-build` macOS-arm64 job.
-That job is deliberately unsigned and read-only: no environment, signing
-secret, OIDC, attestation, artifact upload, release, publish, or promotion edge
-may be added. `pr-smoke-result` remains the fail-closed required sentinel.
+Pull requests package through `build-desktop.yml`'s six unsigned `release-build`
+legs, and only when a packaging input changed (its `pull_request.paths`, which
+must cover `classify-release.sh`'s shell list). That run is deliberately unsigned
+and read-only: no environment, signing secret, OIDC, attestation, release,
+publish, or promotion edge may be added; its 7-day artifact uploads are unsigned
+and promote nothing. `verify-unsigned-desktop.py` enforces this. No ruleset
+requires its checks. The macOS arm64 PR leg runs on `macos-15` and adds the
+packaged preload and Electron runtime probe (#118).
 
 Signed releases use a separate static six-platform `release-build` matrix:
 Windows, macOS, and Linux at both x64 and arm64. `build-desktop.yml` is

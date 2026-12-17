@@ -130,7 +130,7 @@ jobs:
       # 2026 Node security release (CVE-2026-56846 and CVE-2026-56848, HTTP/2).
       # Bumped to the patched 24.20.0 (latest 24.x LTS). This is a TEST-GATED bump:
       # 24.20.0 is newer than the Forge-breaking 24.16.0, so this PR's mac-arm64
-      # `pr-smoke-build` leg re-runs `electron-forge make` and IS the validation
+      # build-desktop leg re-runs `electron-forge make` and IS the validation
       # that Forge target resolution survives the patched Node. If that leg regressed
       # to the empty-out/ failure, revert to 24.18.0 and re-track — the exposure is
       # build-time-only (this Node runs CI packaging; Electron ships its own bundled
@@ -490,8 +490,7 @@ jobs:
       # Read back what the PRODUCED app carries. forge.config.ts proves what we asked for;
       # FusesPlugin and @electron/packager's digest write both fail open, so only the artifact can
       # say what shipped. The expected fuse values are derived from forge.config.ts inside the
-      # script, never copied here. Shared with pr-smoke-build in desktop-pr-smoke.yml: change the
-      # two together. The script finds the one `<name>-<platform>-<arch>` directory under out/ and
+      # script, never copied here. The script finds the one `<name>-<platform>-<arch>` directory under out/ and
       # reads the fuse wire from its binary, so all six legs run it unchanged; a failure here
       # fails the leg, which blocks `release`.
       - name: Verify packaged Electron fuses
@@ -500,12 +499,18 @@ jobs:
         run: npx tsx scripts/verify-packaged-app.mts fuses --out out
 
       # The tray reads its sprites from Resources/tray at runtime; a missing frame only logs, so
-      # check every manifest key and its platform sizes in the produced app. Shared between
-      # desktop-pr-smoke.yml and build-desktop.yml: change the two together.
+      # check every manifest key and its platform sizes in the produced app.
       - name: Verify packaged tray sprites
         working-directory: desktop
         shell: bash
         run: npx tsx scripts/verify-packaged-app.mts tray-assets --out out
+
+      # Never runs on a tag: kept so the step list matches build-desktop.yml, where it runs on PRs.
+      - name: Run packaged preload and Electron runtime probes
+        if: github.event_name == 'pull_request' && matrix.label == 'macos-arm64'
+        working-directory: desktop
+        timeout-minutes: 4
+        run: node scripts/desktop-engine-probe/run.mjs --packaged
 
       # macOS legs only: the digest slot lives in the macOS Electron Framework binary and is written
       # by the packager's macOS code path, which also requires a darwin host. Both macOS legs run on

@@ -157,25 +157,12 @@ read_fixed_blob() {
 # that drives the CLIENT VERSION / release axis. (The IPC-contract axis is gated
 # separately, below, on the contract file itself — NOT on general shell churn.)
 #
-# CANONICAL SOURCE: the `desktop-shell:` key of the dorny/paths-filter step in
-# the `pr-paths-filter` job of .github/workflows/desktop-pr-smoke.yml. Located by
-# those two names, deliberately NOT by line number: this comment cited
-# "~lines 138-149" for long enough that the filter had moved to ~181, and #3194
-# moved it again by two lines. The PR smoke jobs moved out of build-desktop.yml
-# in #3570. Grep for `desktop-shell:` instead.
-#
-# This SHELL_FILES list is a hand-copy of that filter and MUST stay in sync with
-# it, EXCEPT for ONE intentional delta (#827):
-#   - desktop-pr-smoke.yml's filter includes 'desktop/package.json';
-#     this list OMITS it. package.json is tracked separately below for
-#     version-bump detection — including it here would make the
-#     version_bump_only category unreachable.
-# Both lists DO include '.github/workflows/build-desktop.yml' (the smoke filter
-# retains it from the old filter since #829/#889) and
-# '.github/workflows/desktop-pr-smoke.yml' (the filter lists itself), so those
-# paths are NOT deltas. Any OTHER divergence is drift. The symmetric difference
-# is asserted to be EXACTLY the one package.json delta by the drift-guard in
-# .github/scripts/tests/classify-release.test.sh — keep both in sync.
+# This list is the CANONICAL desktop-shell path list. It deliberately omits
+# 'desktop/package.json' (#827), which is tracked separately below for
+# version-bump detection — including it here would make the version_bump_only
+# category unreachable. build-desktop.yml's pull_request paths must cover every
+# entry here plus desktop/package.json, so a shell change always packages on its
+# PR; .github/scripts/verify-unsigned-desktop.py parses this block to check that.
 DIFF_METADATA_FILE=$(mktemp)
 trap 'rm -f "${DIFF_METADATA_FILE:-}" "${OUTPUT_BUFFER:-}"' EXIT
 if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \
@@ -202,7 +189,6 @@ if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \
   'desktop/scripts/verify-windows-signature.ps1' \
   '.github/scripts/tests/verify-dmg-artifact.test.sh' \
   '.github/workflows/build-desktop.yml' \
-  '.github/workflows/desktop-pr-smoke.yml' \
   > "$DIFF_METADATA_FILE" 2>/dev/null; then
   echo "ERROR: classify-release.sh input exceeds the bounded classifier contract" >&2
   exit 1

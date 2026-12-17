@@ -24,7 +24,6 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/build-desktop.yml'
-      - '.github/workflows/desktop-pr-smoke.yml'
       # This workflow was absent from its own filter, so every edit to it
       # shipped without ever executing on the PR that made the edit. Listing it
       # here is what makes a change to the classifier exercise the classifier.

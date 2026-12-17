@@ -5,9 +5,8 @@
 # Usage: verify-asar-payload.sh <asar-bin> <path/to/app.asar>
 #
 # Why this exists as a script rather than inline workflow shell (#3156): the check
-# is needed identically by build-desktop.yml's `pr-smoke-build` and `release-build`
-# jobs, and an inline copy in each drifted within a single PR — the smoke copy ended
-# up carrying a comment about a Windows matrix it does not have. One file, two call
+# is needed identically by the `release-build` jobs of build-desktop.yml and release.yml,
+# and an inline copy in each drifted within a single PR. One file, two call
 # sites, and it is runnable locally against `npm run package` output, which is the
 # only way to inspect the boundary without waiting for CI.
 #

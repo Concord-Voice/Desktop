@@ -264,7 +264,7 @@ jobs:
 
           ## Review checklist
 
-          - [ ] Desktop tests, lint and the PR smoke build are green in CI
+          - [ ] Desktop tests, lint and the Build Desktop Client PR run are green in CI
           - [ ] The npm audit, OSV and lockfile registry checks are green
           - [ ] Diff size is plausible
 

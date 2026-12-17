@@ -30,7 +30,6 @@ cleanup_fixtures() {
 }
 trap cleanup_fixtures EXIT
 
-NONE_LABEL='(none)'
 
 # ── Assert helpers ────────────────────────────────────────────────────────────
 
@@ -205,9 +204,9 @@ make_fixture() {
       mkdir -p desktop/scripts
       echo "# base DMG checker" > desktop/scripts/verify-dmg-artifact.sh
     fi
-    if [[ "$shell_change" == "smoke-workflow" ]]; then
+    if [[ "$shell_change" == "build-workflow" ]]; then
       mkdir -p .github/workflows
-      printf 'name: Desktop PR Smoke\n# base fixture\n' > .github/workflows/desktop-pr-smoke.yml
+      printf 'name: Build Desktop Client\n# base fixture\n' > .github/workflows/build-desktop.yml
     fi
     git add . >/dev/null
     git commit -q -m "base commit"
@@ -240,8 +239,8 @@ make_fixture() {
     if [[ "$shell_change" == "dmg-checker" ]]; then
       echo "# head DMG checker changed" > desktop/scripts/verify-dmg-artifact.sh
     fi
-    if [[ "$shell_change" == "smoke-workflow" ]]; then
-      printf 'name: Desktop PR Smoke\n# changed fixture\n' > .github/workflows/desktop-pr-smoke.yml
+    if [[ "$shell_change" == "build-workflow" ]]; then
+      printf 'name: Build Desktop Client\n# changed fixture\n' > .github/workflows/build-desktop.yml
     fi
     git add . >/dev/null
     git commit -q -m "head commit"
@@ -341,27 +340,27 @@ assert_output_contains "shell_changed=true" \
 assert_output_contains "version_action=notes-needed" \
   "dmg-checker-only: version_action=notes-needed" "$CHECKER_FIXTURE_DIR" "$CHECKER_FIXTURE_BASE"
 
-# ── Case 3d: the canonical PR smoke workflow path is a shell input ────────────
-# The workflow owns the desktop-shell filter after the PR/release workflow split;
-# changing only that workflow must still reach the classifier's version axis.
+# ── Case 3d: the desktop packaging workflow path is a shell input ─────────────
+# Changing only the packaging workflow must still reach the classifier's
+# version axis.
 echo ""
-echo "Case 3d: desktop PR smoke workflow changed, version not bumped:"
-smoke_fixture_output=$(make_fixture 12 "0.1.57" 12 "0.1.57" "smoke-workflow")
-SMOKE_FIXTURE_DIR=$(echo "$smoke_fixture_output" | sed -n '1p')
-SMOKE_FIXTURE_BASE=$(echo "$smoke_fixture_output" | sed -n '2p')
+echo "Case 3d: desktop packaging workflow changed, version not bumped:"
+build_wf_fixture_output=$(make_fixture 12 "0.1.57" 12 "0.1.57" "build-workflow")
+BUILD_WF_FIXTURE_DIR=$(echo "$build_wf_fixture_output" | sed -n '1p')
+BUILD_WF_FIXTURE_BASE=$(echo "$build_wf_fixture_output" | sed -n '2p')
 
 assert_output_contains "shell_changed=true" \
-  "smoke-workflow-only: shell_changed=true" "$SMOKE_FIXTURE_DIR" "$SMOKE_FIXTURE_BASE"
+  "build-workflow-only: shell_changed=true" "$BUILD_WF_FIXTURE_DIR" "$BUILD_WF_FIXTURE_BASE"
 
 assert_output_contains "version_action=notes-needed" \
-  "smoke-workflow-only: version_action=notes-needed" "$SMOKE_FIXTURE_DIR" "$SMOKE_FIXTURE_BASE"
+  "build-workflow-only: version_action=notes-needed" "$BUILD_WF_FIXTURE_DIR" "$BUILD_WF_FIXTURE_BASE"
 
 # ── Case 3e: pull_request_target classifies the fetched target SHA as data ────
 # The protected base remains checked out. The PR target commit exists in the
 # local object database, but must be read by SHA rather than checked out.
 echo ""
 echo "Case 3e: TARGET_SHA override does not require a target checkout:"
-target_fixture_output=$(make_fixture 12 "0.1.57" 12 "0.1.57" "smoke-workflow")
+target_fixture_output=$(make_fixture 12 "0.1.57" 12 "0.1.57" "build-workflow")
 TARGET_FIXTURE_DIR=$(echo "$target_fixture_output" | sed -n '1p')
 TARGET_FIXTURE_BASE=$(echo "$target_fixture_output" | sed -n '2p')
 TARGET_FIXTURE_SHA=$(git -C "$TARGET_FIXTURE_DIR" rev-parse HEAD)
@@ -609,98 +608,8 @@ for kv in "shell_changed=false" "contract_action=none" "version_action=none"; do
   fi
 done
 
-# ── Drift-guard: SHELL_FILES ↔ desktop-pr-smoke.yml desktop-shell filter ───────
-# classify-release.sh's SHELL_FILES list is a hand-copy of desktop-pr-smoke.yml's
-# `desktop-shell:` dorny/paths-filter. They MUST stay in sync EXCEPT for ONE
-# intentional delta (#827):
-#   - desktop-pr-smoke.yml-only: 'desktop/package.json'  (omitted from
-#       SHELL_FILES so version_bump_only stays reachable)
-# NOTE: both lists DO include '.github/workflows/desktop-pr-smoke.yml' — the
-# desktop-pr-smoke.yml `desktop-shell:` filter has listed itself since #3570,
-# so it is NOT a classify-only delta (verified against this PR's tree; the
-# #1388 review batch's "two deltas" framing was a stale assumption).
-# Any OTHER difference is drift and fails this guard with the offending path.
-echo ""
-echo "Drift-guard: SHELL_FILES ↔ desktop-pr-smoke.yml desktop-shell filter:"
-
-SMOKE_WORKFLOW_YML="${REPO_ROOT}/.github/workflows/desktop-pr-smoke.yml"
-
-# Extract the single-quoted glob paths from classify-release.sh's SHELL_FILES
-# block: everything between the `SHELL_FILES=$(git diff ...` line and the
-# closing `2>/dev/null`. Pull the first single-quoted token off each line.
-extract_shell_files_globs() {
-  awk '
-    /^if ! git diff --name-only / { capon=1; next }
-    capon && / > "\$DIFF_METADATA_FILE"/ { capon=0 }
-    capon {
-      if (match($0, /'\''[^'\'']+'\''/)) {
-        s = substr($0, RSTART+1, RLENGTH-2)
-        print s
-      }
-    }
-  ' "$SCRIPT" | sort
-}
-
-# Extract the `- '<glob>'` entries under the `desktop-shell:` key in
-# desktop-pr-smoke.yml, stopping at the next less-indented (non-list) line.
-extract_smoke_workflow_globs() {
-  awk '
-    /^[[:space:]]*desktop-shell:[[:space:]]*$/ { capon=1; next }
-    capon {
-      if ($0 ~ /^[[:space:]]*-[[:space:]]*'\''[^'\'']+'\''/) {
-        if (match($0, /'\''[^'\'']+'\''/)) {
-          print substr($0, RSTART+1, RLENGTH-2)
-        }
-      } else if ($0 ~ /[^[:space:]]/) {
-        # First non-blank, non-list line ends the block.
-        capon=0
-      }
-    }
-  ' "$SMOKE_WORKFLOW_YML" | sort
-}
-
-if [[ ! -f "$SMOKE_WORKFLOW_YML" ]]; then
-  echo "  ✗ desktop-pr-smoke.yml not found at $SMOKE_WORKFLOW_YML" >&2
-  fail=$((fail + 1))
-else
-  CLASSIFY_GLOBS=$(extract_shell_files_globs)
-  BUILD_GLOBS=$(extract_smoke_workflow_globs)
-
-  # Sanity: neither extraction may be empty (a parse regression would silently
-  # make the symmetric-difference check vacuously pass).
-  if [[ -z "$CLASSIFY_GLOBS" ]]; then
-    echo "  ✗ extracted ZERO globs from classify-release.sh SHELL_FILES (parse regression?)" >&2
-    fail=$((fail + 1))
-  elif [[ -z "$BUILD_GLOBS" ]]; then
-    echo "  ✗ extracted ZERO globs from desktop-pr-smoke.yml desktop-shell filter (parse regression?)" >&2
-    fail=$((fail + 1))
-  else
-    # build-desktop-only = in build filter, NOT in SHELL_FILES.
-    BUILD_ONLY=$(comm -23 <(echo "$BUILD_GLOBS") <(echo "$CLASSIFY_GLOBS"))
-    # classify-only = in SHELL_FILES, NOT in build filter.
-    CLASSIFY_ONLY=$(comm -13 <(echo "$BUILD_GLOBS") <(echo "$CLASSIFY_GLOBS"))
-
-    # The ONLY accepted delta is desktop-pr-smoke.yml carrying package.json that
-    # SHELL_FILES omits (#827). classify-release.sh must add nothing the smoke
-    # filter lacks — '.github/workflows/desktop-pr-smoke.yml' is present in BOTH.
-    EXPECTED_BUILD_ONLY="desktop/package.json"
-    EXPECTED_CLASSIFY_ONLY=""
-
-    if [[ "$BUILD_ONLY" == "$EXPECTED_BUILD_ONLY" && "$CLASSIFY_ONLY" == "$EXPECTED_CLASSIFY_ONLY" ]]; then
-      echo "  ✓ symmetric difference is exactly the 1 intentional delta (#827: package.json filter-only)"
-      pass=$((pass + 1))
-    else
-      echo "  ✗ SHELL_FILES drifted from desktop-pr-smoke.yml desktop-shell filter" >&2
-      echo "    desktop-pr-smoke.yml-only (expected '$EXPECTED_BUILD_ONLY'):" >&2
-      # A literal `:-(none)` default stops Semgrep's bash parser (PartialParsing),
-      # which the protected community scan counts as a scanner error.
-      printf '      %s\n' "${BUILD_ONLY:-$NONE_LABEL}" >&2
-      echo "    classify-release.sh-only (expected none):" >&2
-      printf '      %s\n' "${CLASSIFY_ONLY:-$NONE_LABEL}" >&2
-      fail=$((fail + 1))
-    fi
-  fi
-fi
+# SHELL_FILES is the canonical desktop-shell list. That build-desktop.yml's PR
+# paths cover it is checked by verify-unsigned-desktop.py, not here.
 
 # ── Workflow trigger guard ────────────────────────────────────────────────────
 echo ""
@@ -713,15 +622,6 @@ assert_exit 0 "build-desktop.yml is included in pull_request.paths" awk '
   in_pr && /^    paths:/ { in_paths=1; next }
   in_paths && /^    [^ ]/ { in_paths=0 }
   in_paths && $0 == "      - '\''.github/workflows/build-desktop.yml'\''" { found=1 }
-  END { exit !found }
-' "$CLASSIFY_RELEASE_YML"
-
-assert_exit 0 "desktop-pr-smoke.yml is included in pull_request.paths" awk '
-  /^  pull_request:/ { in_pr=1; next }
-  in_pr && /^[^ ]/ { in_pr=0; in_paths=0 }
-  in_pr && /^    paths:/ { in_paths=1; next }
-  in_paths && /^    [^ ]/ { in_paths=0 }
-  in_paths && $0 == "      - '\''.github/workflows/desktop-pr-smoke.yml'\''" { found=1 }
   END { exit !found }
 ' "$CLASSIFY_RELEASE_YML"
 

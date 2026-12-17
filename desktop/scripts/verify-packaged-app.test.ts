@@ -1219,8 +1219,8 @@ describe.skipIf(inPublicMirror)('workflow wiring', () => {
 
   const ASAR_STEP = 'Verify asar integrity and preload bundle';
   const cases = [
-    { file: 'desktop-pr-smoke.yml', job: 'pr-smoke-build', digestGuard: undefined },
     { file: 'build-desktop.yml', job: 'release-build', digestGuard: "matrix.platform == 'darwin'" },
+    { file: 'release.yml', job: 'release-build', digestGuard: "matrix.platform == 'darwin'" },
   ];
 
   describe.each(cases)('$job in $file', ({ file, job, digestGuard }) => {
