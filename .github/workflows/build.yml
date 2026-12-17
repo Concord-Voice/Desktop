@@ -228,50 +228,12 @@ jobs:
         working-directory: desktop
         run: node ../scripts/security/override-range-lint.mjs --dir . --verify-installed-versions --minimum-version undici=6.29.1 --minimum-version undici=7.30.1 --minimum-version undici=8.12.2
 
-      - name: Verify packaging dependency compatibility
-        # This is a deterministic package-level check. One matrix leg is
-        # sufficient and avoids repeating it on every coverage shard.
-        if: matrix.shard == 1
-        working-directory: desktop
-        run: npm run test:dependency-compat
-
       - name: Run tests with coverage (shard ${{ matrix.shard }}/4)
         working-directory: desktop
         env:
           NODE_OPTIONS: '--max-old-space-size=4096'
           SHARD_INDEX: ${{ matrix.shard }}
         run: npm run test:coverage -- "--shard=${SHARD_INDEX}/4"
-
-      - name: Format check
-        # Shard-guarded because formatting is tree-wide: `npm run format:check`
-        # globs all of src/, so one shard covers the package and a second run
-        # would be pure duplicate cost. Same pattern as Build and the audit
-        # gate below.
-        #
-        # This gate exists because the pre-commit prettier hook forwards
-        # pre-commit's changed-file arguments, so it only ever sees files a
-        # commit touches. Files that drift while untouched were checked by
-        # nothing, which is how three src/main files reached main unformatted.
-        if: matrix.shard == 1
-        working-directory: desktop
-        run: npm run format:check
-
-      - name: Build
-        if: matrix.shard == 1
-        working-directory: desktop
-        run: npm run build
-
-      - name: Dependency audit (allowlist-aware HIGH/CRITICAL gate)
-        if: matrix.shard == 1
-        working-directory: desktop
-        # Allowlist-aware replacement for bare `npm audit --audit-level=high`.
-        # A bare audit gate is time-brittle: it queries the live advisory DB at
-        # run time, so a newly-published HIGH advisory red-gates every PR with
-        # zero code change (incl. fix-less advisories authors cannot resolve).
-        # The gate fails only on un-accepted HIGH/CRITICAL advisories; tracked
-        # exceptions live in .audit-allowlist.json. See
-        # internal-reference "npm-audit gate".
-        run: bash "${GITHUB_WORKSPACE}/scripts/security/npm-audit-gate.sh" --allowlist .audit-allowlist.json
 
       - name: Upload coverage (shard ${{ matrix.shard }})
         # always() is load-bearing: upload partial coverage even when the
@@ -284,6 +246,83 @@ jobs:
           name: desktop-coverage-shard-${{ matrix.shard }}
           path: desktop/coverage/lcov.info
           retention-days: 1
+
+  # ─── Desktop tree-wide checks ────────────────────────────────────────
+  # Format, build, audit and packaging compatibility are tree-wide, so they
+  # run once in their own job beside the coverage shards. They used to ride
+  # on shard 1, which made it the slowest shard. Each check runs even when an
+  # earlier check fails, so one run reports every failure. The checks still
+  # need install, the post-install tripwire and the Undici floors to pass
+  # (`setup-ok`): nothing runs on a tree the tripwire rejected. A failure here
+  # fails the reusable `build` call, which pr-ci.yml's `report` reads.
+  desktop-checks:
+    name: Desktop / Format, build, audit, dependency compat
+    needs: [changes]
+    if: >-
+      !failure() && !cancelled() &&
+      (inputs.force-coverage || format('{0}', inputs.desktop-changed) == 'true' || needs.changes.outputs.desktop == 'true' || github.event_name != 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Supply-chain post-install tripwire
+        working-directory: ${{ github.workspace }}
+        run: scripts/security/scan-supply-chain-iocs.sh --include-node-modules --working-tree-only
+
+      - name: Verify installed Undici floors
+        id: setup-ok
+        working-directory: desktop
+        run: node ../scripts/security/override-range-lint.mjs --dir . --verify-installed-versions --minimum-version undici=6.29.1 --minimum-version undici=7.30.1 --minimum-version undici=8.12.2
+
+      - name: Verify packaging dependency compatibility
+        # This is a deterministic package-level check, so it runs once here
+        # rather than on every coverage shard.
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        run: npm run test:dependency-compat
+
+      - name: Format check
+        # Runs here, not on the coverage shards, because formatting is
+        # tree-wide: `npm run format:check` globs all of src/, so one run
+        # covers the package. The same holds for Build and the audit gate.
+        #
+        # This gate exists because the pre-commit prettier hook forwards
+        # pre-commit's changed-file arguments, so it only ever sees files a
+        # commit touches. Files that drift while untouched were checked by
+        # nothing, which is how three src/main files reached main unformatted.
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        run: npm run format:check
+
+      - name: Build
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        run: npm run build
+
+      - name: Dependency audit (allowlist-aware HIGH/CRITICAL gate)
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        # Allowlist-aware replacement for bare `npm audit --audit-level=high`.
+        # A bare audit gate is time-brittle: it queries the live advisory DB at
+        # run time, so a newly-published HIGH advisory red-gates every PR with
+        # zero code change (incl. fix-less advisories authors cannot resolve).
+        # The gate fails only on un-accepted HIGH/CRITICAL advisories; tracked
+        # exceptions live in .audit-allowlist.json. See
+        # internal-reference "npm-audit gate".
+        run: bash "${GITHUB_WORKSPACE}/scripts/security/npm-audit-gate.sh" --allowlist .audit-allowlist.json
 
   # ─── Electron host probe (ADR-0043 / #3195) ─────────────────────────
   #

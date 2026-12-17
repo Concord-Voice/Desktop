@@ -242,7 +242,7 @@ jobs:
     permissions:
       actions: write
       checks: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 6-leg release-build caps at 60m, release at 20m, and the child's own
     # sync/mirror watch at 45m — worst-case EXECUTION is ~135m, but runner
     # queue/provisioning and the child queueing behind another main-ref

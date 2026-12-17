@@ -165,9 +165,19 @@ class ProtectedSonarWorkflowTests(unittest.TestCase):
         desktop = jobs["desktop"]
         self.assertEqual(desktop["runs-on"], "ubuntu-24.04")
         self.assertEqual(desktop["strategy"]["matrix"]["shard"], ["1", "2", "3", "4"])
-        compatibility = next(step for step in desktop["steps"]
-                             if step.get("name") == "Verify packaging dependency compatibility")
-        self.assertEqual(compatibility["if"], "matrix.shard == 1")
+        # Tree-wide checks run once in desktop-checks, never on a coverage shard.
+        tree_wide = ["Verify packaging dependency compatibility", "Format check", "Build",
+                     "Dependency audit (allowlist-aware HIGH/CRITICAL gate)"]
+        shard_steps = {step.get("name") for step in desktop["steps"]}
+        self.assertFalse(shard_steps & set(tree_wide))
+        checks = jobs["desktop-checks"]
+        self.assertEqual(checks["needs"], desktop["needs"])
+        self.assertEqual(checks["if"], desktop["if"])
+        steps = {step.get("name"): step for step in checks["steps"]}
+        self.assertEqual(steps["Verify installed Undici floors"]["id"], "setup-ok")
+        for name in tree_wide:
+            self.assertEqual(steps[name]["if"],
+                             "${{ !cancelled() && steps.setup-ok.outcome == 'success' }}")
 
         merge = jobs["desktop-coverage-merge"]
         downloads = [step for step in merge["steps"]
