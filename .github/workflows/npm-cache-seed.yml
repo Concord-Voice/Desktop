@@ -1,0 +1,64 @@
+# Writes the main-scoped npm cache entries that pull requests read.
+#
+# A PR can read caches saved on main but not caches saved on other PRs. With no
+# main entry for its OS, every PR's setup-node missed and saved its own copy
+# (about 160 MB per runner OS per PR), which filled the 10 GB repo quota and
+# LRU evicted the main entries too. setup-node saves only on a primary-key miss,
+# so once main holds the entry a PR that leaves the lockfile alone saves
+# nothing. One entry per runner OS, because RUNNER_OS is in setup-node's key
+# (keep this matrix on the consumers' runner labels). The weekly run keeps the
+# entries inside GitHub's 7-day idle eviction. IOC runs first (ADR-0018);
+# install scripts are skipped, because only the npm download cache is needed.
+name: npm cache seed
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/package-lock.json'
+      - '.github/workflows/npm-cache-seed.yml'
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-cache-seed
+  cancel-in-progress: false
+
+jobs:
+  ioc:
+    uses: ./.github/workflows/ioc-scanning.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  seed:
+    name: Seed npm cache (${{ matrix.os }})
+    needs: [ioc]
+    # Only main's entries are readable by every PR; a dispatch from another
+    # branch would write entries nothing reads and could cancel main's queued run.
+    if: needs.ioc.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+      - name: Fill the npm cache
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
