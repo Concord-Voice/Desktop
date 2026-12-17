@@ -519,6 +519,7 @@ describe('useWebSocket — extended', () => {
         return Promise.resolve(defaultApiResponse());
       });
       const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const hook = await renderInitializedHook();
 
       try {
@@ -535,7 +536,12 @@ describe('useWebSocket — extended', () => {
             expect.any(Object)
           );
         });
+        expect(warn).toHaveBeenCalledWith(
+          '[E2EE] member public keys without a usable key version were skipped',
+          { serverId: 'server-3', skipped: 4 }
+        );
       } finally {
+        warn.mockRestore();
         random.mockRestore();
         hook.unmount();
       }

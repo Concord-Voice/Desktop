@@ -216,15 +216,17 @@ bodies) that does NOT itself raise the CV-CAN-005 transient-retry `503` (that 50
 is for view-check DB errors, which retrying can fix; a stale skip is
 deterministic and self-heals). The DM path folds a stale skip into its
 not-inserted outcome and surfaces no separate count — it has no 503 branch to
-protect, so the fold is intentional. A recipient with **no** supplied version fails **open** to the
-legacy insert (availability only, for legacy callers; `GetPublicKey` returns `key_version`).
-The desktop client's self-heal distribution path
-(`e2eeService.processPendingKeyRequests`) captures that `key_version` from the
-per-recipient public-key response it already fetches and echoes it as
-`wrapped_key_versions`. Rotation uses the same version-bearing member-key map
-for every batch. The guard is therefore active for both pending-key servicing
-and rotation; legacy callers without a recipient version remain availability-only
-fail-open.
+protect, so the fold is intentional. Desktop sends a positive version for
+**every** wrapped recipient on every wrap route, and nothing else: the
+`wrapped_key_versions` key set equals the `wrapped_keys` key set. Older servers
+insert a recipient with no supplied version unchecked; the strict server refuses
+the whole request with `400 wrapped_key_versions_invalid`. So a recipient whose
+public-key response has no positive safe-integer `key_version` is never wrapped
+for: rotation (`rotateChannelKey` / `postRotationBatch`) and first DM
+distribution (`dmStore.distributeChannelKeys`) skip it, and pending-key
+servicing (`e2eeService.processPendingKeyRequests`) leaves the request pending.
+That recipient gets the key later through a pending key request. Fetch each
+recipient id once, so a key and its version always come from one response.
 
 ### Epoch resolution fails closed on a read error
 
@@ -350,10 +352,9 @@ participant's `key_revocation` push did not already have.
 **Client contract.** The context-menu action calls `e2eeService.rotateDMKey`,
 which fetches every participant's public key, wraps a fresh key for all of
 them, and posts the batch; any participant it cannot wrap for — or whose
-`/public-key` response carries no version, because the shared helper
-is deliberately version-optional for the initial-distribution path (previous
-epoch 0) but a rotation must name every `wrapped_key_versions` entry to arm the
-server's recipient-freshness guard — is a `DMRotationError` shown
+`/public-key` response carries no version, because a rotation must name
+every `wrapped_key_versions` entry and skipping one participant would make a
+partial successor claim — is a `DMRotationError` shown
 verbatim, and the route is never posted bare. The
 coordinator has a DM branch (`performDMKeyRotation`) that wraps from
 `fetchParticipantPublicKeys` (`services/e2ee/participantPublicKeys.ts`, shared

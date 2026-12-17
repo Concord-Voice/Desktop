@@ -1999,8 +1999,9 @@ class E2EEService {
     // server's #2420 recipient-freshness guard. A key fetched without a
     // positive version (versions omits it) would post a wrap the server stores
     // unchecked against a since-rotated identity key; refuse instead. The
-    // initial-distribution path (dmStore, previous epoch 0) keeps the shared
-    // helper's version-optional behaviour, where that guard is correctly absent.
+    // initial-distribution path (dmStore, previous epoch 0) also sends a
+    // version for every wrapped participant, but skips a participant without
+    // one, who is then served through a pending key request.
     if (versions.size !== memberPublicKeys.size)
       throw new DMRotationError("A participant's encryption key is not ready");
     const wrappedKeyVersions = Object.fromEntries(versions);

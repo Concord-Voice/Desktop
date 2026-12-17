@@ -430,9 +430,11 @@ async function ensureE2EEKey(conv: DMConversation): Promise<void> {
       // distributionSuppressedUntil for why that ordering is load-bearing.
       return;
     }
-    const { keys, versions, missing } = await fetchParticipantPublicKeys(
-      conv.participants.map((p) => p.userId)
-    );
+    // Distinct ids: a repeated id would let one fetch supply the key and
+    // another the version.
+    const { keys, versions, missing } = await fetchParticipantPublicKeys([
+      ...new Set(conv.participants.map((p) => p.userId)),
+    ]);
     if (missing.length > 0) {
       // A dropped participant gets no wrapped key and the distribution still
       // reports success, so without this the omission is unobservable.
