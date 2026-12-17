@@ -108,6 +108,17 @@ class UnsignedDesktopTest(unittest.TestCase):
                 s for s in w['jobs']['release-build']['steps']
                 if s.get('name') != 'Run packaged preload and Electron runtime probes']),
             'IOC scope widened': lambda w: w['jobs']['ioc']['permissions'].update({'pull-requests': 'write'}),
+            'nested exclusion': lambda w: w['on']['pull_request']['paths'].append('!desktop/src/main/ipc/**'),
+            'probe ungated': lambda w: next(s for s in w['jobs']['release-build']['steps']
+                                            if s.get('name') == 'Run packaged preload and Electron runtime probes').pop('if'),
+            'DMG checker test dropped': lambda w: w['jobs']['release-build'].update(steps=[
+                s for s in w['jobs']['release-build']['steps']
+                if s.get('name') != 'Test the DMG layout checker against mutated images']),
+            'fixed runner': lambda w: w['jobs']['release-build'].update({'runs-on': 'macos-15'}),
+            'self-hosted PR leg': lambda w: w['jobs']['release-build']['strategy']['matrix']['include'][2].update(
+                pr_os='self-hosted'),
+            'PR runner on another leg': lambda w: w['jobs']['release-build']['strategy']['matrix']['include'][0].update(
+                pr_os='windows-2022'),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
@@ -117,6 +128,23 @@ class UnsignedDesktopTest(unittest.TestCase):
                 workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
                 mutate(workflow)
                 path.write_text(yaml.safe_dump(workflow))
+                with self.assertRaises(ValueError):
+                    unsigned.verify(root)
+
+    def test_rejects_unparseable_shell_path_list(self):
+        mutations = {
+            'block renamed': lambda s: s.replace('> "$DIFF_METADATA_FILE"', '> "$OTHER_FILE"', 1),
+            'double-quoted entry': lambda s: s.replace("  '.github/workflows/build-desktop.yml' \\",
+                                                       '  ".github/workflows/build-desktop.yml" \\', 1),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                copy_inputs(root)
+                path = root / '.github/scripts/classify-release.sh'
+                text = path.read_text()
+                self.assertNotEqual(mutate(text), text)
+                path.write_text(mutate(text))
                 with self.assertRaises(ValueError):
                     unsigned.verify(root)
 

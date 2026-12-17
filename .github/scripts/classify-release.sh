@@ -161,8 +161,9 @@ read_fixed_blob() {
 # 'desktop/package.json' (#827), which is tracked separately below for
 # version-bump detection — including it here would make the version_bump_only
 # category unreachable. build-desktop.yml's pull_request paths must cover every
-# entry here plus desktop/package.json, so a shell change always packages on its
-# PR; .github/scripts/verify-unsigned-desktop.py parses this block to check that.
+# entry here plus desktop/package.json, so a shell change normally packages on its
+# PR (not on PRs to other branches, nor past GitHub's 300-file `paths` limit);
+# .github/scripts/verify-unsigned-desktop.py parses this block to check coverage.
 DIFF_METADATA_FILE=$(mktemp)
 trap 'rm -f "${DIFF_METADATA_FILE:-}" "${OUTPUT_BUFFER:-}"' EXIT
 if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \

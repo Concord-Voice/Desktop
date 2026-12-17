@@ -36,27 +36,42 @@ def verify(root):
     if build['jobs']['ioc'] != {'uses': './.github/workflows/ioc-scanning.yml',
                                 'permissions': {'contents': 'read', 'pull-requests': 'read'}}:
         raise ValueError('packaging must follow the unconditional, enforcing IOC gate')
+    # PR packaging runs on exactly these paths; a narrower exclusion must be a reviewed edit here.
+    build_paths = build['on']['pull_request'].get('paths')
+    if build_paths != PR_PATHS:
+        raise ValueError('PR packaging paths drifted from the pinned list')
     # Every shell path the release classifier counts must also package on PRs.
     classify = (root / '.github/scripts/classify-release.sh').read_text()
-    block = re.search(r'if ! git diff --name-only (.*?)> "\$DIFF_METADATA_FILE"', classify, re.S)
-    shell_paths = re.findall(r"'([^']+)'", block.group(1)) if block else []
-    build_paths = build['on']['pull_request'].get('paths')
-    if not shell_paths or not isinstance(build_paths, list) or any(
-            not path_matches(p.replace('**', 'x'), build_paths)
-            for p in shell_paths + ['desktop/package.json']):
+    block = re.search(r'if ! git diff --name-only [^\n]*\n(.*?)\s*> "\$DIFF_METADATA_FILE"', classify, re.S)
+    lines = block.group(1).split('\n') if block else []
+    if not lines or any(not re.fullmatch(r"\s*'[^']+' \\", line) for line in lines):
+        raise ValueError("classify-release.sh's shell path list must be one single-quoted path per line")
+    shell_paths = [line.strip()[1:-3] for line in lines]
+    if any(not path_matches(p.replace('**', 'x'), build_paths) for p in shell_paths + ['desktop/package.json']):
         raise ValueError("PR packaging paths must cover classify-release.sh's shell paths")
+    # Fork PR code runs here, so every leg stays on GitHub-hosted runners.
+    if job.get('runs-on') != "${{ github.event_name == 'pull_request' && matrix.pr_os || matrix.os }}":
+        raise ValueError('packaging must run on the matrix runner')
+    for leg in job['strategy']['matrix']['include']:
+        labels = [leg['os']] + ([leg['pr_os']] if 'pr_os' in leg else [])
+        if any('blacksmith' in x or 'self-hosted' in x for x in labels) or (
+                'pr_os' in leg and leg['label'] != 'macos-arm64'):
+            raise ValueError('packaging legs must run on GitHub-hosted runners')
     steps = job['steps']
     checkouts = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
     if len(checkouts) != 1 or checkouts[0].get('with', {}).get('ref') != '${{ github.sha }}':
         raise ValueError('packaging checkout must bind to the event commit')
     required_steps = ['Verify exact trusted HEAD', 'Verify asar integrity and preload bundle',
-                      'Verify packaged Electron fuses', 'Run packaged preload and Electron runtime probes',
+                      'Verify packaged Electron fuses', *PR_LEG_STEPS,
                       'Verify Linux package desktop integration',
                       'Upload artifacts (Windows)', 'Upload artifacts (macOS)', 'Upload artifacts (Linux)']
     for name in required_steps:
         matches = [s for s in steps if s.get('name') == name]
         if len(matches) != 1 or 'continue-on-error' in matches[0]:
             raise ValueError(f'missing or non-enforcing artifact check: {name}')
+    for name in PR_LEG_STEPS:
+        if next(s for s in steps if s.get('name') == name).get('if') != PR_LEG_IF:
+            raise ValueError(f'{name} must run only on the macos-arm64 PR leg')
     if len(job['strategy']['matrix']['include']) != 6:
         raise ValueError('all six platform/architecture packaging legs are required')
     verify_release(workflows, job)
@@ -108,6 +123,12 @@ def verify_pull_request_target(workflows):
 
 
 RELEASE_PERMISSIONS = {'contents': 'read', 'id-token': 'write', 'attestations': 'write'}
+PR_PATHS = ['desktop/**', '!desktop/src/renderer/**', '!desktop/tests/**',
+            '.github/scripts/tests/verify-dmg-artifact.test.sh', '.github/workflows/build-desktop.yml']
+# On a tag the probe would launch the app in the attesting job, on macos-latest where it fails (#118).
+PR_LEG_IF = "github.event_name == 'pull_request' && matrix.label == 'macos-arm64'"
+PR_LEG_STEPS = ['Run packaged preload and Electron runtime probes',
+                'Test the DMG layout checker against mutated images']
 
 
 def verify_release(workflows, unsigned_job):
@@ -138,8 +159,8 @@ def verify_release(workflows, unsigned_job):
         raise ValueError('release: packaging must run on the matrix runner')
     if any('blacksmith' in leg['os'] or 'self-hosted' in leg['os'] for leg in job['strategy']['matrix']['include']):
         raise ValueError('release: legs must run on GitHub-hosted runners (Release-Ops refuses others)')
-    build_steps = [s.get('name') for s in job['steps'] if 'attest-build-provenance@' not in s.get('uses', '')]
-    if build_steps != [s.get('name') for s in unsigned_job['steps']]:
+    build_steps = [(s.get('name'), s.get('if')) for s in job['steps'] if 'attest-build-provenance@' not in s.get('uses', '')]
+    if build_steps != [(s.get('name'), s.get('if')) for s in unsigned_job['steps'] if s.get('name') not in PR_LEG_STEPS]:
         raise ValueError('release: packaging steps drifted from build-desktop.yml release-build')
     attests = [s for s in job['steps'] if 'attest-build-provenance@' in s.get('uses', '')]
     uploads = [s for s in job['steps'] if 'actions/upload-artifact@' in s.get('uses', '')]

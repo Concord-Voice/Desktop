@@ -2,6 +2,9 @@
 
 set -euo pipefail
 
+# CI runs only --unsigned. The full mode below is fixture-only and out of date: it still
+# expects desktop-pr-smoke.yml and a plain `runs-on: ${{ matrix.os }}`, so it fails on this repo.
+
 # P: Desktop's unsigned lane has no signing or publication consumers.
 if [[ "${1:-}" == --unsigned ]]; then
   shift
