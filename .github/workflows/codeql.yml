@@ -62,6 +62,7 @@ jobs:
     # the 4 vCPU class default keeps a new leg correct-but-costly rather than
     # broken-and-cryptic.
     runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     permissions:
       # required for all codeql workflows
       security-events: write
