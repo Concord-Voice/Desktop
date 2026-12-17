@@ -4,9 +4,8 @@
 //   npx tsx scripts/verify-packaged-app.mts asar-digest [--out out]    (macOS only)
 //   npx tsx scripts/verify-packaged-app.mts tray-assets [--out out]
 //
-// Run from desktop after `electron-forge make|package`, from both
-// .github/workflows/desktop-pr-smoke.yml (pr-smoke-build) and build-desktop.yml
-// (release-build). Exit 0 = verified, 1 = the artifact is wrong, 2 = the check could not
+// Run from desktop after `electron-forge make|package`, from the release-build job of both
+// .github/workflows/build-desktop.yml and release.yml. Exit 0 = verified, 1 = the artifact is wrong, 2 = the check could not
 // run (nothing was verified). Both non-zero codes fail the job.
 //
 // WHY THIS EXISTS. Two hardening layers fail OPEN, and nothing else reads the artifact:

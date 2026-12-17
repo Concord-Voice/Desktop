@@ -10,7 +10,6 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/build-desktop.yml'
-      - '.github/workflows/desktop-pr-smoke.yml'
       - '.github/workflows/classify-release.yml'
       - '.github/workflows/classify-release-comment.yml'
       - '.github/scripts/classify-release.sh'

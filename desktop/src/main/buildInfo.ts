@@ -105,7 +105,7 @@ export function getBuildTag(): string {
  *
  * The build tag format from `.github/workflows/build-desktop.yml` is:
  *   - Release/push : `release-<sha8>`   → sha7 = first 7 chars of sha8
- *   - PR-mode      : `pr-smoke-<run-id>` → sha7 = ''   (not a commit-derived tag)
+ *   - Other tags   : sha7 = ''   (not commit-derived)
  *
  * The server's SPA attestation registry is keyed by sha7 (main-cd.yml publishes
  * with `GITHUB_SHA:0:7`), so bundled-mode attestation MUST send the sha7 form

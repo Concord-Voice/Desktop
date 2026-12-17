@@ -1043,6 +1043,48 @@ check 0 "a disjunction with an undecidable branch stays admissible" \
   "$(mk_repo "$BOTH" '        if: steps.filter.outputs.workflows == '"'"'true'"'"' && (github.event_name == '"'"'push'"'"' || inputs.force)
         run: bash .github/scripts/tests/demo.test.sh')"
 
+# mk_forced <workflow-file> <forcing-if-line> [<line-after-forcing>]
+# build-desktop.yml's packaging job runs on PRs behind detect-release's
+# should_release, which its check step forces to true for every pull_request; the
+# workflow's own pull_request.paths is then the selection. Only that exact
+# workflow, job and visibly forced output is accepted.
+mk_forced() {
+  local wf="$1" forcing="$2" after="${3:-}" dir
+  dir=$(mktemp -d "$TMP/case-XXXXXX")
+  echo "$dir" >> "$TMP/builder-calls"
+  mkdir -p "$dir/.github/workflows" "$dir/.github/scripts/tests"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$dir/.github/scripts/tests/demo.test.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' > "$dir/.github/scripts/demo.sh"
+  # printf, not a heredoc: see mk_repo.
+  printf '%s\n' 'name: build' 'on:' '  pull_request:' '    paths:' \
+    "      - '.github/scripts/tests/demo.test.sh'" "      - '.github/scripts/demo.sh'" \
+    'jobs:' '  detect-release:' '    runs-on: ubuntu-latest' '    outputs:' \
+    '      should_release: ${{ steps.check.outputs.should_release }}' '    steps:' \
+    '      - id: check' '        env:' '          BUILD_EVENT: ${{ github.event_name }}' \
+    '        run: |' '          SHOULD_RELEASE="false"' "          $forcing" \
+    '            SHOULD_RELEASE="true"' '          fi' ${after:+"          $after"} \
+    '          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"' \
+    '  release-build:' '    needs: detect-release' \
+    "    if: needs.detect-release.outputs.should_release == 'true'" \
+    '    runs-on: ubuntu-latest' '    steps:' '      - name: run the suites' \
+    '        run: bash .github/scripts/tests/demo.test.sh' > "$dir/.github/workflows/$wf"
+  printf '%s' "$dir"
+}
+
+FORCED='if [[ "$FORCE_RELEASE" == "true" || "$BUILD_EVENT" == "pull_request" ]]; then'
+NOT_FORCED='if [[ "$FORCE_RELEASE" == "true" ]]; then'
+
+echo ""
+echo "PR-forced release gate:"
+check 0 "build-desktop's should_release forced on every PR resolves to its trigger paths" \
+  "$(mk_forced build-desktop.yml "$FORCED")"
+check_msg 1 "which no paths-filter step" "an unforced should_release is still unresolvable" \
+  "$(mk_forced build-desktop.yml "$NOT_FORCED")"
+check_msg 1 "which no paths-filter step" "a later reassignment voids the forcing" \
+  "$(mk_forced build-desktop.yml "$FORCED" 'SHOULD_RELEASE="false"')"
+check_msg 1 "which no paths-filter step" "the same shape in another workflow is not accepted" \
+  "$(mk_forced ci.yml "$FORCED")"
+
 echo ""
 echo "Workflow file extensions:"
 

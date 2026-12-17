@@ -57,8 +57,8 @@ parameter; it is not a global that a later world-999 script can read. Missing,
 mistyped or unsafe environment observations fail the probe. Renderer failures carry
 their stage and a bounded error message; raw console arguments are not forwarded.
 
-The normal unsigned macOS PR smoke runs the packaged mode after its fuse,
-ASAR-digest and payload checks. The separate read-only Windows/Linux workflow
+The unsigned macOS arm64 PR leg of `build-desktop.yml` runs the packaged mode
+after its fuse, tray and payload checks. The separate read-only Windows/Linux workflow
 runs the built-file mode. These probes do not establish production signing,
 physical capture, platform permission prompts, update install/relaunch or
 end-to-end encrypted call and A/V synchronisation evidence. Those gates need

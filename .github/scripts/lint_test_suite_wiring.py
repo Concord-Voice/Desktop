@@ -852,6 +852,8 @@ filters = {}
 dead_filters = set()
 # (workflow, job) -> {job-output-name: raw expression}
 job_outputs = {}
+# workflow file name -> parsed document
+wf_docs = {}
 # suite -> [(workflow, job, [gate, ...])]
 runners = {}
 
@@ -866,6 +868,7 @@ for wf in sorted(set(wf_dir.glob("*.yml")) | set(wf_dir.glob("*.yaml"))):
         raise SystemExit(2)
     if not isinstance(doc, dict):
         continue
+    wf_docs[wf.name] = doc
     for job_name, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
@@ -933,6 +936,36 @@ for wf in sorted(set(wf_dir.glob("*.yml")) | set(wf_dir.glob("*.yaml"))):
                                                   resolve_shell(doc, job, st))))
 
 
+# build-desktop.yml packages on PRs behind detect-release's `should_release`, which
+# is not a paths-filter output: its `check` step forces it to "true" on every
+# pull_request. The workflow's own `pull_request.paths` is then the selection, and
+# trigger_admits() has already checked that. Accepted only while that forcing is
+# visibly wired; any other non-filter job output stays unresolvable.
+PR_FORCED_GATE = ("build-desktop.yml", "detect-release", "should_release")
+PR_FORCING = '"$BUILD_EVENT" == "pull_request" ]]; then'
+
+
+def forced_on_pr(doc):
+    job = ((doc or {}).get("jobs") or {}).get("detect-release")
+    if not isinstance(job, dict):
+        return False
+    step = next((s for s in job.get("steps") or []
+                 if isinstance(s, dict) and s.get("id") == "check"), None)
+    if step is None:
+        return False
+    run = str(step.get("run", ""))
+    tail = run.partition(PR_FORCING)[2]
+    return ((job.get("outputs") or {}).get("should_release")
+            == "${{ steps.check.outputs.should_release }}"
+            and (step.get("env") or {}).get("BUILD_EVENT") == "${{ github.event_name }}"
+            and not statically_false(cond_of(job)) and not statically_false(cond_of(step))
+            and not event_conjunct_excludes_pr(cond_of(job))
+            and not event_conjunct_excludes_pr(cond_of(step))
+            # The forced "true" is the last assignment before the output is written.
+            and run.count(PR_FORCING) == 1
+            and tail.count("SHOULD_RELEASE=") == 1 and 'SHOULD_RELEASE="true"' in tail)
+
+
 def resolve(wf_name, job_name, gate):
     """Patterns a gate admits, or an explanation of why it can never be true."""
     if not gate["positive"]:
@@ -978,6 +1011,9 @@ def resolve(wf_name, job_name, gate):
             return None, ("step '%s' declares no filter named '%s' (declares: %s)"
                           % (gate["owner"], gate["name"], sorted(table) or "none"))
         return table[gate["name"]], None
+    if ((wf_name, gate["owner"], gate["name"]) == PR_FORCED_GATE
+            and forced_on_pr(wf_docs.get(wf_name))):
+        return ["**"], None
     outs = job_outputs.get((wf_name, gate["owner"]))
     if outs is None:
         return None, "no job named '%s' to take outputs from" % gate["owner"]

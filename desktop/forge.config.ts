@@ -185,7 +185,7 @@ const config: ForgeConfig = {
       // NEVER SET `unpack` OR `unpackDir` HERE. #3194 ships the native addon
       // through `extraResource` (full route ruling further down); an unpack glob
       // would add a second payload directory, `app.asar.unpacked`, that nothing
-      // in verify-asar-payload.sh or the PR smoke build inspects.
+      // in verify-asar-payload.sh or the PR packaging build inspects.
       //
       // HISTORY: until Forge 8 (PR #3794) both options were also NON-FUNCTIONAL
       // in this repo, and the failure was a packaging crash, not a silent no-op:

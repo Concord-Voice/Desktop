@@ -6,16 +6,14 @@ on:
     branches: [main]
     # Package on PRs only when a packaging input may have changed: all of
     # desktop/ except renderer source and tests, which build.yml covers. It
-    # must cover desktop-pr-smoke.yml's desktop-shell filter
-    # (verify-unsigned-desktop.py). No ruleset requires these checks; main
-    # releases use workflow_dispatch.
+    # must cover classify-release.sh's shell paths (verify-unsigned-desktop.py).
+    # No ruleset requires these checks; main releases use workflow_dispatch.
     paths:
       - 'desktop/**'
       - '!desktop/src/renderer/**'
       - '!desktop/tests/**'
       - '.github/scripts/tests/verify-dmg-artifact.test.sh'
       - '.github/workflows/build-desktop.yml'
-      - '.github/workflows/desktop-pr-smoke.yml'
     # C: signing and publication are not used in this repository.
   # This workflow only builds unsigned artifacts; the update feed is unchanged.
   workflow_dispatch:
@@ -40,7 +38,6 @@ permissions:
   contents: read
 
 concurrency:
-  # N: unsigned PR builds must not share the smoke lane cancellation group.
   group: desktop-unsigned-build-${{ github.ref }}
   cancel-in-progress: false
 
@@ -151,7 +148,7 @@ jobs:
 
     # C: release attestations belong to Release-Ops.
  # #643: attest-build-provenance (dormant unless vars.ENABLE_BUILD_ATTESTATION == 'true')
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'pull_request' && matrix.pr_os || matrix.os }}
     timeout-minutes: 60 # #643: 60 already supersedes the 6h default; 45 rejected — app+DMG notarize can near 40-45m on slow Apple-notary days (ADR-0021 §2.2)
     strategy:
       fail-fast: false
@@ -159,7 +156,9 @@ jobs:
         include:
           - {os: windows-latest, platform: win32, arch: x64, label: windows-x64}
           - {os: windows-latest, platform: win32, arch: arm64, label: windows-arm64}
-          - {os: macos-latest, platform: darwin, arch: arm64, label: macos-arm64}
+          # ponytail: on PRs this leg runs on macos-15, where the packaged audio probe passes
+          # (#118). Drop pr_os once it passes on macos-latest.
+          - {os: macos-latest, pr_os: macos-15, platform: darwin, arch: arm64, label: macos-arm64}
           - {os: macos-latest, platform: darwin, arch: x64, label: macos-x64}
           # ponytail: pinned to 24.04. ubuntu-latest moved to 26.04, whose rpmbuild builds in
           # BUILD/<name>-<version>-build, and electron-installer-redhat's spec then fails `cp -r usr/*`.
@@ -203,8 +202,8 @@ jobs:
       # 2026-09-04 (daily security P4): the prior 24.18.0 predates the July
       # 2026 Node security release (CVE-2026-56846 and CVE-2026-56848, HTTP/2).
       # Bumped to the patched 24.20.0 (latest 24.x LTS). This is a TEST-GATED bump:
-      # 24.20.0 is newer than the Forge-breaking 24.16.0, so this PR's mac-arm64
-      # `pr-smoke-build` leg re-runs `electron-forge make` and IS the validation
+      # 24.20.0 is newer than the Forge-breaking 24.16.0, so this PR's
+      # macos-arm64 leg re-runs `electron-forge make` and IS the validation
       # that Forge target resolution survives the patched Node. If that leg regressed
       # to the empty-out/ failure, revert to 24.18.0 and re-track — the exposure is
       # build-time-only (this Node runs CI packaging; Electron ships its own bundled
@@ -554,13 +553,11 @@ jobs:
           # Payload boundary (#3156) — asserted on the PRODUCED archive, because the
           # unit tests in packagingIdentity.test.ts apply packagerConfig.ignore's
           # regexes to synthetic paths and so prove only that the config holds a
-          # value, not that Forge honours it. Shared by this job and release-build:
+          # value, not that Forge honours it. Shared with release.yml's release-build:
           # an inline copy in each drifted within a single PR. The script is also
           # runnable locally against `npm run package` output.
-          # Invoked via `bash` rather than relying on the exec bit: this step also
-          # runs on release-build's two windows-latest legs, which no PR-CI job
-          # exercises, and an exec-bit surprise there would surface as a failed
-          # release rather than a red PR.
+          # Invoked via `bash` rather than relying on the exec bit, which the two
+          # windows-latest legs do not honour.
           bash ./scripts/verify-asar-payload.sh "$ASAR_BIN" "$ASAR"
 
           echo "::notice::Asar integrity, payload boundary and preload sandbox safety verified"
@@ -568,8 +565,7 @@ jobs:
       # Read back what the PRODUCED app carries. forge.config.ts proves what we asked for;
       # FusesPlugin and @electron/packager's digest write both fail open, so only the artifact can
       # say what shipped. The expected fuse values are derived from forge.config.ts inside the
-      # script, never copied here. Shared with pr-smoke-build in desktop-pr-smoke.yml: change the
-      # two together. The script finds the one `<name>-<platform>-<arch>` directory under out/ and
+      # script, never copied here. The script finds the one `<name>-<platform>-<arch>` directory under out/ and
       # reads the fuse wire from its binary, so all six legs run it unchanged; a failure here
       # fails the leg, which blocks `release`.
       - name: Verify packaged Electron fuses
@@ -578,16 +574,23 @@ jobs:
         run: npx tsx scripts/verify-packaged-app.mts fuses --out out
 
       # The tray reads its sprites from Resources/tray at runtime; a missing frame only logs, so
-      # check every manifest key and its platform sizes in the produced app. Shared between
-      # desktop-pr-smoke.yml and build-desktop.yml: change the two together.
+      # check every manifest key and its platform sizes in the produced app.
       - name: Verify packaged tray sprites
         working-directory: desktop
         shell: bash
         run: npx tsx scripts/verify-packaged-app.mts tray-assets --out out
 
+      # PR-only: launches the packaged app to probe preload and the Electron runtime, on the
+      # macos-15 PR leg (#118). Not in release.yml: verify-unsigned-desktop.py excludes it from parity.
+      - name: Run packaged preload and Electron runtime probes
+        if: github.event_name == 'pull_request' && matrix.label == 'macos-arm64'
+        working-directory: desktop
+        timeout-minutes: 4
+        run: node scripts/desktop-engine-probe/run.mjs --packaged
+
       # macOS legs only: the digest slot lives in the macOS Electron Framework binary and is written
       # by the packager's macOS code path, which also requires a darwin host. Both macOS legs run on
-      # macos-latest (arm64), so that holds for the x64 leg too. The packager only WARNS when it
+      # arm64 hosts (macos-latest; macos-15 for the PR arm64 leg), so that holds for the x64 leg too. The packager only WARNS when it
       # cannot write the digest, and Electron enforces nothing against an unwritten slot. The `if:`
       # is a plain string comparison on a matrix value (workflow-failure-patterns.md P2 is about
       # input booleans), and the step is one `npx tsx` line, so P16's Bash 4 hazards do not apply.
@@ -720,6 +723,19 @@ jobs:
             bash ./scripts/verify-dmg-artifact.sh "$DMG"
           done
           echo "::notice::macOS DMG artifact and Finder layout verified (${#DMG_FILES[@]} file(s)). Sign + notarize + staple proceeds in the next step."
+
+      # PR-only: proves the DMG checker rejects mutated images, on the macos-arm64 PR leg.
+      # Not in release.yml: verify-unsigned-desktop.py excludes it from parity.
+      - name: Test the DMG layout checker against mutated images
+        if: github.event_name == 'pull_request' && matrix.label == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG_FILES=()
+          while IFS= read -r dmg; do
+            DMG_FILES+=("$dmg")
+          done < <(find desktop/out/make -type f -name '*.dmg' | sort)
+          bash .github/scripts/tests/verify-dmg-artifact.test.sh ${DMG_FILES[@]+"${DMG_FILES[@]}"}
 
     # C: signing, notarization and release attestations move to Release-Ops in D2; Desktop builds unsigned.
     # C: signing, notarization and release attestations move to Release-Ops in D2; Desktop builds unsigned.

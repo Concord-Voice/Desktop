@@ -7,35 +7,22 @@ import re
 import sys
 import yaml
 
-PR_PATHS = ['desktop/**', '!desktop/src/renderer/**', '!desktop/tests/**',
-            '.github/scripts/tests/verify-dmg-artifact.test.sh', '.github/workflows/build-desktop.yml',
-            '.github/workflows/desktop-pr-smoke.yml']
-
 
 def verify(root):
     workflows = root / '.github/workflows'
     build = yaml.load((workflows / 'build-desktop.yml').read_text(), Loader=yaml.BaseLoader)
-    smoke = yaml.load((workflows / 'desktop-pr-smoke.yml').read_text(), Loader=yaml.BaseLoader)
     if set(build['jobs']) != {'ioc', 'detect-release', 'release-build'}:
         raise ValueError('unsigned workflow must contain only IOC, detection and packaging jobs')
     if set(build['on']) != {'pull_request', 'workflow_dispatch'}:
         raise ValueError('unsigned workflow must use ordinary PR or dispatch events')
-    for name, workflow in [('build-desktop', build), ('desktop-pr-smoke', smoke)]:
-        if workflow.get('permissions') != {'contents': 'read'}:
-            # PR smoke also needs read-only PR metadata for its existing path filter.
-            if name != 'desktop-pr-smoke' or workflow.get('permissions') != {'contents': 'read', 'pull-requests': 'read'}:
-                raise ValueError(f'{name}: workflow permissions must be read-only')
-        text = yaml.safe_dump(workflow)
-        if re.search(r'\bsecrets\b|gh\s+release|git\s+push|azure/login|attest-build-provenance|apple-actions/import-codesign-certs', text):
-            raise ValueError(f'{name}: signing, secrets or publication is forbidden')
-        for job in workflow['jobs'].values():
-            if 'environment' in job or any(v != 'read' for v in job.get('permissions', {}).values()):
-                raise ValueError(f'{name}: jobs cannot acquire release privileges')
-            for step in job.get('steps', []):
-                if name == 'desktop-pr-smoke' and 'actions/upload-artifact@' in step.get('uses', ''):
-                    raise ValueError('PR smoke must not upload promotable artifacts')
-    if build.get('concurrency', {}).get('group') == smoke.get('concurrency', {}).get('group'):
-        raise ValueError('unsigned artifacts must not share the smoke lane cancellation group')
+    if build.get('permissions') != {'contents': 'read'}:
+        raise ValueError('build-desktop: workflow permissions must be read-only')
+    text = yaml.safe_dump(build)
+    if re.search(r'\bsecrets\b|gh\s+release|git\s+push|azure/login|attest-build-provenance|apple-actions/import-codesign-certs', text):
+        raise ValueError('build-desktop: signing, secrets or publication is forbidden')
+    for job in build['jobs'].values():
+        if 'environment' in job or any(v != 'read' for v in job.get('permissions', {}).values()):
+            raise ValueError('build-desktop: jobs cannot acquire release privileges')
     job = build['jobs']['release-build']
     guard = ' '.join(job['if'].split())
     required = ["github.repository == 'Concord-Voice/Desktop'", "github.event_name == 'pull_request'",
@@ -46,38 +33,45 @@ def verify(root):
         raise ValueError('unsigned packaging must use the exact repository/event/detection guard')
     if job.get('needs') != ['detect-release', 'ioc'] or build['jobs']['ioc'].get('uses') != './.github/workflows/ioc-scanning.yml':
         raise ValueError('packaging dependencies must follow the IOC gate')
-    smoke_jobs = smoke['jobs']
-    expected_ioc = {'uses': './.github/workflows/ioc-scanning.yml',
-                    'permissions': {'contents': 'read', 'pull-requests': 'read'}}
-    smoke_guard = ("github.event_name == 'pull_request' && needs.ioc.result == 'success' && "
-                   "needs.pr-paths-filter.outputs.desktop-shell == 'true'")
-    if (smoke_jobs.get('ioc') != expected_ioc
-            or smoke_jobs['pr-smoke-build'].get('needs') != ['pr-paths-filter', 'ioc']
-            or ' '.join(smoke_jobs['pr-smoke-build']['if'].split()) != smoke_guard):
-        raise ValueError('PR smoke installation must follow the enforcing IOC gate')
-    if smoke_jobs['pr-smoke-result'].get('needs') != ['pr-paths-filter', 'pr-smoke-build', 'ioc']:
-        raise ValueError('PR smoke result must wait for the IOC verdict')
-    shell_filter = next(s for s in smoke_jobs['pr-paths-filter']['steps']
-                        if s.get('id') == 'filter')['with']['filters']
+    if build['jobs']['ioc'] != {'uses': './.github/workflows/ioc-scanning.yml',
+                                'permissions': {'contents': 'read', 'pull-requests': 'read'}}:
+        raise ValueError('packaging must follow the unconditional, enforcing IOC gate')
+    # PR packaging runs on exactly these paths; a narrower exclusion must be a reviewed edit here.
     build_paths = build['on']['pull_request'].get('paths')
-    # Pinned exactly: a sampled coverage probe cannot see a later exclusion of one shell file.
     if build_paths != PR_PATHS:
         raise ValueError('PR packaging paths drifted from the pinned list')
-    if any(
-            not path_matches(p.replace('**', 'x'), build_paths)
-            for p in yaml.safe_load(shell_filter)['desktop-shell']):
-        raise ValueError('PR packaging paths must cover the desktop-shell filter')
+    # Every shell path the release classifier counts must also package on PRs.
+    classify = (root / '.github/scripts/classify-release.sh').read_text()
+    block = re.search(r'if ! git diff --name-only [^\n]*\n(.*?)\s*> "\$DIFF_METADATA_FILE"', classify, re.S)
+    lines = block.group(1).split('\n') if block else []
+    if not lines or any(not re.fullmatch(r"\s*'[^']+' \\", line) for line in lines):
+        raise ValueError("classify-release.sh's shell path list must be one single-quoted path per line")
+    shell_paths = [line.strip()[1:-3] for line in lines]
+    if any(not path_matches(p.replace('**', 'x'), build_paths) for p in shell_paths + ['desktop/package.json']):
+        raise ValueError("PR packaging paths must cover classify-release.sh's shell paths")
+    # Fork PR code runs here, so every leg stays on GitHub-hosted runners.
+    if job.get('runs-on') != "${{ github.event_name == 'pull_request' && matrix.pr_os || matrix.os }}":
+        raise ValueError('packaging must run on the matrix runner')
+    for leg in job['strategy']['matrix']['include']:
+        labels = [leg['os']] + ([leg['pr_os']] if 'pr_os' in leg else [])
+        if any('blacksmith' in x or 'self-hosted' in x for x in labels) or (
+                'pr_os' in leg and leg['label'] != 'macos-arm64'):
+            raise ValueError('packaging legs must run on GitHub-hosted runners')
     steps = job['steps']
     checkouts = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
     if len(checkouts) != 1 or checkouts[0].get('with', {}).get('ref') != '${{ github.sha }}':
         raise ValueError('packaging checkout must bind to the event commit')
     required_steps = ['Verify exact trusted HEAD', 'Verify asar integrity and preload bundle',
-                      'Verify packaged Electron fuses', 'Verify Linux package desktop integration',
+                      'Verify packaged Electron fuses', *PR_LEG_STEPS,
+                      'Verify Linux package desktop integration',
                       'Upload artifacts (Windows)', 'Upload artifacts (macOS)', 'Upload artifacts (Linux)']
     for name in required_steps:
         matches = [s for s in steps if s.get('name') == name]
         if len(matches) != 1 or 'continue-on-error' in matches[0]:
             raise ValueError(f'missing or non-enforcing artifact check: {name}')
+    for name in PR_LEG_STEPS:
+        if next(s for s in steps if s.get('name') == name).get('if') != PR_LEG_IF:
+            raise ValueError(f'{name} must run only on the macos-arm64 PR leg')
     if len(job['strategy']['matrix']['include']) != 6:
         raise ValueError('all six platform/architecture packaging legs are required')
     verify_release(workflows, job)
@@ -129,6 +123,12 @@ def verify_pull_request_target(workflows):
 
 
 RELEASE_PERMISSIONS = {'contents': 'read', 'id-token': 'write', 'attestations': 'write'}
+PR_PATHS = ['desktop/**', '!desktop/src/renderer/**', '!desktop/tests/**',
+            '.github/scripts/tests/verify-dmg-artifact.test.sh', '.github/workflows/build-desktop.yml']
+# On a tag the probe would launch the app in the attesting job, on macos-latest where it fails (#118).
+PR_LEG_IF = "github.event_name == 'pull_request' && matrix.label == 'macos-arm64'"
+PR_LEG_STEPS = ['Run packaged preload and Electron runtime probes',
+                'Test the DMG layout checker against mutated images']
 
 
 def verify_release(workflows, unsigned_job):
@@ -159,8 +159,8 @@ def verify_release(workflows, unsigned_job):
         raise ValueError('release: packaging must run on the matrix runner')
     if any('blacksmith' in leg['os'] or 'self-hosted' in leg['os'] for leg in job['strategy']['matrix']['include']):
         raise ValueError('release: legs must run on GitHub-hosted runners (Release-Ops refuses others)')
-    build_steps = [s.get('name') for s in job['steps'] if 'attest-build-provenance@' not in s.get('uses', '')]
-    if build_steps != [s.get('name') for s in unsigned_job['steps']]:
+    build_steps = [(s.get('name'), s.get('if')) for s in job['steps'] if 'attest-build-provenance@' not in s.get('uses', '')]
+    if build_steps != [(s.get('name'), s.get('if')) for s in unsigned_job['steps'] if s.get('name') not in PR_LEG_STEPS]:
         raise ValueError('release: packaging steps drifted from build-desktop.yml release-build')
     attests = [s for s in job['steps'] if 'attest-build-provenance@' in s.get('uses', '')]
     uploads = [s for s in job['steps'] if 'actions/upload-artifact@' in s.get('uses', '')]
