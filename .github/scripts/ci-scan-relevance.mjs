@@ -77,7 +77,9 @@ export function composeSelection(filters, metadata, options) {
   if (!known) return { version: 1, known: false, mode, policy_sha: policySha };
 
   const selected = Object.fromEntries(ANALYSIS_KEYS.map(key => [key, filters[key] === 'true']));
-  const full = mode !== 'required-relevant' || metadata.hotfix || validSchedule;
+  // The durable mode scopes PRs only; pushes stay full, as before it.
+  const full = mode !== 'required-relevant' || metadata.hotfix || validSchedule
+    || (requiredChecks && !validPR);
   const forceCoverage = selected.sonar_force_all || (mode !== 'legacy' && full);
   const coverage_required = Object.fromEntries(
     ['desktop', 'control_plane', 'media_plane', 'admin'].map(key => [key,
@@ -87,7 +89,8 @@ export function composeSelection(filters, metadata, options) {
 
   // The rulesets require ESLint, OSV, Semgrep and Sonar results on every PR,
   // so the durable mode keeps those scanners and scopes only the coverage
-  // producers above.
+  // producers above. Timed trials still scope the scanners too. CodeQL is
+  // switched back off for PRs below: GitHub's native CodeQL owns it there.
   if (full || (validPR && requiredChecks)) {
     for (const key of Object.keys(CODEQL).concat([
       'eslint', 'govulncheck', 'osv', 'semgrep_custom', 'semgrep_community', 'semgrep_canary', 'sonar',

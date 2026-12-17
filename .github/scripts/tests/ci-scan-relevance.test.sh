@@ -403,6 +403,11 @@ steps = workflow['jobs']['static-guards']['steps']
 native = next(step for step in steps if step.get('name') == 'Native addon IOC-gate wiring (ADR-0018)')
 assert '.advisory.native_ioc' in native['if'], 'native IOC guard must run for its implementation inputs'
 assert not any(step.get('name') == 'Catalog/skill discipline regression tests' for step in steps), 'private agent tooling is not used in this repository'
+# The protected run forces desktop coverage when the selection cannot be trusted.
+force = ' '.join(workflow['jobs']['build']['with']['force-coverage'].split())
+for term in ("inputs.trusted-source == true", "needs.detect-changes.result != 'success'",
+             "needs.detect-changes.outputs.scan-known != 'true'", ".coverage_required.desktop"):
+    assert term in force, f'force-coverage must fail closed: {term}'
 
 PY
 run_policy_case guard-sonar-profile semgrep_community,sonar scripts/sonar/check-narrowed-profile.sh scripts/sonar/test-check-narrowed-profile.sh
@@ -666,7 +671,10 @@ assert.deepEqual(required({ ...outputs, sonar_force_all: 'true' }).coverage_requ
   'CI policy change runs the desktop shards');
 assert.deepEqual(required(outputs, { ...meta, hotfix: true }).coverage_required, allCoverage,
   'hotfix runs the desktop shards');
-assert.equal(required(outputs, pushMeta).selected.eslint, false, 'requiredChecks applies to PRs only');
+const durablePush = required(outputs, pushMeta);
+for (const key of ['eslint', 'osv', 'semgrep_custom', 'sonar'])
+  assert.equal(durablePush.selected[key], true, `durable push stays full: ${key}`);
+assert.deepEqual(durablePush.coverage_required, allCoverage, 'durable push keeps full coverage');
 
 // The exact CLI the protected pr-ci.yml runs: the bare mode sets requiredChecks,
 // a timed trial does not, and a malformed trial falls back to required-full.
