@@ -103,7 +103,14 @@ jobs:
       media-plane-tests-changed: ${{ needs.detect-changes.outputs.media-plane-tests }}
       admin-changed: ${{ needs.detect-changes.outputs.admin }}
       production-docker-changed: ${{ needs.detect-changes.outputs.production-docker }}
-      force-coverage: ${{ inputs.trusted-source == true && needs.detect-changes.result == 'success' && needs.detect-changes.outputs.scan-known == 'true' && fromJSON(needs.detect-changes.outputs.scan-selection).coverage_required.desktop }}
+      # Fail closed: the protected run keeps full desktop coverage when change
+      # detection failed or its selection is unknown. coverage_required.desktop
+      # already includes hotfixes and Sonar/CI policy changes (sonar_force_all).
+      force-coverage: >-
+        ${{ inputs.trusted-source == true &&
+            (needs.detect-changes.result != 'success' ||
+             needs.detect-changes.outputs.scan-known != 'true' ||
+             fromJSON(needs.detect-changes.outputs.scan-selection).coverage_required.desktop) }}
 
   # ─── concord-dev unit/smoke suite + buildtools age (#1475) ───────────
   # Orchestrated (not standalone): the native smoke installs repo
