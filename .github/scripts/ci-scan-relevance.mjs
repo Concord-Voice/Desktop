@@ -34,7 +34,9 @@ const CODEQL = {
 const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 
 export function resolveScanMode(value, runId, runAttempt, now = Date.now()) {
-  if (typeof value !== 'string' || !value.startsWith('required-relevant')) return value;
+  // The durable mode limits component work. Timed scanner trials keep their
+  // run, attempt and expiry checks.
+  if (value === 'required-relevant' || typeof value !== 'string' || !value.startsWith('required-relevant')) return value;
   const match = /^required-relevant:([1-9]\d*):([1-9]\d*):([1-9]\d*)$/.exec(value);
   if (!match) return 'required-full';
   const expiry = Number(match[3]);
@@ -49,6 +51,8 @@ export function composeSelection(filters, metadata, options) {
     ? options.mode : undefined;
   const policySha = options && typeof options === 'object' && !Array.isArray(options)
     ? options.policySha : undefined;
+  const requiredChecks = options && typeof options === 'object' && !Array.isArray(options)
+    && options.requiredChecks === true;
   const validMetadata = metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata);
   const validFilters = filters !== null && typeof filters === 'object' && !Array.isArray(filters);
   const validPR = validMetadata && metadata.event_name === 'pull_request'
@@ -81,7 +85,10 @@ export function composeSelection(filters, metadata, options) {
   );
   selected.sonar ||= Object.values(coverage_required).some(Boolean);
 
-  if (full) {
+  // The rulesets require ESLint, OSV, Semgrep and Sonar results on every PR,
+  // so the durable mode keeps those scanners and scopes only the coverage
+  // producers above.
+  if (full || (validPR && requiredChecks)) {
     for (const key of Object.keys(CODEQL).concat([
       'eslint', 'govulncheck', 'osv', 'semgrep_custom', 'semgrep_community', 'semgrep_canary', 'sonar',
     ])) selected[key] = true;
@@ -152,6 +159,7 @@ async function main() {
     validInput ? input.metadata : undefined, {
       mode,
       policySha: validInput ? input.policy_sha : undefined,
+      requiredChecks: rawMode === 'required-relevant',
     });
   await writeOutput(process.env.GITHUB_OUTPUT, 'known', String(selection.known));
   await writeOutput(process.env.GITHUB_OUTPUT, 'selection', JSON.stringify(selection));

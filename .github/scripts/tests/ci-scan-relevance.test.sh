@@ -28,8 +28,9 @@ const { resolveScanMode } = await import(pathToFileURL(process.argv[2]));
 const now = 1_800_000_000_000;
 const lease = 'required-relevant:123:2:1800000300';
 assert.equal(resolveScanMode(lease, '123', '2', now), 'required-relevant');
+// The durable org mode is honoured as-is; only timed trials are checked.
+assert.equal(resolveScanMode('required-relevant', '123', '2', now), 'required-relevant');
 for (const [value, id, attempt, time] of [
-  ['required-relevant', '123', '2', now],
   [lease, '124', '2', now],
   [lease, '123', '3', now],
   [lease, '123', '2', now + 300_000],
@@ -648,6 +649,49 @@ for (const [filename, key] of [['go-only', 'codeql_go'], ['historical-docs', 'se
 }
 const emittedSonar = JSON.parse(fs.readFileSync(`${selectionDir}/sonar-config.selection.json`, 'utf8'));
 assert.deepEqual(emittedSonar.coverage_required, allCoverage, 'emitted Sonar config requires all four suites');
+
+// Durable required-relevant: ruleset-required scanners stay on for every PR,
+// and only the desktop shards follow the desktop filter.
+const required = (filters, m = meta) =>
+  composeSelection(filters, m, { mode: 'required-relevant', policySha, requiredChecks: true });
+const durableDocs = required({ ...outputs, semgrep_community: 'true' });
+for (const key of ['eslint', 'osv', 'semgrep_custom', 'semgrep_community', 'semgrep_canary', 'sonar'])
+  assert.equal(durableDocs.selected[key], true, `durable PR keeps ${key}`);
+for (const key of ['govulncheck', 'codeql_actions', 'codeql_go', 'codeql_js'])
+  assert.equal(durableDocs.selected[key], false, `durable PR leaves ${key} off`);
+assert.deepEqual(durableDocs.coverage_required, noCoverage, 'docs-only PR runs no desktop shards');
+assert.deepEqual(required({ ...outputs, desktop: 'true' }).coverage_required, allCoverage,
+  'desktop change runs the desktop shards');
+assert.deepEqual(required({ ...outputs, sonar_force_all: 'true' }).coverage_required, allCoverage,
+  'CI policy change runs the desktop shards');
+assert.deepEqual(required(outputs, { ...meta, hotfix: true }).coverage_required, allCoverage,
+  'hotfix runs the desktop shards');
+assert.equal(required(outputs, pushMeta).selected.eslint, false, 'requiredChecks applies to PRs only');
+
+// The exact CLI the protected pr-ci.yml runs: the bare mode sets requiredChecks,
+// a timed trial does not, and a malformed trial falls back to required-full.
+const { execFileSync } = await import('node:child_process');
+const { writeFile } = await import('node:fs/promises');
+const cliIn = `${selectionDir}/cli-input.json`;
+const cliOut = `${selectionDir}/cli-output.txt`;
+async function cli(mode, flags = {}, metadata = meta) {
+  await writeFile(cliIn, JSON.stringify({ mode, metadata, policy_sha: policySha,
+    filters: { ...outputs, ...flags } }));
+  await writeFile(cliOut, '');
+  execFileSync(process.execPath, [resolve(root, '.github/scripts/ci-scan-relevance.mjs'), cliIn], {
+    env: { ...process.env, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '2', GITHUB_OUTPUT: cliOut },
+  });
+  const lines = (await readFile(cliOut, 'utf8')).split('\n');
+  const idx = lines.findIndex(line => line.startsWith('selection<<'));
+  assert.ok(idx >= 0, 'CLI wrote a selection');
+  return JSON.parse(lines[idx + 1]);
+}
+assert.deepEqual(await cli('required-relevant', { semgrep_community: 'true' }), durableDocs,
+  'CLI durable mode matches requiredChecks selection');
+assert.equal((await cli(`required-relevant:42:2:${Math.floor(Date.now() / 1000) + 60}`)).selected.eslint,
+  false, 'timed trial keeps scanner scoping');
+assert.equal((await cli('required-relevant:invalid')).mode, 'required-full', 'malformed trial is full');
+assert.equal((await cli('required-relevant', { desktop: 'maybe' })).known, false, 'malformed filter is unknown');
 console.log(`PASS: ${ANALYSIS_KEYS.length} analysis keys; historical, boundary, error, and legacy contracts`);
 NODE
 
