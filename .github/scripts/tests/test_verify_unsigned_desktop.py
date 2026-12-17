@@ -96,7 +96,9 @@ class UnsignedDesktopTest(unittest.TestCase):
             'missing leg': lambda w: w['jobs']['release-build']['strategy']['matrix']['include'].pop(),
             'missing checks': lambda w: w['jobs']['release-build'].update(steps=[]),
             'unfiltered PRs': lambda w: w['on']['pull_request'].pop('paths'),
-            'drifted PR paths': lambda w: w['on']['pull_request']['paths'].pop(),
+            'narrowed PR paths': lambda w: w['on']['pull_request']['paths'].__setitem__(0, 'desktop/src/**'),
+            'shell path excluded': lambda w: w['on']['pull_request']['paths'].append('!desktop/src/main/**'),
+            'smoke workflow dropped': lambda w: w['on']['pull_request']['paths'].remove('.github/workflows/desktop-pr-smoke.yml'),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:

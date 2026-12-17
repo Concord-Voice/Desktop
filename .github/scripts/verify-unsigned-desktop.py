@@ -55,8 +55,11 @@ def verify(root):
         raise ValueError('PR smoke result must wait for the IOC verdict')
     shell_filter = next(s for s in smoke_jobs['pr-paths-filter']['steps']
                         if s.get('id') == 'filter')['with']['filters']
-    if build['on']['pull_request'].get('paths') != yaml.safe_load(shell_filter)['desktop-shell']:
-        raise ValueError('PR packaging paths must equal the desktop-shell filter')
+    build_paths = build['on']['pull_request'].get('paths')
+    if not isinstance(build_paths, list) or any(
+            not path_matches(p.replace('**', 'x'), build_paths)
+            for p in yaml.safe_load(shell_filter)['desktop-shell']):
+        raise ValueError('PR packaging paths must cover the desktop-shell filter')
     steps = job['steps']
     checkouts = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
     if len(checkouts) != 1 or checkouts[0].get('with', {}).get('ref') != '${{ github.sha }}':
@@ -74,7 +77,18 @@ def verify(root):
     verify_pull_request_target(workflows)
 
 
-SAME_REPO = 'github.event.pull_request.head.repo.full_name == github.repository'
+def path_matches(path, patterns):
+    """GitHub `paths` semantics: patterns apply in order, a later `!` excludes."""
+    def regex(glob):
+        return '^' + re.escape(glob).replace(r'\*\*', '.*').replace(r'\*', '[^/]*') + '$'
+    result = False
+    for p in patterns:
+        if re.match(regex(p.lstrip('!')), path):
+            result = not p.startswith('!')
+    return result
+
+
+SAME_REPO ='github.event.pull_request.head.repo.full_name == github.repository'
 
 
 def verify_pull_request_target(workflows):
