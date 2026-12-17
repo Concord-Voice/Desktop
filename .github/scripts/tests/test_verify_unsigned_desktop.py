@@ -119,6 +119,7 @@ class UnsignedDesktopTest(unittest.TestCase):
                 pr_os='self-hosted'),
             'PR runner on another leg': lambda w: w['jobs']['release-build']['strategy']['matrix']['include'][0].update(
                 pr_os='windows-2022'),
+            'single shell file excluded': lambda w: w['on']['pull_request']['paths'].append('!desktop/src/main/main.ts'),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
