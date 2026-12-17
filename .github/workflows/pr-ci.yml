@@ -578,6 +578,14 @@ jobs:
     # Detect/verify work runs on GitHub's standard runner, free for public repos.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Two legs on separate runners. The `suites` leg takes the two slowest
+    # self-test suites (about 75 s of the 120 s step); the cheap lints run in
+    # both legs. The suites stay plain lines because lint-test-suite-wiring
+    # does not count backgrounded or heredoc invocations as enforcing.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lints, suites]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -641,6 +649,7 @@ jobs:
       # info/style findings have been cleaned up (8 in #1088 + the bundled
       # provision-secrets.yml fix in this commit).
       - name: P14 — install actionlint (#836, pinned binary)
+        if: matrix.part == 'lints'
         env:
           ACTIONLINT_VERSION: v1.7.12
           # Public release checksum (not a secret). Source:
@@ -657,22 +666,31 @@ jobs:
           actionlint --version
 
       - name: P14 — actionlint workflow-injection scan (#836)
+        if: matrix.part == 'lints'
         run: actionlint -config-file=.actionlint.yaml
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.part == 'lints'
         with:
           go-version-file: tools/sonar-caller-proof/go.mod
           cache: false
 
       - name: Sonar caller-proof verifier tests
+        if: matrix.part == 'lints'
         run: go -C tools/sonar-caller-proof test ./...
+
+      - name: Self-test — slowest lint test suites
+        if: matrix.part == 'suites'
+        run: |
+          bash .github/scripts/tests/lint-pr-release-trust.test.sh
+          bash .github/scripts/tests/ci-scan-relevance.test.sh
 
       - name: Self-test — lint scripts pass their own test suites
         # Defense-in-depth: re-run each lint's hermetic test suite in CI
         # so a regression to the lint scripts themselves is caught even
         # if a developer skips pre-commit.
+        if: matrix.part == 'lints'
         run: |
-          bash .github/scripts/tests/lint-pr-release-trust.test.sh
           python3 .github/scripts/tests/test_verify_unsigned_desktop.py
           python3 .github/scripts/tests/test_ci_scan_verdict.py
           python3 -m unittest discover -s .github/scripts/tests -p test_protected_sonar_workflows.py
@@ -704,7 +722,6 @@ jobs:
           # D: check-required-statuses.test.sh is not used in this repository.
           # D: deployment-client.test.sh is not used in this repository.
           bash .github/scripts/tests/lint-test-suite-wiring.test.sh
-          bash .github/scripts/tests/ci-scan-relevance.test.sh
           bash .github/scripts/tests/generate-desktop-sbom.test.sh
           bash .github/scripts/tests/npm-lockfile-flush.test.sh
           # D: trivy-assert-os.test.sh is not used in this repository.
@@ -713,17 +730,17 @@ jobs:
 
       - name: Protected workflow pin contract
         # Bootstrap pins intentionally fail until this port reaches main. Run every contract.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'lints' }}
         run: python3 .github/scripts/tests/test_verify_required_build_pins.py
 
       - name: Protected CodeQL call graph
         # Bootstrap pins intentionally fail until this port reaches main. Run every contract.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'lints' }}
         run: python3 .github/scripts/tests/test_codeql_required_workflow.py
 
       - name: Reusable workflow call contract
         # Bootstrap pins intentionally fail until this port reaches main. Run every contract.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'lints' }}
         run: bash .github/scripts/tests/lint-workflow-call-contract.test.sh
 
   # NOTE: the former verify-openapi-coverage, verify-spa-env, and
