@@ -5,8 +5,8 @@
 # (about 160 MB per runner OS per PR), which filled the 10 GB repo quota and
 # LRU evicted the main entries too. setup-node saves only on a primary-key miss,
 # so once main holds the entry a PR that leaves the lockfile alone saves
-# nothing. One entry per runner OS: Windows checks the lockfile out with CRLF,
-# so its key never matches the Linux or macOS key. The weekly run keeps the
+# nothing. One entry per runner OS, because RUNNER_OS is in setup-node's key
+# (keep this matrix on the consumers' runner labels). The weekly run keeps the
 # entries inside GitHub's 7-day idle eviction. IOC runs first (ADR-0018);
 # install scripts are skipped, because only the npm download cache is needed.
 name: npm cache seed
@@ -38,7 +38,9 @@ jobs:
   seed:
     name: Seed npm cache (${{ matrix.os }})
     needs: [ioc]
-    if: needs.ioc.result == 'success'
+    # Only main's entries are readable by every PR; a dispatch from another
+    # branch would write entries nothing reads and could cancel main's queued run.
+    if: needs.ioc.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -54,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.20.0
+          node-version: 24
           cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
       - name: Fill the npm cache
