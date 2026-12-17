@@ -901,19 +901,17 @@ describe('e2eeService — extended', () => {
       expect(uploadBody.key_version).toBe(2);
     });
 
-    it('omits wrapped_key_versions when the server returns no key_version (#2420 fail-open)', async () => {
-      // An old control-plane's GetPublicKey response has no `key_version`. The
-      // echo must degrade to the legacy insert: wrapped_keys is still sent, but
-      // wrapped_key_versions is omitted so the server does not activate the
-      // recipient-freshness guard against a version it never supplied.
+    it('leaves a pending request unserved when the public key has no key_version', async () => {
+      // Every supported server returns `key_version`, and the server refuses a
+      // wrap without one. A response without it is anomalous: wrap nothing and
+      // leave the request pending rather than post a wrap the server rejects.
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await e2eeService.initialize(
         testPassword,
         regKeys.wrappedPrivateKey,
         regKeys.keyDerivationSalt
       );
 
-      const channelKey = await generateChannelKey();
-      const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
       const pubKeyBase64 = await exportPublicKey(regKeys.publicKey);
 
       mockApiFetch
@@ -924,28 +922,23 @@ describe('e2eeService — extended', () => {
               pending_requests: [{ user_id: 'user-new', channel_id: 'ch-pending' }],
             }),
         } as Response)
-        // public key WITHOUT key_version (legacy server)
+        // public key WITHOUT key_version; nothing else is queued, so any
+        // further request would be visible in the call count below.
         .mockResolvedValueOnce({
           ok: true,
           json: () => Promise.resolve({ public_key: pubKeyBase64 }),
-        } as Response)
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ key: { wrapped_key: wrappedForUser, key_version: 1 } }),
-        } as Response)
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
         } as Response);
 
       await e2eeService.processPendingKeyRequests();
 
-      const uploadCall = mockApiFetch.mock.calls[3];
-      expect(uploadCall[0]).toBe('/api/v1/e2ee/keys/ch-pending');
-      const uploadBody = JSON.parse((uploadCall[1] as RequestInit).body as string);
-      expect(Object.keys(uploadBody.wrapped_keys)).toEqual(['user-new']);
-      expect(uploadBody.key_fingerprint).toMatch(/^[A-Za-z0-9+/]{43}=$/);
-      expect(uploadBody.wrapped_key_versions).toBeUndefined();
+      // Only the pending page and the public-key fetch: no key fetch, no upload.
+      expect(mockApiFetch.mock.calls).toHaveLength(2);
+      expect(
+        mockApiFetch.mock.calls.some(
+          ([, init]) => (init as RequestInit | undefined)?.method === 'POST'
+        )
+      ).toBe(false);
+      warnSpy.mockRestore();
     });
 
     it('handles empty pending requests', async () => {
@@ -1626,7 +1619,7 @@ describe('e2eeService — extended', () => {
         } as Response)
         .mockResolvedValueOnce({
           ok: true,
-          json: () => Promise.resolve({ public_key: 'not-an-rsa-spki' }),
+          json: () => Promise.resolve({ public_key: 'not-an-rsa-spki', key_version: 1 }),
         } as Response)
         .mockResolvedValueOnce(keyResponse(wrappedForUser, 1))
         .mockResolvedValueOnce({
@@ -1661,7 +1654,7 @@ describe('e2eeService — extended', () => {
           } as Response)
           .mockResolvedValueOnce({
             ok: true,
-            json: () => Promise.resolve({ public_key: pubKeyBase64 }),
+            json: () => Promise.resolve({ public_key: pubKeyBase64, key_version: 1 }),
           } as Response)
           .mockResolvedValueOnce({
             ok: false,
@@ -1704,7 +1697,7 @@ describe('e2eeService — extended', () => {
           } as Response)
           .mockResolvedValueOnce({
             ok: true,
-            json: () => Promise.resolve({ public_key: pubKeyBase64 }),
+            json: () => Promise.resolve({ public_key: pubKeyBase64, key_version: 1 }),
           } as Response)
           .mockRejectedValueOnce(new TypeError('network unavailable'))
           .mockResolvedValueOnce({
@@ -1742,7 +1735,7 @@ describe('e2eeService — extended', () => {
           } as Response)
           .mockResolvedValueOnce({
             ok: true,
-            json: () => Promise.resolve({ public_key: pubKeyBase64 }),
+            json: () => Promise.resolve({ public_key: pubKeyBase64, key_version: 1 }),
           } as Response)
           .mockResolvedValueOnce({
             ok: false,
@@ -1847,7 +1840,7 @@ describe('e2eeService — extended', () => {
           } as Response)
           .mockResolvedValueOnce({
             ok: true,
-            json: () => Promise.resolve({ public_key: pubKeyBase64 }),
+            json: () => Promise.resolve({ public_key: pubKeyBase64, key_version: 1 }),
           } as Response)
           .mockResolvedValueOnce(keyResponse(wrappedForUser, 1))
           .mockRejectedValueOnce(new Error('network unavailable'))
@@ -1911,7 +1904,7 @@ describe('e2eeService — extended', () => {
         } as Response)
         .mockResolvedValueOnce({
           ok: true,
-          json: () => Promise.resolve({ public_key: pubKeyBase64 }),
+          json: () => Promise.resolve({ public_key: pubKeyBase64, key_version: 1 }),
         } as Response)
         .mockResolvedValueOnce(keyResponse(wrappedForUser, 1));
 
@@ -1960,7 +1953,7 @@ describe('e2eeService — extended', () => {
         json: () => Promise.resolve({}),
       } as Response);
 
-      await e2eeService.rotateChannelKey('ch-rotate', 3, memberKeys);
+      await e2eeService.rotateChannelKey('ch-rotate', 3, memberKeys, { 'user-1': 1 });
 
       expect(mockApiFetch).toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/e2ee/keys/ch-rotate'),
@@ -1984,9 +1977,9 @@ describe('e2eeService — extended', () => {
         json: () => Promise.resolve({ error: 'conflict' }),
       } as Response);
 
-      await expect(e2eeService.rotateChannelKey('ch-fail', 3, memberKeys)).rejects.toThrow(
-        'channel key rotation distribution failed'
-      );
+      await expect(
+        e2eeService.rotateChannelKey('ch-fail', 3, memberKeys, { 'user-1': 1 })
+      ).rejects.toThrow('channel key rotation distribution failed');
 
       expect(mockApiFetch).toHaveBeenCalled();
     });
@@ -2031,7 +2024,7 @@ describe('e2eeService — extended', () => {
         'ch-fenced-rotate',
         3,
         new Map([['user-1', pubKeyBase64]]),
-        undefined,
+        { 'user-1': 1 },
         guard
       );
 
@@ -2077,7 +2070,7 @@ describe('e2eeService — extended', () => {
         'ch-batched',
         3,
         memberKeys,
-        undefined,
+        Object.fromEntries([...memberKeys.keys()].map((userId) => [userId, 1])),
         e2eeService.createChannelRotationGuard('ch-batched')
       );
 
@@ -2088,6 +2081,60 @@ describe('e2eeService — extended', () => {
       expect(Object.keys(second.wrapped_keys)).toHaveLength(1);
       expect(first.key_fingerprint).toMatch(/^[A-Za-z0-9+/]{43}=$/);
       expect(second.key_fingerprint).toBe(first.key_fingerprint);
+      // Each batch's version map names exactly that batch's recipients.
+      expect(Object.keys(first.wrapped_key_versions).sort()).toEqual(
+        Object.keys(first.wrapped_keys).sort()
+      );
+      expect(Object.keys(second.wrapped_key_versions)).toEqual(Object.keys(second.wrapped_keys));
+    });
+
+    it('wraps only for members with a positive key version', async () => {
+      await e2eeService.initialize(
+        testPassword,
+        regKeys.wrappedPrivateKey,
+        regKeys.keyDerivationSalt
+      );
+
+      const pubKeyBase64 = await exportPublicKey(regKeys.publicKey);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      mockApiFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) } as Response);
+
+      await e2eeService.rotateChannelKey(
+        'ch-partial-versions',
+        3,
+        new Map([
+          ['user-1', pubKeyBase64],
+          ['user-2', pubKeyBase64],
+          ['user-3', pubKeyBase64],
+          ['user-4', pubKeyBase64],
+        ]),
+        { 'user-1': 5, 'user-2': 0, 'user-4': 1.5 }
+      );
+
+      // The server refuses a map that misses a wrapped recipient or carries a
+      // nonpositive version, so only user-1 is wrapped for.
+      expect(mockApiFetch).toHaveBeenCalledTimes(1);
+      const body = JSON.parse((mockApiFetch.mock.calls[0][1] as RequestInit).body as string);
+      expect(Object.keys(body.wrapped_keys)).toEqual(['user-1']);
+      expect(body.wrapped_key_versions).toEqual({ 'user-1': 5 });
+      warnSpy.mockRestore();
+    });
+
+    it('rejects rotation when no member has a key version', async () => {
+      await e2eeService.initialize(
+        testPassword,
+        regKeys.wrappedPrivateKey,
+        regKeys.keyDerivationSalt
+      );
+
+      const pubKeyBase64 = await exportPublicKey(regKeys.publicKey);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(
+        e2eeService.rotateChannelKey('ch-no-versions', 3, new Map([['user-1', pubKeyBase64]]), {})
+      ).rejects.toThrow('channel key rotation has no valid recipients');
+      expect(mockApiFetch).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
     });
 
     it('skips malformed member keys before uploading any batch', async () => {
@@ -2106,7 +2153,12 @@ describe('e2eeService — extended', () => {
       );
       mockApiFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) } as Response);
 
-      await e2eeService.rotateChannelKey('ch-batch-fail', 3, memberKeys);
+      await e2eeService.rotateChannelKey(
+        'ch-batch-fail',
+        3,
+        memberKeys,
+        Object.fromEntries([...memberKeys.keys()].map((userId) => [userId, 1]))
+      );
 
       expect(mockApiFetch).toHaveBeenCalledTimes(1);
       const wrappedKeys = JSON.parse(
@@ -2127,7 +2179,8 @@ describe('e2eeService — extended', () => {
         e2eeService.rotateChannelKey(
           'ch-no-valid-recipients',
           3,
-          new Map([['user-invalid', 'not-an-rsa-spki']])
+          new Map([['user-invalid', 'not-an-rsa-spki']]),
+          { 'user-invalid': 1 }
         )
       ).rejects.toThrow('channel key rotation has no valid recipients');
       expect(mockApiFetch).not.toHaveBeenCalled();
@@ -2157,7 +2210,9 @@ describe('e2eeService — extended', () => {
         json: () => Promise.resolve({}),
       } as Response);
 
-      await e2eeService.rotateChannelKey('ch-inv', 2, new Map([['user-1', pubKeyBase64]]));
+      await e2eeService.rotateChannelKey('ch-inv', 2, new Map([['user-1', pubKeyBase64]]), {
+        'user-1': 1,
+      });
 
       // Cache should be invalidated — next getChannelKey should fetch
       mockApiFetch.mockResolvedValueOnce({

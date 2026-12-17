@@ -190,11 +190,22 @@ export function useWebSocket() {
         members?: Array<{ user_id: string; public_key: string; key_version: number }>;
       }>(memberKeysRes);
       if (!requestIsCurrent()) return null;
+      // Keep only members with a positive safe-integer key version: the server
+      // requires one for every wrapped recipient, so a member without one is
+      // not wrapped for and is served later through a pending key request.
       const keys = new Map(
-        (memberKeysData.members || []).map(({ user_id, public_key, key_version }) => [
-          user_id,
-          { publicKey: public_key, keyVersion: key_version },
-        ])
+        (memberKeysData.members || [])
+          .filter(
+            ({ public_key, key_version }) =>
+              typeof public_key === 'string' &&
+              public_key !== '' &&
+              Number.isSafeInteger(key_version) &&
+              key_version > 0
+          )
+          .map(({ user_id, public_key, key_version }) => [
+            user_id,
+            { publicKey: public_key, keyVersion: key_version },
+          ])
       );
       memberPublicKeyCacheRef.current.set(cacheKey, {
         expiresAt: Date.now() + memberPublicKeyCacheTTLms,

@@ -2119,7 +2119,7 @@ describe('dmStore', () => {
           });
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () => {
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         }),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, () => {
           return HttpResponse.json({ success: true });
@@ -2151,7 +2151,7 @@ describe('dmStore', () => {
           });
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () => {
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         }),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, () => {
           return HttpResponse.json({ success: true });
@@ -2194,7 +2194,7 @@ describe('dmStore', () => {
           });
         }),
         http.get(`${API_BASE}/api/v1/users/user-1/public-key`, () => {
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         }),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, () => {
           return HttpResponse.json({ success: true });
@@ -2258,7 +2258,7 @@ describe('dmStore', () => {
           });
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () => {
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         })
       );
 
@@ -2325,7 +2325,7 @@ describe('dmStore', () => {
           conversationResponse('conv-rl-1', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2353,7 +2353,7 @@ describe('dmStore', () => {
           return conversationResponse(convId, body.user_id);
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           const convId = params.convId as string;
@@ -2390,7 +2390,7 @@ describe('dmStore', () => {
           return conversationResponse('conv-rl-zero', body.user_id);
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2443,8 +2443,43 @@ describe('dmStore', () => {
       expect(sentBody!.wrapped_key_versions).toEqual({ 'user-1': 3, 'user-2': 7 });
     });
 
-    it('omits wrapped_key_versions when the server supplies no key_version', async () => {
+    it('does not wrap for a participant whose key version is unknown', async () => {
       let sentBody: Record<string, unknown> | null = null;
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      server.use(
+        http.post(`${API_BASE}/api/v1/dm/conversations`, () =>
+          conversationResponse('conv-partial', 'user-2')
+        ),
+        http.get(`${API_BASE}/api/v1/users/:userId/public-key`, ({ params }) =>
+          HttpResponse.json(
+            params.userId === 'user-1'
+              ? { public_key: 'mock-public-key', key_version: 3 }
+              : { public_key: 'mock-public-key', key_version: 0 }
+          )
+        ),
+        http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, async ({ request }) => {
+          sentBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json({ success: true });
+        })
+      );
+      e2eeMock.createChannelKeys.mockImplementation(
+        async (keys: Map<string, string>) =>
+          new Map([...keys.keys()].map((userId) => [userId, `wrapped-${userId}`]))
+      );
+
+      await useDMStore.getState().openDM('user-2');
+
+      // The server refuses a map that misses a wrapped recipient, so the
+      // unversioned participant is left to the pending-request path.
+      await vi.waitFor(() => expect(sentBody).not.toBeNull());
+      expect(sentBody!.wrapped_keys).toEqual({ 'user-1': 'wrapped-user-1' });
+      expect(sentBody!.wrapped_key_versions).toEqual({ 'user-1': 3 });
+      warnSpy.mockRestore();
+    });
+
+    it('posts nothing when no participant has a key version', async () => {
+      let posted = false;
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       server.use(
         http.post(`${API_BASE}/api/v1/dm/conversations`, () =>
           conversationResponse('conv-noversions', 'user-2')
@@ -2452,18 +2487,23 @@ describe('dmStore', () => {
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
           HttpResponse.json({ public_key: 'mock-public-key' })
         ),
-        http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, async ({ request }) => {
-          sentBody = (await request.json()) as Record<string, unknown>;
+        http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, () => {
+          posted = true;
           return HttpResponse.json({ success: true });
         })
       );
 
       await useDMStore.getState().openDM('user-2');
 
-      // An older server that does not return key_version must keep working —
-      // the guard's documented legacy fail-open, not a client-side failure.
-      expect(sentBody).not.toBeNull();
-      expect(sentBody).not.toHaveProperty('wrapped_key_versions');
+      await vi.waitFor(() => {
+        expect(consoleSpy).toHaveBeenCalledWith(
+          'Failed to distribute E2EE key for DM:',
+          'DM key distribution for conv-noversions: no participant key versions'
+        );
+      });
+      expect(posted).toBe(false);
+      expect(e2eeMock.createChannelKeys).not.toHaveBeenCalled();
+      consoleSpy.mockRestore();
     });
 
     it('throws on a non-429 failure instead of reporting success', async () => {
@@ -2473,7 +2513,7 @@ describe('dmStore', () => {
           conversationResponse('conv-500', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(
           `${API_BASE}/api/v1/e2ee/keys/:convId`,
@@ -2504,7 +2544,7 @@ describe('dmStore', () => {
           conversationResponse('conv-teardown-race', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, async ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2558,7 +2598,7 @@ describe('dmStore', () => {
           // match at the write, and let the dead account install a deadline.
           pkCalls += 1;
           if (holdingKeys) await heldKeys;
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         }),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2596,7 +2636,7 @@ describe('dmStore', () => {
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () => {
           pkCalls += 1;
-          return HttpResponse.json({ public_key: 'mock-public-key' });
+          return HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 });
         }),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2645,7 +2685,7 @@ describe('dmStore', () => {
           conversationResponse('conv-wrap-teardown', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2671,7 +2711,7 @@ describe('dmStore', () => {
           return conversationResponse(`conv-user-rl-${body.user_id}`, body.user_id);
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2703,7 +2743,7 @@ describe('dmStore', () => {
           return conversationResponse(`conv-scope-${body.user_id}`, body.user_id);
         }),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2730,7 +2770,7 @@ describe('dmStore', () => {
           conversationResponse('conv-edge-429', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);
@@ -2755,7 +2795,7 @@ describe('dmStore', () => {
           conversationResponse('conv-rl-reset', 'user-2')
         ),
         http.get(`${API_BASE}/api/v1/users/:userId/public-key`, () =>
-          HttpResponse.json({ public_key: 'mock-public-key' })
+          HttpResponse.json({ public_key: 'mock-public-key', key_version: 1 })
         ),
         http.post(`${API_BASE}/api/v1/e2ee/keys/:convId`, ({ params }) => {
           postedConvIds.push(params.convId as string);

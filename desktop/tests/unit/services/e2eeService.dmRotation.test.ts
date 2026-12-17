@@ -255,7 +255,9 @@ describe('e2eeService — DM rotation', () => {
       });
       const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
 
-      const attempt = e2eeService.rotateChannelKey(CONV, 2, new Map([['u1', pubKeyBase64]]));
+      const attempt = e2eeService.rotateChannelKey(CONV, 2, new Map([['u1', pubKeyBase64]]), {
+        u1: 1,
+      });
       await expect(attempt).rejects.toBeInstanceOf(E2EEEpochClaimStaleError);
       await expect(attempt).rejects.toMatchObject({ currentVersion: 3 });
       debug.mockRestore();
@@ -268,7 +270,7 @@ describe('e2eeService — DM rotation', () => {
       const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
 
       await expect(
-        e2eeService.rotateChannelKey(CONV, 2, new Map([['u1', pubKeyBase64]]))
+        e2eeService.rotateChannelKey(CONV, 2, new Map([['u1', pubKeyBase64]]), { u1: 1 })
       ).rejects.toThrow('channel key rotation distribution failed');
       debug.mockRestore();
     });

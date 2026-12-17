@@ -57,6 +57,7 @@ Voice participation now updates in real time across channel lists, DM call views
 - **Build tools:** Updated Undici in the Electron download, native build and test tools to address HTTP client vulnerabilities.
 - **Build tools:** Updated the tools that extract archives and match file paths when building Desktop to address vulnerabilities in tar and minimatch.
 - **Build tools:** Updated Hono in the developer bridge tool and parse5 in the test tools to address vulnerabilities.
+- **Encryption:** When Desktop shares a channel or DM key, it now always sends each recipient's public-key version, so the server can refuse a key wrapped to an outdated public key. A recipient whose version is unknown gets the key later through a key request.
 
 ## [0.4.3] - 2026-12-07
 

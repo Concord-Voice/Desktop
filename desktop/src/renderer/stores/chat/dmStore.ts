@@ -323,7 +323,7 @@ function recordDistributionRateLimit(convId: string, res: Response, generation: 
 async function distributeChannelKeys(
   convId: string,
   memberKeys: Map<string, string>,
-  memberKeyVersions: Map<string, number> | undefined,
+  memberKeyVersions: Map<string, number>,
   /**
    * The lifecycle generation captured when the ENCLOSING operation began, not
    * when this function was entered. Capturing it here would be too late: the
@@ -357,14 +357,28 @@ async function distributeChannelKeys(
   // being none.
   distributionRateLimitedUntil.delete(convId);
 
-  const wrappedKeys = await e2eeService.createChannelKeys(memberKeys);
-  const body: {
-    wrapped_keys: Record<string, string>;
-    wrapped_key_versions?: Record<string, number>;
-  } = { wrapped_keys: Object.fromEntries(wrappedKeys) };
-  if (memberKeyVersions && memberKeyVersions.size > 0) {
-    body.wrapped_key_versions = Object.fromEntries(memberKeyVersions);
+  // The server requires one key version for every wrapped recipient, so wrap
+  // only for participants whose version is known (fetchParticipantPublicKeys
+  // keeps positive versions only). One left out gets the key later through
+  // the pending-request path, as a participant with no public key does.
+  const versionedKeys = new Map(
+    [...memberKeys].filter(([userId]) => memberKeyVersions.has(userId))
+  );
+  if (versionedKeys.size === 0) {
+    throw new Error(`DM key distribution for ${convId}: no participant key versions`);
   }
+  if (versionedKeys.size < memberKeys.size) {
+    console.warn(
+      `DM key distribution: no key version for ${memberKeys.size - versionedKeys.size} participant(s) in ${convId}`
+    );
+  }
+  const wrappedKeys = await e2eeService.createChannelKeys(versionedKeys);
+  const body = {
+    wrapped_keys: Object.fromEntries(wrappedKeys),
+    wrapped_key_versions: Object.fromEntries(
+      [...wrappedKeys.keys()].map((userId) => [userId, memberKeyVersions.get(userId)])
+    ),
+  };
   // Recheck after createChannelKeys, which awaits an RSA-OAEP wrap per
   // recipient and is therefore a wide window. apiFetch attaches whatever access
   // token is current at call time, so a teardown during that wrap would send
