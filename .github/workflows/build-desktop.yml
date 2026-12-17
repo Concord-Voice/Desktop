@@ -4,6 +4,18 @@ on:
   # N: unsigned PR artifacts exercise the D1 packaging lane before merge.
   pull_request:
     branches: [main]
+    # Package on PRs only when a packaging input may have changed: all of
+    # desktop/ except renderer source and tests, which build.yml covers. It
+    # must cover desktop-pr-smoke.yml's desktop-shell filter
+    # (verify-unsigned-desktop.py). No ruleset requires these checks; main
+    # releases use workflow_dispatch.
+    paths:
+      - 'desktop/**'
+      - '!desktop/src/renderer/**'
+      - '!desktop/tests/**'
+      - '.github/scripts/tests/verify-dmg-artifact.test.sh'
+      - '.github/workflows/build-desktop.yml'
+      - '.github/workflows/desktop-pr-smoke.yml'
     # C: signing and publication are not used in this repository.
   # This workflow only builds unsigned artifacts; the update feed is unchanged.
   workflow_dispatch:

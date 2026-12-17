@@ -7,6 +7,10 @@ import re
 import sys
 import yaml
 
+PR_PATHS = ['desktop/**', '!desktop/src/renderer/**', '!desktop/tests/**',
+            '.github/scripts/tests/verify-dmg-artifact.test.sh', '.github/workflows/build-desktop.yml',
+            '.github/workflows/desktop-pr-smoke.yml']
+
 
 def verify(root):
     workflows = root / '.github/workflows'
@@ -53,6 +57,16 @@ def verify(root):
         raise ValueError('PR smoke installation must follow the enforcing IOC gate')
     if smoke_jobs['pr-smoke-result'].get('needs') != ['pr-paths-filter', 'pr-smoke-build', 'ioc']:
         raise ValueError('PR smoke result must wait for the IOC verdict')
+    shell_filter = next(s for s in smoke_jobs['pr-paths-filter']['steps']
+                        if s.get('id') == 'filter')['with']['filters']
+    build_paths = build['on']['pull_request'].get('paths')
+    # Pinned exactly: a sampled coverage probe cannot see a later exclusion of one shell file.
+    if build_paths != PR_PATHS:
+        raise ValueError('PR packaging paths drifted from the pinned list')
+    if any(
+            not path_matches(p.replace('**', 'x'), build_paths)
+            for p in yaml.safe_load(shell_filter)['desktop-shell']):
+        raise ValueError('PR packaging paths must cover the desktop-shell filter')
     steps = job['steps']
     checkouts = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
     if len(checkouts) != 1 or checkouts[0].get('with', {}).get('ref') != '${{ github.sha }}':
@@ -70,7 +84,18 @@ def verify(root):
     verify_pull_request_target(workflows)
 
 
-SAME_REPO = 'github.event.pull_request.head.repo.full_name == github.repository'
+def path_matches(path, patterns):
+    """GitHub `paths` semantics: patterns apply in order, a later `!` excludes."""
+    def regex(glob):
+        return '^' + re.escape(glob).replace(r'\*\*', '.*').replace(r'\*', '[^/]*') + '$'
+    result = False
+    for p in patterns:
+        if re.match(regex(p.lstrip('!')), path):
+            result = not p.startswith('!')
+    return result
+
+
+SAME_REPO ='github.event.pull_request.head.repo.full_name == github.repository'
 
 
 def verify_pull_request_target(workflows):
