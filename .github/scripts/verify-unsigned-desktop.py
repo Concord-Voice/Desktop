@@ -7,6 +7,10 @@ import re
 import sys
 import yaml
 
+PR_PATHS = ['desktop/**', '!desktop/src/renderer/**', '!desktop/tests/**',
+            '.github/scripts/tests/verify-dmg-artifact.test.sh', '.github/workflows/build-desktop.yml',
+            '.github/workflows/desktop-pr-smoke.yml']
+
 
 def verify(root):
     workflows = root / '.github/workflows'
@@ -56,7 +60,10 @@ def verify(root):
     shell_filter = next(s for s in smoke_jobs['pr-paths-filter']['steps']
                         if s.get('id') == 'filter')['with']['filters']
     build_paths = build['on']['pull_request'].get('paths')
-    if not isinstance(build_paths, list) or any(
+    # Pinned exactly: a sampled coverage probe cannot see a later exclusion of one shell file.
+    if build_paths != PR_PATHS:
+        raise ValueError('PR packaging paths drifted from the pinned list')
+    if any(
             not path_matches(p.replace('**', 'x'), build_paths)
             for p in yaml.safe_load(shell_filter)['desktop-shell']):
         raise ValueError('PR packaging paths must cover the desktop-shell filter')
