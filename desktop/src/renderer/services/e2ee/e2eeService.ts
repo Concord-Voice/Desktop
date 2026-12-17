@@ -142,7 +142,15 @@ interface PendingKeyRequest {
 
 interface PendingRecipientPublicKey {
   public_key: string;
-  key_version?: number;
+  key_version: number;
+}
+
+/**
+ * A recipient public-key version the server accepts in `wrapped_key_versions`:
+ * a positive safe integer. Versions start at 1 and only increase.
+ */
+function isRecipientKeyVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 interface WrappedPendingKey {
@@ -1339,9 +1347,20 @@ class E2EEService {
     }
 
     try {
-      const data = await safeJson<PendingRecipientPublicKey>(res);
+      const data = await safeJson<{ public_key?: unknown; key_version?: unknown }>(res);
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return { action: 'stop' };
-      return { action: 'process', data };
+      if (typeof data.public_key !== 'string' || !isRecipientKeyVersion(data.key_version)) {
+        // The server refuses a wrap without the recipient's key version, so
+        // leave this request pending rather than wrap for an unversioned key.
+        console.warn('[E2EE] pending public key response has no usable key version', {
+          userId: request.user_id,
+        });
+        return { action: 'continue' };
+      }
+      return {
+        action: 'process',
+        data: { public_key: data.public_key, key_version: data.key_version },
+      };
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return { action: 'stop' };
       console.warn('[E2EE] pending public key response was invalid', {
@@ -1393,18 +1412,18 @@ class E2EEService {
   ): Promise<PendingKeyAction> {
     // Echo the recipient's public-key version the CSK was wrapped against (#2420)
     // so the server can skip + self-heal a wrap that raced a concurrent key reset.
+    // fetchPendingRecipientPublicKey admits only a positive version, and the
+    // server requires one for every wrapped recipient.
     const uploadBody: {
       wrapped_keys: Record<string, string>;
       key_fingerprint: string;
       key_version?: number;
-      wrapped_key_versions?: Record<string, number>;
+      wrapped_key_versions: Record<string, number>;
     } = {
       wrapped_keys: { [request.user_id]: wrappedKey.wrappedKey },
       key_fingerprint: wrappedKey.keyFingerprint,
+      wrapped_key_versions: { [request.user_id]: recipientKey.key_version },
     };
-    if (recipientKey.key_version !== undefined) {
-      uploadBody.wrapped_key_versions = { [request.user_id]: recipientKey.key_version };
-    }
     if (request.key_version !== undefined && request.key_version > 0) {
       uploadBody.key_version = request.key_version;
     }
@@ -1827,19 +1846,31 @@ class E2EEService {
    * @param channelId - The channel to rotate keys for
    * @param newKeyVersion - The new epoch/version number
    * @param memberPublicKeys - Map of user_id → base64 public key for remaining members
-   * @param wrappedKeyVersions - Public-key versions for recipient freshness checks
+   * @param wrappedKeyVersions - Public-key versions for recipient freshness checks.
+   *   The server requires one positive version for every wrapped recipient, so a
+   *   member without one is not wrapped for: the pending-request path serves
+   *   them once their key version is known.
    * @param operationGuard - Lifecycle guard captured by the rotation caller
    */
   async rotateChannelKey(
     channelId: string,
     newKeyVersion: number,
     memberPublicKeys: Map<string, string>,
-    wrappedKeyVersions?: Record<string, number>,
+    wrappedKeyVersions: Record<string, number>,
     operationGuard: E2EEChannelOperationGuard = this.createChannelOperationGuard(channelId)
   ): Promise<void> {
     operationGuard.assertCurrent();
+    const versionedMembers = new Map(
+      [...memberPublicKeys].filter(([userId]) => isRecipientKeyVersion(wrappedKeyVersions[userId]))
+    );
+    if (versionedMembers.size < memberPublicKeys.size) {
+      console.warn('[E2EE] channel key rotation skipped recipients without a key version', {
+        channelId,
+        skipped: memberPublicKeys.size - versionedMembers.size,
+      });
+    }
     const { wrappedKeys, keyFingerprint } = await this.wrapFreshKeyForMembers(
-      memberPublicKeys,
+      versionedMembers,
       operationGuard
     );
     const wrappedMembers = Object.entries(wrappedKeys);
@@ -1878,25 +1909,25 @@ class E2EEService {
     batch: Record<string, string>,
     newKeyVersion: number,
     keyFingerprint: string,
-    wrappedKeyVersions: Record<string, number> | undefined,
+    wrappedKeyVersions: Record<string, number>,
     operationGuard: E2EEChannelOperationGuard
   ): Promise<void> {
+    // Exactly the batch's recipients: the server refuses a map with a missing
+    // or extra entry.
     const batchKeyVersions: Record<string, number> = {};
     for (const userId of Object.keys(batch)) {
-      const keyVersion = wrappedKeyVersions?.[userId];
-      if (keyVersion !== undefined) batchKeyVersions[userId] = keyVersion;
+      const keyVersion = wrappedKeyVersions[userId];
+      if (!isRecipientKeyVersion(keyVersion)) {
+        throw new Error('channel key rotation batch has a recipient without a key version');
+      }
+      batchKeyVersions[userId] = keyVersion;
     }
-    const body: {
-      wrapped_keys: Record<string, string>;
-      key_version: number;
-      key_fingerprint: string;
-      wrapped_key_versions?: Record<string, number>;
-    } = {
+    const body = {
       wrapped_keys: batch,
       key_version: newKeyVersion,
       key_fingerprint: keyFingerprint,
+      wrapped_key_versions: batchKeyVersions,
     };
-    if (Object.keys(batchKeyVersions).length > 0) body.wrapped_key_versions = batchKeyVersions;
     operationGuard.assertCurrent();
     const res = await apiFetch(`/api/v1/e2ee/keys/${channelId}`, {
       method: 'POST',
@@ -1968,8 +1999,9 @@ class E2EEService {
     // server's #2420 recipient-freshness guard. A key fetched without a
     // positive version (versions omits it) would post a wrap the server stores
     // unchecked against a since-rotated identity key; refuse instead. The
-    // initial-distribution path (dmStore, previous epoch 0) keeps the shared
-    // helper's version-optional behaviour, where that guard is correctly absent.
+    // initial-distribution path (dmStore, previous epoch 0) also sends a
+    // version for every wrapped participant, but skips a participant without
+    // one, who is then served through a pending key request.
     if (versions.size !== memberPublicKeys.size)
       throw new DMRotationError("A participant's encryption key is not ready");
     const wrappedKeyVersions = Object.fromEntries(versions);

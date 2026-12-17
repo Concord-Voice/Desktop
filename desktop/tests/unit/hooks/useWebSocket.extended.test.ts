@@ -480,6 +480,73 @@ describe('useWebSocket — extended', () => {
       }
     });
 
+    it('rotates only for members whose key version is a positive integer', async () => {
+      const [activeChannel] = seedEpochChannels(1);
+      const cachedChannelId = '00000000-0000-4000-8000-000000000002';
+      useChannelStore.setState({
+        channelIdsByServer: {
+          'server-1': [activeChannel.id],
+          'server-3': [cachedChannelId],
+        },
+      });
+      mockGetCurrentKeyVersion.mockReturnValue(1);
+      mockApiFetch.mockImplementation((path: string) => {
+        if (path === '/api/v1/e2ee/validate-epochs') {
+          return Promise.resolve(
+            successfulEpochResponse([
+              { channel_id: cachedChannelId, revoked_epoch: 1, successor_epoch: 2 },
+            ])
+          );
+        }
+        if (path === `/api/v1/e2ee/keys/${cachedChannelId}`) {
+          return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+        }
+        if (path === '/api/v1/servers/server-3/member-public-keys') {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                members: [
+                  { user_id: 'user-1', public_key: 'mock-pk-1', key_version: 4 },
+                  { user_id: 'user-2', public_key: 'mock-pk-2', key_version: 0 },
+                  { user_id: 'user-3', public_key: 'mock-pk-3' },
+                  { user_id: 'user-4', public_key: 'mock-pk-4', key_version: 1.5 },
+                  { user_id: 'user-5', public_key: '', key_version: 2 },
+                ],
+              }),
+          });
+        }
+        return Promise.resolve(defaultApiResponse());
+      });
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const hook = await renderInitializedHook();
+
+      try {
+        triggerEpochValidation();
+
+        // The server requires one positive version per wrapped recipient, so
+        // the others are left to the pending-request path.
+        await waitFor(() => {
+          expect(mockRotateChannelKey).toHaveBeenCalledWith(
+            cachedChannelId,
+            2,
+            new Map([['user-1', 'mock-pk-1']]),
+            { 'user-1': 4 },
+            expect.any(Object)
+          );
+        });
+        expect(warn).toHaveBeenCalledWith(
+          '[E2EE] member public keys without a usable key version were skipped',
+          { serverId: 'server-3', skipped: 4 }
+        );
+      } finally {
+        warn.mockRestore();
+        random.mockRestore();
+        hook.unmount();
+      }
+    });
+
     it('waits for each response and processes revocations from both batches', async () => {
       const channels = seedEpochChannels(501);
       let resolveFirst:
