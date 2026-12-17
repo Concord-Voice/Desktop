@@ -95,6 +95,8 @@ class UnsignedDesktopTest(unittest.TestCase):
             'weak guard': lambda w: w['jobs']['release-build'].update({'if': 'true'}),
             'missing leg': lambda w: w['jobs']['release-build']['strategy']['matrix']['include'].pop(),
             'missing checks': lambda w: w['jobs']['release-build'].update(steps=[]),
+            'unfiltered PRs': lambda w: w['on']['pull_request'].pop('paths'),
+            'drifted PR paths': lambda w: w['on']['pull_request']['paths'].pop(),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:

@@ -4,6 +4,35 @@ on:
   # N: unsigned PR artifacts exercise the D1 packaging lane before merge.
   pull_request:
     branches: [main]
+    # Package on PRs only when the desktop shell changes. Must equal the
+    # desktop-shell filter in desktop-pr-smoke.yml (verify-unsigned-desktop.py).
+    # No ruleset requires these checks; main releases use workflow_dispatch.
+    paths:
+      - 'desktop/forge.config.ts'
+      - 'desktop/build/makerDmg.ts'
+      - 'desktop/package.json'
+      - 'desktop/package-lock.json'
+      - 'desktop/tsconfig.main.json'
+      - 'desktop/tsconfig.preload.json'
+      - 'desktop/vite.config.ts'
+      - 'desktop/src/main/**'
+      - 'desktop/src/preload/**'
+      - 'desktop/native/**'
+      - 'desktop/scripts/build-native.mjs'
+      - 'desktop/scripts/build-preload.mjs'
+      - 'desktop/scripts/desktop-engine-probe/**'
+      - 'desktop/scripts/dialog-top-layer-probe/**'
+      - 'desktop/scripts/audiocap-host-probe/**'
+      - 'desktop/scripts/patch-electron-plist.sh'
+      - 'desktop/scripts/patch-rpm-sandbox-spec.mjs'
+      - 'desktop/scripts/verify-asar-payload.sh'
+      - 'desktop/scripts/verify-dmg-artifact.sh'
+      - 'desktop/scripts/verify-packaged-app.mts'
+      - 'desktop/scripts/verify-packaged-app.lib.mts'
+      - 'desktop/scripts/verify-windows-signature.ps1'
+      - '.github/scripts/tests/verify-dmg-artifact.test.sh'
+      - '.github/workflows/build-desktop.yml'
+      - '.github/workflows/desktop-pr-smoke.yml'
     # C: signing and publication are not used in this repository.
   # This workflow only builds unsigned artifacts; the update feed is unchanged.
   workflow_dispatch:

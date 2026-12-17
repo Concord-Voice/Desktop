@@ -53,6 +53,10 @@ def verify(root):
         raise ValueError('PR smoke installation must follow the enforcing IOC gate')
     if smoke_jobs['pr-smoke-result'].get('needs') != ['pr-paths-filter', 'pr-smoke-build', 'ioc']:
         raise ValueError('PR smoke result must wait for the IOC verdict')
+    shell_filter = next(s for s in smoke_jobs['pr-paths-filter']['steps']
+                        if s.get('id') == 'filter')['with']['filters']
+    if build['on']['pull_request'].get('paths') != yaml.safe_load(shell_filter)['desktop-shell']:
+        raise ValueError('PR packaging paths must equal the desktop-shell filter')
     steps = job['steps']
     checkouts = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
     if len(checkouts) != 1 or checkouts[0].get('with', {}).get('ref') != '${{ github.sha }}':
