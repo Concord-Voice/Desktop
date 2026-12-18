@@ -201,10 +201,7 @@ describe('JoinServerModal', () => {
   });
 
   it('skips friend-code lookup for vanity slugs and previews/joins cleanly', async () => {
-    const getInviteInfo = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(validPreview);
+    const getInviteInfo = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(validPreview);
     const joinServer = vi
       .fn()
       .mockResolvedValue({ status: 'joined', response: { server: joinedServer, role: 'member' } });
@@ -319,7 +316,9 @@ describe('JoinServerModal', () => {
     render(
       <JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} {...props} />
     );
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), { target: { value: 'ABCDEFGH' } });
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
+      target: { value: 'ABCDEFGH' },
+    });
     await advancePreviewTimer();
   }
 

@@ -819,7 +819,9 @@ describe('App', () => {
       expect(screen.getByText('Join a Server')).toBeInTheDocument();
     });
 
-    expect((screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement).value).toBe('GHJKMNPQ');
+    expect((screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement).value).toBe(
+      'GHJKMNPQ'
+    );
   });
 
   it('shows the queued invite only after password-login key unlock finishes', async () => {

@@ -1,6 +1,10 @@
 import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
 import { safeJson } from './apiClient';
-import { apiFetchInContext, captureApiRequestContext, type ApiRequestContext } from './requestContext';
+import {
+  apiFetchInContext,
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from './requestContext';
 import { serverErrorText } from './stepUpRouteAdapters';
 import { stepUpSeed } from './stepUpSeed';
 

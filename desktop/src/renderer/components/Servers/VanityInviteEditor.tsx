@@ -280,7 +280,11 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       : null);
 
   return (
-    <div ref={sectionRef} className="settings-section vanity-invite-editor" id="section-vanity-invite">
+    <div
+      ref={sectionRef}
+      className="settings-section vanity-invite-editor"
+      id="section-vanity-invite"
+    >
       <div className="vanity-invite-editor__header">
         <div>
           <h2 className="settings-section-title">Custom Invite Link</h2>
@@ -289,12 +293,12 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
           </p>
         </div>
         {status?.active && status.slug && (
-          <button
-            type="button"
-            className="vanity-invite-editor__copy-btn"
-            onClick={handleCopy}
-          >
-            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          <button type="button" className="vanity-invite-editor__copy-btn" onClick={handleCopy}>
+            {copied ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Copy size={14} aria-hidden="true" />
+            )}
             <span>{copied ? 'Copied!' : 'Copy Link'}</span>
           </button>
         )}

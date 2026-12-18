@@ -79,13 +79,7 @@ describe('VanityInviteEditor', () => {
       can_manage: true,
     });
 
-    render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={true}
-        canManageServer={true}
-      />
-    );
+    render(<VanityInviteEditor serverId="srv-1" allowVanityInvite={true} canManageServer={true} />);
 
     const input = (await screen.findByLabelText('Invite URL')) as HTMLInputElement;
     expect(input.value).toBe('my-guild');
@@ -105,11 +99,7 @@ describe('VanityInviteEditor', () => {
     });
 
     render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={false}
-        canManageServer={true}
-      />
+      <VanityInviteEditor serverId="srv-1" allowVanityInvite={false} canManageServer={true} />
     );
 
     const input = (await screen.findByLabelText('Invite URL')) as HTMLInputElement;
@@ -132,14 +122,12 @@ describe('VanityInviteEditor', () => {
     });
 
     render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={false}
-        canManageServer={true}
-      />
+      <VanityInviteEditor serverId="srv-1" allowVanityInvite={false} canManageServer={true} />
     );
 
-    expect(await screen.findByText(/is paused because the server is below Mach 2/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/is paused because the server is below Mach 2/i)
+    ).toBeInTheDocument();
     const removeBtn = screen.getByText('Remove Custom Link').closest('button')!;
     expect(removeBtn).toBeEnabled();
 
@@ -159,13 +147,7 @@ describe('VanityInviteEditor', () => {
       can_manage: true,
     });
 
-    render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={true}
-        canManageServer={true}
-      />
-    );
+    render(<VanityInviteEditor serverId="srv-1" allowVanityInvite={true} canManageServer={true} />);
 
     expect(
       await screen.findByText(/You can change your custom invite link again after/i)
@@ -194,13 +176,7 @@ describe('VanityInviteEditor', () => {
         can_manage: true,
       });
 
-    render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={true}
-        canManageServer={true}
-      />
-    );
+    render(<VanityInviteEditor serverId="srv-1" allowVanityInvite={true} canManageServer={true} />);
 
     const input = await screen.findByLabelText('Invite URL');
     fireEvent.change(input, { target: { value: 'new-slug' } });
@@ -247,11 +223,7 @@ describe('VanityInviteEditor', () => {
 
     render(
       <form onSubmit={onOuterSubmit}>
-        <VanityInviteEditor
-          serverId="srv-1"
-          allowVanityInvite={true}
-          canManageServer={true}
-        />
+        <VanityInviteEditor serverId="srv-1" allowVanityInvite={true} canManageServer={true} />
       </form>
     );
 
@@ -281,13 +253,7 @@ describe('VanityInviteEditor', () => {
       )
       .mockRejectedValueOnce(new TypeError('Failed to fetch'));
 
-    render(
-      <VanityInviteEditor
-        serverId="srv-1"
-        allowVanityInvite={true}
-        canManageServer={true}
-      />
-    );
+    render(<VanityInviteEditor serverId="srv-1" allowVanityInvite={true} canManageServer={true} />);
 
     const input = await screen.findByLabelText('Invite URL');
     fireEvent.change(input, { target: { value: 'net-err' } });
