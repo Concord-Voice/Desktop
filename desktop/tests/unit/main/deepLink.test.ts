@@ -24,12 +24,28 @@ describe('normalizeInviteDeepLink', () => {
     ['https://invite.concordvoice.chat/GHJKMNPQ', 'wrong-protocol'],
     ['concord://server/GHJKMNPQ', 'wrong-host'],
     ['concord://invite/GHJKMNPQ/extra', 'bad-path'],
-    ['concord://invite/GHJKMNP', 'bad-code'],
-    ['concord://invite/GHJKMNPQQ', 'bad-code'],
-    ['concord://invite/BADCODE1', 'bad-code'],
+    ['concord://invite/ab', 'bad-code'],
+    ['concord://invite/a--b', 'bad-code'],
+    ['concord://invite/-bad', 'bad-code'],
+    ['concord://invite/bad-', 'bad-code'],
+    ['concord://invite/bad_slug', 'bad-code'],
+    [`concord://invite/${'a'.repeat(33)}`, 'bad-code'],
     ['not a url', 'invalid-url'],
   ] as const)('rejects %s with %s', (raw, reason) => {
     expect(normalizeInviteDeepLink(raw)).toEqual({ ok: false, reason });
+  });
+
+  it('accepts custom vanity server invite slugs', () => {
+    expect(normalizeInviteDeepLink('concord://invite/my-guild')).toEqual({
+      ok: true,
+      kind: 'invite',
+      code: 'my-guild',
+    });
+    expect(normalizeInviteDeepLink('concord://invite/My-Guild')).toEqual({
+      ok: true,
+      kind: 'invite',
+      code: 'My-Guild',
+    });
   });
 });
 
@@ -91,8 +107,12 @@ describe('normalizeInviteDeepLink — two arms', () => {
     });
   });
 
-  it('rejects a bad charset', () => {
+  it('rejects a bad charset or vanity slug on friend links', () => {
     expect(normalizeInviteDeepLink('concord://friend/badcode')).toEqual({
+      ok: false,
+      reason: 'bad-code',
+    });
+    expect(normalizeInviteDeepLink('concord://friend/my-guild')).toEqual({
       ok: false,
       reason: 'bad-code',
     });

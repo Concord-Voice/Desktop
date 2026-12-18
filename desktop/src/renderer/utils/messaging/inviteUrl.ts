@@ -17,8 +17,27 @@ export const INVITE_HOST = 'invite.concordvoice.chat';
 const CODE_CLASS = 'A-HJ-NP-Za-hj-km-np-z2-9';
 const INVITE_CODE_RE = new RegExp(`^[${CODE_CLASS}]{8}$`);
 
+export const VANITY_SLUG_MIN_LENGTH = 3;
+export const VANITY_SLUG_MAX_LENGTH = 32;
+const VANITY_SLUG_CHARS_RE = /^[a-zA-Z0-9-]+$/;
+
 export function isValidInviteCode(code: string): boolean {
   return INVITE_CODE_RE.test(code);
+}
+
+export function isValidVanitySlug(slug: string): boolean {
+  return (
+    slug.length >= VANITY_SLUG_MIN_LENGTH &&
+    slug.length <= VANITY_SLUG_MAX_LENGTH &&
+    VANITY_SLUG_CHARS_RE.test(slug) &&
+    !slug.startsWith('-') &&
+    !slug.endsWith('-') &&
+    !slug.includes('--')
+  );
+}
+
+export function isValidServerInviteIdentifier(value: string): boolean {
+  return isValidInviteCode(value) || isValidVanitySlug(value);
 }
 
 export function buildInviteUrl(code: string): string {
@@ -72,13 +91,14 @@ export function extractInviteCodes(text: string, max = 3): string[] {
       const u = new URL(trimmed);
       if (u.protocol === 'https:' && u.host === INVITE_HOST) {
         const path = trimTrailing(u.pathname.replace(/^\/+/, ''), SLASH);
-        if (isValidInviteCode(path)) code = path;
+        if (isValidServerInviteIdentifier(path)) code = path;
       }
     } catch {
       // not a URL — skip
     }
-    if (code && !seen.has(code)) {
-      seen.add(code);
+    const dedupeKey = code ? (isValidInviteCode(code) ? code : code.toLowerCase()) : null;
+    if (code && dedupeKey && !seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
       out.push(code);
       if (out.length >= max) break;
     }

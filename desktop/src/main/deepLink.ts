@@ -7,6 +7,24 @@
  * bypass on the anonymous edge path.
  */
 const INVITE_CODE_RE = /^[A-HJ-NP-Za-hj-km-np-z2-9]{8}$/;
+const VANITY_SLUG_MIN_LENGTH = 3;
+const VANITY_SLUG_MAX_LENGTH = 32;
+const VANITY_SLUG_CHARS_RE = /^[a-zA-Z0-9-]+$/;
+
+function isVanitySlug(value: string): boolean {
+  return (
+    value.length >= VANITY_SLUG_MIN_LENGTH &&
+    value.length <= VANITY_SLUG_MAX_LENGTH &&
+    VANITY_SLUG_CHARS_RE.test(value) &&
+    !value.startsWith('-') &&
+    !value.endsWith('-') &&
+    !value.includes('--')
+  );
+}
+
+function isServerInviteIdentifier(value: string): boolean {
+  return INVITE_CODE_RE.test(value) || isVanitySlug(value);
+}
 
 export type DeepLinkKind = 'invite' | 'friend';
 
@@ -78,10 +96,14 @@ export function normalizeInviteDeepLink(raw: string | undefined): InviteDeepLink
   if (parts.length !== 1) return { ok: false, reason: 'bad-path' };
 
   const code = parts[0];
-  if (code === undefined || !INVITE_CODE_RE.test(code)) {
+  const kind: DeepLinkKind = parsed.host === 'friend' ? 'friend' : 'invite';
+  const valid =
+    code !== undefined &&
+    (kind === 'friend' ? INVITE_CODE_RE.test(code) : isServerInviteIdentifier(code));
+  if (!valid) {
     return { ok: false, reason: 'bad-code' };
   }
-  return { ok: true, kind: parsed.host === 'friend' ? 'friend' : 'invite', code };
+  return { ok: true, kind, code };
 }
 
 export function extractInviteDeepLinkFromArgv(argv?: readonly string[]): InviteDeepLinkResult {

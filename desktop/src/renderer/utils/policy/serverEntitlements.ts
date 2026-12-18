@@ -27,6 +27,7 @@ export interface ServerTierEntitlements {
   readonly allowAnimatedBanner: boolean; // animated GIF server BANNER, Mach 1+ (#1302)
   readonly allowAnimatedIcon: boolean; // animated GIF server ICON, Mach 1+
   readonly allowServerTag: boolean; // customizable server tag + opt-in user badge, Mach 2+ (#2477)
+  readonly allowVanityInvite: boolean; // custom vanity invite link slug, Mach 2+
   readonly videoFloor: ServerVideoFloor | null; // server-wide screen-share floor (Desktop #54)
 }
 
@@ -39,6 +40,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     allowAnimatedBanner: false,
     allowAnimatedIcon: false,
     allowServerTag: false,
+    allowVanityInvite: false,
     videoFloor: null,
   }),
   mach1: Object.freeze({
@@ -49,6 +51,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
     allowServerTag: false,
+    allowVanityInvite: false,
     videoFloor: Object.freeze({ height: 1080, fps: 60 }),
   }),
   mach2: Object.freeze({
@@ -59,6 +62,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
     allowServerTag: true,
+    allowVanityInvite: true,
     videoFloor: Object.freeze({ height: 1440, fps: 60 }),
   }),
   mach3: Object.freeze({
@@ -69,6 +73,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
     allowServerTag: true,
+    allowVanityInvite: true,
     videoFloor: Object.freeze({ height: 2160, fps: 60 }),
   }),
   selfhost: Object.freeze({
@@ -79,6 +84,7 @@ export const SERVER_TIER_ENTITLEMENTS: Record<string, ServerTierEntitlements> = 
     allowAnimatedBanner: true,
     allowAnimatedIcon: true,
     allowServerTag: true,
+    allowVanityInvite: true,
     videoFloor: Object.freeze({ height: 2160, fps: 60 }),
   }),
 });

@@ -69,12 +69,12 @@ describe('JoinServerModal', () => {
   it('renders form when open', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
     expect(screen.getByText('Join a Server')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('AbCd1234')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('AbCd1234 or my-server')).toBeInTheDocument();
   });
 
   it('shows character count', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    expect(screen.getByText('0/8 characters')).toBeInTheDocument();
+    expect(screen.getByText('0/32 characters')).toBeInTheDocument();
   });
 
   it('prefills an initial deep-link invite code', () => {
@@ -86,30 +86,30 @@ describe('JoinServerModal', () => {
         onSuccess={mockOnSuccess}
       />
     );
-    const input = screen.getByPlaceholderText('AbCd1234') as HTMLInputElement;
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement;
     expect(input.value).toBe('GHJKMNPQ');
-    expect(screen.getByText('8/8 characters')).toBeInTheDocument();
+    expect(screen.getByText('8/32 characters')).toBeInTheDocument();
   });
 
   it('updates character count as user types', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234');
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server');
     fireEvent.change(input, { target: { value: 'abc' } });
-    expect(screen.getByText(/3\/8 characters/)).toBeInTheDocument();
+    expect(screen.getByText(/3\/32 characters/)).toBeInTheDocument();
   });
 
-  it('strips non-alphanumeric characters', () => {
+  it('strips invalid characters while preserving hyphens', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'ab!@#cd12' } });
-    expect(input.value).toBe('abcd12');
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'ab!@#cd-12' } });
+    expect(input.value).toBe('abcd-12');
   });
 
-  it('limits input to 8 characters', () => {
+  it('limits input to 32 characters', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'AbCd12345678' } });
-    expect(input.value).toBe('AbCd1234');
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'a'.repeat(40) } });
+    expect(input.value).toBe('a'.repeat(32));
   });
 
   it('Join Server button is disabled when code is incomplete', () => {
@@ -123,10 +123,10 @@ describe('JoinServerModal', () => {
     expect(mockOnClose).toHaveBeenCalled();
   });
 
-  it('shows "keep typing" hint when code is partially entered', () => {
+  it('shows "keep typing" hint when code is below minimum length', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234');
-    fireEvent.change(input, { target: { value: 'abc' } });
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server');
+    fireEvent.change(input, { target: { value: 'ab' } });
     expect(screen.getByText(/keep typing/)).toBeInTheDocument();
   });
 
@@ -136,7 +136,7 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
 
@@ -158,7 +158,7 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
 
@@ -175,7 +175,7 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
 
@@ -191,13 +191,43 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
 
     await advancePreviewTimer();
 
     expect(screen.getByText('Invalid invite code')).toBeInTheDocument();
+  });
+
+  it('skips friend-code lookup for vanity slugs and previews/joins cleanly', async () => {
+    const getInviteInfo = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(validPreview);
+    const joinServer = vi
+      .fn()
+      .mockResolvedValue({ status: 'joined', response: { server: joinedServer, role: 'member' } });
+    useInviteStore.setState({ getInviteInfo, joinServer });
+
+    render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
+
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
+      target: { value: 'missing-slug' },
+    });
+    await advancePreviewTimer();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+    expect(screen.getByText('Invalid or expired invite link')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
+      target: { value: 'my-guild' },
+    });
+    await advancePreviewTimer();
+    expect(getInviteInfo).toHaveBeenLastCalledWith('my-guild');
+    await act(async () => {
+      fireEvent.click(screen.getByText('Join Server'));
+    });
+    expect(joinServer).toHaveBeenCalledWith('my-guild');
   });
 
   it('joins a previewed server and reports success', async () => {
@@ -211,7 +241,7 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
     await advancePreviewTimer();
@@ -262,7 +292,7 @@ describe('JoinServerModal', () => {
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
 
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), {
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), {
       target: { value: 'ABCDEFGH' },
     });
     await advancePreviewTimer();
@@ -289,7 +319,7 @@ describe('JoinServerModal', () => {
     render(
       <JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} {...props} />
     );
-    fireEvent.change(screen.getByPlaceholderText('AbCd1234'), { target: { value: 'ABCDEFGH' } });
+    fireEvent.change(screen.getByPlaceholderText('AbCd1234 or my-server'), { target: { value: 'ABCDEFGH' } });
     await advancePreviewTimer();
   }
 
@@ -357,14 +387,14 @@ describe('JoinServerModal', () => {
     useInviteStore.setState({ getInviteInfo });
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234');
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server');
 
     fireEvent.change(input, { target: { value: 'AAAAAAAA' } });
     await advancePreviewTimer();
     expect(getInviteInfo).toHaveBeenCalledWith('AAAAAAAA');
 
     // Edited away, then a different complete code typed.
-    fireEvent.change(input, { target: { value: 'AAAAAAA' } });
+    fireEvent.change(input, { target: { value: 'AA' } });
     fireEvent.change(input, { target: { value: 'BBBBBBBB' } });
     await advancePreviewTimer();
     expect(getInviteInfo).toHaveBeenCalledWith('BBBBBBBB');
@@ -395,13 +425,13 @@ describe('JoinServerModal', () => {
     useInviteStore.setState({ getInviteInfo });
 
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    const input = screen.getByPlaceholderText('AbCd1234');
+    const input = screen.getByPlaceholderText('AbCd1234 or my-server');
 
     fireEvent.change(input, { target: { value: 'ABCDEFGH' } });
     await advancePreviewTimer();
     expect(screen.getByText('Looking up invite...')).toBeInTheDocument();
 
-    fireEvent.change(input, { target: { value: 'ABCDEFG' } });
+    fireEvent.change(input, { target: { value: 'AB' } });
     expect(screen.queryByText('Looking up invite...')).not.toBeInTheDocument();
 
     // The abandoned request landing afterwards must revive neither the spinner

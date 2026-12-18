@@ -5,6 +5,7 @@ import {
   useClientConfigStore,
   useExpirationPinnedPolicyUnsupported,
   usePhoneMfa,
+  isVanityInvitesUnsupported,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -310,5 +311,22 @@ describe('phone MFA capability (#390)', () => {
     act(() => useClientConfigStore.getState().resetForRuntimeServer());
 
     expect(result.current).toBeUndefined();
+  });
+
+  it('tracks vanityInvitesSupported fail-open when capabilities are null', () => {
+    expect(isVanityInvitesUnsupported(null)).toBe(false);
+    expect(
+      isVanityInvitesUnsupported(
+        ServerCapabilitiesSchema.parse({ auth: { oauthProviders: [] }, features: {} })
+      )
+    ).toBe(true);
+    expect(
+      isVanityInvitesUnsupported(
+        ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features: { vanityInvitesSupported: true },
+        })
+      )
+    ).toBe(false);
   });
 });

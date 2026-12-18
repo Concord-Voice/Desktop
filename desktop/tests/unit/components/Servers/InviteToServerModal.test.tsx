@@ -47,7 +47,17 @@ vi.mock('@/renderer/components/ui/CustomSelect', () => ({
   ),
 }));
 
+vi.mock('@/renderer/services/system/vanityInviteApi', () => ({
+  fetchVanityInvite: vi.fn().mockResolvedValue({ slug: null, active: false, can_manage: false }),
+}));
+
 import InviteToServerModal from '@/renderer/components/Servers/InviteToServerModal';
+import { fetchVanityInvite } from '@/renderer/services/system/vanityInviteApi';
+import { copyText } from '@/renderer/utils/ui/clipboard';
+
+vi.mock('@/renderer/utils/ui/clipboard', () => ({
+  copyText: vi.fn().mockResolvedValue({ success: true }),
+}));
 
 describe('InviteToServerModal', () => {
   const mockOnClose = vi.fn();
@@ -589,6 +599,28 @@ describe('InviteToServerModal', () => {
       const input = document.querySelector('.invite-code-value') as HTMLInputElement;
       expect(input).toBeInTheDocument();
       expect(input.readOnly).toBe(true);
+    });
+  });
+
+  it('shows and copies an active custom vanity invite link', async () => {
+    vi.mocked(fetchVanityInvite).mockResolvedValueOnce({
+      slug: 'my-guild',
+      active: true,
+      can_manage: true,
+    });
+
+    render(<InviteToServerModal isOpen={true} server={ownerServer} onClose={mockOnClose} />);
+
+    const vanityInput = (await screen.findByLabelText('Custom Invite Link')) as HTMLInputElement;
+    expect(vanityInput.value).toBe('https://invite.concordvoice.chat/my-guild');
+
+    const vanityContainer = vanityInput.closest('.invite-modal-vanity');
+    const copyBtn = vanityContainer?.querySelector('button');
+    expect(copyBtn).toBeTruthy();
+    fireEvent.click(copyBtn!);
+
+    await vi.waitFor(() => {
+      expect(vi.mocked(copyText)).toHaveBeenCalledWith('https://invite.concordvoice.chat/my-guild');
     });
   });
 });

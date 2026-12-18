@@ -5,6 +5,14 @@ import Modal from '../ui/Modal';
 import CustomSelect from '../ui/CustomSelect';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useInviteStore } from '../../stores/chat/inviteStore';
+import { useVanityInvitesUnsupported } from '../../stores/ui/clientConfigStore';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+} from '../../services/system/requestContext';
+import { fetchVanityInvite } from '../../services/system/vanityInviteApi';
+import { buildInviteUrl } from '../../utils/messaging/inviteUrl';
+import { copyText } from '../../utils/ui/clipboard';
 import { ServerWithRole, ServerInviteWithCreator } from '../../types/server';
 import { errorMessage } from '../../utils/runtime/redactError';
 import './InviteToServerModal.css';
@@ -43,28 +51,58 @@ const InviteToServerModal: React.FC<InviteToServerModalProps> = ({ isOpen, serve
   const [expiresIn, setExpiresIn] = useState(86400);
   const [maxUses, setMaxUses] = useState(0);
   const [existingInvites, setExistingInvites] = useState<ServerInviteWithCreator[]>([]);
+  const [vanityUrl, setVanityUrl] = useState<string | null>(null);
+  const [vanityCopied, setVanityCopied] = useState(false);
+  const vanityCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
 
   const createInvite = useInviteStore((state) => state.createInvite);
   const fetchInvites = useInviteStore((state) => state.fetchInvites);
   const invites = useInviteStore((state) => state.invites[server.id] ?? EMPTY_INVITES);
+  const vanityInvitesUnsupported = useVanityInvitesUnsupported();
 
-  // Load existing invites when modal opens
   useEffect(() => {
-    if (isOpen) {
-      fetchInvites(server.id);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets generatedCode when modal opens; not a render loop
-      setGeneratedCode(null);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets copied flag when modal opens; not a render loop
-      setCopied(false);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears error when modal opens; not a render loop
-      setError(null);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets expiresIn to default when modal opens; not a render loop
-      setExpiresIn(86400);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets maxUses to default when modal opens; not a render loop
-      setMaxUses(0);
-    }
-  }, [isOpen, server.id, fetchInvites]);
+    return () => {
+      if (vanityCopyTimerRef.current !== null) {
+        clearTimeout(vanityCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Load existing invites and active custom vanity link when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchInvites(server.id);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets generatedCode when modal opens; not a render loop
+    setGeneratedCode(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets copied flag when modal opens; not a render loop
+    setCopied(false);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears error when modal opens; not a render loop
+    setError(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets expiresIn to default when modal opens; not a render loop
+    setExpiresIn(86400);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets maxUses to default when modal opens; not a render loop
+    setMaxUses(0);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets vanity link state when modal opens; not a render loop
+    setVanityUrl(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets vanity copied flag when modal opens; not a render loop
+    setVanityCopied(false);
+
+    if (vanityInvitesUnsupported) return;
+    let active = true;
+    const ctx = captureApiRequestContext();
+    void fetchVanityInvite(server.id, ctx)
+      .then((res) => {
+        if (!active || !apiRequestContextIsCurrent(ctx)) return;
+        setVanityUrl(res.active && res.slug ? buildInviteUrl(res.slug) : null);
+      })
+      .catch(() => {
+        // Non-fatal: standard invite generation remains available.
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, server.id, fetchInvites, vanityInvitesUnsupported]);
 
   // Filter active invites (recalculated on each tick)
   const filterActive = useCallback(() => {
@@ -180,6 +218,40 @@ const InviteToServerModal: React.FC<InviteToServerModalProps> = ({ isOpen, serve
           <p className="invite-modal-section-desc">
             Create a code that others can use to join this server.
           </p>
+
+          {vanityUrl && (
+            <div className="invite-modal-vanity">
+              <span className="invite-modal-vanity-label">Custom Invite Link</span>
+              <div className="invite-code-display">
+                <input
+                  className="invite-code-value"
+                  value={vanityUrl}
+                  readOnly
+                  aria-label="Custom Invite Link"
+                />
+                <button
+                  type="button"
+                  className="invite-code-copy-btn"
+                  onClick={() => {
+                    void copyText(vanityUrl).then((result) => {
+                      if (result.success) {
+                        setVanityCopied(true);
+                        if (vanityCopyTimerRef.current !== null) {
+                          clearTimeout(vanityCopyTimerRef.current);
+                        }
+                        vanityCopyTimerRef.current = setTimeout(() => {
+                          setVanityCopied(false);
+                          vanityCopyTimerRef.current = null;
+                        }, 2000);
+                      }
+                    });
+                  }}
+                >
+                  {vanityCopied ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="invite-modal-options">
             <div className="invite-option-group">

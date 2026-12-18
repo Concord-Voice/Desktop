@@ -168,6 +168,19 @@
   background: var(--bg-secondary);
 }
 
+.invite-modal-vanity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.invite-modal-vanity-label {
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
 /* Generate button */
 .invite-generate-btn {
   padding: 12px 24px;
