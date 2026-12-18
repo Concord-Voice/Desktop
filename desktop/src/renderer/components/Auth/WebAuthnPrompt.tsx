@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getAssertion } from '../../utils/webauthnOptions';
 
 /** Extract an error message from a WebAuthn ceremony failure. */
 function extractCeremonyErrorMessage(err: unknown): string {
@@ -63,10 +64,7 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
             signal: abortController.signal,
           });
         } else if (requestOptions) {
-          credential = await navigator.credentials.get({
-            publicKey: requestOptions,
-            signal: abortController.signal,
-          });
+          credential = await getAssertion(requestOptions, abortController.signal);
         }
 
         if (abortController.signal.aborted) return;

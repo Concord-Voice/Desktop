@@ -247,7 +247,12 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
     const signal = new AbortController().signal;
 
     const result = await getAssertion(
-      options([{}, { transports: ['internal', 'hybrid'] }, { transports: ['usb'] }]),
+      options([
+        {},
+        { transports: ['internal', 'hybrid'] },
+        { transports: ['usb'] },
+        { transports: ['usb', 'internal'] },
+      ]),
       signal
     );
 
@@ -256,10 +261,9 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
     const retry = get.mock.calls[1][0];
     expect(retry.signal).toBe(signal);
     expect(get.mock.calls[0][0].signal).toBe(signal);
-    expect(retry.publicKey.allowCredentials.map((c: PublicKeyCredentialDescriptor) => c.transports)).toEqual([
-      ['usb', 'nfc', 'ble'],
-      ['usb'],
-    ]);
+    expect(
+      retry.publicKey.allowCredentials.map((c: PublicKeyCredentialDescriptor) => c.transports)
+    ).toEqual([['usb', 'nfc', 'ble'], ['usb'], ['usb']]);
   });
 
   it('does not retry a slow NotAllowedError (the person dismissed the prompt)', async () => {

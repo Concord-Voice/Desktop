@@ -17,7 +17,7 @@
 
 import type { StepUpPurpose } from '../../components/Auth/stepUpPurpose';
 import { bufferToBase64url } from '../../utils/crypto/base64url';
-import { parseWebAuthnOptions } from '../../utils/webauthnOptions';
+import { getAssertion, parseWebAuthnOptions } from '../../utils/webauthnOptions';
 import { apiFetchInContext, type ApiRequestContext } from './requestContext';
 
 export const WEBAUTHN_INLINE_BEGIN_PATH = '/api/v1/mfa/webauthn/verify-inline/begin';
@@ -103,10 +103,7 @@ export async function performWebAuthnAssertion(
   options: PublicKeyCredentialRequestOptions,
   signal: AbortSignal
 ): Promise<PublicKeyCredential> {
-  const credential = (await navigator.credentials.get({
-    publicKey: options,
-    signal,
-  })) as PublicKeyCredential;
+  const credential = (await getAssertion(options, signal)) as PublicKeyCredential;
   if (!credential) throw new Error('No credential returned');
   return credential;
 }
