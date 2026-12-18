@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.4.5] - 2026-12-18
+
+On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions.
+
 ### Fixed
 
 - **Security:** On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions. In 0.4.4 the request failed before the key could light up when Touch ID had no matching credential.
