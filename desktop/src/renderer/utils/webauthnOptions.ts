@@ -138,7 +138,7 @@ export function methodsForOptions(
 export const TOUCH_ID_MISS_MS = 1000;
 const ROAMING_TRANSPORTS: AuthenticatorTransport[] = ['usb', 'nfc', 'ble'];
 
-/** A credential only the device itself can hold (Touch ID), never a security key. */
+/** A credential only Touch ID or a phone can hold (`internal`/`hybrid`), never a security key. */
 function platformOnly(cred: PublicKeyCredentialDescriptor): boolean {
   const t = cred.transports;
   return !!t && t.length > 0 && t.every((x) => x === 'internal' || x === 'hybrid');
@@ -155,6 +155,8 @@ function mayReachTouchId(cred: PublicKeyCredentialDescriptor): boolean {
  * when it holds no matching credential it fails the whole request within
  * milliseconds, before a security key can even blink. A refusal that fast is
  * retried once with the security keys alone, which Touch ID is not sent.
+ * The retry runs on every platform; off signed macOS it costs at most one
+ * extra prompt after a very fast cancel.
  *
  * ponytail: timing heuristic around an Electron gap (its Touch ID-only mode
  * skips the matching-credential check Chrome makes before dispatch). Delete
@@ -168,20 +170,19 @@ export async function getAssertion(
   try {
     return await navigator.credentials.get({ publicKey, signal });
   } catch (err) {
+    const fastRefusal =
+      err instanceof DOMException &&
+      err.name === 'NotAllowedError' &&
+      Date.now() - started < TOUCH_ID_MISS_MS;
     const creds = publicKey.allowCredentials ?? [];
+    if (!fastRefusal || !creds.some(mayReachTouchId)) throw err;
     const roaming = creds
       .filter((cred) => !platformOnly(cred))
       .map((cred) => {
         const kept = cred.transports?.filter((x) => x !== 'internal') ?? [];
         return { ...cred, transports: kept.length > 0 ? kept : ROAMING_TRANSPORTS };
       });
-    const touchIdMiss =
-      err instanceof DOMException &&
-      err.name === 'NotAllowedError' &&
-      Date.now() - started < TOUCH_ID_MISS_MS &&
-      creds.some(mayReachTouchId) &&
-      roaming.length > 0;
-    if (!touchIdMiss) throw err;
+    if (roaming.length === 0) throw err;
     return navigator.credentials.get({
       publicKey: { ...publicKey, allowCredentials: roaming },
       signal,

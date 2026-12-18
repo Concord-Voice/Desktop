@@ -1414,6 +1414,7 @@ which leaves the refresh challenge without a security key. Capability, not deman
 A signed macOS build enables Electron's Touch ID authenticator, which fails any assertion it holds no
 credential for before a security key can answer. Every assertion therefore goes through
 `getAssertion` (`renderer/utils/webauthnOptions.ts`), never a bare `navigator.credentials.get`.
+Its retry drops credentials only Touch ID or a phone can hold, and runs on every platform.
 Delete its retry once Electron checks for a matching credential before dispatch, as Chrome does.
 
 ### GPU list on `gpu:getInfo`

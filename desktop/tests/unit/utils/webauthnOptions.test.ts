@@ -325,6 +325,21 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it('drops a hybrid-only credential and keeps hybrid on a mixed one', async () => {
+    get.mockRejectedValueOnce(notAllowed()).mockResolvedValueOnce(credential);
+    await getAssertion(
+      options([{}, { transports: ['hybrid'] }, { transports: ['hybrid', 'usb'] }])
+    );
+    expect(
+      get.mock.calls[1][0].publicKey.allowCredentials.map(
+        (c: PublicKeyCredentialDescriptor) => c.transports
+      )
+    ).toEqual([
+      ['usb', 'nfc', 'ble'],
+      ['hybrid', 'usb'],
+    ]);
+  });
+
   it('does not retry without an allow list', async () => {
     get.mockRejectedValueOnce(notAllowed());
     await expect(getAssertion({ challenge: new Uint8Array([1]) })).rejects.toThrow();
