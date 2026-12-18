@@ -293,6 +293,14 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it('passes an abort during the retry through', async () => {
+    get
+      .mockRejectedValueOnce(notAllowed())
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
+    await expect(getAssertion(options([{}]))).rejects.toThrow('aborted');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it('does not retry without an allow list', async () => {
     get.mockRejectedValueOnce(notAllowed());
     await expect(getAssertion({ challenge: new Uint8Array([1]) })).rejects.toThrow();

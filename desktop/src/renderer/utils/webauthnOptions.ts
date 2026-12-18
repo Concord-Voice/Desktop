@@ -131,7 +131,9 @@ export function methodsForOptions(
 
 /**
  * How fast a refusal must come for it to be Touch ID answering "no matching
- * credential" rather than a person dismissing a prompt (no one can in 1 s).
+ * credential" (about 13 ms) rather than a person dismissing a prompt. A very
+ * fast Esc can also land under it; the retry then just shows the security-key
+ * prompt, which the person can cancel again.
  */
 export const TOUCH_ID_MISS_MS = 1000;
 const ROAMING_TRANSPORTS: AuthenticatorTransport[] = ['usb', 'nfc', 'ble'];
