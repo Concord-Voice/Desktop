@@ -1,4 +1,6 @@
 import {
+  getAssertion,
+  TOUCH_ID_MISS_MS,
   methodsForOptions,
   parseWebAuthnOptions,
   rpIdBelongsTo,
@@ -212,5 +214,135 @@ describe('methodsForOptions', () => {
   ])('keeps only strings when the list is %s', (_name, methods, expected) => {
     expect(methodsForOptions(methods, null)).toEqual(expected);
     expect(methodsForOptions(methods, opts)).toEqual(expected);
+  });
+});
+
+describe('getAssertion (Touch ID miss on macOS)', () => {
+  const notAllowed = () => new DOMException('denied', 'NotAllowedError');
+  const credential = { id: 'cred' } as unknown as Credential;
+  const options = (
+    creds: { transports?: AuthenticatorTransport[] }[]
+  ): PublicKeyCredentialRequestOptions => ({
+    challenge: new Uint8Array([1]),
+    allowCredentials: creds.map((c, i) => ({
+      type: 'public-key',
+      id: new Uint8Array([i]),
+      ...c,
+    })),
+  });
+  let get: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    get = vi.fn();
+    vi.stubGlobal('navigator', { credentials: { get } });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('retries roaming-only when Touch ID fails the request at once', async () => {
+    get.mockRejectedValueOnce(notAllowed()).mockResolvedValueOnce(credential);
+    const signal = new AbortController().signal;
+
+    const result = await getAssertion(
+      options([
+        {},
+        { transports: ['internal', 'hybrid'] },
+        { transports: ['usb'] },
+        { transports: ['usb', 'internal'] },
+      ]),
+      signal
+    );
+
+    expect(result).toBe(credential);
+    expect(get).toHaveBeenCalledTimes(2);
+    const retry = get.mock.calls[1][0];
+    expect(retry.signal).toBe(signal);
+    expect(retry.publicKey.challenge).toBe(get.mock.calls[0][0].publicKey.challenge);
+    expect(get.mock.calls[0][0].signal).toBe(signal);
+    expect(
+      retry.publicKey.allowCredentials.map((c: PublicKeyCredentialDescriptor) => c.transports)
+    ).toEqual([['usb', 'nfc', 'ble'], ['usb'], ['usb']]);
+  });
+
+  it('does not retry a slow NotAllowedError (the person dismissed the prompt)', async () => {
+    get.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(TOUCH_ID_MISS_MS);
+      throw notAllowed();
+    });
+    await expect(getAssertion(options([{}]))).rejects.toThrow('denied');
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry an abort', async () => {
+    get.mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
+    await expect(getAssertion(options([{}]))).rejects.toThrow('aborted');
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when every credential is Touch ID-only', async () => {
+    get.mockRejectedValueOnce(notAllowed());
+    await expect(getAssertion(options([{ transports: ['internal'] }]))).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when no credential could reach Touch ID', async () => {
+    get.mockRejectedValueOnce(notAllowed());
+    await expect(getAssertion(options([{ transports: ['usb'] }]))).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes an abort during the retry through', async () => {
+    get
+      .mockRejectedValueOnce(notAllowed())
+      .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
+    await expect(getAssertion(options([{}]))).rejects.toThrow('aborted');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a NotAllowedError just under the limit', async () => {
+    get
+      .mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(TOUCH_ID_MISS_MS - 1);
+        throw notAllowed();
+      })
+      .mockResolvedValueOnce(credential);
+    await expect(getAssertion(options([{}]))).resolves.toBe(credential);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes a cancelled retry through without a third prompt', async () => {
+    get.mockRejectedValueOnce(notAllowed()).mockRejectedValueOnce(notAllowed());
+    await expect(getAssertion(options([{}]))).rejects.toThrow('denied');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry an error that is not a NotAllowedError DOMException', async () => {
+    get.mockRejectedValueOnce(new TypeError('bad options'));
+    await expect(getAssertion(options([{}]))).rejects.toThrow('bad options');
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a hybrid-only credential and keeps hybrid on a mixed one', async () => {
+    get.mockRejectedValueOnce(notAllowed()).mockResolvedValueOnce(credential);
+    await getAssertion(
+      options([{}, { transports: ['hybrid'] }, { transports: ['hybrid', 'usb'] }])
+    );
+    expect(
+      get.mock.calls[1][0].publicKey.allowCredentials.map(
+        (c: PublicKeyCredentialDescriptor) => c.transports
+      )
+    ).toEqual([
+      ['usb', 'nfc', 'ble'],
+      ['hybrid', 'usb'],
+    ]);
+  });
+
+  it('does not retry without an allow list', async () => {
+    get.mockRejectedValueOnce(notAllowed());
+    await expect(getAssertion({ challenge: new Uint8Array([1]) })).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(1);
   });
 });

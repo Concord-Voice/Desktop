@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Fixed
+
+- **Security:** On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions. In 0.4.4 the request failed before the key could light up when Touch ID had no matching credential.
+
 ## [0.4.4] - 2026-12-17
 
 Voice participation now updates in real time across channel lists, DM call views, pre-join voice views, and in-call tiles, with soft-disconnect overlays and a 10-second rejoin prompt on unclean drops. The role editor now shows Manage Permissions only on servers that support it.

@@ -358,6 +358,27 @@ describe('performWebAuthnAssertion', () => {
     expect(result.id).toBe('credential-id');
   });
 
+  it('retries a security key when Touch ID refuses at once (signed macOS)', async () => {
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('no match', 'NotAllowedError'))
+      .mockResolvedValueOnce(credential());
+    Object.defineProperty(navigator, 'credentials', {
+      value: { get },
+      writable: true,
+      configurable: true,
+    });
+    const options = {
+      challenge: new Uint8Array([1]).buffer,
+      allowCredentials: [{ type: 'public-key', id: new Uint8Array([1]) }],
+    } as PublicKeyCredentialRequestOptions;
+
+    const result = await performWebAuthnAssertion(options, new AbortController().signal);
+
+    expect(result.id).toBe('credential-id');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it('throws when the browser returns no credential', async () => {
     Object.defineProperty(navigator, 'credentials', {
       value: { get: vi.fn().mockResolvedValue(null) },

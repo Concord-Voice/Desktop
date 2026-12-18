@@ -96,6 +96,36 @@ describe('WebAuthnPrompt', () => {
     });
   });
 
+  it('retries a security key when Touch ID refuses at once (signed macOS)', async () => {
+    const mockCredential = { id: 'cred-1', type: 'public-key' };
+    mockGet
+      .mockRejectedValueOnce(new DOMException('no match', 'NotAllowedError'))
+      .mockResolvedValueOnce(mockCredential);
+
+    render(
+      <WebAuthnPrompt
+        requestOptions={{
+          challenge: new ArrayBuffer(32),
+          rpId: 'localhost',
+          allowCredentials: [{ type: 'public-key', id: new Uint8Array([1]) }],
+        }}
+        onSuccess={onSuccess}
+        onError={onError}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith(mockCredential);
+    });
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(mockGet.mock.calls[1][0].publicKey.allowCredentials[0].transports).toEqual([
+      'usb',
+      'nfc',
+      'ble',
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   // ── Creation Options (Registration) ────────────────────────────────────
 
   it('calls navigator.credentials.create with creationOptions', () => {

@@ -128,3 +128,64 @@ export function methodsForOptions(
   const others = listed.filter((m) => m !== 'webauthn');
   return others.length > 0 ? others : listed;
 }
+
+/**
+ * How fast a refusal must come for it to be Touch ID answering "no matching
+ * credential" (about 13 ms) rather than a person dismissing a prompt. A very
+ * fast Esc can also land under it; the retry then just shows the security-key
+ * prompt, which the person can cancel again.
+ */
+export const TOUCH_ID_MISS_MS = 1000;
+const ROAMING_TRANSPORTS: AuthenticatorTransport[] = ['usb', 'nfc', 'ble'];
+
+/** A credential only Touch ID or a phone can hold (`internal`/`hybrid`), never a security key. */
+function platformOnly(cred: PublicKeyCredentialDescriptor): boolean {
+  const t = cred.transports;
+  return !!t && t.length > 0 && t.every((x) => x === 'internal' || x === 'hybrid');
+}
+
+/** A credential Chromium would also send to Touch ID: no transports means any. */
+function mayReachTouchId(cred: PublicKeyCredentialDescriptor): boolean {
+  return !cred.transports || cred.transports.length === 0 || cred.transports.includes('internal');
+}
+
+/**
+ * `navigator.credentials.get` for every assertion ceremony. With Touch ID
+ * enabled (`platformAuthenticator.ts`), Electron dispatches to it at once, and
+ * when it holds no matching credential it fails the whole request within
+ * milliseconds, before a security key can even blink. A refusal that fast is
+ * retried once with the security keys alone, which Touch ID is not sent.
+ * The retry runs on every platform; off signed macOS it costs at most one
+ * extra prompt after a very fast cancel.
+ *
+ * ponytail: timing heuristic around an Electron gap (its Touch ID-only mode
+ * skips the matching-credential check Chrome makes before dispatch). Delete
+ * this retry once Electron makes that check.
+ */
+export async function getAssertion(
+  publicKey: PublicKeyCredentialRequestOptions,
+  signal?: AbortSignal
+): Promise<Credential | null> {
+  const started = Date.now();
+  try {
+    return await navigator.credentials.get({ publicKey, signal });
+  } catch (err) {
+    const fastRefusal =
+      err instanceof DOMException &&
+      err.name === 'NotAllowedError' &&
+      Date.now() - started < TOUCH_ID_MISS_MS;
+    const creds = publicKey.allowCredentials ?? [];
+    if (!fastRefusal || !creds.some(mayReachTouchId)) throw err;
+    const roaming = creds
+      .filter((cred) => !platformOnly(cred))
+      .map((cred) => {
+        const kept = cred.transports?.filter((x) => x !== 'internal') ?? [];
+        return { ...cred, transports: kept.length > 0 ? kept : ROAMING_TRANSPORTS };
+      });
+    if (roaming.length === 0) throw err;
+    return navigator.credentials.get({
+      publicKey: { ...publicKey, allowCredentials: roaming },
+      signal,
+    });
+  }
+}
