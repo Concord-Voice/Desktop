@@ -76,9 +76,12 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const sectionRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);
       }
@@ -106,15 +109,15 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
     setCopied(false);
     try {
       const next = await fetchVanityInvite(serverId, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       setNowMs(Date.now());
       setStatus(next);
       setDraftSlug(next.slug ?? '');
     } catch (err) {
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       setError(err instanceof Error ? err.message : 'Failed to load custom invite link');
     } finally {
-      if (apiRequestContextIsCurrent(ctx)) setIsLoading(false);
+      if (isMountedRef.current && apiRequestContextIsCurrent(ctx)) setIsLoading(false);
     }
   }, [serverId]);
 
@@ -130,6 +133,11 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       : false;
   const pausedByDowngrade = status?.paused_reason === 'tier_downgraded';
   const editDisabled = isBusy || !canManageServer || !allowVanityInvite || cooldownActive;
+  const hasDraftSyntaxError =
+    !editDisabled &&
+    normalizedDraft.length > 0 &&
+    normalizedDraft !== currentSlug &&
+    !isValidVanitySlug(normalizedDraft);
   const canSave =
     !editDisabled &&
     normalizedDraft.length > 0 &&
@@ -138,14 +146,7 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
   const canRemove = !isBusy && canManageServer && Boolean(status?.slug);
 
   const handleSave = async () => {
-    if (!canSave) {
-      if (normalizedDraft.length > 0 && !isValidVanitySlug(normalizedDraft)) {
-        setError(
-          'Custom invite links must be 3–32 characters using letters, numbers, and single hyphens (no leading, trailing, or consecutive hyphens).'
-        );
-      }
-      return;
-    }
+    if (!canSave) return;
 
     const ctx = captureApiRequestContext();
     setIsBusy(true);
@@ -153,13 +154,13 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
     setSuccessMessage(null);
     try {
       const next = await updateVanityInvite(serverId, normalizedDraft, undefined, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       setNowMs(Date.now());
       setStatus(next);
       setDraftSlug(next.slug ?? '');
       setSuccessMessage('Custom invite link saved.');
     } catch (err) {
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       const seed = vanityInviteStepUpSeed(err);
       if (seed) {
         let savedStatus: VanityInviteStatus | null = null;
@@ -176,12 +177,15 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
               return { kind: 'ok' };
             } catch (e) {
               if (isAbortError(e)) return { kind: 'aborted' };
-              return e instanceof VanityInviteApiError
-                ? { kind: 'refused', status: e.status, body: e.rawBody }
-                : { kind: 'refused', status: 500, body: { error: 'Failed to save custom invite link' } };
+              if (e instanceof VanityInviteApiError) {
+                return { kind: 'refused', status: e.status, body: e.rawBody };
+              }
+              return { kind: 'transport' };
             }
           },
           onSuccess: () => {
+            if (!isMountedRef.current) return;
+            setNowMs(Date.now());
             if (savedStatus !== null) {
               setStatus(savedStatus);
               setDraftSlug(savedStatus.slug ?? '');
@@ -198,7 +202,7 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       }
       setError(err instanceof Error ? err.message : 'Failed to save custom invite link');
     } finally {
-      if (apiRequestContextIsCurrent(ctx)) setIsBusy(false);
+      if (isMountedRef.current && apiRequestContextIsCurrent(ctx)) setIsBusy(false);
     }
   };
 
@@ -210,12 +214,12 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
     setSuccessMessage(null);
     try {
       const next = await deleteVanityInvite(serverId, undefined, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       setStatus(next);
       setDraftSlug('');
       setSuccessMessage('Custom invite link removed.');
     } catch (err) {
-      if (!apiRequestContextIsCurrent(ctx)) return;
+      if (!isMountedRef.current || !apiRequestContextIsCurrent(ctx)) return;
       const seed = vanityInviteStepUpSeed(err);
       if (seed) {
         let removedStatus: VanityInviteStatus | null = null;
@@ -232,12 +236,14 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
               return { kind: 'ok' };
             } catch (e) {
               if (isAbortError(e)) return { kind: 'aborted' };
-              return e instanceof VanityInviteApiError
-                ? { kind: 'refused', status: e.status, body: e.rawBody }
-                : { kind: 'refused', status: 500, body: { error: 'Failed to remove custom invite link' } };
+              if (e instanceof VanityInviteApiError) {
+                return { kind: 'refused', status: e.status, body: e.rawBody };
+              }
+              return { kind: 'transport' };
             }
           },
           onSuccess: () => {
+            if (!isMountedRef.current) return;
             if (removedStatus !== null) {
               setStatus(removedStatus);
             }
@@ -249,14 +255,14 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       }
       setError(err instanceof Error ? err.message : 'Failed to remove custom invite link');
     } finally {
-      if (apiRequestContextIsCurrent(ctx)) setIsBusy(false);
+      if (isMountedRef.current && apiRequestContextIsCurrent(ctx)) setIsBusy(false);
     }
   };
 
   const handleCopy = () => {
     if (!status?.active || !status.slug) return;
     void copyText(buildInviteUrl(status.slug)).then((result) => {
-      if (result.success) {
+      if (isMountedRef.current && result.success) {
         setCopied(true);
         if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = setTimeout(() => {
@@ -266,6 +272,12 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       }
     });
   };
+
+  const displayedError =
+    error ??
+    (hasDraftSyntaxError
+      ? 'Custom invite links must be 3–32 characters using lowercase letters, numbers, and single hyphens (no leading, trailing, or consecutive hyphens).'
+      : null);
 
   return (
     <div ref={sectionRef} className="settings-section vanity-invite-editor" id="section-vanity-invite">
@@ -341,6 +353,12 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
                   if (error) setError(null);
                   if (successMessage) setSuccessMessage(null);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (canSave) void handleSave();
+                  }
+                }}
                 placeholder="my-server"
                 maxLength={VANITY_SLUG_MAX_LENGTH}
                 disabled={editDisabled}
@@ -361,15 +379,22 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
             </div>
           )}
 
-          {error && (
+          {displayedError && (
             <div className="form-error-banner" role="alert">
-              <span>{error}</span>
+              <span>{displayedError}</span>
             </div>
           )}
 
-          {successMessage && (
-            <output className="vanity-invite-editor__success">{successMessage}</output>
-          )}
+          {/* Always mounted: a live region announces a change only if it was there first. */}
+          <output
+            className={
+              successMessage
+                ? 'vanity-invite-editor__success'
+                : 'vanity-invite-editor__success vanity-invite-editor__success--empty'
+            }
+          >
+            {successMessage ?? ''}
+          </output>
 
           <div className="vanity-invite-editor__actions">
             <button

@@ -12,10 +12,10 @@
   gap: 6px;
   padding: 6px 12px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-color);
   background: var(--bg-tertiary);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -34,9 +34,9 @@
   padding: 10px 12px;
   border-radius: 6px;
   margin-bottom: 12px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   background: var(--bg-tertiary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-color);
   color: var(--text-secondary);
 }
 
@@ -44,17 +44,17 @@
   display: flex;
   align-items: center;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   overflow: hidden;
 }
 
 .vanity-invite-editor__prefix {
   padding: 0 10px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   color: var(--text-muted);
   background: var(--bg-tertiary);
-  border-right: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-color);
   line-height: 36px;
   user-select: none;
   white-space: nowrap;
@@ -69,7 +69,7 @@
 }
 
 .vanity-invite-editor__stats {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   color: var(--text-secondary);
   margin-bottom: 12px;
 }
@@ -78,7 +78,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   color: var(--text-secondary);
   padding: 8px 0;
 }
@@ -88,9 +88,13 @@
   margin-bottom: 12px;
   padding: 8px 12px;
   border-radius: 6px;
-  font-size: 13px;
-  color: var(--status-success, #3ba55d);
+  font-size: calc(13px * var(--font-scale, 1));
+  color: var(--success, #3ba55d);
   background: rgba(59, 165, 93, 0.12);
+}
+
+.vanity-invite-editor__success--empty {
+  display: none;
 }
 
 .vanity-invite-editor__actions {
@@ -106,10 +110,10 @@
   gap: 6px;
   padding: 8px 14px;
   border-radius: 6px;
-  border: 1px solid var(--status-danger, #ed4245);
+  border: 1px solid var(--danger, #ed4245);
   background: transparent;
-  color: var(--status-danger, #ed4245);
-  font-size: 13px;
+  color: var(--danger, #ed4245);
+  font-size: calc(13px * var(--font-scale, 1));
   font-weight: 600;
   cursor: pointer;
 }

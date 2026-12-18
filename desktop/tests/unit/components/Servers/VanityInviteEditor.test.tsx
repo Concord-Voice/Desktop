@@ -46,6 +46,9 @@ vi.mock('@/renderer/components/Auth/DangerousActionStepUpDialog', () => ({
           onClick={async () => {
             const res = await send('123456', {});
             if (res.kind === 'ok') onSuccess();
+            if (res.kind === 'transport') {
+              document.body.dataset.lastStepUpResult = 'transport';
+            }
           }}
         >
           Confirm {primaryLabel}
@@ -233,5 +236,66 @@ describe('VanityInviteEditor', () => {
       expect(mockDelete).toHaveBeenLastCalledWith('srv-1', '123456', expect.anything());
     });
     expect(await screen.findByText('Custom invite link removed.')).toBeInTheDocument();
+  });
+
+  it('shows inline validation feedback for invalid draft slugs and prevents outer form submit on Enter', async () => {
+    mockFetch.mockResolvedValue({ slug: null, active: false, can_manage: true });
+    mockUpdate.mockResolvedValue({ slug: 'valid-slug', active: true, can_manage: true });
+    const onOuterSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+
+    render(
+      <form onSubmit={onOuterSubmit}>
+        <VanityInviteEditor
+          serverId="srv-1"
+          allowVanityInvite={true}
+          canManageServer={true}
+        />
+      </form>
+    );
+
+    const input = await screen.findByLabelText('Invite URL');
+    fireEvent.change(input, { target: { value: 'a--b' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/3–32 characters using lowercase letters/i);
+
+    fireEvent.change(input, { target: { value: 'valid-slug' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(mockUpdate).toHaveBeenCalledWith('srv-1', 'valid-slug', undefined, expect.anything());
+    });
+    expect(onOuterSubmit).not.toHaveBeenCalled();
+  });
+
+  it('reports transport kind when step-up retry fails with a network error', async () => {
+    delete document.body.dataset.lastStepUpResult;
+    mockFetch.mockResolvedValue({ slug: null, active: false, can_manage: true });
+    mockUpdate
+      .mockRejectedValueOnce(
+        new VanityInviteApiError('MFA required', 403, 'mfa_required', undefined, {
+          code: 'mfa_required',
+          mfa_required: true,
+          methods: ['totp'],
+        })
+      )
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    render(
+      <VanityInviteEditor
+        serverId="srv-1"
+        allowVanityInvite={true}
+        canManageServer={true}
+      />
+    );
+
+    const input = await screen.findByLabelText('Invite URL');
+    fireEvent.change(input, { target: { value: 'net-err' } });
+    fireEvent.click(screen.getByText('Save Custom Link'));
+
+    await screen.findByTestId('step-up-dialog');
+    fireEvent.click(screen.getByText('Confirm Save Custom Link'));
+
+    await waitFor(() => {
+      expect(document.body.dataset.lastStepUpResult).toBe('transport');
+    });
   });
 });

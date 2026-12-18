@@ -67,9 +67,6 @@ export async function fetchVanityInvite(
   ctx: ApiRequestContext = captureApiRequestContext()
 ): Promise<VanityInviteStatus> {
   const res = await apiFetchInContext(vanityInvitePath(serverId), { method: 'GET' }, ctx);
-  if (res === null) {
-    throw new VanityInviteApiError('Session changed while loading custom invite link', 401);
-  }
   if (!res.ok) {
     await readErrorAndThrow(res, 'Failed to load custom invite link');
   }
@@ -92,9 +89,6 @@ export async function updateVanityInvite(
     },
     ctx
   );
-  if (res === null) {
-    throw new VanityInviteApiError('Session changed while saving custom invite link', 401);
-  }
   if (!res.ok) {
     await readErrorAndThrow(res, 'Failed to save custom invite link');
   }
@@ -114,9 +108,6 @@ export async function deleteVanityInvite(
       }
     : { method: 'DELETE' };
   const res = await apiFetchInContext(vanityInvitePath(serverId), init, ctx);
-  if (res === null) {
-    throw new VanityInviteApiError('Session changed while removing custom invite link', 401);
-  }
   if (!res.ok) {
     await readErrorAndThrow(res, 'Failed to remove custom invite link');
   }

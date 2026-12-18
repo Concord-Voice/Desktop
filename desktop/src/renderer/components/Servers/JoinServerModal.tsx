@@ -92,11 +92,8 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !initialCode) return;
-    // Filtered like typed input is. A deep-link code is validated in the MAIN
-    // process (`deepLink.ts`), but that regex is one of three independent copies
-    // this repo's own comment says #1557's vanity slugs must relax together — so
-    // the renderer does not restate the trust, it re-applies the filter
-    // (security review, PR #3353).
+    // Re-apply the input filter on deep-linked identifiers rather than trusting
+    // the IPC payload unvalidated.
     //
     // The disable directive sits DIRECTLY above the call on purpose: it is
     // positional, so prose between it and `setCode` silently disarms it and
@@ -125,7 +122,7 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
     }
   }, [isOpen]);
 
-  // Auto-preview when code reaches full length
+  // Auto-preview when the input matches a valid 8-char invite code or 3–32 char vanity slug
   useEffect(() => {
     if (previewTimeoutRef.current) {
       clearTimeout(previewTimeoutRef.current);

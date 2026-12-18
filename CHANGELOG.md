@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Added
+
+- **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
+
 ## [0.4.5] - 2026-12-18
 
 On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions.

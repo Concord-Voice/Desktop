@@ -53,6 +53,7 @@ vi.mock('@/renderer/services/system/vanityInviteApi', () => ({
 
 import InviteToServerModal from '@/renderer/components/Servers/InviteToServerModal';
 import { fetchVanityInvite } from '@/renderer/services/system/vanityInviteApi';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { copyText } from '@/renderer/utils/ui/clipboard';
 
 vi.mock('@/renderer/utils/ui/clipboard', () => ({
@@ -65,6 +66,7 @@ describe('InviteToServerModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useClientConfigStore.setState({ serverCapabilities: null });
     useInviteStore.setState({
       invites: {},
       isLoading: false,
@@ -622,5 +624,18 @@ describe('InviteToServerModal', () => {
     await vi.waitFor(() => {
       expect(vi.mocked(copyText)).toHaveBeenCalledWith('https://invite.concordvoice.chat/my-guild');
     });
+  });
+
+  it('does not fetch vanity link when server capabilities report vanityInvitesSupported false', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: {
+        auth: { oauthProviders: [] },
+        features: { vanityInvitesSupported: false },
+      },
+    });
+
+    render(<InviteToServerModal isOpen={true} server={ownerServer} onClose={mockOnClose} />);
+    expect(vi.mocked(fetchVanityInvite)).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Custom Invite Link')).not.toBeInTheDocument();
   });
 });

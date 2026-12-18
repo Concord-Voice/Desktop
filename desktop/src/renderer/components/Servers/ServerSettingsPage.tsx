@@ -672,6 +672,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       )}
       {!vanityInvitesUnsupported && (canManageServer || canManageInvites) && (
         <VanityInviteEditor
+          key={server.id}
           serverId={server.id}
           allowVanityInvite={serverEntitlementsFor(server.server_tier).allowVanityInvite}
           canManageServer={canManageServer}
