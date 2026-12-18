@@ -396,6 +396,7 @@ describe('the Security subsection', () => {
       'Server Tag',
       'Content Safety',
       'Invite Code',
+      'Custom Invite Link',
       'Security',
     ]);
     const security = screen.getByRole('heading', { name: 'Security' });

@@ -52,7 +52,7 @@
 .vanity-invite-editor__prefix {
   padding: 0 10px;
   font-size: calc(13px * var(--font-scale, 1));
-  color: var(--text-muted);
+  color: var(--text-secondary);
   background: var(--bg-tertiary);
   border-right: 1px solid var(--border-color);
   line-height: 36px;
