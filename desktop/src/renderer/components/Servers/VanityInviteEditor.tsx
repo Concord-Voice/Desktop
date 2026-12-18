@@ -314,7 +314,7 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       )}
 
       {pausedByDowngrade && status?.slug && (
-        <div className="vanity-invite-editor__grace-banner" role="status">
+        <output className="vanity-invite-editor__grace-banner">
           <Link2 size={14} aria-hidden="true" />
           <span>
             Your custom link <strong>{status.slug}</strong> is paused because the server is below
@@ -323,13 +323,13 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
               ? ` It stays reserved until ${formatDateLabel(status.grace_expires_at)} if you upgrade again.`
               : ''}
           </span>
-        </div>
+        </output>
       )}
 
       {cooldownActive && cooldownUntil && (
-        <div className="vanity-invite-editor__cooldown-banner" role="status">
+        <output className="vanity-invite-editor__cooldown-banner">
           You can change your custom invite link again after {formatDateLabel(cooldownUntil)}.
-        </div>
+        </output>
       )}
 
       {isLoading ? (

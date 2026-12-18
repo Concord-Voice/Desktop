@@ -78,29 +78,35 @@ function trimTrailing(value: string, chars: ReadonlySet<string>): string {
  * case-sensitively, while vanity slugs deduplicate case-insensitively, capped
  * (default 3) — the anti-probing / anti-amplification rule.
  */
+function parseInviteIdentifier(candidate: string): string | null {
+  try {
+    // Strip trailing punctuation that can never be part of a canonical invite
+    // URL but may appear when a link ends a sentence or sits inside brackets.
+    const trimmed = trimTrailing(candidate, TRAILING_PUNCTUATION);
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.host !== INVITE_HOST) return null;
+    const path = trimTrailing(u.pathname.replace(/^\/+/, ''), SLASH);
+    return isValidServerInviteIdentifier(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+function inviteDedupeKey(code: string): string {
+  return isValidInviteCode(code) ? code : code.toLowerCase();
+}
+
 export function extractInviteCodes(text: string, max = 3): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const cand of urlCandidates(text)) {
-    let code: string | null = null;
-    try {
-      // Strip trailing punctuation that can never be part of a canonical invite
-      // URL but may appear when a link ends a sentence or sits inside brackets.
-      const trimmed = trimTrailing(cand, TRAILING_PUNCTUATION);
-      const u = new URL(trimmed);
-      if (u.protocol === 'https:' && u.host === INVITE_HOST) {
-        const path = trimTrailing(u.pathname.replace(/^\/+/, ''), SLASH);
-        if (isValidServerInviteIdentifier(path)) code = path;
-      }
-    } catch {
-      // not a URL — skip
-    }
-    const dedupeKey = code ? (isValidInviteCode(code) ? code : code.toLowerCase()) : null;
-    if (code && dedupeKey && !seen.has(dedupeKey)) {
-      seen.add(dedupeKey);
-      out.push(code);
-      if (out.length >= max) break;
-    }
+    const code = parseInviteIdentifier(cand);
+    if (!code) continue;
+    const dedupeKey = inviteDedupeKey(code);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(code);
+    if (out.length >= max) break;
   }
   return out;
 }
