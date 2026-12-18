@@ -8,8 +8,10 @@ import {
 } from '@/renderer/services/system/vanityInviteApi';
 import { apiFetchInContext } from '@/renderer/services/system/requestContext';
 
+type RequestContextModule = typeof import('@/renderer/services/system/requestContext');
+
 vi.mock('@/renderer/services/system/requestContext', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/renderer/services/system/requestContext')>();
+  const actual = (await importOriginal()) as RequestContextModule;
   return {
     ...actual,
     apiFetchInContext: vi.fn(),

@@ -9,8 +9,10 @@ import {
 } from '@/renderer/services/system/vanityInviteApi';
 import { copyText } from '@/renderer/utils/ui/clipboard';
 
+type VanityInviteApiModule = typeof import('@/renderer/services/system/vanityInviteApi');
+
 vi.mock('@/renderer/services/system/vanityInviteApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/renderer/services/system/vanityInviteApi')>();
+  const actual = (await importOriginal()) as VanityInviteApiModule;
   return {
     ...actual,
     fetchVanityInvite: vi.fn(),
