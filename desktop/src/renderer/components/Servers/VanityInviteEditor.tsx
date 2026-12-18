@@ -282,6 +282,7 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
   return (
     <div
       ref={sectionRef}
+      tabIndex={-1}
       className="settings-section vanity-invite-editor"
       id="section-vanity-invite"
     >
