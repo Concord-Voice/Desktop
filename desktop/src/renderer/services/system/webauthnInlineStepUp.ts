@@ -103,9 +103,9 @@ export async function performWebAuthnAssertion(
   options: PublicKeyCredentialRequestOptions,
   signal: AbortSignal
 ): Promise<PublicKeyCredential> {
-  const credential = (await getAssertion(options, signal)) as PublicKeyCredential;
+  const credential = await getAssertion(options, signal);
   if (!credential) throw new Error('No credential returned');
-  return credential;
+  return credential as PublicKeyCredential;
 }
 
 /** Sends the assertion to the server and returns the inline token it mints. */

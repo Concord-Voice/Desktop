@@ -1411,15 +1411,10 @@ which leaves the refresh challenge without a security key. Capability, not deman
 
 ### Touch ID must not shadow security keys
 
-`configurePackagedTouchIdAuthenticator` turns on Electron's Touch ID authenticator in a signed
-macOS build. In that Touch ID-only mode Electron lets Chromium dispatch every assertion to Touch
-ID at once, and Touch ID answers "credential not recognized" within milliseconds when it holds
-no matching credential, which fails the whole request before a security key can blink. Every
-assertion therefore goes through `getAssertion` (`renderer/utils/webauthnOptions.ts`), never a
-bare `navigator.credentials.get`: a `NotAllowedError` faster than `TOUCH_ID_MISS_MS` is retried
-once with the allow list stripped of Touch ID-only credentials and of the `internal` transport,
-so Chromium does not dispatch to Touch ID. Delete the retry once Electron checks for a matching
-credential before dispatch, as Chrome does.
+A signed macOS build enables Electron's Touch ID authenticator, which fails any assertion it holds no
+credential for before a security key can answer. Every assertion therefore goes through
+`getAssertion` (`renderer/utils/webauthnOptions.ts`), never a bare `navigator.credentials.get`.
+Delete its retry once Electron checks for a matching credential before dispatch, as Chrome does.
 
 ### GPU list on `gpu:getInfo`
 

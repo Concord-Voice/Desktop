@@ -260,6 +260,7 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
     expect(get).toHaveBeenCalledTimes(2);
     const retry = get.mock.calls[1][0];
     expect(retry.signal).toBe(signal);
+    expect(retry.publicKey.challenge).toBe(get.mock.calls[0][0].publicKey.challenge);
     expect(get.mock.calls[0][0].signal).toBe(signal);
     expect(
       retry.publicKey.allowCredentials.map((c: PublicKeyCredentialDescriptor) => c.transports)
@@ -299,6 +300,29 @@ describe('getAssertion (Touch ID miss on macOS)', () => {
       .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
     await expect(getAssertion(options([{}]))).rejects.toThrow('aborted');
     expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a NotAllowedError just under the limit', async () => {
+    get
+      .mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(TOUCH_ID_MISS_MS - 1);
+        throw notAllowed();
+      })
+      .mockResolvedValueOnce(credential);
+    await expect(getAssertion(options([{}]))).resolves.toBe(credential);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes a cancelled retry through without a third prompt', async () => {
+    get.mockRejectedValueOnce(notAllowed()).mockRejectedValueOnce(notAllowed());
+    await expect(getAssertion(options([{}]))).rejects.toThrow('denied');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry an error that is not a NotAllowedError DOMException', async () => {
+    get.mockRejectedValueOnce(new TypeError('bad options'));
+    await expect(getAssertion(options([{}]))).rejects.toThrow('bad options');
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry without an allow list', async () => {
