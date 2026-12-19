@@ -17,6 +17,7 @@ import { useHasVoiceTextTarget } from '../../hooks/voice/useVoiceTextChatTarget'
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
+import { useAirspaceUnsupported } from '../../stores/ui/clientConfigStore';
 import type { ServerWithRole } from '../../types/server';
 import './AirspacePage.css';
 
@@ -38,6 +39,7 @@ const AirspacePage: React.FC = () => {
     hasVoiceTextTarget;
 
   const { reason: nsfwReason } = useCanAccessNsfw();
+  const airspaceUnsupported = useAirspaceUnsupported();
 
   const q = useAirspaceStore((s) => s.q);
   const tags = useAirspaceStore((s) => s.tags);
@@ -60,14 +62,20 @@ const AirspacePage: React.FC = () => {
     useAirspaceStore.getState().syncNsfwEligibility(nsfwReason);
   }, [nsfwReason]);
 
+  // The route stays reachable (e.g. after switching to an older server while
+  // on this page); leave it rather than query a directory that is not there.
   useEffect(() => {
-    if (nsfwReason === 'loading') return;
+    if (airspaceUnsupported) navigate('/app', { replace: true });
+  }, [airspaceUnsupported, navigate]);
+
+  useEffect(() => {
+    if (nsfwReason === 'loading' || airspaceUnsupported) return;
     const delay = q || serverTag ? 250 : 0;
     const timer = globalThis.setTimeout(() => {
       void useAirspaceStore.getState().search();
     }, delay);
     return () => globalThis.clearTimeout(timer);
-  }, [q, tags, language, serverTag, sort, includeNsfw, nsfwReason]);
+  }, [q, tags, language, serverTag, sort, includeNsfw, nsfwReason, airspaceUnsupported]);
 
   const handleServerSuccess = (server: ServerWithRole) => {
     useServerStore.getState().setActiveServer(server.id);
@@ -83,7 +91,9 @@ const AirspacePage: React.FC = () => {
         ))}
       </div>
     );
-  } else if (hasLoadedOnce && !isLoading && items.length === 0 && !error) {
+  } else if (hasLoadedOnce && !isLoading && items.length === 0 && !error && !nextCursor) {
+    // An empty page with a cursor is not "no results": a filtered search can
+    // keep nothing from its scan budget and still have listings further on.
     bodyContent = (
       <div className="airspace-empty">
         <p className="airspace-empty__title">No listed servers match your filters</p>
@@ -102,6 +112,11 @@ const AirspacePage: React.FC = () => {
   } else {
     bodyContent = (
       <>
+        {items.length === 0 && nextCursor && !isLoading && (
+          <p className="airspace-empty__body">
+            No matches in this batch yet. Load more to keep searching.
+          </p>
+        )}
         <div className="airspace-grid">
           {items.map((listing) => (
             <AirspaceServerCard key={listing.server_id} listing={listing} />

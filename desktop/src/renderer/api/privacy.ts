@@ -119,6 +119,15 @@ export async function eraseAccount(
     if (
       typeof body === 'object' &&
       body !== null &&
+      (body as { status?: unknown }).status === 'erasure_in_progress'
+    ) {
+      // Queued: the account is already disabled and de-authorized, and a
+      // background job finishes the deletion. Sign out exactly as for 204.
+      return { kind: 'erased' };
+    }
+    if (
+      typeof body === 'object' &&
+      body !== null &&
       (body as { status?: unknown }).status === 'email_confirmation_required' &&
       typeof (body as { request_id?: unknown }).request_id === 'string' &&
       typeof (body as { expires_in?: unknown }).expires_in === 'number'

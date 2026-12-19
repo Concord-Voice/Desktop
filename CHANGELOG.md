@@ -35,6 +35,12 @@ belongs in it, and write it if the section has none. Do not edit the
 - **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
 - **Billing:** Added Hypersonic and Wing + Mach bundled plans with Mach 1–3 tier selection, generalized in-app plan switching, and included server-boost slot assignment, move cooldown, and removal in Subscription settings.
 
+### Fixed
+
+- **Account erasure:** A deletion request that the server accepts and queues (`202 erasure_in_progress`, sent by Self-Hosted v0.5.0) now signs you out and clears local data, the same as an immediate deletion. It no longer shows an error.
+- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
+- **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+
 ## [0.4.5] - 2026-12-18
 
 On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions.
