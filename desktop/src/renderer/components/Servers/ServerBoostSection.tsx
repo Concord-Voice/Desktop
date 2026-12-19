@@ -397,6 +397,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   </span>
                   <span className="settings-row-hint">
                     Status: {sub.status}
+                    {sub.source === 'bundle_slot' ? " · Included with a member's bundle plan" : ''}
                     {formatPeriodEndHint(sub)}
                     {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
                   </span>

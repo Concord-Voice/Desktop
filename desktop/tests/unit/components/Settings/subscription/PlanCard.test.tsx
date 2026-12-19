@@ -629,4 +629,53 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     expect(screen.queryByText('premium')).not.toBeInTheDocument();
     expect(screen.queryByText('free')).not.toBeInTheDocument();
   });
+
+  it('renders BoostSlotPanel and bundled plan-change options for Wing + Mach', () => {
+    bridge().openBilling = vi.fn();
+    useBillingStore.setState({
+      plans: {
+        ...CATALOG,
+        plans: [
+          ...CATALOG.plans,
+          { plan: 'hypersonic_mach1', interval: 'month', currency: 'usd', unit_amount: 1199 },
+          { plan: 'wing_mach1', interval: 'month', currency: 'usd', unit_amount: 1998 },
+        ],
+      },
+    });
+    render(
+      <PlanCard
+        info={subscriber(
+          { plan: 'wing_mach1', interval: 'month' },
+          {
+            seat: { role: 'payer' },
+            boostSlot: { slot_id: 'slot-1', tier: 'mach1' },
+          }
+        )}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'Wing + Mach 1' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Your +1' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Included server boost' })).toBeInTheDocument();
+    const planSelect = screen.getByLabelText('Plan');
+    expect(planSelect).toHaveTextContent('Hypersonic (Mach 1)');
+    expect(planSelect).toHaveTextContent('Wing + Mach 1');
+  });
+
+  it('shows Keep current plan fallback when schedule_attached is true without a known pending_plan', () => {
+    bridge().openBilling = vi.fn();
+    useBillingStore.setState({ plans: CATALOG });
+    render(
+      <PlanCard
+        info={subscriber({
+          plan: 'supersonic',
+          interval: 'month',
+          schedule_attached: true,
+          pending_change_at: '2027-02-01T00:00:00Z',
+        })}
+      />
+    );
+    expect(screen.getByText(/A plan change is scheduled for/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keep current plan' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Plan')).not.toBeInTheDocument();
+  });
 });

@@ -24,6 +24,8 @@ describe('subscriptionCopy', () => {
   it('names sold plans and nothing else (#2033)', () => {
     expect(planDisplayName('supersonic')).toBe('Supersonic');
     expect(planDisplayName('wing')).toBe('Wing');
+    expect(planDisplayName('hypersonic_mach1')).toBe('Hypersonic (Mach 1)');
+    expect(planDisplayName('wing_mach3')).toBe('Wing + Mach 3');
     expect(planDisplayName('hypersonic')).toBeUndefined();
     expect(planDisplayName('constructor')).toBeUndefined();
     expect(planDisplayName(null)).toBeUndefined();

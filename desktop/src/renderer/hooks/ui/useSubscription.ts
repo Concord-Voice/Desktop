@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   useBillingStore,
   type BillingMe,
+  type BoostSlotInfo,
   type SeatInfo,
   type SeatInvite,
   type StripeRow,
@@ -35,6 +36,7 @@ export interface SubscriptionInfo {
   codeExpiry?: string | null; // undefined: no live code row; null: a code row that never lapses
   seat?: SeatInfo; // the caller's Wing seat side (#2033 PR-5)
   invites: SeatInvite[]; // open Wing invites the caller may answer
+  boostSlot?: BoostSlotInfo; // included server-boost slot on bundled plans
   loading: boolean;
   error: boolean;
   refetch: () => void;
@@ -81,6 +83,7 @@ export function useSubscription(): SubscriptionInfo {
     codeExpiry: me.code ? me.code.current_period_end : undefined,
     seat: me.seat,
     invites: me.invites,
+    boostSlot: me.boost_slot,
     loading: false,
     error: false,
     refetch,

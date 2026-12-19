@@ -1089,6 +1089,14 @@ describe('useWebSocketMessages', () => {
         );
         expect(fetchMe).toHaveBeenCalledTimes(2);
         expect(notify).toHaveBeenCalledTimes(1);
+
+        act(() =>
+          ws.handlers.get('subscription_boost_slot_updated')?.({
+            type: 'subscription_boost_slot_updated',
+            data: { slot_id: 'slot-1', tier: 'mach2', assigned_server_id: 'srv-1' },
+          })
+        );
+        expect(fetchMe).toHaveBeenCalledTimes(3);
       } finally {
         useBillingStore.setState({ fetchMe: original });
         vi.restoreAllMocks();

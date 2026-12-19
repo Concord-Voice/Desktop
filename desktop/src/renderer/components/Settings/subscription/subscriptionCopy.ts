@@ -1,4 +1,9 @@
-import type { BillingNotice } from '../../../stores/auth/billingStore';
+import type {
+  BillingNotice,
+  BoostTier,
+  PlanId,
+  PlanInterval,
+} from '../../../stores/auth/billingStore';
 
 // Marketing tier names + display copy for Account's Subscription section.
 // The WIRE tier is 'free' | 'premium' (the entitlement contract); the USER sees
@@ -42,15 +47,27 @@ export function formatExpiry(iso: string | undefined): string | undefined {
 const PLAN_DISPLAY_NAME: Record<string, string> = {
   supersonic: 'Supersonic',
   wing: 'Wing',
+  hypersonic_mach1: 'Hypersonic (Mach 1)',
+  hypersonic_mach2: 'Hypersonic (Mach 2)',
+  hypersonic_mach3: 'Hypersonic (Mach 3)',
+  wing_mach1: 'Wing + Mach 1',
+  wing_mach2: 'Wing + Mach 2',
+  wing_mach3: 'Wing + Mach 3',
 };
 
 export function planDisplayName(plan: string | null | undefined): string | undefined {
   return plan && Object.hasOwn(PLAN_DISPLAY_NAME, plan) ? PLAN_DISPLAY_NAME[plan] : undefined;
 }
 
-export const PLAN_VALUE_LINE: Record<'supersonic' | 'wing', string> = {
+export const PLAN_VALUE_LINE: Record<PlanId, string> = {
   supersonic: 'All Supersonic features for your account.',
   wing: 'Supersonic for you and one friend you choose.',
+  hypersonic_mach1: 'Supersonic for your account plus a Mach 1 server boost.',
+  hypersonic_mach2: 'Supersonic for your account plus a Mach 2 server boost.',
+  hypersonic_mach3: 'Supersonic for your account plus a Mach 3 server boost.',
+  wing_mach1: 'Supersonic for you and one friend, plus a Mach 1 server boost.',
+  wing_mach2: 'Supersonic for you and one friend, plus a Mach 2 server boost.',
+  wing_mach3: 'Supersonic for you and one friend, plus a Mach 3 server boost.',
 };
 
 // Format an integer amount in minor units (cents) for display. Prices arrive
@@ -126,30 +143,36 @@ export const BILLING_NOTICE_COPY: Record<BillingNotice, string> = {
   subscription_cancel_failed: "Couldn't cancel your subscription. Please try again.",
 };
 
+const PLAN_MONTHLY_PRICE_RANK: Record<PlanId, number> = {
+  supersonic: 899,
+  hypersonic_mach1: 1199,
+  wing: 1499,
+  wing_mach1: 1998,
+  hypersonic_mach2: 2199,
+  wing_mach2: 2998,
+  hypersonic_mach3: 4199,
+  wing_mach3: 4998,
+};
+
 export function planChangeSummary(
-  currentPlan: 'supersonic' | 'wing',
-  currentInterval: 'month' | 'year',
-  nextPlan: 'supersonic' | 'wing',
-  nextInterval: 'month' | 'year'
+  currentPlan: PlanId,
+  currentInterval: PlanInterval,
+  nextPlan: PlanId,
+  nextInterval: PlanInterval
 ): string {
-  if (
-    currentPlan === 'supersonic' &&
-    currentInterval === 'year' &&
-    nextPlan === 'wing' &&
-    nextInterval === 'month'
-  ) {
-    return 'Wing yearly starts now with a prorated charge. Wing monthly starts at the end of your current yearly period.';
+  const currentRank = PLAN_MONTHLY_PRICE_RANK[currentPlan];
+  const nextRank = PLAN_MONTHLY_PRICE_RANK[nextPlan];
+  if (nextRank > currentRank && currentInterval === 'year' && nextInterval === 'month') {
+    const nextName = planDisplayName(nextPlan) ?? nextPlan;
+    return `${nextName} yearly starts now with a prorated charge. ${nextName} monthly starts at the end of your current yearly period.`;
   }
-  if (
-    (currentPlan === 'wing' && nextPlan === 'supersonic') ||
-    (currentInterval === 'year' && nextInterval === 'month')
-  ) {
+  if (nextRank < currentRank || (currentInterval === 'year' && nextInterval === 'month')) {
     return 'Changes at the end of your current paid period. Your current plan stays active until then.';
   }
   if (currentInterval === 'month' && nextInterval === 'year') {
     return 'Changes now. The unused part of this month is credited toward the yearly charge.';
   }
-  if (currentPlan === 'supersonic' && nextPlan === 'wing') {
+  if (nextRank > currentRank) {
     return 'Changes now. You pay only the prorated difference for the days left; the new price starts at renewal.';
   }
   return 'Changes at your next renewal.';
@@ -264,4 +287,71 @@ export function seatPayerCooldown(name: string, date: string | undefined): strin
 
 export function seatInviteCooldown(date: string | undefined): string {
   return date ? `You can invite someone new on ${date}.` : "You can't invite someone new yet.";
+}
+
+// ── Included bundle server boost slots ───────────────────────────────────
+
+const BOOST_TIER_DISPLAY: Record<BoostTier, string> = {
+  mach1: 'Mach 1',
+  mach2: 'Mach 2',
+  mach3: 'Mach 3',
+};
+
+export function boostTierDisplayName(tier: BoostTier): string {
+  return BOOST_TIER_DISPLAY[tier];
+}
+
+export const BOOST_SLOT_SERVER_FALLBACK = 'a server';
+
+export const BOOST_SLOT_COPY = {
+  wellTitle: 'Included server boost',
+  boostServer: 'Boost a server',
+  moveBoost: 'Move boost',
+  removeBoost: 'Remove boost',
+  noServers: 'Join or create a server first to use your included boost.',
+  noOtherServers: 'Join or create another server to move your boost.',
+  pickerTitle: 'Choose a server to boost',
+  pickerSend: 'Apply boost',
+  pickerSending: 'Applying…',
+  actionFailed: "Couldn't update your server boost. Try again.",
+  alreadyBoosted: 'That server already has an active boost.',
+  notMember: "You're no longer a member of that server.",
+  rateLimited: 'Too many boost changes. Wait a few minutes, then try again.',
+  offline: "You're offline. Reconnect to update your boost.",
+} as const;
+
+export function boostSlotAssignedLine(serverName: string, tier: BoostTier): string {
+  return `Boosting ${serverName} (${boostTierDisplayName(tier)}).`;
+}
+
+export function boostSlotUnassignedLine(tier: BoostTier): string {
+  return `Your plan includes a ${boostTierDisplayName(tier)} boost you can apply to any server you belong to.`;
+}
+
+export function boostSlotCooldownLine(date: string, assigned = true): string {
+  return assigned
+    ? `You can move your boost again on ${date}.`
+    : `You can assign your boost again on ${date}.`;
+}
+
+export function boostSlotMoveWarning(oldServerName: string): string {
+  return `${oldServerName} loses this boost right away. Moving or removing a boost starts a 72-hour cooldown.`;
+}
+
+export function boostSlotRevokeConfirm(serverName: string): string {
+  return `Remove your boost from ${serverName}? The server loses this boost right away and you won't be able to reassign it for 72 hours.`;
+}
+
+export function boostSlotErrorMessage(error: string, availableAt?: string): string {
+  if (error === 'server_already_boosted') return BOOST_SLOT_COPY.alreadyBoosted;
+  if (error === 'not_server_member') return BOOST_SLOT_COPY.notMember;
+  if (error === 'rate_limited') return BOOST_SLOT_COPY.rateLimited;
+  if (error === 'offline') return BOOST_SLOT_COPY.offline;
+  if (error === 'boost_cooldown') {
+    const formatted = formatExpiry(availableAt);
+    return formatted
+      ? `You can reassign your boost on ${formatted}.`
+      : 'Your boost is on a 72-hour cooldown.';
+  }
+  return BOOST_SLOT_COPY.actionFailed;
 }
