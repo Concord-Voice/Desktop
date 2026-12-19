@@ -1155,7 +1155,7 @@ describe('useWebSocket — DM rotation coordinator', () => {
   });
 
   const publicKeyRoutes = (
-    keys: Record<string, { public_key: string; key_version?: number } | null>
+    keys: Record<string, { public_key: string; key_version?: number } | null | 'error'>
   ) =>
     mockApiFetch.mockImplementation((path: string) => {
       if (path.startsWith('/api/v1/e2ee/keys/')) {
@@ -1164,6 +1164,7 @@ describe('useWebSocket — DM rotation coordinator', () => {
       const match = /^\/api\/v1\/users\/([^/]+)\/public-key$/.exec(path);
       if (match) {
         const key = keys[match[1]];
+        if (key === 'error') return Promise.resolve({ ok: false, status: 503 });
         return Promise.resolve(
           key ? { ok: true, json: () => Promise.resolve(key) } : { ok: false, status: 404 }
         );
@@ -1219,6 +1220,62 @@ describe('useWebSocket — DM rotation coordinator', () => {
       expect(
         mockApiFetch.mock.calls.some(([path]) => String(path).includes('member-public-keys'))
       ).toBe(false);
+    } finally {
+      rotation.done();
+    }
+  });
+
+  // Spec D10: a successor counts only participants that have a public key, so
+  // a confirmed-keyless (404) participant must not stall the rotation.
+  it('rotates past a participant that has no public key', async () => {
+    useDMStore.getState().addConversation(
+      dmConversation({
+        isGroup: true,
+        participants: [
+          { userId: 'user-1', username: 'alice' },
+          { userId: 'user-2', username: 'bob' },
+          { userId: 'user-3', username: 'erased' },
+        ],
+      })
+    );
+    publicKeyRoutes({
+      'user-1': { public_key: 'pk-1', key_version: 1 },
+      'user-2': { public_key: 'pk-2', key_version: 1 },
+      'user-3': null,
+    });
+    const rotation = await armRotation();
+    try {
+      await rotation.dispatch(2);
+      expect(mockRotateChannelKey).toHaveBeenCalledTimes(1);
+      const [, , keys, versions] = mockRotateChannelKey.mock.calls[0];
+      expect([...keys.keys()]).toEqual(['user-1', 'user-2']);
+      expect(versions).toEqual({ 'user-1': 1, 'user-2': 1 });
+    } finally {
+      rotation.done();
+    }
+  });
+
+  // A failed lookup is not a confirmed absence: omitting a keyed participant
+  // would strand them, so skip this cycle and let the next cue retry.
+  it('skips the rotation when a participant key lookup fails transiently', async () => {
+    useDMStore.getState().addConversation(dmConversation());
+    publicKeyRoutes({ 'user-1': { public_key: 'pk-1', key_version: 1 }, 'user-2': 'error' });
+    const rotation = await armRotation();
+    try {
+      await rotation.dispatch(2);
+      expect(mockRotateChannelKey).not.toHaveBeenCalled();
+    } finally {
+      rotation.done();
+    }
+  });
+
+  it('skips the rotation when no participant key was fetched', async () => {
+    useDMStore.getState().addConversation(dmConversation());
+    publicKeyRoutes({ 'user-1': null, 'user-2': null });
+    const rotation = await armRotation();
+    try {
+      await rotation.dispatch(2);
+      expect(mockRotateChannelKey).not.toHaveBeenCalled();
     } finally {
       rotation.done();
     }
@@ -1299,22 +1356,6 @@ describe('useWebSocket — DM rotation coordinator', () => {
       await rotation.dispatch(2);
 
       expect(mockRotateChannelKey).toHaveBeenCalledTimes(1);
-    } finally {
-      rotation.done();
-    }
-  });
-
-  it('does not claim a successor when a participant key is unavailable', async () => {
-    useDMStore.getState().addConversation(dmConversation());
-    publicKeyRoutes({
-      'user-1': { public_key: 'pk-1', key_version: 1 },
-      'user-2': null,
-    });
-    const rotation = await armRotation();
-    try {
-      await rotation.dispatch(2);
-
-      expect(mockRotateChannelKey).not.toHaveBeenCalled();
     } finally {
       rotation.done();
     }

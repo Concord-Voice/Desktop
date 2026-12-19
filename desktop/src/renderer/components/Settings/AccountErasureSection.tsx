@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useUserStore } from '../../stores/auth/userStore';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import CollapsibleSection from './CollapsibleSection';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
@@ -166,6 +167,15 @@ const AccountErasureSection: React.FC<AccountErasureSectionProps> = ({
       const forgetDeepLinks = globalThis.electron?.forgetDeepLinks;
       if (forgetDeepLinks) void forgetDeepLinks().catch(() => undefined);
       await logout();
+      // Set after logout: this view unmounts, and loginNotice survives the
+      // sign-out and is shown once on the sign-in screen.
+      if (result.kind === 'erasure_in_progress') {
+        useAuthStore
+          .getState()
+          .setLoginNotice(
+            'Your account erasure is in progress. It finishes in the background, and you can no longer sign in.'
+          );
+      }
     },
     [logout, onClearAccountErasureConfirmation]
   );

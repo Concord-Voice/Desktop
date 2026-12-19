@@ -1,5 +1,7 @@
 # Queued erasure and Airspace pagination — plan
 
+> **Update 2026-12-19:** `main` fixed the queued erasure first (#450, as the `erasure_in_progress` result kind), so this branch dropped its erasure change. Only the Airspace items below ship here.
+
 1. Add failing tests in `tests/unit/renderer/api/privacy.test.ts` for the queued `202` and for
    an unrecognized `202`. Map the queued `202` to `{ kind: 'erased' }`.
 2. (No section change needed: it already logs out on `erased`.)

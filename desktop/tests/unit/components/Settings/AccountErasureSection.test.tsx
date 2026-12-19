@@ -17,7 +17,12 @@ vi.mock('@/renderer/components/Settings/AccountErasureStepUpDialog', () => ({
     onStaleEmailConfirmation,
     confirmedOwnedServerIds,
   }: {
-    onResult: (result: { kind: 'erased' } | { kind: 'email_confirmation_required' }) => void;
+    onResult: (
+      result:
+        | { kind: 'erased' }
+        | { kind: 'erasure_in_progress' }
+        | { kind: 'email_confirmation_required' }
+    ) => void;
     onStaleOwnedServers: () => void;
     onStaleEmailConfirmation: () => void;
     confirmedOwnedServerIds: string[];
@@ -29,6 +34,9 @@ vi.mock('@/renderer/components/Settings/AccountErasureStepUpDialog', () => ({
       </button>
       <button type="button" onClick={() => onResult({ kind: 'erased' })}>
         Complete erasure
+      </button>
+      <button type="button" onClick={() => onResult({ kind: 'erasure_in_progress' })}>
+        Queue erasure
       </button>
       <button type="button" onClick={onStaleOwnedServers}>
         Refresh affected servers
@@ -280,6 +288,19 @@ it('clears the confirmation and logs out after erasure succeeds', async () => {
   await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
   expect(clear).toHaveBeenCalledTimes(1);
   expect(screen.queryByTestId('account-erasure-dialog')).not.toBeInTheDocument();
+});
+
+it('logs out and leaves a pending notice when the server queues the erasure', async () => {
+  const clear = vi.fn();
+  const logout = vi.fn().mockResolvedValue(undefined);
+  useUserStore.setState({ logout });
+  await openErasureDialog({ onClearAccountErasureConfirmation: clear });
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Queue erasure' }));
+
+  await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(useAuthStore.getState().loginNotice).toMatch(/erasure is in progress/i);
 });
 
 it('discards an expired email confirmation and tells the user to start over', async () => {

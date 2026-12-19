@@ -37,7 +37,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ### Fixed
 
-- **Account erasure:** A deletion request that the server accepts and queues (`202 erasure_in_progress`, sent by Self-Hosted v0.5.0) now signs you out and clears local data, the same as an immediate deletion. It no longer shows an error.
+- **Chat:** On compatible servers, a group DM keeps working after a member leaves, even when another member has never set up encryption.
+- **Privacy:** When the server accepts your account erasure and finishes it in the background, you are signed out and told the erasure is in progress, instead of seeing an error.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
 

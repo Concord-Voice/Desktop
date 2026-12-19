@@ -1,5 +1,7 @@
 # Queued erasure and Airspace pagination — design
 
+> **Update 2026-12-19:** `main` fixed the queued erasure first (#450, as the `erasure_in_progress` result kind), so this branch dropped its erasure change. Only the Airspace items below ship here.
+
 ## Problems
 
 1. **Queued account erasure shows an error.** Self-Hosted v0.5.0 can accept an erasure and

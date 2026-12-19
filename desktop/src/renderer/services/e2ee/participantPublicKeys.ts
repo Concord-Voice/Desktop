@@ -14,11 +14,16 @@ import { apiFetch } from '../system/apiClient';
  * `missing` names the users whose fetch failed. A partial map is otherwise
  * indistinguishable from a complete one, so a participant whose request 500'd
  * silently gets no wrapped key and the distribution still reports success.
+ *
+ * `absent` is the subset of `missing` the server CONFIRMED has no key (404, or
+ * 200 without `public_key`). A failed request is in `missing` only: it may be
+ * transient, so callers must not treat it as keyless.
  */
 export interface ParticipantPublicKeys {
   keys: Map<string, string>;
   versions: Map<string, number>;
   missing: string[];
+  absent: string[];
 }
 
 export async function fetchParticipantPublicKeys(
@@ -27,11 +32,12 @@ export async function fetchParticipantPublicKeys(
   const results = await Promise.allSettled(
     userIds.map(async (userId) => {
       const pkRes = await apiFetch(`/api/v1/users/${userId}/public-key`);
-      if (!pkRes.ok) return { userId, publicKey: null };
+      if (!pkRes.ok) return { userId, publicKey: null, confirmedAbsent: pkRes.status === 404 };
       const pkData = await pkRes.json();
       return {
         userId,
         publicKey: (pkData.public_key as string | undefined) ?? null,
+        confirmedAbsent: true,
         keyVersion:
           // Retain a version only when it is a POSITIVE safe integer. A key
           // version is >= 1 by construction (schema default 1, increment-only),
@@ -49,13 +55,15 @@ export async function fetchParticipantPublicKeys(
   const keys = new Map<string, string>();
   const versions = new Map<string, number>();
   const missing: string[] = [];
+  const absent: string[] = [];
   for (const [i, r] of results.entries()) {
     if (r.status === 'fulfilled' && r.value.publicKey) {
       keys.set(r.value.userId, r.value.publicKey);
       if (r.value.keyVersion !== undefined) versions.set(r.value.userId, r.value.keyVersion);
     } else {
       missing.push(r.status === 'fulfilled' ? r.value.userId : userIds[i]);
+      if (r.status === 'fulfilled' && r.value.confirmedAbsent) absent.push(r.value.userId);
     }
   }
-  return { keys, versions, missing };
+  return { keys, versions, missing, absent };
 }

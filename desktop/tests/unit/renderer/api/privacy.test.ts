@@ -78,22 +78,14 @@ describe('eraseAccount', () => {
     });
   });
 
+  // The server accepted the erasure and finishes it in a background job.
   it('treats a queued erasure (202 erasure_in_progress) as accepted', async () => {
     server.use(
       http.post(`${API_BASE}/api/v1/privacy/erase-account`, () =>
         HttpResponse.json({ status: 'erasure_in_progress' }, { status: 202 })
       )
     );
-    await expect(eraseAccount(request)).resolves.toEqual({ kind: 'erased' });
-  });
-
-  it('rejects a 202 with an unrecognized body', async () => {
-    server.use(
-      http.post(`${API_BASE}/api/v1/privacy/erase-account`, () =>
-        HttpResponse.json({ status: 'something_else' }, { status: 202 })
-      )
-    );
-    await expect(eraseAccount(request)).rejects.toMatchObject({ status: 202 });
+    await expect(eraseAccount(request)).resolves.toEqual({ kind: 'erasure_in_progress' });
   });
 
   it('types an owned-server confirmation drift response', async () => {
