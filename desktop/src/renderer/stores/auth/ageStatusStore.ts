@@ -1,5 +1,9 @@
 import { createStore } from '../../utils/runtime/createStore';
-import { apiFetchInContext, captureApiRequestContext } from '../../services/system/requestContext';
+import {
+  apiFetchInContext,
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+} from '../../services/system/requestContext';
 import { safeJson } from '../../services/system/apiClient';
 
 /**
@@ -30,36 +34,47 @@ interface AgeStatusState {
 }
 
 let ageStatusGeneration = 0;
+let inFlightAgeStatusFetch: Promise<void> | null = null;
 
 export const useAgeStatusStore = createStore<AgeStatusState>()((set) => ({
   status: { state: 'loading' },
   fetched: false,
 
   fetchAgeStatus: async () => {
+    if (inFlightAgeStatusFetch) return inFlightAgeStatusFetch;
     const gen = ++ageStatusGeneration;
     const context = captureApiRequestContext();
-    let next: AgeStatus = { state: 'unverified' };
-    try {
-      const res = await apiFetchInContext('/api/v1/age/status', {}, context);
-      if (res.ok) {
-        const data = await safeJson<AgeStatusResponse>(res);
-        if (data?.verified === true) {
-          next = {
-            state: 'verified',
-            validAge: data.valid_age === true,
-            nsfwAuth: data.nsfw_auth === true,
-          };
+    const run = (async () => {
+      let next: AgeStatus = { state: 'unverified' };
+      try {
+        const res = await apiFetchInContext('/api/v1/age/status', {}, context);
+        if (res.ok) {
+          const data = await safeJson<AgeStatusResponse>(res);
+          if (data?.verified === true) {
+            next = {
+              state: 'verified',
+              validAge: data.valid_age === true,
+              nsfwAuth: data.nsfw_auth === true,
+            };
+          }
         }
+      } catch {
+        // Network / parse / context-abort error -> fail closed ('unverified').
       }
-    } catch {
-      // Network / parse / context-abort error -> fail closed ('unverified').
-    }
-    if (gen !== ageStatusGeneration) return;
-    set({ status: next, fetched: true });
+      if (gen !== ageStatusGeneration || !apiRequestContextIsCurrent(context)) return;
+      set({ status: next, fetched: true });
+    })();
+    inFlightAgeStatusFetch = run.finally(() => {
+      if (inFlightAgeStatusFetch === run) {
+        inFlightAgeStatusFetch = null;
+      }
+    });
+    return inFlightAgeStatusFetch;
   },
 
   applyVerifiedClaim: (validAge: boolean, nsfwAuth: boolean) => {
     ageStatusGeneration += 1;
+    inFlightAgeStatusFetch = null;
     set({
       status: { state: 'verified', validAge, nsfwAuth },
       fetched: true,
@@ -68,6 +83,7 @@ export const useAgeStatusStore = createStore<AgeStatusState>()((set) => ({
 
   reset: () => {
     ageStatusGeneration += 1;
+    inFlightAgeStatusFetch = null;
     set({ status: { state: 'loading' }, fetched: false });
   },
 }));

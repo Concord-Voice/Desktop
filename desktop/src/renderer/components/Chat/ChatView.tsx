@@ -77,8 +77,8 @@ const ChatView: React.FC = () => {
   const editLastMessage = useEditLastMessage(messages, currentUserId, surfaceId);
   const headerHover = useHoverIntent();
   const expirationScope =
-    activeChannelId && activeChannel?.type === 'text'
-      ? { kind: 'channel' as const, id: activeChannelId }
+    effectiveChannelId && activeChannel?.type === 'text'
+      ? { kind: 'channel' as const, id: effectiveChannelId }
       : null;
   const expiration = useExpirationPolicy(expirationScope, activeChannel?.server_id);
   const channelPermissions = usePermissionStore((s) =>
@@ -277,10 +277,10 @@ const ChatView: React.FC = () => {
 
   // Fetch pin count from API when channel changes
   useEffect(() => {
-    if (!activeChannelId) return;
+    if (!effectiveChannelId) return;
     let cancelled = false;
     const observedGeneration = pinGenerationRef.current;
-    getChannelPins(activeChannelId)
+    getChannelPins(effectiveChannelId)
       .then((pins) => {
         if (!cancelled && pinGenerationRef.current === observedGeneration)
           setPinnedCount(pins.length);
@@ -291,7 +291,7 @@ const ChatView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeChannelId, pinRefreshKey]);
+  }, [effectiveChannelId, pinRefreshKey]);
 
   useEffect(() => {
     const handler = (e: Event) => {

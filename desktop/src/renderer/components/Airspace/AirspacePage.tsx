@@ -36,6 +36,7 @@ const AirspacePage: React.FC = () => {
   const nextCursor = useAirspaceStore((s) => s.nextCursor);
   const isLoading = useAirspaceStore((s) => s.isLoading);
   const isLoadingMore = useAirspaceStore((s) => s.isLoadingMore);
+  const hasLoadedOnce = useAirspaceStore((s) => s.hasLoadedOnce);
   const error = useAirspaceStore((s) => s.error);
 
   const [isServerActionModalOpen, setIsServerActionModalOpen] = useState(false);
@@ -114,13 +115,13 @@ const AirspacePage: React.FC = () => {
             </div>
           )}
 
-          {isLoading && items.length === 0 ? (
+          {(nsfwReason === 'loading' || !hasLoadedOnce || isLoading) && items.length === 0 ? (
             <div className="airspace-grid" aria-label="Loading Airspace servers">
               {Array.from({ length: 6 }, (_, idx) => (
                 <div key={idx} className="airspace-card-skeleton" aria-hidden="true" />
               ))}
             </div>
-          ) : !isLoading && items.length === 0 && !error ? (
+          ) : hasLoadedOnce && !isLoading && items.length === 0 && !error ? (
             <div className="airspace-empty">
               <p className="airspace-empty__title">No listed servers match your filters</p>
               <p className="airspace-empty__body">

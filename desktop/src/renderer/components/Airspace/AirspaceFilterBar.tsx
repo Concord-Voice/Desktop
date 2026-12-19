@@ -137,11 +137,11 @@ const AirspaceFilterBar: React.FC<AirspaceFilterBarProps> = ({
               id="airspace-include-nsfw"
               checked={includeNsfw}
               onChange={onIncludeNsfwChange}
-              label="Show NSFW servers"
+              ariaLabelledBy="airspace-include-nsfw-label"
             />
-            <label htmlFor="airspace-include-nsfw" className="airspace-filters__nsfw-label">
+            <span id="airspace-include-nsfw-label" className="airspace-filters__nsfw-label">
               Show NSFW servers
-            </label>
+            </span>
           </div>
         )}
 

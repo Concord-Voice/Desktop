@@ -35,9 +35,7 @@ export interface SearchAirspaceParams {
   tags?: string[];
   language?: string;
   serverTag?: string;
-  adultsOnly?: boolean | null;
-  hasTag?: boolean | null;
-  nsfw?: 'exclude' | 'include' | 'only';
+  nsfw?: 'exclude' | 'include';
   sort?: AirspaceSort;
   cursor?: string | null;
   limit?: number;
@@ -57,12 +55,6 @@ export async function searchAirspaceDirectory(
   if (params.tags && params.tags.length > 0) qs.set('tags', params.tags.join(','));
   if (params.language) qs.set('language', params.language);
   if (params.serverTag && params.serverTag.trim()) qs.set('server_tag', params.serverTag.trim());
-  if (params.adultsOnly !== null && params.adultsOnly !== undefined) {
-    qs.set('adults_only', String(params.adultsOnly));
-  }
-  if (params.hasTag !== null && params.hasTag !== undefined) {
-    qs.set('has_tag', String(params.hasTag));
-  }
   if (params.nsfw && params.nsfw !== 'exclude') {
     qs.set('nsfw', params.nsfw);
   }

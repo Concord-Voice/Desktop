@@ -133,7 +133,7 @@ const VoiceTextChat: React.FC = () => {
   // one conversation, so it passes no `switchChannel`.
   const messageListRef = useRef<MessageListHandle>(null);
   const { jump, notice } = useJumpToMessage({
-    channelId: targetId,
+    channelId: effectiveTargetId,
     isHistoryReady,
     hasInitialHistoryError: error !== null && messages.length === 0,
     loadUntil,

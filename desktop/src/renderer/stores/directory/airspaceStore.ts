@@ -1,6 +1,9 @@
 import { createStore } from '../../utils/runtime/createStore';
 import { getCanAccessNsfw, type NsfwAccessReason } from '../../hooks/ui/useCanAccessNsfw';
-import { captureApiRequestContext } from '../../services/system/requestContext';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+} from '../../services/system/requestContext';
 import {
   searchAirspaceDirectory,
   type PublicServerListing,
@@ -127,7 +130,7 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
         { q, tags, language, serverTag, sort, nsfw },
         context
       );
-      if (gen !== searchGeneration) return;
+      if (gen !== searchGeneration || !apiRequestContextIsCurrent(context)) return;
       set({
         items: result.servers,
         nextCursor: result.nextCursor,
@@ -136,7 +139,7 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
         error: null,
       });
     } catch (err) {
-      if (gen !== searchGeneration) return;
+      if (gen !== searchGeneration || !apiRequestContextIsCurrent(context)) return;
       set({
         isLoading: false,
         hasLoadedOnce: true,
@@ -168,7 +171,7 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
         },
         context
       );
-      if (gen !== searchGeneration) return;
+      if (gen !== searchGeneration || !apiRequestContextIsCurrent(context)) return;
       set((prev) => ({
         items: [...prev.items, ...result.servers],
         nextCursor: result.nextCursor,
@@ -176,7 +179,7 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
         error: null,
       }));
     } catch (err) {
-      if (gen !== searchGeneration) return;
+      if (gen !== searchGeneration || !apiRequestContextIsCurrent(context)) return;
       set({
         isLoadingMore: false,
         error: err instanceof Error ? err.message : 'Failed to load more servers',

@@ -26,6 +26,8 @@ import {
 } from '../../services/directory/directoryValidation';
 import {
   getServerDirectory,
+  resendRotateServerDirectoryInvite,
+  resendServerDirectoryUpdate,
   rotateServerDirectoryInvite,
   updateServerDirectory,
   type ServerDirectoryConfig,
@@ -88,11 +90,13 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
   const savedConfigRef = useRef<ServerDirectoryConfig | null>(null);
 
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const loadGenRef = useRef(0);
   const [isRotateConfirmOpen, setIsRotateConfirmOpen] = useState(false);
-  const [rotateError, setRotateError] = useState<string | null>(null);
   const [pendingRotate, setPendingRotate] = useState<PendingInviteRotate | null>(null);
   const rotatedInviteRef = useRef<string | null>(null);
   const saveBtnRef = useRef<HTMLButtonElement>(null);
+  const rotateBtnRef = useRef<HTMLButtonElement>(null);
 
   const applyConfigToForm = (cfg: ServerDirectoryConfig) => {
     setConfig(cfg);
@@ -102,35 +106,41 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
     setTags(cfg.tags ?? []);
     setKeywords(cfg.keywords ?? []);
     setIsAdultsOnly(cfg.is_adults_only);
-    setIsNsfw(cfg.auto_nsfw ? true : cfg.is_nsfw);
+    setIsNsfw(cfg.is_nsfw);
     setKeywordInput('');
     setKeywordError(null);
   };
 
   const loadConfig = async () => {
+    const gen = ++loadGenRef.current;
     setIsLoading(true);
     setLoadError(null);
     try {
       const loaded = await getServerDirectory(server.id);
+      if (gen !== loadGenRef.current) return;
       applyConfigToForm(loaded);
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load directory settings');
     } finally {
-      setIsLoading(false);
+      if (gen === loadGenRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    const gen = ++loadGenRef.current;
     let cancelled = false;
 
     void getServerDirectory(server.id)
       .then((loaded) => {
-        if (cancelled) return;
+        if (cancelled || gen !== loadGenRef.current) return;
         applyConfigToForm(loaded);
         setIsLoading(false);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (cancelled || gen !== loadGenRef.current) return;
         setLoadError(err instanceof Error ? err.message : 'Failed to load directory settings');
         setIsLoading(false);
       });
@@ -140,7 +150,15 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
     };
   }, [server.id]);
 
-  const effectiveNsfwValue = config?.auto_nsfw ? true : isNsfw;
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const effectiveNsfwValue = Boolean(config?.auto_nsfw) || isNsfw;
 
   const isDirty = useMemo(() => {
     if (!config) return false;
@@ -151,18 +169,9 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
       !arraysEqual(tags, config.tags ?? []) ||
       !arraysEqual(keywords, config.keywords ?? []) ||
       isAdultsOnly !== config.is_adults_only ||
-      effectiveNsfwValue !== (config.auto_nsfw ? true : config.is_nsfw)
+      isNsfw !== config.is_nsfw
     );
-  }, [
-    config,
-    isListed,
-    description,
-    primaryLanguage,
-    tags,
-    keywords,
-    isAdultsOnly,
-    effectiveNsfwValue,
-  ]);
+  }, [config, isListed, description, primaryLanguage, tags, keywords, isAdultsOnly, isNsfw]);
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -280,7 +289,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
       tags,
       keywords,
       is_adults_only: isAdultsOnly,
-      is_nsfw: effectiveNsfwValue,
+      is_nsfw: isNsfw,
     };
 
     setIsSaving(true);
@@ -311,14 +320,19 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
     try {
       await navigator.clipboard.writeText(config.invite_code);
       setCopiedInvite(true);
-      window.setTimeout(() => setCopiedInvite(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedInvite(false);
+      }, 2000);
     } catch {
       // Clipboard write unavailable in restricted context.
     }
   };
 
   const handleConfirmRotateInvite = async () => {
-    setRotateError(null);
     const result = await rotateServerDirectoryInvite(server.id);
     if (result.kind === 'ok') {
       setConfig((prev) => (prev ? { ...prev, invite_code: result.inviteCode } : prev));
@@ -330,7 +344,6 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
         context: result.context,
       });
     } else {
-      setRotateError(result.message);
       throw new Error(result.message);
     }
   };
@@ -340,7 +353,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
     context: ApiRequestContext
   ): Promise<DangerousActionSendResult> => {
     if (!pendingSave) return { kind: 'aborted' };
-    const result = await updateServerDirectory(
+    const result = await resendServerDirectoryUpdate(
       pendingSave.serverId,
       pendingSave.payload,
       mfaCode,
@@ -350,14 +363,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
       savedConfigRef.current = result.directory;
       return { kind: 'ok' };
     }
-    if (result.kind === 'stepUp') {
-      return { kind: 'refused', status: 403, body: { error: 'Verification required' } };
-    }
-    return {
-      kind: 'refused',
-      status: result.status,
-      body: { error: result.message, code: result.code },
-    };
+    return result;
   };
 
   const sendRotateStepUp = async (
@@ -365,19 +371,16 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
     context: ApiRequestContext
   ): Promise<DangerousActionSendResult> => {
     if (!pendingRotate) return { kind: 'aborted' };
-    const result = await rotateServerDirectoryInvite(pendingRotate.serverId, mfaCode, context);
+    const result = await resendRotateServerDirectoryInvite(
+      pendingRotate.serverId,
+      mfaCode,
+      context
+    );
     if (result.kind === 'ok') {
       rotatedInviteRef.current = result.inviteCode;
       return { kind: 'ok' };
     }
-    if (result.kind === 'stepUp') {
-      return { kind: 'refused', status: 403, body: { error: 'Verification required' } };
-    }
-    return {
-      kind: 'refused',
-      status: result.status,
-      body: { error: result.message, code: result.code },
-    };
+    return result;
   };
 
   if (isLoading) {
@@ -682,6 +685,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
                   {copiedInvite ? 'Copied' : 'Copy'}
                 </button>
                 <button
+                  ref={rotateBtnRef}
                   type="button"
                   className="btn btn-secondary"
                   disabled={isDelisted || isSaving}
@@ -694,11 +698,6 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
             </div>
           )}
 
-          {rotateError && (
-            <p className="server-directory-inline-error" role="alert">
-              {rotateError}
-            </p>
-          )}
           {saveError && (
             <p className="server-directory-inline-error" role="alert">
               {saveError}
@@ -787,7 +786,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
         }}
         onClose={() => setPendingRotate(null)}
         onSetUpVerification={() => onSetUpVerification(() => setPendingRotate(null))}
-        focusFallback={() => saveBtnRef.current}
+        focusFallback={() => rotateBtnRef.current}
       />
     </div>
   );

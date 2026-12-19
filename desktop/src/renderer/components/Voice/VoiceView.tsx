@@ -490,6 +490,15 @@ const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
     hasJoinedRef.current = isConnected;
   }, [channelId, isConnected]);
 
+  // Disconnect if the active voice channel becomes NSFW-gated mid-call
+  useEffect(() => {
+    if (isConnected && isNsfwGated) {
+      void import('../../services/voice/voiceService')
+        .then(({ voiceService }) => voiceService.leaveChannel())
+        .catch(() => {});
+    }
+  }, [isConnected, isNsfwGated]);
+
   // A tune action can swap the whole layout branch (grid ↔ stage), unmounting
   // the control that had keyboard focus. When focus fell back to <body>, land
   // it on the voice area so keyboard/screen-reader users resume from the

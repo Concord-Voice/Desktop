@@ -50,6 +50,13 @@ export type RotateDirectoryInviteResult =
   | { kind: 'stepUp'; refusal: StepUpFactorRefusal; context: ApiRequestContext }
   | { kind: 'failed'; status: number; code?: string; message: string };
 
+export type ServerDirectoryResend =
+  | { kind: 'ok'; directory: ServerDirectoryConfig }
+  | { kind: 'refused'; status: number; body: unknown };
+
+export type RotateDirectoryInviteResend =
+  { kind: 'ok'; inviteCode: string } | { kind: 'refused'; status: number; body: unknown };
+
 function extractErrorCode(data: unknown): string | undefined {
   if (!data || typeof data !== 'object') return undefined;
   const record = data as Record<string, unknown>;
@@ -172,4 +179,64 @@ export async function rotateServerDirectoryInvite(
     code: extractErrorCode(data),
     message: serverErrorText(data) ?? 'Failed to rotate directory invite',
   };
+}
+
+export async function resendServerDirectoryUpdate(
+  serverId: string,
+  payload: UpsertDirectoryPayload,
+  mfaCode: string | undefined,
+  context: ApiRequestContext
+): Promise<ServerDirectoryResend> {
+  const body = mfaCode ? { ...payload, mfa_code: mfaCode } : payload;
+  const res = await apiFetchInContext(
+    `/api/v1/servers/${serverId}/directory`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    context
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok) return { kind: 'refused', status: res.status, body: data };
+  const raw =
+    data && typeof data === 'object' && 'directory' in data
+      ? (data as { directory: unknown }).directory
+      : data;
+  const parsed = ServerDirectoryConfigSchema.safeParse(raw);
+  return parsed.success
+    ? { kind: 'ok', directory: parsed.data }
+    : { kind: 'refused', status: res.status, body: { error: 'Unexpected directory response' } };
+}
+
+export async function resendRotateServerDirectoryInvite(
+  serverId: string,
+  mfaCode: string | undefined,
+  context: ApiRequestContext
+): Promise<RotateDirectoryInviteResend> {
+  const res = await apiFetchInContext(
+    `/api/v1/servers/${serverId}/directory/rotate-invite`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mfaCode ? { mfa_code: mfaCode } : {}),
+    },
+    context
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok) return { kind: 'refused', status: res.status, body: data };
+  const code =
+    data &&
+    typeof data === 'object' &&
+    'invite_code' in data &&
+    typeof data.invite_code === 'string'
+      ? data.invite_code
+      : null;
+  return code
+    ? { kind: 'ok', inviteCode: code }
+    : {
+        kind: 'refused',
+        status: res.status,
+        body: { error: 'Unexpected invite rotation response' },
+      };
 }

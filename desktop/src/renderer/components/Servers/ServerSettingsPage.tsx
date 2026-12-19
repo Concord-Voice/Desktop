@@ -447,7 +447,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const setUpVerification = (closeHost: () => void) => {
     void openVerificationSetup({
-      returnTo: { kind: 'serverSettings', serverId: server.id, section: 'general' },
+      returnTo: { kind: 'serverSettings', serverId: server.id, section: activeSection },
       confirmDiscard,
       closeHost,
     });

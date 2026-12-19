@@ -6,6 +6,7 @@ import { useUserStore } from '../../stores/auth/userStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelSubscription } from '../messaging/useChannelSubscription';
 import { useDMSubscription } from '../messaging/useDMSubscription';
+import { useCanAccessNsfw } from '../ui/useCanAccessNsfw';
 import { getThreadName } from '../../utils/messaging/dmThreadName';
 import type { ChatContext } from '../../types/chat';
 
@@ -59,9 +60,12 @@ export function useVoiceTextChatTarget(): VoiceTextChatTarget {
     ? getThreadName(dmConversation, user?.id ?? '')
     : (linkedChannel?.name ?? '');
 
+  const { canAccess: canAccessNsfw } = useCanAccessNsfw();
+  const isLinkedChannelNsfwGated = !isDMCall && linkedChannel?.is_nsfw === true && !canAccessNsfw;
+
   // Both subscription hooks are called unconditionally (React rules-of-hooks)
   // with one nulled; each no-ops on a falsy id.
-  useChannelSubscription(isDMCall ? null : targetId);
+  useChannelSubscription(isDMCall || isLinkedChannelNsfwGated ? null : targetId);
   useDMSubscription(isDMCall ? targetId : null);
 
   const ctx = useMemo<ChatContext>(
