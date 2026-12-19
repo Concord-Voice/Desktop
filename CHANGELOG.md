@@ -35,6 +35,11 @@ belongs in it, and write it if the section has none. Do not edit the
 - **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
 - **Billing:** Added Hypersonic and Wing + Mach bundled plans with Mach 1–3 tier selection, generalized in-app plan switching, and included server-boost slot assignment, move cooldown, and removal in Subscription settings.
 
+### Fixed
+
+- **Chat:** On compatible servers, a group DM keeps working after a member leaves, even when another member has never set up encryption.
+- **Privacy:** When the server accepts your account erasure and finishes it in the background, you are signed out and told the erasure is in progress, instead of seeing an error.
+
 ## [0.4.5] - 2026-12-18
 
 On macOS, a security key such as a YubiKey works again for sign-in and for confirming sensitive actions.
