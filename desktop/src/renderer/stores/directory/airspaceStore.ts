@@ -99,10 +99,13 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
   syncNsfwEligibility: (reason) => {
     if (reason === 'loading') return;
     if (reason === 'allowed') return;
+    searchGeneration += 1;
     writePersistedIncludeNsfw(false);
-    if (get().includeNsfw) {
-      set({ includeNsfw: false });
-    }
+    set((state) => ({
+      includeNsfw: false,
+      items: state.items.filter((item) => !item.effective_nsfw),
+      ...(state.includeNsfw ? { nextCursor: null } : {}),
+    }));
   },
 
   clearFilters: () => {

@@ -4,6 +4,10 @@ import { type AgeSignal } from '../../services/system/ageClaim/evaluateAge';
 import { useAgeStatus } from '../../hooks/ui/useAgeStatus';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+} from '../../services/system/requestContext';
 import ToggleSwitch from './ToggleSwitch';
 import './NsfwContentGate.css';
 
@@ -124,9 +128,11 @@ const NsfwContentGate = () => {
   };
 
   const handleConfirm = async (confirmed: BirthdateSignal) => {
+    const context = captureApiRequestContext();
     setPhase({ kind: 'submitting' });
     const result = await submitSignedAgeClaim({ signal: confirmed });
     clearDob(); // raw DOB no longer needed — discard from component state
+    if (!apiRequestContextIsCurrent(context)) return;
     if (result.ok) {
       // Render the verdict the service SIGNED + submitted — exactly the value the server
       // enforces the disable on — never a second client recompute that could disagree at a

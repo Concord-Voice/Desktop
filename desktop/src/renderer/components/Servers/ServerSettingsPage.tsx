@@ -832,7 +832,19 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
                     <div key={item.id} className="settings-nav-group">
                       <button
                         className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                        onClick={() => setActiveSection(item.id)}
+                        onClick={() => {
+                          if (item.id === activeSection) return;
+                          if (activeSection === 'airspace' && directoryDirty) {
+                            void confirmDiscard().then((ok) => {
+                              if (ok) {
+                                setDirectoryDirty(false);
+                                setActiveSection(item.id);
+                              }
+                            });
+                            return;
+                          }
+                          setActiveSection(item.id);
+                        }}
                       >
                         <span className="settings-nav-item-icon">{item.icon}</span>
                         {item.label}
