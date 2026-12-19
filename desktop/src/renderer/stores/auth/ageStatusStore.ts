@@ -64,12 +64,13 @@ export const useAgeStatusStore = createStore<AgeStatusState>()((set) => ({
       if (gen !== ageStatusGeneration || !apiRequestContextIsCurrent(context)) return;
       set({ status: next, fetched: true });
     })();
-    inFlightAgeStatusFetch = run.finally(() => {
-      if (inFlightAgeStatusFetch === run) {
+    const wrapped = run.finally(() => {
+      if (inFlightAgeStatusFetch === wrapped) {
         inFlightAgeStatusFetch = null;
       }
     });
-    return inFlightAgeStatusFetch;
+    inFlightAgeStatusFetch = wrapped;
+    return wrapped;
   },
 
   applyVerifiedClaim: (validAge: boolean, nsfwAuth: boolean) => {

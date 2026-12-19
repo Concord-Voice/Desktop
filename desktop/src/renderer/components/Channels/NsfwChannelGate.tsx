@@ -43,7 +43,7 @@ const NsfwChannelGate: React.FC<NsfwChannelGateProps> = ({
   }
 
   return (
-    <div className="nsfw-channel-gate" role="region" aria-label="NSFW channel gate">
+    <section className="nsfw-channel-gate" aria-label="NSFW channel gate">
       <div className="nsfw-channel-gate__card">
         <div className="nsfw-channel-gate__icon" aria-hidden="true">
           <ShieldAlert size={36} />
@@ -72,7 +72,7 @@ const NsfwChannelGate: React.FC<NsfwChannelGateProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </section>
   );
 };
 

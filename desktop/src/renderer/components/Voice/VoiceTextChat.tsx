@@ -7,8 +7,6 @@ import DeleteRefusalModal from '../Chat/DeleteRefusalModal';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useDMStore } from '../../stores/chat/dmStore';
-import { useChannelStore } from '../../stores/chat/channelStore';
-import { useCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
 import NsfwChannelGate from '../Channels/NsfwChannelGate';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useTTSSettingsStore } from '../../stores/audio/ttsSettingsStore';
@@ -30,12 +28,8 @@ const VoiceTextChat: React.FC = () => {
 
   // DM-vs-server target resolution + subscription wiring lives in the hook
   // (#1873) so this component stays within the S3776 cognitive-complexity bound.
-  const { isDMCall, targetId, targetName, fetchType, ctx } = useVoiceTextChatTarget();
-  const nsfw = useCanAccessNsfw();
-  const targetChannel = useChannelStore((s) =>
-    targetId && !isDMCall ? s.channels.find((c) => c.id === targetId) : undefined
-  );
-  const isNsfwGated = !isDMCall && targetChannel?.is_nsfw === true && !nsfw.canAccess;
+  const { isDMCall, targetId, targetName, fetchType, ctx, isNsfwGated, nsfwReason } =
+    useVoiceTextChatTarget();
   const effectiveTargetId = isNsfwGated ? null : targetId;
 
   const {
@@ -211,8 +205,8 @@ const VoiceTextChat: React.FC = () => {
         </button>
       </div>
 
-      {isNsfwGated && nsfw.reason !== 'allowed' ? (
-        <NsfwChannelGate reason={nsfw.reason} channelName={targetName} />
+      {isNsfwGated && nsfwReason !== 'allowed' ? (
+        <NsfwChannelGate reason={nsfwReason} channelName={targetName} />
       ) : (
         <>
           {error && <div className="voice-text-chat__error">{error}</div>}

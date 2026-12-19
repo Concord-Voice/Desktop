@@ -117,4 +117,48 @@ describe('useAirspaceStore', () => {
     await useAirspaceStore.getState().search();
     expect(capturedUrl).not.toContain('nsfw=include');
   });
+
+  it('immediately strips cached NSFW items on eligibility loss and handles search/loadMore errors', async () => {
+    useAgeStatusStore.getState().applyVerifiedClaim(true, true);
+    usePrivacyStore.setState((s) => ({
+      loaded: true,
+      settings: { ...s.settings, nsfwAccessEnabled: true },
+    }));
+
+    useAirspaceStore.setState({
+      includeNsfw: true,
+      nextCursor: 'c2',
+      items: [
+        sampleListing('srv-sfw', 'Safe'),
+        { ...sampleListing('srv-nsfw', 'Adult'), effective_nsfw: true },
+      ],
+    });
+
+    useAirspaceStore.getState().syncNsfwEligibility('opt_out');
+    expect(useAirspaceStore.getState().items.map((i) => i.server_id)).toEqual(['srv-sfw']);
+    expect(useAirspaceStore.getState().nextCursor).toBeNull();
+
+    useAirspaceStore.getState().setServerTag('FLT');
+    useAirspaceStore.getState().setLanguage('en');
+    useAirspaceStore.getState().setSort('members_desc');
+    expect(useAirspaceStore.getState().serverTag).toBe('FLT');
+    expect(useAirspaceStore.getState().language).toBe('en');
+    expect(useAirspaceStore.getState().sort).toBe('members_desc');
+
+    useAirspaceStore.getState().clearFilters();
+    expect(useAirspaceStore.getState().sort).toBe('newest');
+    expect(useAirspaceStore.getState().serverTag).toBe('');
+
+    server.use(
+      http.get(`${API_BASE}/api/v1/directory/servers`, () =>
+        HttpResponse.json({ error: 'Search failed' }, { status: 500 })
+      )
+    );
+    await useAirspaceStore.getState().search();
+    expect(useAirspaceStore.getState().error).toBe('Search failed');
+
+    useAirspaceStore.setState({ nextCursor: 'c3', isLoading: false, isLoadingMore: false });
+    await useAirspaceStore.getState().loadMore();
+    expect(useAirspaceStore.getState().error).toBe('Search failed');
+  });
 });

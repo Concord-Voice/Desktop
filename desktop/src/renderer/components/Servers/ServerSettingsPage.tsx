@@ -469,22 +469,20 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         // A server that enforces MFA wants a verified code before it saves: the dialog re-sends
         // exactly this body with one, and never re-reads the form.
         setPendingSave({ serverId, body, refusal: result.refusal, context: result.context });
-      } else {
-        if (
-          result.code === 'directory_listing_disallowed' ||
-          result.code === 'directory_listing_reserved'
-        ) {
-          if (body.name !== server.name) {
-            setErrors({ name: result.message });
-            document.getElementById(NAME_INPUT_ID)?.focus();
-          } else if (serverTagDirty) {
-            setErrors({ serverTag: result.message });
-          } else {
-            setErrors({ general: result.message });
-          }
+      } else if (
+        result.code === 'directory_listing_disallowed' ||
+        result.code === 'directory_listing_reserved'
+      ) {
+        if (body.name !== server.name) {
+          setErrors({ name: result.message });
+          document.getElementById(NAME_INPUT_ID)?.focus();
+        } else if (serverTagDirty) {
+          setErrors({ serverTag: result.message });
         } else {
           setErrors({ general: result.message });
         }
+      } else {
+        setErrors({ general: result.message });
       }
     } catch (error) {
       setErrors({

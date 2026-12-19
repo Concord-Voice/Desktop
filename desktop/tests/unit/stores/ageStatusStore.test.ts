@@ -93,4 +93,24 @@ describe('useAgeStatusStore', () => {
     expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
     expect(useAgeStatusStore.getState().fetched).toBe(false);
   });
+
+  it('clears inFlightAgeStatusFetch after transient failure so subsequent fetches succeed', async () => {
+    server.use(
+      http.get(`${API_BASE}/api/v1/age/status`, () => new HttpResponse(null, { status: 500 }))
+    );
+    await useAgeStatusStore.getState().fetchAgeStatus();
+    expect(useAgeStatusStore.getState().status).toEqual({ state: 'unverified' });
+
+    server.use(
+      http.get(`${API_BASE}/api/v1/age/status`, () =>
+        HttpResponse.json({ verified: true, valid_age: true, nsfw_auth: true })
+      )
+    );
+    await useAgeStatusStore.getState().fetchAgeStatus();
+    expect(useAgeStatusStore.getState().status).toEqual({
+      state: 'verified',
+      validAge: true,
+      nsfwAuth: true,
+    });
+  });
 });

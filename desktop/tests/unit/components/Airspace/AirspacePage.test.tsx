@@ -110,4 +110,41 @@ describe('AirspacePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('No listed servers match your filters')).toBeInTheDocument();
   });
+
+  it('supports search, tag, language, sort, NSFW filter, and Clear filters', async () => {
+    useAgeStatusStore.getState().applyVerifiedClaim(true, true);
+    usePrivacyStore.setState((s) => ({
+      loaded: true,
+      settings: { ...s.settings, nsfwAccessEnabled: true },
+    }));
+
+    server.use(
+      http.get(`${API_BASE}/api/v1/directory/servers`, () =>
+        HttpResponse.json({ servers: [listing('srv-1', 'Hangar One')], next_cursor: null })
+      )
+    );
+
+    render(<AirspacePage />);
+    expect(await screen.findByText('Hangar One')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Search Airspace servers'), {
+      target: { value: 'hangar' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search query' }));
+    fireEvent.change(screen.getByLabelText('Filter by server tag'), {
+      target: { value: 'FLT' },
+    });
+    fireEvent.change(screen.getByLabelText('Filter by primary language'), {
+      target: { value: 'en' },
+    });
+    fireEvent.change(screen.getByLabelText('Sort Airspace servers'), {
+      target: { value: 'members_desc' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Gaming' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show NSFW servers' }));
+
+    const clearBtn = screen.getByRole('button', { name: 'Clear filters' });
+    fireEvent.click(clearBtn);
+    expect(screen.getByLabelText('Search Airspace servers')).toHaveValue('');
+  });
 });

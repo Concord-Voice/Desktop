@@ -90,7 +90,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
   const savedConfigRef = useRef<ServerDirectoryConfig | null>(null);
 
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const loadGenRef = useRef(0);
   const [isRotateConfirmOpen, setIsRotateConfirmOpen] = useState(false);
   const [pendingRotate, setPendingRotate] = useState<PendingInviteRotate | null>(null);
@@ -153,7 +153,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+        globalThis.clearTimeout(copyTimerRef.current);
       }
     };
   }, []);
@@ -321,9 +321,9 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
       await navigator.clipboard.writeText(config.invite_code);
       setCopiedInvite(true);
       if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+        globalThis.clearTimeout(copyTimerRef.current);
       }
-      copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = globalThis.setTimeout(() => {
         copyTimerRef.current = null;
         setCopiedInvite(false);
       }, 2000);
@@ -504,7 +504,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
                 {tags.length} / {MAX_TAGS} {isListed ? '(2 required)' : ''}
               </span>
             </div>
-            <div className="server-directory-tags" role="group" aria-label="Topic Tags">
+            <fieldset className="server-directory-tags" aria-label="Topic Tags">
               {AIRSPACE_TAGS.map((tag) => {
                 const selected = tags.includes(tag.slug);
                 const disabled = isDelisted || isSaving || (!selected && tags.length >= MAX_TAGS);
@@ -521,7 +521,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
                   </button>
                 );
               })}
-            </div>
+            </fieldset>
           </div>
 
           <div className="server-directory-field">
@@ -704,9 +704,7 @@ const ServerDirectorySection: React.FC<ServerDirectorySectionProps> = ({
             </p>
           )}
           {saveSuccess && (
-            <p className="server-directory-inline-success" role="status">
-              {saveSuccess}
-            </p>
+            <output className="server-directory-inline-success">{saveSuccess}</output>
           )}
 
           <div className="server-directory-actions">

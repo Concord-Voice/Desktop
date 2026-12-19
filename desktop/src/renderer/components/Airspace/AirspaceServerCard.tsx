@@ -50,6 +50,14 @@ const AirspaceServerCard: React.FC<AirspaceServerCardProps> = ({ listing, previe
   };
 
   const memberLabel = listing.member_count === 1 ? '1 member' : `${listing.member_count} members`;
+  let ctaLabel = 'Join';
+  if (!preview) {
+    if (isJoining) {
+      ctaLabel = 'Joining…';
+    } else if (isJoined) {
+      ctaLabel = 'Open';
+    }
+  }
 
   return (
     <article className="airspace-card" aria-label={listing.name}>
@@ -158,7 +166,7 @@ const AirspaceServerCard: React.FC<AirspaceServerCardProps> = ({ listing, previe
               void handleAction();
             }}
           >
-            {preview ? 'Join' : isJoining ? 'Joining…' : isJoined ? 'Open' : 'Join'}
+            {ctaLabel}
           </button>
         </div>
       </div>

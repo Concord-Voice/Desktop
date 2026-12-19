@@ -113,7 +113,7 @@ const AirspaceFilterBar: React.FC<AirspaceFilterBarProps> = ({
         />
       </div>
 
-      <div className="airspace-filters__tags-row" role="group" aria-label="Topic tags">
+      <fieldset className="airspace-filters__tags-row" aria-label="Topic tags">
         {AIRSPACE_TAGS.map((tag) => {
           const active = tags.includes(tag.slug);
           return (
@@ -128,7 +128,7 @@ const AirspaceFilterBar: React.FC<AirspaceFilterBarProps> = ({
             </button>
           );
         })}
-      </div>
+      </fieldset>
 
       <div className="airspace-filters__meta-row">
         {canAccessNsfw && (

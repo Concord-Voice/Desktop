@@ -46,32 +46,40 @@ export interface SearchAirspaceResult {
   nextCursor: string | null;
 }
 
-export async function searchAirspaceDirectory(
-  params: SearchAirspaceParams,
-  context?: ApiRequestContext
-): Promise<SearchAirspaceResult> {
+function buildSearchQuery(params: SearchAirspaceParams): string {
   const qs = new URLSearchParams();
-  if (params.q && params.q.trim()) qs.set('q', params.q.trim());
-  if (params.tags && params.tags.length > 0) qs.set('tags', params.tags.join(','));
+  const trimmedQuery = params.q?.trim();
+  if (trimmedQuery) qs.set('q', trimmedQuery);
+  if (params.tags?.length) qs.set('tags', params.tags.join(','));
   if (params.language) qs.set('language', params.language);
-  if (params.serverTag && params.serverTag.trim()) qs.set('server_tag', params.serverTag.trim());
+  const trimmedServerTag = params.serverTag?.trim();
+  if (trimmedServerTag) qs.set('server_tag', trimmedServerTag);
   if (params.nsfw && params.nsfw !== 'exclude') {
     qs.set('nsfw', params.nsfw);
   }
   if (params.sort) qs.set('sort', params.sort);
   if (params.cursor) qs.set('cursor', params.cursor);
   if (params.limit) qs.set('limit', String(params.limit));
+  return qs.toString();
+}
 
-  const query = qs.toString();
+function extractErrorMessage(body: unknown): string {
+  if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
+    return body.error;
+  }
+  return 'Failed to search Airspace directory';
+}
+
+export async function searchAirspaceDirectory(
+  params: SearchAirspaceParams,
+  context?: ApiRequestContext
+): Promise<SearchAirspaceResult> {
+  const query = buildSearchQuery(params);
   const path = query ? `/api/v1/directory/servers?${query}` : '/api/v1/directory/servers';
   const res = await apiFetchInContext(path, {}, context);
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg =
-      body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-        ? body.error
-        : 'Failed to search Airspace directory';
-    throw new Error(msg);
+    throw new Error(extractErrorMessage(body));
   }
 
   const parsed = SearchAirspaceResponseSchema.safeParse(body);

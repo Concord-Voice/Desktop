@@ -134,4 +134,135 @@ describe('ServerDirectorySection', () => {
     fireEvent.click(confirmBtns[confirmBtns.length - 1]);
     expect(await screen.findByText('DIR222')).toBeInTheDocument();
   });
+
+  it('handles load failure + Retry, keywords/tags/description validation, and successful save', async () => {
+    server.use(
+      http.get(`${API_BASE}/api/v1/servers/srv-1/directory`, () =>
+        HttpResponse.json({ error: 'Load failed' }, { status: 500 })
+      )
+    );
+
+    render(<ServerDirectorySection server={testServer} onSetUpVerification={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Load failed');
+
+    let putBody: Record<string, unknown> | null = null;
+    server.use(
+      http.get(`${API_BASE}/api/v1/servers/srv-1/directory`, () =>
+        HttpResponse.json({
+          directory: {
+            ...baseConfig,
+            is_listed: true,
+            tags: ['gaming', 'community'],
+            invite_code: 'DIR111',
+          },
+        })
+      ),
+      http.put(`${API_BASE}/api/v1/servers/srv-1/directory`, async ({ request }) => {
+        putBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          directory: {
+            ...baseConfig,
+            ...putBody,
+            invite_code: 'DIR111',
+          },
+        });
+      })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const desc = await screen.findByLabelText('Description');
+
+    // Keyword validation & add/remove
+    const kwInput = screen.getByLabelText('Search Keywords');
+    fireEvent.change(kwInput, { target: { value: 'a' } });
+    fireEvent.keyDown(kwInput, { key: 'Enter' });
+    expect(screen.getByRole('alert')).toHaveTextContent(/2–45/);
+
+    fireEvent.change(kwInput, { target: { value: 'flight-sim' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByRole('button', { name: 'Remove keyword flight-sim' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove keyword co-op' }));
+
+    // Description over 240 runes
+    fireEvent.change(desc, { target: { value: 'x'.repeat(241) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Directory Settings' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/240 characters or fewer/);
+
+    // Valid description + language + adultsOnly + nsfw + save
+    fireEvent.change(desc, { target: { value: 'Updated hangar description' } });
+    fireEvent.change(screen.getByLabelText('Primary Language'), { target: { value: 'fr' } });
+    fireEvent.click(screen.getByRole('switch', { name: 'Adults Only (18+)' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'NSFW Server' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Directory Settings' }));
+
+    expect(await screen.findByText('Directory settings saved.')).toBeInTheDocument();
+    expect(putBody).toMatchObject({
+      description: 'Updated hangar description',
+      primary_language: 'fr',
+      is_adults_only: true,
+      is_nsfw: true,
+      keywords: ['flight-sim'],
+    });
+  });
+
+  it('preserves manual is_nsfw=false when saving under auto_nsfw=true, copies invite, and handles MFA step-up', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    let putBody: Record<string, unknown> | null = null;
+    server.use(
+      http.get(`${API_BASE}/api/v1/servers/srv-1/directory`, () =>
+        HttpResponse.json({
+          directory: {
+            ...baseConfig,
+            is_listed: true,
+            tags: ['gaming', 'community'],
+            is_nsfw: false,
+            auto_nsfw: true,
+            effective_nsfw: true,
+            invite_code: 'DIR777',
+          },
+        })
+      ),
+      http.put(`${API_BASE}/api/v1/servers/srv-1/directory`, async ({ request }) => {
+        putBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ mfa_required: true, methods: ['totp'] }, { status: 403 });
+      }),
+      http.post(`${API_BASE}/api/v1/servers/srv-1/directory/rotate-invite`, () =>
+        HttpResponse.json({ mfa_required: true, methods: ['totp'] }, { status: 403 })
+      )
+    );
+
+    render(<ServerDirectorySection server={testServer} onSetUpVerification={vi.fn()} />);
+    const copyBtn = await screen.findByRole('button', { name: 'Copy' });
+    fireEvent.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith('DIR777');
+
+    // Attempt to toggle NSFW off while auto_nsfw=true should be ignored
+    const nsfwSwitch = screen.getByRole('switch', { name: 'NSFW Server' });
+    fireEvent.click(nsfwSwitch);
+    expect(nsfwSwitch).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('Description'), {
+      target: { value: 'New description under auto_nsfw' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Directory Settings' }));
+
+    expect(
+      await screen.findByText(
+        /This server asks you to verify before saving Airspace directory settings/i
+      )
+    ).toBeInTheDocument();
+    expect(putBody?.is_nsfw).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Invite' }));
+    const confirmBtns = screen.getAllByRole('button', { name: 'Rotate Invite' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+    expect(
+      await screen.findByText(
+        /This server asks you to verify before rotating the permanent directory invite/i
+      )
+    ).toBeInTheDocument();
+  });
 });

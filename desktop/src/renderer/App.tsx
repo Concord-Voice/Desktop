@@ -45,6 +45,7 @@ import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
 import { hydratePostLogin } from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
+import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
 // in sync. Importing it here (rather than duplicating the subscription in
@@ -279,6 +280,28 @@ function AuthenticatedLayout() {
     usePrivacyStore.getState().fetchPrivacy();
     void useAgeStatusStore.getState().fetchAgeStatus();
   }, [accessToken]);
+
+  const activeVoiceChannelId = useVoiceStore((s) => s.activeChannelId);
+  const voiceIsDMCall = useVoiceStore((s) => s.isDMCall);
+  const activeVoiceChannelIsNsfw = useChannelStore((s) =>
+    activeVoiceChannelId && !voiceIsDMCall
+      ? s.channels.find((c) => c.id === activeVoiceChannelId)?.is_nsfw === true
+      : false
+  );
+  const { canAccess: canAccessNsfw } = useCanAccessNsfw();
+
+  useEffect(() => {
+    if (
+      voiceConnectionState === 'connected' &&
+      !voiceIsDMCall &&
+      activeVoiceChannelIsNsfw &&
+      !canAccessNsfw
+    ) {
+      void import('./services/voice/voiceService')
+        .then(({ voiceService }) => voiceService.leaveChannel())
+        .catch(() => {});
+    }
+  }, [voiceConnectionState, voiceIsDMCall, activeVoiceChannelIsNsfw, canAccessNsfw]);
 
   // Pre-cache codec capabilities, GPU info, and detect system HDR. Each read settles on
   // its own, so one failed probe cannot discard the others; the store derives the state.
