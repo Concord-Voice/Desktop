@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Compass } from 'lucide-react';
 import {
   useSettingsOverlayStore,
   type ServerSettingsSection,
@@ -15,6 +16,7 @@ import MfaEnforcementSetting from './MfaEnforcementSetting';
 import ServerTagEditor from './ServerTagEditor';
 import VanityInviteEditor from './VanityInviteEditor';
 import ServerBoostSection from './ServerBoostSection';
+import ServerDirectorySection from './ServerDirectorySection';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
@@ -129,6 +131,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     server?.server_tag ?? null
   );
   const [serverTagDirty, setServerTagDirty] = useState(false);
+  const [directoryDirty, setDirectoryDirty] = useState(false);
   const serverTagsUnsupported = useServerTagsUnsupported();
   const maxServerIconBytes = maxServerIconSizeForTier(server?.server_tier);
   const maxServerBannerBytes = maxServerBannerSizeForTier(server?.server_tier);
@@ -158,7 +161,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   // Setting up verification leaves this page, and its unsaved edits with it: ask first. The
   // General edits outlive a switch to Roles or Members, so those sections ask about them too.
-  const pageIsDirty = () => server !== undefined && hasUnsavedChanges(server, form);
+  const pageIsDirty = () =>
+    (server !== undefined && hasUnsavedChanges(server, form)) || directoryDirty;
   const { confirmDiscard, prompt: discardPrompt } = useDiscardPrompt(pageIsDirty);
 
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
@@ -225,6 +229,12 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           />
         </svg>
       ),
+    },
+    {
+      id: 'airspace',
+      label: 'Airspace',
+      permCheck: canManageServer,
+      icon: <Compass size={18} aria-hidden="true" />,
     },
     {
       id: 'roles',
@@ -437,7 +447,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const setUpVerification = (closeHost: () => void) => {
     void openVerificationSetup({
-      returnTo: { kind: 'serverSettings', serverId: server.id, section: 'general' },
+      returnTo: { kind: 'serverSettings', serverId: server.id, section: activeSection },
       confirmDiscard,
       closeHost,
     });
@@ -459,6 +469,18 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         // A server that enforces MFA wants a verified code before it saves: the dialog re-sends
         // exactly this body with one, and never re-reads the form.
         setPendingSave({ serverId, body, refusal: result.refusal, context: result.context });
+      } else if (
+        result.code === 'directory_listing_disallowed' ||
+        result.code === 'directory_listing_reserved'
+      ) {
+        if (body.name !== server.name) {
+          setErrors({ name: result.message });
+          document.getElementById(NAME_INPUT_ID)?.focus();
+        } else if (serverTagDirty) {
+          setErrors({ serverTag: result.message });
+        } else {
+          setErrors({ general: result.message });
+        }
       } else {
         setErrors({ general: result.message });
       }
@@ -755,6 +777,15 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     switch (activeSection) {
       case 'general':
         return renderGeneralSection();
+      case 'airspace':
+        return canManageServer && server ? (
+          <ServerDirectorySection
+            key={server.id}
+            server={server}
+            onDirtyChange={setDirectoryDirty}
+            onSetUpVerification={setUpVerification}
+          />
+        ) : null;
       case 'roles':
         return canManageRoles ? renderRolesSection() : null;
       case 'members':
@@ -799,7 +830,19 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
                     <div key={item.id} className="settings-nav-group">
                       <button
                         className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                        onClick={() => setActiveSection(item.id)}
+                        onClick={() => {
+                          if (item.id === activeSection) return;
+                          if (activeSection === 'airspace' && directoryDirty) {
+                            void confirmDiscard().then((ok) => {
+                              if (ok) {
+                                setDirectoryDirty(false);
+                                setActiveSection(item.id);
+                              }
+                            });
+                            return;
+                          }
+                          setActiveSection(item.id);
+                        }}
                       >
                         <span className="settings-nav-item-icon">{item.icon}</span>
                         {item.label}

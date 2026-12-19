@@ -196,7 +196,7 @@ export type ServerUpdateResult =
    * and the account and server the save went out as, which the re-send keeps.
    */
   | { kind: 'stepUp'; refusal: StepUpFactorRefusal; context: ApiRequestContext }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; message: string; code?: string };
 
 /**
  * Sends the save with no code, as the account and server current now. A transport failure
@@ -215,7 +215,16 @@ export async function updateServer(
     return server === null ? { kind: 'failed', message: UPDATE_FAILED } : { kind: 'ok', server };
   }
   const refusal = stepUpSeed(response.status, data);
-  if (refusal === null) return { kind: 'failed', message: serverErrorText(data) ?? UPDATE_FAILED };
+  if (refusal === null) {
+    const code =
+      data &&
+      typeof data === 'object' &&
+      'code' in data &&
+      typeof (data as { code: unknown }).code === 'string'
+        ? (data as { code: string }).code
+        : undefined;
+    return { kind: 'failed', message: serverErrorText(data) ?? UPDATE_FAILED, code };
+  }
   if (!apiRequestContextIsCurrent(context)) {
     return { kind: 'failed', message: FIRST_SEND_SESSION_CHANGED };
   }

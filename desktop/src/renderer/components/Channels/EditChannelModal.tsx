@@ -8,6 +8,7 @@ import {
 import ChannelEmojiField from './ChannelEmojiField';
 import Modal from '../ui/Modal';
 import CustomSelect from '../ui/CustomSelect';
+import ToggleSwitch from '../Settings/ToggleSwitch';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -47,6 +48,7 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
   const [name, setName] = useState(channel.name);
   const [emoji, setEmoji] = useState(channel.emoji || '');
   const [groupId, setGroupId] = useState<string>(channel.group_id || '');
+  const [isNsfw, setIsNsfw] = useState<boolean>(channel.is_nsfw ?? false);
   // Moving a channel to another category is server-scoped (#326 spec §6).
   const { delegated } = useChannelManagement(channel.server_id, channel.id);
   const [audioQualityTier, setAudioQualityTier] = useState<string | null>(
@@ -94,6 +96,8 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
     setEmoji(channel.emoji || '');
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets groupId from channel prop when channel changes; not a render loop
     setGroupId(channel.group_id || '');
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets isNsfw from channel prop when channel changes; not a render loop
+    setIsNsfw(channel.is_nsfw ?? false);
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets audioQualityTier from channel prop when channel changes; not a render loop
     setAudioQualityTier(channel.audio_quality_tier ?? null);
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- channel/auth changes cancel the delayed success close state
@@ -104,6 +108,7 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
     channel.name,
     channel.emoji,
     channel.group_id,
+    channel.is_nsfw,
     channel.audio_quality_tier,
     isOpen,
     authGeneration,
@@ -149,6 +154,7 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
       name.trim() !== channel.name ||
       (emoji.trim() || '') !== (channel.emoji || '') ||
       groupId !== (channel.group_id || '') ||
+      isNsfw !== (channel.is_nsfw ?? false) ||
       audioQualityTier !== (channel.audio_quality_tier ?? null)
     );
   };
@@ -185,6 +191,7 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
         body: JSON.stringify({
           name: name.trim(),
           type: channel.type,
+          is_nsfw: isNsfw,
           emoji: emoji.trim() || null,
           group_id: groupId || null,
           audio_quality_tier: audioQualityTier || null,
@@ -334,6 +341,32 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
             />
           </div>
         )}
+
+        {/* NSFW (18+) Toggle */}
+        <div className="channel-form-group channel-form-nsfw-row">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span id="edit-channel-nsfw-label" className="settings-row-label">
+                NSFW (18+)
+              </span>
+              <span id="edit-channel-nsfw-hint" className="channel-form-hint">
+                Restricts this channel to age-verified adults (18+) with NSFW Content Access
+                enabled. Marking one-third or more of a listed server&apos;s channels as NSFW
+                automatically marks the server as NSFW in Airspace.
+              </span>
+            </div>
+            <ToggleSwitch
+              id="edit-channel-nsfw"
+              ariaLabelledBy="edit-channel-nsfw-label"
+              aria-describedby="edit-channel-nsfw-hint"
+              checked={isNsfw}
+              aria-disabled={isSubmitting || closePending}
+              onChange={(next) => {
+                if (!isSubmitting && !closePending) setIsNsfw(next);
+              }}
+            />
+          </div>
+        </div>
 
         {/* Submit Button */}
         <div className="form-actions">

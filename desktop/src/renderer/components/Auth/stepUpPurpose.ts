@@ -58,6 +58,9 @@ export const STEP_UP_PURPOSES = [
   'servers.billing_checkout',
   'servers.billing_cancel',
   'servers.vanity_invite_set',
+  'servers.directory_update',
+  'servers.directory_delete',
+  'servers.directory_rotate_invite',
   'servers.vanity_invite_delete',
 ] as const;
 

@@ -891,4 +891,19 @@ describe('ChannelItem', () => {
       expect(onParticipantDragStart).not.toHaveBeenCalled();
     });
   });
+
+  describe('NSFW badge (#442)', () => {
+    it('renders NSFW badge in full mode and includes NSFW in compact accessible label', () => {
+      const nsfwChannel = { ...defaultProps.channel, is_nsfw: true };
+      const { rerender } = render(<ChannelItem {...defaultProps} channel={nsfwChannel} />);
+
+      const badge = screen.getByLabelText('NSFW');
+      expect(badge).toBeInTheDocument();
+      expect(badge).toHaveAttribute('title', 'NSFW (18+) channel');
+      expect(badge).toHaveTextContent('NSFW');
+
+      rerender(<ChannelItem {...defaultProps} channel={nsfwChannel} compact />);
+      expect(screen.getByRole('button', { name: /NSFW/i })).toBeInTheDocument();
+    });
+  });
 });

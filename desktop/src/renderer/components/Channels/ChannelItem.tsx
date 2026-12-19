@@ -11,6 +11,7 @@ import {
   MessageSquare,
   PenLine,
   WifiOff,
+  ShieldAlert,
 } from 'lucide-react';
 import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
 import type { Channel } from '../../types/chat';
@@ -431,6 +432,7 @@ function getCompactChannelLabel({
   return [
     channel.name,
     getChannelTypeLabel(channel.type),
+    channel.is_nsfw ? 'NSFW' : null,
     isMuted ? 'muted' : null,
     showUnread ? `${formatUnreadCount(unread)} unread` : null,
     showDraft ? 'draft' : null,
@@ -617,6 +619,12 @@ const ChannelButtonContent: React.FC<
     <span className="channel-type-icon">{getChannelTypeIcon(channel.type, compact ? 14 : 16)}</span>
     {channel.emoji && <span className="channel-custom-emoji">{channel.emoji}</span>}
     <span className="channel-name">{channel.name}</span>
+    {channel.is_nsfw && (
+      <span className="channel-nsfw-badge" title="NSFW (18+) channel" aria-label="NSFW">
+        <ShieldAlert size={11} aria-hidden="true" />
+        <span className="channel-nsfw-badge__text">NSFW</span>
+      </span>
+    )}
     <span className="channel-encrypted-icon" title="End-to-End Encrypted">
       <Lock size={12} />
     </span>
@@ -745,7 +753,15 @@ const CompactChannelDetail: React.FC<CompactChannelDetailProps> = ({
       onBlur={detail.handleDetailBlur}
       onKeyDown={detail.handleDetailKeyDown}
     >
-      <div className="channel-item__compact-detail-name">{channel.name}</div>
+      <div className="channel-item__compact-detail-name">
+        <span>{channel.name}</span>
+        {channel.is_nsfw && (
+          <span className="channel-nsfw-badge" title="NSFW (18+) channel">
+            <ShieldAlert size={11} aria-hidden="true" />
+            <span className="channel-nsfw-badge__text">NSFW</span>
+          </span>
+        )}
+      </div>
       {hasVoiceDetails && <VoiceSubItems {...voiceSubItemsProps} isGrouped={false} />}
     </dialog>,
     document.body

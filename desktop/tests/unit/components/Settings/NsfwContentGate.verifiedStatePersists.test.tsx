@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 
 // regression for #1763 (public Concord-Voice#3): after a user has verified their age,
 // returning to the age-verification surface re-rendered the first-run DOB-entry default
@@ -30,6 +31,7 @@ describe('NsfwContentGate — verified state persists across mounts (regression 
   beforeEach(() => {
     resetAllStores();
     useAuthStore.getState().setAccessToken('mock-token');
+    usePrivacyStore.setState({ loaded: true });
   });
 
   it('rehydrates the verified state on mount instead of the first-run DOB form', async () => {
@@ -51,7 +53,7 @@ describe('NsfwContentGate — verified state persists across mounts (regression 
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).not.toBeChecked();
     expect(
       screen.getByText(
-        'This saves your preference for future NSFW-marked channels. NSFW-marked channels are not available yet.'
+        'When enabled, you can enter NSFW-marked channels and filter for NSFW servers in Airspace. You can turn this off at any time.'
       )
     ).toBeInTheDocument();
     expect(screen.queryByRole('spinbutton', { name: /year/i })).not.toBeInTheDocument();

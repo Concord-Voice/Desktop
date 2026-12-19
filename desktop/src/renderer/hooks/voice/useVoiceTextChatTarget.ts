@@ -6,6 +6,7 @@ import { useUserStore } from '../../stores/auth/userStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelSubscription } from '../messaging/useChannelSubscription';
 import { useDMSubscription } from '../messaging/useDMSubscription';
+import { useCanAccessNsfw, type NsfwAccessReason } from '../ui/useCanAccessNsfw';
 import { getThreadName } from '../../utils/messaging/dmThreadName';
 import type { ChatContext } from '../../types/chat';
 
@@ -20,6 +21,10 @@ export interface VoiceTextChatTarget {
   fetchType: 'dm' | 'channel';
   /** Controller context routed to the correct transport + permission model. */
   ctx: ChatContext;
+  /** True when the linked server text channel is NSFW-marked and viewer lacks access. */
+  isNsfwGated: boolean;
+  /** Why NSFW access is currently blocked or allowed. */
+  nsfwReason: NsfwAccessReason;
 }
 
 /**
@@ -59,9 +64,12 @@ export function useVoiceTextChatTarget(): VoiceTextChatTarget {
     ? getThreadName(dmConversation, user?.id ?? '')
     : (linkedChannel?.name ?? '');
 
+  const { canAccess: canAccessNsfw, reason: nsfwReason } = useCanAccessNsfw();
+  const isNsfwGated = !isDMCall && linkedChannel?.is_nsfw === true && !canAccessNsfw;
+
   // Both subscription hooks are called unconditionally (React rules-of-hooks)
   // with one nulled; each no-ops on a falsy id.
-  useChannelSubscription(isDMCall ? null : targetId);
+  useChannelSubscription(isDMCall || isNsfwGated ? null : targetId);
   useDMSubscription(isDMCall ? targetId : null);
 
   const ctx = useMemo<ChatContext>(
@@ -73,7 +81,15 @@ export function useVoiceTextChatTarget(): VoiceTextChatTarget {
     [isDMCall, targetId, activeServerId]
   );
 
-  return { isDMCall, targetId, targetName, fetchType: isDMCall ? 'dm' : 'channel', ctx };
+  return {
+    isDMCall,
+    targetId,
+    targetName,
+    fetchType: isDMCall ? 'dm' : 'channel',
+    ctx,
+    isNsfwGated,
+    nsfwReason,
+  };
 }
 
 /**

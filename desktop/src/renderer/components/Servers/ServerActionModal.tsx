@@ -1,4 +1,5 @@
 import React from 'react';
+import { Compass } from 'lucide-react';
 import Modal from '../ui/Modal';
 import './ServerActionModal.css';
 
@@ -7,6 +8,7 @@ interface ServerActionModalProps {
   onClose: () => void;
   onCreateServer: () => void;
   onJoinServer: () => void;
+  onExploreAirspace?: () => void;
 }
 
 const ServerActionModal: React.FC<ServerActionModalProps> = ({
@@ -14,6 +16,7 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
   onClose,
   onCreateServer,
   onJoinServer,
+  onExploreAirspace,
 }) => {
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Add a Server" width="small">
@@ -98,6 +101,42 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
             />
           </svg>
         </button>
+
+        {onExploreAirspace && (
+          <button
+            className="server-action-choice"
+            onClick={() => {
+              onClose();
+              onExploreAirspace();
+            }}
+          >
+            <div className="server-action-icon explore">
+              <Compass size={24} aria-hidden="true" />
+            </div>
+            <div className="server-action-text">
+              <span className="server-action-title">Explore Airspace</span>
+              <span className="server-action-desc">
+                Browse public servers in the un-curated directory
+              </span>
+            </div>
+            <svg
+              aria-hidden="true"
+              className="server-action-arrow"
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+            >
+              <path
+                d="M6 4l4 4-4 4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        )}
       </div>
     </Modal>
   );

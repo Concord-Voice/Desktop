@@ -448,4 +448,32 @@ describe('EditChannelModal — category select for a delegated manager (#326)', 
     expect(categorySelect()).toBeDisabled();
     expect(screen.getByText(DELEGATED_HINT)).toBeInTheDocument();
   });
+
+  it('initializes NSFW toggle from channel.is_nsfw and sends is_nsfw in PATCH', async () => {
+    mockedApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          channel: { ...mockChannel, is_nsfw: true },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    renderModal();
+    const nsfwSwitch = screen.getByRole('checkbox', { name: /NSFW \(18\+\)/i });
+    expect(nsfwSwitch).not.toBeChecked();
+
+    fireEvent.click(nsfwSwitch);
+    expect(nsfwSwitch).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await vi.waitFor(() => {
+      const call = mockedApiFetch.mock.calls.find(([url]) =>
+        String(url).includes(`/api/v1/channels/${mockChannel.id}`)
+      );
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.[1]?.body));
+      expect(body.is_nsfw).toBe(true);
+    });
+  });
 });

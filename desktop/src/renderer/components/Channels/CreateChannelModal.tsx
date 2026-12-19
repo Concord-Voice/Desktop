@@ -8,6 +8,7 @@ import {
 import ChannelEmojiField from './ChannelEmojiField';
 import Modal from '../ui/Modal';
 import CustomSelect from '../ui/CustomSelect';
+import ToggleSwitch from '../Settings/ToggleSwitch';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -69,6 +70,7 @@ interface CreateChannelWithKeysParams {
   name: string;
   emoji: string;
   type: 'text' | 'voice' | 'bulletin';
+  isNsfw: boolean;
   groupId: string;
   currentUserId?: string;
   owner: KeyDistributionOwner;
@@ -241,6 +243,7 @@ async function createChannelWithKeys(
       server_id: params.serverID,
       name: params.name.trim(),
       type: params.type,
+      is_nsfw: params.isNsfw,
       emoji: params.emoji.trim() || undefined,
       group_id: params.groupId || undefined,
       wrapped_keys: initialWrappedKeys,
@@ -273,6 +276,7 @@ const CreateChannelModal: React.FC<CreateChannelModalProps> = ({ isOpen, onClose
   const [name, setName] = useState('');
   const [emoji, setEmoji] = useState('');
   const [type, setType] = useState<'text' | 'voice' | 'bulletin'>('text');
+  const [isNsfw, setIsNsfw] = useState(false);
   const [groupId, setGroupId] = useState<string>('');
   const [hasPartialChannel, setHasPartialChannel] = useState(false);
   const {
@@ -314,6 +318,7 @@ const CreateChannelModal: React.FC<CreateChannelModalProps> = ({ isOpen, onClose
     setName('');
     setEmoji('');
     setType('text');
+    setIsNsfw(false);
     setGroupId('');
     setHasPartialChannel(false);
     resetFormState();
@@ -371,6 +376,7 @@ const CreateChannelModal: React.FC<CreateChannelModalProps> = ({ isOpen, onClose
         name,
         emoji,
         type,
+        isNsfw,
         groupId,
         currentUserId,
         owner,
@@ -526,6 +532,32 @@ const CreateChannelModal: React.FC<CreateChannelModalProps> = ({ isOpen, onClose
             <span className="channel-form-hint">Organize this channel into a group</span>
           </div>
         )}
+
+        {/* NSFW (18+) Toggle */}
+        <div className="channel-form-group channel-form-nsfw-row">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span id="create-channel-nsfw-label" className="settings-row-label">
+                NSFW (18+)
+              </span>
+              <span id="create-channel-nsfw-hint" className="channel-form-hint">
+                Restricts this channel to age-verified adults (18+) with NSFW Content Access
+                enabled. Marking one-third or more of a listed server&apos;s channels as NSFW
+                automatically marks the server as NSFW in Airspace.
+              </span>
+            </div>
+            <ToggleSwitch
+              id="create-channel-nsfw"
+              ariaLabelledBy="create-channel-nsfw-label"
+              aria-describedby="create-channel-nsfw-hint"
+              checked={isNsfw}
+              aria-disabled={isSubmitting}
+              onChange={(next) => {
+                if (!isSubmitting) setIsNsfw(next);
+              }}
+            />
+          </div>
+        </div>
 
         {/* Submit Button */}
         <div className="form-actions">

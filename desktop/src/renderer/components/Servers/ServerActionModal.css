@@ -51,6 +51,11 @@
   color: var(--accent-primary);
 }
 
+.server-action-icon.explore {
+  background: color-mix(in srgb, var(--link-color) 14%, transparent);
+  color: var(--link-color);
+}
+
 .server-action-text {
   display: flex;
   flex-direction: column;

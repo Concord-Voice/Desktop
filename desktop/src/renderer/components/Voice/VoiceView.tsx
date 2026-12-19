@@ -15,6 +15,8 @@ import {
   type ChannelVoiceMember,
 } from '../../stores/voice/voiceStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
+import { useCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
+import NsfwChannelGate from '../Channels/NsfwChannelGate';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { useHasVoiceTextTarget } from '../../hooks/voice/useVoiceTextChatTarget';
 // voiceService is loaded on-demand via dynamic import() — see voiceService.ts
@@ -421,6 +423,9 @@ const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
 
 const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
   const activeChannelId = useVoiceStore((s) => s.activeChannelId);
+  const voiceChannel = useChannelStore((s) => s.channels.find((c) => c.id === channelId));
+  const nsfw = useCanAccessNsfw();
+  const isNsfwGated = voiceChannel?.is_nsfw === true && !nsfw.canAccess;
   const activeChannelName = useVoiceStore((s) => s.activeChannelName);
   const isDMCall = useVoiceStore((s) => s.isDMCall);
   const isGroupDM = useVoiceStore((s) => s.isGroupDM);
@@ -464,7 +469,7 @@ const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
   const isConnecting = connectionState === 'connecting';
 
   const handleJoin = async () => {
-    if (hasJoinedRef.current) return;
+    if (isNsfwGated || hasJoinedRef.current) return;
     hasJoinedRef.current = true;
     try {
       const { voiceService } = await import('../../services/voice/voiceService');
@@ -646,6 +651,10 @@ const VoiceView: React.FC<VoiceViewProps> = ({ channelId, channelName }) => {
       }),
     [voiceTextChatHeight, setVoiceTextChatHeight]
   );
+
+  if (isNsfwGated && nsfw.reason !== 'allowed') {
+    return <NsfwChannelGate reason={nsfw.reason} channelName={channelName} />;
+  }
 
   // Not connected — show join prompt
   if (!isConnected) {

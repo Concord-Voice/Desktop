@@ -452,6 +452,7 @@ const ChannelPayloadSchema = z.object({
   server_id: UUID,
   name: z.string(),
   type: z.string(), // 'text' | 'voice' | 'bulletin' — permissive on wire
+  is_nsfw: z.boolean().optional(),
   emoji: z.string().nullable().optional(),
   audio_quality_tier: z.string().nullable().optional(),
   group_id: UUID.nullable().optional(),
@@ -1369,6 +1370,7 @@ export const ChannelUpdatedSchema = z.object({
     server_id: UUID.optional(),
     name: z.string().optional(),
     type: z.string().optional(),
+    is_nsfw: z.boolean().optional(),
     emoji: z.string().nullable().optional(),
     audio_quality_tier: z.string().nullable().optional(),
     group_id: UUID.nullable().optional(),

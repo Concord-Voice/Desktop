@@ -1,0 +1,94 @@
+.nsfw-channel-gate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: calc(24px * var(--sp, 1));
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.nsfw-channel-gate__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 440px;
+  width: 100%;
+  padding: calc(28px * var(--sp, 1));
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-modal);
+  gap: calc(12px * var(--sp, 1));
+}
+
+.nsfw-channel-gate__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(64px * var(--sp, 1));
+  height: calc(64px * var(--sp, 1));
+  border-radius: 50%;
+  background: var(--bg-primary);
+  color: var(--text-error-strong);
+  border: 1px solid var(--danger);
+}
+
+.nsfw-channel-gate__title {
+  margin: 0;
+  font-family: var(--font-display-stack);
+  font-size: var(--text-display-sm);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.nsfw-channel-gate__channel {
+  margin: 0;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.nsfw-channel-gate__body {
+  margin: 0;
+  font-size: calc(14px * var(--font-scale, 1));
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.nsfw-channel-gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: calc(10px * var(--sp, 1));
+  margin-top: calc(8px * var(--sp, 1));
+}
+
+.nsfw-channel-gate__primary-btn {
+  padding: calc(10px * var(--sp, 1)) calc(18px * var(--sp, 1));
+  border: none;
+  border-radius: var(--radius-elevated);
+  background: var(--brand-fill);
+  color: var(--on-brand);
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nsfw-channel-gate__primary-btn:focus-visible,
+.nsfw-channel-gate__secondary-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.nsfw-channel-gate__secondary-btn {
+  padding: calc(10px * var(--sp, 1)) calc(18px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-elevated);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}

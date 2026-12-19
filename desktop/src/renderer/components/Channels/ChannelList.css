@@ -248,6 +248,24 @@
   flex: 1;
 }
 
+/* NSFW (18+) badge */
+.channel-nsfw-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--sp, 1));
+  padding: calc(1px * var(--sp, 1)) calc(5px * var(--sp, 1));
+  margin-left: calc(4px * var(--sp, 1));
+  border-radius: var(--radius-base);
+  background: var(--bg-primary);
+  color: var(--text-error-strong);
+  border: 1px solid var(--danger);
+  font-size: calc(10px * var(--sp, 1));
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
 /* E2EE lock icon */
 .channel-encrypted-icon {
   display: flex;
@@ -946,6 +964,15 @@
 }
 
 .channel-list--compact .channel-item--compact .channel-encrypted-icon {
+  display: none;
+}
+
+.channel-list--compact .channel-item--compact .channel-nsfw-badge {
+  padding: calc(1px * var(--sp, 1));
+  margin-left: calc(2px * var(--sp, 1));
+}
+
+.channel-list--compact .channel-item--compact .channel-nsfw-badge__text {
   display: none;
 }
 

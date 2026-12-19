@@ -180,6 +180,14 @@ control:
 Ask your server operator to update the control plane. Until then, treat the
 friend-request control as unavailable rather than as set to "Everyone".
 
+## NSFW content access
+
+Settings ▸ Account ▸ NSFW Content Access controls `nsfw_access_enabled`, a server-synced preference (`PATCH /api/v1/users/me/privacy`) that defaults to **off** and fails closed until both your age-verification status and privacy settings finish loading.
+
+- **Dual gate:** You can enter NSFW-marked channels (`is_nsfw`) or enable the **Show NSFW servers** filter in Airspace only when your account has a verified 18+ age claim (`valid_age` and `nsfw_auth`) **and** `nsfw_access_enabled` is turned on.
+- **Unverified or under-18 accounts:** The toggle remains disabled (`aria-disabled="true"`), NSFW channels show an age-verification or age-restriction gate before loading content, and NSFW servers are excluded from Airspace results.
+- **Opted-out 18+ accounts:** Turning the preference off hides the Airspace NSFW filter toggle, clears any remembered local Airspace NSFW filter state, and gates NSFW-marked channels behind an inline prompt to re-enable access in Account Settings.
+
 ## Related
 
 - [Self-Hosted Desktop Client](self-hosted-client.md) — connecting to a

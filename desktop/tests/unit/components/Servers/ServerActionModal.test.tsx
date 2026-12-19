@@ -75,4 +75,20 @@ describe('ServerActionModal', () => {
     expect(screen.getByText('Start a new community from scratch')).toBeInTheDocument();
     expect(screen.getByText(/Enter an invite code/)).toBeInTheDocument();
   });
+
+  it('calls onExploreAirspace and onClose when Explore Airspace is clicked', () => {
+    const mockExplore = vi.fn();
+    render(
+      <ServerActionModal
+        isOpen={true}
+        onClose={mockOnClose}
+        onCreateServer={mockOnCreateServer}
+        onJoinServer={mockOnJoinServer}
+        onExploreAirspace={mockExplore}
+      />
+    );
+    fireEvent.click(screen.getByText('Explore Airspace'));
+    expect(mockOnClose).toHaveBeenCalled();
+    expect(mockExplore).toHaveBeenCalledTimes(1);
+  });
 });

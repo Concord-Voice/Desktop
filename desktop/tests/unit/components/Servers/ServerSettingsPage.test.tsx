@@ -717,3 +717,54 @@ describe('ServerSettingsPage members: refused role toggles', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
+
+describe('ServerSettingsPage — Airspace tab & content-filter 400 routing (#442)', () => {
+  beforeEach(() => {
+    mockApiFetch.mockReset();
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': MANAGE_SERVER },
+    });
+    useServerStore.setState({
+      servers: [
+        {
+          id: 'server-1',
+          name: 'Flight Deck',
+          owner_id: 'user-1',
+          allow_embedded_content: false,
+          role: 'owner',
+          created_at: '2026-12-18T00:00:00Z',
+          updated_at: '2026-12-18T00:00:00Z',
+        },
+      ],
+    });
+  });
+
+  it('shows the Airspace nav item for MANAGE_SERVER and routes directory_listing_disallowed to the name input', async () => {
+    mockApiFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/api/v1/servers/server-1') && init?.method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            error: 'Server name is not allowed for Airspace listing.',
+            code: 'directory_listing_disallowed',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ invites: [], roles: [], members: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(<ServerSettingsPage serverId="server-1" />);
+    expect(screen.getByRole('button', { name: /Airspace/i })).toBeInTheDocument();
+
+    const nameInput = screen.getByLabelText(/Server Name/i);
+    fireEvent.change(nameInput, { target: { value: 'Blocked Name' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    expect(
+      await screen.findByText('Server name is not allowed for Airspace listing.')
+    ).toBeInTheDocument();
+  });
+});

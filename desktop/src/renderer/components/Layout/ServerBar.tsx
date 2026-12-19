@@ -4,7 +4,7 @@ import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
 import { createPortal } from 'react-dom';
 import ServerHoverTooltip from './ServerHoverTooltip';
 import { useNavigate, useLocation } from 'react-router';
-import { MessageSquare, Plus, ChevronLeft, ChevronRight } from 'lucide-react';
+import { MessageSquare, Plus, ChevronLeft, ChevronRight, Compass } from 'lucide-react';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import {
@@ -22,7 +22,7 @@ import './ServerBar.css';
 
 interface ServerBarProps {
   onOpenActionModal: () => void;
-  onContextMenu: (server: ServerWithRole, position: { x: number; y: number }) => void;
+  onContextMenu?: (server: ServerWithRole, position: { x: number; y: number }) => void;
 }
 
 // Dock magnification constants
@@ -103,6 +103,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
   } | null>(null);
   const pmBtnRef = useRef<HTMLButtonElement>(null);
   const activeServerBtnRef = useRef<HTMLButtonElement>(null);
+  const airspaceBtnRef = useRef<HTMLButtonElement>(null);
 
   // Size calculations:
   // maxIconSize = the biggest an icon can get (fills the bar height minus padding)
@@ -206,7 +207,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
   const handleContextMenu = (e: React.MouseEvent, server: ServerWithRole) => {
     e.preventDefault();
     e.stopPropagation();
-    onContextMenu(server, { x: e.clientX, y: e.clientY });
+    onContextMenu?.(server, { x: e.clientX, y: e.clientY });
   };
 
   // Drag and drop
@@ -436,7 +437,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
         {activeServer ? (
           <button
             ref={activeServerBtnRef}
-            className={`server-bar-active-icon${location.pathname === '/app/dms' ? ' inactive' : ''}`}
+            className={`server-bar-active-icon${location.pathname !== '/app' ? ' inactive' : ''}`}
             onClick={handleActiveServerClick}
             onMouseEnter={() => {
               showStickyTooltip(activeServer.name, activeServerBtnRef);
@@ -660,6 +661,20 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
       />
 
       <div className="server-bar-sticky">
+        <button
+          ref={airspaceBtnRef}
+          className={`server-bar-explore${location.pathname === '/app/airspace' ? ' active' : ''}`}
+          onClick={() => navigate('/app/airspace')}
+          aria-label="Explore Airspace"
+          onMouseEnter={() => {
+            showStickyTooltip('Explore Airspace', airspaceBtnRef);
+          }}
+          onMouseLeave={hideStickyTooltip}
+          style={{ width: stickyIconSize, height: stickyIconSize }}
+        >
+          <Compass size={Math.round(stickyIconSize * 0.45)} />
+        </button>
+
         <button
           ref={addBtnRef}
           className="server-bar-add"
