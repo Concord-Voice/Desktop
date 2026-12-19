@@ -619,7 +619,7 @@ if and to the extent that:
 
 - your self-hosted server connects to Concord Voice's hosted
   infrastructure (including but not limited to the Concord Voice
-  network, Public Directory, or authentication services); or
+  network, Airspace public directory, or authentication services); or
 - you separately interact with the Hosted Service (for example, by
   creating an account at concordvoice.chat).
 
