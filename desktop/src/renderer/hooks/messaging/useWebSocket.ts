@@ -240,9 +240,10 @@ export function useWebSocket() {
   // resolve members through, so the channel branch below returned before it
   // posted anything and a DM revocation never got its successor — every
   // participant then held only the revoked epoch (prod, 2026-09-17). The
-  // successor batch must wrap for EVERY participant, so a participant whose
-  // public key cannot be fetched ends the attempt: the server refuses a
-  // partial batch, and a partial claim that succeeded would strand the rest.
+  // successor batch must wrap for every participant that HAS a public key
+  // (spec D10): one the server confirms is keyless (never enrolled, or erased)
+  // is omitted, but a failed lookup ends the attempt, because the server
+  // refuses a batch that omits a keyed participant and the next cue retries.
   const performDMKeyRotation = useCallback(
     async (
       conversation: DMConversation,
@@ -251,14 +252,17 @@ export function useWebSocket() {
     ) => {
       // Distinct ids: a repeated id would let one fetch supply the key and
       // another the version.
-      const { keys, versions, missing } = await fetchParticipantPublicKeys([
+      const { keys, versions, missing, absent } = await fetchParticipantPublicKeys([
         ...new Set(conversation.participants.map((p) => p.userId)),
       ]);
       operationGuard.assertCurrent();
-      if (missing.length > 0 || keys.size === 0) {
+      // ponytail: an older server still counts keyless participants and answers
+      // 400; that fails closed and the next cue retries, so no capability probe.
+      if (missing.length > absent.length || keys.size === 0) {
         console.debug('[E2EE] DM key rotation skipped: participant key unavailable', {
           conversationId: conversation.id,
           missing: missing.length,
+          keyless: absent.length,
         });
         return;
       }
