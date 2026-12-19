@@ -15,6 +15,7 @@ interface CustomSelectProps {
   className?: string;
   placeholder?: string;
   id?: string;
+  ariaLabel?: string;
 }
 
 const CustomSelect: React.FC<CustomSelectProps> = ({
@@ -25,10 +26,12 @@ const CustomSelect: React.FC<CustomSelectProps> = ({
   className = '',
   placeholder,
   id,
+  ariaLabel,
 }) => {
   return (
     <select
       id={id}
+      aria-label={ariaLabel}
       className={`custom-select ${className}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}

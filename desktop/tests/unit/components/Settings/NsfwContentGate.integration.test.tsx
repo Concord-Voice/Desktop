@@ -15,10 +15,10 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({ e2eeService: mockE2EE }
 import NsfwContentGate from '@/renderer/components/Settings/NsfwContentGate';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
-import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
+import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 
 const FUTURE_COPY =
-  'This saves your preference for future NSFW-marked channels. NSFW-marked channels are not available yet.';
+  'When enabled, you can enter NSFW-marked channels and filter for NSFW servers in Airspace. You can turn this off at any time.';
 
 // 'error' (stricter than 'bypass') fails the test on any request the handlers don't cover —
 // correct for this single-flow integration test (only GET public-key + PUT claim expected).
@@ -53,6 +53,7 @@ describe('NsfwContentGate (integration via MSW)', () => {
         return new HttpResponse(null, { status: 200 });
       })
     );
+    usePrivacyStore.setState({ loaded: true });
 
     render(<NsfwContentGate />);
     // Wait out the brief "Checking…" status phase before the DOB form is present.
@@ -73,7 +74,7 @@ describe('NsfwContentGate (integration via MSW)', () => {
       'false'
     );
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).not.toBeChecked();
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(false);
     expect(screen.queryByRole('spinbutton', { name: /year/i })).not.toBeInTheDocument();
     // The wire body carries the derived booleans + signed metadata — NO date-of-birth
     // field. Asserting field-shape (not a substring over the random hex nonce) keeps this

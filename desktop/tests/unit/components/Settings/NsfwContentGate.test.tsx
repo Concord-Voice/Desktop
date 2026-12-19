@@ -2,7 +2,7 @@ import { render, screen, fireEvent, waitFor, userEvent } from '../../../test-uti
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type { AgeStatus } from '@/renderer/hooks/ui/useAgeStatus';
-import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
+import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 
 const { mockSubmit, ageStatusRef } = vi.hoisted(() => ({
   mockSubmit: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock('@/renderer/hooks/ui/useAgeStatus', () => ({
 import NsfwContentGate from '@/renderer/components/Settings/NsfwContentGate';
 
 const FUTURE_COPY =
-  'This saves your preference for future NSFW-marked channels. NSFW-marked channels are not available yet.';
+  'When enabled, you can enter NSFW-marked channels and filter for NSFW servers in Airspace. You can turn this off at any time.';
 
 function enterDob(year: string, month: string, day: string) {
   fireEvent.change(screen.getByRole('spinbutton', { name: /year/i }), { target: { value: year } });
@@ -43,6 +43,12 @@ describe('NsfwContentGate', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-06-20T00:00:00Z'));
     resetAllStores();
+    usePrivacyStore.setState({ loaded: true });
+    vi.spyOn(usePrivacyStore.getState(), 'updatePrivacy').mockImplementation(async (patch) => {
+      const next = { ...usePrivacyStore.getState().settings, ...patch };
+      usePrivacyStore.setState({ settings: next, loaded: true });
+      return { ok: true, settings: next };
+    });
     ageStatusRef.current = { state: 'unverified' };
     mockSubmit.mockReset();
   });
@@ -94,7 +100,7 @@ describe('NsfwContentGate', () => {
 
     await userEvent.click(toggle);
 
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(false);
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).not.toBeChecked();
   });
 
@@ -135,11 +141,25 @@ describe('NsfwContentGate', () => {
     await user.click(preference);
 
     expect(preference).toBeChecked();
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(true);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(true);
+  });
+
+  it('keeps the preference disabled while privacy settings are still loading', () => {
+    usePrivacyStore.setState({ loaded: false });
+    ageStatusRef.current = { state: 'verified', validAge: true, nsfwAuth: true };
+    render(<NsfwContentGate />);
+
+    expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('masks stored intent while ineligible and restores it when eligibility returns', () => {
-    useSettingsStore.getState().setAllowNsfwContent(true);
+    usePrivacyStore.setState((s) => ({
+      loaded: true,
+      settings: { ...s.settings, nsfwAccessEnabled: true },
+    }));
     ageStatusRef.current = { state: 'verified', validAge: true, nsfwAuth: true };
     const { rerender } = render(<NsfwContentGate />);
 
@@ -149,13 +169,13 @@ describe('NsfwContentGate', () => {
     rerender(<NsfwContentGate />);
 
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).not.toBeChecked();
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(true);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(true);
 
     ageStatusRef.current = { state: 'verified', validAge: true, nsfwAuth: true };
     rerender(<NsfwContentGate />);
 
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).toBeChecked();
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(true);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(true);
   });
 
   it('disables submit until a valid, non-future, real date is entered', () => {
@@ -210,7 +230,7 @@ describe('NsfwContentGate', () => {
       'false'
     );
     expect(screen.getByRole('switch', { name: 'Allow NSFW content' })).not.toBeChecked();
-    expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
+    expect(usePrivacyStore.getState().settings.nsfwAccessEnabled).toBe(false);
     expect(screen.queryByRole('spinbutton', { name: /year/i })).not.toBeInTheDocument();
   });
 

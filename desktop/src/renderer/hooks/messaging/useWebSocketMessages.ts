@@ -2316,6 +2316,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useChannelStore.getState().updateChannel(data.channel_id, {
         name: data.name,
         type: data.type as 'text' | 'voice' | 'bulletin' | undefined,
+        ...(data.is_nsfw !== undefined ? { is_nsfw: data.is_nsfw } : {}),
         emoji: data.emoji ?? undefined,
         group_id: data.group_id ?? null,
       });

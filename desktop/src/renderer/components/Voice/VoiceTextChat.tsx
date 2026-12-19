@@ -7,6 +7,9 @@ import DeleteRefusalModal from '../Chat/DeleteRefusalModal';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useDMStore } from '../../stores/chat/dmStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
+import { useCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
+import NsfwChannelGate from '../Channels/NsfwChannelGate';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useTTSSettingsStore } from '../../stores/audio/ttsSettingsStore';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
@@ -28,6 +31,12 @@ const VoiceTextChat: React.FC = () => {
   // DM-vs-server target resolution + subscription wiring lives in the hook
   // (#1873) so this component stays within the S3776 cognitive-complexity bound.
   const { isDMCall, targetId, targetName, fetchType, ctx } = useVoiceTextChatTarget();
+  const nsfw = useCanAccessNsfw();
+  const targetChannel = useChannelStore((s) =>
+    targetId && !isDMCall ? s.channels.find((c) => c.id === targetId) : undefined
+  );
+  const isNsfwGated = !isDMCall && targetChannel?.is_nsfw === true && !nsfw.canAccess;
+  const effectiveTargetId = isNsfwGated ? null : targetId;
 
   const {
     sendMessage,
@@ -110,7 +119,7 @@ const VoiceTextChat: React.FC = () => {
   }, [isDMCall, targetId, readPath]);
 
   const { messages, isLoading, hasMore, error, handleLoadMore, loadUntil, isHistoryReady } =
-    useMessageFetch(targetId, {
+    useMessageFetch(effectiveTargetId, {
       type: fetchType,
       onFetchComplete: handleFetchComplete,
     });
@@ -202,74 +211,80 @@ const VoiceTextChat: React.FC = () => {
         </button>
       </div>
 
-      {error && <div className="voice-text-chat__error">{error}</div>}
-
-      <div className="voice-text-chat__messages">
-        <MessageList
-          surfaceId={surfaceId}
-          ref={messageListRef}
-          key={targetId}
-          messages={messages}
-          currentUserId={currentUserId}
-          persistenceKey={targetId}
-          chatContext={chatContext}
-          channelName={targetName}
-          isLoading={isLoading}
-          hasMore={hasMore}
-          isHistoryReady={isHistoryReady}
-          hasInitialHistoryError={error !== null}
-          onLoadMore={handleLoadMore}
-          onEditMessage={editMessage}
-          onDeleteMessage={deleteMessage}
-          onReply={handleReply}
-          onScrollToMessage={handleScrollToMessage}
-          onPinToggle={handlePinToggle}
-          canPin={canPin}
-          onLatestSeen={handleLatestSeen}
-          onLatestLeft={flushSeen}
-        />
-      </div>
-
-      <JumpNotice text={notice} />
-
-      {isSpeaking && (
-        <div className="voice-text-chat__tts-indicator">
-          <Volume2 size={12} />
-          <span>Speaking...</span>
-        </div>
-      )}
-
-      {isDMCall && dmPrivacyLevel === 0 ? (
-        // Preserve the DM privacy-disabled behavior from DMChatArea (#1873):
-        // when the local user has globally disabled DMs, the voice text panel
-        // shows the same notice instead of a composer. Server voice is unaffected.
-        <div className="dm-disabled-notice">
-          All DMs have been disabled. Change your privacy settings to restore DMs.
-        </div>
+      {isNsfwGated && nsfw.reason !== 'allowed' ? (
+        <NsfwChannelGate reason={nsfw.reason} channelName={targetName} />
       ) : (
-        <div className="voice-text-chat__input">
-          <MessageInput
-            onSendMessage={handleSendMessage}
-            onTyping={sendTyping}
-            channelId={isDMCall ? undefined : targetId}
-            conversationId={isDMCall ? targetId : undefined}
-            channelName={targetName}
-            disabled={!currentUserId}
-            placeholder={`Message ${targetName} text chat...`}
-            replyingTo={replyingTo}
-            onCancelReply={cancelReply}
-            onEditLastMessage={editLastMessage}
-          />
-        </div>
-      )}
+        <>
+          {error && <div className="voice-text-chat__error">{error}</div>}
 
-      <DeleteRefusalModal
-        surfaceId={surfaceId}
-        refusal={deleteRefusal}
-        onConfirm={confirmDelete}
-        onDismiss={dismissDeleteRefusal}
-        purpose={ctx.type === 'dm' ? 'dm.message_delete' : 'messages.delete'}
-      />
+          <div className="voice-text-chat__messages">
+            <MessageList
+              surfaceId={surfaceId}
+              ref={messageListRef}
+              key={targetId}
+              messages={messages}
+              currentUserId={currentUserId}
+              persistenceKey={targetId}
+              chatContext={chatContext}
+              channelName={targetName}
+              isLoading={isLoading}
+              hasMore={hasMore}
+              isHistoryReady={isHistoryReady}
+              hasInitialHistoryError={error !== null}
+              onLoadMore={handleLoadMore}
+              onEditMessage={editMessage}
+              onDeleteMessage={deleteMessage}
+              onReply={handleReply}
+              onScrollToMessage={handleScrollToMessage}
+              onPinToggle={handlePinToggle}
+              canPin={canPin}
+              onLatestSeen={handleLatestSeen}
+              onLatestLeft={flushSeen}
+            />
+          </div>
+
+          <JumpNotice text={notice} />
+
+          {isSpeaking && (
+            <div className="voice-text-chat__tts-indicator">
+              <Volume2 size={12} />
+              <span>Speaking...</span>
+            </div>
+          )}
+
+          {isDMCall && dmPrivacyLevel === 0 ? (
+            // Preserve the DM privacy-disabled behavior from DMChatArea (#1873):
+            // when the local user has globally disabled DMs, the voice text panel
+            // shows the same notice instead of a composer. Server voice is unaffected.
+            <div className="dm-disabled-notice">
+              All DMs have been disabled. Change your privacy settings to restore DMs.
+            </div>
+          ) : (
+            <div className="voice-text-chat__input">
+              <MessageInput
+                onSendMessage={handleSendMessage}
+                onTyping={sendTyping}
+                channelId={isDMCall ? undefined : targetId}
+                conversationId={isDMCall ? targetId : undefined}
+                channelName={targetName}
+                disabled={!currentUserId}
+                placeholder={`Message ${targetName} text chat...`}
+                replyingTo={replyingTo}
+                onCancelReply={cancelReply}
+                onEditLastMessage={editLastMessage}
+              />
+            </div>
+          )}
+
+          <DeleteRefusalModal
+            surfaceId={surfaceId}
+            refusal={deleteRefusal}
+            onConfirm={confirmDelete}
+            onDismiss={dismissDeleteRefusal}
+            purpose={ctx.type === 'dm' ? 'dm.message_delete' : 'messages.delete'}
+          />
+        </>
+      )}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Compass } from 'lucide-react';
 import {
   useSettingsOverlayStore,
   type ServerSettingsSection,
@@ -15,6 +16,7 @@ import MfaEnforcementSetting from './MfaEnforcementSetting';
 import ServerTagEditor from './ServerTagEditor';
 import VanityInviteEditor from './VanityInviteEditor';
 import ServerBoostSection from './ServerBoostSection';
+import ServerDirectorySection from './ServerDirectorySection';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
@@ -129,6 +131,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     server?.server_tag ?? null
   );
   const [serverTagDirty, setServerTagDirty] = useState(false);
+  const [directoryDirty, setDirectoryDirty] = useState(false);
   const serverTagsUnsupported = useServerTagsUnsupported();
   const maxServerIconBytes = maxServerIconSizeForTier(server?.server_tier);
   const maxServerBannerBytes = maxServerBannerSizeForTier(server?.server_tier);
@@ -158,7 +161,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   // Setting up verification leaves this page, and its unsaved edits with it: ask first. The
   // General edits outlive a switch to Roles or Members, so those sections ask about them too.
-  const pageIsDirty = () => server !== undefined && hasUnsavedChanges(server, form);
+  const pageIsDirty = () =>
+    (server !== undefined && hasUnsavedChanges(server, form)) || directoryDirty;
   const { confirmDiscard, prompt: discardPrompt } = useDiscardPrompt(pageIsDirty);
 
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
@@ -225,6 +229,12 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           />
         </svg>
       ),
+    },
+    {
+      id: 'airspace',
+      label: 'Airspace',
+      permCheck: canManageServer,
+      icon: <Compass size={18} aria-hidden="true" />,
     },
     {
       id: 'roles',
@@ -460,7 +470,21 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         // exactly this body with one, and never re-reads the form.
         setPendingSave({ serverId, body, refusal: result.refusal, context: result.context });
       } else {
-        setErrors({ general: result.message });
+        if (
+          result.code === 'directory_listing_disallowed' ||
+          result.code === 'directory_listing_reserved'
+        ) {
+          if (body.name !== server.name) {
+            setErrors({ name: result.message });
+            document.getElementById(NAME_INPUT_ID)?.focus();
+          } else if (serverTagDirty) {
+            setErrors({ serverTag: result.message });
+          } else {
+            setErrors({ general: result.message });
+          }
+        } else {
+          setErrors({ general: result.message });
+        }
       }
     } catch (error) {
       setErrors({
@@ -755,6 +779,15 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     switch (activeSection) {
       case 'general':
         return renderGeneralSection();
+      case 'airspace':
+        return canManageServer && server ? (
+          <ServerDirectorySection
+            key={server.id}
+            server={server}
+            onDirtyChange={setDirectoryDirty}
+            onSetUpVerification={setUpVerification}
+          />
+        ) : null;
       case 'roles':
         return canManageRoles ? renderRolesSection() : null;
       case 'members':

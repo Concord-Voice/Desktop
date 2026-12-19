@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react'
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { VoiceDisconnectAvatar } from '../Voice/VoiceDisconnectBadge';
 import { useChannelStore } from '../../stores/chat/channelStore';
+import { getCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import {
@@ -626,12 +627,14 @@ const ChannelList: React.FC<ChannelListProps> = ({
   // (handles both manual clicks AND auto-focus from server switch)
   useEffect(() => {
     if (!activeChannelId) return;
+    const activeChannel = channels.find((c) => c.id === activeChannelId);
+    if (activeChannel?.is_nsfw && !getCanAccessNsfw().canAccess) return;
     clearUnread(activeChannelId);
     apiFetch(`/api/v1/channels/${activeChannelId}/read`, { method: 'POST' }).catch(() => {});
 
     // clearUnread reconciles the owning server from complete owned data and
     // newer cross-server counts; the retained generic map can belong elsewhere.
-  }, [activeChannelId, activeServerId, clearUnread]);
+  }, [activeChannelId, activeServerId, channels, clearUnread]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, channel: Channel) => {

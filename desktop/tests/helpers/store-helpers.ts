@@ -44,6 +44,8 @@ import { useSettingsOverlayStore } from '../../src/renderer/stores/ui/settingsOv
 import { useTTSSettingsStore } from '../../src/renderer/stores/audio/ttsSettingsStore';
 import { useVideoSettingsStore } from '../../src/renderer/stores/voice/videoSettingsStore';
 import { useTotpAcceptedStore } from '../../src/renderer/stores/auth/totpAcceptedStore';
+import { useAgeStatusStore } from '../../src/renderer/stores/auth/ageStatusStore';
+import { useAirspaceStore } from '../../src/renderer/stores/directory/airspaceStore';
 
 interface InitialStateStore<State> {
   getInitialState(): State;
@@ -72,6 +74,8 @@ export function resetAllStores(): void {
   useAuthStore.getState().clearAccessToken();
   useAuthStore.getState().setRememberMe(true); // Reset to default
   useAuthStore.getState().setLoginNotice(null); // Not covered by clearAccessToken (by design)
+  useAgeStatusStore.getState().reset();
+  useAirspaceStore.getState().reset();
   useUserStore.getState().clearUser();
   useServerStore.getState().clearServers();
   useChannelStore.getState().clearChannels();

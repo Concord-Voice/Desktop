@@ -13,6 +13,8 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useChannelSubscription } from '../../hooks/messaging/useChannelSubscription';
+import { useCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
+import NsfwChannelGate from '../Channels/NsfwChannelGate';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
 import { isJumpFailure, useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
@@ -53,17 +55,21 @@ const ChatView: React.FC = () => {
   const [showExpirationEditor, setShowExpirationEditor] = useState(false);
   const [purgeTarget, setPurgeTarget] = useState<ChannelPurgeTarget | null>(null);
 
+  // Active channel info & fail-closed NSFW gate (evaluated before fetch/subscribe)
+  const activeChannel = channels.find((c) => c.id === activeChannelId);
+  const nsfw = useCanAccessNsfw();
+  const isNsfwGated = activeChannel?.is_nsfw === true && !nsfw.canAccess;
+  const effectiveChannelId = isNsfwGated ? null : activeChannelId;
+
   // Subscribe to active channel for full message delivery
-  useChannelSubscription(activeChannelId);
+  useChannelSubscription(effectiveChannelId);
 
   // Shared fetch/decrypt/paginate logic
   const { messages, isLoading, hasMore, error, handleLoadMore, loadUntil, isHistoryReady } =
-    useMessageFetch(activeChannelId, {
+    useMessageFetch(effectiveChannelId, {
       type: 'channel',
     });
 
-  // Active channel info
-  const activeChannel = channels.find((c) => c.id === activeChannelId);
   const currentUserId = user?.id || '';
   // #1959: this panel's id ties its rows, its composer and the delete-refusal flow together,
   // so focus and an open edit never cross into another panel showing messages.
@@ -325,6 +331,10 @@ const ChatView: React.FC = () => {
 
   if (!activeChannelId) {
     return null;
+  }
+
+  if (isNsfwGated && nsfw.reason !== 'allowed') {
+    return <NsfwChannelGate reason={nsfw.reason} channelName={activeChannel?.name} />;
   }
 
   return (

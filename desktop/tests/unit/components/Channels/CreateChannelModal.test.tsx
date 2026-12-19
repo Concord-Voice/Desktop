@@ -831,4 +831,40 @@ describe('CreateChannelModal', () => {
       Object.defineProperty(e2eeService, 'isInitialized', { value: original, writable: true });
     });
   });
+
+  describe('NSFW toggle (#442)', () => {
+    it('sends is_nsfw: true in POST /api/v1/channels when enabled', async () => {
+      vi.mocked(e2eeService.createChannelKeys).mockResolvedValue(
+        new Map([['user-1', 'wrapped-key']])
+      );
+      mockedApiFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ members: currentMemberPublicKeys }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            channel: { ...mockChannel, id: 'ch-nsfw', name: 'after-hours', is_nsfw: true },
+          }),
+        } as Response);
+
+      render(<CreateChannelModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
+      fireEvent.change(screen.getByPlaceholderText('general-chat'), {
+        target: { value: 'after-hours' },
+      });
+      fireEvent.click(screen.getByRole('checkbox', { name: /NSFW \(18\+\)/i }));
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('Create Channel', { selector: 'button[type="submit"]' }));
+      });
+
+      const call = mockedApiFetch.mock.calls.find(([url]) =>
+        String(url).includes('/api/v1/channels')
+      );
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.[1]?.body));
+      expect(body.is_nsfw).toBe(true);
+    });
+  });
 });

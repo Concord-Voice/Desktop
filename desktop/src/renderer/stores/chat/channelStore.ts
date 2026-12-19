@@ -18,6 +18,7 @@ import { isSameAuthLifecycle } from '../../services/system/postLoginHydrationLif
 import { useChatStore } from './chatStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { getCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
 
 function invalidateChannelAccessState(channelId: string): void {
   // Fence pending decrypts before purging searchable plaintext so a stale
@@ -107,10 +108,19 @@ function purgeMissingChannelAccessState(knownChannelIds: string[], channels: Cha
 }
 
 function selectActiveChannelId(channels: Channel[], lastChannelId?: string): string | null {
-  if (lastChannelId && channels.some((channel) => channel.id === lastChannelId)) {
-    return lastChannelId;
+  const canAccessNsfw = getCanAccessNsfw().canAccess;
+  if (lastChannelId) {
+    const lastChannel = channels.find((channel) => channel.id === lastChannelId);
+    if (lastChannel && (!lastChannel.is_nsfw || canAccessNsfw)) {
+      return lastChannelId;
+    }
   }
-  return channels.find((channel) => channel.type === 'text')?.id ?? null;
+  const textChannels = channels.filter((channel) => channel.type === 'text');
+  if (!canAccessNsfw) {
+    const safeText = textChannels.find((channel) => !channel.is_nsfw);
+    if (safeText) return safeText.id;
+  }
+  return textChannels[0]?.id ?? null;
 }
 
 function buildFetchedChannelState(

@@ -62,6 +62,8 @@ export interface PrivacySettings {
   // #1241: who may send this user a friend request. The server gate is
   // authoritative; the client gate is presentation only.
   allowFriendRequestsFrom: FriendRequestPrivacyMode;
+  // #442: server-synced opt-in for NSFW channels and Airspace NSFW listings.
+  nsfwAccessEnabled: boolean;
 }
 
 /**
@@ -85,6 +87,7 @@ const PRIVACY_WIRE_FIELDS: Record<keyof PrivacySettings, string> = {
   sharePersonalizationWithGifProvider: 'share_personalization_with_gif_provider',
   requireAuthBeforePurge: 'require_auth_before_purge',
   allowFriendRequestsFrom: 'allow_friend_requests_from',
+  nsfwAccessEnabled: 'nsfw_access_enabled',
 };
 
 /**
@@ -111,6 +114,7 @@ export const FRIEND_REQUEST_SKEW_MESSAGE = PURGE_AUTH_SKEW_MESSAGE;
 const SKEW_MESSAGES: Partial<Record<keyof PrivacySettings, string>> = {
   requireAuthBeforePurge: PURGE_AUTH_SKEW_MESSAGE,
   allowFriendRequestsFrom: FRIEND_REQUEST_SKEW_MESSAGE,
+  nsfwAccessEnabled: PURGE_AUTH_SKEW_MESSAGE,
 };
 
 /**
@@ -471,6 +475,7 @@ const defaultSettings: PrivacySettings = {
   // #1241: transient pre-fetch placeholder; server-confirmed settings replace it.
   // New accounts default to Mutual Servers in the control plane.
   allowFriendRequestsFrom: 'mutual_servers',
+  nsfwAccessEnabled: false,
 };
 
 interface PrivacyState {
@@ -647,6 +652,7 @@ export const usePrivacyStore = wrapStore(
               // #1241: an absent key is a pre-#1240 server with the older
               // Everyone default. New servers send their actual setting.
               allowFriendRequestsFrom: asFriendRequestMode(p.allow_friend_requests_from),
+              nsfwAccessEnabled: p.nsfw_access_enabled ?? false,
             };
             const protectedFields = PRIVACY_FIELDS.filter(
               (field) => confirmations[field] !== privacyFieldConfirmations[field]
@@ -722,6 +728,7 @@ export const usePrivacyStore = wrapStore(
               // Missing on an older server: retain the fail-closed purge floor.
               requireAuthBeforePurge: p.require_auth_before_purge ?? true,
               allowFriendRequestsFrom: asFriendRequestMode(p.allow_friend_requests_from),
+              nsfwAccessEnabled: p.nsfw_access_enabled ?? false,
             };
             publishPrivacyMutation(mutation, incoming);
           } catch (error) {

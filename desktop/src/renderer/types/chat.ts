@@ -147,6 +147,7 @@ export interface Channel {
   name: string;
   description?: string;
   type: 'text' | 'voice' | 'bulletin';
+  is_nsfw?: boolean;
   emoji?: string; // Optional custom emoji set by admins
   audio_quality_tier?: string | null; // Admin override: voice/standard/high/hifi/studio or null (personal)
   group_id?: string | null; // FK to channel_groups; null = uncategorized

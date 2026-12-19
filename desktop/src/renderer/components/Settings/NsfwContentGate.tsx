@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { submitSignedAgeClaim } from '../../services/system/ageClaim/ageClaimService';
 import { type AgeSignal } from '../../services/system/ageClaim/evaluateAge';
 import { useAgeStatus } from '../../hooks/ui/useAgeStatus';
-import { useSettingsStore } from '../../stores/ui/settingsStore';
+import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
+import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import ToggleSwitch from './ToggleSwitch';
 import './NsfwContentGate.css';
 
@@ -79,12 +80,15 @@ const GATE_COPY: Record<GateOutcome, { status: string; reason?: string }> = {
 
 const NsfwContentGate = () => {
   const status = useAgeStatus();
-  const allowNsfwContent = useSettingsStore((state) => state.allowNsfwContent);
-  const setAllowNsfwContent = useSettingsStore((state) => state.setAllowNsfwContent);
+  const privacyLoaded = usePrivacyStore((state) => state.loaded);
+  const nsfwAccessEnabled = usePrivacyStore((state) => state.settings.nsfwAccessEnabled);
+  const updatePrivacy = usePrivacyStore((state) => state.updatePrivacy);
   const [year, setYear] = useState('');
   const [month, setMonth] = useState('');
   const [day, setDay] = useState('');
   const [phase, setPhase] = useState<Phase>({ kind: 'form' });
+  const [isSavingToggle, setIsSavingToggle] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   // Captured once at mount (state initializer — keeps render pure). Bounds the
   // future-date check + the year input's max; a settings form is short-lived so a
   // mount-time "now" is fine.
@@ -128,8 +132,10 @@ const NsfwContentGate = () => {
       // enforces the disable on — never a second client recompute that could disagree at a
       // birthday boundary across the round-trip (#1625).
       if (result.validAge) {
+        useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
         setPhase({ kind: result.nsfwAuth ? 'unlocked' : 'verifiedLocked' });
       } else {
+        useAgeStatusStore.getState().applyVerifiedClaim(false, false);
         setPhase({ kind: 'disabled' }); // valid_age=false → server disabled the account
       }
       return;
@@ -148,15 +154,25 @@ const NsfwContentGate = () => {
     status.validAge === true &&
     status.nsfwAuth === true;
   const nsfwEligible = locallyAdult || durablyAdult;
-  const checked = nsfwEligible && allowNsfwContent;
+  const checked = nsfwEligible && privacyLoaded && nsfwAccessEnabled;
 
-  // The store setter is unconditional and its value is persisted to disk, so the
-  // eligibility conjunction must be enforced somewhere that actually writes. Guarding
-  // the handler (rather than relying on the removed `disabled` attribute) keeps an
-  // ineligible user from ever setting it.
+  // Guarding the handler (rather than relying on the removed `disabled` attribute)
+  // keeps an ineligible user from ever toggling and syncs to privacyStore.
   const handleToggle = (next: boolean) => {
-    if (!nsfwEligible) return;
-    setAllowNsfwContent(next);
+    if (!nsfwEligible || !privacyLoaded || isSavingToggle) return;
+    setToggleError(null);
+    setIsSavingToggle(true);
+    void updatePrivacy({ nsfwAccessEnabled: next })
+      .catch((err: unknown) => {
+        setToggleError(
+          err instanceof Error
+            ? err.message
+            : "Couldn't update your NSFW content preference. Please try again."
+        );
+      })
+      .finally(() => {
+        setIsSavingToggle(false);
+      });
   };
 
   // NOTE: deliberately NOT clearing a stored `true` when eligibility is lost. Ineligible
@@ -225,14 +241,19 @@ const NsfwContentGate = () => {
           // keyboard/AT user could never reach it to hear the `aria-describedby`
           // explanation of WHY it is unavailable. Enforcement moves to the handler
           // guard below, which is stronger than a DOM attribute anyway.
-          aria-disabled={!nsfwEligible}
+          aria-disabled={!nsfwEligible || !privacyLoaded || isSavingToggle}
           onChange={handleToggle}
         />
       </div>
       <p id="allow-nsfw-content-future" className="settings-section-description">
-        This saves your preference for future NSFW-marked channels. NSFW-marked channels are not
-        available yet.
+        When enabled, you can enter NSFW-marked channels and filter for NSFW servers in Airspace.
+        You can turn this off at any time.
       </p>
+      {toggleError && (
+        <p className="nsfw-gate__error" role="alert">
+          {toggleError}
+        </p>
+      )}
 
       {showDobForm && (
         <>

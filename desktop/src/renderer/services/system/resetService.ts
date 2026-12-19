@@ -31,6 +31,8 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
+import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
+import { useAirspaceStore } from '../../stores/directory/airspaceStore';
 import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
@@ -140,6 +142,8 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useDMStore.getState().clearDMs();
   useFriendStore.getState().clearFriends();
   usePrivacyStore.getState().clearPrivacy();
+  useAgeStatusStore.getState().reset();
+  useAirspaceStore.getState().reset();
   // #1241: module-scope eligibility cache. Surviving logout would serve the
   // previous account's verdicts to the next user on a shared device.
   clearFriendEligibilityCache();

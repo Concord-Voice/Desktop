@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router';
 import AppLayout from '../Layout/AppLayout';
 import ServerBar from '../Layout/ServerBar';
 import FolderBar from '../Layout/FolderBar';
@@ -22,6 +23,7 @@ import { DIRECT_MESSAGES_CONTEXT_AREA } from '../ui/ContextMenuProvider';
 import DMThreadRemovalDialog, { type DMThreadRemovalTarget } from './DMThreadRemovalDialog';
 
 const DirectMessagesView: React.FC = () => {
+  const navigate = useNavigate();
   const activeConversationId = useDMStore((s) => s.activeConversationId);
   const setActiveConversation = useDMStore((s) => s.setActiveConversation);
 
@@ -177,6 +179,7 @@ const DirectMessagesView: React.FC = () => {
         onClose={() => setIsServerActionModalOpen(false)}
         onCreateServer={() => setIsCreateServerModalOpen(true)}
         onJoinServer={() => setIsJoinServerModalOpen(true)}
+        onExploreAirspace={() => navigate('/app/airspace')}
       />
       <CreateServerModal
         isOpen={isCreateServerModalOpen}

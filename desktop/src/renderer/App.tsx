@@ -5,6 +5,7 @@ import AuthFlow from './components/Auth/AuthFlow';
 import { isE2EEUnlockPending } from './utils/auth/authAdmissionGate';
 import MainView from './components/MainView/MainView';
 import DirectMessagesView from './components/DirectMessages/DirectMessagesView';
+import AirspacePage from './components/Airspace/AirspacePage';
 import ContextMenuProvider from './components/ui/ContextMenuProvider';
 import ConnectionLostOverlay from './components/ui/ConnectionLostOverlay';
 import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
@@ -43,6 +44,7 @@ import { e2eeService } from './services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
 import { hydratePostLogin } from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
+import { useAgeStatusStore } from './stores/auth/ageStatusStore';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
 // in sync. Importing it here (rather than duplicating the subscription in
@@ -275,6 +277,7 @@ function AuthenticatedLayout() {
   useEffect(() => {
     if (!accessToken) return;
     usePrivacyStore.getState().fetchPrivacy();
+    void useAgeStatusStore.getState().fetchAgeStatus();
   }, [accessToken]);
 
   // Pre-cache codec capabilities, GPU info, and detect system HDR. Each read settles on
@@ -748,6 +751,7 @@ function App() {
               <Route element={<AuthenticatedLayout />}>
                 <Route path="/app" element={<MainView />} />
                 <Route path="/app/dms" element={<DirectMessagesView />} />
+                <Route path="/app/airspace" element={<AirspacePage />} />
               </Route>
               {/* PiP windows — separate Electron BrowserWindows, state synced via BroadcastChannel */}
               <Route

@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router';
 import ServerActionModal from '../Servers/ServerActionModal';
 import CreateServerModal from '../Servers/CreateServerModal';
 import JoinServerModal from '../Servers/JoinServerModal';
@@ -57,6 +58,7 @@ export interface MainViewModalsProps {
 }
 
 const MainViewModals = (props: MainViewModalsProps) => {
+  const navigate = useNavigate();
   // A ManageOwn-only actor keeps the entry point; the server self-scopes their
   // purge to their own messages, so only the copy narrows (spec §4.2). Channel
   // scope prefers per-channel effective permissions and falls back to the
@@ -79,6 +81,7 @@ const MainViewModals = (props: MainViewModalsProps) => {
         onClose={() => props.setIsServerActionModalOpen(false)}
         onCreateServer={() => props.setIsCreateServerModalOpen(true)}
         onJoinServer={() => props.setIsJoinServerModalOpen(true)}
+        onExploreAirspace={() => navigate('/app/airspace')}
       />
 
       <CreateServerModal
