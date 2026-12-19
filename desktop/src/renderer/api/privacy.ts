@@ -64,6 +64,8 @@ export async function getProtectedOwnedServers(
 
 export type AccountErasureResult =
   | { kind: 'erased' }
+  // Accepted: the account is disabled and a server job finishes the erasure.
+  | { kind: 'erasure_in_progress' }
   | { kind: 'email_confirmation_required'; requestId: string; expiresIn: number };
 
 export type PrivacyApiErrorCode =
@@ -114,8 +116,17 @@ export async function eraseAccount(
     context
   );
   if (response.status === 204) return { kind: 'erased' };
+  // Read the body once: a second json() on a consumed body rejects, which
+  // turned every unmatched 202 into an 'unknown' error.
+  const body: unknown = await response.json().catch(() => null);
   if (response.status === 202) {
-    const body: unknown = await response.json().catch(() => null);
+    if (
+      typeof body === 'object' &&
+      body !== null &&
+      (body as { status?: unknown }).status === 'erasure_in_progress'
+    ) {
+      return { kind: 'erasure_in_progress' };
+    }
     if (
       typeof body === 'object' &&
       body !== null &&
@@ -130,7 +141,6 @@ export async function eraseAccount(
       };
     }
   }
-  const body: unknown = await response.json().catch(() => null);
   const record = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
   const errorCode = typeof record.error_code === 'string' ? record.error_code : 'unknown';
   const code: PrivacyApiErrorCode =
