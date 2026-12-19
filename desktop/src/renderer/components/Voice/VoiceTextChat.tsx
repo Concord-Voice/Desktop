@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState, type ComponentProps } from 'react';
 import { MessageSquare, Volume2, PanelBottom, PanelRight } from 'lucide-react';
 import MessageList, { type MessageListHandle } from '../Chat/MessageList';
 import MessageInput from '../Chat/MessageInput';
@@ -19,6 +19,89 @@ import { useChatController } from '../../hooks/messaging/useChatController';
 import { useVoiceTextChatTarget } from '../../hooks/voice/useVoiceTextChatTarget';
 import type { AttachmentSummary } from '../../types/chat';
 import './VoiceTextChat.css';
+
+interface VoiceTextChatHeaderProps {
+  targetName: string;
+  layout: 'horizontal' | 'vertical';
+  onToggleLayout: () => void;
+}
+
+const VoiceTextChatHeader: React.FC<VoiceTextChatHeaderProps> = ({
+  targetName,
+  layout,
+  onToggleLayout,
+}) => {
+  const isHorizontal = layout === 'horizontal';
+  return (
+    <div className="voice-text-chat__header">
+      <MessageSquare size={14} />
+      <span className="voice-text-chat__title">{targetName} Text Chat</span>
+      <button
+        type="button"
+        className="voice-text-chat__layout-toggle"
+        onClick={onToggleLayout}
+        title={isHorizontal ? 'Switch to side layout' : 'Switch to bottom layout'}
+      >
+        {isHorizontal ? <PanelRight size={14} /> : <PanelBottom size={14} />}
+      </button>
+    </div>
+  );
+};
+
+type MessageInputProps = ComponentProps<typeof MessageInput>;
+
+interface VoiceTextChatComposerProps {
+  isDMCall: boolean;
+  dmPrivacyLevel: number;
+  targetId: string;
+  targetName: string;
+  currentUserId: string;
+  replyingTo: MessageInputProps['replyingTo'];
+  onSendMessage: MessageInputProps['onSendMessage'];
+  onTyping: MessageInputProps['onTyping'];
+  onCancelReply: () => void;
+  onEditLastMessage: () => void;
+}
+
+const VoiceTextChatComposer: React.FC<VoiceTextChatComposerProps> = ({
+  isDMCall,
+  dmPrivacyLevel,
+  targetId,
+  targetName,
+  currentUserId,
+  replyingTo,
+  onSendMessage,
+  onTyping,
+  onCancelReply,
+  onEditLastMessage,
+}) => {
+  if (isDMCall && dmPrivacyLevel === 0) {
+    // Preserve the DM privacy-disabled behavior from DMChatArea (#1873):
+    // when the local user has globally disabled DMs, the voice text panel
+    // shows the same notice instead of a composer. Server voice is unaffected.
+    return (
+      <div className="dm-disabled-notice">
+        All DMs have been disabled. Change your privacy settings to restore DMs.
+      </div>
+    );
+  }
+  return (
+    <div className="voice-text-chat__input">
+      <MessageInput
+        onSendMessage={onSendMessage}
+        onTyping={onTyping}
+        channelId={isDMCall ? undefined : targetId}
+        conversationId={isDMCall ? targetId : undefined}
+        channelName={targetName}
+        disabled={!currentUserId}
+        placeholder={`Message ${targetName} text chat...`}
+        replyingTo={replyingTo}
+        onCancelReply={onCancelReply}
+        onEditLastMessage={onEditLastMessage}
+      />
+    </div>
+  );
+};
 
 const VoiceTextChat: React.FC = () => {
   const voiceTextChatLayout = useVoiceStore((s) => s.voiceTextChatLayout);
@@ -182,31 +265,18 @@ const VoiceTextChat: React.FC = () => {
     );
   }
 
+  const nsfwGateReason = isNsfwGated && nsfwReason !== 'allowed' ? nsfwReason : null;
+
   return (
     <div className="voice-text-chat" data-chat-surface={surfaceId}>
-      <div className="voice-text-chat__header">
-        <MessageSquare size={14} />
-        <span className="voice-text-chat__title">{targetName} Text Chat</span>
-        <button
-          type="button"
-          className="voice-text-chat__layout-toggle"
-          onClick={toggleVoiceTextChatLayout}
-          title={
-            voiceTextChatLayout === 'horizontal'
-              ? 'Switch to side layout'
-              : 'Switch to bottom layout'
-          }
-        >
-          {voiceTextChatLayout === 'horizontal' ? (
-            <PanelRight size={14} />
-          ) : (
-            <PanelBottom size={14} />
-          )}
-        </button>
-      </div>
+      <VoiceTextChatHeader
+        targetName={targetName}
+        layout={voiceTextChatLayout}
+        onToggleLayout={toggleVoiceTextChatLayout}
+      />
 
-      {isNsfwGated && nsfwReason !== 'allowed' ? (
-        <NsfwChannelGate reason={nsfwReason} channelName={targetName} />
+      {nsfwGateReason ? (
+        <NsfwChannelGate reason={nsfwGateReason} channelName={targetName} />
       ) : (
         <>
           {error && <div className="voice-text-chat__error">{error}</div>}
@@ -246,29 +316,18 @@ const VoiceTextChat: React.FC = () => {
             </div>
           )}
 
-          {isDMCall && dmPrivacyLevel === 0 ? (
-            // Preserve the DM privacy-disabled behavior from DMChatArea (#1873):
-            // when the local user has globally disabled DMs, the voice text panel
-            // shows the same notice instead of a composer. Server voice is unaffected.
-            <div className="dm-disabled-notice">
-              All DMs have been disabled. Change your privacy settings to restore DMs.
-            </div>
-          ) : (
-            <div className="voice-text-chat__input">
-              <MessageInput
-                onSendMessage={handleSendMessage}
-                onTyping={sendTyping}
-                channelId={isDMCall ? undefined : targetId}
-                conversationId={isDMCall ? targetId : undefined}
-                channelName={targetName}
-                disabled={!currentUserId}
-                placeholder={`Message ${targetName} text chat...`}
-                replyingTo={replyingTo}
-                onCancelReply={cancelReply}
-                onEditLastMessage={editLastMessage}
-              />
-            </div>
-          )}
+          <VoiceTextChatComposer
+            isDMCall={isDMCall}
+            dmPrivacyLevel={dmPrivacyLevel}
+            targetId={targetId}
+            targetName={targetName}
+            currentUserId={currentUserId}
+            replyingTo={replyingTo}
+            onSendMessage={handleSendMessage}
+            onTyping={sendTyping}
+            onCancelReply={cancelReply}
+            onEditLastMessage={editLastMessage}
+          />
 
           <DeleteRefusalModal
             surfaceId={surfaceId}
