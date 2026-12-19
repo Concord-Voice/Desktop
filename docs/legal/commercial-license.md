@@ -72,7 +72,7 @@ compliance requirements without trusting a third party with your data.
 - Self-hosted deployment on your infrastructure
 - End-to-end encrypted voice, video, and messaging
 - Full source code access for security audit
-- Optional Concord Public Directory listing
+- Optional Concord Airspace public directory listing
 - Dedicated support and onboarding directly from Concord Voice
 - **Coming Soon:** LDAP/SAML SSO integration
 - **Coming Soon:** Audit logging and compliance tooling
@@ -141,7 +141,7 @@ ours.
   - **L1 (your team):** customer-facing first-line support
   - **L2/L3 (Concord Voice):** escalated technical support and
     engineering escalation
-- **Optional Public Directory listing** per deployed server
+- **Optional Airspace public directory listing** per deployed server
 - Dedicated partner onboarding
 - **Coming Soon:** LDAP/SAML SSO integration
 - **Coming Soon:** Audit logging and compliance tooling
@@ -175,23 +175,24 @@ without an executed Livery agreement is not permitted under Section 6
 of the CVSL (Branding, Trademarks, and Attribution) and is a material
 breach of the License.
 
-### Concord Public Directory
+### Concord Airspace (Public Directory)
 
-The Concord Public Directory is an optional discovery service operated
-by Concord Voice that allows self-hosted servers to be listed publicly
-for community discovery. Per-server listing is optional and configurable
-by the server operator.
+Concord Airspace is an optional, non-curated public directory operated
+by Concord Voice that allows hosted and self-hosted servers to list
+publicly at no additional charge for community discovery. Per-server
+listing is optional and configurable by the server operator; listing in
+Airspace does not imply endorsement by Concord Voice.
 
-- For **Enterprise** deployments: Public Directory listing is available
-  at the server-operator's option, useful for community-facing
+- For **Enterprise** deployments: Airspace public directory listing is
+  available at the server-operator's option, useful for community-facing
   deployments and public service offerings.
-- For **MSP & OEM** partners: Public Directory listing is configurable
-  per-server in the partner's fleet, allowing customer-facing
-  deployments to be discoverable while internal or sensitive
-  deployments remain private.
+- For **MSP & OEM** partners: Airspace public directory listing is
+  configurable per-server in the partner's fleet, allowing
+  customer-facing deployments to be discoverable while internal or
+  sensitive deployments remain private.
 
-Use of the Public Directory is governed by the [Terms of Service](terms-of-service.md);
-Public Directory access from non-Official Clients is subject to
+Use of the Airspace public directory is governed by the [Terms of Service](terms-of-service.md);
+Airspace public directory access from non-Official Clients is subject to
 Section 4 (Permitted Clients) of the TOS.
 
 ## Program Comparison
@@ -206,7 +207,7 @@ Section 4 (Permitted Clients) of the TOS.
 | Wholesale pricing | — | ✓ 30–40% off retail |
 | Resale rights | — | ✓ Included in OEM agreement |
 | White-label branding (Livery) | — | ✓ Add-on |
-| Concord Public Directory listing | ✓ Optional | ✓ Per-server, optional |
+| Airspace public directory listing | ✓ Optional | ✓ Per-server, optional |
 | SSO integration (LDAP/SAML) | ✓ Coming Soon | ✓ Coming Soon |
 | Audit logging & compliance | ✓ Coming Soon | ✓ Coming Soon |
 | Dedicated onboarding | ✓ | ✓ |
