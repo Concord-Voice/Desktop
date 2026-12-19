@@ -1790,6 +1790,16 @@ export const SubscriptionSeatUpdatedSchema = z.object({
   }),
 });
 
+export const SubscriptionBoostSlotUpdatedSchema = z.object({
+  type: z.literal('subscription_boost_slot_updated'),
+  data: z.object({
+    slot_id: z.string(),
+    tier: z.enum(['mach1', 'mach2', 'mach3']),
+    assigned_server_id: z.string().optional(),
+    cooldown_until: z.string().optional(),
+  }),
+});
+
 // ──────────── System + envelope (5 events) — Task A11 ─────────────────
 
 /**
@@ -2250,9 +2260,10 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   // Entitlements (1)
   EntitlementsChangedSchema,
 
-  // Wing seats (#2033 PR-5) (2)
+  // Wing seats (#2033 PR-5) + Boost slots (3)
   SubscriptionSeatInviteSchema,
   SubscriptionSeatUpdatedSchema,
+  SubscriptionBoostSlotUpdatedSchema,
 
   // Message purge (#1352) (3)
   ChannelPurgedSchema,
@@ -2268,7 +2279,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 88 schemas (84 subscriber + 4 envelope-only;
+// TOTAL: 89 schemas (85 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
@@ -2403,6 +2414,9 @@ export type PresenceOverridesUpdatedPayload = z.infer<
 export type EntitlementsChangedPayload = z.infer<typeof EntitlementsChangedSchema>['data'];
 export type SubscriptionSeatInvitePayload = z.infer<typeof SubscriptionSeatInviteSchema>['data'];
 export type SubscriptionSeatUpdatedPayload = z.infer<typeof SubscriptionSeatUpdatedSchema>['data'];
+export type SubscriptionBoostSlotUpdatedPayload = z.infer<
+  typeof SubscriptionBoostSlotUpdatedSchema
+>['data'];
 
 // Message purge (#1352)
 export type ChannelPurgedPayload = z.infer<typeof ChannelPurgedSchema>['data'];

@@ -2620,6 +2620,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubSeatUpdated = wsService.on('subscription_seat_updated', () => {
       void useBillingStore.getState().fetchMe();
     });
+    const unsubBoostSlotUpdated = wsService.on('subscription_boost_slot_updated', () => {
+      void useBillingStore.getState().fetchMe();
+    });
 
     // A purge event can be lost if the server exits before its in-memory
     // delivery retry completes. On an interruption, discard every locally
@@ -3418,6 +3421,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubEntitlements();
       unsubSeatInvite();
       unsubSeatUpdated();
+      unsubBoostSlotUpdated();
       unsubEntitlementsResync();
       unsubPresenceSnapshot();
       unsubPresence();

@@ -12,6 +12,7 @@ import {
 import type { SubscriptionInfo } from '../../../hooks/ui/useSubscription';
 import { useSubscriptionStore } from '../../../stores/auth/subscriptionStore';
 import {
+  PLAN_IDS,
   findPlanPrice,
   useBillingStore,
   type PlanChangeQuote,
@@ -22,6 +23,7 @@ import {
 } from '../../../stores/auth/billingStore';
 import { isBillingLauncherAvailable } from '../../../services/system/billingLauncher';
 import ConfirmActionModal from '../../ui/ConfirmActionModal';
+import BoostSlotPanel from './BoostSlotPanel';
 import WingSeatPanel, { useFriendName } from './WingSeatPanel';
 import {
   BILLING_COPY,
@@ -373,6 +375,9 @@ const PlanChangeForm: React.FC<PlanChangeFormProps> = ({
   const opening = useBillingStore((s) => s.opening);
   const changePlan = useBillingStore((s) => s.changePlan);
   const sameSelection = nextPlan === currentPlan && nextInterval === currentInterval;
+  const availablePlanIds = PLAN_IDS.filter((id) => plans?.plans.some((p) => p.plan === id));
+  const selectablePlanIds: readonly PlanId[] =
+    availablePlanIds.length > 0 ? availablePlanIds : ['supersonic', 'wing'];
   const targetPrice = findPlanPrice(plans, nextPlan, nextInterval);
   const selectedQuote = quoteForSelection(preview, stripe, nextPlan, nextInterval);
   return (
@@ -381,8 +386,11 @@ const PlanChangeForm: React.FC<PlanChangeFormProps> = ({
       <label>
         <span>Plan</span>
         <select value={nextPlan} onChange={(e) => onChoose(e.target.value as PlanId, nextInterval)}>
-          <option value="supersonic">Supersonic</option>
-          <option value="wing">Wing</option>
+          {selectablePlanIds.map((id) => (
+            <option key={id} value={id}>
+              {planDisplayName(id) ?? id}
+            </option>
+          ))}
         </select>
       </label>
       <label>
@@ -917,6 +925,7 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
 
   const pastDue = !pending && info.stripe?.status === 'past_due' && !info.error;
   const showSeatWell = !pending && info.stripe && info.seat?.role === 'payer';
+  const showBoostWell = !pending && info.stripe && info.boostSlot !== undefined;
 
   return (
     <div
@@ -928,6 +937,9 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
       {renderBody()}
       {showSeatWell && info.seat && info.billing === 'available' && (
         <WingSeatPanel seat={info.seat} />
+      )}
+      {showBoostWell && info.boostSlot && info.billing === 'available' && (
+        <BoostSlotPanel slot={info.boostSlot} />
       )}
       {/* Always mounted, so the change from Confirming to Active is announced. */}
       <output className={pending ? 'subscription-plan-live' : 'subscription-sr-only'}>

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiFetch, safeJson } from '../../../services/system/apiClient';
 import { useSubscriptionStore } from '../../../stores/auth/subscriptionStore';
 import { easterEggMessage, type RedeemResult } from './redeemEasterEgg';
+import { planDisplayName } from './subscriptionCopy';
 
 // The universal redeem form (#1304 / #1303 engine). Labelled input → POST
 // /api/v1/redeem {code}. On 200 it shows the server-returned `description` (what
@@ -60,8 +61,7 @@ function creditQuote(body: CreditConfirmationBody | null): CreditQuote | null {
   };
 }
 
-const PLAN_NAMES: Record<string, string> = { supersonic: 'Supersonic', wing: 'Wing' };
-const planName = (plan: string) => PLAN_NAMES[plan] ?? plan;
+const planName = (plan: string) => planDisplayName(plan) ?? plan;
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 /** Parse a JSON body, or null when it is missing or unparseable. */

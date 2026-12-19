@@ -26,9 +26,22 @@ import { useSubscriptionStore } from './subscriptionStore';
 
 const LIVE_STATUSES = ['active', 'trialing', 'past_due'] as const;
 
+export const PLAN_IDS = [
+  'supersonic',
+  'wing',
+  'hypersonic_mach1',
+  'hypersonic_mach2',
+  'hypersonic_mach3',
+  'wing_mach1',
+  'wing_mach2',
+  'wing_mach3',
+] as const;
+
+export const BOOST_TIERS = ['mach1', 'mach2', 'mach3'] as const;
+
 const StripeRowSchema = z.object({
   // Null on the wire when the Stripe price is not one Concord recognises.
-  plan: z.enum(['supersonic', 'wing']).nullable().catch(null),
+  plan: z.enum(PLAN_IDS).nullable().catch(null),
   interval: z.enum(['month', 'year']).nullable().catch(null),
   // The server only describes a live row here. A row in any other state fails
   // the whole read closed (the degraded-read page), never reads as live.
@@ -39,8 +52,8 @@ const StripeRowSchema = z.object({
   founders_rate: z.boolean(),
   unit_amount: z.number().int().nonnegative().optional(),
   schedule_attached: z.boolean().optional().catch(false),
-  pending_plan: z.enum(['supersonic', 'wing']).optional(),
-  pending_interval: z.enum(['month', 'year']).optional(),
+  pending_plan: z.enum(PLAN_IDS).optional().catch(undefined),
+  pending_interval: z.enum(['month', 'year']).optional().catch(undefined),
   pending_change_at: z.string().optional(),
 });
 
@@ -60,6 +73,13 @@ const InviteSchema = z.object({
   payer_user_id: z.string(),
   expires_at: z.string(),
   blocked: z.literal('own_subscription_active').optional().catch(undefined),
+});
+
+const BoostSlotSchema = z.object({
+  slot_id: z.string(),
+  tier: z.enum(BOOST_TIERS),
+  assigned_server_id: z.string().optional(),
+  cooldown_until: z.string().optional(),
 });
 
 const MeSchema = z.object({
@@ -84,14 +104,18 @@ const MeSchema = z.object({
         return parsed.success ? [parsed.data] : [];
       })
     ),
+  boost_slot: BoostSlotSchema.optional().catch(undefined),
 });
 
 const PlanPriceSchema = z.object({
-  plan: z.enum(['supersonic', 'wing']),
+  plan: z.enum(PLAN_IDS),
   interval: z.enum(['month', 'year']),
   currency: z.literal('usd'),
   unit_amount: z.number().int().nonnegative(),
   founders_unit_amount: z.number().int().nonnegative().optional(),
+  seat_capacity: z.number().int().nonnegative().optional(),
+  included_mach_tier: z.enum(BOOST_TIERS).optional(),
+  trial_days: z.number().int().nonnegative().optional(),
 });
 
 const PlansSchema = z.object({
@@ -124,6 +148,11 @@ const SeatErrorSchema = z.object({
   error: z.string(),
   available_at: z.string().optional(),
   current_period_end: z.string().optional(),
+});
+const BoostSlotResponseSchema = z.object({ slot: BoostSlotSchema });
+const BoostSlotErrorSchema = z.object({
+  error: z.string(),
+  available_at: z.string().optional(),
 });
 const PlanChangeQuoteSchema = z.object({
   effective: z.enum(['immediate', 'scheduled', 'immediate_then_scheduled']),
@@ -159,6 +188,8 @@ export type BillingMe = z.infer<typeof MeSchema>;
 export type StripeRow = z.infer<typeof StripeRowSchema>;
 export type SeatInfo = z.infer<typeof SeatSchema>;
 export type SeatInvite = z.infer<typeof InviteSchema>;
+export type BoostSlotInfo = z.infer<typeof BoostSlotSchema>;
+export type BoostTier = (typeof BOOST_TIERS)[number];
 
 /**
  * The outcome of a seat request. `error` is the server's code, or `failed`,
@@ -166,6 +197,8 @@ export type SeatInvite = z.infer<typeof InviteSchema>;
  * or `current_period_end` (own_subscription_active) when the server sent one.
  */
 export type SeatResult = { ok: true } | { ok: false; error: string; date?: string };
+export type BoostSlotResult =
+  { ok: true; slot?: BoostSlotInfo } | { ok: false; error: string; availableAt?: string };
 export type BillingPlans = z.infer<typeof PlansSchema>;
 export type PlanPrice = z.infer<typeof PlanPriceSchema>;
 export type PlanId = PlanPrice['plan'];
@@ -248,6 +281,8 @@ interface BillingState {
   leaveSeat: () => Promise<SeatResult>;
   acceptInvite: (inviteId: string) => Promise<SeatResult>;
   declineInvite: (inviteId: string) => Promise<SeatResult>;
+  assignBoostSlot: (serverId: string) => Promise<BoostSlotResult>;
+  revokeBoostSlot: () => Promise<BoostSlotResult>;
   reset: () => void;
 }
 
@@ -388,6 +423,44 @@ async function seatRequest(
   }
 }
 
+/** One boost-slot mutation request; never rejects. */
+async function boostSlotRequest(
+  method: 'PUT' | 'DELETE',
+  body?: { server_id: string }
+): Promise<BoostSlotResult> {
+  if (isOffline()) return { ok: false, error: 'offline' };
+  try {
+    const res = await apiFetch('/api/v1/billing/boost-slot/server', {
+      method,
+      ...(body
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : {}),
+    });
+    if (res.status === 204) return { ok: true };
+    if (res.ok) {
+      try {
+        const parsed = BoostSlotResponseSchema.safeParse(await safeJson<unknown>(res));
+        return parsed.success ? { ok: true, slot: parsed.data.slot } : { ok: true };
+      } catch {
+        return { ok: true };
+      }
+    }
+    if (res.status === 429) return { ok: false, error: 'rate_limited' };
+    let parsed: ReturnType<typeof BoostSlotErrorSchema.safeParse> | undefined;
+    try {
+      parsed = BoostSlotErrorSchema.safeParse(await safeJson<unknown>(res));
+    } catch {
+      parsed = undefined;
+    }
+    if (!parsed?.success) return { ok: false, error: 'failed' };
+    return parsed.data.available_at
+      ? { ok: false, error: parsed.data.error, availableAt: parsed.data.available_at }
+      : { ok: false, error: parsed.data.error };
+  } catch {
+    return { ok: false, error: 'failed' };
+  }
+}
+
 /** A 409 that says a plan change is already booked. */
 async function isPendingPlanChangeConflict(res: Response): Promise<boolean> {
   return res.status === 409 && (await readErrorCode(res)) === 'pending_plan_change';
@@ -493,6 +566,17 @@ export const useBillingStore = createStore<BillingState>()((set, get) => {
     if (result.ok || result.error !== 'offline') {
       void get().fetchMe();
       void useSubscriptionStore.getState().hydrate();
+    }
+    return result;
+  };
+
+  const boostSlotAction = async (
+    method: 'PUT' | 'DELETE',
+    body?: { server_id: string }
+  ): Promise<BoostSlotResult> => {
+    const result = await boostSlotRequest(method, body);
+    if (result.ok || result.error !== 'offline') {
+      void get().fetchMe();
     }
     return result;
   };
@@ -749,6 +833,8 @@ export const useBillingStore = createStore<BillingState>()((set, get) => {
       seatAction(`/api/v1/billing/seat-invites/${encodeURIComponent(inviteId)}/accept`, 'POST'),
     declineInvite: (inviteId) =>
       seatAction(`/api/v1/billing/seat-invites/${encodeURIComponent(inviteId)}/decline`, 'POST'),
+    assignBoostSlot: (serverId) => boostSlotAction('PUT', { server_id: serverId }),
+    revokeBoostSlot: () => boostSlotAction('DELETE'),
 
     reset: () => {
       meTicket += 1;

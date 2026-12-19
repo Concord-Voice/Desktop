@@ -182,4 +182,83 @@ describe('PlanPicker (#2033 PR-4)', () => {
     await userEvent.setup().click(trigger);
     expect(startCheckout).not.toHaveBeenCalled();
   });
+
+  it('renders Hypersonic and Wing + Mach bundle cards with tier selection and 0 trial days', async () => {
+    const fullCatalog: BillingPlans = {
+      ...catalog(true),
+      plans: [
+        ...catalog(true).plans,
+        {
+          plan: 'hypersonic_mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 1199,
+          founders_unit_amount: 599,
+          trial_days: 0,
+        },
+        {
+          plan: 'hypersonic_mach1',
+          interval: 'year',
+          currency: 'usd',
+          unit_amount: 13189,
+          founders_unit_amount: 6594,
+          trial_days: 0,
+        },
+        {
+          plan: 'hypersonic_mach2',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 2199,
+          founders_unit_amount: 1099,
+          trial_days: 0,
+        },
+        {
+          plan: 'hypersonic_mach2',
+          interval: 'year',
+          currency: 'usd',
+          unit_amount: 24189,
+          founders_unit_amount: 12094,
+          trial_days: 0,
+        },
+        {
+          plan: 'wing_mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 1998,
+          founders_unit_amount: 999,
+          trial_days: 0,
+        },
+        {
+          plan: 'wing_mach1',
+          interval: 'year',
+          currency: 'usd',
+          unit_amount: 21978,
+          founders_unit_amount: 10989,
+          trial_days: 0,
+        },
+      ],
+    };
+
+    const user = userEvent.setup();
+    render(<PlanPicker plans={fullCatalog} trialAvailable />);
+
+    const hypersonic = card('Hypersonic');
+    expect(within(hypersonic).getByText(`${formatPrice(599, 'usd')}/month`)).toBeInTheDocument();
+    expect(
+      within(hypersonic).getByRole('button', { name: 'Subscribe to Hypersonic (Mach 1)' })
+    ).toBeInTheDocument();
+
+    const tierSelect = within(hypersonic).getByLabelText('Server boost tier');
+    await user.selectOptions(tierSelect, 'mach2');
+    expect(within(hypersonic).getByText(`${formatPrice(1099, 'usd')}/month`)).toBeInTheDocument();
+    await user.click(
+      within(hypersonic).getByRole('button', { name: 'Subscribe to Hypersonic (Mach 2)' })
+    );
+    expect(startCheckout).toHaveBeenCalledWith('hypersonic_mach2', 'month');
+
+    const wingMach = card('Wing + Mach');
+    expect(
+      within(wingMach).getByRole('button', { name: 'Subscribe to Wing + Mach 1' })
+    ).toBeInTheDocument();
+  });
 });

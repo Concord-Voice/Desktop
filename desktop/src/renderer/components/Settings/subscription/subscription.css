@@ -612,6 +612,26 @@
   font-weight: 700;
 }
 
+.subscription-picker-tier {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+}
+
+.subscription-picker-tier select {
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: calc(14px * var(--font-scale, 1));
+}
+
 .subscription-picker-value,
 .subscription-picker-note,
 .subscription-terms p {

@@ -2712,10 +2712,10 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 88 members', () => {
+  it('WebSocketEventSchema has exactly 89 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(88);
+    expect(WebSocketEventSchema.options).toHaveLength(89);
   });
 
   it('WebSocketEventSchema accepts server_tier_changed and rejects invalid tier names', () => {
@@ -2913,6 +2913,32 @@ describe('Wing seat events (#2033 PR-5)', () => {
       WebSocketEventSchema.safeParse({
         type: 'subscription_seat_invite',
         data: { expires_at: '2026-10-31T00:00:00Z' },
+      }).success
+    ).toBe(false);
+  });
+
+  it('parses subscription_boost_slot_updated with and without optional fields', () => {
+    expect(
+      WebSocketEventSchema.safeParse({
+        type: 'subscription_boost_slot_updated',
+        data: {
+          slot_id: 'slot-1',
+          tier: 'mach2',
+          assigned_server_id: UUID_A,
+          cooldown_until: '2027-01-04T00:00:00Z',
+        },
+      }).success
+    ).toBe(true);
+    expect(
+      WebSocketEventSchema.safeParse({
+        type: 'subscription_boost_slot_updated',
+        data: { slot_id: 'slot-1', tier: 'mach1' },
+      }).success
+    ).toBe(true);
+    expect(
+      WebSocketEventSchema.safeParse({
+        type: 'subscription_boost_slot_updated',
+        data: { slot_id: 'slot-1', tier: 'mach4' },
       }).success
     ).toBe(false);
   });

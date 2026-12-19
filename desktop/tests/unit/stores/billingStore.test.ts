@@ -1184,3 +1184,165 @@ describe('billingStore Wing seats (#2033 PR-5)', () => {
     expect(hydrate).not.toHaveBeenCalled();
   });
 });
+
+describe('useBillingStore — bundle plans and boost slots', () => {
+  const BOOST_SLOT_URL = `${API}/billing/boost-slot/server`;
+
+  it('parses bundled Stripe plans, boost_slot on /me, and catches unknown pending_plan', async () => {
+    server.use(
+      http.get(ME, () =>
+        HttpResponse.json({
+          tier: 'premium',
+          status: 'active',
+          source: 'stripe',
+          billing: 'available',
+          stripe: {
+            plan: 'wing_mach2',
+            interval: 'month',
+            status: 'active',
+            current_period_end: '2027-02-01T00:00:00Z',
+            canceling: false,
+            founders_rate: true,
+            pending_plan: 'squadron4_mach2',
+            pending_interval: 'year',
+          },
+          boost_slot: {
+            slot_id: 'slot-1',
+            tier: 'mach2',
+            assigned_server_id: 'srv-1',
+            cooldown_until: '2027-01-04T00:00:00Z',
+          },
+        })
+      )
+    );
+    await billing().fetchMe();
+    expect(billing().meError).toBe(false);
+    expect(billing().me?.stripe?.plan).toBe('wing_mach2');
+    expect(billing().me?.stripe?.pending_plan).toBeUndefined();
+    expect(billing().me?.boost_slot).toEqual({
+      slot_id: 'slot-1',
+      tier: 'mach2',
+      assigned_server_id: 'srv-1',
+      cooldown_until: '2027-01-04T00:00:00Z',
+    });
+  });
+
+  it('parses bundled plans in /billing/plans alongside Supersonic and Wing', async () => {
+    server.use(
+      http.get(PLANS, () =>
+        HttpResponse.json({
+          purchase_available: true,
+          founders: { active: true, ends_at: '2027-05-01T00:00:00Z' },
+          plans: [
+            {
+              plan: 'supersonic',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 899,
+              trial_days: 30,
+            },
+            {
+              plan: 'supersonic',
+              interval: 'year',
+              currency: 'usd',
+              unit_amount: 9889,
+              trial_days: 30,
+            },
+            {
+              plan: 'wing',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 1499,
+              seat_capacity: 1,
+              trial_days: 0,
+            },
+            {
+              plan: 'wing',
+              interval: 'year',
+              currency: 'usd',
+              unit_amount: 16489,
+              seat_capacity: 1,
+              trial_days: 0,
+            },
+            {
+              plan: 'hypersonic_mach1',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 1199,
+              founders_unit_amount: 599,
+              seat_capacity: 0,
+              included_mach_tier: 'mach1',
+              trial_days: 0,
+            },
+            {
+              plan: 'wing_mach2',
+              interval: 'year',
+              currency: 'usd',
+              unit_amount: 32978,
+              founders_unit_amount: 16489,
+              seat_capacity: 1,
+              included_mach_tier: 'mach2',
+              trial_days: 0,
+            },
+          ],
+        })
+      )
+    );
+    await billing().fetchPlans();
+    expect(billing().plansError).toBe(false);
+    expect(billing().plans?.plans.some((p) => p.plan === 'hypersonic_mach1')).toBe(true);
+    expect(billing().plans?.plans.some((p) => p.plan === 'wing_mach2')).toBe(true);
+  });
+
+  it('assigns and revokes a boost slot and maps server refusals', async () => {
+    let meFetches = 0;
+    server.use(
+      http.put(BOOST_SLOT_URL, () =>
+        HttpResponse.json({
+          slot: { slot_id: 'slot-1', tier: 'mach1', assigned_server_id: 'srv-1' },
+        })
+      ),
+      http.delete(BOOST_SLOT_URL, () => new HttpResponse(null, { status: 204 })),
+      http.get(ME, () => {
+        meFetches += 1;
+        return HttpResponse.json(ME_FREE);
+      })
+    );
+
+    const assigned = await billing().assignBoostSlot('srv-1');
+    expect(assigned).toEqual({
+      ok: true,
+      slot: { slot_id: 'slot-1', tier: 'mach1', assigned_server_id: 'srv-1' },
+    });
+    expect(await billing().revokeBoostSlot()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(meFetches).toBe(2));
+
+    server.use(
+      http.put(BOOST_SLOT_URL, () =>
+        HttpResponse.json(
+          { error: 'boost_cooldown', available_at: '2027-01-05T00:00:00Z' },
+          { status: 409 }
+        )
+      )
+    );
+    expect(await billing().assignBoostSlot('srv-2')).toEqual({
+      ok: false,
+      error: 'boost_cooldown',
+      availableAt: '2027-01-05T00:00:00Z',
+    });
+
+    server.use(
+      http.put(BOOST_SLOT_URL, () =>
+        HttpResponse.json({ error: 'server_already_boosted' }, { status: 409 })
+      )
+    );
+    expect(await billing().assignBoostSlot('srv-3')).toEqual({
+      ok: false,
+      error: 'server_already_boosted',
+    });
+
+    vi.stubGlobal('navigator', { ...navigator, onLine: false });
+    expect(await billing().assignBoostSlot('srv-1')).toEqual({ ok: false, error: 'offline' });
+    expect(await billing().revokeBoostSlot()).toEqual({ ok: false, error: 'offline' });
+  });
+});
