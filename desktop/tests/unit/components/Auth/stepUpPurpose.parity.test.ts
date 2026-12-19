@@ -105,4 +105,11 @@ describe('StepUpPurpose Go/TS parity (#3455)', () => {
       expect(PASSWORD_STEP_UP_PURPOSES).not.toContain(purpose);
     }
   });
+
+  it('includes vanity invite step-up purposes and keeps them out of password-token purposes', () => {
+    for (const purpose of ['servers.vanity_invite_set', 'servers.vanity_invite_delete'] as const) {
+      expect(STEP_UP_PURPOSES).toContain(purpose);
+      expect(PASSWORD_STEP_UP_PURPOSES).not.toContain(purpose);
+    }
+  });
 });

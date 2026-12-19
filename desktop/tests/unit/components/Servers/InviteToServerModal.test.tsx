@@ -47,7 +47,18 @@ vi.mock('@/renderer/components/ui/CustomSelect', () => ({
   ),
 }));
 
+vi.mock('@/renderer/services/system/vanityInviteApi', () => ({
+  fetchVanityInvite: vi.fn().mockResolvedValue({ slug: null, active: false, can_manage: false }),
+}));
+
 import InviteToServerModal from '@/renderer/components/Servers/InviteToServerModal';
+import { fetchVanityInvite } from '@/renderer/services/system/vanityInviteApi';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import { copyText } from '@/renderer/utils/ui/clipboard';
+
+vi.mock('@/renderer/utils/ui/clipboard', () => ({
+  copyText: vi.fn().mockResolvedValue({ success: true }),
+}));
 
 describe('InviteToServerModal', () => {
   const mockOnClose = vi.fn();
@@ -55,6 +66,7 @@ describe('InviteToServerModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useClientConfigStore.setState({ serverCapabilities: null });
     useInviteStore.setState({
       invites: {},
       isLoading: false,
@@ -590,5 +602,40 @@ describe('InviteToServerModal', () => {
       expect(input).toBeInTheDocument();
       expect(input.readOnly).toBe(true);
     });
+  });
+
+  it('shows and copies an active custom vanity invite link', async () => {
+    vi.mocked(fetchVanityInvite).mockResolvedValueOnce({
+      slug: 'my-guild',
+      active: true,
+      can_manage: true,
+    });
+
+    render(<InviteToServerModal isOpen={true} server={ownerServer} onClose={mockOnClose} />);
+
+    const vanityInput = (await screen.findByLabelText('Custom Invite Link')) as HTMLInputElement;
+    expect(vanityInput.value).toBe('https://invite.concordvoice.chat/my-guild');
+
+    const vanityContainer = vanityInput.closest('.invite-modal-vanity');
+    const copyBtn = vanityContainer?.querySelector('button');
+    expect(copyBtn).toBeTruthy();
+    fireEvent.click(copyBtn!);
+
+    await vi.waitFor(() => {
+      expect(vi.mocked(copyText)).toHaveBeenCalledWith('https://invite.concordvoice.chat/my-guild');
+    });
+  });
+
+  it('does not fetch vanity link when server capabilities report vanityInvitesSupported false', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: {
+        auth: { oauthProviders: [] },
+        features: { vanityInvitesSupported: false },
+      },
+    });
+
+    render(<InviteToServerModal isOpen={true} server={ownerServer} onClose={mockOnClose} />);
+    expect(vi.mocked(fetchVanityInvite)).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Custom Invite Link')).not.toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { LINK_PREVIEW_LIMITS, normalizeDomainEntry } from '../../../shared/linkPreview';
-import { INVITE_HOST, isValidInviteCode } from './inviteUrl';
+import { INVITE_HOST, isValidServerInviteIdentifier } from './inviteUrl';
 
 export interface ExtractedPreviewLink {
   readonly url: string;
@@ -210,7 +210,7 @@ function isCanonicalInviteUrl(parsed: URL): boolean {
   if (parsed.host !== INVITE_HOST) return false;
   let path = parsed.pathname.replace(/^\/+/, '');
   while (path.endsWith('/')) path = path.slice(0, -1);
-  return isValidInviteCode(path);
+  return isValidServerInviteIdentifier(path);
 }
 
 function parseCandidateUrl(run: string): ExtractedPreviewLink | null {

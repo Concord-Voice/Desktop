@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   INVITE_HOST,
   isValidInviteCode,
+  isValidVanitySlug,
+  isValidServerInviteIdentifier,
   buildInviteUrl,
   extractInviteCodes,
   messageInviteCodes,
@@ -60,5 +62,28 @@ describe('inviteUrl', () => {
 
   it('rejects a non-default port on the invite host', () => {
     expect(extractInviteCodes(`https://${INVITE_HOST}:8443/GHJKMNPQ`)).toEqual([]);
+  });
+
+  it('validates custom vanity slugs and server invite identifiers', () => {
+    expect(isValidVanitySlug('my-guild')).toBe(true);
+    expect(isValidVanitySlug('abc')).toBe(true);
+    expect(isValidVanitySlug('a'.repeat(32))).toBe(true);
+    expect(isValidVanitySlug('ab')).toBe(false);
+    expect(isValidVanitySlug('a'.repeat(33))).toBe(false);
+    expect(isValidVanitySlug('-lead')).toBe(false);
+    expect(isValidVanitySlug('trail-')).toBe(false);
+    expect(isValidVanitySlug('two--hyphens')).toBe(false);
+    expect(isValidVanitySlug('bad_char')).toBe(false);
+    expect(isValidServerInviteIdentifier('GHJKMNPQ')).toBe(true);
+    expect(isValidServerInviteIdentifier('my-guild')).toBe(true);
+    expect(isValidServerInviteIdentifier('f/GHJKMNPQ')).toBe(false);
+  });
+
+  it('extracts vanity server slugs and dedupes them case-insensitively', () => {
+    expect(
+      extractInviteCodes(
+        `https://${INVITE_HOST}/My-Guild and https://${INVITE_HOST}/my-guild and https://${INVITE_HOST}/f/GHJKMNPQ`
+      )
+    ).toEqual(['My-Guild']);
   });
 });

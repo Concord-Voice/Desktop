@@ -57,6 +57,8 @@ export const STEP_UP_PURPOSES = [
   'overrides.category_upsert',
   'servers.billing_checkout',
   'servers.billing_cancel',
+  'servers.vanity_invite_set',
+  'servers.vanity_invite_delete',
 ] as const;
 
 export type StepUpPurpose = (typeof STEP_UP_PURPOSES)[number];

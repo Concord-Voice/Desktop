@@ -2,23 +2,39 @@
 export const INVITE_HOST = 'invite.concordvoice.chat';
 
 /**
- * 8 chars from the ambiguity-stripped charset in
- * services/control-plane/internal/invites/code.go:
+ * 8 chars from the ambiguity-stripped invite code charset:
  *   ABCDEFGHJKLMNPQRSTUVWXYZ abcdefghjkmnpqrstuvwxyz 23456789
  * Upper excludes I,O (keeps L); lower excludes i,l,o; digits exclude 0,1.
  *
- * This is one of THREE independent copies of the charset predicate — the others
- * are `INVITE_CODE_PATTERN` in
- * internal-reference and
- * `INVITE_CODE_RE` in desktop/src/main/deepLink.ts. #1557's
- * variable-length vanity slugs must relax all three; missing the Worker copy is
- * a validation bypass on the anonymous edge path.
+ * `isValidInviteCode` stays strict for 8-char codes (including friend codes),
+ * while `isValidVanitySlug` and `isValidServerInviteIdentifier` accept 3–32 char
+ * custom vanity server invite slugs in parity with `desktop/src/main/deepLink.ts`
+ * and the invite-landing Worker.
  */
 const CODE_CLASS = 'A-HJ-NP-Za-hj-km-np-z2-9';
 const INVITE_CODE_RE = new RegExp(`^[${CODE_CLASS}]{8}$`);
 
+export const VANITY_SLUG_MIN_LENGTH = 3;
+export const VANITY_SLUG_MAX_LENGTH = 32;
+const VANITY_SLUG_CHARS_RE = /^[a-zA-Z0-9-]+$/;
+
 export function isValidInviteCode(code: string): boolean {
   return INVITE_CODE_RE.test(code);
+}
+
+export function isValidVanitySlug(slug: string): boolean {
+  return (
+    slug.length >= VANITY_SLUG_MIN_LENGTH &&
+    slug.length <= VANITY_SLUG_MAX_LENGTH &&
+    VANITY_SLUG_CHARS_RE.test(slug) &&
+    !slug.startsWith('-') &&
+    !slug.endsWith('-') &&
+    !slug.includes('--')
+  );
+}
+
+export function isValidServerInviteIdentifier(value: string): boolean {
+  return isValidInviteCode(value) || isValidVanitySlug(value);
 }
 
 export function buildInviteUrl(code: string): string {
@@ -55,33 +71,42 @@ function trimTrailing(value: string, chars: ReadonlySet<string>): string {
 }
 
 /**
- * Find canonical invite-link codes in free text. ONLY exact-host
- * `https://invite.concordvoice.chat/{code}` URLs match (host parsed via the URL
- * API for exactness — no bare codes, no look-alike hosts, https only). Deduped,
- * capped (default 3) — the anti-probing / anti-amplification rule.
+ * Find canonical server invite identifiers (8-char codes or 3–32 char vanity
+ * slugs) in free text. ONLY exact-host `https://invite.concordvoice.chat/{id}`
+ * URLs match (host parsed via the URL API for exactness — no bare codes, no
+ * look-alike hosts, https only). 8-char invite codes deduplicate
+ * case-sensitively, while vanity slugs deduplicate case-insensitively, capped
+ * (default 3) — the anti-probing / anti-amplification rule.
  */
+function parseInviteIdentifier(candidate: string): string | null {
+  try {
+    // Strip trailing punctuation that can never be part of a canonical invite
+    // URL but may appear when a link ends a sentence or sits inside brackets.
+    const trimmed = trimTrailing(candidate, TRAILING_PUNCTUATION);
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.host !== INVITE_HOST) return null;
+    const path = trimTrailing(u.pathname.replace(/^\/+/, ''), SLASH);
+    return isValidServerInviteIdentifier(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+function inviteDedupeKey(code: string): string {
+  return isValidInviteCode(code) ? code : code.toLowerCase();
+}
+
 export function extractInviteCodes(text: string, max = 3): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const cand of urlCandidates(text)) {
-    let code: string | null = null;
-    try {
-      // Strip trailing punctuation that can never be part of a canonical invite
-      // URL but may appear when a link ends a sentence or sits inside brackets.
-      const trimmed = trimTrailing(cand, TRAILING_PUNCTUATION);
-      const u = new URL(trimmed);
-      if (u.protocol === 'https:' && u.host === INVITE_HOST) {
-        const path = trimTrailing(u.pathname.replace(/^\/+/, ''), SLASH);
-        if (isValidInviteCode(path)) code = path;
-      }
-    } catch {
-      // not a URL — skip
-    }
-    if (code && !seen.has(code)) {
-      seen.add(code);
-      out.push(code);
-      if (out.length >= max) break;
-    }
+    const code = parseInviteIdentifier(cand);
+    if (!code) continue;
+    const dedupeKey = inviteDedupeKey(code);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(code);
+    if (out.length >= max) break;
   }
   return out;
 }

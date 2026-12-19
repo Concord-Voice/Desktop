@@ -16,6 +16,7 @@ describe('serverEntitlementsFor', () => {
       allowAnimatedBanner: false, // animated GIF server banner is Mach 1+ (#1302)
       allowAnimatedIcon: false, // animated GIF server icon is Mach 1+
       allowServerTag: false,
+      allowVanityInvite: false,
       videoFloor: null,
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach1).toEqual({
@@ -26,6 +27,7 @@ describe('serverEntitlementsFor', () => {
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
       allowServerTag: false,
+      allowVanityInvite: false,
       videoFloor: { height: 1080, fps: 60 },
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach2).toEqual({
@@ -36,6 +38,7 @@ describe('serverEntitlementsFor', () => {
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
       allowServerTag: true,
+      allowVanityInvite: true,
       videoFloor: { height: 1440, fps: 60 },
     });
     expect(SERVER_TIER_ENTITLEMENTS.mach3).toEqual({
@@ -46,6 +49,7 @@ describe('serverEntitlementsFor', () => {
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
       allowServerTag: true,
+      allowVanityInvite: true,
       videoFloor: { height: 2160, fps: 60 },
     });
     expect(SERVER_TIER_ENTITLEMENTS.selfhost).toEqual({
@@ -56,6 +60,7 @@ describe('serverEntitlementsFor', () => {
       allowAnimatedBanner: true,
       allowAnimatedIcon: true,
       allowServerTag: true,
+      allowVanityInvite: true,
       videoFloor: { height: 2160, fps: 60 },
     });
   });

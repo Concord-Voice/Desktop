@@ -113,6 +113,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane supports Mach 2+ server tags and opt-in
      *  user-worn badges (#2477). Absent on older self-hosted servers. */
     serverTagsSupported: z.boolean().optional(),
+    /** Whether this control plane supports Mach 2+ custom vanity invite links.
+     *  Absent on older self-hosted servers. */
+    vanityInvitesSupported: z.boolean().optional(),
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
@@ -277,6 +280,18 @@ export function isServerTagsUnsupported(capabilities: ServerCapabilities | null)
 
 export function useServerTagsUnsupported(): boolean {
   return useClientConfigStore((s) => isServerTagsUnsupported(s.serverCapabilities));
+}
+
+/** Whether the connected server is CONFIRMED not to support custom vanity
+ *  invite links: a capabilities payload that parsed without
+ *  `vanityInvitesSupported: true`. Fails open while capabilities are loading
+ *  so UX controls do not flicker; the server remains authoritative. */
+export function isVanityInvitesUnsupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities !== null && capabilities.features.vanityInvitesSupported !== true;
+}
+
+export function useVanityInvitesUnsupported(): boolean {
+  return useClientConfigStore((s) => isVanityInvitesUnsupported(s.serverCapabilities));
 }
 
 export function usePhoneMfa(): PhoneMfaCapability | undefined {

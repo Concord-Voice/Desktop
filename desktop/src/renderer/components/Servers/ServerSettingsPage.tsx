@@ -13,6 +13,7 @@ import IconUploadArea from './IconUploadArea';
 import BannerUploadArea from './BannerUploadArea';
 import MfaEnforcementSetting from './MfaEnforcementSetting';
 import ServerTagEditor from './ServerTagEditor';
+import VanityInviteEditor from './VanityInviteEditor';
 import ServerBoostSection from './ServerBoostSection';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
@@ -38,7 +39,10 @@ import {
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { Permissions, canManageServerSubscriptionSetup } from '../../utils/policy/permissions';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
-import { useServerTagsUnsupported } from '../../stores/ui/clientConfigStore';
+import {
+  useServerTagsUnsupported,
+  useVanityInvitesUnsupported,
+} from '../../stores/ui/clientConfigStore';
 import { validateServerTagTextDraft } from '../../utils/ui/serverTagPresets';
 import {
   buildServerUpdateBody,
@@ -74,6 +78,7 @@ const NAV_SUBSECTIONS: Record<string, { id: string; label: string }[]> = {
     { id: 'server-tag', label: 'Server Tag' },
     { id: 'content-safety', label: 'Content Safety' },
     { id: 'invite-code', label: 'Invite Code' },
+    { id: 'vanity-invite', label: 'Custom Invite Link' },
   ],
   members: [{ id: 'member-list', label: 'Member List' }],
   boost: [{ id: 'server-boost', label: 'Server Boost' }],
@@ -159,6 +164,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
   const canManageServer = server ? hasServerPerm(server.id, Permissions.MANAGE_SERVER) : false;
   const canManageInvites = server ? hasServerPerm(server.id, Permissions.INVITE) : false;
+  const vanityInvitesUnsupported = useVanityInvitesUnsupported();
   const canManageRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES) : false;
   const canAssignRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) : false;
   const invites = useInviteStore((state) => state.invites[serverId] ?? EMPTY_INVITES);
@@ -663,6 +669,15 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           )}
           <span className="form-hint">Invites default to 1 use, expire in 24 hours.</span>
         </div>
+      )}
+      {!vanityInvitesUnsupported && (canManageServer || canManageInvites) && (
+        <VanityInviteEditor
+          key={server.id}
+          serverId={server.id}
+          allowVanityInvite={serverEntitlementsFor(server.server_tier).allowVanityInvite}
+          canManageServer={canManageServer}
+          onSetUpVerification={setUpVerification}
+        />
       )}
       <MfaEnforcementSetting serverId={server.id} confirmDiscard={confirmDiscard} />
       {/* Icon Crop Editor */}

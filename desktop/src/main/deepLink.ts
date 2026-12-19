@@ -1,12 +1,29 @@
 /**
- * The 8-char ambiguity-stripped charset predicate for this surface. It is one of
- * THREE independent copies — the others are `INVITE_CODE_PATTERN` in
- * internal-reference and `CODE_CLASS`
- * in desktop/src/renderer/utils/messaging/inviteUrl.ts. #1557's variable-length
- * vanity slugs must relax all three; missing the Worker copy is a validation
- * bypass on the anonymous edge path.
+ * `INVITE_CODE_RE` is the 8-char ambiguity-stripped charset predicate shared
+ * with `INVITE_CODE_PATTERN` in the invite-landing Worker and `CODE_CLASS` in
+ * `desktop/src/renderer/utils/messaging/inviteUrl.ts`. Friend links remain
+ * strictly 8-char codes, while `isServerInviteIdentifier` accepts both 8-char
+ * codes and 3–32 char custom vanity slugs on `concord://invite/...`.
  */
 const INVITE_CODE_RE = /^[A-HJ-NP-Za-hj-km-np-z2-9]{8}$/;
+const VANITY_SLUG_MIN_LENGTH = 3;
+const VANITY_SLUG_MAX_LENGTH = 32;
+const VANITY_SLUG_CHARS_RE = /^[a-zA-Z0-9-]+$/;
+
+function isVanitySlug(value: string): boolean {
+  return (
+    value.length >= VANITY_SLUG_MIN_LENGTH &&
+    value.length <= VANITY_SLUG_MAX_LENGTH &&
+    VANITY_SLUG_CHARS_RE.test(value) &&
+    !value.startsWith('-') &&
+    !value.endsWith('-') &&
+    !value.includes('--')
+  );
+}
+
+function isServerInviteIdentifier(value: string): boolean {
+  return INVITE_CODE_RE.test(value) || isVanitySlug(value);
+}
 
 export type DeepLinkKind = 'invite' | 'friend';
 
@@ -78,10 +95,14 @@ export function normalizeInviteDeepLink(raw: string | undefined): InviteDeepLink
   if (parts.length !== 1) return { ok: false, reason: 'bad-path' };
 
   const code = parts[0];
-  if (code === undefined || !INVITE_CODE_RE.test(code)) {
+  const kind: DeepLinkKind = parsed.host === 'friend' ? 'friend' : 'invite';
+  const valid =
+    code !== undefined &&
+    (kind === 'friend' ? INVITE_CODE_RE.test(code) : isServerInviteIdentifier(code));
+  if (!valid) {
     return { ok: false, reason: 'bad-code' };
   }
-  return { ok: true, kind: parsed.host === 'friend' ? 'friend' : 'invite', code };
+  return { ok: true, kind, code };
 }
 
 export function extractInviteDeepLinkFromArgv(argv?: readonly string[]): InviteDeepLinkResult {
