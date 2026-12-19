@@ -58,7 +58,7 @@ const BoostSlotPanel: React.FC<BoostSlotPanelProps> = ({ slot }) => {
   const describedBy = cooldownDate ? cooldownId : undefined;
   const cooldown = cooldownDate ? (
     <p id={cooldownId} className="subscription-plan-hint">
-      {boostSlotCooldownLine(cooldownDate)}
+      {boostSlotCooldownLine(cooldownDate, Boolean(slot.assigned_server_id))}
     </p>
   ) : null;
 

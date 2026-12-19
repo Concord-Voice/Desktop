@@ -54,7 +54,9 @@ const ServerPickerDialog: React.FC<ServerPickerDialogProps> = ({
         <fieldset className="subscription-seat-picker-list" disabled={sending}>
           <legend className="subscription-sr-only">{BOOST_SLOT_COPY.pickerTitle}</legend>
           {choices.length === 0 && (
-            <p className="subscription-plan-blurb">{BOOST_SLOT_COPY.noServers}</p>
+            <p className="subscription-plan-blurb">
+              {excludeServerId ? BOOST_SLOT_COPY.noOtherServers : BOOST_SLOT_COPY.noServers}
+            </p>
           )}
           {choices.map((srv) => (
             <label key={srv.id} className="subscription-seat-picker-option">

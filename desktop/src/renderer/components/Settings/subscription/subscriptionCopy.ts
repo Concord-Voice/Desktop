@@ -309,6 +309,7 @@ export const BOOST_SLOT_COPY = {
   moveBoost: 'Move boost',
   removeBoost: 'Remove boost',
   noServers: 'Join or create a server first to use your included boost.',
+  noOtherServers: 'Join or create another server to move your boost.',
   pickerTitle: 'Choose a server to boost',
   pickerSend: 'Apply boost',
   pickerSending: 'Applying…',
@@ -327,8 +328,10 @@ export function boostSlotUnassignedLine(tier: BoostTier): string {
   return `Your plan includes a ${boostTierDisplayName(tier)} boost you can apply to any server you belong to.`;
 }
 
-export function boostSlotCooldownLine(date: string): string {
-  return `You can move your boost again on ${date}.`;
+export function boostSlotCooldownLine(date: string, assigned = true): string {
+  return assigned
+    ? `You can move your boost again on ${date}.`
+    : `You can assign your boost again on ${date}.`;
 }
 
 export function boostSlotMoveWarning(oldServerName: string): string {

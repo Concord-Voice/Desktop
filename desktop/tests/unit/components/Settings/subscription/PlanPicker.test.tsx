@@ -248,7 +248,7 @@ describe('PlanPicker (#2033 PR-4)', () => {
       within(hypersonic).getByRole('button', { name: 'Subscribe to Hypersonic (Mach 1)' })
     ).toBeInTheDocument();
 
-    const tierSelect = within(hypersonic).getByLabelText('Server boost tier');
+    const tierSelect = within(hypersonic).getByLabelText('Hypersonic server boost tier');
     await user.selectOptions(tierSelect, 'mach2');
     expect(within(hypersonic).getByText(`${formatPrice(1099, 'usd')}/month`)).toBeInTheDocument();
     await user.click(

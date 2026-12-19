@@ -660,4 +660,22 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     expect(planSelect).toHaveTextContent('Hypersonic (Mach 1)');
     expect(planSelect).toHaveTextContent('Wing + Mach 1');
   });
+
+  it('shows Keep current plan fallback when schedule_attached is true without a known pending_plan', () => {
+    bridge().openBilling = vi.fn();
+    useBillingStore.setState({ plans: CATALOG });
+    render(
+      <PlanCard
+        info={subscriber({
+          plan: 'supersonic',
+          interval: 'month',
+          schedule_attached: true,
+          pending_change_at: '2027-02-01T00:00:00Z',
+        })}
+      />
+    );
+    expect(screen.getByText(/A plan change is scheduled for/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keep current plan' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Plan')).not.toBeInTheDocument();
+  });
 });

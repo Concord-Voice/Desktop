@@ -209,6 +209,7 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
               <label className="subscription-picker-tier">
                 <span>Server boost tier</span>
                 <select
+                  aria-label={`${family.title} server boost tier`}
                   value={selectedTier}
                   onChange={(e) => {
                     const next = e.target.value as BoostTier;

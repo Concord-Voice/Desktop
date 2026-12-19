@@ -632,6 +632,11 @@
   font-size: calc(14px * var(--font-scale, 1));
 }
 
+.subscription-picker-tier select:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
 .subscription-picker-value,
 .subscription-picker-note,
 .subscription-terms p {

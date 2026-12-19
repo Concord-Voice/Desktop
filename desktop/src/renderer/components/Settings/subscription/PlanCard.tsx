@@ -375,7 +375,9 @@ const PlanChangeForm: React.FC<PlanChangeFormProps> = ({
   const opening = useBillingStore((s) => s.opening);
   const changePlan = useBillingStore((s) => s.changePlan);
   const sameSelection = nextPlan === currentPlan && nextInterval === currentInterval;
-  const availablePlanIds = PLAN_IDS.filter((id) => plans?.plans.some((p) => p.plan === id));
+  const availablePlanIds = PLAN_IDS.filter(
+    (id) => id === currentPlan || plans?.plans.some((p) => p.plan === id)
+  );
   const selectablePlanIds: readonly PlanId[] =
     availablePlanIds.length > 0 ? availablePlanIds : ['supersonic', 'wing'];
   const targetPrice = findPlanPrice(plans, nextPlan, nextInterval);
@@ -440,16 +442,25 @@ const PlanChangeForm: React.FC<PlanChangeFormProps> = ({
   );
 };
 
+function pendingChangeDescription(stripe: StripeRow): string {
+  const knownPlan = planDisplayName(stripe.pending_plan);
+  const intervalLabel = stripe.pending_interval === 'year' ? 'yearly' : 'monthly';
+  const changeDate = formatExpiry(stripe.pending_change_at);
+  if (knownPlan && stripe.pending_interval && changeDate) {
+    return `Changes to ${knownPlan} ${intervalLabel} on ${changeDate}.`;
+  }
+  if (changeDate) {
+    return `A plan change is scheduled for ${changeDate}.`;
+  }
+  return 'A plan change is scheduled at the end of your current period.';
+}
+
 const PendingPlanChange: React.FC<{ stripe: StripeRow }> = ({ stripe }) => {
   const changing = useBillingStore((s) => s.changing);
   const keepCurrentPlan = useBillingStore((s) => s.keepCurrentPlan);
   return (
     <div className="subscription-pending-change">
-      <p className="subscription-plan-blurb">
-        Changes to {planDisplayName(stripe.pending_plan)}{' '}
-        {stripe.pending_interval === 'year' ? 'yearly' : 'monthly'} on{' '}
-        {formatExpiry(stripe.pending_change_at)}.
-      </p>
+      <p className="subscription-plan-blurb">{pendingChangeDescription(stripe)}</p>
       <p className="subscription-plan-blurb">
         To choose a different plan or billing interval, keep your current plan first.
       </p>
@@ -583,8 +594,8 @@ const ActiveState: React.FC<ActiveStateProps> = ({
     stripe.plan ? findPlanPrice(plans, stripe.plan, stripe.interval ?? 'month') : undefined,
     periodEnd
   );
-  const pendingChange = stripe.pending_plan && stripe.pending_interval && stripe.pending_change_at;
-  const canChange = paidControls && !stripe.pending_plan && plans;
+  const pendingChange = Boolean(stripe.pending_change_at);
+  const canChange = paidControls && !stripe.pending_plan && !stripe.pending_change_at && plans;
   return (
     <>
       <PlanHeader name={name}>
@@ -810,6 +821,7 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const previewWanted =
     paidControls &&
     !info.stripe?.pending_plan &&
+    !info.stripe?.pending_change_at &&
     currentPlan !== null &&
     currentInterval !== null &&
     (nextPlan !== currentPlan || nextInterval !== currentInterval);

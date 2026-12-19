@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 88 schemas total: 84 subscriber events (handled via wsService.on) + 4
+ * 89 schemas total: 85 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -2260,7 +2260,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   // Entitlements (1)
   EntitlementsChangedSchema,
 
-  // Wing seats (#2033 PR-5) + Boost slots (3)
+  // Wing seats + Boost slots (3)
   SubscriptionSeatInviteSchema,
   SubscriptionSeatUpdatedSchema,
   SubscriptionBoostSlotUpdatedSchema,
