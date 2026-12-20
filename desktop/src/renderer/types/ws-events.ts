@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 89 schemas total: 85 subscriber events (handled via wsService.on) + 4
+ * 90 schemas total: 86 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1347,6 +1347,11 @@ export const ServerTierChangedSchema = z.object({
   }),
 });
 
+/**
+ * `afterburner_pool_updated` — Afterburner pool state or membership changed.
+ * Server emitter: `services/control-plane/internal/api/entitlements_wiring.go`
+ * (`NotifyAfterburnerPoolUpdated`).
+ */
 export const AfterburnerPoolUpdatedSchema = z.object({
   type: z.literal('afterburner_pool_updated'),
   data: z.object({

@@ -707,7 +707,43 @@ describe('ServerBoostSection', () => {
     });
   });
 
-  it('shows Afterburner source label and lets non-billing members view Afterburner', async () => {
+  it('shows Funded by Afterburner pool when subscription source is afterburner', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: false,
+      allow_afterburner: true,
+      can_setup_subscription: false,
+      subscription: {
+        tier: 'mach2',
+        status: 'active',
+        source: 'afterburner',
+        current_period_start: '2026-01-01T00:00:00Z',
+        current_period_end: '2026-02-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: false,
+        can_open_portal: false,
+        can_cancel_at_period_end: false,
+      },
+    });
+    vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      allow_afterburner: true,
+      can_initiate: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+      pool: null,
+      my_pledge: null,
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} canManageBilling={true} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Funded by Afterburner pool/)).toBeInTheDocument();
+    });
+  });
+
+  it('lets non-billing members view Afterburner without calling billing status', async () => {
     const fetchBillingSpy = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus');
     vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
       server_id: baseServer.id,

@@ -249,4 +249,167 @@ describe('AfterburnerPoolPanel (via ServerBoostSection)', () => {
     });
     await waitFor(() => expect(abSpy).toHaveBeenCalledTimes(2));
   });
+
+  it('covers toggle step-up/error, cancel pool step-up/error, pledge bounds/outcomes, withdraw error, and dissolve states', async () => {
+    const abSpy = vi
+      .spyOn(serverBillingApi, 'fetchAfterburnerStatus')
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        allow_afterburner: false,
+        can_initiate: false,
+        founders_pricing: false,
+        min_pledge_net_cents: 500,
+        tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+        pool: null,
+        my_pledge: null,
+      })
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        allow_afterburner: true,
+        can_initiate: true,
+        founders_pricing: true,
+        min_pledge_net_cents: 250,
+        tiers: { mach2: { target_net_cents: 749 }, mach3: { target_net_cents: 1749 } },
+        pool: {
+          pool_id: 'pool-active',
+          target_tier: 'mach2',
+          target_net_cents: 749,
+          min_pledge_net_cents: 250,
+          founders_pricing: true,
+          state: 'active',
+          funded_net_cents: 400,
+          contributor_count: 1,
+          dissolve_at_cycle_end: false,
+          current_cycle_end: '2026-03-01T00:00:00Z',
+        },
+        my_pledge: null,
+      })
+      .mockResolvedValueOnce({
+        server_id: baseServer.id,
+        allow_afterburner: true,
+        can_initiate: true,
+        founders_pricing: true,
+        min_pledge_net_cents: 250,
+        tiers: { mach2: { target_net_cents: 749 }, mach3: { target_net_cents: 1749 } },
+        pool: {
+          pool_id: 'pool-active',
+          target_tier: 'mach2',
+          target_net_cents: 749,
+          min_pledge_net_cents: 250,
+          founders_pricing: true,
+          state: 'active',
+          funded_net_cents: 750,
+          contributor_count: 2,
+          dissolve_at_cycle_end: true,
+          current_cycle_end: '2026-03-01T00:00:00Z',
+        },
+        my_pledge: {
+          pledge_id: 'pledge-active',
+          pledge_net_cents: 250,
+          charge_gross_cents: 288,
+          state: 'active',
+          cancel_at_period_end: false,
+        },
+      });
+
+    // Disabled state + toggle step-up
+    vi.spyOn(serverUpdateApi, 'updateServer')
+      .mockResolvedValueOnce({
+        kind: 'stepUp',
+        refusal: { kind: 'mfaRequired', methods: ['totp'] },
+        context: {} as ApiRequestContext,
+      })
+      .mockRejectedValueOnce(new Error('Toggle boom'));
+    vi.spyOn(serverUpdateApi, 'resendServerUpdate').mockResolvedValueOnce({
+      kind: 'ok',
+      server: { ...baseServer, allow_afterburner: true },
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+    await waitFor(() =>
+      expect(screen.getByText(/Afterburner crowd-funded boosts are disabled/)).toBeInTheDocument()
+    );
+
+    const toggle = screen.getByRole('checkbox', { name: 'Afterburner Crowd-Funded Boosts' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.update'));
+    await expect(latestStepUpProps?.send('123456', {} as ApiRequestContext)).resolves.toEqual({
+      kind: 'ok',
+    });
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+
+    // Active pool renders Dissolve at Cycle End, Remaining button, bounds error, and load_failed/busy
+    await waitFor(() => expect(screen.getByText('Dissolve at Cycle End')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Remaining ($3.49)'));
+    const input = screen.getByLabelText('Monthly Pledge Amount (USD)');
+    fireEvent.change(input, { target: { value: '0.50' } });
+    fireEvent.click(screen.getByText('Pledge with Card'));
+    await waitFor(() =>
+      expect(screen.getByText(/Enter a pledge between \$2\.50 and \$7\.49/)).toBeInTheDocument()
+    );
+
+    fireEvent.change(input, { target: { value: '2.50' } });
+    vi.spyOn(serverBillingApi, 'createAfterburnerPledge').mockResolvedValue({
+      pledge_id: 'pledge-active',
+      pledge_net_cents: 250,
+      charge_gross_cents: 288,
+      url: 'https://pay.concordvoice.com/c/pay/cs_ab_2',
+    });
+    globalThis.electron = {
+      ...globalThis.electron,
+      openBilling: vi
+        .fn()
+        .mockResolvedValueOnce({ result: 'load_failed' })
+        .mockResolvedValueOnce({ result: 'busy' }),
+    } as typeof globalThis.electron;
+
+    fireEvent.click(screen.getByText('Pledge with Card'));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Could not open card setup\. Nothing was charged\./)
+      ).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByText('Pledge with Card'));
+    await waitFor(() =>
+      expect(screen.getByText(/A billing window is already open\./)).toBeInTheDocument()
+    );
+
+    // Cancel pool step-up on active pool
+    vi.spyOn(serverBillingApi, 'cancelAfterburnerPool')
+      .mockRejectedValueOnce(
+        new serverBillingApi.ServerBillingApiError('MFA required', 403, 'mfa_required', true, {
+          mfa_required: true,
+        })
+      )
+      .mockResolvedValueOnce();
+    fireEvent.click(screen.getByText('Dissolve at Cycle End'));
+    fireEvent.click(screen.getByText('Confirm'));
+    await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.afterburner_pool_cancel'));
+    await expect(latestStepUpProps?.send('654321', {} as ApiRequestContext)).resolves.toEqual({
+      kind: 'ok',
+    });
+    await act(async () => {
+      latestStepUpProps?.onSuccess();
+    });
+
+    // Scheduled dissolution notice + Stop Renewal at Cycle End + withdraw error
+    await waitFor(() =>
+      expect(
+        screen.getByText(/scheduled to dissolve at the end of the current cycle/)
+      ).toBeInTheDocument()
+    );
+    expect(screen.getByText('Stop Renewal at Cycle End')).toBeInTheDocument();
+    vi.spyOn(serverBillingApi, 'withdrawAfterburnerPledge').mockRejectedValueOnce(
+      new Error('Withdraw failed')
+    );
+    fireEvent.click(screen.getByText('Stop Renewal at Cycle End'));
+    await waitFor(() => expect(screen.getByText('Withdraw failed')).toBeInTheDocument());
+
+    // Toggle error path
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Afterburner Crowd-Funded Boosts' }));
+    await waitFor(() => expect(screen.getByText('Toggle boom')).toBeInTheDocument());
+    expect(abSpy).toHaveBeenCalled();
+  });
 });

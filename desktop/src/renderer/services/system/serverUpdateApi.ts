@@ -176,6 +176,9 @@ function savedServerOf(body: unknown): UpdatedServer | null {
     ...(typeof server.allow_role_subscription_management === 'boolean'
       ? { allow_role_subscription_management: server.allow_role_subscription_management }
       : {}),
+    ...(typeof server.allow_afterburner === 'boolean'
+      ? { allow_afterburner: server.allow_afterburner }
+      : {}),
     ...(server.server_tag !== undefined ? { server_tag: server.server_tag } : {}),
     updated_at: server.updated_at,
   };

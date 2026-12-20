@@ -590,6 +590,7 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         label: 'Initiate Afterburner Boost',
         description:
           'Allow starting or canceling an Afterburner crowd-funded boost pool when enabled by the server owner',
+        dangerous: true,
       },
       {
         key: 'ADMINISTRATOR',

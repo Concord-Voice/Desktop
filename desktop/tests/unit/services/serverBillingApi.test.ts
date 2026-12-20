@@ -240,6 +240,7 @@ describe('serverBillingApi', () => {
   it('computes Afterburner gross charge matching Stripe 2.9% + $0.30 pass-through', () => {
     expect(computeAfterburnerGrossChargeCents(0)).toBe(0);
     expect(computeAfterburnerGrossChargeCents(-100)).toBe(0);
+    expect(computeAfterburnerGrossChargeCents(1e16)).toBe(0);
     expect(computeAfterburnerGrossChargeCents(500)).toBe(546);
     expect(computeAfterburnerGrossChargeCents(1499)).toBe(1575);
   });

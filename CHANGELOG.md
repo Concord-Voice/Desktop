@@ -34,6 +34,7 @@ belongs in it, and write it if the section has none. Do not edit the
 - **Airspace:** Un-curated public server directory at Airspace with standardized topic tags, search keywords, primary language and sort filters, Server Settings directory management, permanent directory invites, and fail-closed 18+ NSFW channel and directory gating.
 - **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
 - **Billing:** Added Hypersonic and Wing + Mach bundled plans with Mach 1–3 tier selection, generalized in-app plan switching, and included server-boost slot assignment, move cooldown, and removal in Subscription settings.
+- **Afterburner:** Added crowd-funded Mach 2 and Mach 3 server boost pools with owner toggle, `INITIATE_AFTERBURNER_BOOST` role permission, Server Boost context menu access, card-setup pledge checkout with fee pass-through preview, pledge withdrawal, cycle-end dissolution, and live `afterburner_pool_updated` updates.
 
 ### Fixed
 

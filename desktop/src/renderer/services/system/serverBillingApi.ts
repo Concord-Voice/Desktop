@@ -296,8 +296,8 @@ export async function cancelServerSubscription(
  * plane's Stripe 2.9% + $0.30 fee pass-through calculation.
  */
 export function computeAfterburnerGrossChargeCents(netCents: number): number {
-  if (!Number.isFinite(netCents) || netCents <= 0) return 0;
   const target = Math.trunc(netCents);
+  if (!Number.isSafeInteger(target) || target <= 0 || target > 100_000_000) return 0;
   let g = Math.floor(((target + 30) * 1000 - 500) / 971);
   if (g < target + 30) {
     g = target + 30;

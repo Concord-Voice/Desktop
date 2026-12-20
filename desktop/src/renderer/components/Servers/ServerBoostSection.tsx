@@ -110,6 +110,46 @@ function describeBillingFailure(status: number, body: unknown): string {
   return `Request failed (${status})`;
 }
 
+async function loadDirectBilling(
+  serverId: string,
+  canManageBilling: boolean,
+  ctx: ApiRequestContext
+): Promise<{ status: ServerBillingStatusResponse | null; plans: ServerPlansResponse | null }> {
+  if (!canManageBilling) return { status: null, plans: null };
+  try {
+    const s = await fetchServerBillingStatus(serverId, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return { status: null, plans: null };
+    useServerStore.getState().updateServer(serverId, {
+      server_tier: s.tier,
+      allow_role_subscription_management: s.allow_role_subscription_management,
+      ...(typeof s.allow_afterburner === 'boolean'
+        ? { allow_afterburner: s.allow_afterburner }
+        : {}),
+    });
+    const p = s.can_setup_subscription ? await fetchServerPlans() : null;
+    return { status: s, plans: p };
+  } catch (err) {
+    if (err instanceof ServerBillingApiError && err.status === 403) {
+      return { status: null, plans: null };
+    }
+    throw err;
+  }
+}
+
+async function loadAfterburnerSection(
+  serverId: string,
+  ctx: ApiRequestContext
+): Promise<AfterburnerStatusResponse | null> {
+  try {
+    const ab = await fetchAfterburnerStatus(serverId, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return null;
+    useServerStore.getState().updateServer(serverId, { allow_afterburner: ab.allow_afterburner });
+    return ab;
+  } catch {
+    return null;
+  }
+}
+
 const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   server,
   isOwner,
@@ -131,49 +171,14 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     setLoading(true);
     setError(null);
     try {
-      if (canManageBilling) {
-        try {
-          const s = await fetchServerBillingStatus(server.id, ctx);
-          if (!apiRequestContextIsCurrent(ctx)) return;
-          setStatus(s);
-          useServerStore.getState().updateServer(server.id, {
-            server_tier: s.tier,
-            allow_role_subscription_management: s.allow_role_subscription_management,
-            ...(typeof s.allow_afterburner === 'boolean'
-              ? { allow_afterburner: s.allow_afterburner }
-              : {}),
-          });
-          if (s.can_setup_subscription) {
-            const p = await fetchServerPlans();
-            if (!apiRequestContextIsCurrent(ctx)) return;
-            setPlans(p);
-          } else {
-            setPlans(null);
-          }
-        } catch (err) {
-          if (!apiRequestContextIsCurrent(ctx)) return;
-          if (!(err instanceof ServerBillingApiError && err.status === 403)) {
-            throw err;
-          }
-          setStatus(null);
-          setPlans(null);
-        }
-      } else {
-        setStatus(null);
-        setPlans(null);
-      }
+      const billing = await loadDirectBilling(server.id, canManageBilling, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
+      setStatus(billing.status);
+      setPlans(billing.plans);
 
-      try {
-        const ab = await fetchAfterburnerStatus(server.id, ctx);
-        if (!apiRequestContextIsCurrent(ctx)) return;
-        setAfterburner(ab);
-        useServerStore.getState().updateServer(server.id, {
-          allow_afterburner: ab.allow_afterburner,
-        });
-      } catch {
-        // Older self-hosted servers without Afterburner routes omit this section.
-        if (apiRequestContextIsCurrent(ctx)) setAfterburner(null);
-      }
+      const ab = await loadAfterburnerSection(server.id, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
+      setAfterburner(ab);
     } catch (err) {
       if (!apiRequestContextIsCurrent(ctx)) return;
       setError(err instanceof Error ? err.message : 'Failed to load server boost billing');

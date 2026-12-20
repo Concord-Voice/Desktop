@@ -81,7 +81,7 @@ function parseDollarsToCents(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return null;
   const parsed = Math.round(Number.parseFloat(trimmed) * 100);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function defaultPledgeDollars(pool: AfterburnerPool): string {
@@ -91,22 +91,238 @@ function defaultPledgeDollars(pool: AfterburnerPool): string {
   return (Math.min(initialCents, pool.target_net_cents) / 100).toFixed(2);
 }
 
-const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = ({
-  server,
-  isOwner,
-  hasNonAfterburnerSub,
-  afterburner,
-  busyAction,
-  setBusyAction,
-  setError,
-  launcherAvailable,
-  tierLabel,
-  formatCents,
-  stepUpSeedFromError,
-  errorStatusBody,
-  onRequestStepUp,
-  onRefresh,
-}) => {
+async function sendStepUpCall(
+  fn: () => Promise<void>,
+  errorStatusBody: (err: unknown) => { status: number; rawBody: unknown } | null
+): Promise<DangerousActionSendResult> {
+  try {
+    await fn();
+    return { kind: 'ok' };
+  } catch (e) {
+    if (isAbortError(e)) return { kind: 'aborted' };
+    const info = errorStatusBody(e);
+    return info
+      ? { kind: 'refused', status: info.status, body: info.rawBody }
+      : { kind: 'transport' };
+  }
+}
+
+async function runToggleAfterburner(
+  props: Pick<
+    AfterburnerPoolPanelProps,
+    'server' | 'setBusyAction' | 'setError' | 'onRequestStepUp' | 'onRefresh'
+  >,
+  next: boolean
+): Promise<void> {
+  const ctx = captureApiRequestContext();
+  const body = { name: props.server.name, allow_afterburner: next };
+  props.setBusyAction('afterburner:toggle');
+  props.setError(null);
+  try {
+    const res = await updateServer(props.server.id, body);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    if (res.kind === 'ok') {
+      useServerStore.getState().updateServer(props.server.id, { allow_afterburner: next });
+      await props.onRefresh();
+      return;
+    }
+    if (res.kind === 'stepUp') {
+      props.onRequestStepUp({
+        purpose: 'servers.update',
+        seed: res.refusal,
+        capture: res.context,
+        intro: 'Confirm your identity to update Afterburner crowd-funded boosts for this server.',
+        primaryLabel: 'Save Setting',
+        busyLabel: 'Saving…',
+        send: async (mfaCode, stepCtx) => {
+          const r = await resendServerUpdate(props.server.id, body, mfaCode, stepCtx);
+          return r.kind === 'ok'
+            ? { kind: 'ok' }
+            : { kind: 'refused', status: r.status, body: r.body };
+        },
+        onSuccess: () => {
+          useServerStore.getState().updateServer(props.server.id, { allow_afterburner: next });
+          void props.onRefresh();
+        },
+      });
+      return;
+    }
+    props.setError(res.message);
+  } catch (err) {
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    props.setError(err instanceof Error ? err.message : 'Failed to update Afterburner setting');
+  } finally {
+    if (apiRequestContextIsCurrent(ctx)) props.setBusyAction(null);
+  }
+}
+
+async function runStartAfterburnerPool(
+  props: Pick<
+    AfterburnerPoolPanelProps,
+    | 'server'
+    | 'setBusyAction'
+    | 'setError'
+    | 'tierLabel'
+    | 'stepUpSeedFromError'
+    | 'errorStatusBody'
+    | 'onRequestStepUp'
+    | 'onRefresh'
+  >,
+  selectedTier: AfterburnerTier
+): Promise<void> {
+  const ctx = captureApiRequestContext();
+  props.setBusyAction('afterburner:create');
+  props.setError(null);
+  try {
+    await createAfterburnerPool(props.server.id, selectedTier, undefined, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    await props.onRefresh();
+  } catch (err) {
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    const seed = props.stepUpSeedFromError(err);
+    if (seed) {
+      props.onRequestStepUp({
+        purpose: 'servers.afterburner_pool_create',
+        seed,
+        capture: ctx,
+        intro: `Confirm your identity to start an Afterburner pool for ${props.tierLabel(selectedTier)}.`,
+        primaryLabel: 'Start Pool',
+        busyLabel: 'Starting…',
+        send: (mfaCode, stepCtx) =>
+          sendStepUpCall(
+            () =>
+              createAfterburnerPool(props.server.id, selectedTier, mfaCode, stepCtx).then(() => {}),
+            props.errorStatusBody
+          ),
+        onSuccess: () => {
+          void props.onRefresh();
+        },
+      });
+      return;
+    }
+    props.setError(err instanceof Error ? err.message : 'Failed to start Afterburner pool');
+  } finally {
+    if (apiRequestContextIsCurrent(ctx)) props.setBusyAction(null);
+  }
+}
+
+async function runCancelAfterburnerPool(
+  props: Pick<
+    AfterburnerPoolPanelProps,
+    | 'server'
+    | 'setBusyAction'
+    | 'setError'
+    | 'stepUpSeedFromError'
+    | 'errorStatusBody'
+    | 'onRequestStepUp'
+    | 'onRefresh'
+  >,
+  poolId: string,
+  setConfirmCancelPool: (v: boolean) => void
+): Promise<void> {
+  const ctx = captureApiRequestContext();
+  props.setBusyAction('afterburner:cancel_pool');
+  props.setError(null);
+  try {
+    await cancelAfterburnerPool(props.server.id, poolId, undefined, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    setConfirmCancelPool(false);
+    await props.onRefresh();
+  } catch (err) {
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    const seed = props.stepUpSeedFromError(err);
+    if (seed) {
+      props.onRequestStepUp({
+        purpose: 'servers.afterburner_pool_cancel',
+        seed,
+        capture: ctx,
+        intro: 'Confirm your identity to cancel this Afterburner pool.',
+        primaryLabel: 'Confirm Cancel',
+        busyLabel: 'Canceling…',
+        send: (mfaCode, stepCtx) =>
+          sendStepUpCall(
+            () => cancelAfterburnerPool(props.server.id, poolId, mfaCode, stepCtx),
+            props.errorStatusBody
+          ),
+        onSuccess: () => {
+          setConfirmCancelPool(false);
+          void props.onRefresh();
+        },
+      });
+      return;
+    }
+    props.setError(err instanceof Error ? err.message : 'Failed to cancel Afterburner pool');
+  } finally {
+    if (apiRequestContextIsCurrent(ctx)) props.setBusyAction(null);
+  }
+}
+
+async function runAfterburnerPledge(
+  props: Pick<
+    AfterburnerPoolPanelProps,
+    'server' | 'setBusyAction' | 'setError' | 'formatCents' | 'onRefresh'
+  >,
+  pool: AfterburnerPool,
+  pledgeDollars: string
+): Promise<void> {
+  const netCents = parseDollarsToCents(pledgeDollars);
+  if (
+    netCents === null ||
+    netCents < pool.min_pledge_net_cents ||
+    netCents > pool.target_net_cents
+  ) {
+    props.setError(
+      `Enter a pledge between ${props.formatCents(pool.min_pledge_net_cents)} and ${props.formatCents(pool.target_net_cents)}.`
+    );
+    return;
+  }
+  const ctx = captureApiRequestContext();
+  props.setBusyAction('afterburner:pledge');
+  props.setError(null);
+  try {
+    const res = await createAfterburnerPledge(props.server.id, pool.pool_id, netCents, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    const outcome = await openBillingSheet('checkout', res.url);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    if (outcome === 'load_failed') {
+      props.setError('Could not open card setup. Nothing was charged.');
+      return;
+    }
+    if (outcome === 'busy') {
+      props.setError('A billing window is already open.');
+      return;
+    }
+    await props.onRefresh();
+  } catch (err) {
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    props.setError(err instanceof Error ? err.message : 'Failed to start pledge');
+  } finally {
+    if (apiRequestContextIsCurrent(ctx)) props.setBusyAction(null);
+  }
+}
+
+async function runWithdrawAfterburnerPledge(
+  props: Pick<AfterburnerPoolPanelProps, 'server' | 'setBusyAction' | 'setError' | 'onRefresh'>,
+  poolId: string
+): Promise<void> {
+  const ctx = captureApiRequestContext();
+  props.setBusyAction('afterburner:withdraw');
+  props.setError(null);
+  try {
+    await withdrawAfterburnerPledge(props.server.id, poolId, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    await props.onRefresh();
+  } catch (err) {
+    if (!apiRequestContextIsCurrent(ctx)) return;
+    props.setError(err instanceof Error ? err.message : 'Failed to withdraw pledge');
+  } finally {
+    if (apiRequestContextIsCurrent(ctx)) props.setBusyAction(null);
+  }
+}
+
+const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = (props) => {
+  const { server, isOwner, hasNonAfterburnerSub, afterburner, busyAction, tierLabel, formatCents } =
+    props;
   const [selectedTier, setSelectedTier] = useState<AfterburnerTier>('mach2');
   const [pledgeDraft, setPledgeDraft] = useState<{ poolId: string; value: string } | null>(null);
   const [confirmCancelPool, setConfirmCancelPool] = useState(false);
@@ -122,189 +338,6 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = ({
     : '5.00';
   const setPledgeDollars = (value: string) => {
     if (pool) setPledgeDraft({ poolId: pool.pool_id, value });
-  };
-
-  const handleToggleAfterburner = async (next: boolean) => {
-    const ctx = captureApiRequestContext();
-    const body = { name: server.name, allow_afterburner: next };
-    setBusyAction('afterburner:toggle');
-    setError(null);
-    try {
-      const res = await updateServer(server.id, body);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      if (res.kind === 'ok') {
-        useServerStore.getState().updateServer(server.id, { allow_afterburner: next });
-        await onRefresh();
-        return;
-      }
-      if (res.kind === 'stepUp') {
-        onRequestStepUp({
-          purpose: 'servers.update',
-          seed: res.refusal,
-          capture: res.context,
-          intro: 'Confirm your identity to update Afterburner crowd-funding for this server.',
-          primaryLabel: 'Save Setting',
-          busyLabel: 'Saving…',
-          send: async (mfaCode, stepCtx) => {
-            const r = await resendServerUpdate(server.id, body, mfaCode, stepCtx);
-            return r.kind === 'ok'
-              ? { kind: 'ok' }
-              : { kind: 'refused', status: r.status, body: r.body };
-          },
-          onSuccess: () => {
-            useServerStore.getState().updateServer(server.id, { allow_afterburner: next });
-            void onRefresh();
-          },
-        });
-        return;
-      }
-      setError(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update Afterburner setting');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleStartPool = async () => {
-    const ctx = captureApiRequestContext();
-    setBusyAction('afterburner:create');
-    setError(null);
-    try {
-      await createAfterburnerPool(server.id, selectedTier, undefined, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      await onRefresh();
-    } catch (err) {
-      const seed = stepUpSeedFromError(err);
-      if (seed && apiRequestContextIsCurrent(ctx)) {
-        onRequestStepUp({
-          purpose: 'servers.afterburner_pool_create',
-          seed,
-          capture: ctx,
-          intro: `Confirm your identity to start an Afterburner pool for ${tierLabel(selectedTier)}.`,
-          primaryLabel: 'Start Pool',
-          busyLabel: 'Starting…',
-          send: async (mfaCode, stepCtx) => {
-            try {
-              await createAfterburnerPool(server.id, selectedTier, mfaCode, stepCtx);
-              return { kind: 'ok' };
-            } catch (e) {
-              if (isAbortError(e)) return { kind: 'aborted' };
-              const info = errorStatusBody(e);
-              return info
-                ? { kind: 'refused', status: info.status, body: info.rawBody }
-                : { kind: 'transport' };
-            }
-          },
-          onSuccess: () => {
-            void onRefresh();
-          },
-        });
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to start Afterburner pool');
-      }
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleCancelPool = async () => {
-    if (!pool) return;
-    const ctx = captureApiRequestContext();
-    setBusyAction('afterburner:cancel_pool');
-    setError(null);
-    try {
-      await cancelAfterburnerPool(server.id, pool.pool_id, undefined, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      setConfirmCancelPool(false);
-      await onRefresh();
-    } catch (err) {
-      const seed = stepUpSeedFromError(err);
-      if (seed && apiRequestContextIsCurrent(ctx)) {
-        onRequestStepUp({
-          purpose: 'servers.afterburner_pool_cancel',
-          seed,
-          capture: ctx,
-          intro: 'Confirm your identity to cancel this Afterburner pool.',
-          primaryLabel: 'Confirm Cancel',
-          busyLabel: 'Canceling…',
-          send: async (mfaCode, stepCtx) => {
-            try {
-              await cancelAfterburnerPool(server.id, pool.pool_id, mfaCode, stepCtx);
-              return { kind: 'ok' };
-            } catch (e) {
-              if (isAbortError(e)) return { kind: 'aborted' };
-              const info = errorStatusBody(e);
-              return info
-                ? { kind: 'refused', status: info.status, body: info.rawBody }
-                : { kind: 'transport' };
-            }
-          },
-          onSuccess: () => {
-            setConfirmCancelPool(false);
-            void onRefresh();
-          },
-        });
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to cancel Afterburner pool');
-      }
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handlePledge = async () => {
-    if (!pool) return;
-    const netCents = parseDollarsToCents(pledgeDollars);
-    if (
-      netCents === null ||
-      netCents < pool.min_pledge_net_cents ||
-      netCents > pool.target_net_cents
-    ) {
-      setError(
-        `Enter a pledge between ${formatCents(pool.min_pledge_net_cents)} and ${formatCents(pool.target_net_cents)}.`
-      );
-      return;
-    }
-    const ctx = captureApiRequestContext();
-    setBusyAction('afterburner:pledge');
-    setError(null);
-    try {
-      const res = await createAfterburnerPledge(server.id, pool.pool_id, netCents, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      const outcome = await openBillingSheet('checkout', res.url);
-      if (outcome === 'load_failed') {
-        setError('Could not open card setup. Nothing was charged.');
-        return;
-      }
-      if (outcome === 'busy') {
-        setError('A billing window is already open.');
-        return;
-      }
-      await onRefresh();
-    } catch (err) {
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      setError(err instanceof Error ? err.message : 'Failed to start pledge');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleWithdrawPledge = async () => {
-    if (!pool) return;
-    const ctx = captureApiRequestContext();
-    setBusyAction('afterburner:withdraw');
-    setError(null);
-    try {
-      await withdrawAfterburnerPledge(server.id, pool.pool_id, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      await onRefresh();
-    } catch (err) {
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      setError(err instanceof Error ? err.message : 'Failed to withdraw pledge');
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   return (
@@ -323,7 +356,7 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = ({
         {isOwner && (
           <ToggleSwitch
             checked={allowAfterburner}
-            onChange={handleToggleAfterburner}
+            onChange={(next) => void runToggleAfterburner(props, next)}
             disabled={busyAction !== null}
             ariaLabelledBy="afterburner-toggle-label"
           />
@@ -339,55 +372,16 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = ({
       )}
 
       {allowAfterburner && !pool && !hasNonAfterburnerSub && afterburner && (
-        <div className="settings-card" data-testid="afterburner-create-card">
-          {canInitiate ? (
-            <>
-              <div className="settings-row">
-                <div className="settings-row-info">
-                  <span className="settings-row-label">Start an Afterburner Pool</span>
-                  <span className="settings-row-hint">
-                    Minimum pledge {formatCents(afterburner.min_pledge_net_cents)}/mo
-                    {afterburner.founders_pricing ? ' (Founders 50% pricing active)' : ''}.
-                  </span>
-                </div>
-                <fieldset className="server-settings-actions" aria-label="Afterburner target tier">
-                  {(['mach2', 'mach3'] as const).map((tier) => (
-                    <button
-                      key={tier}
-                      type="button"
-                      className={
-                        selectedTier === tier ? 'server-settings-submit-btn' : 'invite-copy-btn'
-                      }
-                      disabled={busyAction !== null}
-                      onClick={() => setSelectedTier(tier)}
-                    >
-                      {tierLabel(tier)} ({formatCents(afterburner.tiers[tier].target_net_cents)})
-                    </button>
-                  ))}
-                </fieldset>
-              </div>
-              <div className="settings-row">
-                <span className="settings-row-hint">
-                  Cards are only charged once pledges reach 100% of the target.
-                </span>
-                <button
-                  type="button"
-                  className="server-settings-submit-btn"
-                  disabled={busyAction !== null}
-                  onClick={handleStartPool}
-                >
-                  {busyAction === 'afterburner:create' ? 'Starting…' : 'Start Afterburner Pool'}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="settings-row">
-              <span className="settings-row-hint">
-                No Afterburner pool is currently open on this server.
-              </span>
-            </div>
-          )}
-        </div>
+        <CreatePoolCard
+          afterburner={afterburner}
+          canInitiate={canInitiate}
+          selectedTier={selectedTier}
+          setSelectedTier={setSelectedTier}
+          busyAction={busyAction}
+          tierLabel={tierLabel}
+          formatCents={formatCents}
+          onStartPool={() => void runStartAfterburnerPool(props, selectedTier)}
+        />
       )}
 
       {pool && (
@@ -400,17 +394,89 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = ({
           confirmCancelPool={confirmCancelPool}
           setConfirmCancelPool={setConfirmCancelPool}
           busyAction={busyAction}
-          launcherAvailable={launcherAvailable}
+          launcherAvailable={props.launcherAvailable}
           tierLabel={tierLabel}
           formatCents={formatCents}
-          onPledge={handlePledge}
-          onWithdraw={handleWithdrawPledge}
-          onCancelPool={handleCancelPool}
+          onPledge={() => void runAfterburnerPledge(props, pool, pledgeDollars)}
+          onWithdraw={() => void runWithdrawAfterburnerPledge(props, pool.pool_id)}
+          onCancelPool={() =>
+            void runCancelAfterburnerPool(props, pool.pool_id, setConfirmCancelPool)
+          }
         />
       )}
     </div>
   );
 };
+
+interface CreatePoolCardProps {
+  afterburner: AfterburnerStatusResponse;
+  canInitiate: boolean;
+  selectedTier: AfterburnerTier;
+  setSelectedTier: (tier: AfterburnerTier) => void;
+  busyAction: string | null;
+  tierLabel: (tier: string) => string;
+  formatCents: (cents: number) => string;
+  onStartPool: () => void;
+}
+
+const CreatePoolCard: React.FC<CreatePoolCardProps> = ({
+  afterburner,
+  canInitiate,
+  selectedTier,
+  setSelectedTier,
+  busyAction,
+  tierLabel,
+  formatCents,
+  onStartPool,
+}) => (
+  <div className="settings-card" data-testid="afterburner-create-card">
+    {canInitiate ? (
+      <>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Start an Afterburner Pool</span>
+            <span className="settings-row-hint">
+              Minimum pledge {formatCents(afterburner.min_pledge_net_cents)}/mo
+              {afterburner.founders_pricing ? ' (Founders 50% pricing active)' : ''}.
+            </span>
+          </div>
+          <fieldset className="server-settings-actions" aria-label="Afterburner target tier">
+            {(['mach2', 'mach3'] as const).map((tier) => (
+              <button
+                key={tier}
+                type="button"
+                className={selectedTier === tier ? 'server-settings-submit-btn' : 'invite-copy-btn'}
+                disabled={busyAction !== null}
+                onClick={() => setSelectedTier(tier)}
+              >
+                {tierLabel(tier)} ({formatCents(afterburner.tiers[tier].target_net_cents)})
+              </button>
+            ))}
+          </fieldset>
+        </div>
+        <div className="settings-row">
+          <span className="settings-row-hint">
+            Cards are only charged once pledges reach 100% of the target.
+          </span>
+          <button
+            type="button"
+            className="server-settings-submit-btn"
+            disabled={busyAction !== null}
+            onClick={onStartPool}
+          >
+            {busyAction === 'afterburner:create' ? 'Starting…' : 'Start Afterburner Pool'}
+          </button>
+        </div>
+      </>
+    ) : (
+      <div className="settings-row">
+        <span className="settings-row-hint">
+          No Afterburner pool is currently open on this server.
+        </span>
+      </div>
+    )}
+  </div>
+);
 
 interface PoolStatusCardProps {
   pool: AfterburnerPool;
@@ -449,18 +515,12 @@ const PoolStatusCard: React.FC<PoolStatusCardProps> = ({
     pool.target_net_cents > 0
       ? Math.min(100, Math.round((pool.funded_net_cents / pool.target_net_cents) * 100))
       : 0;
-  const remainingCents = Math.max(0, pool.target_net_cents - pool.funded_net_cents);
+  const canOfferCancel =
+    canCancelPool &&
+    (pool.state === 'pledging' || (pool.state === 'active' && !pool.dissolve_at_cycle_end));
   const canPledge =
     myPledge === null &&
     (pool.state === 'pledging' || (pool.state === 'active' && !pool.dissolve_at_cycle_end));
-  const parsedNet = parseDollarsToCents(pledgeDollars);
-  const grossPreview = parsedNet !== null ? computeAfterburnerGrossChargeCents(parsedNet) : null;
-  const canWithdraw =
-    myPledge !== null &&
-    (myPledge.state === 'setup_pending' ||
-      myPledge.state === 'pledged' ||
-      myPledge.state === 'queued_next_cycle' ||
-      (myPledge.state === 'active' && !myPledge.cancel_at_period_end));
 
   return (
     <div className="settings-card" data-testid="afterburner-pool-card">
@@ -478,18 +538,16 @@ const PoolStatusCard: React.FC<PoolStatusCardProps> = ({
               : ''}
           </span>
         </div>
-        {canCancelPool &&
-          (pool.state === 'pledging' || (pool.state === 'active' && !pool.dissolve_at_cycle_end)) &&
-          !confirmCancelPool && (
-            <button
-              type="button"
-              className="invite-copy-btn"
-              disabled={busyAction !== null}
-              onClick={() => setConfirmCancelPool(true)}
-            >
-              {pool.state === 'pledging' ? 'Cancel Pool' : 'Dissolve at Cycle End'}
-            </button>
-          )}
+        {canOfferCancel && !confirmCancelPool && (
+          <button
+            type="button"
+            className="invite-copy-btn"
+            disabled={busyAction !== null}
+            onClick={() => setConfirmCancelPool(true)}
+          >
+            {pool.state === 'pledging' ? 'Cancel Pool' : 'Dissolve at Cycle End'}
+          </button>
+        )}
       </div>
 
       <div
@@ -511,111 +569,179 @@ const PoolStatusCard: React.FC<PoolStatusCardProps> = ({
         </div>
       )}
 
-      {confirmCancelPool && (
-        <div className="settings-row">
-          <span className="settings-row-hint">
-            {pool.state === 'pledging'
-              ? 'Cancel this pool and release all uncommitted pledges?'
-              : 'Stop renewing this pool when the current cycle ends?'}
-          </span>
-          <div className="server-settings-actions">
-            <button
-              type="button"
-              className="server-settings-submit-btn"
-              disabled={busyAction !== null}
-              onClick={onCancelPool}
-            >
-              Confirm
-            </button>
-            <button
-              type="button"
-              className="invite-copy-btn"
-              disabled={busyAction !== null}
-              onClick={() => setConfirmCancelPool(false)}
-            >
-              Keep Pool
-            </button>
-          </div>
-        </div>
+      {canOfferCancel && confirmCancelPool && (
+        <PoolCancelConfirmRow
+          poolState={pool.state}
+          busyAction={busyAction}
+          onConfirm={onCancelPool}
+          onKeep={() => setConfirmCancelPool(false)}
+        />
       )}
 
       {myPledge && (
-        <div className="settings-row" data-testid="afterburner-my-pledge">
-          <div className="settings-row-info">
-            <span className="settings-row-label">
-              Your Pledge: {formatCents(myPledge.pledge_net_cents)}/mo (
-              {formatCents(myPledge.charge_gross_cents)} w/ card fee)
-            </span>
-            <span className="settings-row-hint">
-              Status: {labelFromMap(PLEDGE_STATE_LABELS, myPledge.state)}
-            </span>
-          </div>
-          {canWithdraw && (
-            <button
-              type="button"
-              className="invite-copy-btn"
-              disabled={busyAction !== null}
-              onClick={onWithdraw}
-            >
-              {myPledge.state === 'active' ? 'Stop Renewal at Cycle End' : 'Withdraw Pledge'}
-            </button>
-          )}
-        </div>
+        <MyPledgeRow
+          pledge={myPledge}
+          busyAction={busyAction}
+          formatCents={formatCents}
+          onWithdraw={onWithdraw}
+        />
       )}
 
       {canPledge && (
-        <div className="settings-row" data-testid="afterburner-pledge-form">
-          <div className="settings-row-info">
-            <label htmlFor="afterburner-pledge-input" className="settings-row-label">
-              Monthly Pledge Amount (USD)
-            </label>
-            <span className="settings-row-hint">
-              Min {formatCents(pool.min_pledge_net_cents)} · Max{' '}
-              {formatCents(pool.target_net_cents)}
-              {grossPreview !== null
-                ? ` · Total charged incl. Stripe fee: ${formatCents(grossPreview)}/mo`
-                : ''}
-            </span>
-          </div>
-          <div className="server-settings-actions">
-            <button
-              type="button"
-              className="invite-copy-btn"
-              disabled={busyAction !== null}
-              onClick={() => setPledgeDollars((pool.min_pledge_net_cents / 100).toFixed(2))}
-            >
-              Min ({formatCents(pool.min_pledge_net_cents)})
-            </button>
-            {remainingCents >= pool.min_pledge_net_cents && (
-              <button
-                type="button"
-                className="invite-copy-btn"
-                disabled={busyAction !== null}
-                onClick={() => setPledgeDollars((remainingCents / 100).toFixed(2))}
-              >
-                Remaining ({formatCents(remainingCents)})
-              </button>
-            )}
-            <input
-              id="afterburner-pledge-input"
-              type="text"
-              inputMode="decimal"
-              className="afterburner-pledge-input"
-              value={pledgeDollars}
-              disabled={busyAction !== null}
-              onChange={(e) => setPledgeDollars(e.target.value)}
-            />
-            <button
-              type="button"
-              className="server-settings-submit-btn"
-              disabled={busyAction !== null || !launcherAvailable}
-              onClick={onPledge}
-            >
-              {busyAction === 'afterburner:pledge' ? 'Opening…' : 'Pledge with Card'}
-            </button>
-          </div>
-        </div>
+        <PledgeForm
+          pool={pool}
+          pledgeDollars={pledgeDollars}
+          setPledgeDollars={setPledgeDollars}
+          busyAction={busyAction}
+          launcherAvailable={launcherAvailable}
+          formatCents={formatCents}
+          onPledge={onPledge}
+        />
       )}
+    </div>
+  );
+};
+
+const PoolCancelConfirmRow: React.FC<{
+  poolState: AfterburnerPool['state'];
+  busyAction: string | null;
+  onConfirm: () => void;
+  onKeep: () => void;
+}> = ({ poolState, busyAction, onConfirm, onKeep }) => (
+  <div className="settings-row">
+    <span className="settings-row-hint">
+      {poolState === 'pledging'
+        ? 'Cancel this pool and release all uncommitted pledges?'
+        : 'Stop renewing this pool when the current cycle ends?'}
+    </span>
+    <div className="server-settings-actions">
+      <button
+        type="button"
+        className="server-settings-submit-btn"
+        disabled={busyAction !== null}
+        onClick={onConfirm}
+      >
+        Confirm
+      </button>
+      <button
+        type="button"
+        className="invite-copy-btn"
+        disabled={busyAction !== null}
+        onClick={onKeep}
+      >
+        Keep Pool
+      </button>
+    </div>
+  </div>
+);
+
+const WITHDRAWABLE_PLEDGE_STATES = new Set(['setup_pending', 'pledged', 'queued_next_cycle']);
+
+const MyPledgeRow: React.FC<{
+  pledge: AfterburnerPledge;
+  busyAction: string | null;
+  formatCents: (cents: number) => string;
+  onWithdraw: () => void;
+}> = ({ pledge, busyAction, formatCents, onWithdraw }) => {
+  const canWithdraw =
+    WITHDRAWABLE_PLEDGE_STATES.has(pledge.state) ||
+    (pledge.state === 'active' && !pledge.cancel_at_period_end);
+  return (
+    <div className="settings-row" data-testid="afterburner-my-pledge">
+      <div className="settings-row-info">
+        <span className="settings-row-label">
+          Your Pledge: {formatCents(pledge.pledge_net_cents)}/mo (
+          {formatCents(pledge.charge_gross_cents)} w/ card fee)
+        </span>
+        <span className="settings-row-hint">
+          Status: {labelFromMap(PLEDGE_STATE_LABELS, pledge.state)}
+        </span>
+      </div>
+      {canWithdraw && (
+        <button
+          type="button"
+          className="invite-copy-btn"
+          disabled={busyAction !== null}
+          onClick={onWithdraw}
+        >
+          {pledge.state === 'active' ? 'Stop Renewal at Cycle End' : 'Withdraw Pledge'}
+        </button>
+      )}
+    </div>
+  );
+};
+
+const PledgeForm: React.FC<{
+  pool: AfterburnerPool;
+  pledgeDollars: string;
+  setPledgeDollars: (v: string) => void;
+  busyAction: string | null;
+  launcherAvailable: boolean;
+  formatCents: (cents: number) => string;
+  onPledge: () => void;
+}> = ({
+  pool,
+  pledgeDollars,
+  setPledgeDollars,
+  busyAction,
+  launcherAvailable,
+  formatCents,
+  onPledge,
+}) => {
+  const remainingCents = Math.max(0, pool.target_net_cents - pool.funded_net_cents);
+  const parsedNet = parseDollarsToCents(pledgeDollars);
+  const grossPreview = parsedNet !== null ? computeAfterburnerGrossChargeCents(parsedNet) : null;
+
+  return (
+    <div className="settings-row" data-testid="afterburner-pledge-form">
+      <div className="settings-row-info">
+        <label htmlFor="afterburner-pledge-input" className="settings-row-label">
+          Monthly Pledge Amount (USD)
+        </label>
+        <span className="settings-row-hint">
+          Min {formatCents(pool.min_pledge_net_cents)} · Max {formatCents(pool.target_net_cents)}
+          {grossPreview !== null
+            ? ` · Total charged incl. Stripe fee: ${formatCents(grossPreview)}/mo`
+            : ''}
+        </span>
+      </div>
+      <div className="server-settings-actions">
+        <button
+          type="button"
+          className="invite-copy-btn"
+          disabled={busyAction !== null}
+          onClick={() => setPledgeDollars((pool.min_pledge_net_cents / 100).toFixed(2))}
+        >
+          Min ({formatCents(pool.min_pledge_net_cents)})
+        </button>
+        {remainingCents >= pool.min_pledge_net_cents && (
+          <button
+            type="button"
+            className="invite-copy-btn"
+            disabled={busyAction !== null}
+            onClick={() => setPledgeDollars((remainingCents / 100).toFixed(2))}
+          >
+            Remaining ({formatCents(remainingCents)})
+          </button>
+        )}
+        <input
+          id="afterburner-pledge-input"
+          type="text"
+          inputMode="decimal"
+          className="afterburner-pledge-input"
+          value={pledgeDollars}
+          disabled={busyAction !== null}
+          onChange={(e) => setPledgeDollars(e.target.value)}
+        />
+        <button
+          type="button"
+          className="server-settings-submit-btn"
+          disabled={busyAction !== null || !launcherAvailable}
+          onClick={onPledge}
+        >
+          {busyAction === 'afterburner:pledge' ? 'Opening…' : 'Pledge with Card'}
+        </button>
+      </div>
     </div>
   );
 };
