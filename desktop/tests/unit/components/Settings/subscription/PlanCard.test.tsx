@@ -22,6 +22,8 @@ function info(overrides: Partial<SubscriptionInfo> = {}): SubscriptionInfo {
     tier: 'free',
     status: 'none',
     billing: 'not_configured',
+    seats: [],
+    invites: [],
     loading: false,
     error: false,
     refetch: () => {},
@@ -677,5 +679,137 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     expect(screen.getByText(/A plan change is scheduled for/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Keep current plan' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Plan')).not.toBeInTheDocument();
+  });
+
+  it('renders SquadronRosterPanel and BoostSlotPanel for Squadron Captains', () => {
+    bridge().openBilling = vi.fn();
+    useBillingStore.setState({
+      plans: {
+        ...CATALOG,
+        plans: [
+          ...CATALOG.plans,
+          {
+            plan: 'squadron4_mach2',
+            interval: 'month',
+            currency: 'usd',
+            unit_amount: 4299,
+            seat_capacity: 3,
+            included_mach_tier: 'mach2',
+            trial_days: 0,
+          },
+        ],
+      },
+    });
+    render(
+      <PlanCard
+        info={{
+          ...subscriber({ plan: 'squadron4_mach2', interval: 'month' }),
+          seats: [{ role: 'payer', seat_id: 's-1', state: 'active', counterpart_user_id: 'u-1' }],
+          boostSlot: { slot_id: 'slot-1', tier: 'mach2' },
+        }}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'Squadron-4 (Mach 2)' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Squadron roster' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Included server boost' })).toBeInTheDocument();
+  });
+
+  it('renders leaving state for a Squadron member without a Leave button', () => {
+    render(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'seat',
+          expiry: '2027-02-01T00:00:00Z',
+          billing: 'available',
+          seats: [],
+          invites: [],
+          seat: {
+            role: 'member',
+            seat_id: 's-1',
+            state: 'leaving',
+            counterpart_user_id: 'u-1',
+            leaving_at: '2027-02-01T00:00:00Z',
+          },
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByText('Leaving at period end')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leave Wing' })).not.toBeInTheDocument();
+  });
+
+  it('renders conversion grace state with Keep Supersonic CTA', async () => {
+    const user = userEvent.setup();
+    bridge().openBilling = vi.fn();
+    const startCheckout = vi.fn().mockResolvedValue('success');
+    useBillingStore.setState({ plans: CATALOG, startCheckout });
+    render(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'grace',
+          source: 'grace',
+          expiry: '2027-01-12T00:00:00Z',
+          billing: 'available',
+          seats: [],
+          invites: [],
+          grace: { source_plan: 'squadron4_mach2', grace_until: '2027-01-12T00:00:00Z' },
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByText('Conversion grace')).toBeInTheDocument();
+    expect(screen.getByText(/Your Squadron seat ended/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Keep Supersonic' }));
+    expect(startCheckout).toHaveBeenCalledWith('supersonic', 'month');
+  });
+
+  it('shows period-end Squadron departure copy for active Squadron seat members', async () => {
+    const user = userEvent.setup();
+    const leaveSeat = vi.fn().mockResolvedValue({ ok: true });
+    useBillingStore.setState({ leaveSeat });
+    render(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'seat',
+          expiry: '2027-02-01T00:00:00Z',
+          billing: 'available',
+          seats: [],
+          invites: [],
+          seat: {
+            role: 'member',
+            seat_id: 's-1',
+            state: 'active',
+            plan: 'squadron4_mach2',
+            counterpart_user_id: 'u-1',
+          },
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByText("Included with a friend's Squadron")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Leave Squadron' }));
+    expect(
+      await screen.findByText(
+        "Leave a friend's Squadron? You keep Supersonic through the end of the current billing period."
+      )
+    ).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog');
+    await user.click(
+      Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Leave Squadron'
+      ) as HTMLElement
+    );
+    expect(leaveSeat).toHaveBeenCalledTimes(1);
   });
 });

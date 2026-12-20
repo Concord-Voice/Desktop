@@ -14,7 +14,10 @@ import { useSubscriptionStore } from '../../../stores/auth/subscriptionStore';
 import {
   PLAN_IDS,
   findPlanPrice,
+  isSquadronPlan,
+  planSeatCapacity,
   useBillingStore,
+  type GraceInfo,
   type PlanChangeQuote,
   type PlanId,
   type PlanInterval,
@@ -24,9 +27,11 @@ import {
 import { isBillingLauncherAvailable } from '../../../services/system/billingLauncher';
 import ConfirmActionModal from '../../ui/ConfirmActionModal';
 import BoostSlotPanel from './BoostSlotPanel';
+import SquadronRosterPanel from './SquadronRosterPanel';
 import WingSeatPanel, { useFriendName } from './WingSeatPanel';
 import {
   BILLING_COPY,
+  SQUADRON_COPY,
   alsoFromCode,
   formatExpiry,
   formatPrice,
@@ -38,6 +43,11 @@ import {
   seatIncludedWith,
   seatOnHold,
   seatLeaveConfirm,
+  squadronGraceBlurb,
+  squadronIncludedWith,
+  squadronLeaveConfirm,
+  squadronLeavingLine,
+  squadronOnHold,
   planChangeSummary,
   sourceDisplay,
   tierDisplayName,
@@ -71,6 +81,7 @@ const STATUS_DISPLAY: Record<string, string> = {
   past_due: 'Payment past due',
   canceled: 'Canceled',
   expired: 'Expired',
+  grace: 'Conversion grace',
 };
 
 interface StateWordProps {
@@ -677,44 +688,125 @@ const UnconfirmedState: React.FC<{ info: SubscriptionInfo }> = ({ info }) => {
   );
 };
 
-const SeatMemberState: React.FC<{ info: SubscriptionInfo; suspended: boolean }> = ({
-  info,
-  suspended,
-}) => {
+interface SeatMemberStateProps {
+  info: SubscriptionInfo;
+  suspended: boolean;
+}
+
+function memberSeatCopy(isSquadronMember: boolean, seatPayerName: string) {
+  if (isSquadronMember) {
+    return {
+      included: squadronIncludedWith(seatPayerName),
+      onHold: squadronOnHold(seatPayerName),
+      leaveLabel: SQUADRON_COPY.leave,
+      leaveConfirm: squadronLeaveConfirm(seatPayerName),
+    };
+  }
+  return {
+    included: seatIncludedWith(seatPayerName),
+    onHold: seatOnHold(seatPayerName),
+    leaveLabel: SEAT_COPY.leave,
+    leaveConfirm: seatLeaveConfirm(seatPayerName),
+  };
+}
+
+const SeatMemberState: React.FC<SeatMemberStateProps> = ({ info, suspended }) => {
   const leaveSeat = useBillingStore((s) => s.leaveSeat);
   const [leaving, setLeaving] = useState(false);
   const seatPayerName = useFriendName(info.seat?.counterpart_user_id, SEAT_FALLBACK_PAYER);
+  const isLeaving = !suspended && info.seat?.state === 'leaving';
+  const copy = memberSeatCopy(isSquadronPlan(info.seat?.plan), seatPayerName);
+
+  let stateWord = <StateWord icon={Users}>{suspended ? copy.onHold : copy.included}</StateWord>;
+  if (isLeaving) {
+    stateWord = <StateWord icon={CalendarClock}>{SQUADRON_COPY.leavingStateLabel}</StateWord>;
+  }
+
   return (
     <>
-      <PlanHeader name={tierDisplayName(suspended ? info.tier : 'premium')}>
-        <StateWord icon={Users}>
-          {suspended ? seatOnHold(seatPayerName) : seatIncludedWith(seatPayerName)}
-        </StateWord>
-      </PlanHeader>
+      <PlanHeader name={tierDisplayName(suspended ? info.tier : 'premium')}>{stateWord}</PlanHeader>
       <div className="subscription-plan-details">
+        {isLeaving && (
+          <p className="subscription-plan-blurb">
+            {squadronLeavingLine(formatExpiry(info.seat?.leaving_at ?? info.expiry))}
+          </p>
+        )}
         {info.codeExpiry !== undefined && (
           <p className="subscription-plan-blurb">
             {alsoFromCode(formatExpiry(info.codeExpiry ?? undefined))}
           </p>
         )}
       </div>
-      <div className="subscription-plan-actions">
-        <button type="button" className="subscription-button" onClick={() => setLeaving(true)}>
-          {SEAT_COPY.leave}
-        </button>
-      </div>
+      {!isLeaving && (
+        <div className="subscription-plan-actions">
+          <button type="button" className="subscription-button" onClick={() => setLeaving(true)}>
+            {copy.leaveLabel}
+          </button>
+        </div>
+      )}
       <ConfirmActionModal
         isOpen={leaving}
         onClose={() => setLeaving(false)}
-        title={SEAT_COPY.leave}
-        message={seatLeaveConfirm(seatPayerName)}
-        confirmLabel={SEAT_COPY.leave}
+        title={copy.leaveLabel}
+        message={copy.leaveConfirm}
+        confirmLabel={copy.leaveLabel}
         loadingLabel="Leaving…"
         onConfirm={async () => {
           const result = await leaveSeat();
           if (!result.ok && result.error !== 'no_seat') throw new Error(SEAT_COPY.actionFailed);
         }}
       />
+    </>
+  );
+};
+
+interface GraceStateProps {
+  grace: GraceInfo;
+  info: SubscriptionInfo;
+  shellNote: React.ReactNode;
+  paidControls: boolean;
+  canSubscribeSupersonic: boolean;
+}
+
+const GraceState: React.FC<GraceStateProps> = ({
+  grace,
+  info,
+  shellNote,
+  paidControls,
+  canSubscribeSupersonic,
+}) => {
+  const opening = useBillingStore((s) => s.opening);
+  const startCheckout = useBillingStore((s) => s.startCheckout);
+  const until = formatExpiry(grace.grace_until);
+
+  return (
+    <>
+      <PlanHeader name={tierDisplayName('premium')}>
+        <StateWord icon={Clock}>{SQUADRON_COPY.graceStateLabel}</StateWord>
+      </PlanHeader>
+      <div className="subscription-plan-details">
+        <p className="subscription-plan-blurb">{squadronGraceBlurb(until)}</p>
+        {info.codeExpiry !== undefined && (
+          <p className="subscription-plan-blurb">
+            {alsoFromCode(formatExpiry(info.codeExpiry ?? undefined))}
+          </p>
+        )}
+        {shellNote}
+      </div>
+      {paidControls && canSubscribeSupersonic && (
+        <div className="subscription-plan-actions">
+          <button
+            type="button"
+            className="subscription-button"
+            aria-disabled={opening !== null}
+            onClick={() => {
+              void startCheckout('supersonic', 'month');
+            }}
+          >
+            {opening === 'checkout' ? BILLING_COPY.openingCheckout : SQUADRON_COPY.keepSupersonic}
+          </button>
+        </div>
+      )}
     </>
   );
 };
@@ -786,6 +878,18 @@ const OtherState: React.FC<{ info: SubscriptionInfo; stateLabel: string }> = ({
     </>
   );
 };
+
+/** Resolve member seat capacity for a Squadron Stripe row from the catalog or plan ID. */
+function resolveSquadronCapacity(
+  plans: ReturnType<typeof useBillingStore.getState>['plans'],
+  stripe: StripeRow | undefined
+): number {
+  if (!stripe || !isSquadronPlan(stripe.plan)) return 0;
+  const catalogMatch = stripe.plan
+    ? findPlanPrice(plans, stripe.plan, stripe.interval ?? 'month')
+    : undefined;
+  return catalogMatch?.seat_capacity ?? planSeatCapacity(stripe.plan);
+}
 
 const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const pending = useBillingStore((s) => s.pending);
@@ -926,6 +1030,17 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
     if (info.seat?.role === 'member') {
       return <SeatMemberState info={info} suspended={Boolean(info.seat.suspended)} />;
     }
+    if (info.grace !== undefined) {
+      return (
+        <GraceState
+          grace={info.grace}
+          info={info}
+          shellNote={shellNote}
+          paidControls={paidControls}
+          canSubscribeSupersonic={plans?.purchase_available === true}
+        />
+      );
+    }
     if (info.tier === 'premium' && info.source === 'code') {
       return <CodeState info={info} shellNote={shellNote} />;
     }
@@ -936,7 +1051,10 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   };
 
   const pastDue = !pending && info.stripe?.status === 'past_due' && !info.error;
-  const showSeatWell = !pending && info.stripe && info.seat?.role === 'payer';
+  const isSquadron = Boolean(info.stripe && isSquadronPlan(info.stripe.plan));
+  const squadronCapacity = resolveSquadronCapacity(plans, info.stripe);
+  const showSquadronRoster = !pending && isSquadron && info.billing === 'available';
+  const showSeatWell = !pending && !isSquadron && info.stripe && info.seat?.role === 'payer';
   const showBoostWell = !pending && info.stripe && info.boostSlot !== undefined;
 
   return (
@@ -947,6 +1065,9 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
       data-tier={info.loading ? undefined : info.tier}
     >
       {renderBody()}
+      {showSquadronRoster && (
+        <SquadronRosterPanel seats={info.seats} seatCapacity={squadronCapacity} />
+      )}
       {showSeatWell && info.seat && info.billing === 'available' && (
         <WingSeatPanel seat={info.seat} />
       )}

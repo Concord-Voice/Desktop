@@ -50,6 +50,18 @@ const BUNDLE_FAMILIES: readonly BundleFamily[] = [
   { key: 'wing_mach', title: 'Wing + Mach', planForTier: (tier) => `wing_${tier}` as PlanId },
 ];
 
+type SquadronSize = 'squadron4' | 'squadron8' | 'squadron12';
+
+const SQUADRON_SIZES: readonly { key: SquadronSize; label: string }[] = [
+  { key: 'squadron4', label: 'Squadron-4 (up to 3 members)' },
+  { key: 'squadron8', label: 'Squadron-8 (up to 7 members)' },
+  { key: 'squadron12', label: 'Squadron-12 (up to 11 members)' },
+];
+
+function squadronPlanId(size: SquadronSize, tier: BoostTier): PlanId {
+  return `${size}_${tier}` as PlanId;
+}
+
 function subscribeLabel(name: string, trial: boolean): string {
   return trial ? `Start 30-day free trial of ${name}` : `Subscribe to ${name}`;
 }
@@ -87,6 +99,104 @@ const PlanCardPrice: React.FC<PlanCardPriceProps> = ({
       <p className="subscription-picker-note">{BILLING_COPY.foundersDiscount}</p>
     </>
   );
+
+interface SquadronPickerCardProps {
+  plans: BillingPlans;
+  billingInterval: PlanInterval;
+  foundersActive: boolean;
+  busy: boolean;
+  opening: string | null;
+  clicked: PlanId | null;
+  onSubscribe: (plan: PlanId, e: React.MouseEvent<HTMLButtonElement>) => void;
+}
+
+const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
+  plans,
+  billingInterval,
+  foundersActive,
+  busy,
+  opening,
+  clicked,
+  onSubscribe,
+}) => {
+  const [size, setSize] = useState<SquadronSize>('squadron4');
+  const [tier, setTier] = useState<BoostTier>('mach2');
+
+  const availableSizes = SQUADRON_SIZES.filter((s) =>
+    BOOST_TIERS.some(
+      (t) => findPlanPrice(plans, squadronPlanId(s.key, t), billingInterval) !== undefined
+    )
+  );
+  if (availableSizes.length === 0) return null;
+
+  const selectedSize = availableSizes.some((s) => s.key === size) ? size : availableSizes[0].key;
+  const tiers = BOOST_TIERS.filter(
+    (t) => findPlanPrice(plans, squadronPlanId(selectedSize, t), billingInterval) !== undefined
+  );
+  if (tiers.length === 0) return null;
+
+  const defaultTier = tiers.includes('mach2') ? 'mach2' : tiers[0];
+  const selectedTier = tiers.includes(tier) ? tier : defaultTier;
+  const selectedPlan = squadronPlanId(selectedSize, selectedTier);
+  const price = findPlanPrice(plans, selectedPlan, billingInterval);
+  if (!price) return null;
+
+  const name = planDisplayName(selectedPlan) ?? 'Squadron';
+  const suffix = intervalSuffix(billingInterval);
+  const regular = `${formatPrice(price.unit_amount, price.currency)}${suffix}`;
+  const foundersMinor = foundersActive ? price.founders_unit_amount : undefined;
+
+  return (
+    <li className="subscription-picker-card">
+      <h4 className="subscription-picker-name">Squadron</h4>
+      <p className="subscription-picker-value">{PLAN_VALUE_LINE[selectedPlan]}</p>
+      <label className="subscription-picker-tier">
+        <span>Squadron size</span>
+        <select
+          aria-label="Squadron size"
+          value={selectedSize}
+          onChange={(e) => setSize(e.target.value as SquadronSize)}
+        >
+          {availableSizes.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="subscription-picker-tier">
+        <span>Server boost tier</span>
+        <select
+          aria-label="Squadron server boost tier"
+          value={selectedTier}
+          onChange={(e) => setTier(e.target.value as BoostTier)}
+        >
+          {tiers.map((t) => (
+            <option key={t} value={t}>
+              {boostTierDisplayName(t)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <PlanCardPrice
+        regular={regular}
+        foundersMinor={foundersMinor}
+        currency={price.currency}
+        suffix={suffix}
+      />
+      <button
+        type="button"
+        className="subscription-button"
+        aria-disabled={busy}
+        onClick={(e) => onSubscribe(selectedPlan, e)}
+      >
+        {opening === 'checkout' && clicked === selectedPlan
+          ? BILLING_COPY.openingCheckout
+          : subscribeLabel(name, false)}
+      </button>
+    </li>
+  );
+};
 
 const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailable = false }) => {
   const [billingInterval, setBillingInterval] = useState<PlanInterval>('month');
@@ -244,6 +354,17 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
             </li>
           );
         })}
+        <SquadronPickerCard
+          plans={plans}
+          billingInterval={billingInterval}
+          foundersActive={foundersActive}
+          busy={busy}
+          opening={opening}
+          clicked={clicked}
+          onSubscribe={(plan, e) => {
+            void subscribe(plan, e);
+          }}
+        />
       </ul>
 
       {codeExpiry !== undefined && (

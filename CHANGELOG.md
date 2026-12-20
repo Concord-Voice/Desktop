@@ -35,6 +35,7 @@ belongs in it, and write it if the section has none. Do not edit the
 - **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
 - **Billing:** Added Hypersonic and Wing + Mach bundled plans with Mach 1–3 tier selection, generalized in-app plan switching, and included server-boost slot assignment, move cooldown, and removal in Subscription settings.
 - **Afterburner:** Added crowd-funded Mach 2 and Mach 3 server boost pools with owner toggle, `INITIATE_AFTERBURNER_BOOST` role permission, Server Boost context menu access, card-setup pledge checkout with fee pass-through preview, pledge withdrawal, cycle-end dissolution, and live `afterburner_pool_updated` updates.
+- **Squadron:** Added Squadron-4, Squadron-8, and Squadron-12 group plans with multi-seat member roster management, period-end leaving state, conversion grace status and Supersonic conversion action, and live `subscription_grace_started` updates.
 
 ### Fixed
 

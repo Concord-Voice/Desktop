@@ -8,6 +8,8 @@ import {
   CONFIRMING_STALL_MS,
   SESSION_REQUEST_TIMEOUT_MS,
   findPlanPrice,
+  isSquadronPlan,
+  planSeatCapacity,
   useBillingStore,
 } from '@/renderer/stores/auth/billingStore';
 
@@ -1203,7 +1205,7 @@ describe('useBillingStore — bundle plans and boost slots', () => {
             current_period_end: '2027-02-01T00:00:00Z',
             canceling: false,
             founders_rate: true,
-            pending_plan: 'squadron4_mach2',
+            pending_plan: 'future_unknown_plan',
             pending_interval: 'year',
           },
           boost_slot: {
@@ -1344,5 +1346,67 @@ describe('useBillingStore — bundle plans and boost slots', () => {
     vi.stubGlobal('navigator', { ...navigator, onLine: false });
     expect(await billing().assignBoostSlot('srv-1')).toEqual({ ok: false, error: 'offline' });
     expect(await billing().revokeBoostSlot()).toEqual({ ok: false, error: 'offline' });
+  });
+
+  it('parses Squadron seats[], leaving state, conversion grace, and removeSeatById', async () => {
+    expect(isSquadronPlan('squadron4_mach2')).toBe(true);
+    expect(isSquadronPlan('wing_mach2')).toBe(false);
+    expect(planSeatCapacity('wing')).toBe(1);
+    expect(planSeatCapacity('squadron4_mach1')).toBe(3);
+    expect(planSeatCapacity('squadron8_mach2')).toBe(7);
+    expect(planSeatCapacity('squadron12_mach3')).toBe(11);
+    expect(planSeatCapacity('supersonic')).toBe(0);
+
+    let deletedSeatId: string | undefined;
+    server.use(
+      http.get(ME, () =>
+        HttpResponse.json({
+          tier: 'premium',
+          status: 'grace',
+          source: 'grace',
+          current_period_end: '2027-01-12T00:00:00Z',
+          billing: 'available',
+          seats: [
+            {
+              role: 'payer',
+              seat_id: 'seat-1',
+              state: 'leaving',
+              counterpart_user_id: 'u-2',
+              leaving_at: '2027-02-01T00:00:00Z',
+            },
+            { bad: true },
+          ],
+          grace: {
+            source_plan: 'squadron4_mach2',
+            grace_until: '2027-01-12T00:00:00Z',
+          },
+        })
+      ),
+      http.delete('http://localhost:8080/api/v1/billing/seats/:seatId', ({ params }) => {
+        deletedSeatId = String(params.seatId);
+        return new HttpResponse(null, { status: 204 });
+      })
+    );
+
+    await billing().fetchMe();
+    expect(billing().meError).toBe(false);
+    expect(billing().me?.source).toBe('grace');
+    expect(billing().me?.seats).toEqual([
+      {
+        role: 'payer',
+        seat_id: 'seat-1',
+        state: 'leaving',
+        counterpart_user_id: 'u-2',
+        leaving_at: '2027-02-01T00:00:00Z',
+      },
+    ]);
+    expect(billing().me?.grace).toEqual({
+      source_plan: 'squadron4_mach2',
+      grace_until: '2027-01-12T00:00:00Z',
+    });
+
+    const removed = await billing().removeSeatById('seat/1');
+    expect(removed).toEqual({ ok: true });
+    expect(deletedSeatId).toBe('seat/1');
   });
 });
