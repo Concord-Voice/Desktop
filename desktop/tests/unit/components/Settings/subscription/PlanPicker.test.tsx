@@ -261,4 +261,59 @@ describe('PlanPicker (#2033 PR-4)', () => {
       within(wingMach).getByRole('button', { name: 'Subscribe to Wing + Mach 1' })
     ).toBeInTheDocument();
   });
+
+  it('renders Squadron card with size and Mach tier selectors defaulting to Mach 2', async () => {
+    const user = userEvent.setup();
+    const startCheckout = vi.fn().mockResolvedValue('success');
+    useBillingStore.setState({ startCheckout });
+
+    const baseCatalog = catalog(false);
+    render(
+      <PlanPicker
+        plans={{
+          ...baseCatalog,
+          plans: [
+            ...baseCatalog.plans,
+            {
+              plan: 'squadron4_mach1',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 3299,
+              seat_capacity: 3,
+              included_mach_tier: 'mach1',
+              trial_days: 0,
+            },
+            {
+              plan: 'squadron4_mach2',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 4299,
+              seat_capacity: 3,
+              included_mach_tier: 'mach2',
+              trial_days: 0,
+            },
+            {
+              plan: 'squadron8_mach2',
+              interval: 'month',
+              currency: 'usd',
+              unit_amount: 7299,
+              seat_capacity: 7,
+              included_mach_tier: 'mach2',
+              trial_days: 0,
+            },
+          ],
+        }}
+      />
+    );
+
+    const squadron = card('Squadron');
+    expect(within(squadron).getByLabelText('Squadron size')).toHaveValue('squadron4');
+    expect(within(squadron).getByLabelText('Squadron server boost tier')).toHaveValue('mach2');
+
+    await user.selectOptions(within(squadron).getByLabelText('Squadron size'), 'squadron8');
+    await user.click(
+      within(squadron).getByRole('button', { name: 'Subscribe to Squadron-8 (Mach 2)' })
+    );
+    expect(startCheckout).toHaveBeenCalledWith('squadron8_mach2', 'month');
+  });
 });

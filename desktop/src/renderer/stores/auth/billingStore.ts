@@ -35,9 +35,31 @@ export const PLAN_IDS = [
   'wing_mach1',
   'wing_mach2',
   'wing_mach3',
+  'squadron4_mach1',
+  'squadron4_mach2',
+  'squadron4_mach3',
+  'squadron8_mach1',
+  'squadron8_mach2',
+  'squadron8_mach3',
+  'squadron12_mach1',
+  'squadron12_mach2',
+  'squadron12_mach3',
 ] as const;
 
 export const BOOST_TIERS = ['mach1', 'mach2', 'mach3'] as const;
+
+export function isSquadronPlan(plan: string | null | undefined): boolean {
+  return Boolean(plan && plan.startsWith('squadron'));
+}
+
+export function planSeatCapacity(plan: string | null | undefined): number {
+  if (!plan) return 0;
+  if (plan === 'wing' || plan.startsWith('wing_')) return 1;
+  if (plan.startsWith('squadron4_')) return 3;
+  if (plan.startsWith('squadron8_')) return 7;
+  if (plan.startsWith('squadron12_')) return 11;
+  return 0;
+}
 
 const StripeRowSchema = z.object({
   // Null on the wire when the Stripe price is not one Concord recognises.
@@ -61,11 +83,17 @@ const StripeRowSchema = z.object({
 const SeatSchema = z.object({
   role: z.enum(['payer', 'member']),
   seat_id: z.string().optional(),
-  state: z.enum(['pending', 'active', 'expired']).optional().catch(undefined),
+  state: z.enum(['pending', 'active', 'leaving', 'expired']).optional().catch(undefined),
   counterpart_user_id: z.string().optional(),
   invite_expires_at: z.string().optional(),
+  leaving_at: z.string().optional(),
   next_swap_at: z.string().optional(),
   suspended: z.boolean().optional(),
+});
+
+const GraceSchema = z.object({
+  source_plan: z.string(),
+  grace_until: z.string(),
 });
 
 const InviteSchema = z.object({
@@ -85,7 +113,7 @@ const BoostSlotSchema = z.object({
 const MeSchema = z.object({
   tier: z.string(),
   status: z.string(),
-  source: z.enum(['code', 'stripe', 'seat']).optional().catch(undefined),
+  source: z.enum(['code', 'stripe', 'seat', 'grace']).optional().catch(undefined),
   current_period_end: z.string().optional(),
   // An older server sends no `billing`. Reading that as `not_configured` hides
   // every paid control, which is the page as it was before billing existed.
@@ -95,6 +123,15 @@ const MeSchema = z.object({
   code: z.object({ current_period_end: z.string().nullable() }).optional(),
   // A seat or invite this client cannot read is dropped, never guessed at.
   seat: SeatSchema.optional().catch(undefined),
+  seats: z
+    .array(z.unknown())
+    .optional()
+    .transform((rows) =>
+      (rows ?? []).flatMap((row) => {
+        const parsed = SeatSchema.safeParse(row);
+        return parsed.success ? [parsed.data] : [];
+      })
+    ),
   invites: z
     .array(z.unknown())
     .optional()
@@ -105,6 +142,7 @@ const MeSchema = z.object({
       })
     ),
   boost_slot: BoostSlotSchema.optional().catch(undefined),
+  grace: GraceSchema.optional().catch(undefined),
 });
 
 const PlanPriceSchema = z.object({
@@ -189,6 +227,7 @@ export type StripeRow = z.infer<typeof StripeRowSchema>;
 export type SeatInfo = z.infer<typeof SeatSchema>;
 export type SeatInvite = z.infer<typeof InviteSchema>;
 export type BoostSlotInfo = z.infer<typeof BoostSlotSchema>;
+export type GraceInfo = z.infer<typeof GraceSchema>;
 export type BoostTier = (typeof BOOST_TIERS)[number];
 
 /**
@@ -278,6 +317,7 @@ interface BillingState {
   /** Wing seats (#2033 PR-5). Each re-reads `/me` on success. */
   inviteSeat: (userId: string, replace: boolean) => Promise<SeatResult>;
   removeSeat: () => Promise<SeatResult>;
+  removeSeatById: (seatId: string) => Promise<SeatResult>;
   leaveSeat: () => Promise<SeatResult>;
   acceptInvite: (inviteId: string) => Promise<SeatResult>;
   declineInvite: (inviteId: string) => Promise<SeatResult>;
@@ -824,6 +864,8 @@ export const useBillingStore = createStore<BillingState>()((set, get) => {
     inviteSeat: (userId, replace) =>
       seatAction('/api/v1/billing/seat/invite', 'POST', { user_id: userId, replace }),
     removeSeat: () => seatAction('/api/v1/billing/seat', 'DELETE'),
+    removeSeatById: (seatId) =>
+      seatAction(`/api/v1/billing/seats/${encodeURIComponent(seatId)}`, 'DELETE'),
     leaveSeat: async () => {
       const result = await seatAction('/api/v1/billing/seat/leave', 'POST');
       if (result.ok && get().notice === 'seat_member') set({ notice: null });

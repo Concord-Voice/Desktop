@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 90 schemas total: 86 subscriber events (handled via wsService.on) + 4
+ * 91 schemas total: 87 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1801,7 +1801,7 @@ export const SubscriptionSeatUpdatedSchema = z.object({
   type: z.literal('subscription_seat_updated'),
   data: z.object({
     seat_id: z.string(),
-    state: z.enum(['pending', 'active', 'declined', 'expired', 'revoked', 'left']),
+    state: z.enum(['pending', 'active', 'leaving', 'declined', 'expired', 'revoked', 'left']),
   }),
 });
 
@@ -1812,6 +1812,14 @@ export const SubscriptionBoostSlotUpdatedSchema = z.object({
     tier: z.enum(['mach1', 'mach2', 'mach3']),
     assigned_server_id: z.string().optional(),
     cooldown_until: z.string().optional(),
+  }),
+});
+
+export const SubscriptionGraceStartedSchema = z.object({
+  type: z.literal('subscription_grace_started'),
+  data: z.object({
+    source_plan: z.string(),
+    grace_until: z.string(),
   }),
 });
 
@@ -2079,7 +2087,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (90 schemas: 86 subscriber + 4 envelope)
+// 4. The discriminated union (91 schemas: 87 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2276,10 +2284,11 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   // Entitlements (1)
   EntitlementsChangedSchema,
 
-  // Wing seats + Boost slots (3)
+  // Wing seats + Boost slots + Grace (4)
   SubscriptionSeatInviteSchema,
   SubscriptionSeatUpdatedSchema,
   SubscriptionBoostSlotUpdatedSchema,
+  SubscriptionGraceStartedSchema,
 
   // Message purge (#1352) (3)
   ChannelPurgedSchema,
@@ -2295,11 +2304,12 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 90 schemas (86 subscriber + 4 envelope-only;
+// TOTAL: 91 schemas (87 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
-// +voice_roster_snapshot voice roster v2; +afterburner_pool_updated).
+// +voice_roster_snapshot voice roster v2; +afterburner_pool_updated;
+// +subscription_grace_started).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2433,6 +2443,9 @@ export type SubscriptionSeatInvitePayload = z.infer<typeof SubscriptionSeatInvit
 export type SubscriptionSeatUpdatedPayload = z.infer<typeof SubscriptionSeatUpdatedSchema>['data'];
 export type SubscriptionBoostSlotUpdatedPayload = z.infer<
   typeof SubscriptionBoostSlotUpdatedSchema
+>['data'];
+export type SubscriptionGraceStartedPayload = z.infer<
+  typeof SubscriptionGraceStartedSchema
 >['data'];
 
 // Message purge (#1352)

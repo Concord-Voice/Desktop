@@ -722,3 +722,42 @@
   outline: 2px solid var(--state-focused);
   outline-offset: 3px;
 }
+
+/* ── Squadron roster ─────────────────────────────────────────────────────── */
+.subscription-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.subscription-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+}
+
+.subscription-roster-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subscription-roster-name {
+  color: var(--text-primary);
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 600;
+}
+
+.subscription-roster-status {
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--font-scale, 1));
+}

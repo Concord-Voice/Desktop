@@ -2,7 +2,7 @@ import React, { useId, useState } from 'react';
 import Modal from '../../ui/Modal';
 import { useFriendStore } from '../../../stores/chat/friendStore';
 import { useBillingStore } from '../../../stores/auth/billingStore';
-import { SEAT_COPY, formatExpiry, seatInviteCooldown } from './subscriptionCopy';
+import { SEAT_COPY, SQUADRON_COPY, formatExpiry, seatInviteCooldown } from './subscriptionCopy';
 
 // Picks the friend a Wing payer invites (#2033 PR-5, spec §13): a radio list
 // over the local accepted friends that commits only on Send invite. Every
@@ -16,6 +16,10 @@ interface FriendPickerDialogProps {
   replace: boolean;
   /** The current +1, left out of a Change +1 list. */
   excludeUserId?: string;
+  /** Additional user IDs to exclude (e.g. Squadron seats already occupied or pending). */
+  excludeUserIds?: readonly string[];
+  /** Custom dialog title (defaults to Wing picker title). */
+  title?: string;
   /** Shown above the list for Change +1. */
   changeWarning?: string;
   onClose: () => void;
@@ -25,6 +29,8 @@ const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
   isOpen,
   replace,
   excludeUserId,
+  excludeUserIds,
+  title = SEAT_COPY.pickerTitle,
   changeWarning,
   onClose,
 }) => {
@@ -53,21 +59,27 @@ const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
       onClose();
       return;
     }
-    setError(
-      result.error === 'seat_cooldown'
-        ? seatInviteCooldown(formatExpiry(result.date))
-        : SEAT_COPY.pickerFailed
-    );
+    let errorMessage: string = SEAT_COPY.pickerFailed;
+    if (result.error === 'seat_cooldown') {
+      errorMessage = seatInviteCooldown(formatExpiry(result.date));
+    } else if (result.error === 'seat_capacity_full') {
+      errorMessage = SQUADRON_COPY.capacityFull;
+    } else if (result.error === 'seat_occupied') {
+      errorMessage = SQUADRON_COPY.seatOccupied;
+    }
+    setError(errorMessage);
   };
 
-  const choices = friends.filter((f) => f.userId !== excludeUserId);
+  const excluded = new Set<string>(excludeUserIds ?? []);
+  if (excludeUserId) excluded.add(excludeUserId);
+  const choices = friends.filter((f) => !excluded.has(f.userId));
 
   return (
-    <Modal isOpen={isOpen} onClose={close} title={SEAT_COPY.pickerTitle} width="small">
+    <Modal isOpen={isOpen} onClose={close} title={title} width="small">
       <div className="subscription-seat-picker">
         {changeWarning && <p className="subscription-plan-blurb">{changeWarning}</p>}
         <fieldset className="subscription-seat-picker-list" disabled={sending}>
-          <legend className="subscription-sr-only">{SEAT_COPY.pickerTitle}</legend>
+          <legend className="subscription-sr-only">{title}</legend>
           {choices.length === 0 && <p className="subscription-plan-blurb">{SEAT_COPY.noFriends}</p>}
           {choices.map((f) => (
             <label key={f.userId} className="subscription-seat-picker-option">

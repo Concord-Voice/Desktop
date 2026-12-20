@@ -1097,6 +1097,19 @@ describe('useWebSocketMessages', () => {
           })
         );
         expect(fetchMe).toHaveBeenCalledTimes(3);
+
+        const hydrateSpy = vi
+          .spyOn(useSubscriptionStore.getState(), 'hydrate')
+          .mockResolvedValue(undefined);
+        hydrateSpy.mockClear();
+        act(() =>
+          ws.handlers.get('subscription_grace_started')?.({
+            type: 'subscription_grace_started',
+            data: { source_plan: 'squadron4_mach2', grace_until: '2027-01-12T00:00:00Z' },
+          })
+        );
+        expect(fetchMe).toHaveBeenCalledTimes(4);
+        expect(hydrateSpy).toHaveBeenCalled();
       } finally {
         useBillingStore.setState({ fetchMe: original });
         vi.restoreAllMocks();

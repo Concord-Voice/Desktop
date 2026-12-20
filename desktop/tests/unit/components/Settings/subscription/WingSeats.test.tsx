@@ -299,6 +299,9 @@ describe('SeatInviteCard', () => {
     ['already_seat_member', undefined, "You're already on a friend's Wing."],
     ['seat_cooldown', NEXT_SWAP, `Ada can't add a new +1 until ${formatExpiry(NEXT_SWAP)}.`],
     ['own_subscription_active', NEXT_SWAP, 'You already pay for Supersonic.'],
+    ['squadron_rejoin_cooldown', undefined, 'You can rejoin this Squadron 30 days after leaving.'],
+    ['squadron_join_limit', undefined, "You've reached the limit of 3 Squadron joins in 30 days."],
+    ['seat_capacity_full', undefined, 'All member seats are currently filled.'],
     ['failed', undefined, "Couldn't accept the invite. Try again."],
   ])('shows the %s refusal', async (error, date, copy) => {
     const user = userEvent.setup();
