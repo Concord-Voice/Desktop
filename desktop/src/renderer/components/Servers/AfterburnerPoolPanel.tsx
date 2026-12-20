@@ -331,11 +331,13 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = (props) => {
   const myPledge = afterburner?.my_pledge ?? null;
   const allowAfterburner = afterburner?.allow_afterburner ?? server.allow_afterburner ?? false;
   const canInitiate = afterburner?.can_initiate ?? false;
-  const pledgeDollars = pool
-    ? pledgeDraft && pledgeDraft.poolId === pool.pool_id
-      ? pledgeDraft.value
-      : defaultPledgeDollars(pool)
-    : '5.00';
+  let pledgeDollars = '5.00';
+  if (pool) {
+    pledgeDollars =
+      pledgeDraft && pledgeDraft.poolId === pool.pool_id
+        ? pledgeDraft.value
+        : defaultPledgeDollars(pool);
+  }
   const setPledgeDollars = (value: string) => {
     if (pool) setPledgeDraft({ poolId: pool.pool_id, value });
   };
@@ -550,16 +552,12 @@ const PoolStatusCard: React.FC<PoolStatusCardProps> = ({
         )}
       </div>
 
-      <div
-        className="afterburner-progress-track"
-        role="progressbar"
+      <progress
+        className="afterburner-progress"
+        max={100}
+        value={pct}
         aria-label="Afterburner pool funding progress"
-        aria-valuenow={pct}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <div className="afterburner-progress-fill" style={{ width: `${pct}%` }} />
-      </div>
+      />
 
       {pool.dissolve_at_cycle_end && (
         <div className="settings-row">

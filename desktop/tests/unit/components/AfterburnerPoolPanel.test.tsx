@@ -186,7 +186,10 @@ describe('AfterburnerPoolPanel (via ServerBoostSection)', () => {
 
     render(<ServerBoostSection server={baseServer} isOwner={true} />);
     await waitFor(() => expect(screen.getByTestId('afterburner-pool-card')).toBeInTheDocument());
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '33');
+    const progressBar = screen.getByRole('progressbar');
+    expect(progressBar.tagName).toBe('PROGRESS');
+    expect(progressBar).toHaveValue(33);
+    expect(progressBar).toHaveAttribute('max', '100');
 
     fireEvent.click(screen.getByText('Min ($5.00)'));
     expect(screen.getByText(/Total charged incl\. Stripe fee: \$5\.46\/mo/)).toBeInTheDocument();
