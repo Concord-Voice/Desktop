@@ -2079,7 +2079,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (88 schemas: 84 subscriber + 4 envelope)
+// 4. The discriminated union (90 schemas: 86 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2232,7 +2232,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   RichPresenceUpdateSchema,
   RichPresenceClearSchema,
 
-  // Channel + server lifecycle (13)
+  // Channel + server lifecycle (15)
   MemberJoinedSchema,
   MemberRemovedSchema,
   MemberTimeoutSchema,
@@ -2295,11 +2295,11 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 89 schemas (85 subscriber + 4 envelope-only;
+// TOTAL: 90 schemas (86 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
-// +voice_roster_snapshot voice roster v2).
+// +voice_roster_snapshot voice roster v2; +afterburner_pool_updated).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
