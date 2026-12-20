@@ -15,9 +15,11 @@ import {
   cancelServerSubscription,
   createServerCheckoutSession,
   createServerPortalSession,
+  fetchAfterburnerStatus,
   fetchServerBillingStatus,
   fetchServerPlans,
   ServerBillingApiError,
+  type AfterburnerStatusResponse,
   type BillingInterval,
   type ServerBillingStatusResponse,
   type ServerBoostPlan,
@@ -25,6 +27,8 @@ import {
   type ServerPlansResponse,
   type ServerSubscriptionStatus,
 } from '../../services/system/serverBillingApi';
+import { getWebSocketService } from '../../services/messaging/websocketService';
+import AfterburnerPoolPanel from './AfterburnerPoolPanel';
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
@@ -40,6 +44,7 @@ import type { Server } from '../../types/server';
 interface ServerBoostSectionProps {
   server: Server;
   isOwner: boolean;
+  canManageBilling?: boolean;
 }
 
 const TIER_LABELS: Record<string, string> = {
@@ -105,9 +110,14 @@ function describeBillingFailure(status: number, body: unknown): string {
   return `Request failed (${status})`;
 }
 
-const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner }) => {
+const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
+  server,
+  isOwner,
+  canManageBilling = true,
+}) => {
   const [status, setStatus] = useState<ServerBillingStatusResponse | null>(null);
   const [plans, setPlans] = useState<ServerPlansResponse | null>(null);
+  const [afterburner, setAfterburner] = useState<AfterburnerStatusResponse | null>(null);
   const [interval, setInterval] = useState<BillingInterval>('month');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -121,19 +131,48 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     setLoading(true);
     setError(null);
     try {
-      const s = await fetchServerBillingStatus(server.id, ctx);
-      if (!apiRequestContextIsCurrent(ctx)) return;
-      setStatus(s);
-      useServerStore.getState().updateServer(server.id, {
-        server_tier: s.tier,
-        allow_role_subscription_management: s.allow_role_subscription_management,
-      });
-      if (s.can_setup_subscription) {
-        const p = await fetchServerPlans();
-        if (!apiRequestContextIsCurrent(ctx)) return;
-        setPlans(p);
+      if (canManageBilling) {
+        try {
+          const s = await fetchServerBillingStatus(server.id, ctx);
+          if (!apiRequestContextIsCurrent(ctx)) return;
+          setStatus(s);
+          useServerStore.getState().updateServer(server.id, {
+            server_tier: s.tier,
+            allow_role_subscription_management: s.allow_role_subscription_management,
+            ...(typeof s.allow_afterburner === 'boolean'
+              ? { allow_afterburner: s.allow_afterburner }
+              : {}),
+          });
+          if (s.can_setup_subscription) {
+            const p = await fetchServerPlans();
+            if (!apiRequestContextIsCurrent(ctx)) return;
+            setPlans(p);
+          } else {
+            setPlans(null);
+          }
+        } catch (err) {
+          if (!apiRequestContextIsCurrent(ctx)) return;
+          if (!(err instanceof ServerBillingApiError && err.status === 403)) {
+            throw err;
+          }
+          setStatus(null);
+          setPlans(null);
+        }
       } else {
+        setStatus(null);
         setPlans(null);
+      }
+
+      try {
+        const ab = await fetchAfterburnerStatus(server.id, ctx);
+        if (!apiRequestContextIsCurrent(ctx)) return;
+        setAfterburner(ab);
+        useServerStore.getState().updateServer(server.id, {
+          allow_afterburner: ab.allow_afterburner,
+        });
+      } catch {
+        // Older self-hosted servers without Afterburner routes omit this section.
+        if (apiRequestContextIsCurrent(ctx)) setAfterburner(null);
       }
     } catch (err) {
       if (!apiRequestContextIsCurrent(ctx)) return;
@@ -143,7 +182,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
         setLoading(false);
       }
     }
-  }, [server.id]);
+  }, [canManageBilling, server.id]);
 
   useEffect(() => {
     let active = true;
@@ -157,20 +196,44 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
     };
   }, [loadData]);
 
-  const refreshAfterBilling = async () => {
+  const refreshAfterBilling = useCallback(async () => {
     const ctx = captureApiRequestContext();
+    if (canManageBilling) {
+      try {
+        const refreshed = await fetchServerBillingStatus(server.id, ctx);
+        if (!apiRequestContextIsCurrent(ctx)) return;
+        setStatus(refreshed);
+        useServerStore.getState().updateServer(server.id, {
+          server_tier: refreshed.tier,
+          allow_role_subscription_management: refreshed.allow_role_subscription_management,
+          ...(typeof refreshed.allow_afterburner === 'boolean'
+            ? { allow_afterburner: refreshed.allow_afterburner }
+            : {}),
+        });
+      } catch {
+        // Best-effort refresh; live updates also arrive over WebSocket.
+      }
+    }
     try {
-      const refreshed = await fetchServerBillingStatus(server.id, ctx);
+      const ab = await fetchAfterburnerStatus(server.id, ctx);
       if (!apiRequestContextIsCurrent(ctx)) return;
-      setStatus(refreshed);
+      setAfterburner(ab);
       useServerStore.getState().updateServer(server.id, {
-        server_tier: refreshed.tier,
-        allow_role_subscription_management: refreshed.allow_role_subscription_management,
+        allow_afterburner: ab.allow_afterburner,
       });
     } catch {
       // Best-effort refresh; live updates also arrive over WebSocket.
     }
-  };
+  }, [canManageBilling, server.id]);
+
+  useEffect(() => {
+    const ws = getWebSocketService();
+    return ws.on('afterburner_pool_updated', (msg) => {
+      if (msg.data.server_id === server.id) {
+        void refreshAfterBilling();
+      }
+    });
+  }, [refreshAfterBilling, server.id]);
 
   const launchBillingUrl = async (kind: 'checkout' | 'portal', url: string) => {
     const outcome = await openBillingSheet(kind, url);
@@ -398,6 +461,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
                   <span className="settings-row-hint">
                     Status: {sub.status}
                     {sub.source === 'bundle_slot' ? " · Included with a member's bundle plan" : ''}
+                    {sub.source === 'afterburner' ? ' · Funded by Afterburner pool' : ''}
                     {formatPeriodEndHint(sub)}
                     {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
                   </span>
@@ -540,6 +604,35 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({ server, isOwner
               />
             </div>
           )}
+
+          <AfterburnerPoolPanel
+            server={server}
+            isOwner={isOwner}
+            hasNonAfterburnerSub={Boolean(sub && sub.source !== 'afterburner')}
+            afterburner={afterburner}
+            busyAction={busyAction}
+            setBusyAction={setBusyAction}
+            setError={setError}
+            launcherAvailable={launcherAvailable}
+            tierLabel={tierLabel}
+            formatCents={formatPriceCents}
+            stepUpSeedFromError={billingStepUpSeed}
+            errorStatusBody={(err) =>
+              err instanceof ServerBillingApiError
+                ? { status: err.status, rawBody: err.rawBody }
+                : null
+            }
+            onRequestStepUp={(req) =>
+              setPendingStepUp({
+                ...req,
+                onSuccess: () => {
+                  setPendingStepUp(null);
+                  req.onSuccess();
+                },
+              })
+            }
+            onRefresh={refreshAfterBilling}
+          />
         </>
       )}
 

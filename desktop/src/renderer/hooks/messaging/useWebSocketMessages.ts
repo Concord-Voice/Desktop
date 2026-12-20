@@ -2296,6 +2296,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         ...(typeof data.allow_role_subscription_management === 'boolean'
           ? { allow_role_subscription_management: data.allow_role_subscription_management }
           : {}),
+        ...(typeof data.allow_afterburner === 'boolean'
+          ? { allow_afterburner: data.allow_afterburner }
+          : {}),
       });
     });
 

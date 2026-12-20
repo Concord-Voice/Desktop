@@ -28,6 +28,7 @@ export interface ServerUpdateBody {
   banner_url?: string | null;
   allow_embedded_content?: boolean;
   allow_role_subscription_management?: boolean;
+  allow_afterburner?: boolean;
   server_tag?: ServerTag | null;
 }
 
@@ -51,6 +52,7 @@ export interface ServerUpdateForm {
   banner: ImageField;
   allowEmbeddedContent: boolean;
   allowRoleSubscriptionManagement?: boolean;
+  allowAfterburner?: boolean;
   serverTag?: ServerTagFormState;
 }
 
@@ -61,6 +63,7 @@ type ServerBefore = Pick<
   | 'banner_url'
   | 'allow_embedded_content'
   | 'allow_role_subscription_management'
+  | 'allow_afterburner'
   | 'server_tag'
 >;
 
@@ -110,6 +113,12 @@ export function buildServerUpdateBody(
   ) {
     body.allow_role_subscription_management = form.allowRoleSubscriptionManagement;
   }
+  if (
+    form.allowAfterburner !== undefined &&
+    form.allowAfterburner !== Boolean(server.allow_afterburner)
+  ) {
+    body.allow_afterburner = form.allowAfterburner;
+  }
   const serverTag = changedServerTag(form.serverTag, server.server_tag);
   if (serverTag !== undefined) body.server_tag = serverTag;
   return body;
@@ -124,6 +133,7 @@ export function hasUnsavedChanges(server: ServerBefore, form: ServerUpdateForm):
     body.banner_url !== undefined ||
     body.allow_embedded_content !== undefined ||
     body.allow_role_subscription_management !== undefined ||
+    body.allow_afterburner !== undefined ||
     body.server_tag !== undefined
   );
 }
@@ -136,6 +146,7 @@ export type UpdatedServer = Pick<
   | 'banner_url'
   | 'allow_embedded_content'
   | 'allow_role_subscription_management'
+  | 'allow_afterburner'
   | 'server_tag'
   | 'updated_at'
 >;
@@ -147,6 +158,7 @@ const savedServerSchema = z.object({
     banner_url: z.string().nullish(),
     allow_embedded_content: z.boolean(),
     allow_role_subscription_management: z.boolean().optional(),
+    allow_afterburner: z.boolean().optional(),
     server_tag: ServerTagSchema.nullish(),
     updated_at: z.string(),
   }),

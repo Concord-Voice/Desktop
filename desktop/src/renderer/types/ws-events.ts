@@ -1334,6 +1334,7 @@ export const ServerUpdatedSchema = z.object({
     server_tag: ServerTagSchema.nullable().optional(),
     allow_embedded_content: z.boolean().optional(),
     allow_role_subscription_management: z.boolean().optional(),
+    allow_afterburner: z.boolean().optional(),
   }),
 });
 
@@ -1343,6 +1344,15 @@ export const ServerTierChangedSchema = z.object({
     server_id: UUID,
     tier: z.enum(['groundspeed', 'mach1', 'mach2', 'mach3', 'selfhost']),
     previous_tier: z.string().optional(),
+  }),
+});
+
+export const AfterburnerPoolUpdatedSchema = z.object({
+  type: z.literal('afterburner_pool_updated'),
+  data: z.object({
+    server_id: UUID,
+    pool_id: UUID,
+    state: z.string(),
   }),
 });
 
@@ -2223,6 +2233,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   MemberTimeoutSchema,
   ServerUpdatedSchema,
   ServerTierChangedSchema,
+  AfterburnerPoolUpdatedSchema,
   ServerDeletedSchema,
   ChannelUpdatedSchema,
   ChannelCreatedSchema,
@@ -2368,6 +2379,7 @@ export type MemberRemovedPayload = z.infer<typeof MemberRemovedSchema>['data'];
 export type MemberTimeoutPayload = z.infer<typeof MemberTimeoutSchema>['data'];
 export type ServerUpdatedPayload = z.infer<typeof ServerUpdatedSchema>['data'];
 export type ServerTierChangedPayload = z.infer<typeof ServerTierChangedSchema>['data'];
+export type AfterburnerPoolUpdatedPayload = z.infer<typeof AfterburnerPoolUpdatedSchema>['data'];
 export type ServerDeletedPayload = z.infer<typeof ServerDeletedSchema>['data'];
 export type ChannelUpdatedPayload = z.infer<typeof ChannelUpdatedSchema>['data'];
 export type ChannelCreatedPayload = z.infer<typeof ChannelCreatedSchema>['data'];

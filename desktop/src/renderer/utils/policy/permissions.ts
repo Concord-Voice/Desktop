@@ -63,6 +63,9 @@ export const MANAGE_CHANNEL_PERMISSIONS = 1n << 30n;
 // Server subscription management (bit 36)
 export const MANAGE_SUBSCRIPTION = 1n << 36n;
 
+// Afterburner crowd-funded boost pool initiation/cancellation (bit 37)
+export const INITIATE_AFTERBURNER_BOOST = 1n << 37n;
+
 // Administrator (superuser) - grants all permissions
 export const ADMINISTRATOR = 1n << 62n;
 
@@ -139,6 +142,7 @@ export const Permissions = {
   VIDEO,
   TIMEOUT_MEMBERS,
   MANAGE_SUBSCRIPTION,
+  INITIATE_AFTERBURNER_BOOST,
   ADMINISTRATOR,
 } as const;
 
@@ -154,6 +158,21 @@ export function canManageServerSubscriptionSetup(
   if (isOwner) return true;
   if (!allowRoleManagement) return false;
   return hasPermission(effectivePerms, MANAGE_SUBSCRIPTION);
+}
+
+/**
+ * Reports whether a principal can initiate or cancel an Afterburner crowd-funded
+ * boost pool for a server. Server-level `allow_afterburner` gates everyone,
+ * including the owner.
+ */
+export function canInitiateAfterburner(
+  isOwner: boolean,
+  allowAfterburner: boolean,
+  effectivePerms: bigint
+): boolean {
+  if (!allowAfterburner) return false;
+  if (isOwner) return true;
+  return hasPermission(effectivePerms, INITIATE_AFTERBURNER_BOOST);
 }
 
 /**
@@ -564,6 +583,13 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         label: 'Manage Server Subscription',
         description:
           'Allow setting up a Mach server boost when the server owner enables role subscription management',
+      },
+      {
+        key: 'INITIATE_AFTERBURNER_BOOST',
+        bit: INITIATE_AFTERBURNER_BOOST,
+        label: 'Initiate Afterburner Boost',
+        description:
+          'Allow starting or canceling an Afterburner crowd-funded boost pool when enabled by the server owner',
       },
       {
         key: 'ADMINISTRATOR',

@@ -4,7 +4,9 @@ import { ServerWithRole } from '../../types/server';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUserStore } from '../../stores/auth/userStore';
+import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import {
+  canManageServerSubscriptionSetup,
   MANAGE_ALL_MESSAGES,
   MANAGE_OWN_MESSAGES,
   Permissions,
@@ -43,8 +45,17 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
 }) => {
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
   const currentUserId = useUserStore((s) => s.user?.id);
+  const serverPerms = usePermissionStore((s) => s.serverPermissions[server.id] ?? 0n);
   const canEdit = hasServerPerm(server.id, Permissions.MANAGE_SERVER);
   const isOwner = currentUserId === server.owner_id;
+  const canBoost =
+    server.server_tier !== 'selfhost' &&
+    (Boolean(server.allow_afterburner) ||
+      canManageServerSubscriptionSetup(
+        isOwner,
+        Boolean(server.allow_role_subscription_management),
+        serverPerms
+      ));
   // EITHER manage-messages bit authorizes a purge. A ManageOwn-only actor is
   // genuinely permitted — the server self-scopes their purge to their own
   // messages in the channels they moderate — so hiding the item would deny a
@@ -107,6 +118,29 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
           label="Server Settings"
           onClick={() => {
             onEditServer(server);
+            onClose();
+          }}
+        />
+      )}
+
+      {canBoost && (
+        <ContextMenu.Item
+          icon={
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M8 1.5l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.3l-3.8 2 .7-4.3-3.1-3 4.3-.6L8 1.5z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          }
+          label="Server Boost"
+          onClick={() => {
+            useSettingsOverlayStore
+              .getState()
+              .openSettings('server', { serverId: server.id, section: 'boost' });
             onClose();
           }}
         />
