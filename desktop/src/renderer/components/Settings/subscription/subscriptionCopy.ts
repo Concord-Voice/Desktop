@@ -404,6 +404,7 @@ export const SQUADRON_COPY = {
   stateLeaving: 'Leaving at period end',
   stateExpired: 'Invite expired',
   leavingStateLabel: 'Leaving at period end',
+  leave: 'Leave Squadron',
   graceStateLabel: 'Conversion grace',
   keepSupersonic: 'Keep Supersonic',
   actionFailed: "Couldn't update your Squadron roster. Try again.",
@@ -421,6 +422,18 @@ export function squadronLeavingLine(date: string | undefined): string {
   return date
     ? `You keep Supersonic through the end of the current period on ${date}.`
     : 'You keep Supersonic through the end of the current billing period.';
+}
+
+export function squadronIncludedWith(name: string): string {
+  return `Included with ${name}'s Squadron`;
+}
+
+export function squadronOnHold(name: string): string {
+  return `On hold until ${name}'s Squadron is active again`;
+}
+
+export function squadronLeaveConfirm(name: string): string {
+  return `Leave ${name}'s Squadron? You keep Supersonic through the end of the current billing period.`;
 }
 
 export function squadronGraceBlurb(date: string | undefined): string {

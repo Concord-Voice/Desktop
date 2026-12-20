@@ -44,7 +44,10 @@ import {
   seatOnHold,
   seatLeaveConfirm,
   squadronGraceBlurb,
+  squadronIncludedWith,
+  squadronLeaveConfirm,
   squadronLeavingLine,
+  squadronOnHold,
   planChangeSummary,
   sourceDisplay,
   tierDisplayName,
@@ -690,17 +693,31 @@ interface SeatMemberStateProps {
   suspended: boolean;
 }
 
+function memberSeatCopy(isSquadronMember: boolean, seatPayerName: string) {
+  if (isSquadronMember) {
+    return {
+      included: squadronIncludedWith(seatPayerName),
+      onHold: squadronOnHold(seatPayerName),
+      leaveLabel: SQUADRON_COPY.leave,
+      leaveConfirm: squadronLeaveConfirm(seatPayerName),
+    };
+  }
+  return {
+    included: seatIncludedWith(seatPayerName),
+    onHold: seatOnHold(seatPayerName),
+    leaveLabel: SEAT_COPY.leave,
+    leaveConfirm: seatLeaveConfirm(seatPayerName),
+  };
+}
+
 const SeatMemberState: React.FC<SeatMemberStateProps> = ({ info, suspended }) => {
   const leaveSeat = useBillingStore((s) => s.leaveSeat);
   const [leaving, setLeaving] = useState(false);
   const seatPayerName = useFriendName(info.seat?.counterpart_user_id, SEAT_FALLBACK_PAYER);
   const isLeaving = !suspended && info.seat?.state === 'leaving';
+  const copy = memberSeatCopy(isSquadronPlan(info.seat?.plan), seatPayerName);
 
-  let stateWord = (
-    <StateWord icon={Users}>
-      {suspended ? seatOnHold(seatPayerName) : seatIncludedWith(seatPayerName)}
-    </StateWord>
-  );
+  let stateWord = <StateWord icon={Users}>{suspended ? copy.onHold : copy.included}</StateWord>;
   if (isLeaving) {
     stateWord = <StateWord icon={CalendarClock}>{SQUADRON_COPY.leavingStateLabel}</StateWord>;
   }
@@ -723,16 +740,16 @@ const SeatMemberState: React.FC<SeatMemberStateProps> = ({ info, suspended }) =>
       {!isLeaving && (
         <div className="subscription-plan-actions">
           <button type="button" className="subscription-button" onClick={() => setLeaving(true)}>
-            {SEAT_COPY.leave}
+            {copy.leaveLabel}
           </button>
         </div>
       )}
       <ConfirmActionModal
         isOpen={leaving}
         onClose={() => setLeaving(false)}
-        title={SEAT_COPY.leave}
-        message={seatLeaveConfirm(seatPayerName)}
-        confirmLabel={SEAT_COPY.leave}
+        title={copy.leaveLabel}
+        message={copy.leaveConfirm}
+        confirmLabel={copy.leaveLabel}
         loadingLabel="Leaving…"
         onConfirm={async () => {
           const result = await leaveSeat();

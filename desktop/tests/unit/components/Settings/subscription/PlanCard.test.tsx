@@ -769,4 +769,47 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     await user.click(screen.getByRole('button', { name: 'Keep Supersonic' }));
     expect(startCheckout).toHaveBeenCalledWith('supersonic', 'month');
   });
+
+  it('shows period-end Squadron departure copy for active Squadron seat members', async () => {
+    const user = userEvent.setup();
+    const leaveSeat = vi.fn().mockResolvedValue({ ok: true });
+    useBillingStore.setState({ leaveSeat });
+    render(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'seat',
+          expiry: '2027-02-01T00:00:00Z',
+          billing: 'available',
+          seats: [],
+          invites: [],
+          seat: {
+            role: 'member',
+            seat_id: 's-1',
+            state: 'active',
+            plan: 'squadron4_mach2',
+            counterpart_user_id: 'u-1',
+          },
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByText("Included with a friend's Squadron")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Leave Squadron' }));
+    expect(
+      await screen.findByText(
+        "Leave a friend's Squadron? You keep Supersonic through the end of the current billing period."
+      )
+    ).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog');
+    await user.click(
+      Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Leave Squadron'
+      ) as HTMLElement
+    );
+    expect(leaveSeat).toHaveBeenCalledTimes(1);
+  });
 });

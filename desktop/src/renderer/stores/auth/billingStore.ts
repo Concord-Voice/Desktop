@@ -84,6 +84,7 @@ const SeatSchema = z.object({
   role: z.enum(['payer', 'member']),
   seat_id: z.string().optional(),
   state: z.enum(['pending', 'active', 'leaving', 'expired']).optional().catch(undefined),
+  plan: z.string().optional(),
   counterpart_user_id: z.string().optional(),
   invite_expires_at: z.string().optional(),
   leaving_at: z.string().optional(),
