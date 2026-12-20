@@ -22,6 +22,8 @@ function info(overrides: Partial<SubscriptionInfo> = {}): SubscriptionInfo {
     tier: 'free',
     status: 'none',
     billing: 'not_configured',
+    seats: [],
+    invites: [],
     loading: false,
     error: false,
     refetch: () => {},

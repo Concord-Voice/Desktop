@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
 import Modal from '../../ui/Modal';
 import { useFriendStore } from '../../../stores/chat/friendStore';
-import { useBillingStore } from '../../../stores/auth/billingStore';
+import { useBillingStore, type SeatResult } from '../../../stores/auth/billingStore';
 import { SEAT_COPY, SQUADRON_COPY, formatExpiry, seatInviteCooldown } from './subscriptionCopy';
 
 // Picks the friend a Wing payer invites (#2033 PR-5, spec §13): a radio list
@@ -20,9 +20,24 @@ interface FriendPickerDialogProps {
   excludeUserIds?: readonly string[];
   /** Custom dialog title (defaults to Wing picker title). */
   title?: string;
+  /** Custom empty-list message (defaults to Wing empty-friends copy). */
+  emptyMessage?: string;
   /** Shown above the list for Change +1. */
   changeWarning?: string;
   onClose: () => void;
+}
+
+function inviteErrorMessage(result: Extract<SeatResult, { ok: false }>): string {
+  switch (result.error) {
+    case 'seat_cooldown':
+      return seatInviteCooldown(formatExpiry(result.date));
+    case 'seat_capacity_full':
+      return SQUADRON_COPY.capacityFull;
+    case 'seat_occupied':
+      return SQUADRON_COPY.seatOccupied;
+    default:
+      return SEAT_COPY.pickerFailed;
+  }
 }
 
 const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
@@ -31,6 +46,7 @@ const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
   excludeUserId,
   excludeUserIds,
   title = SEAT_COPY.pickerTitle,
+  emptyMessage = SEAT_COPY.noFriends,
   changeWarning,
   onClose,
 }) => {
@@ -59,15 +75,7 @@ const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
       onClose();
       return;
     }
-    let errorMessage: string = SEAT_COPY.pickerFailed;
-    if (result.error === 'seat_cooldown') {
-      errorMessage = seatInviteCooldown(formatExpiry(result.date));
-    } else if (result.error === 'seat_capacity_full') {
-      errorMessage = SQUADRON_COPY.capacityFull;
-    } else if (result.error === 'seat_occupied') {
-      errorMessage = SQUADRON_COPY.seatOccupied;
-    }
-    setError(errorMessage);
+    setError(inviteErrorMessage(result));
   };
 
   const excluded = new Set<string>(excludeUserIds ?? []);
@@ -80,7 +88,7 @@ const FriendPickerDialog: React.FC<FriendPickerDialogProps> = ({
         {changeWarning && <p className="subscription-plan-blurb">{changeWarning}</p>}
         <fieldset className="subscription-seat-picker-list" disabled={sending}>
           <legend className="subscription-sr-only">{title}</legend>
-          {choices.length === 0 && <p className="subscription-plan-blurb">{SEAT_COPY.noFriends}</p>}
+          {choices.length === 0 && <p className="subscription-plan-blurb">{emptyMessage}</p>}
           {choices.map((f) => (
             <label key={f.userId} className="subscription-seat-picker-option">
               <input

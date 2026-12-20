@@ -360,6 +360,7 @@ describe('PlanCard P9 (Wing +1)', () => {
     source: 'seat',
     billing: 'available',
     seat: { role: 'member', seat_id: 's-1', state: 'active', counterpart_user_id: 'u-ada' },
+    seats: [],
     invites: [],
     loading: false,
     error: false,

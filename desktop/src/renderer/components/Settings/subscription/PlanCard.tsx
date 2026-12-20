@@ -694,7 +694,7 @@ const SeatMemberState: React.FC<SeatMemberStateProps> = ({ info, suspended }) =>
   const leaveSeat = useBillingStore((s) => s.leaveSeat);
   const [leaving, setLeaving] = useState(false);
   const seatPayerName = useFriendName(info.seat?.counterpart_user_id, SEAT_FALLBACK_PAYER);
-  const isLeaving = info.seat?.state === 'leaving';
+  const isLeaving = !suspended && info.seat?.state === 'leaving';
 
   let stateWord = (
     <StateWord icon={Users}>
@@ -862,6 +862,18 @@ const OtherState: React.FC<{ info: SubscriptionInfo; stateLabel: string }> = ({
   );
 };
 
+/** Resolve member seat capacity for a Squadron Stripe row from the catalog or plan ID. */
+function resolveSquadronCapacity(
+  plans: ReturnType<typeof useBillingStore.getState>['plans'],
+  stripe: StripeRow | undefined
+): number {
+  if (!stripe || !isSquadronPlan(stripe.plan)) return 0;
+  const catalogMatch = stripe.plan
+    ? findPlanPrice(plans, stripe.plan, stripe.interval ?? 'month')
+    : undefined;
+  return catalogMatch?.seat_capacity ?? planSeatCapacity(stripe.plan);
+}
+
 const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const pending = useBillingStore((s) => s.pending);
   const pendingStalled = useBillingStore((s) => s.pendingStalled);
@@ -1023,13 +1035,7 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
 
   const pastDue = !pending && info.stripe?.status === 'past_due' && !info.error;
   const isSquadron = Boolean(info.stripe && isSquadronPlan(info.stripe.plan));
-  const squadronCapacity = isSquadron
-    ? (findPlanPrice(
-        plans,
-        info.stripe?.plan ?? 'squadron4_mach2',
-        info.stripe?.interval ?? 'month'
-      )?.seat_capacity ?? planSeatCapacity(info.stripe?.plan))
-    : 0;
+  const squadronCapacity = resolveSquadronCapacity(plans, info.stripe);
   const showSquadronRoster = !pending && isSquadron && info.billing === 'available';
   const showSeatWell = !pending && !isSquadron && info.stripe && info.seat?.role === 'payer';
   const showBoostWell = !pending && info.stripe && info.boostSlot !== undefined;

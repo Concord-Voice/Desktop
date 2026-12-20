@@ -1,21 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { useFriendStore } from '../../../stores/chat/friendStore';
+import { useFriendStore, type Friend } from '../../../stores/chat/friendStore';
 import { useBillingStore, type SeatInfo } from '../../../stores/auth/billingStore';
 import ConfirmActionModal from '../../ui/ConfirmActionModal';
 import FriendPickerDialog from './FriendPickerDialog';
 import { useFriendName } from './WingSeatPanel';
 import {
   SEAT_COPY,
-  SEAT_FALLBACK_HOLDER,
   SQUADRON_COPY,
   formatExpiry,
   squadronRemoveConfirm,
   squadronSeatCountLine,
 } from './subscriptionCopy';
 
+// The Squadron Captain's multi-seat roster well inside PlanCard. Lists active,
+// leaving, pending, and expired seats from `/me.seats` and calls
+// `DELETE /api/v1/billing/seats/:seat_id` per seat.
+
 interface SquadronSeatRowProps {
   seat: SeatInfo;
   onRequestConfirm: (seat: SeatInfo, action: 'remove' | 'withdraw') => void;
+}
+
+function resolveFriendName(friends: readonly Friend[], userId: string | undefined): string {
+  const friend = userId ? friends.find((f) => f.userId === userId) : undefined;
+  return friend?.displayName || friend?.username || SQUADRON_COPY.fallbackMember;
 }
 
 function formatSeatStatus(seat: SeatInfo): string {
@@ -29,14 +37,13 @@ function formatSeatStatus(seat: SeatInfo): string {
     const leavingAt = formatExpiry(seat.leaving_at);
     return leavingAt ? `${SQUADRON_COPY.stateLeaving} · ${leavingAt}` : SQUADRON_COPY.stateLeaving;
   }
-  if (seat.state === 'expired') {
-    return SQUADRON_COPY.stateExpired;
-  }
-  return SQUADRON_COPY.stateActive;
+  if (seat.state === 'expired') return SQUADRON_COPY.stateExpired;
+  if (seat.state === 'active') return SQUADRON_COPY.stateActive;
+  return '';
 }
 
 const SquadronSeatRow: React.FC<SquadronSeatRowProps> = ({ seat, onRequestConfirm }) => {
-  const name = useFriendName(seat.counterpart_user_id, SEAT_FALLBACK_HOLDER);
+  const name = useFriendName(seat.counterpart_user_id, SQUADRON_COPY.fallbackMember);
   const canMutate = Boolean(seat.seat_id);
   const isPending = seat.state === 'pending';
   const isRemovable = seat.state === 'active' || seat.state === 'leaving';
@@ -77,7 +84,7 @@ interface ConfirmSeatState {
 
 function buildConfirmCopy(confirm: ConfirmSeatState | null) {
   if (!confirm || confirm.action === 'withdraw') {
-    const targetName = confirm?.name ?? SEAT_FALLBACK_HOLDER;
+    const targetName = confirm?.name ?? SQUADRON_COPY.fallbackMember;
     return {
       title: SEAT_COPY.withdraw,
       message: `Withdraw your invite to ${targetName}?`,
@@ -92,6 +99,59 @@ function buildConfirmCopy(confirm: ConfirmSeatState | null) {
     cancelLabel: `Keep ${confirm.name}`,
   };
 }
+
+interface SquadronInviteControlProps {
+  atCapacity: boolean;
+  totalFriendsCount: number;
+  availableFriendsCount: number;
+  friendsHydrated: boolean;
+  friendsLoading: boolean;
+  friendsError: string | null;
+  onOpenPicker: () => void;
+  onRetry: () => void;
+}
+
+const SquadronInviteControl: React.FC<SquadronInviteControlProps> = ({
+  atCapacity,
+  totalFriendsCount,
+  availableFriendsCount,
+  friendsHydrated,
+  friendsLoading,
+  friendsError,
+  onOpenPicker,
+  onRetry,
+}) => {
+  if (atCapacity) {
+    return <p className="subscription-plan-hint">{SQUADRON_COPY.allSeatsFilled}</p>;
+  }
+  if (availableFriendsCount > 0) {
+    return (
+      <div className="subscription-plan-actions">
+        <button type="button" className="subscription-button" onClick={onOpenPicker}>
+          {SQUADRON_COPY.inviteMember}
+        </button>
+      </div>
+    );
+  }
+  if (friendsHydrated) {
+    const emptyText =
+      totalFriendsCount > 0 ? SQUADRON_COPY.allFriendsSeated : SQUADRON_COPY.noFriends;
+    return <p className="subscription-plan-blurb">{emptyText}</p>;
+  }
+  if (friendsError !== null && !friendsLoading) {
+    return (
+      <div className="subscription-plan-actions">
+        <p className="subscription-plan-blurb" role="alert">
+          {SEAT_COPY.rosterFailed}
+        </p>
+        <button type="button" className="subscription-text-button" onClick={onRetry}>
+          {SEAT_COPY.retry}
+        </button>
+      </div>
+    );
+  }
+  return <p className="subscription-plan-blurb">{SEAT_COPY.rosterLoading}</p>;
+};
 
 interface SquadronRosterPanelProps {
   seats: SeatInfo[];
@@ -119,15 +179,15 @@ const SquadronRosterPanel: React.FC<SquadronRosterPanelProps> = ({ seats, seatCa
     .map((s) => s.counterpart_user_id)
     .filter((id): id is string => Boolean(id));
   const atCapacity = seatCapacity > 0 && openSeats.length >= seatCapacity;
-  const availableFriends = friends.filter((f) => !occupiedIds.includes(f.userId));
+  const availableFriendsCount = friends.filter((f) => !occupiedIds.includes(f.userId)).length;
 
   const requestConfirm = (seat: SeatInfo, action: 'remove' | 'withdraw'): void => {
     if (!seat.seat_id) return;
-    const friend = seat.counterpart_user_id
-      ? friends.find((f) => f.userId === seat.counterpart_user_id)
-      : undefined;
-    const name = friend?.displayName || friend?.username || SEAT_FALLBACK_HOLDER;
-    setConfirm({ seatId: seat.seat_id, name, action });
+    setConfirm({
+      seatId: seat.seat_id,
+      name: resolveFriendName(friends, seat.counterpart_user_id),
+      action,
+    });
   };
 
   const runRemove = async (): Promise<void> => {
@@ -137,38 +197,6 @@ const SquadronRosterPanel: React.FC<SquadronRosterPanelProps> = ({ seats, seatCa
       throw new Error(SQUADRON_COPY.actionFailed);
     }
   };
-
-  let inviteControl: React.ReactNode = null;
-  if (atCapacity) {
-    inviteControl = <p className="subscription-plan-hint">{SQUADRON_COPY.allSeatsFilled}</p>;
-  } else if (availableFriends.length > 0) {
-    inviteControl = (
-      <div className="subscription-plan-actions">
-        <button type="button" className="subscription-button" onClick={() => setPickerOpen(true)}>
-          {SQUADRON_COPY.inviteMember}
-        </button>
-      </div>
-    );
-  } else if (friendsHydrated) {
-    inviteControl = <p className="subscription-plan-blurb">{SEAT_COPY.noFriends}</p>;
-  } else if (friendsError !== null && !friendsLoading) {
-    inviteControl = (
-      <div className="subscription-plan-actions">
-        <p className="subscription-plan-blurb" role="alert">
-          {SEAT_COPY.rosterFailed}
-        </p>
-        <button
-          type="button"
-          className="subscription-text-button"
-          onClick={() => void fetchFriends()}
-        >
-          {SEAT_COPY.retry}
-        </button>
-      </div>
-    );
-  } else {
-    inviteControl = <p className="subscription-plan-blurb">{SEAT_COPY.rosterLoading}</p>;
-  }
 
   return (
     <section className="subscription-seat-well" aria-label={SQUADRON_COPY.wellTitle}>
@@ -189,12 +217,22 @@ const SquadronRosterPanel: React.FC<SquadronRosterPanelProps> = ({ seats, seatCa
       ) : (
         <p className="subscription-plan-hint">{SQUADRON_COPY.emptyRoster}</p>
       )}
-      {inviteControl}
+      <SquadronInviteControl
+        atCapacity={atCapacity}
+        totalFriendsCount={friends.length}
+        availableFriendsCount={availableFriendsCount}
+        friendsHydrated={friendsHydrated}
+        friendsLoading={friendsLoading}
+        friendsError={friendsError}
+        onOpenPicker={() => setPickerOpen(true)}
+        onRetry={() => void fetchFriends()}
+      />
       <FriendPickerDialog
         isOpen={pickerOpen}
         replace={false}
         excludeUserIds={occupiedIds}
         title={SQUADRON_COPY.pickerTitle}
+        emptyMessage={friends.length > 0 ? SQUADRON_COPY.allFriendsSeated : SQUADRON_COPY.noFriends}
         onClose={() => setPickerOpen(false)}
       />
       <ConfirmActionModal

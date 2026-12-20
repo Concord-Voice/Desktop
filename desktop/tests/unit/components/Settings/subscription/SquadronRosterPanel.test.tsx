@@ -121,5 +121,24 @@ describe('SquadronRosterPanel', () => {
     expect(screen.getByText(/No members invited yet/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(fetchFriends).toHaveBeenCalledTimes(1);
+
+    useFriendStore.setState({ friends: [], friendsHydrated: true, error: null });
+    rerender(<SquadronRosterPanel seats={[]} seatCapacity={3} />);
+    expect(
+      screen.getByText('Add a friend first, then invite them to your Squadron.')
+    ).toBeInTheDocument();
+
+    useFriendStore.setState({ friends: [FRIENDS[0]], friendsHydrated: true, error: null });
+    rerender(
+      <SquadronRosterPanel
+        seats={[
+          { role: 'payer', seat_id: 'seat-1', state: 'active', counterpart_user_id: 'u-ada' },
+        ]}
+        seatCapacity={3}
+      />
+    );
+    expect(
+      screen.getByText('All of your friends already have an open seat or invite.')
+    ).toBeInTheDocument();
   });
 });

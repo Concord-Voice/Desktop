@@ -2712,7 +2712,7 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 90 members', () => {
+  it('WebSocketEventSchema has exactly 91 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
     expect(WebSocketEventSchema.options).toHaveLength(91);

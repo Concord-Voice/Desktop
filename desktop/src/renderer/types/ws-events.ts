@@ -1815,6 +1815,11 @@ export const SubscriptionBoostSlotUpdatedSchema = z.object({
   }),
 });
 
+/**
+ * Post-Squadron 7-day conversion grace window granted to removed or surviving members.
+ * Server emitter: billing.afterSeatCommit / OnSeatsErased / Reconcile via
+ * api.EntitlementNotifier.NotifySeat (services/control-plane/internal/billing/seats.go).
+ */
 export const SubscriptionGraceStartedSchema = z.object({
   type: z.literal('subscription_grace_started'),
   data: z.object({
