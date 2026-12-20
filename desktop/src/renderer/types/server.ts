@@ -14,6 +14,7 @@ export interface Server {
   server_tag?: ServerTag | null;
   allow_embedded_content: boolean;
   allow_role_subscription_management?: boolean;
+  allow_afterburner?: boolean;
   created_at: string;
   updated_at: string;
 }

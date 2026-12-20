@@ -57,6 +57,8 @@ export const STEP_UP_PURPOSES = [
   'overrides.category_upsert',
   'servers.billing_checkout',
   'servers.billing_cancel',
+  'servers.afterburner_pool_create',
+  'servers.afterburner_pool_cancel',
   'servers.vanity_invite_set',
   'servers.directory_update',
   'servers.directory_delete',

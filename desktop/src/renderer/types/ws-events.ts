@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 89 schemas total: 85 subscriber events (handled via wsService.on) + 4
+ * 90 schemas total: 86 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1334,6 +1334,7 @@ export const ServerUpdatedSchema = z.object({
     server_tag: ServerTagSchema.nullable().optional(),
     allow_embedded_content: z.boolean().optional(),
     allow_role_subscription_management: z.boolean().optional(),
+    allow_afterburner: z.boolean().optional(),
   }),
 });
 
@@ -1343,6 +1344,20 @@ export const ServerTierChangedSchema = z.object({
     server_id: UUID,
     tier: z.enum(['groundspeed', 'mach1', 'mach2', 'mach3', 'selfhost']),
     previous_tier: z.string().optional(),
+  }),
+});
+
+/**
+ * `afterburner_pool_updated` — Afterburner pool state or membership changed.
+ * Server emitter: `services/control-plane/internal/api/entitlements_wiring.go`
+ * (`NotifyAfterburnerPoolUpdated`).
+ */
+export const AfterburnerPoolUpdatedSchema = z.object({
+  type: z.literal('afterburner_pool_updated'),
+  data: z.object({
+    server_id: UUID,
+    pool_id: UUID,
+    state: z.string(),
   }),
 });
 
@@ -2064,7 +2079,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (88 schemas: 84 subscriber + 4 envelope)
+// 4. The discriminated union (90 schemas: 86 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2217,12 +2232,13 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   RichPresenceUpdateSchema,
   RichPresenceClearSchema,
 
-  // Channel + server lifecycle (13)
+  // Channel + server lifecycle (15)
   MemberJoinedSchema,
   MemberRemovedSchema,
   MemberTimeoutSchema,
   ServerUpdatedSchema,
   ServerTierChangedSchema,
+  AfterburnerPoolUpdatedSchema,
   ServerDeletedSchema,
   ChannelUpdatedSchema,
   ChannelCreatedSchema,
@@ -2279,11 +2295,11 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 89 schemas (85 subscriber + 4 envelope-only;
+// TOTAL: 90 schemas (86 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
-// +voice_roster_snapshot voice roster v2).
+// +voice_roster_snapshot voice roster v2; +afterburner_pool_updated).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2368,6 +2384,7 @@ export type MemberRemovedPayload = z.infer<typeof MemberRemovedSchema>['data'];
 export type MemberTimeoutPayload = z.infer<typeof MemberTimeoutSchema>['data'];
 export type ServerUpdatedPayload = z.infer<typeof ServerUpdatedSchema>['data'];
 export type ServerTierChangedPayload = z.infer<typeof ServerTierChangedSchema>['data'];
+export type AfterburnerPoolUpdatedPayload = z.infer<typeof AfterburnerPoolUpdatedSchema>['data'];
 export type ServerDeletedPayload = z.infer<typeof ServerDeletedSchema>['data'];
 export type ChannelUpdatedPayload = z.infer<typeof ChannelUpdatedSchema>['data'];
 export type ChannelCreatedPayload = z.infer<typeof ChannelCreatedSchema>['data'];

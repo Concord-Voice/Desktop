@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  cancelAfterburnerPool,
   cancelServerSubscription,
+  computeAfterburnerGrossChargeCents,
+  createAfterburnerPledge,
+  createAfterburnerPool,
   createServerCheckoutSession,
   createServerPortalSession,
+  fetchAfterburnerStatus,
   fetchServerBillingStatus,
   fetchServerPlans,
   ServerBillingApiError,
+  withdrawAfterburnerPledge,
 } from '@/renderer/services/system/serverBillingApi';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import {
@@ -228,6 +234,78 @@ describe('serverBillingApi', () => {
       '/api/v1/servers/srv-1/billing/portal-session',
       { method: 'POST' },
       ctx
+    );
+  });
+
+  it('computes Afterburner gross charge matching Stripe 2.9% + $0.30 pass-through', () => {
+    expect(computeAfterburnerGrossChargeCents(0)).toBe(0);
+    expect(computeAfterburnerGrossChargeCents(-100)).toBe(0);
+    expect(computeAfterburnerGrossChargeCents(1e16)).toBe(0);
+    expect(computeAfterburnerGrossChargeCents(500)).toBe(546);
+    expect(computeAfterburnerGrossChargeCents(1499)).toBe(1575);
+  });
+
+  it('supports Afterburner status, pool create/cancel, and pledge create/withdraw', async () => {
+    const abStatus = {
+      server_id: 'srv-1',
+      allow_afterburner: true,
+      can_initiate: true,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: {
+        mach2: { target_net_cents: 1499 },
+        mach3: { target_net_cents: 3499 },
+      },
+      pool: null,
+      my_pledge: null,
+    };
+    mockedApiFetch.mockResolvedValueOnce(jsonResponse(abStatus));
+    await expect(fetchAfterburnerStatus('srv-1')).resolves.toEqual(abStatus);
+
+    const createdPool = {
+      pool_id: 'pool-1',
+      server_id: 'srv-1',
+      target_tier: 'mach2',
+      target_net_cents: 1499,
+      min_pledge_net_cents: 500,
+      founders_pricing: false,
+      state: 'pledging',
+    };
+    mockedApiFetch.mockResolvedValueOnce(jsonResponse(createdPool, 201));
+    await expect(createAfterburnerPool('srv-1', 'mach2', '123456')).resolves.toEqual(createdPool);
+    expect(mockedApiFetch).toHaveBeenLastCalledWith('/api/v1/servers/srv-1/afterburner/pools', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_tier: 'mach2', mfa_code: '123456' }),
+    });
+
+    const createdPledge = {
+      pledge_id: 'pledge-1',
+      pledge_net_cents: 500,
+      charge_gross_cents: 546,
+      url: 'https://pay.concordvoice.com/c/pay/cs_ab_1',
+    };
+    mockedApiFetch.mockResolvedValueOnce(jsonResponse(createdPledge, 201));
+    await expect(createAfterburnerPledge('srv-1', 'pool-1', 500)).resolves.toEqual(createdPledge);
+
+    // Reject non-HTTPS pledge checkout URL.
+    mockedApiFetch.mockResolvedValueOnce(
+      jsonResponse({ ...createdPledge, url: 'http://insecure.example/cs' }, 201)
+    );
+    await expect(createAfterburnerPledge('srv-1', 'pool-1', 500)).rejects.toThrow();
+
+    mockedApiFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(withdrawAfterburnerPledge('srv-1', 'pool-1')).resolves.toBeUndefined();
+
+    mockedApiFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(cancelAfterburnerPool('srv-1', 'pool-1', '654321')).resolves.toBeUndefined();
+    expect(mockedApiFetch).toHaveBeenLastCalledWith(
+      '/api/v1/servers/srv-1/afterburner/pools/pool-1',
+      {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mfa_code: '654321' }),
+      }
     );
   });
 });

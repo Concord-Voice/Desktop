@@ -625,4 +625,40 @@ describe('ServerContextMenu caller regression (#3773)', () => {
       }
     }
   );
+
+  it('shows Server Boost when allow_afterburner is true on hosted server and hides on selfhost', () => {
+    useUserStore.setState({ user: { ...mockUser, id: OTHER_ID } });
+    usePermissionStore.setState({ serverPermissions: { [SERVER_ID]: BASE_PERMISSIONS } });
+    const noop = vi.fn();
+    const { rerender } = render(
+      <ServerContextMenu
+        server={{
+          ...mockServer,
+          role: 'member',
+          server_tier: 'groundspeed',
+          allow_afterburner: true,
+        }}
+        position={{ x: 100, y: 100 }}
+        onClose={noop}
+        onEditServer={noop}
+        onDeleteServer={noop}
+        onLeaveServer={noop}
+        onInvite={noop}
+      />
+    );
+    expect(screen.getByText('Server Boost')).toBeInTheDocument();
+
+    rerender(
+      <ServerContextMenu
+        server={{ ...mockServer, role: 'owner', server_tier: 'selfhost', allow_afterburner: true }}
+        position={{ x: 100, y: 100 }}
+        onClose={noop}
+        onEditServer={noop}
+        onDeleteServer={noop}
+        onLeaveServer={noop}
+        onInvite={noop}
+      />
+    );
+    expect(screen.queryByText('Server Boost')).not.toBeInTheDocument();
+  });
 });

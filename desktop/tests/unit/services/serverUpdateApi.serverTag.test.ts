@@ -85,4 +85,19 @@ describe('serverUpdateApi server_tag omit-unless-changed invariant', () => {
     expect(body).toEqual({ name: 'Renamed Server' });
     expect('server_tag' in body).toBe(false);
   });
+
+  it('tracks allow_afterburner diffs in buildServerUpdateBody and hasUnsavedChanges', () => {
+    const form: ServerUpdateForm = {
+      name: 'Old Name',
+      icon: emptyImage,
+      banner: emptyImage,
+      allowEmbeddedContent: false,
+      allowAfterburner: true,
+    };
+    expect(buildServerUpdateBody(downgradedServer, form)).toEqual({
+      name: 'Old Name',
+      allow_afterburner: true,
+    });
+    expect(hasUnsavedChanges(downgradedServer, form)).toBe(true);
+  });
 });

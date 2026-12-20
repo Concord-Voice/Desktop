@@ -312,10 +312,12 @@ describe('ServerBoostSection', () => {
     render(<ServerBoostSection server={baseServer} isOwner={true} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' })
+      ).toBeInTheDocument();
     });
 
-    const toggle = screen.getByRole('checkbox');
+    const toggle = screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' });
     fireEvent.click(toggle);
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
 
@@ -581,9 +583,13 @@ describe('ServerBoostSection', () => {
       });
 
     const { rerender } = render(<ServerBoostSection server={baseServer} isOwner={true} />);
-    await waitFor(() => expect(screen.getByRole('checkbox')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' })
+      ).toBeInTheDocument()
+    );
 
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' }));
     await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.update'));
 
     expect(latestStepUpProps?.focusFallback()).not.toBeNull();
@@ -699,5 +705,62 @@ describe('ServerBoostSection', () => {
     await waitFor(() => {
       expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
     });
+  });
+
+  it('shows Funded by Afterburner pool when subscription source is afterburner', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: false,
+      allow_afterburner: true,
+      can_setup_subscription: false,
+      subscription: {
+        tier: 'mach2',
+        status: 'active',
+        source: 'afterburner',
+        current_period_start: '2026-01-01T00:00:00Z',
+        current_period_end: '2026-02-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: false,
+        can_open_portal: false,
+        can_cancel_at_period_end: false,
+      },
+    });
+    vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      allow_afterburner: true,
+      can_initiate: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+      pool: null,
+      my_pledge: null,
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} canManageBilling={true} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Funded by Afterburner pool/)).toBeInTheDocument();
+    });
+  });
+
+  it('lets non-billing members view Afterburner without calling billing status', async () => {
+    const fetchBillingSpy = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus');
+    vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      allow_afterburner: true,
+      can_initiate: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+      pool: null,
+      my_pledge: null,
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={false} canManageBilling={false} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('afterburner-panel')).toBeInTheDocument();
+    });
+    expect(fetchBillingSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/No Afterburner pool is currently open/)).toBeInTheDocument();
   });
 });

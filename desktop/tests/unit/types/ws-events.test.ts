@@ -2712,10 +2712,10 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 89 members', () => {
+  it('WebSocketEventSchema has exactly 90 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(89);
+    expect(WebSocketEventSchema.options).toHaveLength(90);
   });
 
   it('WebSocketEventSchema accepts server_tier_changed and rejects invalid tier names', () => {

@@ -44,9 +44,97 @@ export const ServerBillingStatusResponseSchema = z.object({
   server_id: z.string(),
   tier: ServerTierSchema,
   allow_role_subscription_management: z.boolean(),
+  allow_afterburner: z.boolean().optional(),
   can_setup_subscription: z.boolean(),
   subscription: ServerSubscriptionStatusSchema.nullable(),
 });
+
+export type AfterburnerTier = 'mach2' | 'mach3';
+
+export const AfterburnerPoolStateSchema = z.enum([
+  'pledging',
+  'activating',
+  'active',
+  'dissolving',
+  'dissolved',
+  'canceled',
+]);
+export type AfterburnerPoolState = z.infer<typeof AfterburnerPoolStateSchema>;
+
+export const AfterburnerPledgeStateSchema = z.enum([
+  'setup_pending',
+  'pledged',
+  'queued_next_cycle',
+  'active',
+  'canceling',
+  'canceled',
+  'expired',
+  'payment_failed',
+]);
+export type AfterburnerPledgeState = z.infer<typeof AfterburnerPledgeStateSchema>;
+
+export const AfterburnerPoolSchema = z.object({
+  pool_id: z.string(),
+  target_tier: z.enum(['mach2', 'mach3']),
+  target_net_cents: z.number(),
+  min_pledge_net_cents: z.number(),
+  founders_pricing: z.boolean(),
+  state: AfterburnerPoolStateSchema,
+  funded_net_cents: z.number(),
+  contributor_count: z.number(),
+  dissolve_at_cycle_end: z.boolean(),
+  current_cycle_start: z.string().nullable().optional(),
+  current_cycle_end: z.string().nullable().optional(),
+  dissolve_reason: z.string().nullable().optional(),
+});
+export type AfterburnerPool = z.infer<typeof AfterburnerPoolSchema>;
+
+export const AfterburnerPledgeSchema = z.object({
+  pledge_id: z.string(),
+  pledge_net_cents: z.number(),
+  charge_gross_cents: z.number(),
+  state: AfterburnerPledgeStateSchema,
+  cancel_at_period_end: z.boolean(),
+});
+export type AfterburnerPledge = z.infer<typeof AfterburnerPledgeSchema>;
+
+export const AfterburnerStatusResponseSchema = z.object({
+  server_id: z.string(),
+  allow_afterburner: z.boolean(),
+  can_initiate: z.boolean(),
+  founders_pricing: z.boolean(),
+  min_pledge_net_cents: z.number(),
+  tiers: z.object({
+    mach2: z.object({ target_net_cents: z.number() }),
+    mach3: z.object({ target_net_cents: z.number() }),
+  }),
+  pool: AfterburnerPoolSchema.nullable(),
+  my_pledge: AfterburnerPledgeSchema.nullable(),
+});
+export type AfterburnerStatusResponse = z.infer<typeof AfterburnerStatusResponseSchema>;
+
+export const CreateAfterburnerPoolResponseSchema = z.object({
+  pool_id: z.string(),
+  server_id: z.string(),
+  target_tier: z.enum(['mach2', 'mach3']),
+  target_net_cents: z.number(),
+  min_pledge_net_cents: z.number(),
+  founders_pricing: z.boolean(),
+  state: AfterburnerPoolStateSchema,
+});
+export type CreateAfterburnerPoolResponse = z.infer<typeof CreateAfterburnerPoolResponseSchema>;
+
+export const CreateAfterburnerPledgeResponseSchema = z.object({
+  pledge_id: z.string(),
+  pledge_net_cents: z.number(),
+  charge_gross_cents: z.number(),
+  url: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith('https://'), 'Expected HTTPS URL'),
+  expires_at: z.string().optional(),
+});
+export type CreateAfterburnerPledgeResponse = z.infer<typeof CreateAfterburnerPledgeResponseSchema>;
 
 export type ServerSubscriptionStatus = z.infer<typeof ServerSubscriptionStatusSchema>;
 export type ServerBillingStatusResponse = z.infer<typeof ServerBillingStatusResponseSchema>;
@@ -200,4 +288,120 @@ export async function cancelServerSubscription(
     return throwBillingError(res, `Failed to cancel server subscription (${res.status})`);
   }
   return CancelResponseSchema.parse(await res.json()).subscription;
+}
+
+/**
+ * Computes the smallest integer-cent gross charge G such that
+ * G - (roundHalfUp(G * 29 / 1000) + 30) >= netCents, matching the control
+ * plane's Stripe 2.9% + $0.30 fee pass-through calculation.
+ */
+export function computeAfterburnerGrossChargeCents(netCents: number): number {
+  const target = Math.trunc(netCents);
+  if (!Number.isSafeInteger(target) || target <= 0 || target > 100_000_000) return 0;
+  let g = Math.floor(((target + 30) * 1000 - 500) / 971);
+  if (g < target + 30) {
+    g = target + 30;
+  }
+  while (g - (Math.floor((g * 29 + 500) / 1000) + 30) < target) {
+    g++;
+  }
+  return g;
+}
+
+export async function fetchAfterburnerStatus(
+  serverId: string,
+  context?: ApiRequestContext
+): Promise<AfterburnerStatusResponse> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/afterburner`,
+    undefined,
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to load Afterburner status (${res.status})`);
+  }
+  return AfterburnerStatusResponseSchema.parse(await res.json());
+}
+
+export async function createAfterburnerPool(
+  serverId: string,
+  targetTier: AfterburnerTier,
+  mfaCode?: string,
+  context?: ApiRequestContext
+): Promise<CreateAfterburnerPoolResponse> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/afterburner/pools`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_tier: targetTier, ...(mfaCode ? { mfa_code: mfaCode } : {}) }),
+    },
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to create Afterburner pool (${res.status})`);
+  }
+  return CreateAfterburnerPoolResponseSchema.parse(await res.json());
+}
+
+export async function cancelAfterburnerPool(
+  serverId: string,
+  poolId: string,
+  mfaCode?: string,
+  context?: ApiRequestContext
+): Promise<void> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/afterburner/pools/${encodeURIComponent(poolId)}`,
+    {
+      method: 'DELETE',
+      ...(mfaCode
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mfa_code: mfaCode }),
+          }
+        : {}),
+    },
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to cancel Afterburner pool (${res.status})`);
+  }
+}
+
+export async function createAfterburnerPledge(
+  serverId: string,
+  poolId: string,
+  pledgeNetCents: number,
+  context?: ApiRequestContext
+): Promise<CreateAfterburnerPledgeResponse> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/afterburner/pools/${encodeURIComponent(poolId)}/pledges`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pledge_net_cents: pledgeNetCents }),
+    },
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to create Afterburner pledge (${res.status})`);
+  }
+  return CreateAfterburnerPledgeResponseSchema.parse(await res.json());
+}
+
+export async function withdrawAfterburnerPledge(
+  serverId: string,
+  poolId: string,
+  context?: ApiRequestContext
+): Promise<void> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/afterburner/pools/${encodeURIComponent(poolId)}/pledges/me`,
+    {
+      method: 'DELETE',
+    },
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to withdraw Afterburner pledge (${res.status})`);
+  }
 }
