@@ -65,6 +65,32 @@ function subscribeLabel(name: string, trial: boolean): string {
   return trial ? `Start 30-day free trial of ${name}` : `Subscribe to ${name}`;
 }
 
+function resolveActiveAudience(
+  audience: Audience,
+  hasIndividualPlans: boolean,
+  hasGroupPlans: boolean
+): Audience {
+  if (audience === 'group' && hasGroupPlans) return 'group';
+  if (!hasIndividualPlans && hasGroupPlans) return 'group';
+  return 'individual';
+}
+
+function resolveWingPlanId(selectedOption: WingBoostOption | undefined): PlanId | undefined {
+  if (selectedOption === undefined) return undefined;
+  if (selectedOption === 'none') return 'wing';
+  return `wing_${selectedOption}` as PlanId;
+}
+
+function checkYearSavesMonth(plans: BillingPlans): boolean {
+  const availablePlans = Array.from(new Set(plans.plans.map((p) => p.plan)));
+  if (availablePlans.length === 0) return false;
+  return availablePlans.every((plan) => {
+    const month = findPlanPrice(plans, plan, 'month');
+    const year = findPlanPrice(plans, plan, 'year');
+    return month !== undefined && year !== undefined && year.unit_amount === month.unit_amount * 11;
+  });
+}
+
 interface PlanCardPriceProps {
   plans: BillingPlans;
   plan: PlanId;
@@ -165,7 +191,7 @@ const PlanCta: React.FC<PlanCtaProps> = ({ plan, label, busy, opening, clicked, 
   </button>
 );
 
-interface SquadronPickerCardProps {
+interface SharedCardProps {
   plans: BillingPlans;
   billingInterval: PlanInterval;
   foundersActive: boolean;
@@ -176,7 +202,189 @@ interface SquadronPickerCardProps {
   onSubscribe: (plan: PlanId, e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
-const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
+const SupersonicPickerCard: React.FC<SharedCardProps & { trialAvailable: boolean }> = ({
+  plans,
+  billingInterval,
+  foundersActive,
+  yearSavesMonth,
+  trialAvailable,
+  busy,
+  opening,
+  clicked,
+  onSubscribe,
+}) => {
+  if (!findPlanPrice(plans, 'supersonic', billingInterval)) return null;
+  return (
+    <li className="subscription-picker-card">
+      <div className="subscription-picker-card-header">
+        <h4 className="subscription-picker-name">Supersonic</h4>
+        <p className="subscription-picker-value">{PLAN_VALUE_LINE.supersonic}</p>
+      </div>
+      <PlanCardPrice
+        plans={plans}
+        plan="supersonic"
+        billingInterval={billingInterval}
+        foundersActive={foundersActive}
+        yearSavesMonth={yearSavesMonth}
+      />
+      <PerkList perks={SUPERSONIC_PERKS} />
+      <PlanCta
+        plan="supersonic"
+        label={subscribeLabel('Supersonic', trialAvailable)}
+        busy={busy}
+        opening={opening}
+        clicked={clicked}
+        onSubscribe={onSubscribe}
+      />
+    </li>
+  );
+};
+
+const HypersonicPickerCard: React.FC<SharedCardProps> = ({
+  plans,
+  billingInterval,
+  foundersActive,
+  yearSavesMonth,
+  busy,
+  opening,
+  clicked,
+  onSubscribe,
+}) => {
+  const [tier, setTier] = useState<BoostTier>('mach1');
+  const tiers = BOOST_TIERS.filter(
+    (t) => findPlanPrice(plans, `hypersonic_${t}` as PlanId, billingInterval) !== undefined
+  );
+  if (tiers.length === 0) return null;
+
+  const selectedTier = tiers.includes(tier) ? tier : tiers[0];
+  const selectedPlan = `hypersonic_${selectedTier}` as PlanId;
+
+  return (
+    <li className="subscription-picker-card">
+      <div className="subscription-picker-card-header">
+        <h4 className="subscription-picker-name">Hypersonic</h4>
+        <p className="subscription-picker-value">{PLAN_VALUE_LINE[selectedPlan]}</p>
+      </div>
+      <div className="subscription-picker-controls">
+        <fieldset className="subscription-pill-group">
+          <legend className="subscription-pill-label">Server boost tier</legend>
+          <div className="subscription-pill-row">
+            {tiers.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={`subscription-pill${selectedTier === t ? ' is-selected' : ''}`}
+                aria-pressed={selectedTier === t}
+                onClick={() => setTier(t)}
+              >
+                {boostTierDisplayName(t)}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      </div>
+      <PlanCardPrice
+        plans={plans}
+        plan={selectedPlan}
+        billingInterval={billingInterval}
+        foundersActive={foundersActive}
+        yearSavesMonth={yearSavesMonth}
+      />
+      <PerkList
+        perks={[
+          'Everything in Supersonic for your account',
+          MACH_BOOST_BULLET[selectedTier],
+          'Moveable server boost slot',
+        ]}
+      />
+      <PlanCta
+        plan={selectedPlan}
+        label={subscribeLabel(planDisplayName(selectedPlan) ?? 'Hypersonic', false)}
+        busy={busy}
+        opening={opening}
+        clicked={clicked}
+        onSubscribe={onSubscribe}
+      />
+    </li>
+  );
+};
+
+const WingPickerCard: React.FC<SharedCardProps> = ({
+  plans,
+  billingInterval,
+  foundersActive,
+  yearSavesMonth,
+  busy,
+  opening,
+  clicked,
+  onSubscribe,
+}) => {
+  const [wingBoost, setWingBoost] = useState<WingBoostOption>('none');
+  const wingNoneAvailable = findPlanPrice(plans, 'wing', billingInterval) !== undefined;
+  const wingMachTiers = BOOST_TIERS.filter(
+    (t) => findPlanPrice(plans, `wing_${t}` as PlanId, billingInterval) !== undefined
+  );
+  const wingOptions: WingBoostOption[] = [
+    ...(wingNoneAvailable ? (['none'] as const) : []),
+    ...wingMachTiers,
+  ];
+  const selectedOption = wingOptions.includes(wingBoost) ? wingBoost : wingOptions[0];
+  const wingPlan = resolveWingPlanId(selectedOption);
+  if (!wingPlan || selectedOption === undefined) return null;
+
+  return (
+    <li className="subscription-picker-card">
+      <div className="subscription-picker-card-header">
+        <h4 className="subscription-picker-name">Wing</h4>
+        <p className="subscription-picker-value">{PLAN_VALUE_LINE[wingPlan]}</p>
+      </div>
+      <div className="subscription-picker-controls">
+        <fieldset className="subscription-pill-group">
+          <legend className="subscription-pill-label">Server boost tier</legend>
+          <div className="subscription-pill-row">
+            {wingOptions.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                className={`subscription-pill${selectedOption === opt ? ' is-selected' : ''}`}
+                aria-pressed={selectedOption === opt}
+                onClick={() => setWingBoost(opt)}
+              >
+                {opt === 'none' ? BILLING_COPY.wingBoostNone : boostTierDisplayName(opt)}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      </div>
+      <PlanCardPrice
+        plans={plans}
+        plan={wingPlan}
+        billingInterval={billingInterval}
+        foundersActive={foundersActive}
+        yearSavesMonth={yearSavesMonth}
+      />
+      <PerkList
+        perks={[
+          'Supersonic for you + 1 friend (2 seats)',
+          '1 GiB uploads, Studio audio & native video for both',
+          selectedOption === 'none'
+            ? 'Optional Mach server boost anytime'
+            : MACH_BOOST_BULLET[selectedOption],
+        ]}
+      />
+      <PlanCta
+        plan={wingPlan}
+        label={subscribeLabel(planDisplayName(wingPlan) ?? 'Wing', false)}
+        busy={busy}
+        opening={opening}
+        clicked={clicked}
+        onSubscribe={onSubscribe}
+      />
+    </li>
+  );
+};
+
+const SquadronPickerCard: React.FC<SharedCardProps> = ({
   plans,
   billingInterval,
   foundersActive,
@@ -188,8 +396,6 @@ const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
 }) => {
   const [size, setSize] = useState<SquadronSize>('squadron4');
   const [tier, setTier] = useState<BoostTier>('mach2');
-  const sizeGroupId = useId();
-  const boostGroupId = useId();
 
   const availableSizes = SQUADRON_SIZES.filter((s) =>
     BOOST_TIERS.some(
@@ -226,11 +432,9 @@ const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
       </div>
 
       <div className="subscription-picker-controls">
-        <div className="subscription-pill-group">
-          <span id={sizeGroupId} className="subscription-pill-label">
-            Squadron size
-          </span>
-          <div className="subscription-pill-row" role="group" aria-labelledby={sizeGroupId}>
+        <fieldset className="subscription-pill-group">
+          <legend className="subscription-pill-label">Squadron size</legend>
+          <div className="subscription-pill-row">
             {availableSizes.map((s) => (
               <button
                 key={s.key}
@@ -243,13 +447,11 @@ const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
               </button>
             ))}
           </div>
-        </div>
+        </fieldset>
 
-        <div className="subscription-pill-group">
-          <span id={boostGroupId} className="subscription-pill-label">
-            Server boost tier
-          </span>
-          <div className="subscription-pill-row" role="group" aria-labelledby={boostGroupId}>
+        <fieldset className="subscription-pill-group">
+          <legend className="subscription-pill-label">Server boost tier</legend>
+          <div className="subscription-pill-row">
             {tiers.map((t) => (
               <button
                 key={t}
@@ -262,7 +464,7 @@ const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
               </button>
             ))}
           </div>
-        </div>
+        </fieldset>
       </div>
 
       <PlanCardPrice
@@ -288,8 +490,6 @@ const SquadronPickerCard: React.FC<SquadronPickerCardProps> = ({
 const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailable = false }) => {
   const [audience, setAudience] = useState<Audience>('individual');
   const [billingInterval, setBillingInterval] = useState<PlanInterval>('month');
-  const [hypersonicTier, setHypersonicTier] = useState<BoostTier>('mach1');
-  const [wingBoost, setWingBoost] = useState<WingBoostOption>('none');
   const [clicked, setClicked] = useState<PlanId | null>(null);
   const opening = useBillingStore((s) => s.opening);
   const pending = useBillingStore((s) => s.pending);
@@ -301,68 +501,31 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
   const groupPanelId = useId();
   const individualTabRef = useRef<HTMLButtonElement>(null);
   const groupTabRef = useRef<HTMLButtonElement>(null);
-  const hypersonicBoostLabelId = useId();
-  const wingBoostLabelId = useId();
   const busy = opening !== null || pending;
 
   const foundersActive = plans.founders.active;
-  const availablePlans = Array.from(new Set(plans.plans.map((p) => p.plan)));
-  // The "1 month free" claim is shown only while the catalog bears it out.
-  const yearSavesMonth =
-    availablePlans.length > 0 &&
-    availablePlans.every((plan) => {
-      const month = findPlanPrice(plans, plan, 'month');
-      const year = findPlanPrice(plans, plan, 'year');
-      return (
-        month !== undefined && year !== undefined && year.unit_amount === month.unit_amount * 11
-      );
-    });
+  const yearSavesMonth = checkYearSavesMonth(plans);
   const foundersEnd = foundersActive ? formatExpiry(plans.founders.ends_at) : undefined;
 
-  const supersonicPrice = findPlanPrice(plans, 'supersonic', billingInterval);
-  const hypersonicTiers = BOOST_TIERS.filter(
-    (tier) => findPlanPrice(plans, `hypersonic_${tier}` as PlanId, billingInterval) !== undefined
-  );
-  const hasIndividualPlans = supersonicPrice !== undefined || hypersonicTiers.length > 0;
-
-  const wingNoneAvailable = findPlanPrice(plans, 'wing', billingInterval) !== undefined;
-  const wingMachTiers = BOOST_TIERS.filter(
-    (tier) => findPlanPrice(plans, `wing_${tier}` as PlanId, billingInterval) !== undefined
-  );
-  const wingOptions: WingBoostOption[] = [
-    ...(wingNoneAvailable ? (['none'] as const) : []),
-    ...wingMachTiers,
-  ];
-  const hasSquadronPlans = SQUADRON_SIZES.some((s) =>
+  const hasIndividualPlans =
+    findPlanPrice(plans, 'supersonic', billingInterval) !== undefined ||
     BOOST_TIERS.some(
-      (t) => findPlanPrice(plans, squadronPlanId(s.key, t), billingInterval) !== undefined
-    )
-  );
-  const hasGroupPlans = wingOptions.length > 0 || hasSquadronPlans;
+      (t) => findPlanPrice(plans, `hypersonic_${t}` as PlanId, billingInterval) !== undefined
+    );
 
-  const activeAudience: Audience =
-    audience === 'group' && hasGroupPlans
-      ? 'group'
-      : !hasIndividualPlans && hasGroupPlans
-        ? 'group'
-        : 'individual';
+  const hasGroupPlans =
+    findPlanPrice(plans, 'wing', billingInterval) !== undefined ||
+    BOOST_TIERS.some(
+      (t) => findPlanPrice(plans, `wing_${t}` as PlanId, billingInterval) !== undefined
+    ) ||
+    SQUADRON_SIZES.some((s) =>
+      BOOST_TIERS.some(
+        (t) => findPlanPrice(plans, squadronPlanId(s.key, t), billingInterval) !== undefined
+      )
+    );
 
-  const selectedHypersonicTier = hypersonicTiers.includes(hypersonicTier)
-    ? hypersonicTier
-    : hypersonicTiers[0];
-  const hypersonicPlan = selectedHypersonicTier
-    ? (`hypersonic_${selectedHypersonicTier}` as PlanId)
-    : undefined;
-
-  const selectedWingOption: WingBoostOption | undefined = wingOptions.includes(wingBoost)
-    ? wingBoost
-    : wingOptions[0];
-  const wingPlan: PlanId | undefined =
-    selectedWingOption === undefined
-      ? undefined
-      : selectedWingOption === 'none'
-        ? 'wing'
-        : (`wing_${selectedWingOption}` as PlanId);
+  const activeAudience = resolveActiveAudience(audience, hasIndividualPlans, hasGroupPlans);
+  const showAudienceTabs = hasIndividualPlans && hasGroupPlans;
 
   const subscribe = async (plan: PlanId, e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
     if (busy) return;
@@ -370,29 +533,36 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
     setClicked(plan);
     await startCheckout(plan, billingInterval);
     setClicked(null);
-    // The sheet hands focus back to the window; return it to the kept-mounted trigger.
     if (trigger.isConnected) trigger.focus();
   };
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
-    if (!hasIndividualPlans || !hasGroupPlans) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
-      e.preventDefault();
-      let next: Audience;
-      if (e.key === 'Home') {
-        next = 'individual';
-      } else if (e.key === 'End') {
-        next = 'group';
-      } else {
-        next = activeAudience === 'individual' ? 'group' : 'individual';
-      }
-      setAudience(next);
-      if (next === 'individual') {
-        individualTabRef.current?.focus();
-      } else {
-        groupTabRef.current?.focus();
-      }
-    }
+    if (!showAudienceTabs) return;
+    const keyMap: Record<string, Audience> = {
+      Home: 'individual',
+      End: 'group',
+      ArrowLeft: activeAudience === 'individual' ? 'group' : 'individual',
+      ArrowRight: activeAudience === 'individual' ? 'group' : 'individual',
+    };
+    const next = keyMap[e.key];
+    if (!next) return;
+    e.preventDefault();
+    setAudience(next);
+    if (next === 'individual') individualTabRef.current?.focus();
+    else groupTabRef.current?.focus();
+  };
+
+  const sharedCardProps: SharedCardProps = {
+    plans,
+    billingInterval,
+    foundersActive,
+    yearSavesMonth,
+    busy,
+    opening,
+    clicked,
+    onSubscribe: (plan, e) => {
+      void subscribe(plan, e);
+    },
   };
 
   return (
@@ -432,7 +602,7 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
         </fieldset>
       </div>
 
-      {hasIndividualPlans && hasGroupPlans && (
+      {showAudienceTabs && (
         <div className="subscription-audience-tabs" role="tablist" aria-label="Plan audience">
           <button
             ref={individualTabRef}
@@ -467,180 +637,30 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
 
       {hasIndividualPlans && (
         <div
-          id={hasGroupPlans ? individualPanelId : undefined}
-          role={hasGroupPlans ? 'tabpanel' : undefined}
-          aria-labelledby={hasGroupPlans ? individualTabId : undefined}
-          hidden={hasGroupPlans && activeAudience !== 'individual'}
+          id={showAudienceTabs ? individualPanelId : undefined}
+          role={showAudienceTabs ? 'tabpanel' : undefined}
+          aria-labelledby={showAudienceTabs ? individualTabId : undefined}
+          hidden={showAudienceTabs && activeAudience !== 'individual'}
           className="subscription-picker-panel"
         >
           <ul className="subscription-picker-grid">
-            {supersonicPrice && (
-              <li className="subscription-picker-card">
-                <div className="subscription-picker-card-header">
-                  <h4 className="subscription-picker-name">Supersonic</h4>
-                  <p className="subscription-picker-value">{PLAN_VALUE_LINE.supersonic}</p>
-                </div>
-                <PlanCardPrice
-                  plans={plans}
-                  plan="supersonic"
-                  billingInterval={billingInterval}
-                  foundersActive={foundersActive}
-                  yearSavesMonth={yearSavesMonth}
-                />
-                <PerkList perks={SUPERSONIC_PERKS} />
-                <PlanCta
-                  plan="supersonic"
-                  label={subscribeLabel('Supersonic', trialAvailable)}
-                  busy={busy}
-                  opening={opening}
-                  clicked={clicked}
-                  onSubscribe={(plan, e) => {
-                    void subscribe(plan, e);
-                  }}
-                />
-              </li>
-            )}
-
-            {hypersonicPlan && selectedHypersonicTier && (
-              <li className="subscription-picker-card">
-                <div className="subscription-picker-card-header">
-                  <h4 className="subscription-picker-name">Hypersonic</h4>
-                  <p className="subscription-picker-value">{PLAN_VALUE_LINE[hypersonicPlan]}</p>
-                </div>
-                <div className="subscription-picker-controls">
-                  <div className="subscription-pill-group">
-                    <span id={hypersonicBoostLabelId} className="subscription-pill-label">
-                      Server boost tier
-                    </span>
-                    <div
-                      className="subscription-pill-row"
-                      role="group"
-                      aria-labelledby={hypersonicBoostLabelId}
-                    >
-                      {hypersonicTiers.map((tier) => (
-                        <button
-                          key={tier}
-                          type="button"
-                          className={`subscription-pill${selectedHypersonicTier === tier ? ' is-selected' : ''}`}
-                          aria-pressed={selectedHypersonicTier === tier}
-                          onClick={() => setHypersonicTier(tier)}
-                        >
-                          {boostTierDisplayName(tier)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                <PlanCardPrice
-                  plans={plans}
-                  plan={hypersonicPlan}
-                  billingInterval={billingInterval}
-                  foundersActive={foundersActive}
-                  yearSavesMonth={yearSavesMonth}
-                />
-                <PerkList
-                  perks={[
-                    'Everything in Supersonic for your account',
-                    MACH_BOOST_BULLET[selectedHypersonicTier],
-                    'Moveable server boost slot',
-                  ]}
-                />
-                <PlanCta
-                  plan={hypersonicPlan}
-                  label={subscribeLabel(planDisplayName(hypersonicPlan) ?? 'Hypersonic', false)}
-                  busy={busy}
-                  opening={opening}
-                  clicked={clicked}
-                  onSubscribe={(plan, e) => {
-                    void subscribe(plan, e);
-                  }}
-                />
-              </li>
-            )}
+            <SupersonicPickerCard {...sharedCardProps} trialAvailable={trialAvailable} />
+            <HypersonicPickerCard {...sharedCardProps} />
           </ul>
         </div>
       )}
 
       {hasGroupPlans && (
         <div
-          id={hasIndividualPlans ? groupPanelId : undefined}
-          role={hasIndividualPlans ? 'tabpanel' : undefined}
-          aria-labelledby={hasIndividualPlans ? groupTabId : undefined}
-          hidden={hasIndividualPlans && activeAudience !== 'group'}
+          id={showAudienceTabs ? groupPanelId : undefined}
+          role={showAudienceTabs ? 'tabpanel' : undefined}
+          aria-labelledby={showAudienceTabs ? groupTabId : undefined}
+          hidden={showAudienceTabs && activeAudience !== 'group'}
           className="subscription-picker-panel"
         >
           <ul className="subscription-picker-grid">
-            {wingPlan && selectedWingOption !== undefined && (
-              <li className="subscription-picker-card">
-                <div className="subscription-picker-card-header">
-                  <h4 className="subscription-picker-name">Wing</h4>
-                  <p className="subscription-picker-value">{PLAN_VALUE_LINE[wingPlan]}</p>
-                </div>
-                <div className="subscription-picker-controls">
-                  <div className="subscription-pill-group">
-                    <span id={wingBoostLabelId} className="subscription-pill-label">
-                      Server boost tier
-                    </span>
-                    <div
-                      className="subscription-pill-row"
-                      role="group"
-                      aria-labelledby={wingBoostLabelId}
-                    >
-                      {wingOptions.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          className={`subscription-pill${selectedWingOption === opt ? ' is-selected' : ''}`}
-                          aria-pressed={selectedWingOption === opt}
-                          onClick={() => setWingBoost(opt)}
-                        >
-                          {opt === 'none' ? BILLING_COPY.wingBoostNone : boostTierDisplayName(opt)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                <PlanCardPrice
-                  plans={plans}
-                  plan={wingPlan}
-                  billingInterval={billingInterval}
-                  foundersActive={foundersActive}
-                  yearSavesMonth={yearSavesMonth}
-                />
-                <PerkList
-                  perks={[
-                    'Supersonic for you + 1 friend (2 seats)',
-                    '1 GiB uploads, Studio audio & native video for both',
-                    selectedWingOption === 'none'
-                      ? 'Optional Mach server boost anytime'
-                      : MACH_BOOST_BULLET[selectedWingOption],
-                  ]}
-                />
-                <PlanCta
-                  plan={wingPlan}
-                  label={subscribeLabel(planDisplayName(wingPlan) ?? 'Wing', false)}
-                  busy={busy}
-                  opening={opening}
-                  clicked={clicked}
-                  onSubscribe={(plan, e) => {
-                    void subscribe(plan, e);
-                  }}
-                />
-              </li>
-            )}
-
-            <SquadronPickerCard
-              plans={plans}
-              billingInterval={billingInterval}
-              foundersActive={foundersActive}
-              yearSavesMonth={yearSavesMonth}
-              busy={busy}
-              opening={opening}
-              clicked={clicked}
-              onSubscribe={(plan, e) => {
-                void subscribe(plan, e);
-              }}
-            />
+            <WingPickerCard {...sharedCardProps} />
+            <SquadronPickerCard {...sharedCardProps} />
           </ul>
         </div>
       )}
