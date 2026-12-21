@@ -19,7 +19,9 @@ const baseServer: Server = {
   updated_at: '2026-01-01T00:00:00Z',
 };
 
-function makeSummary(overrides: Partial<ServerBoostSummaryResponse> = {}): ServerBoostSummaryResponse {
+function makeSummary(
+  overrides: Partial<ServerBoostSummaryResponse> = {}
+): ServerBoostSummaryResponse {
   return {
     server_id: baseServer.id,
     tier: 'mach1',
@@ -210,14 +212,12 @@ describe('ServerBoostModal', () => {
         })
       );
 
-    const pledgeSpy = vi
-      .spyOn(serverBillingApi, 'createAfterburnerPledge')
-      .mockResolvedValue({
-        pledge_id: '44444444-4444-4444-8444-444444444444',
-        pledge_net_cents: 100,
-        charge_gross_cents: 134,
-        url: 'https://checkout.stripe.com/c/pay/test',
-      });
+    const pledgeSpy = vi.spyOn(serverBillingApi, 'createAfterburnerPledge').mockResolvedValue({
+      pledge_id: '44444444-4444-4444-8444-444444444444',
+      pledge_net_cents: 100,
+      charge_gross_cents: 134,
+      url: 'https://checkout.stripe.com/c/pay/test',
+    });
 
     const ws = getWebSocketService();
     const handlers: Array<(msg: { type: string; data: { server_id: string } }) => void> = [];

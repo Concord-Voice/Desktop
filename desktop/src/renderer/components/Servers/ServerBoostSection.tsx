@@ -587,7 +587,9 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
             </span>
             <span className="settings-row-hint">
               Upload limit: {formatUploadCap(ent.maxUploadBytes)}
-              {ent.videoFloor ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor` : ''}
+              {ent.videoFloor
+                ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor`
+                : ''}
             </span>
           </div>
         </div>

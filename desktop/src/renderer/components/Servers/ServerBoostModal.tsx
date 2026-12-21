@@ -339,8 +339,12 @@ const ServerBoostModal: React.FC<ServerBoostModalProps> = ({ isOpen, server, onC
         if (seq !== loadSeqRef.current || !apiRequestContextIsCurrent(ctx)) return;
         setSummary(res);
         syncServerStoreFromSummary(serverId, res);
-        setPledgeDollars((prev) =>
-          prev || ((res.afterburner_pool?.min_pledge_net_cents ?? res.min_pledge_net_cents) / 100).toFixed(2)
+        setPledgeDollars(
+          (prev) =>
+            prev ||
+            (
+              (res.afterburner_pool?.min_pledge_net_cents ?? res.min_pledge_net_cents) / 100
+            ).toFixed(2)
         );
       } catch (err) {
         if (seq !== loadSeqRef.current || !apiRequestContextIsCurrent(ctx)) return;
@@ -545,8 +549,8 @@ const ServerBoostModal: React.FC<ServerBoostModalProps> = ({ isOpen, server, onC
             {summary.tier === 'groundspeed' && !summary.afterburner_pool && (
               <div className="server-boost-modal__card" data-testid="boost-modal-unboosted">
                 <p className="server-boost-modal__muted">
-                  This server is currently on Groundspeed (Free) with no active boost or
-                  Afterburner pool.
+                  This server is currently on Groundspeed (Free) with no active boost or Afterburner
+                  pool.
                 </p>
               </div>
             )}

@@ -185,9 +185,7 @@ export const UpdateServerBoostCreditResponseSchema = z.object({
   server_id: z.string(),
   show_booster_credit: z.boolean(),
 });
-export type UpdateServerBoostCreditResponse = z.infer<
-  typeof UpdateServerBoostCreditResponseSchema
->;
+export type UpdateServerBoostCreditResponse = z.infer<typeof UpdateServerBoostCreditResponseSchema>;
 
 const SessionUrlResponseSchema = z.object({
   url: z

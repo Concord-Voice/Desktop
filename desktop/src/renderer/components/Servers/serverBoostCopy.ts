@@ -78,7 +78,9 @@ export function checkServerYearSavesMonth(plans: ServerPlansResponse | null | un
   });
 }
 
-export function isBoostBarVisible(server: Pick<Server, 'server_tier' | 'afterburner_pool_state'> | null | undefined): boolean {
+export function isBoostBarVisible(
+  server: Pick<Server, 'server_tier' | 'afterburner_pool_state'> | null | undefined
+): boolean {
   if (!server) return false;
   if (server.server_tier === 'selfhost') return false;
   if (

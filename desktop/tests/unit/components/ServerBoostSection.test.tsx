@@ -884,24 +884,22 @@ describe('ServerBoostSection', () => {
   );
 
   it('toggles booster credit visibility for payer and refreshes on server_boost_updated', async () => {
-    const statusSpy = vi
-      .spyOn(serverBillingApi, 'fetchServerBillingStatus')
-      .mockResolvedValue({
-        server_id: baseServer.id,
+    const statusSpy = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: {
         tier: 'mach1',
-        allow_role_subscription_management: false,
-        can_setup_subscription: false,
-        subscription: {
-          tier: 'mach1',
-          status: 'active',
-          source: 'stripe',
-          current_period_end: '2027-01-01T00:00:00Z',
-          cancel_at_period_end: false,
-          is_payer: true,
-          can_open_portal: true,
-          can_cancel_at_period_end: true,
-        },
-      });
+        status: 'active',
+        source: 'stripe',
+        current_period_end: '2027-01-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: true,
+        can_open_portal: true,
+        can_cancel_at_period_end: true,
+      },
+    });
     vi.spyOn(serverBillingApi, 'fetchServerBoostSummary').mockResolvedValue({
       server_id: baseServer.id,
       tier: 'mach1',
