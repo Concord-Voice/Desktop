@@ -310,17 +310,21 @@ describe('PlanPicker', () => {
     groupTab.focus();
     await user.keyboard('{ArrowLeft}');
     expect(individualTab).toHaveAttribute('aria-selected', 'true');
+    expect(individualTab).toHaveFocus();
     expect(screen.getByRole('heading', { name: 'Supersonic' })).toBeInTheDocument();
 
     await user.keyboard('{ArrowRight}');
     expect(groupTab).toHaveAttribute('aria-selected', 'true');
+    expect(groupTab).toHaveFocus();
     expect(screen.getByRole('heading', { name: 'Wing' })).toBeInTheDocument();
 
     await user.keyboard('{Home}');
     expect(individualTab).toHaveAttribute('aria-selected', 'true');
+    expect(individualTab).toHaveFocus();
 
     await user.keyboard('{End}');
     expect(groupTab).toHaveAttribute('aria-selected', 'true');
+    expect(groupTab).toHaveFocus();
   });
 
   it('shows dual-interval 2-line price stack with yearly savings companion line', async () => {

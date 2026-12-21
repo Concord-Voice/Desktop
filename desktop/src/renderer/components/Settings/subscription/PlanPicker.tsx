@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import {
   BOOST_TIERS,
@@ -299,6 +299,8 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
   const groupTabId = useId();
   const individualPanelId = useId();
   const groupPanelId = useId();
+  const individualTabRef = useRef<HTMLButtonElement>(null);
+  const groupTabRef = useRef<HTMLButtonElement>(null);
   const hypersonicBoostLabelId = useId();
   const wingBoostLabelId = useId();
   const busy = opening !== null || pending;
@@ -376,12 +378,19 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
     if (!hasIndividualPlans || !hasGroupPlans) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
+      let next: Audience;
       if (e.key === 'Home') {
-        setAudience('individual');
+        next = 'individual';
       } else if (e.key === 'End') {
-        setAudience('group');
+        next = 'group';
       } else {
-        setAudience((prev) => (prev === 'individual' ? 'group' : 'individual'));
+        next = activeAudience === 'individual' ? 'group' : 'individual';
+      }
+      setAudience(next);
+      if (next === 'individual') {
+        individualTabRef.current?.focus();
+      } else {
+        groupTabRef.current?.focus();
       }
     }
   };
@@ -426,6 +435,7 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
       {hasIndividualPlans && hasGroupPlans && (
         <div className="subscription-audience-tabs" role="tablist" aria-label="Plan audience">
           <button
+            ref={individualTabRef}
             type="button"
             id={individualTabId}
             role="tab"
@@ -439,6 +449,7 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
             {BILLING_COPY.audienceIndividual}
           </button>
           <button
+            ref={groupTabRef}
             type="button"
             id={groupTabId}
             role="tab"
@@ -454,11 +465,12 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
         </div>
       )}
 
-      {activeAudience === 'individual' && hasIndividualPlans && (
+      {hasIndividualPlans && (
         <div
-          id={individualPanelId}
-          role="tabpanel"
+          id={hasGroupPlans ? individualPanelId : undefined}
+          role={hasGroupPlans ? 'tabpanel' : undefined}
           aria-labelledby={hasGroupPlans ? individualTabId : undefined}
+          hidden={hasGroupPlans && activeAudience !== 'individual'}
           className="subscription-picker-panel"
         >
           <ul className="subscription-picker-grid">
@@ -549,11 +561,12 @@ const PlanPicker: React.FC<PlanPickerProps> = ({ plans, codeExpiry, trialAvailab
         </div>
       )}
 
-      {activeAudience === 'group' && hasGroupPlans && (
+      {hasGroupPlans && (
         <div
-          id={groupPanelId}
-          role="tabpanel"
+          id={hasIndividualPlans ? groupPanelId : undefined}
+          role={hasIndividualPlans ? 'tabpanel' : undefined}
           aria-labelledby={hasIndividualPlans ? groupTabId : undefined}
+          hidden={hasIndividualPlans && activeAudience !== 'group'}
           className="subscription-picker-panel"
         >
           <ul className="subscription-picker-grid">
