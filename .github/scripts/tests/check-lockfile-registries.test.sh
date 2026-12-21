@@ -78,6 +78,16 @@ bad "query string fails" "https://registry.npmjs.org/x.tgz?u=evil.example" "not 
 bad "absolute file: path fails" "file:/mnt/share/x.tgz" "not a plain https registry URL"
 bad "file:// share fails" "file://evil.example/share/x.tgz" "not a plain https registry URL"
 bad "drive-letter file: path fails" "file:C:/x.tgz" "not a plain https registry URL"
+# An approved host is not enough: the path must be this entry's own tarball.
+bad "another package's tarball fails" "https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.3.0.tgz" "not left-pad@1.3.0"
+bad "another version's tarball fails" "https://registry.npmjs.org/left-pad/-/left-pad-9.9.9.tgz" "not left-pad@1.3.0"
+bad "a non-tarball path fails" "https://registry.npmjs.org/left-pad" "not left-pad@1.3.0"
+edit '.packages["node_modules/@s/p"] = {version: "2.0.0", resolved: "https://registry.npmjs.org/@s/p/-/p-2.0.0.tgz"}'
+expect 0 "a scoped tarball passes" "$lock"
+edit '.packages["node_modules/@s/p"] = {version: "2.0.0", resolved: "https://registry.npmjs.org/@s/q/-/q-2.0.0.tgz"}'
+expect 1 "a scoped entry with another tarball fails" "$lock" "node_modules/@s/p resolves to a tarball that is not @s/p@2.0.0"
+edit '.packages["node_modules/glob-modern"] = {name: "glob", version: "14.0.6", resolved: "https://registry.npmjs.org/glob/-/glob-14.0.6.tgz"}'
+expect 0 "a v3 alias resolves to the tarball its name field names" "$lock"
 edit '.packages["node_modules/unc"] = {resolved: "\\\\evil.example\\share", link: true}'
 expect 1 "UNC link fails" "$lock" "node_modules/unc"
 edit '.packages["node_modules/abs"] = {resolved: "/mnt/share/abs", link: true}'
@@ -95,6 +105,8 @@ expect 1 "v3 URL version fails" "$lock" "node_modules/sneaky has a version that 
 edit '.packages["node_modules/dep"] = {version: "1.0.0", resolved: "https://registry.npmjs.org/dep/-/dep-1.0.0.tgz", dependencies: {version: "^1.0.0"}}'
 expect 0 "a dependency named version is not an entry" "$lock"
 v1() { jq -n --argjson d "$1" '{lockfileVersion: 1, dependencies: $d}' > "$lock"; }
+v1 '{"sw": {"version": "npm:string-width@4.2.3", "resolved": "https://registry.npmjs.org/evil/-/evil-4.2.3.tgz"}}'
+expect 1 "a v1 alias with another tarball fails" "$lock" "not string-width@4.2.3"
 v1 '{"a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
       "dependencies": {"b": {"version": "1.0.0", "resolved": "https://evil.example/b.tgz"}}}}'
 expect 1 "v1 nested dependencies are checked" "$lock" "b resolves to unapproved host evil.example"

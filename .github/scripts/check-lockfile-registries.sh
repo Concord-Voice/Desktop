@@ -13,7 +13,9 @@
 #     with <host> listed in .github/scripts/approved-registries.txt (owned by
 #     the security team in CODEOWNERS, like this script). No port, no
 #     credentials, no empty path segment (npm rebuilds `//host/…` paths into a
-#     new host), no backslash, query or whitespace.
+#     new host), no backslash, query or whitespace. The path must be the
+#     npm tarball of the entry itself, <name>/-/<basename>-<version>.tgz, so
+#     an entry named left-pad cannot install another package's tarball.
 #   - or a relative local path: `file:<relative>`, or a `link: true` entry.
 #     These are the in-repo compat packages; npm copies them, fetches nothing.
 #   - `version` must be plain semver, an `npm:<name>@<semver>` alias, or a
@@ -110,8 +112,22 @@ for f in "$@"; do
               $e.resolved as $u
               | select(($u | startswith("file:") and (.[5:] | relpath)) or (($v1 | not) and $e.link == true and ($u | relpath)) | not)
               | ($u | host) as $h
-              | select($h == null or ($ok | index($h)) == null)
-              | [$k, (if $h == null then "is not a plain https registry URL" else "resolves to unapproved host \($h)" end), $u]
+              | if $h == null or ($ok | index($h)) == null then
+                  [$k, (if $h == null then "is not a plain https registry URL" else "resolves to unapproved host \($h)" end), $u]
+                else
+                  # An approved host is not enough: the URL must be the
+                  # tarball of the package and version of this entry, so an
+                  # entry cannot install another package from the same host.
+                  # An npm: alias names the real package in its version (v1)
+                  # or its `name` (v3).
+                  ((if $v1 then $k else ($e.name // ($k | sub("\\A.*node_modules/"; ""))) end) | tostring) as $n0
+                  | (($e.version // "") | tostring) as $v0
+                  | (if ($v0 | startswith("npm:")) then ($v0[4:] | sub("@[^@]*\\z"; "")) else $n0 end) as $n
+                  | (if ($v0 | startswith("npm:")) then ($v0 | sub("\\A.*@"; "")) else $v0 end) as $v
+                  | "https://\($h)/\($n)/-/\($n | sub("\\A@[^/]+/"; ""))-\($v).tgz" as $want
+                  | select($u != $want)
+                  | [$k, "resolves to a tarball that is not \($n)@\($v) (want \($want))", $u]
+                end
             # No resolved URL: npm resolves the entry from config. Skip the
             # root, bundled entries, v1 local file: entries, and v3 links and
             # link targets (keys outside node_modules/). Exemptions follow the
