@@ -526,13 +526,13 @@ describe('ScreenSharePicker', () => {
       useSubscriptionStore.setState({ hydrated: true, degraded: false });
     });
 
-    it('free 1080p marks 60 FPS premium and offers 30 FPS unmarked', async () => {
+    it('free 1080p marks 60 FPS Supersonic and offers 30 FPS unmarked', async () => {
       useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: 30 });
       render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
       const sixty = screen.getByRole('option', { name: /60 FPS/ });
-      expect(sixty.textContent).toContain('Premium');
+      expect(sixty.textContent).toBe('60 FPS · Supersonic');
       // 30 is in-tier, so it renders as a plain (unmarked) option.
       expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument();
     });
@@ -543,7 +543,7 @@ describe('ScreenSharePicker', () => {
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
       const sixty = screen.getByRole('option', { name: '60 FPS' });
-      expect(sixty.textContent).not.toContain('Premium');
+      expect(sixty.textContent).not.toContain('Supersonic');
     });
 
     it('free 1080p + persisted 60fps confirms the clamped 30fps (matches capture)', async () => {
@@ -707,7 +707,9 @@ describe('ScreenSharePicker', () => {
       render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
-      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain('Premium');
+      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
+        'Supersonic'
+      );
       fireEvent.click(screen.getByText('Entire Screen'));
       fireEvent.click(screen.getByText('Share'));
       expect(mockOnSelect).toHaveBeenCalledWith(
@@ -726,7 +728,9 @@ describe('ScreenSharePicker', () => {
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
       // 60 FPS offered UNMARKED (no tier known yet) and confirmed unchanged.
-      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain('Premium');
+      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
+        'Supersonic'
+      );
       fireEvent.click(screen.getByText('Entire Screen'));
       fireEvent.click(screen.getByText('Share'));
       expect(mockOnSelect).toHaveBeenCalledWith(
@@ -755,7 +759,9 @@ describe('ScreenSharePicker', () => {
       render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
-      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain('Premium');
+      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
+        'Supersonic'
+      );
       fireEvent.click(screen.getByText('Entire Screen'));
       fireEvent.click(screen.getByText('Share'));
       expect(mockOnSelect).toHaveBeenCalledWith(
@@ -769,7 +775,7 @@ describe('ScreenSharePicker', () => {
     // Native stayed selectable/selected while merely relabeled Premium and the
     // capture still silently clamped underneath it. The fix disables the option and
     // resolves the sent value to match what capture actually produces.
-    it('free over-cap display marks Source Native Premium, disables it, and sends resolution:1080p', async () => {
+    it('free over-cap display marks Source Native Supersonic, disables it, and sends resolution:1080p', async () => {
       // A free user on a 1440p display leaving the picker at Source Native: produceScreen
       // clamps the capture to 1080p, so the option must neither promise Native nor stay
       // selectable. resetAllStores does NOT reset the subscription store, so pin the free
@@ -786,7 +792,7 @@ describe('ScreenSharePicker', () => {
 
       const sourceOption = () =>
         screen.getByRole('option', { name: /Source Native/ }) as HTMLOptionElement;
-      await waitFor(() => expect(sourceOption().textContent).toContain('Premium'));
+      await waitFor(() => expect(sourceOption().textContent).toBe('Source Native · Supersonic'));
       // Source Native must be disabled for free over-cap.
       expect(sourceOption().disabled).toBe(true);
 
@@ -816,7 +822,7 @@ describe('ScreenSharePicker', () => {
         expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument()
       );
       expect(screen.getByRole('option', { name: /Source Native/ }).textContent).not.toContain(
-        'Premium'
+        'Supersonic'
       );
     });
 
@@ -833,9 +839,11 @@ describe('ScreenSharePicker', () => {
 
       // Fail open: no authoritative tier yet, so 60 FPS is unmarked and Source Native is
       // not gated even though the raw display exceeds the free height cap.
-      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain('Premium');
+      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
+        'Supersonic'
+      );
       expect(screen.getByRole('option', { name: /Source Native/ }).textContent).not.toContain(
-        'Premium'
+        'Supersonic'
       );
     });
 
@@ -854,7 +862,7 @@ describe('ScreenSharePicker', () => {
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
       expect(screen.getByRole('option', { name: /Source Native/ }).textContent).not.toContain(
-        'Premium'
+        'Supersonic'
       );
     });
   });
@@ -877,7 +885,7 @@ describe('ScreenSharePicker', () => {
       ) as HTMLOptionElement;
 
     // Cell 1: free + hydrated + 2560x1440 (over-cap), saved 'source'/30fps.
-    it('free hydrated 2560x1440 saved source/30: select value, Source Native disabled+Premium, onSelect resolution+frameRate', async () => {
+    it('free hydrated 2560x1440 saved source/30: select value, Source Native disabled+Supersonic, onSelect resolution+frameRate', async () => {
       useSubscriptionStore.setState({
         hydrated: true,
         degraded: false,
@@ -892,11 +900,11 @@ describe('ScreenSharePicker', () => {
       render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
       await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
-      // select value: must resolve to 1080p, never the raw Premium-gated 'source'.
+      // select value: must resolve to 1080p, never the raw Supersonic-gated 'source'.
       await waitFor(() => expect(resolutionSelect().value).toBe('1080p'));
       // Source Native must be disabled for free over-cap.
       expect(sourceOption().disabled).toBe(true);
-      expect(sourceOption().textContent).toContain('Premium');
+      expect(sourceOption().textContent).toBe('Source Native · Supersonic');
 
       fireEvent.click(screen.getByText('Entire Screen'));
       fireEvent.click(screen.getByText('Share'));
@@ -1236,9 +1244,7 @@ describe('ScreenSharePicker', () => {
         const framerate = () => screen.getByTestId('screen-framerate') as HTMLSelectElement;
         await waitFor(() =>
           expect(
-            Array.from(framerate().options).some(
-              (o) => o.textContent === '60 FPS \u{1F512} Premium'
-            )
+            Array.from(framerate().options).some((o) => o.textContent === '60 FPS · Supersonic')
           ).toBe(true)
         );
       }
@@ -1556,7 +1562,7 @@ describe('ScreenSharePicker', () => {
 
       const fpsSelect = screen.getByTestId('screen-framerate') as HTMLSelectElement;
       const opt60 = Array.from(fpsSelect.options).find((o) => o.value === '60');
-      expect(opt60?.textContent).toContain('Premium');
+      expect(opt60?.textContent).toBe('60 FPS · Supersonic');
       expect(fpsSelect.value).toBe('30');
     });
   });

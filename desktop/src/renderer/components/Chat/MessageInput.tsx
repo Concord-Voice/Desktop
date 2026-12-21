@@ -1142,7 +1142,7 @@ const MessageInput: React.FC<MessageInputProps> = ({
                   <span className="counter-overflow-hint">
                     {' '}
                     · .md attachment
-                    {showPremiumLimitHint && <> · {PREMIUM_MULTIPLIER}× with Premium</>}
+                    {showPremiumLimitHint && <> · {PREMIUM_MULTIPLIER}× with Supersonic</>}
                   </span>
                 )}
               </span>

@@ -247,7 +247,7 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
           exact: false,
         })
       ).toBeInTheDocument();
-      expect(screen.getByText('Founders rate')).toBeInTheDocument();
+      expect(screen.getByText('Founders 50% off')).toBeInTheDocument();
       expect(
         screen.getByText('Change plan, update your card, or see invoices.')
       ).toBeInTheDocument();
@@ -268,7 +268,7 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       expect(
         screen.getByText(`${formatPrice(16489, 'usd')}/year. Renews ${formatExpiry(PERIOD_END)}.`)
       ).toBeInTheDocument();
-      expect(screen.queryByText('Founders rate')).not.toBeInTheDocument();
+      expect(screen.queryByText('Founders 50% off')).not.toBeInTheDocument();
     });
 
     it('uses the subscriber amount even when the catalog has a different price', () => {
