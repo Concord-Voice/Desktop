@@ -29,6 +29,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.5.1] - 2026-12-21
+
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
 
 ### Fixed
