@@ -17,7 +17,10 @@
 #     npm tarball of the entry itself, <name>/-/<basename>-<version>.tgz, so
 #     an entry named left-pad cannot install another package's tarball. A v3
 #     `name` that differs from the key (an npm alias) must be declared as
-#     `<key>: npm:<name>@…` in some request map in the lockfile.
+#     `<key>: npm:<name>@…` in some request map in the lockfile. Limit: those
+#     maps are lockfile data, which npm ci also trusts without reading the
+#     parent's tarball, so this proves the lockfile agrees with itself, not
+#     that a package really requested the alias. Lockfile diff review covers that.
 #   - or a relative local path: `file:<relative>`, or a `link: true` entry.
 #     These are the in-repo compat packages; npm copies them, fetches nothing.
 #   - `version` must be plain semver, an `npm:<name>@<semver>` alias, or a
@@ -163,6 +166,10 @@ for f in "$@"; do
             else empty end,
             ( select(($e.version | type) == "string" and ($e.version | okversion | not))
               | [$k, "has a version that is not a registry version", $e.version] ),
+            # v3 records an alias in `name` and keeps `version` plain. An npm:
+            # version there would let the tarball check skip the alias check.
+            ( select(($v1 | not) and ($e.version | type) == "string" and ($e.version | startswith("npm:")))
+              | [$k, "has an npm: version, which a v3 lockfile records in name", $e.version] ),
             # Request maps, the root included. v1 keeps them in `requires`; its
             # `dependencies` is the entry tree, checked as entries above.
             ( (if $v1 then ["requires"] else ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] end)[] as $m

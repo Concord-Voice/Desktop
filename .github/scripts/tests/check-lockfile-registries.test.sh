@@ -90,6 +90,8 @@ edit '.packages[""].dependencies["glob-modern"] = "npm:glob@^14.0.6" | .packages
 expect 0 "a declared v3 alias resolves to the tarball its name field names" "$lock"
 edit '.packages["node_modules/left-pad"] = {name: "evil-pkg", version: "1.3.0", resolved: "https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.3.0.tgz"}'
 expect 1 "a v3 name no request map declares fails" "$lock" "node_modules/left-pad names package evil-pkg, but no request map aliases left-pad to it"
+edit '.packages["node_modules/left-pad"] = {version: "npm:evil-pkg@1.3.0", resolved: "https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.3.0.tgz"}'
+expect 1 "a v3 npm: version fails" "$lock" "node_modules/left-pad has an npm: version, which a v3 lockfile records in name"
 edit '.packages["node_modules/unc"] = {resolved: "\\\\evil.example\\share", link: true}'
 expect 1 "UNC link fails" "$lock" "node_modules/unc"
 edit '.packages["node_modules/abs"] = {resolved: "/mnt/share/abs", link: true}'
