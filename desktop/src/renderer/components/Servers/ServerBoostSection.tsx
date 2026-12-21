@@ -558,7 +558,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
               {filteredPlans.map((p) => {
                 const isMach1 = p.plan === 'mach1';
                 const displayPrice =
-                  isMach1 && p.founders_unit_amount !== undefined
+                  p.founders_unit_amount !== undefined
                     ? `${formatPriceCents(p.founders_unit_amount)}/${p.interval} (Founders 50% off, reg. ${formatPriceCents(p.unit_amount)})`
                     : `${formatPriceCents(p.unit_amount)}/${p.interval}`;
                 return (

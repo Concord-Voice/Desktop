@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
+
+### Fixed
+
+- **Billing:** Server Settings → Server Boost now displays Founders-50 pricing for Mach 2 and Mach 3 tiers whenever active, matching Mach 1.
+
 ## [0.5.0] - 2026-12-21
 
 This release introduces the Airspace public server directory, custom vanity invite links, and expanded personal, group, and crowdfunded server-boost billing including Hypersonic, Wing + Mach, Squadron multi-seat plans, and Afterburner boost pools. It also improves group DM reliability after member departures and streamlines background account erasure handling.
