@@ -2176,16 +2176,16 @@ describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () 
     expect(outcome.rejections[0]).toMatchObject({ kind: 'over-limit' });
   });
 
-  it('clamps a Mach 3 lifted limit down to the legacy ceiling when chunkedUploadSupported is false', () => {
+  it('keeps a free user at the user-axis floor when chunkedUploadSupported is false', () => {
     setChunkedCapability(false);
     const { result } = renderHook(() =>
       useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('mach3') })
     );
 
     expect(result.current.limit).toEqual({
-      limitBytes: LEGACY_UPLOAD_PATH_CEILING_BYTES,
-      source: 'legacy-upload-path',
-      entitlementBytes: 1_073_741_824,
+      limitBytes: FREE_ATTACHMENT_BYTES,
+      source: 'entitlement',
+      entitlementBytes: FREE_ATTACHMENT_BYTES,
     });
   });
 

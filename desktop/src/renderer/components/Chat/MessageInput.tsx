@@ -32,7 +32,7 @@ import { useMessageCharLimit } from '../../hooks/messaging/useMessageCharLimit';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
-import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
+import { serverEntitlementsFor, serverTierById } from '../../utils/policy/serverEntitlements';
 import { MAX_STREAMED_ATTACHMENT_BYTES } from '../../utils/policy/entitlementLimits';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
@@ -284,9 +284,7 @@ const MessageInput: React.FC<MessageInputProps> = ({
     },
     []
   );
-  const activeServerTier = useServerStore((s) =>
-    serverId ? s.servers.find((srv) => srv.id === serverId)?.server_tier : undefined
-  );
+  const activeServerTier = useServerStore((s) => serverTierById(s.servers, serverId));
   const rawServerMaxUploadBytes = activeServerTier
     ? serverEntitlementsFor(activeServerTier).maxUploadBytes
     : undefined;

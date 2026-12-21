@@ -93,7 +93,7 @@ function formatPriceCents(cents: number): string {
 }
 
 function formatUploadCap(bytes: number): string {
-  if (bytes === -1) return 'Unlimited';
+  if (bytes < 0) return 'Unlimited';
   if (bytes >= 1024 * 1024 * 1024) {
     return `${Math.round(bytes / (1024 * 1024 * 1024))} GiB`;
   }

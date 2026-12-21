@@ -728,7 +728,9 @@ export function useFileUpload(options?: UseFileUploadOptions) {
     () =>
       resolveAttachmentLimit({
         userMaxAttachmentBytes,
-        ...(serverMaxUploadBytes !== undefined ? { serverMaxUploadBytes } : {}),
+        ...(chunkedUploadSupported && serverMaxUploadBytes !== undefined
+          ? { serverMaxUploadBytes }
+          : {}),
         chunkedUploadSupported,
         capabilityUnknown,
       }),

@@ -17,16 +17,17 @@ let mockUploadFiles: Array<{ file: File; progress: number; status: 'pending' }> 
 const mockRemoveFile = vi.fn((index: number) => {
   mockUploadFiles = mockUploadFiles.filter((_, i) => i !== index);
 });
+const mockUseFileUpload = vi.fn((_options?: { serverMaxUploadBytes?: number }) => ({
+  files: mockUploadFiles,
+  addFiles: mockAddFiles,
+  removeFile: mockRemoveFile,
+  clearFiles: vi.fn(),
+  uploadAll: vi.fn().mockResolvedValue({ ids: [], summaries: [] }),
+  isUploading: false,
+  hasFiles: mockUploadFiles.length > 0,
+}));
 vi.mock('@/renderer/hooks/messaging/useFileUpload', () => ({
-  useFileUpload: () => ({
-    files: mockUploadFiles,
-    addFiles: mockAddFiles,
-    removeFile: mockRemoveFile,
-    clearFiles: vi.fn(),
-    uploadAll: vi.fn().mockResolvedValue({ ids: [], summaries: [] }),
-    isUploading: false,
-    hasFiles: mockUploadFiles.length > 0,
-  }),
+  useFileUpload: (options?: { serverMaxUploadBytes?: number }) => mockUseFileUpload(options),
 }));
 vi.mock('@/renderer/components/Chat/AttachmentUploadPreview', () => ({
   default: ({ onRemove }: { onRemove: (index: number) => void }) => (
@@ -316,5 +317,34 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await waitFor(() => {
       expect(document.querySelector('.attachment-notice')).toBeEmptyDOMElement();
     });
+  });
+
+  it('passes serverMaxUploadBytes for active server tiers and omits it in DMs', async () => {
+    const { useServerStore } = await import('@/renderer/stores/chat/serverStore');
+    const prevServers = useServerStore.getState().servers;
+    try {
+      useServerStore.setState({
+        servers: [
+          { id: 'srv-mach1', name: 'M1', server_tier: 'mach1' } as never,
+          { id: 'srv-selfhost', name: 'SH', server_tier: 'selfhost' } as never,
+        ],
+      });
+
+      mockUseFileUpload.mockClear();
+      render(<MessageInput onSendMessage={onSendMessage} conversationId="dm-1" />);
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: undefined });
+
+      mockUseFileUpload.mockClear();
+      render(<MessageInput onSendMessage={onSendMessage} serverId="srv-mach1" channelId="ch-1" />);
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: 268_435_456 });
+
+      mockUseFileUpload.mockClear();
+      render(
+        <MessageInput onSendMessage={onSendMessage} serverId="srv-selfhost" channelId="ch-2" />
+      );
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: 1_073_741_824 });
+    } finally {
+      useServerStore.setState({ servers: prevServers });
+    }
   });
 });

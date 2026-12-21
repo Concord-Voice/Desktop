@@ -65,8 +65,50 @@ describe('AttachmentNotice', () => {
     render(<AttachmentNotice rejections={[rejection()]} tier="free" onDismiss={vi.fn()} />);
     expect(screen.getByText(/over the 32 MB free limit/)).toBeInTheDocument();
     // Regression: this read "512 MB" before #2157 corrected the constant.
-    expect(screen.getByText(/Premium raises it to 256 MB/)).toBeInTheDocument();
+    expect(screen.getByText(/Premium raises it to 1024 MB/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+  });
+
+  it('attributes a Mach 1 server lift without calling it a free limit and keeps the upsell', () => {
+    render(
+      <AttachmentNotice
+        rejections={[
+          rejection({
+            fileName: 'clip.mp4',
+            fileSize: 300_000_000,
+            limit: {
+              limitBytes: 268_435_456,
+              source: 'entitlement',
+              entitlementBytes: 268_435_456,
+            },
+          }),
+        ]}
+        tier="free"
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/over this server's 256 MB limit/)).toBeInTheDocument();
+    expect(screen.getByText(/Premium raises it to 1024 MB/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+  });
+
+  it('omits the Premium upsell when a Mach 3 or self-hosted server already grants 1024 MB', () => {
+    render(
+      <AttachmentNotice
+        rejections={[
+          rejection({
+            fileName: 'huge.iso',
+            fileSize: 1_200_000_000,
+            limit: premiumEntitlementLimit,
+          }),
+        ]}
+        tier="free"
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/over this server's 1024 MB limit/)).toBeInTheDocument();
+    expect(screen.queryByText(/Premium raises it/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
   });
 
   it('shows no upsell to a premium user over their own limit', () => {
@@ -83,7 +125,7 @@ describe('AttachmentNotice', () => {
         onDismiss={vi.fn()}
       />
     );
-    expect(screen.getByText(/over your 256 MB limit/)).toBeInTheDocument();
+    expect(screen.getByText(/over your 1024 MB limit/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
   });
 
@@ -100,7 +142,7 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(
-      screen.getByText(/Your plan allows 256 MB, but this server accepts files up to 128 MB/)
+      screen.getByText(/Your plan allows 1024 MB, but this server accepts files up to 128 MB/)
     ).toBeInTheDocument();
     // The attribution matters: this branch fires when the CLIENT is the newer
     // side, so blaming "this version of Concord" points at the wrong end, and
