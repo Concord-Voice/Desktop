@@ -60,7 +60,7 @@ ecosystem = "npm"
 group = "dev"
 ignore = true
 effectiveUntil = 2027-03-21T00:00:00Z
-reason = "GHSA-rwwr-mcmf-whxp (mirror of the .audit-allowlist.json entry). Not affected: the advisory is in parseBinary, which plist 3.x does not have. The fixed 5.x line is ESM with named exports only and breaks the default import in @electron/osx-sign and @electron/universal, whose latest releases still pin plist 3. Dev-only, macOS packaging and signing of repo-owned plists. Re-check for a caller release on plist 5 by review_by."
+reason = "GHSA-rwwr-mcmf-whxp (mirror of the .audit-allowlist.json entry). Not affected: the advisory is in parseBinary, which plist 3.x does not have. The fixed 5.x line is ESM with named exports only and breaks the default import in @electron/packager, @electron/osx-sign, @electron/universal and app-builder-lib (which pins plist 3.1.0 exactly), whose latest releases still depend on plist 3. Dev-only, macOS packaging and signing of repo-owned plists. Re-check for a caller release on plist 5 by review_by."
 
 [[IgnoredVulns]]
 id = "CVE-2026-103387"
