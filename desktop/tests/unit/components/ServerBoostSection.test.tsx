@@ -111,9 +111,17 @@ describe('ServerBoostSection', () => {
 
     expect(screen.getAllByText(/Founders 50% off/i)).toHaveLength(3);
     expect(screen.getAllByText(/30-day free trial/i)).toHaveLength(1);
-    expect(screen.getByText(/Mach 1 — \$2\.49\/month \(Founders 50% off, reg\. \$4\.99\) · 30-day free trial$/)).toBeInTheDocument();
-    expect(screen.getByText(/Mach 2 — \$7\.49\/month \(Founders 50% off, reg\. \$14\.99\)$/)).toBeInTheDocument();
-    expect(screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Mach 1 — \$2\.49\/month \(Founders 50% off, reg\. \$4\.99\) · 30-day free trial$/
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Mach 2 — \$7\.49\/month \(Founders 50% off, reg\. \$14\.99\)$/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)
+    ).toBeInTheDocument();
     expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
   });
 
