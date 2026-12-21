@@ -14,7 +14,7 @@ const PREMIUM_ENTITLEMENT: Entitlement = {
   ...FREE_ENTITLEMENT,
   tier: 'premium',
   allowedAudioTiers: ['minimum', 'low', 'moderate', 'standard', 'high', 'hifi', 'studio'],
-  maxAttachmentBytes: 268435456,
+  maxAttachmentBytes: 1073741824,
   cameraMaxHeight: -1,
   allowAnimatedProfile: true,
 };
@@ -53,7 +53,7 @@ describe('FeatureGrid (#1304)', () => {
     render(<FeatureGrid />);
     const animatedRow = screen.getByText(/Animated GIF avatar/i).closest('li');
     expect(animatedRow).toHaveClass('is-granted');
-    const uploadsRow = screen.getByText(/256 MB file uploads/i).closest('li');
+    const uploadsRow = screen.getByText('1 GB file uploads (up from 32 MB), everywhere').closest('li');
     expect(uploadsRow).toHaveClass('is-locked');
   });
 
@@ -61,7 +61,7 @@ describe('FeatureGrid (#1304)', () => {
     useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
     render(<FeatureGrid />);
     // Positive control: the list rendered, so the absences below are real.
-    expect(screen.getByText(/256 MB file uploads/i)).toBeInTheDocument();
+    expect(screen.getByText('1 GB file uploads (up from 32 MB), everywhere')).toBeInTheDocument();
     expect(screen.queryByText(/message search/i)).toBeNull();
     expect(screen.queryByText(/server creation/i)).toBeNull();
     expect(screen.queryByText(/colour scheme|color scheme/i)).toBeNull();
