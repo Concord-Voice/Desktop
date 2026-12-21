@@ -51,6 +51,10 @@ Keep `install-links=true` in both workspaces: the adapters must be packed, not
 symlinked. npm can accept an incorrectly hoisted graph after override changes;
 a successful install alone is insufficient. The consumer-resolution test must
 pass after any lockfile regeneration. Preserve unrelated locked versions.
+The weekly `npm-lockfile-flush.yml` refresh names every locked package except
+`glob` and `minimatch`: a bare `npm update` swaps these adapters for registry
+packages. Registry `glob` and `minimatch` copies therefore move only through
+Dependabot or an override change.
 
 Both npm workspaces retain a seven-day minimum release age for newly resolved
 registry versions. Keep the locked patched versions and the existing install-links

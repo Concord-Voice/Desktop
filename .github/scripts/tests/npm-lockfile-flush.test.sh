@@ -133,9 +133,16 @@ run_refresh bump
 [ "$RC" -eq 0 ] && [ "$OUTPUTS" = "has_changes=true" ] \
   && ok "a lockfile-only change reports has_changes=true" \
   || bad "a lockfile-only change should pass with has_changes=true" "rc=$RC outputs=$OUTPUTS"$'\n'"$OUT"
-[ "$(cat "$WORK/npm.log")" = "$REPO/desktop|update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund|ignore=true|age=7" ] \
+[ "$(cat "$WORK/npm.log")" = "$REPO/desktop|update dep --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund|ignore=true|age=7" ] \
   && ok "npm update runs once, in desktop/, lockfile-only, scripts off, 7-day window" \
   || bad "npm update was not run as required in desktop/" "$(cat "$WORK/npm.log")"
+
+# glob and minimatch must never be named: a bare update swaps the file: compat
+# adapters for registry copies. Nested paths and scoped names still count.
+run_refresh none 1 "node_modules/glob:1.0.0 node_modules/@x/y:1.0.0 node_modules/@x/y/node_modules/minimatch:11.0.13 node_modules/glob-parent:6.0.2"
+[ "$(cut -d'|' -f2 "$WORK/npm.log")" = "update @x/y dep glob-parent --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund" ] \
+  && ok "npm update names every locked package except glob and minimatch" \
+  || bad "npm update must name every package but glob and minimatch" "$(cat "$WORK/npm.log")"
 
 run_refresh none
 [ "$RC" -eq 0 ] && [ "$OUTPUTS" = "has_changes=false" ] \

@@ -164,10 +164,23 @@ jobs:
             exit 1
           fi
 
-          (cd desktop && npm update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund)
+          # Name every locked package except glob and minimatch. A bare `npm update`
+          # re-resolves glob and minimatch too, and npm (11.21) then replaces the
+          # file: compat adapters in desktop/tools/ with registry glob 14 and
+          # minimatch 11, which the DROPPED check below rejects. Naming the rest
+          # keeps those nodes as locked.
+          # ponytail: registry glob/minimatch copies (and aliases such as
+          # glob-modern) no longer move here; Dependabot and the override floors
+          # in desktop/package.json cover them. Drop the exclusion once npm
+          # update keeps file: overrides.
+          mapfile -t NAMES < <(jq -r '.packages | to_entries[] | select(.key != "")
+            | (.key | sub("^.*node_modules/"; "")) as $n
+            | select($n != "glob" and $n != "minimatch" and .value.name != "glob" and .value.name != "minimatch")
+            | $n' desktop/package-lock.json | sort -u)
+          (cd desktop && npm update "${NAMES[@]}" --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund)
 
-          # No downgrades. With no package names, `npm update` re-resolves the whole
-          # tree under min-release-age, so a version locked less than 7 days ago
+          # No downgrades. `npm update` re-resolves every named package
+          # under min-release-age, so a version locked less than 7 days ago
           # (a Dependabot security fix has no cooldown) can come back older, or
           # npm stops with ETARGET. Fail and list them; the next run, once they
           # are 7 days old, keeps them. The check is per package name and major,
@@ -257,6 +270,7 @@ jobs:
 
           - Lockfile only: the workflow fails if \`desktop/package.json\` or any other file changes.
           - No downgrades: the workflow fails if any locked package line goes down.
+          - \`glob\` and \`minimatch\` are left out of the update, so the \`desktop/tools\` compat adapters stay locked. Registry copies of those two move only through Dependabot.
           - Compat adapters kept: the workflow fails if a \`file:\` override in \`desktop/package.json\` no longer resolves in the lockfile. It also checks the adapter each legacy packaging consumer resolves.
           - Overrides can move a package across majors. Check that the dependency-compat tests are green.
           - No version published in the last 7 days (\`min-release-age\`).
