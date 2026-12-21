@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.5.0] - 2026-12-21
+
+This release introduces the Airspace public server directory, custom vanity invite links, and expanded personal, group, and crowdfunded server-boost billing including Hypersonic, Wing + Mach, Squadron multi-seat plans, and Afterburner boost pools. It also improves group DM reliability after member departures and streamlines background account erasure handling.
+
 ### Added
 
 - **Airspace:** Un-curated public server directory at Airspace with standardized topic tags, search keywords, primary language and sort filters, Server Settings directory management, permanent directory invites, and fail-closed 18+ NSFW channel and directory gating.
