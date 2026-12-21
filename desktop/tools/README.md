@@ -52,9 +52,10 @@ symlinked. npm can accept an incorrectly hoisted graph after override changes;
 a successful install alone is insufficient. The consumer-resolution test must
 pass after any lockfile regeneration. Preserve unrelated locked versions.
 The weekly `npm-lockfile-flush.yml` refresh names every locked package except
-`glob` and `minimatch`: a bare `npm update` swaps these adapters for registry
-packages. Registry `glob` and `minimatch` copies therefore move only through
-Dependabot or an override change.
+`glob`, `minimatch` and their npm aliases (such as `glob-modern`): a bare
+`npm update` swaps these adapters for registry packages. Registry `glob` and
+`minimatch` copies therefore move only through Dependabot (a parent bump or a
+security update) or an override change in `desktop/package.json`.
 
 Both npm workspaces retain a seven-day minimum release age for newly resolved
 registry versions. Keep the locked patched versions and the existing install-links
