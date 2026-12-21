@@ -59,10 +59,18 @@ const TIER_HIGHLIGHTS: Record<ServerBoostPlan, string[]> = {
   mach1: [
     '1080p60 video floor & studio audio',
     '256 MiB file uploads',
-    '250 emoji, animated icon & banner',
+    'Animated server icon & banner',
   ],
-  mach2: ['1440p60 video floor', '512 MiB file uploads', 'Server Tag & 350 emoji'],
-  mach3: ['4K60 video floor', '1 GiB file uploads', 'Server Tag & 500 emoji'],
+  mach2: [
+    '1440p60 video floor & studio audio',
+    '512 MiB file uploads',
+    'Server Tag, Vanity Invite & animated icon/banner',
+  ],
+  mach3: [
+    '4K60 video floor & studio audio',
+    '1 GiB file uploads',
+    'Server Tag, Vanity Invite & animated icon/banner',
+  ],
 };
 
 interface PendingStepUp {
@@ -82,6 +90,14 @@ function tierLabel(tier: string): string {
 
 function formatPriceCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
+}
+
+function formatUploadCap(bytes: number): string {
+  if (bytes < 0) return 'Unlimited';
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${Math.round(bytes / (1024 * 1024 * 1024))} GiB`;
+  }
+  return `${Math.round(bytes / (1024 * 1024))} MiB`;
 }
 
 function formatPeriodEndHint(sub: ServerSubscriptionStatus): string {
@@ -438,11 +454,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
         <div className="settings-row-info">
           <span className="settings-row-label">Current Tier: {tierLabel(currentTier)}</span>
           <span className="settings-row-hint">
-            Upload limit:{' '}
-            {ent.maxUploadBytes === -1
-              ? 'Unlimited'
-              : `${Math.round(ent.maxUploadBytes / (1024 * 1024))} MiB`}{' '}
-            · Emoji limit: {ent.maxCustomEmoji === -1 ? 'Unlimited' : ent.maxCustomEmoji}
+            Upload limit: {formatUploadCap(ent.maxUploadBytes)}
             {ent.videoFloor ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor` : ''}
           </span>
         </div>

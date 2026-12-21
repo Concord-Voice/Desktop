@@ -348,6 +348,13 @@ describe('VoiceTextChat', () => {
     expect(capturedMessageInputProps.onCancelReply).toBeInstanceOf(Function);
   });
 
+  it('passes serverId to MessageInput on server voice calls', () => {
+    useVoiceStore.setState({ activeChannelId: VOICE_CHANNEL_ID });
+    useChannelStore.setState({ channels: [linkedTextChannel] });
+    render(<VoiceTextChat />);
+    expect(capturedMessageInputProps.serverId).toBe('server-1');
+  });
+
   // ── Pin support ───────────────────────────────────────────────────────────
 
   it('passes onPinToggle and canPin to MessageList', () => {
@@ -397,6 +404,13 @@ describe('VoiceTextChat — DM call', () => {
   it('passes the DM thread name to MessageList', () => {
     render(<VoiceTextChat />);
     expect(screen.getByTestId('message-list')).toHaveTextContent('Bob');
+  });
+
+  it('omits serverId from MessageInput on DM calls even when activeServerId is set', () => {
+    useVoiceStore.setState({ activeServerId: 'server-1' });
+    render(<VoiceTextChat />);
+    expect(capturedMessageInputProps.conversationId).toBe('dm-1');
+    expect(capturedMessageInputProps.serverId).toBeUndefined();
   });
 
   it('still exposes the layout toggle in DM mode', () => {

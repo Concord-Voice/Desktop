@@ -30,7 +30,10 @@ import { useDraftMessage } from '../../hooks/messaging/useDraftMessage';
 import { useEntitlement } from '../../hooks/ui/useEntitlement';
 import { useMessageCharLimit } from '../../hooks/messaging/useMessageCharLimit';
 import { useChatStore } from '../../stores/chat/chatStore';
+import { useServerStore } from '../../stores/chat/serverStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
+import { serverEntitlementsFor, serverTierById } from '../../utils/policy/serverEntitlements';
+import { MAX_STREAMED_ATTACHMENT_BYTES } from '../../utils/policy/entitlementLimits';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { buildInviteUrl } from '../../utils/messaging/inviteUrl';
@@ -281,6 +284,14 @@ const MessageInput: React.FC<MessageInputProps> = ({
     },
     []
   );
+  const activeServerTier = useServerStore((s) => serverTierById(s.servers, serverId));
+  const rawServerMaxUploadBytes = activeServerTier
+    ? serverEntitlementsFor(activeServerTier).maxUploadBytes
+    : undefined;
+  const serverMaxUploadBytes =
+    rawServerMaxUploadBytes !== undefined && rawServerMaxUploadBytes < 0
+      ? MAX_STREAMED_ATTACHMENT_BYTES
+      : rawServerMaxUploadBytes;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     files: uploadFiles,
@@ -291,7 +302,7 @@ const MessageInput: React.FC<MessageInputProps> = ({
     uploadAll,
     isUploading,
     hasFiles,
-  } = useFileUpload();
+  } = useFileUpload({ serverMaxUploadBytes });
   const [cursorPos, setCursorPos] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);

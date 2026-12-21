@@ -122,6 +122,22 @@ describe('ServerBoostSection', () => {
     expect(
       screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '1080p60 video floor & studio audio · 256 MiB file uploads · Animated server icon & banner'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '1440p60 video floor & studio audio · 512 MiB file uploads · Server Tag, Vanity Invite & animated icon/banner'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '4K60 video floor & studio audio · 1 GiB file uploads · Server Tag, Vanity Invite & animated icon/banner'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('server-boost-plans')).not.toHaveTextContent(/emoji/i);
     expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
   });
 
@@ -822,4 +838,48 @@ describe('ServerBoostSection', () => {
     expect(fetchBillingSpy).not.toHaveBeenCalled();
     expect(screen.getByText(/No Afterburner pool is currently open/)).toBeInTheDocument();
   });
+
+  it.each([
+    { tier: 'groundspeed', label: 'Groundspeed (Free)', expectedHint: 'Upload limit: 32 MiB' },
+    {
+      tier: 'mach1',
+      label: 'Mach 1',
+      expectedHint: 'Upload limit: 256 MiB · 1080p60 video floor',
+    },
+    {
+      tier: 'mach2',
+      label: 'Mach 2',
+      expectedHint: 'Upload limit: 512 MiB · 1440p60 video floor',
+    },
+    {
+      tier: 'mach3',
+      label: 'Mach 3',
+      expectedHint: 'Upload limit: 1 GiB · 2160p60 video floor',
+    },
+    {
+      tier: 'selfhost',
+      label: 'Self-Hosted',
+      expectedHint: 'Upload limit: Unlimited · 2160p60 video floor',
+    },
+  ])(
+    'formats $label Current Tier hint cleanly without custom emoji counts',
+    async ({ tier, label, expectedHint }) => {
+      vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+        server_id: baseServer.id,
+        tier,
+        allow_role_subscription_management: false,
+        can_setup_subscription: false,
+        subscription: null,
+      });
+
+      render(<ServerBoostSection server={{ ...baseServer, server_tier: tier }} isOwner={true} />);
+
+      const currentTierLabel = await screen.findByText(`Current Tier: ${label}`);
+      const infoContainer = currentTierLabel.parentElement;
+      expect(infoContainer).not.toBeNull();
+      expect(infoContainer).toHaveTextContent(expectedHint);
+      expect(infoContainer).not.toHaveTextContent(/emoji/i);
+      expect(infoContainer).not.toHaveTextContent(/1024 MiB/i);
+    }
+  );
 });

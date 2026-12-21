@@ -5,6 +5,7 @@ import { useGateActivation } from '../../hooks/ui/useGateActivation';
 import { formatFileSize, MAX_ATTACHMENTS } from '../../utils/crypto/attachmentCrypto';
 import {
   formatLimitBytes,
+  FREE_ATTACHMENT_BYTES,
   PREMIUM_ATTACHMENT_BYTES,
   IMAGE_STRIP_MAX_BYTES,
 } from '../../utils/policy/entitlementLimits';
@@ -128,6 +129,22 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
     };
   }
 
+  if (r.limit.limitBytes >= PREMIUM_ATTACHMENT_BYTES) {
+    return {
+      text: `${r.fileName} is ${size} — over this server's ${formatLimitBytes(r.limit.limitBytes)} limit.`,
+      severity: 'error',
+    };
+  }
+
+  if (r.limit.limitBytes > FREE_ATTACHMENT_BYTES) {
+    return {
+      text:
+        `${r.fileName} is ${size} — over this server's ${formatLimitBytes(r.limit.limitBytes)} limit. ` +
+        `Premium raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
+      severity: 'error',
+    };
+  }
+
   return {
     text:
       `${r.fileName} is ${size} — over the ${formatLimitBytes(r.limit.limitBytes)} free limit. ` +
@@ -173,7 +190,11 @@ const AttachmentNotice: React.FC<AttachmentNoticeProps> = ({
   const suffix = extra > 0 ? ` (+${extra} more)` : '';
 
   // Upsell only where upgrading actually changes the outcome.
-  const showUpsell = severity === 'error' && first.kind === 'over-limit' && tier !== 'premium';
+  const showUpsell =
+    severity === 'error' &&
+    first.kind === 'over-limit' &&
+    tier !== 'premium' &&
+    first.limit.limitBytes < PREMIUM_ATTACHMENT_BYTES;
 
   return (
     <output className={`attachment-notice attachment-notice--${severity}`}>

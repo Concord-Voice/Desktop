@@ -32,7 +32,7 @@ const FEATURES: readonly FeatureRow[] = [
     granted: (e) => e.allowedAudioTiers.includes('studio'),
   },
   {
-    label: '256 MB file uploads (up from 32 MB), everywhere',
+    label: '1 GB file uploads (up from 32 MB), everywhere',
     granted: (e) => e.maxAttachmentBytes > 33_554_432,
   },
   {
