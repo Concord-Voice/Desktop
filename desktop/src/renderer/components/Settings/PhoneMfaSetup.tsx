@@ -34,6 +34,7 @@ type Stage =
 export interface PhoneMfaSetupProps {
   capability: PhoneMfaCapability;
   hasStandardFactor: boolean;
+  emailPhoneHardened?: boolean;
   onChanged: () => void;
   onEnrollmentStatus?: (enabled: boolean | null) => void;
 }
@@ -80,6 +81,7 @@ interface PendingEnrollment {
 const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   capability,
   hasStandardFactor,
+  emailPhoneHardened,
   onEnrollmentStatus,
   onChanged,
 }) => {
@@ -544,6 +546,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
           {status?.enabled && status.withdrawalAvailable && (
             <button
               ref={removeButtonRef}
+              disabled={emailPhoneHardened}
+              aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
               type="button"
               className="btn btn-xs btn-danger"
               onClick={() => setStage('remove-confirm')}

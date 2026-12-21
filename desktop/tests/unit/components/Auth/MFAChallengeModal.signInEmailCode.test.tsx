@@ -191,8 +191,32 @@ function recordLogouts(): LogoutRecord[] {
 }
 
 describe('MFAChallengeModal requests the sign-in email code', () => {
+  it('uses the last successful email choice on mixed SSO challenges', async () => {
+    const sends = recordSends();
+    renderModal();
+    const token = 'remembered-email-sso';
+    recordChallengeIssuer(token, captureRuntimeServerSelection());
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          token,
+          ['email', 'sms'],
+          'sso_login',
+          [],
+          { provider: 'google', credentialOwner: 5 },
+          null,
+          {
+            defaultMethod: 'email',
+            phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
+          }
+        );
+    });
+    await waitFor(() => expect(sends).toHaveLength(1));
+  });
+
   it.each([
-    { kind: 'mixed', methods: ['email', 'sms'], defaultMethod: 'email' },
+    { kind: 'mixed', methods: ['email', 'sms'], defaultMethod: null },
     { kind: 'phone-only', methods: ['sms'], defaultMethod: 'sms' },
   ])(
     'offers phone selection without auto-sending after delayed $kind SSO capability',

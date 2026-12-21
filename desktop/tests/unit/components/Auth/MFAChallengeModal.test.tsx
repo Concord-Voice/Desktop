@@ -192,6 +192,7 @@ vi.mock('@/renderer/components/Auth/MFAMethodPicker', async () => {
     default: component,
     mfaMethodSubtitle: actual.mfaMethodSubtitle,
     getDefaultMethod: actual.getDefaultMethod,
+    getPreferredMethod: actual.getPreferredMethod,
     getAvailableCategories: actual.getAvailableCategories,
   };
 });
@@ -790,7 +791,7 @@ describe('MFAChallengeModal', () => {
     expect(useMFAChallengeStore.getState().challengeToken).toBeNull();
   });
 
-  it('requires an explicit choice for a mixed SSO email and phone challenge', () => {
+  it('requires an explicit choice for mixed SSO delivery without a preference', () => {
     enablePhoneRecovery();
     render(<MFAChallengeModal />);
     act(() => {
@@ -804,7 +805,7 @@ describe('MFAChallengeModal', () => {
           { provider: 'google', credentialOwner: 17 },
           null,
           {
-            defaultMethod: 'email',
+            defaultMethod: null,
             phoneMfa: { masked_destination: '+******1234', routes: ['text'] },
           }
         );
@@ -813,6 +814,49 @@ describe('MFAChallengeModal', () => {
     expect(screen.getByText('Select a verification method')).toBeInTheDocument();
     expect(screen.getByTestId('method-picker')).toBeInTheDocument();
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps SSO pending through email and completes only after the paired phone step', async () => {
+    const phoneMfa = { masked_destination: '+******1234', routes: ['text'] };
+    render(<MFAChallengeModal />);
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ sent: true }) });
+    act(() => {
+      void useMFAChallengeStore
+        .getState()
+        .showChallenge(
+          'pair-sso',
+          ['totp', 'email_phone'],
+          'sso_login',
+          [],
+          { provider: 'google', credentialOwner: 17 },
+          null,
+          { defaultMethod: 'email_phone', phoneMfa }
+        );
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'false');
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ mfa_required: true, next_method: 'sms' }),
+    });
+    fireEvent.click(screen.getByTestId('totp-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('phone-challenge')).toHaveAttribute('data-active', 'true')
+    );
+    expect(completeSSOMFA).not.toHaveBeenCalled();
+    expect(useMFAChallengeStore.getState().challengeToken).toBe('pair-sso');
+    vi.mocked(completeSSOMFA).mockResolvedValueOnce({
+      accessToken: 'sso-a',
+      sessionId: 'sso-s',
+      credentialOwner: 17,
+    });
+    fireEvent.click(screen.getByTestId('phone-submit'));
+    await waitFor(() =>
+      expect(completeSSOMFA).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'sms', mfaChallengeToken: 'pair-sso' }),
+        expect.anything()
+      )
+    );
   });
 
   it('keeps an eligible phone attempt mounted across method changes and submits it as sms', async () => {
