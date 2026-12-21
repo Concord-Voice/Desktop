@@ -64,7 +64,7 @@ describe('ServerBoostSection', () => {
     globalThis.electron = originalElectron;
   });
 
-  it('shows Founders-50 and 30-day trial only on Mach 1', async () => {
+  it('shows Founders-50 on all Mach tiers and 30-day trial only on Mach 1', async () => {
     vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
       server_id: baseServer.id,
       tier: 'groundspeed',
@@ -82,6 +82,58 @@ describe('ServerBoostSection', () => {
           currency: 'usd',
           unit_amount: 499,
           founders_unit_amount: 249,
+          trial_days: 30,
+        },
+        {
+          plan: 'mach2',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 1499,
+          founders_unit_amount: 749,
+          trial_days: 0,
+        },
+        {
+          plan: 'mach3',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 3499,
+          founders_unit_amount: 1749,
+          trial_days: 0,
+        },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText(/Founders 50% off/i)).toHaveLength(3);
+    expect(screen.getAllByText(/30-day free trial/i)).toHaveLength(1);
+    expect(screen.getByText(/Mach 1 — \$2\.49\/month \(Founders 50% off, reg\. \$4\.99\) · 30-day free trial$/)).toBeInTheDocument();
+    expect(screen.getByText(/Mach 2 — \$7\.49\/month \(Founders 50% off, reg\. \$14\.99\)$/)).toBeInTheDocument();
+    expect(screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)).toBeInTheDocument();
+    expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
+  });
+
+  it('shows standard pricing when founders_unit_amount is absent', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        {
+          plan: 'mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 499,
           trial_days: 30,
         },
         {
@@ -107,11 +159,10 @@ describe('ServerBoostSection', () => {
       expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/Founders 50% off/i)).toBeInTheDocument();
-    expect(screen.getByText(/30-day free trial/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Founders 50% off/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mach 1 — \$4\.99\/month · 30-day free trial$/)).toBeInTheDocument();
     expect(screen.getByText(/Mach 2 — \$14\.99\/month$/)).toBeInTheDocument();
     expect(screen.getByText(/Mach 3 — \$34\.99\/month$/)).toBeInTheDocument();
-    expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
   });
 
   it('hides Manage Billing for non-payer owner and hides delegation toggle for non-owners', async () => {
