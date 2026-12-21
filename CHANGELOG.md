@@ -29,11 +29,33 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
+
+### Changed
+
+- **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
+
+- **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
+
+## [0.5.1] - 2026-12-21
+
+Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
+
+### Fixed
+
+- **Billing:** Server Settings → Server Boost now displays Founders-50 pricing for Mach 2 and Mach 3 tiers whenever active, matching Mach 1.
+
+## [0.5.0] - 2026-12-21
+
+This release introduces the Airspace public server directory, custom vanity invite links, and expanded personal, group, and crowdfunded server-boost billing including Hypersonic, Wing + Mach, Squadron multi-seat plans, and Afterburner boost pools. It also improves group DM reliability after member departures and streamlines background account erasure handling.
+
 ### Added
 
 - **Airspace:** Un-curated public server directory at Airspace with standardized topic tags, search keywords, primary language and sort filters, Server Settings directory management, permanent directory invites, and fail-closed 18+ NSFW channel and directory gating.
 - **Invites:** Custom vanity server invite links (3–32 character slugs) across deep links, join modal, invite modal quick-copy, and server settings.
 - **Billing:** Added Hypersonic and Wing + Mach bundled plans with Mach 1–3 tier selection, generalized in-app plan switching, and included server-boost slot assignment, move cooldown, and removal in Subscription settings.
+- **Afterburner:** Added crowd-funded Mach 2 and Mach 3 server boost pools with owner toggle, `INITIATE_AFTERBURNER_BOOST` role permission, Server Boost context menu access, card-setup pledge checkout with fee pass-through preview, pledge withdrawal, cycle-end dissolution, and live `afterburner_pool_updated` updates.
+- **Squadron:** Added Squadron-4, Squadron-8, and Squadron-12 group plans with multi-seat member roster management, period-end leaving state, conversion grace status and Supersonic conversion action, and live `subscription_grace_started` updates.
 
 ### Fixed
 

@@ -1,77 +1,142 @@
 import React from 'react';
+import { Check, Lock } from 'lucide-react';
 import { useEntitlement } from '../../../hooks/ui/useEntitlement';
 import type { Entitlement } from '../../../stores/auth/subscriptionStore';
 
-// The Supersonic (premium) feature list — entitlement-backed premium
-// capabilities, anchored on the entitlement matrix §1 "User axis"
-// (docs/design/entitlements/entitlement-matrix.md) plus other premium
-// entitlement fields the server enforces. Custom colour schemes are NOT listed
-// here: #1971 made them free for all users, so they are no longer a Supersonic
-// upsell (do not re-add an allowCustomScheme-gated row; see the matrix §5
-// "Custom colour schemes" note). Server creation and message search are free
-// and unlimited for everyone too (#3855), so they have no row either. Content
-// is a static list cited here — NOT duplicated; each row's ✓/lock is computed live
-// from the current entitlement set via a predicate over the SAME fields the
-// server enforces, so the grid can never claim a capability the user lacks.
-//
-// A row is "unlocked" when the user's entitlement already satisfies it (i.e. the
-// free floor does not). This makes the grid a truthful reflection of the live
-// tier rather than a hardcoded free-vs-premium table.
+// Live entitlement-backed feature comparison for Settings > Account > Subscription.
+// Each row reads the same entitlement fields the server enforces so the list
+// always reflects the account's current access. Free-for-everyone capabilities
+// (custom color schemes, message search, server creation) are intentionally omitted.
 
 interface FeatureRow {
   label: string;
-  // Returns true when the current entitlement grants this feature.
+  sonicValue: string;
+  supersonicValue: string;
   granted: (e: Entitlement) => boolean;
 }
 
-// A negative height is the "native" sentinel (ServerLimitUnlimited). Free
-// values are the floor in FREE_ENTITLEMENT.
-const FEATURES: readonly FeatureRow[] = [
+const ACCOUNT_FEATURES: readonly FeatureRow[] = [
   {
-    label: 'Portable audio quality (High · Hi-Fi · Studio) in DMs and group calls',
+    label: 'Portable audio quality in DMs and group calls',
+    sonicValue: 'Up to Standard',
+    supersonicValue: 'High · Hi-Fi · Studio + Music Mode',
     granted: (e) => e.allowedAudioTiers.includes('studio'),
   },
   {
-    label: '256 MB file uploads (up from 32 MB), everywhere',
+    label: 'File upload limit, everywhere',
+    sonicValue: '32 MiB',
+    supersonicValue: '1 GiB',
     granted: (e) => e.maxAttachmentBytes > 33_554_432,
   },
   {
-    label: 'Native-resolution webcam on every server',
+    label: 'Webcam & screen share quality',
+    sonicValue: '720p webcam · 1080p30 share',
+    supersonicValue: 'Native resolution & frame rate',
     granted: (e) => e.cameraMaxHeight < 0 || e.cameraMaxHeight > 720,
   },
   {
-    label: 'Animated GIF avatar & banner',
+    label: 'Message length',
+    sonicValue: '5,120 characters',
+    supersonicValue: '10,240 characters',
+    granted: (e) => e.maxMessageChars > 5120,
+  },
+  {
+    label: 'Animated GIF avatar & banner · 3-month username cadence',
+    sonicValue: 'Static · 6 months',
+    supersonicValue: 'Animated GIF · 3 months',
     granted: (e) => e.allowAnimatedProfile,
   },
+];
+
+interface BoostComparisonRow {
+  feature: string;
+  mach1: string;
+  mach2: string;
+  mach3: string;
+}
+
+const BOOST_COMPARISON: readonly BoostComparisonRow[] = [
+  { feature: 'Server video floor', mach1: '1080p60', mach2: '1440p60', mach3: '4K60' },
+  { feature: 'Server file uploads', mach1: '256 MiB', mach2: '512 MiB', mach3: '1 GiB' },
+  { feature: 'Custom emoji slots', mach1: '250', mach2: '350', mach3: '500' },
+  {
+    feature: 'Animated server icon & banner',
+    mach1: 'Included',
+    mach2: 'Included',
+    mach3: 'Included',
+  },
+  { feature: 'Server Tag', mach1: '—', mach2: 'Included', mach3: 'Included' },
 ];
 
 const FeatureGrid: React.FC = () => {
   const entitlement = useEntitlement((e) => e);
 
   return (
-    <ul className="subscription-feature-grid" aria-label="Supersonic features">
-      {FEATURES.map((f) => {
-        const granted = f.granted(entitlement);
-        return (
-          <li
-            key={f.label}
-            className={`subscription-feature-row ${granted ? 'is-granted' : 'is-locked'}`}
-          >
-            <span
-              className="subscription-feature-mark"
-              aria-hidden="true"
-              data-state={granted ? 'granted' : 'locked'}
-            >
-              {granted ? '✓' : '🔒'}
-            </span>
-            <span className="subscription-feature-label">{f.label}</span>
-            <span className="subscription-feature-status">
-              {granted ? 'Included' : 'Supersonic'}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="subscription-comparison">
+      <div className="subscription-comparison-band">
+        <div className="subscription-comparison-header">
+          <span>Account features</span>
+          <span>Sonic (Free) → Supersonic</span>
+        </div>
+        <ul className="subscription-feature-grid" aria-label="Supersonic features">
+          {ACCOUNT_FEATURES.map((f) => {
+            const granted = f.granted(entitlement);
+            return (
+              <li
+                key={f.label}
+                className={`subscription-feature-row ${granted ? 'is-granted' : 'is-locked'}`}
+              >
+                <span
+                  className="subscription-feature-mark"
+                  aria-hidden="true"
+                  data-state={granted ? 'granted' : 'locked'}
+                >
+                  {granted ? <Check size={14} /> : <Lock size={13} />}
+                </span>
+                <span className="subscription-feature-label">
+                  {f.label}
+                  <span className="subscription-feature-detail">
+                    {granted ? f.supersonicValue : `${f.sonicValue} → ${f.supersonicValue}`}
+                  </span>
+                </span>
+                <span className="subscription-feature-status">
+                  {granted ? 'Included' : 'Supersonic'}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <div className="subscription-comparison-band">
+        <div className="subscription-comparison-header">
+          <span>Included server boosts</span>
+          <span>Hypersonic · Wing + Mach · Squadron</span>
+        </div>
+        <div className="subscription-boost-table-wrap">
+          <table className="subscription-boost-table">
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col">Mach 1</th>
+                <th scope="col">Mach 2</th>
+                <th scope="col">Mach 3</th>
+              </tr>
+            </thead>
+            <tbody>
+              {BOOST_COMPARISON.map((row) => (
+                <tr key={row.feature}>
+                  <th scope="row">{row.feature}</th>
+                  <td>{row.mach1}</td>
+                  <td>{row.mach2}</td>
+                  <td>{row.mach3}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   );
 };
 

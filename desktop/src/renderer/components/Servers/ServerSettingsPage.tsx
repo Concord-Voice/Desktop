@@ -83,7 +83,10 @@ const NAV_SUBSECTIONS: Record<string, { id: string; label: string }[]> = {
     { id: 'vanity-invite', label: 'Custom Invite Link' },
   ],
   members: [{ id: 'member-list', label: 'Member List' }],
-  boost: [{ id: 'server-boost', label: 'Server Boost' }],
+  boost: [
+    { id: 'server-boost', label: 'Server Boost' },
+    { id: 'afterburner', label: 'Afterburner' },
+  ],
 };
 
 interface ServerSettingsPageProps {
@@ -192,7 +195,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const anyRankEditable = useAnyRankEditable(serverId);
   const viewerPermissions = usePermissionStore((s) => s.serverPermissions[serverId]);
   const isOwner = server?.role === 'owner';
-  const canAccessBoost = Boolean(
+  const canManageBilling = Boolean(
     server &&
     server.server_tier !== 'selfhost' &&
     canManageServerSubscriptionSetup(
@@ -200,6 +203,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       Boolean(server.allow_role_subscription_management),
       viewerPermissions ?? 0n
     )
+  );
+  const canAccessBoost = Boolean(
+    server &&
+    server.server_tier !== 'selfhost' &&
+    (canManageBilling || Boolean(server.allow_afterburner))
   );
 
   // Member store
@@ -792,7 +800,12 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         return canAssignRoles ? renderMembersSection() : null;
       case 'boost':
         return canAccessBoost && server ? (
-          <ServerBoostSection key={server.id} server={server} isOwner={isOwner} />
+          <ServerBoostSection
+            key={server.id}
+            server={server}
+            isOwner={isOwner}
+            canManageBilling={canManageBilling}
+          />
         ) : null;
       default:
         return null;

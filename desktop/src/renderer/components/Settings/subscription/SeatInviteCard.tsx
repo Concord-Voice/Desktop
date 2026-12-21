@@ -5,6 +5,7 @@ import { useFriendName } from './WingSeatPanel';
 import {
   SEAT_COPY,
   SEAT_FALLBACK_PAYER,
+  SQUADRON_COPY,
   formatExpiry,
   seatBlockedLine,
   seatInviteBody,
@@ -34,6 +35,12 @@ function acceptError(error: string, payer: string, date: string | undefined): st
       return seatBlockedLine(formatExpiry(date));
     case 'seat_cooldown':
       return seatPayerCooldown(payer, formatExpiry(date));
+    case 'squadron_rejoin_cooldown':
+      return SQUADRON_COPY.rejoinCooldown;
+    case 'squadron_join_limit':
+      return SQUADRON_COPY.joinLimit;
+    case 'seat_capacity_full':
+      return SQUADRON_COPY.capacityFull;
     default:
       return SEAT_COPY.acceptFailed;
   }

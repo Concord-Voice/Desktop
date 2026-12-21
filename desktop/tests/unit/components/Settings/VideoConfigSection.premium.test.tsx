@@ -195,43 +195,45 @@ function cameraPresetSelect(): HTMLSelectElement {
 // ─── L2: camera-preset resolution/fps option lock ───────────────────────────
 
 describe('VideoConfigSection — L2 camera-preset lock (camera axis 720p60, #1602)', () => {
-  it('locked (free): presets above the camera axis (1080p/1440p/4K) carry the lock marker', () => {
+  it('locked (free): presets above the camera axis (1080p/1440p/4K) carry the Supersonic marker', () => {
     render(<VideoConfigSection />);
     openDetails();
     const presetOptions = Array.from(cameraPresetSelect().options);
     const findOpt = (re: RegExp) => presetOptions.find((o) => re.test(o.textContent ?? ''))!;
-    expect(findOpt(/1080p 30fps/).textContent).toContain('Premium');
-    expect(findOpt(/1440p/).textContent).toContain('Premium');
-    expect(findOpt(/4K/).textContent).toContain('Premium');
+    expect(findOpt(/1080p 30fps/).textContent).toBe('1080p 30fps · Supersonic');
+    expect(findOpt(/1440p/).textContent).toBe('1440p 60fps · Supersonic');
+    expect(findOpt(/4K/).textContent).toBe('4K 60fps · Supersonic');
   });
 
-  it('locked (free): 720p30 / 720p60 / System Default presets are NOT marked premium', () => {
+  it('locked (free): 720p30 / 720p60 / System Default presets are NOT marked Supersonic', () => {
     render(<VideoConfigSection />);
     openDetails();
     const presetOptions = Array.from(cameraPresetSelect().options);
     const findOpt = (re: RegExp) => presetOptions.find((o) => re.test(o.textContent ?? ''))!;
-    expect(findOpt(/720p 30fps/).textContent).not.toContain('Premium');
-    expect(findOpt(/720p 60fps/).textContent).not.toContain('Premium');
-    expect(findOpt(/System Default/).textContent).not.toContain('Premium');
+    expect(findOpt(/720p 30fps/).textContent).not.toContain('Supersonic');
+    expect(findOpt(/720p 60fps/).textContent).not.toContain('Supersonic');
+    expect(findOpt(/System Default/).textContent).not.toContain('Supersonic');
   });
 
-  it('locked (free): 1080p60 exceeds the camera height (720) → marked premium', () => {
+  it('locked (free): 1080p60 exceeds the camera height (720) → marked Supersonic', () => {
     render(<VideoConfigSection />);
     openDetails();
     const opt = Array.from(cameraPresetSelect().options).find((o) =>
       /1080p 60fps/.test(o.textContent ?? '')
     )!;
-    expect(opt.textContent).toContain('Premium');
+    expect(opt.textContent).toBe('1080p 60fps · Supersonic');
   });
 
-  it('locked (free): selecting a premium preset snaps back to the highest free camera preset + chip', () => {
+  it('locked (free): selecting a Supersonic preset snaps back to the highest free camera preset + chip', () => {
     render(<VideoConfigSection />);
     openDetails();
     fireEvent.change(cameraPresetSelect(), { target: { value: '4K60' } });
     // Highest free camera preset is 720p60 (the camera axis is 720p60).
     expect(mockSetDraftVideoSetting).toHaveBeenCalledWith('cameraPreset', '720p60');
     expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith('cameraPreset', '4K60');
-    expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Supersonic.*higher resolutions/ })
+    ).toBeInTheDocument();
   });
 
   it('pre-hydrate: does NOT snap a camera preset back (no premium downgrade persisted) (#2172)', () => {
@@ -286,7 +288,7 @@ describe('VideoConfigSection — L2 camera-preset lock (camera axis 720p60, #160
     openDetails();
     expect(
       (screen.getByRole('option', { name: /4K/ }) as HTMLOptionElement).textContent
-    ).not.toContain('Premium');
+    ).not.toContain('Supersonic');
     fireEvent.change(cameraPresetSelect(), { target: { value: '4K60' } });
     expect(mockSetDraftVideoSetting).toHaveBeenCalledWith('cameraPreset', '4K60');
   });
@@ -295,17 +297,17 @@ describe('VideoConfigSection — L2 camera-preset lock (camera axis 720p60, #160
 // ─── L6: native-exceeds guard for resolution / frame rate ───────────────────
 
 describe('VideoConfigSection — L6 native-exceeds guard', () => {
-  it('locked (free): shows the "your device supports more" note when native > free caps', async () => {
+  it('locked (free): shows the non-duplicate Supersonic resolution note and interactive chip when native > free caps', async () => {
     render(<VideoConfigSection />);
     openDetails();
     await waitFor(() =>
       expect(document.querySelector('.settings-native-exceeds-note')).toBeInTheDocument()
     );
-    // Exact text: the note once rendered a literal "—" because JSX text does not
-    // process string escapes, and a substring check on "Your device supports more"
-    // passed straight through it.
-    expect(document.querySelector('.settings-native-exceeds-note')?.textContent).toBe(
-      'Your device supports more — unlock with Premium'
+    const note = document.querySelector('.settings-native-exceeds-note') as HTMLElement;
+    expect(note.textContent).toBe('Your display supports higher resolution with Supersonic.');
+    const wrapper = note.closest('.settings-row-premium-note') as HTMLElement;
+    expect(wrapper.querySelector('button.premium-chip--interactive')).toHaveTextContent(
+      'Supersonic'
     );
   });
 
@@ -361,7 +363,7 @@ describe('VideoConfigSection — L6 native-exceeds guard', () => {
     await waitFor(() =>
       expect(screen.getByRole('option', { name: '4K (3840×2160)' })).toBeInTheDocument()
     );
-    expect(screen.queryByText(/Your device supports more/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your display supports higher resolution/)).not.toBeInTheDocument();
     expect(screen.getByRole('option', { name: '120 FPS' })).toBeInTheDocument();
   });
 });
@@ -415,7 +417,9 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     fireEvent.change(screenResolutionSelect(), { target: { value: '1080p' } });
     expect(mockSetDraftVideoSetting).toHaveBeenCalledWith('screenResolution', '1080p');
     expect(mockSetDraftVideoSetting).toHaveBeenCalledWith('screenFrameRate', 30);
-    expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Supersonic.*higher frame rates/ })
+    ).toBeInTheDocument();
   });
 
   it('pre-hydrate: does NOT snap fps on resolution change (no premium downgrade persisted) (#2172)', () => {
@@ -444,9 +448,9 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     openDetails();
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: '60 FPS' }) as HTMLOptionElement;
-      expect(opt.textContent).not.toContain('Premium');
+      expect(opt.textContent).not.toContain('Supersonic');
     });
-    expect(screen.queryByText(/Your device supports more/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Your display supports higher resolution/)).not.toBeInTheDocument();
   });
 
   it('does NOT snap fps when switching to a resolution that still admits the current fps', () => {
@@ -466,7 +470,7 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     await waitFor(() => expect(screen.getByRole('option', { name: '60 FPS' })).toBeInTheDocument());
   });
 
-  it('does NOT mark an in-tier injected fps as Premium (free ultrawide 22fps ceiling, #2172 Codex)', async () => {
+  it('does NOT mark an in-tier injected fps as Supersonic (free ultrawide 22fps ceiling, #2172 Codex)', async () => {
     // On a free 2560x1080 ultrawide the tiered ceiling is 22fps. When the resolution
     // change writes screenFrameRate:22, that value is injected as its own option (not
     // a fixed choice). It is the allowed ceiling the clamp just selected, so it must
@@ -477,11 +481,11 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: /22 FPS/ }) as HTMLOptionElement;
       expect(opt.value).toBe('22');
-      expect(opt.textContent).not.toContain('Premium');
+      expect(opt.textContent).not.toContain('Supersonic');
     });
   });
 
-  it("keeps a persisted over-cap fps ('source' + 60 on free) selectable as a 🔒 Premium option (no blank select)", async () => {
+  it("keeps a persisted over-cap fps ('source' + 60 on free) selectable as a Supersonic option (no blank select)", async () => {
     // A downgraded free user with screenResolution:'source' + 60fps: the tiered
     // ceiling for source (clamped to 1080p) is 30, so 60 is not a normal option.
     // The launch-reset clamp leaves 'source'/native fps to the produce boundary,
@@ -493,14 +497,14 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: /60 FPS/ }) as HTMLOptionElement;
       expect(opt.value).toBe('60');
-      expect(opt.textContent).toContain('Premium');
+      expect(opt.textContent).toBe('60 FPS · Supersonic');
     });
     // The select actually resolves to the injected option (value present, not blank).
     expect(screenFrameRateSelect().value).toBe('60');
   });
 
   it('does NOT inject a locked fps option when the persisted fps is within the tiered ceiling', async () => {
-    // Free 'source' (→ 1080p) admits 30fps, so 30 is a normal option and no 🔒
+    // Free 'source' (→ 1080p) admits 30fps, so 30 is a normal option and no locked
     // duplicate is added; 60 remains absent.
     mockDraft({ screenResolution: 'source', screenFrameRate: 30 });
     render(<VideoConfigSection />);
@@ -511,17 +515,17 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     expect(screen.queryByRole('option', { name: /60 FPS/ })).not.toBeInTheDocument();
   });
 
-  it('free source on a 144Hz display marks the Native fps option premium', async () => {
+  it('free source on a 144Hz display marks the Native fps option Supersonic', async () => {
     // Native resolves to the display refresh rate (144) at produce time, then the
     // boundary clamps it to the tiered ceiling (source → 1080p → 30). The Native
-    // option label must say Premium so it matches what is actually captured.
+    // option label must say Supersonic so it matches what is actually captured.
     mockDraft({ screenResolution: 'source', screenFrameRate: 0 });
     render(<VideoConfigSection />);
     openDetails();
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
       expect(opt.value).toBe('0');
-      expect(opt.textContent).toContain('Premium');
+      expect(opt.textContent).toContain('· Supersonic');
     });
   });
 
@@ -532,7 +536,7 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     openDetails();
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
-      expect(opt.textContent).not.toContain('Premium');
+      expect(opt.textContent).not.toContain('Supersonic');
     });
   });
 });
@@ -553,16 +557,18 @@ describe('VideoConfigSection — L5 manual STREAM bitrate clamp', () => {
     expect(slider.max).toBe('5');
   });
 
-  it('locked (free): renders the "beyond 5 Mbps" ghost-zone with the lock chip', () => {
+  it('locked (free): renders the "beyond 5 Mbps" ghost-zone with the Supersonic chip', () => {
     render(<VideoConfigSection />);
     openDetails();
     const ghostZone = document.querySelector('.settings-bitrate-ghost-zone') as HTMLElement;
     expect(ghostZone).toBeInTheDocument();
-    expect(screen.getByText(/beyond 5 Mbps/)).toBeInTheDocument();
-    // Scope the lock-glyph check to the ghost-zone: the screen-share Resolution
-    // row also carries a "device supports more" premium chip (native-exceeds L6),
+    const chipLabel = ghostZone.querySelector('.premium-chip__label') as HTMLElement;
+    expect(chipLabel.textContent).toBe('beyond 5 Mbps');
+    expect(ghostZone.textContent).not.toContain('→');
+    // Scope the glyph check to the ghost-zone: the screen-share Resolution
+    // row also carries a Supersonic chip (native-exceeds L6),
     // so a document-wide getByLabelText would be ambiguous.
-    expect(ghostZone.querySelector('[aria-label="Premium feature"]')).toBeInTheDocument();
+    expect(ghostZone.querySelector('[aria-label="Supersonic feature"]')).toBeInTheDocument();
   });
 
   it('locked (free): the slider stays LIVE within range — a free value passes through', () => {
@@ -619,11 +625,14 @@ describe('VideoConfigSection — L5 manual CAMERA bitrate clamp', () => {
     expect(slider.max).toBe('2.5');
   });
 
-  it('locked (free): renders the "beyond 2.5 Mbps" camera ghost-zone with the lock chip', () => {
+  it('locked (free): renders the "beyond 2.5 Mbps" camera ghost-zone with the Supersonic chip', () => {
     render(<VideoConfigSection />);
     openDetails();
-    expect(document.querySelector('.settings-bitrate-ghost-zone')).toBeInTheDocument();
-    expect(screen.getByText(/beyond 2.5 Mbps/)).toBeInTheDocument();
+    const ghostZone = document.querySelector('.settings-bitrate-ghost-zone') as HTMLElement;
+    expect(ghostZone).toBeInTheDocument();
+    expect(ghostZone.querySelector('.premium-chip__label')?.textContent).toBe('beyond 2.5 Mbps');
+    expect(ghostZone.textContent).not.toContain('→');
+    expect(ghostZone.querySelector('[aria-label="Supersonic feature"]')).toBeInTheDocument();
   });
 
   it('locked (free): a camera value above the cap clamps to the free camera cap', () => {
@@ -661,16 +670,16 @@ describe('VideoConfigSection — Settings Native gate', () => {
   const displayOption = (label: string) =>
     Array.from(screenResolutionSelect().options).find((o) => o.textContent === label);
 
-  it('free + 4K (default display): select resolves to 1080p, Native disabled+Premium, hint drops "Currently Native", nothing persisted', async () => {
+  it('free + 4K (default display): select resolves to 1080p, Native disabled+Supersonic, hint drops "Currently Native", nothing persisted', async () => {
     render(<VideoConfigSection />);
     openDetails();
 
     // select value: the default fixture's display (3840x2160) exceeds the free
     // 1080 cap, so the resolved selection must be '1080p', never the raw 'source'.
     await waitFor(() => expect(screenResolutionSelect().value).toBe('1080p'));
-    // Native must be disabled for free over-cap, and labelled Premium.
+    // Native must be disabled for free over-cap, and labelled Supersonic.
     expect(nativeOption().disabled).toBe(true);
-    expect(nativeOption().textContent).toContain('Premium');
+    expect(nativeOption().textContent).toBe('Native · Supersonic');
     // The hint describes what is actually captured. Asserting it pins the derived value:
     // select.value alone could come from React's first-enabled-option fallback.
     expect(resolutionHint().textContent).toContain('Currently 1080p.');
@@ -728,7 +737,7 @@ describe('VideoConfigSection — Settings Native gate', () => {
     await waitFor(() => expect(displayOption('1920×1080 (Primary)')).toBeDefined());
     expect(screenResolutionSelect().value).toBe('source');
     expect(nativeOption().disabled).toBe(false);
-    expect(nativeOption().textContent).not.toContain('Premium');
+    expect(nativeOption().textContent).not.toContain('Supersonic');
   });
 
   it('control: premium (native stream caps) + 4K -- Native stays enabled and selected', async () => {
@@ -908,10 +917,10 @@ describe('VideoConfigSection — Mach server video floor composition (Desktop #5
     await waitFor(() => expect(screenResolutionSelect().value).toBe('1440p'));
     expect(screen.getByRole('option', { name: '60 FPS' })).toBeInTheDocument();
 
-    // Camera presets remain strictly personal-only (720p60 ceiling): 1080p30 still marked Premium
+    // Camera presets remain strictly personal-only (720p60 ceiling): 1080p30 still marked Supersonic
     const camOptions = Array.from(cameraPresetSelect().options);
     const cam1080 = camOptions.find((o) => /1080p 30fps/.test(o.textContent ?? ''));
-    expect(cam1080?.textContent).toContain('Premium');
+    expect(cam1080?.textContent).toBe('1080p 30fps · Supersonic');
   });
 
   it('in a DM voice call (voice activeServerId null), Settings ignores viewed Mach 3 server and keeps personal floor', async () => {

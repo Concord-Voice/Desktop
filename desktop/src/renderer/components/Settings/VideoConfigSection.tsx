@@ -485,7 +485,7 @@ function buildCodecSelectorOptions(
 function buildCameraPresetOptions(presetExceedsFree: (key: string) => boolean): SelectOption[] {
   return Object.entries(VIDEO_QUALITY_PRESETS).map(([key, preset]) => ({
     value: key,
-    label: presetExceedsFree(key) ? `${preset.label} \u{1F512} Premium` : preset.label,
+    label: presetExceedsFree(key) ? `${preset.label} · Supersonic` : preset.label,
   }));
 }
 
@@ -505,7 +505,7 @@ function buildResolutionOptions(args: {
     // capture, so Native is marked and disabled (the select shows 1080p instead).
     {
       value: 'source',
-      label: bestDisplayHeight > clampedHeight ? 'Native \u{1F512} Premium' : 'Native',
+      label: bestDisplayHeight > clampedHeight ? 'Native · Supersonic' : 'Native',
       group: 'Common Resolutions',
       disabled: bestDisplayHeight > clampedHeight,
     },
@@ -549,7 +549,7 @@ function buildFrameRateOptions(args: {
   // over-cap fps options and the "your device supports more" resolution note.
   const nativeLabel =
     maxRefreshRate > clampedFps
-      ? `Native (${maxRefreshRate} Hz) \u{1F512} Premium`
+      ? `Native (${maxRefreshRate} Hz) · Supersonic`
       : `Native (${maxRefreshRate} Hz)`;
   const options: SelectOption[] = [
     { value: '0', label: nativeLabel, group: 'Common' },
@@ -577,8 +577,7 @@ function buildFrameRateOptions(args: {
   if (selectedFps > 0 && !options.some((o) => o.value === String(selectedFps))) {
     options.push({
       value: String(selectedFps),
-      label:
-        selectedFps > clampedFps ? `${selectedFps} FPS \u{1F512} Premium` : `${selectedFps} FPS`,
+      label: selectedFps > clampedFps ? `${selectedFps} FPS · Supersonic` : `${selectedFps} FPS`,
       group: 'Common',
     });
   }
@@ -730,6 +729,7 @@ const VideoConfigSection: React.FC = () => {
   const [screenFpsLockHinted, setScreenFpsLockHinted] = useState(false);
   const [codecProfilesOpen, setCodecProfilesOpen] = useState(false);
   const screenFpsGate = useGateActivation('video-quality');
+  const screenResolutionGate = useGateActivation('video-quality');
 
   const targetSelection = useMemo(
     () =>
@@ -1123,7 +1123,7 @@ const VideoConfigSection: React.FC = () => {
                 >
                   <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
                   <PremiumChip
-                    label={`beyond ${cameraBitrateSlider.maxMbps} Mbps →`}
+                    label={`beyond ${cameraBitrateSlider.maxMbps} Mbps`}
                     id={cameraBitrateGate.describedById}
                   />
                 </button>
@@ -1149,9 +1149,12 @@ const VideoConfigSection: React.FC = () => {
           </span>
           {nativeGuard.exceeds && detectedDisplay !== null && (
             <span className="settings-row-premium-note">
-              <PremiumChip label="your device supports more" />
+              <PremiumChip
+                onActivate={screenResolutionGate.onActivate}
+                id={screenResolutionGate.describedById}
+              />
               <span className="settings-native-exceeds-note">
-                Your device supports more — unlock with Premium
+                Your display supports higher resolution with Supersonic.
               </span>
             </span>
           )}
@@ -1699,7 +1702,7 @@ const VideoConfigSection: React.FC = () => {
                     >
                       <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
                       <PremiumChip
-                        label={`beyond ${streamBitrate.maxMbps} Mbps →`}
+                        label={`beyond ${streamBitrate.maxMbps} Mbps`}
                         id={bitrateGate.describedById}
                       />
                     </button>

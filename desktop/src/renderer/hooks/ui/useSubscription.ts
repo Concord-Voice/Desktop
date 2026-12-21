@@ -3,6 +3,7 @@ import {
   useBillingStore,
   type BillingMe,
   type BoostSlotInfo,
+  type GraceInfo,
   type SeatInfo,
   type SeatInvite,
   type StripeRow,
@@ -22,7 +23,7 @@ import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 // falls back to the entitlement store's tier (itself fail-closed to free) with
 // status 'unknown' and `error` set. Cached access is never shown as verified.
 
-export type SubscriptionSource = 'code' | 'stripe' | 'seat';
+export type SubscriptionSource = 'code' | 'stripe' | 'seat' | 'grace';
 export type BillingMode = BillingMe['billing'];
 
 export interface SubscriptionInfo {
@@ -35,8 +36,10 @@ export interface SubscriptionInfo {
   stripe?: StripeRow;
   codeExpiry?: string | null; // undefined: no live code row; null: a code row that never lapses
   seat?: SeatInfo; // the caller's Wing seat side (#2033 PR-5)
+  seats: SeatInfo[]; // Squadron multi-seat roster
   invites: SeatInvite[]; // open Wing invites the caller may answer
   boostSlot?: BoostSlotInfo; // included server-boost slot on bundled plans
+  grace?: GraceInfo; // active post-Squadron conversion grace window
   loading: boolean;
   error: boolean;
   refetch: () => void;
@@ -65,6 +68,7 @@ export function useSubscription(): SubscriptionInfo {
       tier: storeTier,
       status: 'unknown',
       billing: 'not_configured',
+      seats: [],
       invites: [],
       loading: !meError,
       error: meError,
@@ -82,8 +86,10 @@ export function useSubscription(): SubscriptionInfo {
     stripe: me.stripe,
     codeExpiry: me.code ? me.code.current_period_end : undefined,
     seat: me.seat,
+    seats: me.seats,
     invites: me.invites,
     boostSlot: me.boost_slot,
+    grace: me.grace,
     loading: false,
     error: false,
     refetch,

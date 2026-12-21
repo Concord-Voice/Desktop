@@ -64,7 +64,7 @@ describe('ServerBoostSection', () => {
     globalThis.electron = originalElectron;
   });
 
-  it('shows Founders-50 and 30-day trial only on Mach 1', async () => {
+  it('shows Founders-50 on all Mach tiers and 30-day trial only on Mach 1', async () => {
     vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
       server_id: baseServer.id,
       tier: 'groundspeed',
@@ -82,6 +82,82 @@ describe('ServerBoostSection', () => {
           currency: 'usd',
           unit_amount: 499,
           founders_unit_amount: 249,
+          trial_days: 30,
+        },
+        {
+          plan: 'mach2',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 1499,
+          founders_unit_amount: 749,
+          trial_days: 0,
+        },
+        {
+          plan: 'mach3',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 3499,
+          founders_unit_amount: 1749,
+          trial_days: 0,
+        },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText(/Founders 50% off/i)).toHaveLength(3);
+    expect(screen.getAllByText(/30-day free trial/i)).toHaveLength(1);
+    expect(
+      screen.getByText(
+        /Mach 1 — \$2\.49\/month \(Founders 50% off, reg\. \$4\.99\) · 30-day free trial$/
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Mach 2 — \$7\.49\/month \(Founders 50% off, reg\. \$14\.99\)$/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '1080p60 video floor & studio audio · 256 MiB file uploads · Animated server icon & banner'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '1440p60 video floor & studio audio · 512 MiB file uploads · Server Tag, Vanity Invite & animated icon/banner'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '4K60 video floor & studio audio · 1 GiB file uploads · Server Tag, Vanity Invite & animated icon/banner'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('server-boost-plans')).not.toHaveTextContent(/emoji/i);
+    expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
+  });
+
+  it('shows standard pricing when founders_unit_amount is absent', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        {
+          plan: 'mach1',
+          interval: 'month',
+          currency: 'usd',
+          unit_amount: 499,
           trial_days: 30,
         },
         {
@@ -107,11 +183,10 @@ describe('ServerBoostSection', () => {
       expect(screen.getByTestId('server-boost-plans')).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/Founders 50% off/i)).toBeInTheDocument();
-    expect(screen.getByText(/30-day free trial/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Founders 50% off/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mach 1 — \$4\.99\/month · 30-day free trial$/)).toBeInTheDocument();
     expect(screen.getByText(/Mach 2 — \$14\.99\/month$/)).toBeInTheDocument();
     expect(screen.getByText(/Mach 3 — \$34\.99\/month$/)).toBeInTheDocument();
-    expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
   });
 
   it('hides Manage Billing for non-payer owner and hides delegation toggle for non-owners', async () => {
@@ -312,10 +387,12 @@ describe('ServerBoostSection', () => {
     render(<ServerBoostSection server={baseServer} isOwner={true} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' })
+      ).toBeInTheDocument();
     });
 
-    const toggle = screen.getByRole('checkbox');
+    const toggle = screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' });
     fireEvent.click(toggle);
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
 
@@ -581,9 +658,13 @@ describe('ServerBoostSection', () => {
       });
 
     const { rerender } = render(<ServerBoostSection server={baseServer} isOwner={true} />);
-    await waitFor(() => expect(screen.getByRole('checkbox')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' })
+      ).toBeInTheDocument()
+    );
 
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Allow Role Subscription Management' }));
     await waitFor(() => expect(latestStepUpProps?.purpose).toBe('servers.update'));
 
     expect(latestStepUpProps?.focusFallback()).not.toBeNull();
@@ -700,4 +781,105 @@ describe('ServerBoostSection', () => {
       expect(screen.getByText(/Cancels at period end/)).toBeInTheDocument();
     });
   });
+
+  it('shows Funded by Afterburner pool when subscription source is afterburner', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach2',
+      allow_role_subscription_management: false,
+      allow_afterburner: true,
+      can_setup_subscription: false,
+      subscription: {
+        tier: 'mach2',
+        status: 'active',
+        source: 'afterburner',
+        current_period_start: '2026-01-01T00:00:00Z',
+        current_period_end: '2026-02-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: false,
+        can_open_portal: false,
+        can_cancel_at_period_end: false,
+      },
+    });
+    vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      allow_afterburner: true,
+      can_initiate: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+      pool: null,
+      my_pledge: null,
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} canManageBilling={true} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Funded by Afterburner pool/)).toBeInTheDocument();
+    });
+  });
+
+  it('lets non-billing members view Afterburner without calling billing status', async () => {
+    const fetchBillingSpy = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus');
+    vi.spyOn(serverBillingApi, 'fetchAfterburnerStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      allow_afterburner: true,
+      can_initiate: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 500,
+      tiers: { mach2: { target_net_cents: 1499 }, mach3: { target_net_cents: 3499 } },
+      pool: null,
+      my_pledge: null,
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={false} canManageBilling={false} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('afterburner-panel')).toBeInTheDocument();
+    });
+    expect(fetchBillingSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/No Afterburner pool is currently open/)).toBeInTheDocument();
+  });
+
+  it.each([
+    { tier: 'groundspeed', label: 'Groundspeed (Free)', expectedHint: 'Upload limit: 32 MiB' },
+    {
+      tier: 'mach1',
+      label: 'Mach 1',
+      expectedHint: 'Upload limit: 256 MiB · 1080p60 video floor',
+    },
+    {
+      tier: 'mach2',
+      label: 'Mach 2',
+      expectedHint: 'Upload limit: 512 MiB · 1440p60 video floor',
+    },
+    {
+      tier: 'mach3',
+      label: 'Mach 3',
+      expectedHint: 'Upload limit: 1 GiB · 2160p60 video floor',
+    },
+    {
+      tier: 'selfhost',
+      label: 'Self-Hosted',
+      expectedHint: 'Upload limit: Unlimited · 2160p60 video floor',
+    },
+  ])(
+    'formats $label Current Tier hint cleanly without custom emoji counts',
+    async ({ tier, label, expectedHint }) => {
+      vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+        server_id: baseServer.id,
+        tier,
+        allow_role_subscription_management: false,
+        can_setup_subscription: false,
+        subscription: null,
+      });
+
+      render(<ServerBoostSection server={{ ...baseServer, server_tier: tier }} isOwner={true} />);
+
+      const currentTierLabel = await screen.findByText(`Current Tier: ${label}`);
+      const infoContainer = currentTierLabel.parentElement;
+      expect(infoContainer).not.toBeNull();
+      expect(infoContainer).toHaveTextContent(expectedHint);
+      expect(infoContainer).not.toHaveTextContent(/emoji/i);
+      expect(infoContainer).not.toHaveTextContent(/1024 MiB/i);
+    }
+  );
 });

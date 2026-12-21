@@ -66,4 +66,14 @@ describe('subscriptionCopy', () => {
       'end of your current paid period'
     );
   });
+
+  it('maps Squadron plan names and grace source copy', () => {
+    expect(sourceDisplay('grace')).toBe('Conversion grace period');
+    expect(planDisplayName('squadron4_mach2')).toBe('Squadron-4 (Mach 2)');
+    expect(planDisplayName('squadron8_mach1')).toBe('Squadron-8 (Mach 1)');
+    expect(planDisplayName('squadron12_mach3')).toBe('Squadron-12 (Mach 3)');
+    expect(planChangeSummary('squadron4_mach2', 'month', 'squadron8_mach2', 'month')).toContain(
+      'Changes now'
+    );
+  });
 });

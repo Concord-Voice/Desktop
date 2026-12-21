@@ -25,6 +25,7 @@ const SOURCE_DISPLAY: Record<string, string> = {
   code: 'Redeemed via code',
   stripe: 'Active subscription',
   seat: "Included with a friend's Wing",
+  grace: 'Conversion grace period',
 };
 
 export function sourceDisplay(source: string | undefined): string | undefined {
@@ -53,6 +54,15 @@ const PLAN_DISPLAY_NAME: Record<string, string> = {
   wing_mach1: 'Wing + Mach 1',
   wing_mach2: 'Wing + Mach 2',
   wing_mach3: 'Wing + Mach 3',
+  squadron4_mach1: 'Squadron-4 (Mach 1)',
+  squadron4_mach2: 'Squadron-4 (Mach 2)',
+  squadron4_mach3: 'Squadron-4 (Mach 3)',
+  squadron8_mach1: 'Squadron-8 (Mach 1)',
+  squadron8_mach2: 'Squadron-8 (Mach 2)',
+  squadron8_mach3: 'Squadron-8 (Mach 3)',
+  squadron12_mach1: 'Squadron-12 (Mach 1)',
+  squadron12_mach2: 'Squadron-12 (Mach 2)',
+  squadron12_mach3: 'Squadron-12 (Mach 3)',
 };
 
 export function planDisplayName(plan: string | null | undefined): string | undefined {
@@ -68,6 +78,15 @@ export const PLAN_VALUE_LINE: Record<PlanId, string> = {
   wing_mach1: 'Supersonic for you and one friend, plus a Mach 1 server boost.',
   wing_mach2: 'Supersonic for you and one friend, plus a Mach 2 server boost.',
   wing_mach3: 'Supersonic for you and one friend, plus a Mach 3 server boost.',
+  squadron4_mach1: 'Supersonic for you and up to 3 members, plus a Mach 1 server boost.',
+  squadron4_mach2: 'Supersonic for you and up to 3 members, plus a Mach 2 server boost.',
+  squadron4_mach3: 'Supersonic for you and up to 3 members, plus a Mach 3 server boost.',
+  squadron8_mach1: 'Supersonic for you and up to 7 members, plus a Mach 1 server boost.',
+  squadron8_mach2: 'Supersonic for you and up to 7 members, plus a Mach 2 server boost.',
+  squadron8_mach3: 'Supersonic for you and up to 7 members, plus a Mach 3 server boost.',
+  squadron12_mach1: 'Supersonic for you and up to 11 members, plus a Mach 1 server boost.',
+  squadron12_mach2: 'Supersonic for you and up to 11 members, plus a Mach 2 server boost.',
+  squadron12_mach3: 'Supersonic for you and up to 11 members, plus a Mach 3 server boost.',
 };
 
 // Format an integer amount in minor units (cents) for display. Prices arrive
@@ -102,8 +121,12 @@ export const BILLING_COPY = {
   pastDueTitle: "Payment didn't go through",
   pastDueBody: "We'll keep trying, and you keep Supersonic meanwhile. Update your card to keep it.",
   foundersEnds: 'Your Founders rate ends with it.',
-  foundersChip: 'Founders rate',
+  foundersChip: 'Founders 50% off',
   foundersDiscount: '50% off while you stay subscribed. Canceling ends it.',
+  audienceIndividual: 'Individual',
+  audienceGroup: 'Group',
+  wingBoostNone: 'None',
+  compareFeaturesSummary: 'Compare included features',
   renewsAutomatically: 'Renews automatically until you cancel.',
   trialTerms:
     'Supersonic comes with a 30-day free trial. It starts billing when the trial ends unless you cancel before then. Any redeemed code credit reduces the first paid charge. Wing has no trial and starts billing today.',
@@ -150,8 +173,17 @@ const PLAN_MONTHLY_PRICE_RANK: Record<PlanId, number> = {
   wing_mach1: 1998,
   hypersonic_mach2: 2199,
   wing_mach2: 2998,
+  squadron4_mach1: 3299,
   hypersonic_mach3: 4199,
+  squadron4_mach2: 4299,
   wing_mach3: 4998,
+  squadron4_mach3: 6299,
+  squadron8_mach1: 6299,
+  squadron8_mach2: 7299,
+  squadron8_mach3: 9299,
+  squadron12_mach1: 9499,
+  squadron12_mach2: 10499,
+  squadron12_mach3: 12499,
 };
 
 export function planChangeSummary(
@@ -301,6 +333,19 @@ export function boostTierDisplayName(tier: BoostTier): string {
   return BOOST_TIER_DISPLAY[tier];
 }
 
+export const SUPERSONIC_PERKS: readonly string[] = [
+  '1 GiB file uploads everywhere',
+  'High, Hi-Fi & Studio audio + Music Mode',
+  'Native webcam & screen share · Animated GIF avatar & banner',
+];
+
+export const MACH_BOOST_BULLET: Record<BoostTier, string> = {
+  mach1:
+    'Mach 1 boost: 1080p60 video floor, 256 MiB server uploads, 250 emoji, animated icon & banner',
+  mach2: 'Mach 2 boost: 1440p60 video floor, 512 MiB server uploads, 350 emoji, Server Tag',
+  mach3: 'Mach 3 boost: 4K60 video floor, 1 GiB server uploads, 500 emoji, Server Tag',
+};
+
 export const BOOST_SLOT_SERVER_FALLBACK = 'a server';
 
 export const BOOST_SLOT_COPY = {
@@ -354,4 +399,62 @@ export function boostSlotErrorMessage(error: string, availableAt?: string): stri
       : 'Your boost is on a 72-hour cooldown.';
   }
   return BOOST_SLOT_COPY.actionFailed;
+}
+
+// ── Squadron multi-seat roster & conversion grace ────────────────────────
+
+export const SQUADRON_COPY = {
+  wellTitle: 'Squadron roster',
+  inviteMember: 'Invite member',
+  pickerTitle: 'Invite a friend to your Squadron',
+  fallbackMember: 'this member',
+  noFriends: 'Add a friend first, then invite them to your Squadron.',
+  allFriendsSeated: 'All of your friends already have an open seat or invite.',
+  allSeatsFilled: 'All member seats are filled.',
+  emptyRoster: 'No members invited yet. Invite friends to share Supersonic access.',
+  capacityFull: 'All member seats are currently filled.',
+  seatOccupied: 'That friend already has an open seat or invite.',
+  rejoinCooldown: 'You can rejoin this Squadron 30 days after leaving.',
+  joinLimit: "You've reached the limit of 3 Squadron joins in 30 days.",
+  stateActive: 'Active',
+  statePending: 'Invite pending',
+  stateLeaving: 'Leaving at period end',
+  stateExpired: 'Invite expired',
+  leavingStateLabel: 'Leaving at period end',
+  leave: 'Leave Squadron',
+  graceStateLabel: 'Conversion grace',
+  keepSupersonic: 'Keep Supersonic',
+  actionFailed: "Couldn't update your Squadron roster. Try again.",
+} as const;
+
+export function squadronSeatCountLine(used: number, capacity: number): string {
+  return `${used} of ${capacity} member seats used`;
+}
+
+export function squadronRemoveConfirm(name: string): string {
+  return `Remove ${name} from your Squadron? They lose Supersonic right away (members active for at least 14 days receive a 7-day conversion grace period).`;
+}
+
+export function squadronLeavingLine(date: string | undefined): string {
+  return date
+    ? `You keep Supersonic through the end of the current period on ${date}.`
+    : 'You keep Supersonic through the end of the current billing period.';
+}
+
+export function squadronIncludedWith(name: string): string {
+  return `Included with ${name}'s Squadron`;
+}
+
+export function squadronOnHold(name: string): string {
+  return `On hold until ${name}'s Squadron is active again`;
+}
+
+export function squadronLeaveConfirm(name: string): string {
+  return `Leave ${name}'s Squadron? You keep Supersonic through the end of the current billing period.`;
+}
+
+export function squadronGraceBlurb(date: string | undefined): string {
+  return date
+    ? `Your Squadron seat ended. You keep Supersonic until ${date}, and any remaining grace days carry into a personal Supersonic plan.`
+    : 'Your Squadron seat ended. Subscribe to Supersonic to keep your access without interruption.';
 }
