@@ -37,6 +37,11 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
 
+### Fixed
+
+- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
+- **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
@@ -61,8 +66,6 @@ This release introduces the Airspace public server directory, custom vanity invi
 
 - **Chat:** On compatible servers, a group DM keeps working after a member leaves, even when another member has never set up encryption.
 - **Privacy:** When the server accepts your account erasure and finishes it in the background, you are signed out and told the erasure is in progress, instead of seeing an error.
-- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
-- **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
 
 ## [0.4.5] - 2026-12-18
 
