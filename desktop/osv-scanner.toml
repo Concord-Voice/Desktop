@@ -53,6 +53,15 @@ ignore = true
 effectiveUntil = 2027-02-18T00:00:00Z
 reason = "GHSA-fc5q-39xc-vjpf (mirror of the .audit-allowlist.json entry). No fixed release exists: picomatch 4.0.7 is the latest and the advisory lists <= 4.0.7 with no patched version. Dev-only transitive, reached through vite, vitest, tinyglobby/fdir (node-gyp, @electron/rebuild, typescript-estree) with repo-owned glob patterns, never attacker-supplied input. Re-check for a patched picomatch or parents that drop it by review_by."
 
+[[PackageOverrides]]
+name = "plist"
+version = "3.1.0"
+ecosystem = "npm"
+group = "dev"
+ignore = true
+effectiveUntil = 2027-03-21T00:00:00Z
+reason = "GHSA-rwwr-mcmf-whxp (mirror of the .audit-allowlist.json entry). Not affected: the advisory is in parseBinary, which plist 3.x does not have. The fixed 5.x line is ESM with named exports only and breaks the default import in @electron/osx-sign and @electron/universal, whose latest releases still pin plist 3. Dev-only, macOS packaging and signing of repo-owned plists. Re-check for a caller release on plist 5 by review_by."
+
 [[IgnoredVulns]]
 id = "CVE-2026-103387"
 ignoreUntil = 2027-01-29T00:00:00Z
