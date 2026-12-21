@@ -31,6 +31,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
 
+### Added
+
+- **Billing & Server Boost:** Added a clickable Server Boost Bar above the channel list, a Server Boost modal with opt-in booster attribution and inline Afterburner pool pledging, and redesigned Mach 1–3 tier cards in Server Settings.
+
 ### Changed
 
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.

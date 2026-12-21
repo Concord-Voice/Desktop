@@ -129,7 +129,7 @@
   align-items: center;
   justify-content: center;
   background: var(--bg-tertiary);
-  color: var(--accent-primary);
+  color: var(--text-primary);
 }
 
 .server-boost-modal__booster-info {
