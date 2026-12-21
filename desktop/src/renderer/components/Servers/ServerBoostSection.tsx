@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Zap } from 'lucide-react';
 import ToggleSwitch from '../Settings/ToggleSwitch';
 import ErrorBanner from '../Settings/ErrorBanner';
 import LoadingSpinner from '../Auth/LoadingSpinner';
@@ -17,12 +18,15 @@ import {
   createServerPortalSession,
   fetchAfterburnerStatus,
   fetchServerBillingStatus,
+  fetchServerBoostSummary,
   fetchServerPlans,
   ServerBillingApiError,
+  updateServerBoostCredit,
   type AfterburnerStatusResponse,
   type BillingInterval,
   type ServerBillingStatusResponse,
   type ServerBoostPlan,
+  type ServerBoostSummaryResponse,
   type ServerPlanEntry,
   type ServerPlansResponse,
   type ServerSubscriptionStatus,
@@ -40,38 +44,20 @@ import { resendServerUpdate, updateServer } from '../../services/system/serverUp
 import { useServerStore } from '../../stores/chat/serverStore';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
 import type { Server } from '../../types/server';
+import {
+  checkServerYearSavesMonth,
+  formatPriceCents,
+  formatUploadCap,
+  serverTierLabel,
+  TIER_HIGHLIGHTS,
+} from './serverBoostCopy';
+import './ServerBoostSection.css';
 
 interface ServerBoostSectionProps {
   server: Server;
   isOwner: boolean;
   canManageBilling?: boolean;
 }
-
-const TIER_LABELS: Record<string, string> = {
-  groundspeed: 'Groundspeed (Free)',
-  mach1: 'Mach 1',
-  mach2: 'Mach 2',
-  mach3: 'Mach 3',
-  selfhost: 'Self-Hosted',
-};
-
-const TIER_HIGHLIGHTS: Record<ServerBoostPlan, string[]> = {
-  mach1: [
-    '1080p60 video floor & studio audio',
-    '256 MiB file uploads',
-    'Animated server icon & banner',
-  ],
-  mach2: [
-    '1440p60 video floor & studio audio',
-    '512 MiB file uploads',
-    'Server Tag, Vanity Invite & animated icon/banner',
-  ],
-  mach3: [
-    '4K60 video floor & studio audio',
-    '1 GiB file uploads',
-    'Server Tag, Vanity Invite & animated icon/banner',
-  ],
-};
 
 interface PendingStepUp {
   purpose: StepUpPurpose;
@@ -82,22 +68,6 @@ interface PendingStepUp {
   busyLabel: string;
   send: (mfaCode: string | undefined, ctx: ApiRequestContext) => Promise<DangerousActionSendResult>;
   onSuccess: () => void;
-}
-
-function tierLabel(tier: string): string {
-  return Object.hasOwn(TIER_LABELS, tier) ? TIER_LABELS[tier] : tier;
-}
-
-function formatPriceCents(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-function formatUploadCap(bytes: number): string {
-  if (bytes < 0) return 'Unlimited';
-  if (bytes >= 1024 * 1024 * 1024) {
-    return `${Math.round(bytes / (1024 * 1024 * 1024))} GiB`;
-  }
-  return `${Math.round(bytes / (1024 * 1024))} MiB`;
 }
 
 function formatPeriodEndHint(sub: ServerSubscriptionStatus): string {
@@ -166,6 +136,110 @@ async function loadAfterburnerSection(
   }
 }
 
+async function loadBoostSummaryBestEffort(
+  serverId: string,
+  ctx: ApiRequestContext
+): Promise<ServerBoostSummaryResponse | null> {
+  try {
+    const summary = await fetchServerBoostSummary(serverId, ctx);
+    if (!apiRequestContextIsCurrent(ctx)) return null;
+    return summary;
+  } catch {
+    return null;
+  }
+}
+
+const ServerBoostPlanCard: React.FC<{
+  entry: ServerPlanEntry;
+  otherEntry: ServerPlanEntry | undefined;
+  foundersActive: boolean;
+  yearSavesMonth: boolean;
+  busyAction: string | null;
+  purchaseAvailable: boolean;
+  launcherAvailable: boolean;
+  onCheckout: (plan: ServerBoostPlan) => void;
+}> = ({
+  entry,
+  otherEntry,
+  foundersActive,
+  yearSavesMonth,
+  busyAction,
+  purchaseAvailable,
+  launcherAvailable,
+  onCheckout,
+}) => {
+  const isMach1 = entry.plan === 'mach1';
+  const regular = `${formatPriceCents(entry.unit_amount, entry.currency)}/${entry.interval}`;
+  const foundersCents =
+    foundersActive && entry.founders_unit_amount !== undefined
+      ? entry.founders_unit_amount
+      : undefined;
+
+  const renderCompanionLine = (): React.ReactNode => {
+    if (!otherEntry) return null;
+    const otherCents =
+      foundersActive && otherEntry.founders_unit_amount !== undefined
+        ? otherEntry.founders_unit_amount
+        : otherEntry.unit_amount;
+    const prefix = otherEntry.interval === 'year' ? 'Yearly' : 'Monthly';
+    const note = otherEntry.interval === 'year' && yearSavesMonth ? ' · 1 month free' : '';
+    return (
+      <p className="server-boost-plan-card__alt-price">
+        {prefix}: {formatPriceCents(otherCents, otherEntry.currency)}/{otherEntry.interval}
+        {note}
+      </p>
+    );
+  };
+
+  return (
+    <div className="server-boost-plan-card" data-testid={`server-boost-plan-${entry.plan}`}>
+      <div className="server-boost-plan-card__head">
+        <h3 className="server-boost-plan-card__name">{serverTierLabel(entry.plan)}</h3>
+        {isMach1 && entry.trial_days > 0 && (
+          <span className="server-boost-plan-card__badge">{entry.trial_days}-day free trial</span>
+        )}
+      </div>
+
+      <div className="server-boost-plan-card__price-block">
+        <div className="server-boost-plan-card__price-main">
+          {foundersCents !== undefined ? (
+            <>
+              <s className="server-boost-plan-card__regular">{regular}</s>
+              <span className="server-boost-plan-card__amount">
+                {formatPriceCents(foundersCents, entry.currency)}/{entry.interval}
+              </span>
+              <span className="server-boost-plan-card__founders-badge">Founders 50% off</span>
+            </>
+          ) : (
+            <span className="server-boost-plan-card__amount">{regular}</span>
+          )}
+        </div>
+        {renderCompanionLine()}
+      </div>
+
+      <ul className="server-boost-plan-card__perks">
+        {TIER_HIGHLIGHTS[entry.plan].map((perk) => (
+          <li key={perk}>
+            <Check size={14} aria-hidden="true" />
+            <span>{perk}</span>
+          </li>
+        ))}
+      </ul>
+
+      <button
+        type="button"
+        className="server-settings-submit-btn server-boost-plan-card__cta"
+        disabled={busyAction !== null || !purchaseAvailable || !launcherAvailable}
+        onClick={() => onCheckout(entry.plan)}
+      >
+        {busyAction === `checkout:${entry.plan}`
+          ? 'Opening...'
+          : `Boost ${serverTierLabel(entry.plan)}`}
+      </button>
+    </div>
+  );
+};
+
 const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   server,
   isOwner,
@@ -174,6 +248,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   const [status, setStatus] = useState<ServerBillingStatusResponse | null>(null);
   const [plans, setPlans] = useState<ServerPlansResponse | null>(null);
   const [afterburner, setAfterburner] = useState<AfterburnerStatusResponse | null>(null);
+  const [boostSummary, setBoostSummary] = useState<ServerBoostSummaryResponse | null>(null);
   const [interval, setInterval] = useState<BillingInterval>('month');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -195,6 +270,15 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
       const ab = await loadAfterburnerSection(server.id, ctx);
       if (!apiRequestContextIsCurrent(ctx)) return;
       setAfterburner(ab);
+
+      const sub = billing.status?.subscription;
+      if (sub?.is_payer && (sub.source === 'stripe' || sub.source === 'bundle_slot')) {
+        const summary = await loadBoostSummaryBestEffort(server.id, ctx);
+        if (!apiRequestContextIsCurrent(ctx)) return;
+        setBoostSummary(summary);
+      } else {
+        setBoostSummary(null);
+      }
     } catch (err) {
       if (!apiRequestContextIsCurrent(ctx)) return;
       setError(err instanceof Error ? err.message : 'Failed to load server boost billing');
@@ -219,11 +303,15 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
 
   const refreshAfterBilling = useCallback(async () => {
     const ctx = captureApiRequestContext();
+    let refreshedSub: ServerSubscriptionStatus | null = null;
+    let billingRefreshed = false;
     if (canManageBilling) {
       try {
         const refreshed = await fetchServerBillingStatus(server.id, ctx);
         if (!apiRequestContextIsCurrent(ctx)) return;
         setStatus(refreshed);
+        refreshedSub = refreshed.subscription;
+        billingRefreshed = true;
         useServerStore.getState().updateServer(server.id, {
           server_tier: refreshed.tier,
           allow_role_subscription_management: refreshed.allow_role_subscription_management,
@@ -245,15 +333,35 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     } catch {
       // Best-effort refresh; live updates also arrive over WebSocket.
     }
+    if (
+      refreshedSub?.is_payer &&
+      (refreshedSub.source === 'stripe' || refreshedSub.source === 'bundle_slot')
+    ) {
+      const summary = await loadBoostSummaryBestEffort(server.id, ctx);
+      if (summary && apiRequestContextIsCurrent(ctx)) {
+        setBoostSummary(summary);
+      }
+    } else if (billingRefreshed) {
+      setBoostSummary(null);
+    }
   }, [canManageBilling, server.id]);
 
   useEffect(() => {
     const ws = getWebSocketService();
-    return ws.on('afterburner_pool_updated', (msg) => {
+    const unsubPool = ws.on('afterburner_pool_updated', (msg) => {
       if (msg.data.server_id === server.id) {
         void refreshAfterBilling();
       }
     });
+    const unsubBoost = ws.on('server_boost_updated', (msg) => {
+      if (msg.data.server_id === server.id) {
+        void refreshAfterBilling();
+      }
+    });
+    return () => {
+      unsubPool();
+      unsubBoost();
+    };
   }, [refreshAfterBilling, server.id]);
 
   const launchBillingUrl = async (kind: 'checkout' | 'portal', url: string) => {
@@ -320,6 +428,24 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     }
   };
 
+  const handleToggleBoosterCredit = async (next: boolean) => {
+    const ctx = captureApiRequestContext();
+    setBusyAction('credit');
+    setError(null);
+    try {
+      await updateServerBoostCredit(server.id, next, ctx);
+      if (!apiRequestContextIsCurrent(ctx)) return;
+      setBoostSummary((prev) => (prev ? { ...prev, show_booster_credit: next } : prev));
+    } catch (err) {
+      if (!apiRequestContextIsCurrent(ctx)) return;
+      setError(err instanceof Error ? err.message : 'Failed to update booster credit visibility');
+    } finally {
+      if (apiRequestContextIsCurrent(ctx)) {
+        setBusyAction(null);
+      }
+    }
+  };
+
   const handleCheckout = async (plan: ServerBoostPlan) => {
     const ctx = captureApiRequestContext();
     setBusyAction(`checkout:${plan}`);
@@ -336,7 +462,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
           purpose: 'servers.billing_checkout',
           seed,
           capture: ctx,
-          intro: `Confirm your identity to start checkout for ${tierLabel(plan)}.`,
+          intro: `Confirm your identity to start checkout for ${serverTierLabel(plan)}.`,
           primaryLabel: 'Continue to Checkout',
           busyLabel: 'Starting…',
           send: async (mfaCode, stepCtx) => {
@@ -443,21 +569,38 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     false;
   const ent = serverEntitlementsFor(currentTier);
   const sub = status?.subscription ?? null;
+  const otherInterval: BillingInterval = interval === 'month' ? 'year' : 'month';
   const filteredPlans: ServerPlanEntry[] =
     plans?.plans.filter((p) => p.interval === interval) ?? [];
+  const yearSavesMonth = checkServerYearSavesMonth(plans);
 
   return (
     <div ref={sectionRef} className="settings-section" id="section-server-boost">
       <h2 className="settings-section-title">Server Boost</h2>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Current Tier: {tierLabel(currentTier)}</span>
-          <span className="settings-row-hint">
-            Upload limit: {formatUploadCap(ent.maxUploadBytes)}
-            {ent.videoFloor ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor` : ''}
-          </span>
+      <div className="server-boost-status-card" data-testid="server-boost-status-card">
+        <div className="server-boost-status-header">
+          <div className="server-boost-status-info">
+            <span className="server-boost-status-title">
+              <Zap size={16} className="server-boost-status-icon" aria-hidden="true" />
+              Current Tier: {serverTierLabel(currentTier)}
+            </span>
+            <span className="settings-row-hint">
+              Upload limit: {formatUploadCap(ent.maxUploadBytes)}
+              {ent.videoFloor ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor` : ''}
+            </span>
+          </div>
         </div>
+        {(ent.allowAnimatedIcon || ent.allowServerTag) && (
+          <div className="server-boost-entitlement-pills">
+            {ent.allowAnimatedIcon && (
+              <span className="server-boost-pill">Animated icon &amp; banner</span>
+            )}
+            {ent.allowServerTag && (
+              <span className="server-boost-pill">Server Tag &amp; Vanity Invite</span>
+            )}
+          </div>
+        )}
       </div>
 
       {error && <ErrorBanner error={error} />}
@@ -473,7 +616,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
               <div className="settings-row">
                 <div className="settings-row-info">
                   <span className="settings-row-label">
-                    Active Subscription ({tierLabel(sub.tier)})
+                    Active Subscription ({serverTierLabel(sub.tier)})
                   </span>
                   <span className="settings-row-hint">
                     Status: {sub.status}
@@ -506,6 +649,24 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
                   )}
                 </div>
               </div>
+              {boostSummary?.can_toggle_credit && (
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <span id="booster-credit-toggle-label" className="settings-row-label">
+                      Show my name as server booster
+                    </span>
+                    <span className="settings-row-hint">
+                      Display your name and avatar on this server&apos;s boost card.
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={boostSummary.show_booster_credit}
+                    onChange={(next) => void handleToggleBoosterCredit(next)}
+                    disabled={busyAction !== null}
+                    ariaLabelledBy="booster-credit-toggle-label"
+                  />
+                </div>
+              )}
               {confirmCancel && (
                 <div className="settings-row">
                   <span className="settings-row-hint">
@@ -535,7 +696,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
           )}
 
           {!sub && status?.can_setup_subscription && (
-            <div data-testid="server-boost-plans">
+            <div className="server-boost-picker" data-testid="server-boost-plans">
               {!launcherAvailable && (
                 <div className="settings-row">
                   <span className="settings-row-hint">
@@ -543,62 +704,54 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
                   </span>
                 </div>
               )}
-              <div className="settings-row">
+              <div className="server-boost-picker-header">
                 <span className="settings-row-label">Choose a Mach Tier</span>
-                <fieldset className="server-settings-actions" aria-label="Billing interval">
+                <fieldset className="server-boost-interval-group" aria-label="Billing interval">
                   <button
                     type="button"
-                    className={
-                      interval === 'month' ? 'server-settings-submit-btn' : 'invite-copy-btn'
-                    }
+                    className={`server-boost-interval-btn${interval === 'month' ? ' active' : ''}`}
+                    aria-pressed={interval === 'month'}
                     onClick={() => setInterval('month')}
                   >
                     Monthly
                   </button>
                   <button
                     type="button"
-                    className={
-                      interval === 'year' ? 'server-settings-submit-btn' : 'invite-copy-btn'
-                    }
+                    className={`server-boost-interval-btn${interval === 'year' ? ' active' : ''}`}
+                    aria-pressed={interval === 'year'}
                     onClick={() => setInterval('year')}
                   >
-                    Yearly
+                    <span>Yearly</span>
+                    {yearSavesMonth && (
+                      <span className="server-boost-save-badge">1 month free</span>
+                    )}
                   </button>
                 </fieldset>
               </div>
 
-              {filteredPlans.map((p) => {
-                const isMach1 = p.plan === 'mach1';
-                const displayPrice =
-                  p.founders_unit_amount !== undefined
-                    ? `${formatPriceCents(p.founders_unit_amount)}/${p.interval} (Founders 50% off, reg. ${formatPriceCents(p.unit_amount)})`
-                    : `${formatPriceCents(p.unit_amount)}/${p.interval}`;
-                return (
-                  <div key={`${p.plan}-${p.interval}`} className="settings-row">
-                    <div className="settings-row-info">
-                      <span className="settings-row-label">
-                        {tierLabel(p.plan)} — {displayPrice}
-                        {isMach1 && p.trial_days > 0 ? ` · ${p.trial_days}-day free trial` : ''}
-                      </span>
-                      <span className="settings-row-hint">
-                        {TIER_HIGHLIGHTS[p.plan].join(' · ')}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="server-settings-submit-btn"
-                      disabled={
-                        busyAction !== null || !plans?.purchase_available || !launcherAvailable
-                      }
-                      onClick={() => handleCheckout(p.plan)}
-                    >
-                      {busyAction === `checkout:${p.plan}`
-                        ? 'Opening...'
-                        : `Boost ${tierLabel(p.plan)}`}
-                    </button>
-                  </div>
-                );
-              })}
+              <div className="server-boost-plan-grid">
+                {filteredPlans.map((p) => (
+                  <ServerBoostPlanCard
+                    key={`${p.plan}-${p.interval}`}
+                    entry={p}
+                    otherEntry={plans?.plans.find(
+                      (other) => other.plan === p.plan && other.interval === otherInterval
+                    )}
+                    foundersActive={plans?.founders.active === true}
+                    yearSavesMonth={yearSavesMonth}
+                    busyAction={busyAction}
+                    purchaseAvailable={plans?.purchase_available === true}
+                    launcherAvailable={launcherAvailable}
+                    onCheckout={(plan) => void handleCheckout(plan)}
+                  />
+                ))}
+              </div>
+
+              {plans?.founders.active && (
+                <p className="server-boost-founders-note">
+                  Founders rate: 50% off for as long as the boost stays active.
+                </p>
+              )}
             </div>
           )}
 
@@ -631,8 +784,8 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
             setBusyAction={setBusyAction}
             setError={setError}
             launcherAvailable={launcherAvailable}
-            tierLabel={tierLabel}
-            formatCents={formatPriceCents}
+            tierLabel={serverTierLabel}
+            formatCents={(cents) => formatPriceCents(cents)}
             stepUpSeedFromError={billingStepUpSeed}
             errorStatusBody={(err) =>
               err instanceof ServerBillingApiError
