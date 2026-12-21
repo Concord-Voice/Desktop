@@ -3,6 +3,8 @@ import { act, render, screen, userEvent, within } from '../../../../test-utils';
 import { resetAllStores } from '../../../../helpers/store-helpers';
 import PlanPicker from '@/renderer/components/Settings/subscription/PlanPicker';
 import {
+  MACH_BOOST_BULLET,
+  SUPERSONIC_PERKS,
   formatExpiry,
   formatPrice,
 } from '@/renderer/components/Settings/subscription/subscriptionCopy';
@@ -25,6 +27,94 @@ function catalog(founders: boolean): BillingPlans {
   };
 }
 
+function fullCatalogFixture(founders: boolean): BillingPlans {
+  const f = (amount: number) => (founders ? { founders_unit_amount: Math.floor(amount / 2) } : {});
+  return {
+    ...catalog(founders),
+    plans: [
+      ...catalog(founders).plans,
+      {
+        plan: 'hypersonic_mach1',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 1199,
+        ...f(1199),
+        trial_days: 0,
+      },
+      {
+        plan: 'hypersonic_mach1',
+        interval: 'year',
+        currency: 'usd',
+        unit_amount: 13189,
+        ...f(13189),
+        trial_days: 0,
+      },
+      {
+        plan: 'hypersonic_mach2',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 2199,
+        ...f(2199),
+        trial_days: 0,
+      },
+      {
+        plan: 'hypersonic_mach2',
+        interval: 'year',
+        currency: 'usd',
+        unit_amount: 24189,
+        ...f(24189),
+        trial_days: 0,
+      },
+      {
+        plan: 'wing_mach1',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 1998,
+        ...f(1998),
+        trial_days: 0,
+      },
+      {
+        plan: 'wing_mach1',
+        interval: 'year',
+        currency: 'usd',
+        unit_amount: 21978,
+        ...f(21978),
+        trial_days: 0,
+      },
+      {
+        plan: 'squadron4_mach1',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 3299,
+        ...f(3299),
+        seat_capacity: 3,
+        included_mach_tier: 'mach1',
+        trial_days: 0,
+      },
+      {
+        plan: 'squadron4_mach2',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 4299,
+        ...f(4299),
+        seat_capacity: 3,
+        included_mach_tier: 'mach2',
+        trial_days: 0,
+      },
+      {
+        plan: 'squadron8_mach2',
+        interval: 'month',
+        currency: 'usd',
+        unit_amount: 7299,
+        ...f(7299),
+        seat_capacity: 7,
+        included_mach_tier: 'mach2',
+        trial_days: 0,
+      },
+    ],
+  };
+}
+
 function card(name: string): HTMLElement {
   const heading = screen.getByRole('heading', { name });
   const item = heading.closest('li');
@@ -32,7 +122,7 @@ function card(name: string): HTMLElement {
   return item;
 }
 
-describe('PlanPicker (#2033 PR-4)', () => {
+describe('PlanPicker', () => {
   let startCheckout: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -49,7 +139,8 @@ describe('PlanPicker (#2033 PR-4)', () => {
     render(<PlanPicker plans={catalog(false)} />);
     const group = screen.getByRole('group', { name: 'Billing period' });
     expect(within(group).getByRole('radio', { name: 'Monthly' })).toBeChecked();
-    expect(within(group).getByRole('radio', { name: 'Yearly (1 month free)' })).not.toBeChecked();
+    expect(within(group).getByRole('radio', { name: /Yearly/ })).not.toBeChecked();
+    expect(within(group).getByText('1 month free')).toBeInTheDocument();
   });
 
   it('drops the "1 month free" claim when the catalog does not bear it out', () => {
@@ -57,23 +148,27 @@ describe('PlanPicker (#2033 PR-4)', () => {
     plans.plans[1] = { ...plans.plans[1], unit_amount: 9999 };
     render(<PlanPicker plans={plans} />);
     expect(screen.getByRole('radio', { name: 'Yearly' })).toBeInTheDocument();
+    expect(screen.queryByText('1 month free')).not.toBeInTheDocument();
   });
 
-  it('shows both plans with their value lines and regular prices', async () => {
+  it('shows plans with their value lines and regular prices across audience tabs', async () => {
+    const user = userEvent.setup();
     render(<PlanPicker plans={catalog(false)} />);
     expect(
       within(card('Supersonic')).getByText('All Supersonic features for your account.')
     ).toBeInTheDocument();
     expect(
-      within(card('Wing')).getByText('Supersonic for you and one friend you choose.')
-    ).toBeInTheDocument();
-    expect(
       within(card('Supersonic')).getByText(`${formatPrice(899, 'usd')}/month`)
     ).toBeInTheDocument();
-    expect(screen.queryByText('Founders rate')).not.toBeInTheDocument();
+    expect(screen.queryByText('Founders 50% off')).not.toBeInTheDocument();
     expect(screen.queryByText(/Founders rate: 50% off/)).not.toBeInTheDocument();
 
-    await userEvent.setup().click(screen.getByRole('radio', { name: 'Yearly (1 month free)' }));
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
+    expect(
+      within(card('Wing')).getByText('Supersonic for you and one friend you choose.')
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: /Yearly/ }));
     expect(within(card('Wing')).getByText(`${formatPrice(16489, 'usd')}/year`)).toBeInTheDocument();
   });
 
@@ -86,7 +181,7 @@ describe('PlanPicker (#2033 PR-4)', () => {
       'subscription-sr-only'
     );
     expect(within(supersonic).getByText(`${formatPrice(449, 'usd')}/month`)).toBeInTheDocument();
-    expect(within(supersonic).getByText('Founders rate')).toBeInTheDocument();
+    expect(within(supersonic).getByText('Founders 50% off')).toBeInTheDocument();
     expect(
       within(supersonic).getByText('50% off while you stay subscribed. Canceling ends it.')
     ).toBeInTheDocument();
@@ -111,6 +206,7 @@ describe('PlanPicker (#2033 PR-4)', () => {
   });
 
   it('offers an eligible account a 30-day Supersonic trial with card collection and conversion terms', async () => {
+    const user = userEvent.setup();
     render(<PlanPicker plans={catalog(false)} trialAvailable codeExpiry="2027-03-15T12:00:00Z" />);
     expect(screen.getByText(/Supersonic comes with a 30-day free trial/)).toHaveTextContent(
       'Supersonic comes with a 30-day free trial. It starts billing when the trial ends unless you cancel before then. Any redeemed code credit reduces the first paid charge. Wing has no trial and starts billing today.'
@@ -120,13 +216,14 @@ describe('PlanPicker (#2033 PR-4)', () => {
       'A Supersonic trial starts today; paid billing begins when it ends unless you cancel. Wing starts billing today.'
     );
     expect(screen.queryByText(/Subscribing starts billing today/)).not.toBeInTheDocument();
-    // Wing never carries the trial (D6): it keeps the paid label.
+
+    await user.click(screen.getByRole('button', { name: 'Start 30-day free trial of Supersonic' }));
+    expect(startCheckout).toHaveBeenCalledWith('supersonic', 'month');
+
+    // Wing never carries the trial: it keeps the paid label on the Group tab.
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
     expect(screen.queryByRole('button', { name: /free trial of Wing/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Start 30-day free trial of Supersonic' }));
-    expect(startCheckout).toHaveBeenCalledWith('supersonic', 'month');
   });
 
   it('notes a never-lapsing code without a date, and nothing without a code', () => {
@@ -141,7 +238,8 @@ describe('PlanPicker (#2033 PR-4)', () => {
   it('starts Checkout for the chosen plan and interval and returns focus to the trigger', async () => {
     render(<PlanPicker plans={catalog(false)} />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole('radio', { name: 'Yearly (1 month free)' }));
+    await user.click(screen.getByRole('radio', { name: /Yearly/ }));
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
     const trigger = screen.getByRole('button', { name: 'Subscribe to Wing' });
     await user.click(trigger);
     expect(startCheckout).toHaveBeenCalledWith('wing', 'year');
@@ -159,15 +257,15 @@ describe('PlanPicker (#2033 PR-4)', () => {
         };
       });
     });
-    render(<PlanPicker plans={catalog(false)} />);
+    render(<PlanPicker plans={fullCatalogFixture(false)} />);
     const user = userEvent.setup();
     const trigger = screen.getByRole('button', { name: 'Subscribe to Supersonic' });
     await user.click(trigger);
     expect(trigger).toHaveTextContent('Opening secure checkout…');
     expect(trigger).toHaveAttribute('aria-disabled', 'true');
-    const wing = screen.getByRole('button', { name: 'Subscribe to Wing' });
-    expect(wing).toHaveAttribute('aria-disabled', 'true');
-    await user.click(wing);
+    const hypersonic = screen.getByRole('button', { name: 'Subscribe to Hypersonic (Mach 1)' });
+    expect(hypersonic).toHaveAttribute('aria-disabled', 'true');
+    await user.click(hypersonic);
     expect(startCheckout).toHaveBeenCalledTimes(1);
     await act(async () => finish());
     expect(trigger).toHaveTextContent('Subscribe to Supersonic');
@@ -183,137 +281,170 @@ describe('PlanPicker (#2033 PR-4)', () => {
     expect(startCheckout).not.toHaveBeenCalled();
   });
 
-  it('renders Hypersonic and Wing + Mach bundle cards with tier selection and 0 trial days', async () => {
-    const fullCatalog: BillingPlans = {
-      ...catalog(true),
-      plans: [
-        ...catalog(true).plans,
-        {
-          plan: 'hypersonic_mach1',
-          interval: 'month',
-          currency: 'usd',
-          unit_amount: 1199,
-          founders_unit_amount: 599,
-          trial_days: 0,
-        },
-        {
-          plan: 'hypersonic_mach1',
-          interval: 'year',
-          currency: 'usd',
-          unit_amount: 13189,
-          founders_unit_amount: 6594,
-          trial_days: 0,
-        },
-        {
-          plan: 'hypersonic_mach2',
-          interval: 'month',
-          currency: 'usd',
-          unit_amount: 2199,
-          founders_unit_amount: 1099,
-          trial_days: 0,
-        },
-        {
-          plan: 'hypersonic_mach2',
-          interval: 'year',
-          currency: 'usd',
-          unit_amount: 24189,
-          founders_unit_amount: 12094,
-          trial_days: 0,
-        },
-        {
-          plan: 'wing_mach1',
-          interval: 'month',
-          currency: 'usd',
-          unit_amount: 1998,
-          founders_unit_amount: 999,
-          trial_days: 0,
-        },
-        {
-          plan: 'wing_mach1',
-          interval: 'year',
-          currency: 'usd',
-          unit_amount: 21978,
-          founders_unit_amount: 10989,
-          trial_days: 0,
-        },
-      ],
-    };
-
+  it('switches between Individual and Group audience tabs via click and keyboard', async () => {
     const user = userEvent.setup();
-    render(<PlanPicker plans={fullCatalog} trialAvailable />);
+    render(<PlanPicker plans={fullCatalogFixture(false)} />);
+
+    const tablist = screen.getByRole('tablist', { name: 'Plan audience' });
+    const individualTab = within(tablist).getByRole('tab', { name: 'Individual' });
+    const groupTab = within(tablist).getByRole('tab', { name: 'Group' });
+
+    expect(individualTab).toHaveAttribute('aria-selected', 'true');
+    expect(groupTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('tabpanel', { name: 'Individual' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Supersonic' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Hypersonic' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Wing' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Squadron' })).not.toBeInTheDocument();
+
+    // Click switches to Group tab
+    await user.click(groupTab);
+    expect(groupTab).toHaveAttribute('aria-selected', 'true');
+    expect(individualTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('tabpanel', { name: 'Group' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Wing' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Squadron' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Supersonic' })).not.toBeInTheDocument();
+
+    // Keyboard navigation: ArrowLeft -> Individual, ArrowRight -> Group, Home -> Individual, End -> Group
+    groupTab.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(individualTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: 'Supersonic' })).toBeInTheDocument();
+
+    await user.keyboard('{ArrowRight}');
+    expect(groupTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: 'Wing' })).toBeInTheDocument();
+
+    await user.keyboard('{Home}');
+    expect(individualTab).toHaveAttribute('aria-selected', 'true');
+
+    await user.keyboard('{End}');
+    expect(groupTab).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('shows dual-interval 2-line price stack with yearly savings companion line', async () => {
+    const user = userEvent.setup();
+    render(<PlanPicker plans={catalog(false)} />);
+    const supersonic = card('Supersonic');
+    expect(within(supersonic).getByText(`${formatPrice(899, 'usd')}/month`)).toBeInTheDocument();
+    expect(
+      within(supersonic).getByText(`Yearly: ${formatPrice(9889, 'usd')}/year · 1 month free`)
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: /Yearly/ }));
+    expect(within(supersonic).getByText(`${formatPrice(9889, 'usd')}/year`)).toBeInTheDocument();
+    expect(
+      within(supersonic).getByText(`Monthly: ${formatPrice(899, 'usd')}/month`)
+    ).toBeInTheDocument();
+  });
+
+  it('renders Hypersonic inline boost pills with tier selection and 0 trial days', async () => {
+    const user = userEvent.setup();
+    render(<PlanPicker plans={fullCatalogFixture(true)} trialAvailable />);
 
     const hypersonic = card('Hypersonic');
+    const boostGroup = within(hypersonic).getByRole('group', { name: 'Server boost tier' });
+    const mach1Pill = within(boostGroup).getByRole('button', { name: 'Mach 1' });
+    const mach2Pill = within(boostGroup).getByRole('button', { name: 'Mach 2' });
+    expect(mach1Pill).toHaveAttribute('aria-pressed', 'true');
+    expect(mach2Pill).toHaveAttribute('aria-pressed', 'false');
+
     expect(within(hypersonic).getByText(`${formatPrice(599, 'usd')}/month`)).toBeInTheDocument();
     expect(
       within(hypersonic).getByRole('button', { name: 'Subscribe to Hypersonic (Mach 1)' })
     ).toBeInTheDocument();
 
-    const tierSelect = within(hypersonic).getByLabelText('Hypersonic server boost tier');
-    await user.selectOptions(tierSelect, 'mach2');
+    await user.click(mach2Pill);
+    expect(mach2Pill).toHaveAttribute('aria-pressed', 'true');
+    expect(mach1Pill).toHaveAttribute('aria-pressed', 'false');
     expect(within(hypersonic).getByText(`${formatPrice(1099, 'usd')}/month`)).toBeInTheDocument();
     await user.click(
       within(hypersonic).getByRole('button', { name: 'Subscribe to Hypersonic (Mach 2)' })
     );
     expect(startCheckout).toHaveBeenCalledWith('hypersonic_mach2', 'month');
-
-    const wingMach = card('Wing + Mach');
-    expect(
-      within(wingMach).getByRole('button', { name: 'Subscribe to Wing + Mach 1' })
-    ).toBeInTheDocument();
   });
 
-  it('renders Squadron card with size and Mach tier selectors defaulting to Mach 2', async () => {
+  it('renders unified Wing card switching from None to Mach 1 and calling startCheckout', async () => {
     const user = userEvent.setup();
-    const startCheckout = vi.fn().mockResolvedValue('success');
-    useBillingStore.setState({ startCheckout });
+    render(<PlanPicker plans={fullCatalogFixture(false)} />);
 
-    const baseCatalog = catalog(false);
-    render(
-      <PlanPicker
-        plans={{
-          ...baseCatalog,
-          plans: [
-            ...baseCatalog.plans,
-            {
-              plan: 'squadron4_mach1',
-              interval: 'month',
-              currency: 'usd',
-              unit_amount: 3299,
-              seat_capacity: 3,
-              included_mach_tier: 'mach1',
-              trial_days: 0,
-            },
-            {
-              plan: 'squadron4_mach2',
-              interval: 'month',
-              currency: 'usd',
-              unit_amount: 4299,
-              seat_capacity: 3,
-              included_mach_tier: 'mach2',
-              trial_days: 0,
-            },
-            {
-              plan: 'squadron8_mach2',
-              interval: 'month',
-              currency: 'usd',
-              unit_amount: 7299,
-              seat_capacity: 7,
-              included_mach_tier: 'mach2',
-              trial_days: 0,
-            },
-          ],
-        }}
-      />
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
+    const wing = card('Wing');
+    const boostGroup = within(wing).getByRole('group', { name: 'Server boost tier' });
+    const nonePill = within(boostGroup).getByRole('button', { name: 'None' });
+    const mach1Pill = within(boostGroup).getByRole('button', { name: 'Mach 1' });
+
+    expect(nonePill).toHaveAttribute('aria-pressed', 'true');
+    expect(mach1Pill).toHaveAttribute('aria-pressed', 'false');
+    expect(within(wing).getByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
+    expect(within(wing).getByText('Optional Mach server boost anytime')).toBeInTheDocument();
+
+    await user.click(mach1Pill);
+    expect(mach1Pill).toHaveAttribute('aria-pressed', 'true');
+    expect(nonePill).toHaveAttribute('aria-pressed', 'false');
+    expect(within(wing).getByText(MACH_BOOST_BULLET.mach1)).toBeInTheDocument();
+
+    await user.click(within(wing).getByRole('button', { name: 'Subscribe to Wing + Mach 1' }));
+    expect(startCheckout).toHaveBeenCalledWith('wing_mach1', 'month');
+  });
+
+  it('renders Squadron card with inline size and Mach tier pills defaulting to Mach 2', async () => {
+    const user = userEvent.setup();
+    render(<PlanPicker plans={fullCatalogFixture(false)} />);
+
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
+    const squadron = card('Squadron');
+    const sizeGroup = within(squadron).getByRole('group', { name: 'Squadron size' });
+    const boostGroup = within(squadron).getByRole('group', { name: 'Server boost tier' });
+
+    expect(within(sizeGroup).getByRole('button', { name: '4 seats' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(within(boostGroup).getByRole('button', { name: 'Mach 2' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
     );
 
-    const squadron = card('Squadron');
-    expect(within(squadron).getByLabelText('Squadron size')).toHaveValue('squadron4');
-    expect(within(squadron).getByLabelText('Squadron server boost tier')).toHaveValue('mach2');
-
-    await user.selectOptions(within(squadron).getByLabelText('Squadron size'), 'squadron8');
+    await user.click(within(sizeGroup).getByRole('button', { name: '8 seats' }));
     await user.click(
       within(squadron).getByRole('button', { name: 'Subscribe to Squadron-8 (Mach 2)' })
     );
     expect(startCheckout).toHaveBeenCalledWith('squadron8_mach2', 'month');
+  });
+
+  it('renders verified perk bullets on Supersonic, Hypersonic, Wing, and Squadron cards', async () => {
+    const user = userEvent.setup();
+    render(<PlanPicker plans={fullCatalogFixture(false)} />);
+
+    const supersonic = card('Supersonic');
+    for (const perk of SUPERSONIC_PERKS) {
+      expect(within(supersonic).getByText(perk)).toBeInTheDocument();
+    }
+
+    const hypersonic = card('Hypersonic');
+    expect(
+      within(hypersonic).getByText('Everything in Supersonic for your account')
+    ).toBeInTheDocument();
+    expect(within(hypersonic).getByText(MACH_BOOST_BULLET.mach1)).toBeInTheDocument();
+    expect(within(hypersonic).getByText('Moveable server boost slot')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Group' }));
+    const wing = card('Wing');
+    expect(within(wing).getByText('Supersonic for you + 1 friend (2 seats)')).toBeInTheDocument();
+    expect(
+      within(wing).getByText('1 GiB uploads, Studio audio & native video for both')
+    ).toBeInTheDocument();
+    expect(within(wing).getByText('Optional Mach server boost anytime')).toBeInTheDocument();
+
+    const squadron = card('Squadron');
+    expect(
+      within(squadron).getByText('Supersonic for you and up to 3 members')
+    ).toBeInTheDocument();
+    expect(within(squadron).getByText(MACH_BOOST_BULLET.mach2)).toBeInTheDocument();
+    expect(
+      within(squadron).getByText('Centralized seat roster & moveable boost slot')
+    ).toBeInTheDocument();
   });
 });

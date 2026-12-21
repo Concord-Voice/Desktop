@@ -61,12 +61,12 @@ describe('AttachmentNotice', () => {
     expect(region).toBeEmptyDOMElement();
   });
 
-  it('names both the free limit and the correct premium uplift for a free user', () => {
+  it('names both the free limit and the correct Supersonic uplift for a free user', () => {
     render(<AttachmentNotice rejections={[rejection()]} tier="free" onDismiss={vi.fn()} />);
     expect(screen.getByText(/over the 32 MB free limit/)).toBeInTheDocument();
     // Regression: this read "512 MB" before #2157 corrected the constant.
-    expect(screen.getByText(/Premium raises it to 1024 MB/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic raises it to 1024 MB/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Supersonic/ })).toBeInTheDocument();
   });
 
   it('attributes a Mach 1 server lift without calling it a free limit and keeps the upsell', () => {
@@ -88,11 +88,11 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(screen.getByText(/over this server's 256 MB limit/)).toBeInTheDocument();
-    expect(screen.getByText(/Premium raises it to 1024 MB/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Premium/ })).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic raises it to 1024 MB/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Supersonic/ })).toBeInTheDocument();
   });
 
-  it('omits the Premium upsell when a Mach 3 or self-hosted server already grants 1024 MB', () => {
+  it('omits the Supersonic upsell when a Mach 3 or self-hosted server already grants 1024 MB', () => {
     render(
       <AttachmentNotice
         rejections={[
@@ -107,8 +107,8 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(screen.getByText(/over this server's 1024 MB limit/)).toBeInTheDocument();
-    expect(screen.queryByText(/Premium raises it/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Supersonic raises it/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('shows no upsell to a premium user over their own limit', () => {
@@ -126,7 +126,7 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(screen.getByText(/over your 1024 MB limit/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   // R4: a lock next to "your plan allows 256 MB" tells the user to buy
@@ -151,9 +151,9 @@ describe('AttachmentNotice', () => {
     expect(screen.queryByText(/coming/)).toBeNull();
     expect(container.querySelector('.lucide-clock')).not.toBeNull();
     expect(container.querySelector('.lucide-triangle-alert')).toBeNull();
-    // PremiumChip owns the lock glyph app-wide; a capability gap must not wear it.
+    // PremiumChip owns the emblem app-wide; a capability gap must not wear it.
     expect(container.querySelector('.premium-chip__glyph')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('summarises a partial batch and counts the extra rejections', () => {
@@ -200,7 +200,7 @@ describe('AttachmentNotice', () => {
     );
     expect(screen.getByText(/e\.png is empty\./)).toBeInTheDocument();
     // An empty file is not a limit problem, so no upgrade affordance.
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('renders the too-many branch', () => {
@@ -213,7 +213,7 @@ describe('AttachmentNotice', () => {
     );
     // Renders the mocked constant, not a literal — see MOCK_MAX_ATTACHMENTS.
     expect(screen.getByText(/Maximum 7 attachments per message\./)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   // Review row 6: the count was hardcoded while MAX_ATTACHMENTS enforced it.

@@ -329,7 +329,7 @@ function buildPickerResolutionOptions(args: {
   return [
     {
       value: 'source',
-      label: sourceIsClamped ? 'Source Native \u{1F512} Premium' : 'Source Native',
+      label: sourceIsClamped ? 'Source Native · Supersonic' : 'Source Native',
       disabled: sourceIsClamped,
     },
     ...(offer4K ? [{ value: '4K', label: '4K' }] : []),
@@ -689,7 +689,7 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   const fpsOptions = useMemo(() => {
     const base = SCREEN_FPS_OPTIONS.map((n) => ({
       value: String(n),
-      label: n > fpsCeiling ? `${n} FPS \u{1F512} Premium` : `${n} FPS`,
+      label: n > fpsCeiling ? `${n} FPS · Supersonic` : `${n} FPS`,
     }));
     if (effectiveFrameRate > 0 && !base.some((o) => o.value === String(effectiveFrameRate))) {
       base.push({ value: String(effectiveFrameRate), label: `${effectiveFrameRate} FPS` });

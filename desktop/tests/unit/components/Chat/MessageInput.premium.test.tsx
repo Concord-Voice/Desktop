@@ -109,14 +109,14 @@ describe('MessageInput — L7 message-length (informational)', () => {
     expect(onSendMessage).toHaveBeenCalled();
   });
 
-  it('shows the ".md attachment · 2× with Premium" hint at the limit', () => {
+  it('shows the ".md attachment · 2× with Supersonic" hint at the limit', () => {
     render(<MessageInput onSendMessage={onSendMessage} maxLength={10} />);
     const textarea = screen.getByRole('textbox');
     fireEvent.change(textarea, { target: { value: 'a'.repeat(10) } });
     const hint = document.querySelector('.counter-overflow-hint') as HTMLElement;
     expect(hint).toBeInTheDocument();
     expect(hint.textContent).toContain('.md attachment');
-    expect(hint.textContent).toContain('2× with Premium');
+    expect(hint.textContent).toContain('2× with Supersonic');
   });
 
   it('a11y U1: the live region announces only at thresholds, not below 75%', () => {
@@ -163,7 +163,7 @@ describe('MessageInput — L7 message-length (informational)', () => {
     const textarea = screen.getByRole('textbox');
     fireEvent.change(textarea, { target: { value: 'a'.repeat(10240) } });
     expect(screen.getByText(/10240\/10240/)).toHaveTextContent('.md attachment');
-    expect(screen.queryByText(/with Premium/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/with Supersonic/)).not.toBeInTheDocument();
   });
 });
 
@@ -200,7 +200,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
     expect(notice.textContent).toContain('huge.png is');
     expect(notice.textContent).toContain('over the 32 MB free limit');
-    expect(notice.textContent).toContain('Premium raises it to 1024 MB');
+    expect(notice.textContent).toContain('Supersonic raises it to 1024 MB');
   });
 
   // The file no longer "flows through" a permissive banner — enforcement and
@@ -263,8 +263,8 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
     expect(notice.textContent).toContain('over your 1024 MB limit');
-    expect(notice.textContent).not.toContain('Premium raises it to');
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(notice.textContent).not.toContain('Supersonic raises it to');
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('explains the server-version gap without an upsell', async () => {
@@ -281,7 +281,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
     expect(notice.textContent).toContain('Your plan allows 1024 MB');
     expect(notice.textContent).toContain('this server accepts files up to 128 MB');
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('clears the notice after the offending file is removed', async () => {

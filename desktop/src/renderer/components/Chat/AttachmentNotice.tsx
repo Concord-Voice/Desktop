@@ -140,7 +140,7 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
     return {
       text:
         `${r.fileName} is ${size} — over this server's ${formatLimitBytes(r.limit.limitBytes)} limit. ` +
-        `Premium raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
+        `Supersonic raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
       severity: 'error',
     };
   }
@@ -148,7 +148,7 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
   return {
     text:
       `${r.fileName} is ${size} — over the ${formatLimitBytes(r.limit.limitBytes)} free limit. ` +
-      `Premium raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
+      `Supersonic raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
     severity: 'error',
   };
 }
