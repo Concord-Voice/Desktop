@@ -86,8 +86,10 @@ edit '.packages["node_modules/@s/p"] = {version: "2.0.0", resolved: "https://reg
 expect 0 "a scoped tarball passes" "$lock"
 edit '.packages["node_modules/@s/p"] = {version: "2.0.0", resolved: "https://registry.npmjs.org/@s/q/-/q-2.0.0.tgz"}'
 expect 1 "a scoped entry with another tarball fails" "$lock" "node_modules/@s/p resolves to a tarball that is not @s/p@2.0.0"
-edit '.packages["node_modules/glob-modern"] = {name: "glob", version: "14.0.6", resolved: "https://registry.npmjs.org/glob/-/glob-14.0.6.tgz"}'
-expect 0 "a v3 alias resolves to the tarball its name field names" "$lock"
+edit '.packages[""].dependencies["glob-modern"] = "npm:glob@^14.0.6" | .packages["node_modules/glob-modern"] = {name: "glob", version: "14.0.6", resolved: "https://registry.npmjs.org/glob/-/glob-14.0.6.tgz"}'
+expect 0 "a declared v3 alias resolves to the tarball its name field names" "$lock"
+edit '.packages["node_modules/left-pad"] = {name: "evil-pkg", version: "1.3.0", resolved: "https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.3.0.tgz"}'
+expect 1 "a v3 name no request map declares fails" "$lock" "node_modules/left-pad names package evil-pkg, but no request map aliases left-pad to it"
 edit '.packages["node_modules/unc"] = {resolved: "\\\\evil.example\\share", link: true}'
 expect 1 "UNC link fails" "$lock" "node_modules/unc"
 edit '.packages["node_modules/abs"] = {resolved: "/mnt/share/abs", link: true}'
