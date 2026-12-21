@@ -53,7 +53,9 @@ describe('FeatureGrid (#1304)', () => {
     render(<FeatureGrid />);
     const animatedRow = screen.getByText(/Animated GIF avatar/i).closest('li');
     expect(animatedRow).toHaveClass('is-granted');
-    const uploadsRow = screen.getByText('1 GB file uploads (up from 32 MB), everywhere').closest('li');
+    const uploadsRow = screen
+      .getByText('1 GB file uploads (up from 32 MB), everywhere')
+      .closest('li');
     expect(uploadsRow).toHaveClass('is-locked');
   });
 

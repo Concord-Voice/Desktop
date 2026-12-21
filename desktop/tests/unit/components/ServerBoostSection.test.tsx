@@ -872,9 +872,7 @@ describe('ServerBoostSection', () => {
         subscription: null,
       });
 
-      render(
-        <ServerBoostSection server={{ ...baseServer, server_tier: tier }} isOwner={true} />
-      );
+      render(<ServerBoostSection server={{ ...baseServer, server_tier: tier }} isOwner={true} />);
 
       const currentTierLabel = await screen.findByText(`Current Tier: ${label}`);
       const infoContainer = currentTierLabel.parentElement;
