@@ -1620,16 +1620,47 @@ describe('MFATierSelector', () => {
       ).toBeInTheDocument();
     });
 
-    it('distinguishes an old SMS marker from a verified phone on the same capable server', () => {
-      const props = { ...defaultProps, activeMethods: ['totp', 'sms'], phoneMfaSetup: phone };
-      const { rerender } = render(<MFATierSelector {...props} />);
+    it.each([undefined, false])(
+      'distinguishes a legacy SMS marker from an enrolled phone with pairing flag %s',
+      (emailPhoneHardened) => {
+        const props = {
+          ...defaultProps,
+          activeMethods: ['totp', 'sms'],
+          phoneMfaSetup: phone,
+          emailPhoneHardened,
+        };
+        const { rerender } = render(<MFATierSelector {...props} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={null} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
+        expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
+        expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled />);
+        expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      }
+    );
+
+    it('keeps targeted email removal separate from legacy SMS cleanup', () => {
+      const props = {
+        ...defaultProps,
+        phoneMfaSetup: phone,
+        phoneEnrolled: false,
+        emailPhoneHardened: false,
+      };
+      const { rerender } = render(
+        <MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} />
+      );
+      expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
-      expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
-      expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled />);
-      expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Disable email and phone' })).toBeNull();
+      rerender(<MFATierSelector {...props} activeMethods={['totp', 'sms']} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable SMS' }));
+      expect(screen.getByRole('dialog', { name: 'Disable SMS verification' })).toBeInTheDocument();
+      expect(
+        screen.getByText('This removes SMS verification from your account.')
+      ).toBeInTheDocument();
     });
 
     it('uses email-only removal copy when modern controls exist without an active phone', () => {

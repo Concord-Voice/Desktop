@@ -33,7 +33,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Added
 
-- **MFA:** On supported servers, manage email and phone separately in Security settings. Hardened Mode pairs them into one email-first choice alongside your other sign-in methods. Sign-in remembers your last successful choice.
+- **MFA:** After setting up an authenticator app or security key, you can manage email and phone verification separately in Security settings on supported servers. Hardened Mode pairs them into one email-first choice alongside your other sign-in methods. Sign-in remembers your last successful choice.
 
 ### Changed
 

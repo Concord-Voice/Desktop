@@ -1053,9 +1053,10 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 
             {tier.level === 'last-resort' && independent && renderEmailSettings(isLocked)}
 
-            {/* Servers without targeted removal still require a combined confirmation. */}
+            {/* On newer servers only a confirmed legacy SMS-only entry needs this action.
+                Email and enrolled phones have their own removal controls. */}
             {tier.level === 'last-resort' &&
-              (!independent || (!hasEmail && !phoneMfaSetup)) &&
+              (!independent || (disableTarget === 'sms' && !emailPhoneHardened)) &&
               isActive &&
               onDisableEmailSms &&
               canDisableEmailSms && (
