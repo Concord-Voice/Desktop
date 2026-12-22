@@ -469,6 +469,11 @@ vi.mock('../../../src/main/updateSafety', () => ({
   finalizeUpdate: vi.fn(() => Promise.resolve()),
   finalizeRollback: vi.fn(() => Promise.resolve()),
   runDeferredCleanup: vi.fn(() => Promise.resolve()),
+  beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
+  scheduleUpdateStabilityConfirmation: vi.fn(),
+  recordEarlyCrash: vi.fn(),
+  markStabilityGracefulQuit: vi.fn(),
+  isVersionLocallyBlocked: vi.fn(() => false),
 }));
 
 vi.mock('../../../src/main/userDataMigration', () => ({

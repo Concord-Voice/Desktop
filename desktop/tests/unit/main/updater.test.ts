@@ -9,7 +9,9 @@ const mockAutoUpdater = vi.hoisted(() => ({
   logger: null as unknown,
   autoDownload: true,
   autoInstallOnAppQuit: true,
+  allowDowngrade: true,
   allowPrerelease: false,
+  isUserWithinRollout: undefined as unknown,
   on: vi.fn(),
   setFeedURL: vi.fn(),
   checkForUpdates: vi.fn().mockResolvedValue(undefined),
@@ -29,6 +31,8 @@ const mockLogger = vi.hoisted(() => ({
 const mockVerifyLinuxArtifact = vi.hoisted(() => vi.fn());
 const mockDiscardPreparedUpdate = vi.hoisted(() => vi.fn());
 const mockPrepareForUpdate = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+const mockIsVersionLocallyBlocked = vi.hoisted(() => vi.fn().mockReturnValue(false));
+const mockNetFetch = vi.hoisted(() => vi.fn());
 const PUBLIC_RECOVERY_FEED_URL =
   'https://github.com/Concord-Voice/Desktop/releases/latest/download';
 
@@ -43,7 +47,7 @@ vi.mock('electron', () => ({
     isPackaged: true,
   },
   BrowserWindow: vi.fn(),
-  net: { fetch: vi.fn() },
+  net: { fetch: mockNetFetch },
 }));
 
 vi.mock('../../../src/main/verifyLinuxSignature', () => ({
@@ -57,12 +61,14 @@ vi.mock('node:fs', () => ({
     }),
     writeFileSync: vi.fn(),
     renameSync: vi.fn(),
+    mkdirSync: vi.fn(),
   },
   readFileSync: vi.fn().mockImplementation(() => {
     throw new Error('ENOENT');
   }),
   writeFileSync: vi.fn(),
   renameSync: vi.fn(),
+  mkdirSync: vi.fn(),
 }));
 
 vi.mock('../../../src/main/updateLogger', () => ({
@@ -72,6 +78,7 @@ vi.mock('../../../src/main/updateLogger', () => ({
 vi.mock('../../../src/main/updateSafety', () => ({
   prepareForUpdate: mockPrepareForUpdate,
   discardPreparedUpdate: mockDiscardPreparedUpdate,
+  isVersionLocallyBlocked: mockIsVersionLocallyBlocked,
 }));
 
 vi.mock('../../../src/main/splashWindow', () => ({
@@ -87,6 +94,10 @@ vi.mock('../../../src/main/splashWindow', () => ({
 describe('updater', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsVersionLocallyBlocked.mockReset().mockReturnValue(false);
+    mockNetFetch.mockReset();
+    mockAutoUpdater.allowDowngrade = true;
+    mockAutoUpdater.isUserWithinRollout = undefined;
   });
 
   afterEach(() => {
@@ -918,6 +929,348 @@ describe('updater', () => {
       expect(() =>
         getEventHandler('update-available')({ version: '2.0.0', releaseNotes: '', releaseDate: '' })
       ).not.toThrow();
+    });
+  });
+
+  describe('staged rollout & crash-loop defenses (#45)', () => {
+    const mockSend = vi.fn();
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: { send: mockSend },
+    } as unknown as import('electron').BrowserWindow;
+
+    function mockPolicyResponse(status: number, body?: unknown) {
+      const buf = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body), 'utf-8');
+      mockNetFetch.mockResolvedValue({
+        status,
+        ok: status >= 200 && status < 300,
+        headers: new Headers(),
+        arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      } as unknown as Response);
+    }
+
+    async function findDeterministicSalt(
+      version: string,
+      predicate: (bucket: number) => boolean
+    ): Promise<string> {
+      const { createHash } = await import('node:crypto');
+      const { computeCohortBucket } = await import('../../../src/main/stagedRollout');
+      for (let i = 0; i < 10_000; i += 1) {
+        const salt = createHash('sha256').update(`updater-rollout-salt-${i}`).digest('hex');
+        if (predicate(computeCohortBucket(salt, version))) return salt;
+      }
+      throw new Error(`No salt found for v${version}`);
+    }
+
+    beforeEach(() => {
+      mockSend.mockReset();
+      mockPrepareForUpdate.mockReset().mockResolvedValue(true);
+      mockDiscardPreparedUpdate.mockReset();
+      mockIsVersionLocallyBlocked.mockReset().mockReturnValue(false);
+    });
+
+    afterEach(async () => {
+      const fs = await import('node:fs');
+      vi.mocked(fs.default.readFileSync)
+        .mockReset()
+        .mockImplementation(() => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+    });
+
+    it('sets autoUpdater.allowDowngrade = false after initAutoUpdater', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      expect(mockAutoUpdater.allowDowngrade).toBe(false);
+    });
+
+    it('registers autoUpdater.isUserWithinRollout and delegates to stagedRollout (halted, out-of-cohort, admitted)', async () => {
+      const fs = await import('node:fs');
+      const inCohortSalt = await findDeterministicSalt('2.0.0', (b) => b < 25);
+      const outOfCohortSalt = await findDeterministicSalt('2.0.0', (b) => b >= 25);
+
+      let activeSalt = inCohortSalt;
+      vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+        if (String(filePath).endsWith('rollout-cohort.json')) {
+          return JSON.stringify({ salt: activeSalt });
+        }
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      expect(hook).toBeTypeOf('function');
+
+      // 1. Halted via rollout-policy.json → false
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      // 2. Out-of-cohort → false
+      const { _resetRolloutCohortForTesting } = await import('../../../src/main/stagedRollout');
+      _resetRolloutCohortForTesting();
+      activeSalt = outOfCohortSalt;
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 25,
+        halted: false,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      // 3. Admitted → true
+      _resetRolloutCohortForTesting();
+      activeSalt = inCohortSalt;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(true);
+    });
+
+    it('clears pending state and calls discardPreparedUpdate when isUserWithinRollout denies with halted for pendingUpdateVersion', async () => {
+      const { updater } = await loadModule();
+      const onTray = vi.fn();
+      updater.initAutoUpdater(() => mockWindow, undefined, onTray);
+
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+      expect(onTray).toHaveBeenLastCalledWith('ready');
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(onTray).toHaveBeenLastCalledWith('none');
+
+      // Pending update state was cleared, so safeQuitAndInstall sees no downloaded update.
+      await updater.safeQuitAndInstall();
+      expect(mockPrepareForUpdate).not.toHaveBeenCalled();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockSend).toHaveBeenCalledWith('update:error', {
+        message: 'No update downloaded.',
+      });
+    });
+
+    it('clears pending state and calls discardPreparedUpdate when isUserWithinRollout denies with local-blocklist for pendingUpdateVersion', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+
+      mockIsVersionLocallyBlocked.mockImplementation((v: string) => v === '2.0.0');
+      mockPolicyResponse(404);
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+
+      mockIsVersionLocallyBlocked.mockReturnValue(false);
+      await updater.safeQuitAndInstall();
+      expect(mockPrepareForUpdate).not.toHaveBeenCalled();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockSend).toHaveBeenCalledWith('update:error', {
+        message: 'No update downloaded.',
+      });
+    });
+
+    it('suppresses update-available and emits update:not-available when isVersionLocallyBlocked(info.version) is true', async () => {
+      const { updater, splash } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+      mockIsVersionLocallyBlocked.mockImplementation((v: string) => v === '2.0.0');
+
+      getEventHandler('update-available')({
+        version: '2.0.0',
+        releaseDate: '2026-12-20',
+        releaseNotes: '',
+      });
+
+      expect(splash.updateSplashStatus).toHaveBeenCalledWith('All systems go');
+      expect(mockSend).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+      expect(mockSend).not.toHaveBeenCalledWith('update:available', expect.anything());
+    });
+
+    it('suppresses update-available and emits update:not-available when info.stagingPercentage === 0', async () => {
+      const { updater, splash } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      getEventHandler('update-available')({
+        version: '2.0.0',
+        stagingPercentage: 0,
+        releaseDate: '2026-12-20',
+        releaseNotes: '',
+      });
+
+      expect(splash.updateSplashStatus).toHaveBeenCalledWith('All systems go');
+      expect(mockSend).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+      expect(mockSend).not.toHaveBeenCalledWith('update:available', expect.anything());
+    });
+
+    it('safeQuitAndInstall refuses a locally blocked targetVersion before prepareForUpdate or quitAndInstall', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+      mockIsVersionLocallyBlocked.mockImplementation((v: string) => v === '2.0.0');
+
+      await updater.safeQuitAndInstall();
+
+      expect(mockPrepareForUpdate).not.toHaveBeenCalled();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({
+          message: expect.stringMatching(/previously crashed on startup.*blocked/i),
+        })
+      );
+    });
+
+    it('admits update-available when manifest stagingPercentage === 0 but rollout-policy.json admits the cohort', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: false,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0', stagingPercentage: 0 })).resolves.toBe(true);
+
+      getEventHandler('update-available')({
+        version: '2.0.0',
+        stagingPercentage: 0,
+        releaseDate: '2026-12-20',
+        releaseNotes: '',
+      });
+
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:available',
+        expect.objectContaining({ version: '2.0.0' })
+      );
+    });
+
+    it('discards an in-flight download when update-downloaded fires after isUserWithinRollout recorded a halt', async () => {
+      const { updater } = await loadModule();
+      const onTray = vi.fn();
+      updater.initAutoUpdater(() => mockWindow, undefined, onTray);
+
+      let resolveDownload!: (files: string[]) => void;
+      mockAutoUpdater.downloadUpdate.mockImplementationOnce(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveDownload = resolve;
+          })
+      );
+      const dlPromise = updater.downloadUpdate();
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      // Download completes after halt was observed: update-downloaded must discard, not arm.
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(mockSend).not.toHaveBeenCalledWith('update:downloaded', expect.anything());
+      expect(onTray).toHaveBeenLastCalledWith('none');
+
+      resolveDownload(['/tmp/u.exe']);
+      await dlPromise;
+
+      await updater.safeQuitAndInstall();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it('refuses downloadUpdate after isUserWithinRollout denies admission with halted', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      await expect(updater.downloadUpdate()).rejects.toThrow(/no longer eligible/i);
+      expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+    });
+
+    it('aborts safeQuitAndInstall when a halt is observed while prepareForUpdate is awaiting', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+
+      let resolvePrepare!: (ok: boolean) => void;
+      mockPrepareForUpdate.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolvePrepare = resolve;
+          })
+      );
+
+      const installPromise = updater.safeQuitAndInstall();
+      await Promise.resolve();
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      resolvePrepare(true);
+      await installPromise;
+
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({
+          message: expect.stringMatching(/paused/i),
+        })
+      );
     });
   });
 });

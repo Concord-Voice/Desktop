@@ -172,5 +172,32 @@ describe('verifyManifest', () => {
       expect(result.ok).toBe(false);
       expect(result.errors.some((e) => /schema violation/.test(e))).toBe(true);
     });
+
+    it.each([0, 5, 100])('accepts a manifest with stagingPercentage: %i (#45)', (pct) => {
+      const contents = Buffer.from('bytes');
+      writeFileSync(path.join(dir, 'A.exe'), contents);
+      const manifest = `version: 0.1.21\nfiles:\n  - url: A.exe\n    sha512: ${sha512Base64(contents)}\n    size: ${contents.length}\nreleaseDate: '2026-04-15T00:00:00.000Z'\nstagingPercentage: ${pct}\n`;
+      const manifestPath = path.join(dir, 'latest.yml');
+      writeFileSync(manifestPath, manifest);
+
+      const result = verifyManifest(manifestPath);
+      expect(result.ok).toBe(true);
+      expect(result.errors).toEqual([]);
+    });
+
+    it.each(['-1', '101', '12.5', "'50'"])(
+      'rejects a manifest with invalid stagingPercentage: %s (#45)',
+      (rawPct) => {
+        const contents = Buffer.from('bytes');
+        writeFileSync(path.join(dir, 'A.exe'), contents);
+        const manifest = `version: 0.1.21\nfiles:\n  - url: A.exe\n    sha512: ${sha512Base64(contents)}\n    size: ${contents.length}\nreleaseDate: '2026-04-15T00:00:00.000Z'\nstagingPercentage: ${rawPct}\n`;
+        const manifestPath = path.join(dir, 'latest.yml');
+        writeFileSync(manifestPath, manifest);
+
+        const result = verifyManifest(manifestPath);
+        expect(result.ok).toBe(false);
+        expect(result.errors.some((e) => /schema violation/.test(e))).toBe(true);
+      }
+    );
   });
 });

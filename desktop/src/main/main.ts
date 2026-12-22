@@ -120,11 +120,15 @@ import {
 import { getBuildTag } from './buildInfo';
 import {
   checkUpdateSentinel,
-  finalizeUpdate,
   finalizeRollback,
   runDeferredCleanup,
+  beginUpdateStabilityWindow,
+  scheduleUpdateStabilityConfirmation,
+  recordEarlyCrash,
+  markStabilityGracefulQuit,
   type SentinelResult,
 } from './updateSafety';
+import { clearRemoteSpaLatch, recordRemoteSpaCrash, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
 import {
   resolveSpaSource,
   isUnexpectedBundled,
@@ -220,6 +224,7 @@ import {
 } from './ipcContract';
 import { registerIpcHandlers as registerPermissionHandlers } from './permissionManager';
 import {
+  consumeIntentionalRendererCrash,
   holderRef,
   initCaptureLease,
   isHolder,
@@ -1564,7 +1569,10 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
     }, 2000);
     // Self-heal the cold-start race: retry on a warm network and switch to
     // remote if it becomes reachable (#1742 follow-up launch-time retry).
-    scheduleSpaSourceRetry(contents);
+    // Skip retry timers while the local SPA crash-loop latch is active (#45).
+    if (decision.reason !== SPA_CRASH_LOOP_REASON) {
+      scheduleSpaSourceRetry(contents);
+    }
   }
 }
 
@@ -1744,6 +1752,38 @@ function wireConnectionView(contents: WebContents, service: ServiceRecord): void
       forgetErasureConfirmations();
     }
     console.error('[MAIN] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
+    handleRendererCrash(service, contents, details.reason);
+  });
+}
+
+function handleRendererCrash(service: ServiceRecord, contents: WebContents, reason: string): void {
+  const intentional = consumeIntentionalRendererCrash(contents);
+  if (intentional || reason === 'clean-exit') return;
+
+  recordEarlyCrash('renderer-gone', getUpdateLogger());
+
+  if (service.kind !== 'saas' || !app.isPackaged || getRemoteSpaUrl() === null) return;
+
+  const { tripped } = recordRemoteSpaCrash(app.getVersion());
+  if (!tripped) return;
+
+  if (contents.isDestroyed()) {
+    setRemoteSpaState(null);
+    return;
+  }
+  void loadBundledFallback(contents).then(() => {
+    setTimeout(() => {
+      if (contents.isDestroyed()) return;
+      const binding = bindingFor(contents);
+      const record = binding ? recordFor(binding.connectionId) : undefined;
+      const ref = record ? refOf(record) : null;
+      if (ref !== null) {
+        sendToConnection(ref, 'app:configFetchFailed', {
+          reason: SPA_FALLBACK_MESSAGE.rejected,
+          kind: 'rejected',
+        });
+      }
+    }, 2000);
   });
 }
 
@@ -1799,7 +1839,7 @@ const broadcastPushTarget = {
   webContents: { send: broadcastToPrimaries },
 };
 
-const createWindow = async (): Promise<void> => {
+const createWindow = async (): Promise<boolean> => {
   // Build the per-platform window config (#806). Pure factory so
   // each platform gets the correct titleBarStyle / titleBarOverlay shape:
   //   - darwin → hiddenInset (preserves traffic-light controls)
@@ -1927,12 +1967,12 @@ const createWindow = async (): Promise<void> => {
   if (!opened?.ok) {
     console.error('[MAIN] the saas connection could not be opened');
     revealLoadFailure(win, 'Could not load application — please reinstall');
-    return;
+    return false;
   }
   const contents = opened.record.webContents;
   // A quit during the saas load closed the window under it: there is nothing left to
   // restore views into, and its contents can no longer take DevTools.
-  if (shellWindow() === null || contents.isDestroyed()) return;
+  if (shellWindow() === null || contents.isDestroyed()) return false;
 
   // One view per other persisted connection, then the last-foreground one is shown.
   void restorePersistedConnections(
@@ -1951,10 +1991,12 @@ const createWindow = async (): Promise<void> => {
   if (readDeveloperModePref() && !contents.isDevToolsOpened()) {
     contents.openDevTools({ mode: 'detach' });
   }
+  return true;
 };
 
-// Track rollback result so we can notify the renderer after window creation
+// Track rollback / crash-loop result so we can notify the renderer after window creation
 let rollbackResult: SentinelResult | null = null;
+let rollbackIsCrashLoop = false;
 
 /** The service a connection belongs to, or undefined once either is gone. */
 function serviceOfConnection(ref: ConnectionRef): ServiceRecord | undefined {
@@ -1980,6 +2022,51 @@ function runCaptureLeaseCeremony(
     return Promise.resolve('stay');
   }
   return runCaptureCeremony(win, fromService, toService, signal);
+}
+
+function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger>): {
+  monitoringUpdateStability: boolean;
+  startupRollback: SentinelResult | null;
+  startupCrashLoop: boolean;
+} {
+  if (!updateLogger) {
+    return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
+  }
+  runDeferredCleanup(updateLogger).catch(() => {});
+
+  const sentinelResult = checkUpdateSentinel(updateLogger);
+  if (sentinelResult.type === 'rollback') {
+    updateLogger.warn(
+      `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
+    );
+    finalizeRollback(updateLogger, sentinelResult).catch((err) => {
+      updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: sentinelResult,
+      startupCrashLoop: false,
+    };
+  }
+
+  const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
+  if (stability.status === 'monitoring') {
+    updateLogger.info(
+      `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
+    );
+    return { monitoringUpdateStability: true, startupRollback: null, startupCrashLoop: false };
+  }
+  if (stability.status === 'crash-loop') {
+    finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
+      updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: stability.crashLoopResult,
+      startupCrashLoop: true,
+    };
+  }
+  return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
 }
 
 // App lifecycle handlers
@@ -2169,27 +2256,11 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
-  if (updateLogger) {
-    // Check for deferred cleanup from a previous incomplete finalization
-    runDeferredCleanup(updateLogger).catch(() => {});
-
-    const sentinelResult = checkUpdateSentinel(updateLogger);
-    if (sentinelResult.type === 'success') {
-      updateLogger.info(
-        `Update validated: v${sentinelResult.fromVersion} → v${sentinelResult.toVersion}`
-      );
-      finalizeUpdate(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Post-update cleanup failed: ${(err as Error).message}`);
-      });
-    } else if (sentinelResult.type === 'rollback') {
-      updateLogger.warn(
-        `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
-      );
-      finalizeRollback(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
-      });
-      rollbackResult = sentinelResult;
-    }
+  const { monitoringUpdateStability, startupRollback, startupCrashLoop } =
+    initStartupUpdateSafety(updateLogger);
+  if (startupRollback) {
+    rollbackResult = startupRollback;
+    rollbackIsCrashLoop = startupCrashLoop;
   }
 
   // Show branded splash while the main window loads (#387)
@@ -2198,15 +2269,20 @@ app.whenReady().then(async () => {
     const icon = nativeImage.createFromPath(iconPath);
     showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
 
-    // If a rollback was detected, show error state on the splash while main window loads
+    // If a rollback or crash-loop was detected, show error state on the splash while main window loads
     if (rollbackResult) {
       updateSplashError(
-        `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
+        rollbackIsCrashLoop
+          ? `v${rollbackResult.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+          : `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
       );
     }
   }
 
-  void createWindow().then(() => {
+  void createWindow().then((loaded) => {
+    if (loaded && monitoringUpdateStability && updateLogger) {
+      scheduleUpdateStabilityConfirmation(updateLogger);
+    }
     drainPendingDeepLinks();
     setTimeout(drainPendingDeepLinks, 1000);
 
@@ -2262,16 +2338,19 @@ app.whenReady().then(async () => {
     installUpdate: safeQuitAndInstall,
   });
 
-  // Notify renderer of rollback after window is created (#384)
+  // Notify renderer of rollback or crash-loop block after window is created (#384, #45)
   if (rollbackResult) {
     // Capture to local const so TypeScript narrows through the setTimeout closure.
     const rollback = rollbackResult;
+    const isCrashLoop = rollbackIsCrashLoop;
     // Delay slightly to ensure renderer IPC listeners are registered
     setTimeout(() => {
       broadcastToPrimaries('update:rollback', {
         fromVersion: rollback.fromVersion,
         toVersion: rollback.toVersion,
-        message: `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
+        message: isCrashLoop
+          ? `Concord Voice v${rollback.toVersion} crashed repeatedly after updating and has been blocked from reinstalling. Please wait for a newer fixed release or reinstall v${rollback.fromVersion} manually.`
+          : `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
       });
     }, 2000);
   }
@@ -2348,6 +2427,7 @@ app.on('window-all-closed', () => {
 // event, so release the close-to-tray veto at the update-specific hook too (#1897).
 electronAutoUpdater.on('before-quit-for-update', () => {
   isQuitting = true;
+  markStabilityGracefulQuit();
   destroyPipWindowsForQuit();
   // #87: abort an open capture-move dialog and disarm the handoff crash timer, so no
   // renderer is crashed during shutdown. Synchronous, like everything on this path.
@@ -2363,6 +2443,7 @@ app.on('before-quit', () => {
   // Release the [X] close intercept's veto so the window can actually close and
   // the quit can complete — without this, app.quit() deadlocks (#1383).
   isQuitting = true;
+  markStabilityGracefulQuit();
   destroyPipWindowsForQuit();
   // #87: same as the update hook above.
   shutdownCaptureLeaseForQuit();
@@ -2393,6 +2474,7 @@ app.on('will-quit', () => {
 // Registering this listener disables Node's default crash behavior, so we must exit explicitly.
 process.on('uncaughtException', (error) => {
   const ul = getUpdateLogger();
+  recordEarlyCrash('uncaught-exception', ul);
   ul?.error(`Uncaught exception: ${error.message}\n${error.stack ?? ''}`);
   ul?.flush();
   // THE LOAD-BEARING HOOK (#3195). app.exit() fires NEITHER 'before-quit' NOR
@@ -2611,6 +2693,7 @@ registerIpc(
     if (!saasContents || saasContents.isDestroyed() || !app.isPackaged) {
       return { mode: 'bundled', changed: false };
     }
+    clearRemoteSpaLatch();
     const before = getSpaHash();
     const decision = await resolveSpaSource();
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
