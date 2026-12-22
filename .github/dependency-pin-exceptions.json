@@ -166,7 +166,7 @@
       "ecosystem": "pip",
       "workspace": ".github",
       "package": "opentelemetry-*",
-      "pinned": "1.45.3 / 0.66b2",
+      "pinned": "1.45.3 / 0.66b3",
       "available": "1.46.1 / 0.67b1",
       "reason": "Semgrep 1.186.0 imports opentelemetry.sdk._logs.LoggingHandler, which opentelemetry-sdk 1.46 removed. The ignore uses versions, so it also stops a security update that needs 1.46 / 0.67b0 or later; the scheduled OSV scan still reports the advisory. Re-check when SEMGREP_VERSION moves.",
       "authority": ".github/dependabot.yml pip entry; .github/requirements-semgrep.txt",
