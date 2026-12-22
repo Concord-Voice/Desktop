@@ -177,18 +177,6 @@
       "kind": "held-back",
       "ecosystem": "pip",
       "workspace": ".github",
-      "package": "wcmatch",
-      "pinned": "13.0",
-      "available": "13.0.1",
-      "reason": "The lock recipe, pr-ci.yml and test_semgrep_dependency_compatibility.py all name this version, so a Dependabot bump of the lock alone fails. Bump all of them by hand. The ignore covers only version updates, so security updates still arrive, but they need the same manual bump.",
-      "authority": ".github/dependabot.yml pip entry; .github/requirements-semgrep.txt",
-      "recorded": "2026-12-22",
-      "review_by": "2027-03-22"
-    },
-    {
-      "kind": "held-back",
-      "ecosystem": "pip",
-      "workspace": ".github",
       "package": "mcp",
       "pinned": "1.30.0",
       "available": "2.3.0",

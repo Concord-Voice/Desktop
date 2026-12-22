@@ -252,10 +252,6 @@ updates:
       # This stops security updates past the caps too. The weekly OSV scan reports them.
       - dependency-name: "opentelemetry-*"
         versions: [">=0.67b0,<1", ">=1.46"]
-      # Pinned by hand in the lock recipe, pr-ci.yml and the compatibility test,
-      # so a bump of the lock alone always fails. Version updates only.
-      - dependency-name: "wcmatch"
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       python-tooling:
         update-types: ["minor", "patch"]
