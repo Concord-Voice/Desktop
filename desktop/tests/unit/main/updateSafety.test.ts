@@ -1254,14 +1254,21 @@ describe('updateSafety', () => {
       }
     });
 
-    it('confirmUpdateStability() trips crash-loop blocklist and preserves backup when earlyCrashes >= CRASH_LOOP_THRESHOLD', async () => {
+    it('confirmUpdateStability() trips crash-loop blocklist and preserves backup, pending cache, and newer sentinel when earlyCrashes >= CRASH_LOOP_THRESHOLD', async () => {
       mockGetVersion.mockReturnValue('2.0.0');
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpDir);
       const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
       const logDir = path.join(tmpDir, 'logs');
-      fs.mkdirSync(logDir, { recursive: true });
-      fs.writeFileSync(backupFile, 'appimage-backup');
+      const newerSentinel = path.join(userDataDir, 'update-sentinel.json');
 
       const mod = await loadModule();
+      const pendingDir = mod.resolvePendingUpdateCacheDir();
+      const newerInstaller = path.join(pendingDir, 'ConcordVoice-2.1.0.exe');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.mkdirSync(pendingDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(newerInstaller, 'newer-fixed-installer');
+
       const logger = createMockLogger();
       logger.getLogDir.mockReturnValue(logDir);
 
@@ -1276,16 +1283,32 @@ describe('updateSafety', () => {
 
         mod.recordEarlyCrash('renderer-gone', logger);
         mod.recordEarlyCrash('renderer-gone', logger);
+
+        // Newer fixed release prepared during the 60s window
+        fs.writeFileSync(
+          newerSentinel,
+          JSON.stringify({
+            fromVersion: '2.0.0',
+            toVersion: '2.1.0',
+            backupPath: '',
+            timestamp: Date.now(),
+            platform: 'win32',
+          })
+        );
+
         await mod.confirmUpdateStability(logger);
 
         expect(mod.isVersionLocallyBlocked('2.0.0')).toBe(true);
         expect(fs.existsSync(backupFile)).toBe(true);
+        expect(fs.existsSync(newerInstaller)).toBe(true);
+        expect(fs.existsSync(newerSentinel)).toBe(true);
         const stability = JSON.parse(
           fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
         );
         expect(stability.confirmed).toBe(false);
         expect(stability.pendingFinalization).toBeNull();
       } finally {
+        homedirSpy.mockRestore();
         mod._resetStabilityStateForTesting();
       }
     });

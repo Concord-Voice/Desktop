@@ -470,20 +470,28 @@ export async function finalizeUpdate(
  */
 export async function finalizeRollback(
   logger: UpdateLogger,
-  sentinel: SentinelResult
+  sentinel: SentinelResult,
+  options?: { purgePendingCache?: boolean; removeSentinel?: boolean }
 ): Promise<void> {
+  const purgePendingCache = options?.purgePendingCache ?? true;
+  const removeSentinel = options?.removeSentinel ?? true;
   logger.warn(
     `Update to v${sentinel.toVersion} failed, cleaning up (preserving logs for forensics)`
   );
 
-  // 1. Delete sentinel file
-  safeUnlink(sentinelPath());
+  // 1. Delete sentinel file (skipped when deferred past startup update checks)
+  if (removeSentinel) {
+    safeUnlink(sentinelPath());
+  }
 
-  // 2. Purge download cache (the downloaded update was bad)
-  const cacheOutcome = purgePendingUpdateCache(logger);
+  // 2. Purge download cache (the downloaded update was bad; skipped during deferred
+  //    stability check so a newer fixed update in pending/ is preserved)
+  const cacheOutcome = purgePendingCache ? purgePendingUpdateCache(logger) : 'skipped';
 
   // 3. Remove stale electron-updater metadata
-  purgeUpdaterMetadata(logger);
+  if (purgePendingCache) {
+    purgeUpdaterMetadata(logger);
+  }
 
   // Do NOT delete logs — they're the forensic trail
   // Do NOT delete backup — may still be needed for manual recovery
@@ -662,12 +670,16 @@ export async function confirmUpdateStability(logger: UpdateLogger): Promise<void
     } catch (err) {
       logger.warn(`Failed to persist crash-loop blocklist: ${(err as Error).message}`);
     }
-    await finalizeRollback(logger, {
-      type: 'rollback',
-      fromVersion: pending.fromVersion,
-      toVersion: pending.toVersion,
-      backupPath: pending.backupPath,
-    });
+    await finalizeRollback(
+      logger,
+      {
+        type: 'rollback',
+        fromVersion: pending.fromVersion,
+        toVersion: pending.toVersion,
+        backupPath: pending.backupPath,
+      },
+      { purgePendingCache: false, removeSentinel: false }
+    );
     return;
   }
   state.confirmed = true;
