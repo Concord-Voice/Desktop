@@ -1,6 +1,6 @@
 # Update Trust Model
 
-> **Status:** Living document. Last updated 2026-12-22 (#45; staged rollouts & crash-loop protection).
+> **Status:** Living document. Last updated 2026-12-22 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy).
 > **Audience:** Concord Voice contributors, security reviewers, and users who want to understand what they trust when accepting an auto-update.
 
 ## Release authority during extraction
