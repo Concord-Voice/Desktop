@@ -30,7 +30,7 @@ class NativeNightlyTest(unittest.TestCase):
                     if h['id'] == 'hook-revs-are-shas')
         self.assertEqual(hook['entry'], 'python3 scripts/check-hook-revisions.py .pre-commit-config.yaml')
         self.assertEqual(hook['language'], 'python')
-        self.assertIn('PyYAML==6.0.3', hook['additional_dependencies'])
+        self.assertIn('PyYAML==6.0.5', hook['additional_dependencies'])
         self.assertIs(hook['pass_filenames'], False)
         for path in ('.pre-commit-config.yaml', 'scripts/check-hook-revisions.py'):
             self.assertRegex(path, hook['files'])
