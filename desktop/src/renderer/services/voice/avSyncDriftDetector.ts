@@ -14,7 +14,7 @@
  * per kind k in {audio, video}. Neither offset is meaningful by itself -- it
  * carries the receiver/sender clock delta plus one-way delay plus per-stream
  * estimator noise -- but audio and video share one sender clock basis and one
- * BUNDLE'd transport path, so `skew = offset_audio - offset_video` cancels the
+ * network route (over separate recv transports), so `skew = offset_audio - offset_video` cancels the
  * shared clock delta and leaves only the divergence between the two streams'
  * capture-time estimators. A sustained slope in `skew` is therefore evidence
  * of a timestamping defect, not a network property.
@@ -197,21 +197,6 @@ interface Classification {
   readonly outboundCounts: ReadonlyMap<Kind, number>;
 }
 
-/** Groups one getStats()-shaped report's entries by kind and RTP stats type.
- *
- *  TWO ADMISSION TESTS, not merely `type === 'inbound-rtp'`.
- *  1. SR linkage. An inbound stream that carries no string `remoteId` has no Sender Report
- *     partner, so it can never contribute an offset and is not evidence of a second publisher.
- *  2. Not the probator. mediasoup-client creates a bandwidth `probator` consumer in EVERY
- *     call: an `inbound-rtp` of kind video with ssrc 1234 and `mid: 'probator'`. Up to
- *     mediasoup 3.32 test 1 excluded it, but since 3.34 the worker sends Sender Reports for it
- *     too, so it is linked to its own `remote-outbound-rtp` exactly like a publisher. Both of
- *     its entries carry the fixed SSRC, which is what excludes them.
- *  Counting the probator makes `hasAmbiguousStreams` refuse every tick of an ordinary two-party
- *  call, so the detector is inert while the unit suite stays green. That happened on a live
- *  call twice: #2941 AC-11, and again with the mediasoup 3.34.1 bump. Selection is resolved
- *  AFTER the scan by matching the kind's SR `id`, so it no longer depends on iteration order
- *  (last-write-wins previously made the choice a function of Chromium's report ordering). */
 function bumpCount(counts: Map<Kind, number>, kind: Kind): void {
   counts.set(kind, (counts.get(kind) ?? 0) + 1);
 }
@@ -251,12 +236,27 @@ function selectInbound(
 }
 
 /** The entry's kind, or `null` for one this detector never measures: another kind, or either
- *  entry of mediasoup's probator (test 2 in the comment above `bumpCount`). */
+ *  entry of mediasoup's probator (admission test 2 of `classifyEntries`). */
 function admittedKind(entry: AvSyncStatsEntry): Kind | null {
   if (entry.ssrc === PROBATOR_SSRC) return null;
   return entry.kind === 'audio' || entry.kind === 'video' ? entry.kind : null;
 }
 
+/** Groups one getStats()-shaped report's entries by kind and RTP stats type.
+ *
+ *  TWO ADMISSION TESTS, not merely `type === 'inbound-rtp'`.
+ *  1. SR linkage. An inbound stream that carries no string `remoteId` has no Sender Report
+ *     partner, so it can never contribute an offset and is not evidence of a second publisher.
+ *  2. Not the probator. mediasoup-client creates a bandwidth `probator` consumer in every
+ *     call that receives video: an `inbound-rtp` of kind video with ssrc 1234 and
+ *     `mid: 'probator'`. Before mediasoup 3.34 test 1 excluded it, but since then the worker sends Sender Reports for it
+ *     too, so it is linked to its own `remote-outbound-rtp` exactly like a publisher. Both of
+ *     its entries carry the fixed SSRC, which is what excludes them.
+ *  Counting the probator makes `hasAmbiguousStreams` refuse every tick of an ordinary two-party
+ *  call, so the detector is inert while the unit suite stays green. That happened on a live
+ *  call twice: #2941 AC-11, and again with the mediasoup 3.34.1 bump. Selection is resolved
+ *  AFTER the scan by matching the kind's SR `id`, so it no longer depends on iteration order
+ *  (last-write-wins previously made the choice a function of Chromium's report ordering). */
 function classifyEntries(entries: Iterable<unknown>): Classification {
   const outbound = new Map<Kind, AvSyncStatsEntry>();
   const inboundCounts = new Map<Kind, number>();
