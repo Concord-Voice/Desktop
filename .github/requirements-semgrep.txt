@@ -524,9 +524,9 @@ opentelemetry-instrumentation-requests==0.66b2 \
     # via
     #   --override overrides.txt
     #   semgrep
-opentelemetry-instrumentation-threading==0.66b2 \
-    --hash=sha256:512e0d4b568eff36ca15a977b507ddc1e64a38f93dbcafa4e701b3555b066991 \
-    --hash=sha256:647480ef889595d577fea66d0cfcec395cf5d89888bbe05ca9919355797c85a3
+opentelemetry-instrumentation-threading==0.66b3 \
+    --hash=sha256:09fa1112d55752c3f79d6a1d1c770bdb09ec40c32f400f3c08726609802d8457 \
+    --hash=sha256:8046e6d8cf8e7d2fce6589428380594e5d371484990cca68653b336a840ee512
     # via semgrep
 opentelemetry-proto==1.45.3 \
     --hash=sha256:2d73eba02afff4d353d07b6c185762cdbf7af8376dd9a6674296e32a9992e6d2 \
