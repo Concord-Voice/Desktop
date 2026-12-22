@@ -1,11 +1,12 @@
 name: Refresh the desktop npm lockfile
 
 # Weekly refresh of desktop/package-lock.json (#217). Dependabot only moves
-# direct dependencies; this moves transitive packages to the newest version
-# their existing ranges allow.
+# direct dependencies; this moves the other locked packages, except glob and
+# minimatch, to the newest version their existing ranges allow.
 #
 # What it may change: desktop/package-lock.json, nothing else. It runs
-# `npm update --package-lock-only`, so it stays inside the ranges already in
+# `npm update --package-lock-only -- <every locked package except glob and
+# minimatch>` (see the refresh step for why), so it stays inside the ranges already in
 # package.json and never installs a package. `--ignore-scripts` is set as well,
 # and `min-release-age=7` keeps any version published in the last 7 days out of
 # the lockfile (desktop/.npmrc sets the same window). Majors stay with
@@ -164,10 +165,39 @@ jobs:
             exit 1
           fi
 
-          (cd desktop && npm update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund)
+          # Name every locked package except glob and minimatch. A bare `npm update`
+          # re-resolves glob and minimatch too, and npm (11.21) then replaces the
+          # file: compat adapters in desktop/tools/ with registry glob 14 and
+          # minimatch 11, which the DROPPED check below rejects. Naming the rest
+          # keeps those nodes as locked.
+          # ponytail: registry glob/minimatch copies (and aliases such as
+          # glob-modern) no longer move here; they move when Dependabot bumps a
+          # parent or opens a security update, or when an override floor in
+          # desktop/package.json changes. Drop the exclusion once npm
+          # update keeps file: overrides.
+          # Lockfile keys are data from main. Only installed-package keys (under
+          # node_modules/) name a package, and each name must be a plain npm package
+          # name: a leading "-" would reach npm as an option and a newline would split
+          # one key into two names, so either stops the run before npm starts. A jq
+          # error or an empty list stops it too, since a bare `npm update` also moves
+          # glob and minimatch.
+          NAMES_TXT=$(jq -r '.packages | to_entries[]
+            | select(.key | test("(\\A|/)node_modules/"))
+            | (.key | sub("^.*node_modules/"; "")) as $n
+            | if ($n | test("\\A(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*\\z"; "i")) then .
+              else error("desktop/package-lock.json key is not an npm package path: \(.key | @json)") end
+            | select($n != "glob" and $n != "minimatch" and .value.name != "glob" and .value.name != "minimatch")
+            | $n' desktop/package-lock.json | sort -u)
+          if [ -z "$NAMES_TXT" ]; then
+            echo "::error::desktop/package-lock.json names no package to update"
+            exit 1
+          fi
+          mapfile -t NAMES <<<"$NAMES_TXT"
+          # `--` ends npm's own options: everything after it is a package name.
+          (cd desktop && npm update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- "${NAMES[@]}")
 
-          # No downgrades. With no package names, `npm update` re-resolves the whole
-          # tree under min-release-age, so a version locked less than 7 days ago
+          # No downgrades. `npm update` re-resolves every named package
+          # under min-release-age, so a version locked less than 7 days ago
           # (a Dependabot security fix has no cooldown) can come back older, or
           # npm stops with ETARGET. Fail and list them; the next run, once they
           # are 7 days old, keeps them. The check is per package name and major,
@@ -253,10 +283,11 @@ jobs:
 
           ## What this PR contains
 
-          \`npm update --package-lock-only --ignore-scripts --min-release-age=7\` was run in \`desktop/\` against the current \`main\`. ${CHANGED} lockfile entries changed.
+          \`npm update --package-lock-only --ignore-scripts --min-release-age=7\` was run in \`desktop/\` against the current \`main\` for every locked package except \`glob\` and \`minimatch\`. ${CHANGED} lockfile entries changed.
 
           - Lockfile only: the workflow fails if \`desktop/package.json\` or any other file changes.
           - No downgrades: the workflow fails if any locked package line goes down.
+          - \`glob\` and \`minimatch\` are left out of the update, so the \`desktop/tools\` compat adapters stay locked. Registry copies of those two move only when Dependabot bumps a parent or opens a security update, or when an override floor in \`desktop/package.json\` changes.
           - Compat adapters kept: the workflow fails if a \`file:\` override in \`desktop/package.json\` no longer resolves in the lockfile. It also checks the adapter each legacy packaging consumer resolves.
           - Overrides can move a package across majors. Check that the dependency-compat tests are green.
           - No version published in the last 7 days (\`min-release-age\`).

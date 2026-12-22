@@ -37,12 +37,12 @@ import TOTPInput from './TOTPInput';
 import BackupCodeInput from './BackupCodeInput';
 import WebAuthnPrompt from './WebAuthnPrompt';
 import MFAMethodPicker, {
-  mfaMethodSubtitle,
-  getDefaultMethod,
+  getVerificationPanel,
+  getPreferredMethod,
   getAvailableCategories,
   MFAMethodCategory,
 } from './MFAMethodPicker';
-import { useSignInEmailCode } from './signInEmailCode';
+import { EmailPhoneContinuationSchema, useSignInEmailCode } from './signInEmailCode';
 import { useChallengePhoneOffer, PhoneChallenge } from './PhoneChallenge';
 import { parsePhoneMfaOffer, type PhoneMfaOffer } from '../../../shared/phoneMfaOffer';
 import SendNewCodeButton from './SendNewCodeButton';
@@ -92,6 +92,7 @@ const MFARequiredResponseSchema = z.object({
   mfa_challenge_token: z.string().min(1),
   methods: z.array(z.string()),
   recovery_only_methods: z.array(z.string()).optional(),
+  default_method: z.string().optional(),
   phone_mfa: z.unknown().optional(),
   webauthn_options: z.unknown().optional(),
 });
@@ -365,6 +366,9 @@ const Login: React.FC<LoginProps> = ({
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
   const [mfaMode, setMfaMode] = useState<MFAMethodCategory | 'method-select'>('totp');
   const [mfaRecoveryOnly, setMfaRecoveryOnly] = useState<string[]>([]);
+  const [mfaDefaultMethod, setMfaDefaultMethod] = useState<string | null>(null);
+  const [emailProofToken, setEmailProofToken] = useState<string | null>(null);
+  const emailPhoneVerified = emailProofToken === mfaChallengeToken;
   // Only the server's masked, challenge-scoped offer is retained. A full
   // number, routes from a previous challenge, or authenticated settings never
   // participate in pre-login delivery.
@@ -606,16 +610,22 @@ const Login: React.FC<LoginProps> = ({
     const parsedPhoneOffer = parsePhoneMfaOffer(data.phone_mfa);
     const hasPhoneOffer = parsedPhoneOffer !== undefined;
     const offered = getAvailableCategories(serverMethods, recoveryOnly, hasPhoneOffer);
-    const mustChoosePhoneOrEmail = offered[0] === 'phone' && offered.includes('email-sms');
+    const chooseDelivery =
+      offered[0] === 'phone' &&
+      offered.includes('email-sms') &&
+      data.default_method !== 'sms' &&
+      data.default_method !== 'email';
     setMfaChallengeToken(data.mfa_challenge_token);
     setMfaMethods(serverMethods);
     setMfaRecoveryOnly(recoveryOnly);
+    setMfaDefaultMethod(data.default_method ?? null);
+    setEmailProofToken(null);
     setMfaPhoneOffer(parsedPhoneOffer);
     setMfaServerSelection(requestSelection);
     setMfaMode(
-      offered.length === 0 || mustChoosePhoneOrEmail
+      offered.length === 0 || chooseDelivery
         ? 'method-select'
-        : getDefaultMethod(serverMethods, recoveryOnly, hasPhoneOffer)
+        : getPreferredMethod(serverMethods, data.default_method, recoveryOnly, hasPhoneOffer)
     );
     setWebauthnOptions(parsedWebAuthnOptions);
     setMfaRequired(true);
@@ -1302,6 +1312,13 @@ const Login: React.FC<LoginProps> = ({
         await revokeMalformedLoginSession(data, requestApiBase, responseIssuedSessionID(res));
         throw new LoginOriginChangedError();
       }
+      if (method === 'email_phone') {
+        if (!EmailPhoneContinuationSchema.safeParse(data).success) {
+          throw new Error('Email verification could not continue phone verification. Start again.');
+        }
+        setEmailProofToken(mfaChallengeToken);
+        return;
+      }
 
       // MFA verify returns full login response (tokens + user + keys)
       await completeLoginFromResponse(
@@ -1336,14 +1353,22 @@ const Login: React.FC<LoginProps> = ({
   );
   const hasMultipleMethods = available.length > 1;
   const defaultMethod = useMemo(
-    () => getDefaultMethod(mfaMethods, mfaRecoveryOnly, phoneEligible),
-    [mfaMethods, mfaRecoveryOnly, phoneEligible]
+    () => getPreferredMethod(mfaMethods, mfaDefaultMethod, mfaRecoveryOnly, phoneEligible),
+    [mfaMethods, mfaDefaultMethod, mfaRecoveryOnly, phoneEligible]
   );
 
   // A mixed challenge must stay on the picker while capability loading
   // temporarily leaves only email. Entering the email panel sends a code.
   const activeMfaMode =
     mfaMode !== 'method-select' && available.includes(mfaMode) ? mfaMode : 'method-select';
+
+  const panel = getVerificationPanel(
+    activeMfaMode,
+    emailPhoneVerified,
+    available.length === 0,
+    'Choose how to receive a verification code',
+    'Step 2 of 2: choose how to receive a phone verification code'
+  );
 
   // The email code goes to the server that issued the challenge, as verify
   // does. The selection is null whenever the two-factor step is not open. A
@@ -1352,7 +1377,7 @@ const Login: React.FC<LoginProps> = ({
   const emailCode = useSignInEmailCode({
     challengeToken: mfaChallengeToken,
     serverSelection: mfaServerSelection,
-    mode: activeMfaMode,
+    mode: panel.emailMode,
     methods: mfaMethods,
     originChangedError: TEARDOWN_ABORT_NOTICE,
   });
@@ -1417,12 +1442,6 @@ const Login: React.FC<LoginProps> = ({
     }
   };
 
-  const mfaSubtitle = mfaMethodSubtitle(
-    activeMfaMode,
-    available.length === 0,
-    'Choose how to receive a verification code'
-  );
-
   // Rendered on both pages: a key unwrap that fails after an MFA challenge
   // prompts from the two-factor page, which would otherwise never show it.
   const keyRecoveryPrompt = keyRecoveryResolver && (
@@ -1433,8 +1452,7 @@ const Login: React.FC<LoginProps> = ({
     />
   );
 
-  // MFA Step UI
-  if (mfaRequired) {
+  function renderMfaChallenge() {
     return (
       <div className="login-container">
         {keyRecoveryPrompt}
@@ -1442,7 +1460,7 @@ const Login: React.FC<LoginProps> = ({
           <div className="login-header">
             <ConcordWordmark className="login-logo" />
             <h2 className="login-title">Two-Factor Authentication</h2>
-            <p className="login-subtitle">{mfaSubtitle}</p>
+            <p className="login-subtitle">{panel.subtitle}</p>
           </div>
 
           <div className="login-form">
@@ -1481,7 +1499,7 @@ const Login: React.FC<LoginProps> = ({
                 onSubmit={(code) => handleMFAVerify(code, 'sms')}
                 disabled={isSubmitting}
                 error={mfaError}
-                active={activeMfaMode === 'phone'}
+                active={panel.phoneActive}
               />
             )}
 
@@ -1540,6 +1558,18 @@ const Login: React.FC<LoginProps> = ({
               </>
             )}
 
+            {panel.showPairedEmail && (
+              <>
+                <TOTPInput
+                  key={mfaInputKey}
+                  onSubmit={(code) => handleMFAVerify(code, 'email_phone')}
+                  disabled={isSubmitting}
+                  error={mfaError}
+                />
+                <SendNewCodeButton emailCode={emailCode} disabled={isSubmitting} />
+              </>
+            )}
+
             {/* "Choose another form" link */}
             {activeMfaMode !== 'method-select' && hasMultipleMethods && (
               <button
@@ -1568,6 +1598,8 @@ const Login: React.FC<LoginProps> = ({
                 setMfaRequired(false);
                 setMfaChallengeToken('');
                 setMfaError('');
+                setMfaDefaultMethod(null);
+                setEmailProofToken(null);
                 setMfaPhoneOffer(undefined);
                 setMfaServerSelection(null);
               }}
@@ -1580,6 +1612,8 @@ const Login: React.FC<LoginProps> = ({
       </div>
     );
   }
+
+  if (mfaRequired) return renderMfaChallenge();
 
   // SSO-only account: the user logged in with a password some time ago, but
   // their account is now linked to one or more SSO providers and password

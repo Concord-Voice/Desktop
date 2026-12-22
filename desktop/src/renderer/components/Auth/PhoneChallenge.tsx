@@ -23,7 +23,7 @@ export function eligiblePhoneOffer(
 ): PhoneMfaOffer | undefined {
   if (
     !capability?.enabled ||
-    !methods.includes('sms') ||
+    !(methods.includes('sms') || methods.includes('email_phone')) ||
     (recovery && !capability.recoverySupported)
   )
     return;
