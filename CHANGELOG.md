@@ -38,6 +38,8 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Changed
 
+- **Dependencies:** Updated Electron to 45.7.0, mediasoup-client to 3.27.1, react-router to 8.5.4 and lucide-react to 1.91.0, along with their transitive packages. Development updates include Playwright 1.66.0, Vite 8.4.3 and eslint 10.17.0.
+
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
 
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
