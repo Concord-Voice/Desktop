@@ -2712,10 +2712,28 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 91 members', () => {
+  it('WebSocketEventSchema has exactly 92 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(91);
+    expect(WebSocketEventSchema.options).toHaveLength(92);
+  });
+
+  it('WebSocketEventSchema accepts server_boost_updated and rejects malformed server_id', () => {
+    const valid = WebSocketEventSchema.safeParse({
+      type: 'server_boost_updated',
+      data: {
+        server_id: UUID_A,
+      },
+    });
+    expect(valid.success).toBe(true);
+
+    const invalid = WebSocketEventSchema.safeParse({
+      type: 'server_boost_updated',
+      data: {
+        server_id: 'not-a-uuid',
+      },
+    });
+    expect(invalid.success).toBe(false);
   });
 
   it('WebSocketEventSchema accepts server_tier_changed and rejects invalid tier names', () => {

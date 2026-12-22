@@ -4,6 +4,8 @@ import { PipSignalingProxy } from '../../services/voice/pipSignalingProxy';
 import { createResizeKeyHandler } from '../../utils/ui/resizeKeyboard';
 import ChannelList from '../Channels/ChannelList';
 import ServerActionBar from '../Channels/ServerActionBar';
+import ServerBoostBar from '../Channels/ServerBoostBar';
+import ServerBoostModal from '../Servers/ServerBoostModal';
 import MfaRestrictedNotice from '../Servers/MfaRestrictedNotice';
 import MainViewModals from './MainViewModals';
 import MainViewContextMenus from './MainViewContextMenus';
@@ -224,6 +226,17 @@ const MainView: React.FC = () => {
   const [purgingChannel, setPurgingChannel] = useState<Channel | null>(null);
   const [channelPermissions, setChannelPermissions] = useState<Channel | null>(null);
   const [categoryPermissions, setCategoryPermissions] = useState<ChannelGroup | null>(null);
+  const [boostModalServerId, setBoostModalServerId] = useState<string | null>(null);
+
+  useEffect(
+    () =>
+      useServerStore.subscribe((state, prev) => {
+        if (state.activeServerId !== prev.activeServerId) {
+          setBoostModalServerId(null);
+        }
+      }),
+    []
+  );
 
   const servers = useServerStore((state) => state.servers);
   const activeServerId = useServerStore((state) => state.activeServerId);
@@ -434,6 +447,11 @@ const MainView: React.FC = () => {
                 .openSettings('server', { serverId: activeServer.id })
             }
           />
+          <ServerBoostBar
+            compact={compact}
+            server={activeServer}
+            onOpenModal={() => setBoostModalServerId(activeServer.id)}
+          />
         </>
       )}
       <ChannelList
@@ -607,6 +625,11 @@ const MainView: React.FC = () => {
 
       <ShortcutOverlay />
       <ChannelSwitcher />
+      <ServerBoostModal
+        isOpen={Boolean(activeServer && boostModalServerId === activeServer.id)}
+        server={activeServer}
+        onClose={() => setBoostModalServerId(null)}
+      />
     </div>
   );
 };
