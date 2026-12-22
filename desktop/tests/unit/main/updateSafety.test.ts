@@ -1331,7 +1331,7 @@ describe('updateSafety', () => {
 
         await mod.confirmUpdateStability(logger);
 
-        expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(backupFile)).toBe(true);
         expect(fs.existsSync(newerInstaller)).toBe(true);
         expect(fs.existsSync(newerSentinel)).toBe(true);
       } finally {

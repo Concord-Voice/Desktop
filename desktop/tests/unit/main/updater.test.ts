@@ -1229,5 +1229,48 @@ describe('updater', () => {
       await expect(updater.downloadUpdate()).rejects.toThrow(/no longer eligible/i);
       expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
     });
+
+    it('aborts safeQuitAndInstall when a halt is observed while prepareForUpdate is awaiting', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+
+      let resolvePrepare!: (ok: boolean) => void;
+      mockPrepareForUpdate.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolvePrepare = resolve;
+          })
+      );
+
+      const installPromise = updater.safeQuitAndInstall();
+      await Promise.resolve();
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      resolvePrepare(true);
+      await installPromise;
+
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({
+          message: expect.stringMatching(/paused/i),
+        })
+      );
+    });
   });
 });

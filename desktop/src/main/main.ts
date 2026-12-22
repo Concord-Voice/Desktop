@@ -1994,8 +1994,9 @@ const createWindow = async (): Promise<boolean> => {
   return true;
 };
 
-// Track rollback result so we can notify the renderer after window creation
+// Track rollback / crash-loop result so we can notify the renderer after window creation
 let rollbackResult: SentinelResult | null = null;
+let rollbackIsCrashLoop = false;
 
 /** The service a connection belongs to, or undefined once either is gone. */
 function serviceOfConnection(ref: ConnectionRef): ServiceRecord | undefined {
@@ -2026,9 +2027,10 @@ function runCaptureLeaseCeremony(
 function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger>): {
   monitoringUpdateStability: boolean;
   startupRollback: SentinelResult | null;
+  startupCrashLoop: boolean;
 } {
   if (!updateLogger) {
-    return { monitoringUpdateStability: false, startupRollback: null };
+    return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
   }
   runDeferredCleanup(updateLogger).catch(() => {});
 
@@ -2040,7 +2042,11 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
     finalizeRollback(updateLogger, sentinelResult).catch((err) => {
       updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
     });
-    return { monitoringUpdateStability: false, startupRollback: sentinelResult };
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: sentinelResult,
+      startupCrashLoop: false,
+    };
   }
 
   const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
@@ -2048,15 +2054,19 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
     updateLogger.info(
       `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
     );
-    return { monitoringUpdateStability: true, startupRollback: null };
+    return { monitoringUpdateStability: true, startupRollback: null, startupCrashLoop: false };
   }
   if (stability.status === 'crash-loop') {
     finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
       updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
     });
-    return { monitoringUpdateStability: false, startupRollback: stability.crashLoopResult };
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: stability.crashLoopResult,
+      startupCrashLoop: true,
+    };
   }
-  return { monitoringUpdateStability: false, startupRollback: null };
+  return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
 }
 
 // App lifecycle handlers
@@ -2246,9 +2256,11 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
-  const { monitoringUpdateStability, startupRollback } = initStartupUpdateSafety(updateLogger);
+  const { monitoringUpdateStability, startupRollback, startupCrashLoop } =
+    initStartupUpdateSafety(updateLogger);
   if (startupRollback) {
     rollbackResult = startupRollback;
+    rollbackIsCrashLoop = startupCrashLoop;
   }
 
   // Show branded splash while the main window loads (#387)
@@ -2257,10 +2269,12 @@ app.whenReady().then(async () => {
     const icon = nativeImage.createFromPath(iconPath);
     showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
 
-    // If a rollback was detected, show error state on the splash while main window loads
+    // If a rollback or crash-loop was detected, show error state on the splash while main window loads
     if (rollbackResult) {
       updateSplashError(
-        `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
+        rollbackIsCrashLoop
+          ? `v${rollbackResult.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+          : `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
       );
     }
   }
@@ -2324,16 +2338,19 @@ app.whenReady().then(async () => {
     installUpdate: safeQuitAndInstall,
   });
 
-  // Notify renderer of rollback after window is created (#384)
+  // Notify renderer of rollback or crash-loop block after window is created (#384, #45)
   if (rollbackResult) {
     // Capture to local const so TypeScript narrows through the setTimeout closure.
     const rollback = rollbackResult;
+    const isCrashLoop = rollbackIsCrashLoop;
     // Delay slightly to ensure renderer IPC listeners are registered
     setTimeout(() => {
       broadcastToPrimaries('update:rollback', {
         fromVersion: rollback.fromVersion,
         toVersion: rollback.toVersion,
-        message: `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
+        message: isCrashLoop
+          ? `Concord Voice v${rollback.toVersion} crashed repeatedly after updating and has been blocked from reinstalling. Please wait for a newer fixed release or reinstall v${rollback.fromVersion} manually.`
+          : `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
       });
     }, 2000);
   }

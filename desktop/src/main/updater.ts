@@ -605,6 +605,25 @@ async function passesPlatformInstallGate(
   return true;
 }
 
+function refuseRevokedInstall(targetVersion: string, locallyBlocked: boolean): void {
+  logger?.warn(
+    `Refusing install of ${locallyBlocked ? 'locally blocked' : 'remotely halted'} version v${targetVersion}`
+  );
+  pendingUpdateVersion = null;
+  pendingDownloadedFile = null;
+  pendingGeneration += 1;
+  if (announcedUpdateVersion === targetVersion) {
+    announcedUpdateVersion = null;
+  }
+  discardPreparedUpdate(requireLogger(), true);
+  notifyTray(settledTrayState());
+  sendToRenderer('update:error', {
+    message: locallyBlocked
+      ? 'This update version previously crashed on startup and has been blocked. A newer fixed release is required.'
+      : 'This update release has been paused. A newer release is required.',
+  });
+}
+
 /**
  * Safe quit-and-install: creates a backup + sentinel before handing off
  * to electron-updater's quitAndInstall(). If backup creation fails the
@@ -627,24 +646,8 @@ export async function safeQuitAndInstall(): Promise<void> {
     return;
   }
   const locallyBlocked = isVersionLocallyBlocked(targetVersion);
-  const remotelyHalted = haltedVersions.has(targetVersion);
-  if (locallyBlocked || remotelyHalted) {
-    logger?.warn(
-      `Refusing install of ${locallyBlocked ? 'locally blocked' : 'remotely halted'} version v${targetVersion}`
-    );
-    pendingUpdateVersion = null;
-    pendingDownloadedFile = null;
-    pendingGeneration += 1;
-    if (announcedUpdateVersion === targetVersion) {
-      announcedUpdateVersion = null;
-    }
-    discardPreparedUpdate(requireLogger(), true);
-    notifyTray(settledTrayState());
-    sendToRenderer('update:error', {
-      message: locallyBlocked
-        ? 'This update version previously crashed on startup and has been blocked. A newer fixed release is required.'
-        : 'This update release has been paused. A newer release is required.',
-    });
+  if (locallyBlocked || haltedVersions.has(targetVersion)) {
+    refuseRevokedInstall(targetVersion, locallyBlocked);
     return;
   }
   // Own the install before the first await; public downloads cannot overlap it.
@@ -654,13 +657,20 @@ export async function safeQuitAndInstall(): Promise<void> {
     pendingUpdateVersion === targetVersion &&
     pendingDownloadedFile === downloadedFile;
   const abandonStaleSelection = (): boolean => {
-    if (selectionIsCurrent()) return false;
-    discardPreparedUpdate(requireLogger(), false);
-    logger?.warn('Update selection changed; install aborted');
-    sendToRenderer('update:error', {
-      message: 'The downloaded update changed. Please try installing again.',
-    });
-    return true;
+    if (!selectionIsCurrent()) {
+      discardPreparedUpdate(requireLogger(), false);
+      logger?.warn('Update selection changed; install aborted');
+      sendToRenderer('update:error', {
+        message: 'The downloaded update changed. Please try installing again.',
+      });
+      return true;
+    }
+    const blockedNow = isVersionLocallyBlocked(targetVersion);
+    if (blockedNow || haltedVersions.has(targetVersion)) {
+      refuseRevokedInstall(targetVersion, blockedNow);
+      return true;
+    }
+    return false;
   };
   try {
     logger?.info(`Preparing safe update: v${currentVersion} → v${targetVersion}`);

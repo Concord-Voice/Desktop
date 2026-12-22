@@ -412,16 +412,17 @@ export async function prepareForUpdate(
 export async function finalizeUpdate(
   logger: UpdateLogger,
   sentinel: SentinelResult,
-  options?: { purgePendingCache?: boolean; removeSentinel?: boolean }
+  options?: { purgePendingCache?: boolean; removeSentinel?: boolean; removeBackup?: boolean }
 ): Promise<void> {
   const purgePendingCache = options?.purgePendingCache ?? true;
   const removeSentinel = options?.removeSentinel ?? true;
+  const removeBackup = options?.removeBackup ?? true;
   logger.info(`Finalizing successful update: v${sentinel.fromVersion} → v${sentinel.toVersion}`);
 
   // Write deferred cleanup manifest as safety net (in case we crash mid-cleanup)
   const logDir = logger.getLogDir();
   const manifest: CleanupManifest = {
-    backupPath: sentinel.backupPath || '',
+    backupPath: removeBackup ? sentinel.backupPath || '' : '',
     logDir,
     timestamp: Date.now(),
   };
@@ -436,8 +437,8 @@ export async function finalizeUpdate(
     logger.info('Removed update sentinel');
   }
 
-  // 2. Delete backup (Linux AppImage)
-  if (sentinel.backupPath) {
+  // 2. Delete backup (Linux AppImage; skipped if a newer install is preparing)
+  if (removeBackup && sentinel.backupPath) {
     if (safeUnlink(sentinel.backupPath)) {
       logger.info(`Removed backup: ${sentinel.backupPath}`);
     }
@@ -678,6 +679,7 @@ export async function confirmUpdateStability(logger: UpdateLogger): Promise<void
     logger.warn(`Failed to persist stability confirmation: ${(err as Error).message}`);
   }
   if (pending) {
+    const newerInstallInProgress = fs.existsSync(sentinelPath());
     await finalizeUpdate(
       logger,
       {
@@ -686,7 +688,7 @@ export async function confirmUpdateStability(logger: UpdateLogger): Promise<void
         toVersion: pending.toVersion,
         backupPath: pending.backupPath,
       },
-      { purgePendingCache: false, removeSentinel: false }
+      { purgePendingCache: false, removeSentinel: false, removeBackup: !newerInstallInProgress }
     );
   }
 }
