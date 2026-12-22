@@ -6,6 +6,7 @@ import {
   useExpirationPinnedPolicyUnsupported,
   usePhoneMfa,
   isVanityInvitesUnsupported,
+  isAirspaceUnsupported,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -325,6 +326,23 @@ describe('phone MFA capability (#390)', () => {
         ServerCapabilitiesSchema.parse({
           auth: { oauthProviders: [] },
           features: { vanityInvitesSupported: true },
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('tracks airspaceSupported fail-open when capabilities are null', () => {
+    expect(isAirspaceUnsupported(null)).toBe(false);
+    expect(
+      isAirspaceUnsupported(
+        ServerCapabilitiesSchema.parse({ auth: { oauthProviders: [] }, features: {} })
+      )
+    ).toBe(true);
+    expect(
+      isAirspaceUnsupported(
+        ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features: { airspaceSupported: true },
         })
       )
     ).toBe(false);

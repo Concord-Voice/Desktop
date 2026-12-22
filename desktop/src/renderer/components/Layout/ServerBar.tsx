@@ -16,6 +16,7 @@ import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
+import { useAirspaceUnsupported } from '../../stores/ui/clientConfigStore';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { ServerWithRole } from '../../types/server';
 import './ServerBar.css';
@@ -104,6 +105,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
   const pmBtnRef = useRef<HTMLButtonElement>(null);
   const activeServerBtnRef = useRef<HTMLButtonElement>(null);
   const airspaceBtnRef = useRef<HTMLButtonElement>(null);
+  const airspaceUnsupported = useAirspaceUnsupported();
 
   // Size calculations:
   // maxIconSize = the biggest an icon can get (fills the bar height minus padding)
@@ -159,9 +161,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
   const checkOverflow = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: updates scroll arrow visibility based on DOM measurement; called from a scroll/resize listener and from effects
     setShowLeftArrow(el.scrollLeft > 0);
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: updates scroll arrow visibility based on DOM measurement; called from a scroll/resize listener and from effects
     setShowRightArrow(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
   }, []);
 
@@ -661,19 +661,21 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
       />
 
       <div className="server-bar-sticky">
-        <button
-          ref={airspaceBtnRef}
-          className={`server-bar-explore${location.pathname === '/app/airspace' ? ' active' : ''}`}
-          onClick={() => navigate('/app/airspace')}
-          aria-label="Explore Airspace"
-          onMouseEnter={() => {
-            showStickyTooltip('Explore Airspace', airspaceBtnRef);
-          }}
-          onMouseLeave={hideStickyTooltip}
-          style={{ width: stickyIconSize, height: stickyIconSize }}
-        >
-          <Compass size={Math.round(stickyIconSize * 0.45)} />
-        </button>
+        {!airspaceUnsupported && (
+          <button
+            ref={airspaceBtnRef}
+            className={`server-bar-explore${location.pathname === '/app/airspace' ? ' active' : ''}`}
+            onClick={() => navigate('/app/airspace')}
+            aria-label="Explore Airspace"
+            onMouseEnter={() => {
+              showStickyTooltip('Explore Airspace', airspaceBtnRef);
+            }}
+            onMouseLeave={hideStickyTooltip}
+            style={{ width: stickyIconSize, height: stickyIconSize }}
+          >
+            <Compass size={Math.round(stickyIconSize * 0.45)} />
+          </button>
+        )}
 
         <button
           ref={addBtnRef}
