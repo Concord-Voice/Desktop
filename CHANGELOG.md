@@ -29,6 +29,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.6.0] - 2026-12-22
+
 Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
 
 ### Added
@@ -39,6 +41,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Changed
 
+- **Channels:** Adopted Model A SPA channel separation (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds serve `main` HEAD via `https://spa.concordvoice.chat/index.html` with v2-only signed manifests.
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
 
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
