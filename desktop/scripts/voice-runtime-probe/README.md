@@ -30,8 +30,9 @@ witness still observes them. This prevents a paused Sender Report from mixing cl
 
 For each kind, the control admits a pair only when the inbound report's `remoteId` and the
 remote-outbound report's `localId` link each other, their SR-derived timestamps advance, and
-the link is unambiguous. An unlinked mediasoup probationary report is ignored; multiple
-legitimate linked publishers are rejected rather than selected arbitrarily.
+the link is unambiguous. mediasoup's bandwidth probe stream (ssrc 1234) is ignored, whether or
+not it has its own Sender Report (it does since mediasoup 3.34). Multiple legitimate linked
+publishers are rejected rather than selected arbitrarily.
 
 The normal continuous-call gate is at least 95 seconds. New observation cycles stop at
 180 seconds. A final cycle admitted from 175 through 179.999 seconds may finish by 185

@@ -753,6 +753,30 @@ describe("mediasoup's probator consumer is not a second publisher (#2941 AC-11 r
     expectSteady(last);
   });
 
+  it('a probator WITH its own Sender Report does not make a two-party call ambiguous', () => {
+    // mediasoup 3.34.0 started sending RTCP Sender Reports for the probator stream, so
+    // Chromium now links it exactly like a publisher. Shape copied from a live 3.34.1 call.
+    const d = createAvSyncDriftDetector();
+    let last!: AvSyncObservation;
+    const n = Math.max(MIN_SAMPLES + 1, Math.ceil(MIN_WINDOW_MS / SAMPLE_INTERVAL_MS) + 2);
+    for (let i = 0; i < n; i++) {
+      const t = BASE_MS + i * SAMPLE_INTERVAL_MS;
+      const f = pair(t, 100, 100);
+      f.set('v:IT01V1234', { ...probator(t), remoteId: 'v:ROV1234' });
+      f.set('v:ROV1234', {
+        type: 'remote-outbound-rtp',
+        kind: 'video',
+        id: 'v:ROV1234',
+        ssrc: 1234,
+        localId: 'v:IT01V1234',
+        timestamp: t,
+        remoteTimestamp: t - 5_000, // must never be differenced against the real audio
+      });
+      last = d.observe(f.values(), t);
+    }
+    expectSteady(last);
+  });
+
   it('CONTROL: a second SR-LINKED sender of a kind still refuses as ambiguous-streams', () => {
     // Without this, the test above would also pass against a build that simply
     // deleted the guard. The discriminator is SR linkage, not entry count.

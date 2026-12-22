@@ -157,6 +157,10 @@ export interface AvSyncDriftDetector {
   reset(): void;
 }
 
+/** mediasoup's fixed SSRC for its bandwidth `probator` stream. Real consumers get a random
+ *  9-digit SSRC, so this value can never belong to a participant. */
+const PROBATOR_SSRC = 1234;
+
 const KINDS = ['audio', 'video'] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -195,14 +199,17 @@ interface Classification {
 
 /** Groups one getStats()-shaped report's entries by kind and RTP stats type.
  *
- *  SR-LINKAGE IS THE ADMISSION TEST, not merely `type === 'inbound-rtp'`. An inbound
- *  stream that carries no string `remoteId` has no Sender Report partner, so it can never
- *  contribute an offset and is not evidence of a second publisher either. mediasoup-client
- *  creates exactly such a stream in EVERY call: its bandwidth `probator` consumer appears as
- *  an `inbound-rtp` of kind video (ssrc 1234, `mid: 'probator'`) with no `remoteId` and no
- *  `remote-outbound-rtp`. Counting it made `hasAmbiguousStreams` fire on ordinary two-party
- *  calls -- measured on a live call (#2941 AC-11), where the detector refused all 22 ticks
- *  and the feature was inert in production with the whole suite green. Selection is resolved
+ *  TWO ADMISSION TESTS, not merely `type === 'inbound-rtp'`.
+ *  1. SR linkage. An inbound stream that carries no string `remoteId` has no Sender Report
+ *     partner, so it can never contribute an offset and is not evidence of a second publisher.
+ *  2. Not the probator. mediasoup-client creates a bandwidth `probator` consumer in EVERY
+ *     call: an `inbound-rtp` of kind video with ssrc 1234 and `mid: 'probator'`. Up to
+ *     mediasoup 3.32 test 1 excluded it, but since 3.34 the worker sends Sender Reports for it
+ *     too, so it is linked to its own `remote-outbound-rtp` exactly like a publisher. Both of
+ *     its entries carry the fixed SSRC, which is what excludes them.
+ *  Counting the probator makes `hasAmbiguousStreams` refuse every tick of an ordinary two-party
+ *  call, so the detector is inert while the unit suite stays green. That happened on a live
+ *  call twice: #2941 AC-11, and again with the mediasoup 3.34.1 bump. Selection is resolved
  *  AFTER the scan by matching the kind's SR `id`, so it no longer depends on iteration order
  *  (last-write-wins previously made the choice a function of Chromium's report ordering). */
 function bumpCount(counts: Map<Kind, number>, kind: Kind): void {
@@ -261,6 +268,7 @@ function classifyEntries(entries: Iterable<unknown>): Classification {
 
     const kind = entry.kind;
     if (kind !== 'audio' && kind !== 'video') continue;
+    if (entry.ssrc === PROBATOR_SSRC) continue;
 
     if (isInbound) {
       // No string `remoteId` means no Sender Report partner: not measurable, and not
@@ -285,8 +293,8 @@ function classifyEntries(entries: Iterable<unknown>): Classification {
 
 /** Guard #3 -- more than one SR-LINKED `inbound-rtp`, or more than one `remote-outbound-rtp`,
  *  for a single kind. There is ONE recv transport per kind for the whole call, so this fires
- *  only when a second PUBLISHER is present -- never for a synthetic stream with no SR partner
- *  (see `classifyEntries`: mediasoup's `probator` consumer is one, in every single call).
+ *  only when a second PUBLISHER is present -- never for a stream with no SR partner, nor for
+ *  mediasoup's `probator` (see `classifyEntries`).
  *  Otherwise `classifyEntries`' selection would silently keep one peer's
  *  entry for a kind while discarding the others -- and the inbound and outbound maps could end
  *  up holding entries from DIFFERENT publishers, voiding the shared-sender-clock-basis premise
