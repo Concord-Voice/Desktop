@@ -260,7 +260,7 @@ bundle (desktop):
 | lodash.isequal | 4.5.0 | MIT | https://github.com/lodash/lodash |
 | longest-streak | 3.1.0 | MIT | https://github.com/wooorm/longest-streak |
 | lowlight | 3.3.0 | MIT | https://github.com/wooorm/lowlight |
-| lucide-react | 1.91.0 | ISC | https://github.com/lucide-icons/lucide |
+| lucide-react | 1.92.0 | ISC | https://github.com/lucide-icons/lucide |
 | markdown-table | 3.1.0 | MIT | https://github.com/wooorm/markdown-table |
 | mdast-util-find-and-replace | 3.0.5 | MIT | https://github.com/syntax-tree/mdast-util-find-and-replace |
 | mdast-util-from-markdown | 2.1.0 | MIT | https://github.com/syntax-tree/mdast-util-from-markdown |
