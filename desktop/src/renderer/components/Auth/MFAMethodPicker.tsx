@@ -25,6 +25,24 @@ export function mfaMethodSubtitle(
   return METHOD_SUBTITLES[mode];
 }
 
+// Keep the selected method paired while advancing only its visible step.
+// Both sign-in surfaces must stop email delivery before activating the phone.
+export function getVerificationPanel(
+  mode: MFAMethodCategory | 'method-select',
+  emailVerified: boolean,
+  unavailable: boolean,
+  phonePrompt: string,
+  pairedPhonePrompt: string
+) {
+  const secondStep = mode === 'email-phone' && emailVerified;
+  return {
+    emailMode: secondStep ? ('method-select' as const) : mode,
+    showPairedEmail: mode === 'email-phone' && !emailVerified,
+    phoneActive: mode === 'phone' || secondStep,
+    subtitle: secondStep ? pairedPhonePrompt : mfaMethodSubtitle(mode, unavailable, phonePrompt),
+  };
+}
+
 interface MethodOption {
   category: MFAMethodCategory;
   label: string;

@@ -489,25 +489,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
     }
   };
 
-  if (!hasStandardFactor) {
-    return (
-      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
-        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
-          Phone verification
-        </h4>
-        <p className="mfa-backup-email-hint">Enable a Standard or higher MFA method first.</p>
-      </section>
-    );
-  }
-
-  if (statusLoading)
-    return (
-      <p className="settings-section-description">
-        <output>Loading phone verification…</output>
-      </p>
-    );
-
-  if (stage === 'status') {
+  function renderPhoneStatus() {
     return (
       <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
         <h4
@@ -572,6 +554,26 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       </section>
     );
   }
+
+  if (!hasStandardFactor) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
+        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
+          Phone verification
+        </h4>
+        <p className="mfa-backup-email-hint">Enable a Standard or higher MFA method first.</p>
+      </section>
+    );
+  }
+
+  if (statusLoading)
+    return (
+      <p className="settings-section-description">
+        <output>Loading phone verification…</output>
+      </p>
+    );
+
+  if (stage === 'status') return renderPhoneStatus();
 
   if (stage === 'remove-confirm') {
     return (

@@ -885,6 +885,37 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     setActionModal({ type: 'set-backup-email', pendingBackupEmail: trimmed });
   };
 
+  function renderEmailSettings(isLocked: boolean | undefined) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="mfa-email-heading">
+        <h4 id="mfa-email-heading" className="mfa-backup-email-label">
+          Email verification
+        </h4>
+        <p className="mfa-backup-email-hint">
+          {hasEmail
+            ? 'Email verification is enabled.'
+            : 'Add email verification for sign-in and recovery.'}
+        </p>
+        {!hasEmail && !isLocked && onSetupEmailSms && (
+          <button type="button" className="btn btn-xs btn-secondary" onClick={onSetupEmailSms}>
+            Set up email verification
+          </button>
+        )}
+        {hasEmail && onDisableEmailSms && (
+          <button
+            type="button"
+            className="btn btn-xs btn-danger"
+            disabled={emailPhoneHardened}
+            aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
+            onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget: 'email' })}
+          >
+            Disable email verification
+          </button>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="mfa-tier-selector">
       {tiers.map((tier) => {
@@ -1020,40 +1051,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               </div>
             )}
 
-            {tier.level === 'last-resort' && independent && (
-              <section className="mfa-backup-email-section" aria-labelledby="mfa-email-heading">
-                <h4 id="mfa-email-heading" className="mfa-backup-email-label">
-                  Email verification
-                </h4>
-                <p className="mfa-backup-email-hint">
-                  {hasEmail
-                    ? 'Email verification is enabled.'
-                    : 'Add email verification for sign-in and recovery.'}
-                </p>
-                {!hasEmail && !isLocked && onSetupEmailSms && (
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-secondary"
-                    onClick={onSetupEmailSms}
-                  >
-                    Set up email verification
-                  </button>
-                )}
-                {hasEmail && onDisableEmailSms && (
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-danger"
-                    disabled={emailPhoneHardened}
-                    aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
-                    onClick={() =>
-                      setActionModal({ type: 'disable-emailsms', disableTarget: 'email' })
-                    }
-                  >
-                    Disable email verification
-                  </button>
-                )}
-              </section>
-            )}
+            {tier.level === 'last-resort' && independent && renderEmailSettings(isLocked)}
 
             {/* Servers without targeted removal still require a combined confirmation. */}
             {tier.level === 'last-resort' &&

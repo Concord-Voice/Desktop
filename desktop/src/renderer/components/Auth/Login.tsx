@@ -37,7 +37,7 @@ import TOTPInput from './TOTPInput';
 import BackupCodeInput from './BackupCodeInput';
 import WebAuthnPrompt from './WebAuthnPrompt';
 import MFAMethodPicker, {
-  mfaMethodSubtitle,
+  getVerificationPanel,
   getPreferredMethod,
   getAvailableCategories,
   MFAMethodCategory,
@@ -1362,6 +1362,14 @@ const Login: React.FC<LoginProps> = ({
   const activeMfaMode =
     mfaMode !== 'method-select' && available.includes(mfaMode) ? mfaMode : 'method-select';
 
+  const panel = getVerificationPanel(
+    activeMfaMode,
+    emailPhoneVerified,
+    available.length === 0,
+    'Choose how to receive a verification code',
+    'Step 2 of 2: choose how to receive a phone verification code'
+  );
+
   // The email code goes to the server that issued the challenge, as verify
   // does. The selection is null whenever the two-factor step is not open. A
   // move is reported as verify reports one (LoginOriginChangedError), without
@@ -1369,7 +1377,7 @@ const Login: React.FC<LoginProps> = ({
   const emailCode = useSignInEmailCode({
     challengeToken: mfaChallengeToken,
     serverSelection: mfaServerSelection,
-    mode: activeMfaMode === 'email-phone' && emailPhoneVerified ? 'method-select' : activeMfaMode,
+    mode: panel.emailMode,
     methods: mfaMethods,
     originChangedError: TEARDOWN_ABORT_NOTICE,
   });
@@ -1434,15 +1442,6 @@ const Login: React.FC<LoginProps> = ({
     }
   };
 
-  const mfaSubtitle =
-    activeMfaMode === 'email-phone' && emailPhoneVerified
-      ? 'Step 2 of 2: choose how to receive a phone verification code'
-      : mfaMethodSubtitle(
-          activeMfaMode,
-          available.length === 0,
-          'Choose how to receive a verification code'
-        );
-
   // Rendered on both pages: a key unwrap that fails after an MFA challenge
   // prompts from the two-factor page, which would otherwise never show it.
   const keyRecoveryPrompt = keyRecoveryResolver && (
@@ -1453,8 +1452,7 @@ const Login: React.FC<LoginProps> = ({
     />
   );
 
-  // MFA Step UI
-  if (mfaRequired) {
+  function renderMfaChallenge() {
     return (
       <div className="login-container">
         {keyRecoveryPrompt}
@@ -1462,7 +1460,7 @@ const Login: React.FC<LoginProps> = ({
           <div className="login-header">
             <ConcordWordmark className="login-logo" />
             <h2 className="login-title">Two-Factor Authentication</h2>
-            <p className="login-subtitle">{mfaSubtitle}</p>
+            <p className="login-subtitle">{panel.subtitle}</p>
           </div>
 
           <div className="login-form">
@@ -1501,10 +1499,7 @@ const Login: React.FC<LoginProps> = ({
                 onSubmit={(code) => handleMFAVerify(code, 'sms')}
                 disabled={isSubmitting}
                 error={mfaError}
-                active={
-                  activeMfaMode === 'phone' ||
-                  (activeMfaMode === 'email-phone' && emailPhoneVerified)
-                }
+                active={panel.phoneActive}
               />
             )}
 
@@ -1563,7 +1558,7 @@ const Login: React.FC<LoginProps> = ({
               </>
             )}
 
-            {activeMfaMode === 'email-phone' && !emailPhoneVerified && (
+            {panel.showPairedEmail && (
               <>
                 <TOTPInput
                   key={mfaInputKey}
@@ -1617,6 +1612,8 @@ const Login: React.FC<LoginProps> = ({
       </div>
     );
   }
+
+  if (mfaRequired) return renderMfaChallenge();
 
   // SSO-only account: the user logged in with a password some time ago, but
   // their account is now linked to one or more SSO providers and password
