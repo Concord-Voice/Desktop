@@ -30,7 +30,10 @@ const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
 // is kept before that is private to Forge, so prepare every maker before reading it.
 async function prepareMakers(config: ForgeConfig): Promise<ForgeConfig> {
   for (const maker of config.makers ?? []) {
-    if ('prepareConfig' in maker) await maker.prepareConfig('x64');
+    const name = maker.constructor?.name;
+    if (!('prepareConfig' in maker)) throw new Error(`Maker ${name} has no prepareConfig()`);
+    await maker.prepareConfig('x64');
+    if (!maker.config) throw new Error(`Maker ${name} has no config after prepareConfig()`);
   }
   return config;
 }
