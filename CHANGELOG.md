@@ -37,6 +37,10 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
 
+### Fixed
+
+- **Direct Messages:** "Rotate Encryption Key" in a group DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.

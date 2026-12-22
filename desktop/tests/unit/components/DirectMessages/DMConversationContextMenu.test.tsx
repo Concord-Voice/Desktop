@@ -160,14 +160,16 @@ describe('DMConversationContextMenu', () => {
 
   it('shows the precondition a DMRotationError names', async () => {
     mockRotateDMKey.mockRejectedValue(
-      new DMRotationError('A participant has no encryption key yet')
+      new DMRotationError("Couldn't read a participant's encryption key; try again")
     );
     renderMenu(makeConversation());
 
     fireEvent.click(screen.getByText('Rotate Encryption Key'));
 
     await waitFor(() => {
-      expect(screen.getByText('A participant has no encryption key yet')).toBeInTheDocument();
+      expect(
+        screen.getByText("Couldn't read a participant's encryption key; try again")
+      ).toBeInTheDocument();
     });
   });
 
