@@ -644,6 +644,23 @@ describe('MFATierSelector', () => {
     expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeEnabled();
   });
 
+  it('explains that unpairing restores the previous recovery setting', () => {
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email', 'sms']}
+        phoneMfaSetup={<div>Phone verification</div>}
+        phoneEnrolled
+        emailPhoneHardened
+        recoveryHardened
+      />
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hardened Mode' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.'
+    );
+  });
+
   it('shows recovery-only preview text for eligible but inactive tiers', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
     expect(

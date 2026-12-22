@@ -186,7 +186,7 @@ function getActionDesc(modal: ActionModalState | null): string {
     case 'toggle-hardened':
       return modal.toggleValue
         ? 'When you choose Email + phone at sign-in, enter the email code first, then the phone code. Other sign-in methods stay available. Recovery also requires both codes.'
-        : 'Email and phone will become separate sign-in choices. Recovery will no longer require both codes.';
+        : 'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.';
     case 'disable-emailsms':
       switch (modal.disableTarget) {
         case 'both':
