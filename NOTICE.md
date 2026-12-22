@@ -3,7 +3,7 @@
 **Document version:** 1.0
 **Effective date:** November 30, 2026
 **Applies to:** Concord Voice Desktop releases built on or after November 30, 2026, until superseded
-**Dependency inventory generated:** 2026-12-22
+**Dependency inventory generated:** 2026-12-21
 **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
 **Concord Voice License:** [Concord Voice Source License 1.1 (CVSL 1.1)](./LICENSE) → AGPL-3.0-or-later on 2030-02-15
 
