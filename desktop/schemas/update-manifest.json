@@ -48,6 +48,12 @@
       "type": "string",
       "description": "ISO 8601 timestamp when the release was generated. Used by electron-updater for staged-rollout decisions.",
       "format": "date-time"
+    },
+    "stagingPercentage": {
+      "type": "integer",
+      "description": "Optional staged rollout percentage (0 = halted, 1..99 = partial rollout, 100 = full rollout). Omitted for ordinary 100% releases.",
+      "minimum": 0,
+      "maximum": 100
     }
   }
 }

@@ -19,7 +19,7 @@
  *   server never selects renderer code, whatever its client config says.
  */
 
-import { net } from 'electron';
+import { app, net } from 'electron';
 import { createHash } from 'node:crypto';
 import { IPC_CONTRACT_VERSION } from './ipcContract';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
@@ -31,6 +31,7 @@ import type { SpaFallbackKind } from '../shared/spaIpcTypes';
 import { CONFIG_TIMEOUT_MS } from './spaTiming';
 import { clientConfigPath, SPA_DISCOVERY_CHANNEL } from '../shared/clientConfigDiscovery';
 import type { UpdateChannel } from '../shared/updateChannel';
+import { isRemoteSpaLatched, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
 
 // Capture once for every production caller, including self-heal and soft reloads.
 // Binary updater preferences do not control the active renderer channel.
@@ -84,6 +85,10 @@ export async function resolveSpaSource(
   // server is never even asked.
   if (!isHostedApiBase(apiBase)) {
     return { mode: 'bundled', reason: 'self-hosted server uses bundled renderer' };
+  }
+
+  if (isRemoteSpaLatched(app.getVersion())) {
+    return { mode: 'bundled', reason: SPA_CRASH_LOOP_REASON };
   }
 
   try {
