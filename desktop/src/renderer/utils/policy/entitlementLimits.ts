@@ -13,13 +13,8 @@ export const PREMIUM_MESSAGE_CHARS = 10240;
  *  Groundspeed "32 MB per file" pricing row. */
 export const FREE_ATTACHMENT_BYTES = 33_554_432;
 
-/** 256 MiB — the premium USER axis (`entitlements.go:138`).
- *
- *  Was `536_870_912` until #2157. That is the Mach 3 SERVER-wide number, a
- *  different axis of the ladder entirely, so the composer told free users that
- *  Premium raises their per-file limit to 512 MB when the personal ceiling it
- *  buys is 256 MB. */
-export const PREMIUM_ATTACHMENT_BYTES = 268_435_456;
+/** 1 GiB — the Supersonic USER axis (`entitlements.go`). */
+export const PREMIUM_ATTACHMENT_BYTES = 1_073_741_824;
 
 /** Renderer-memory ceiling for the LEGACY single-shot upload path.
  *

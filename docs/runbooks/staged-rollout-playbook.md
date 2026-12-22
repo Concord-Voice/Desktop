@@ -43,7 +43,7 @@ Routine bug fixes, UI polish, and low-risk patch releases may ship directly at 1
 ### Stepping a Rollout (`Release-Ops` → `Desktop Rollout`)
 1. Open **Actions → Desktop Rollout** (`desktop-rollout.yml`) in `Concord-Voice/Release-Ops` (must be dispatched from `main` by a login in `RELEASE_OPERATORS`).
 2. Enter:
-   - `tag`: `vX.Y.Z` (must match the published Desktop release)
+   - `tag`: `vX.Y.Z` (must match the published Desktop release; bare `MAJOR.MINOR.PATCH` only — prerelease suffixes are rejected)
    - `staging_percentage`: `25` (then `50`, then `100`)
    - `halted`: `false`
 3. The workflow writes `rollout-policy.json` on `Concord-Voice/Desktop` (`rollout-policy` branch) and verifies the committed payload.

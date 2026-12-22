@@ -85,10 +85,12 @@ beforeEach(() => {
 // ── L3: Music Mode binary lock (dim gate) ───────────────────────────────
 
 describe('AudioOpusSection — L3 Music Mode lock', () => {
-  it('locked (free): renders the 🔒 + "Premium" affordance', () => {
+  it('locked (free): renders the Concord emblem + "Supersonic" affordance', () => {
     render(<AudioOpusSection qualityTier="standard" />);
-    expect(screen.getByText('Premium')).toBeInTheDocument();
-    expect(screen.getByLabelText('Premium feature')).toBeInTheDocument();
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
+    const glyph = screen.getByLabelText('Supersonic feature');
+    expect(glyph).toBeInTheDocument();
+    expect(glyph.querySelector('svg')).toBeInTheDocument();
   });
 
   it('locked (free): the Music Mode toggle stays focusable, never disabled (O1)', () => {
@@ -137,21 +139,20 @@ describe('AudioOpusSection — L3 Music Mode lock', () => {
 // ── L2: Frame Size (ptime) premium options + snap-back ───────────────────
 
 describe('AudioOpusSection — L2 ptime option lock', () => {
-  it('locked (free): the 10 ms option carries the lock marker in its label', () => {
+  it('locked (free): the 10 ms option carries the Supersonic marker in its label', () => {
     render(<AudioOpusSection qualityTier="standard" />);
     const tenMs = screen.getByRole('option', { name: /10 ms/ }) as HTMLOptionElement;
-    expect(tenMs.textContent).toContain('Premium');
-    expect(tenMs.textContent).toContain('\u{1F512}');
+    expect(tenMs.textContent).toBe('10 ms (lowest latency) · Supersonic');
   });
 
-  it('locked (free): 20 ms / 40 ms / 60 ms options are NOT marked premium', () => {
+  it('locked (free): 20 ms / 40 ms / 60 ms options are NOT marked Supersonic', () => {
     render(<AudioOpusSection qualityTier="standard" />);
     expect(
       (screen.getByRole('option', { name: '20 ms' }) as HTMLOptionElement).textContent
-    ).not.toContain('Premium');
+    ).not.toContain('Supersonic');
     expect(
       (screen.getByRole('option', { name: /40 ms/ }) as HTMLOptionElement).textContent
-    ).not.toContain('Premium');
+    ).not.toContain('Supersonic');
   });
 
   it('locked (free): selecting the 10 ms option snaps back to 20 ms and shows the chip', () => {
@@ -162,8 +163,10 @@ describe('AudioOpusSection — L2 ptime option lock', () => {
     expect(mockSetDraftAudioSetting).not.toHaveBeenCalledWith('frameSize', 10);
     // The snap-back chip (interactive button) now renders. Target it by its
     // distinctive "lower latency" label — the music-mode PremiumGate also renders
-    // an interactive chip button (post-S6819 fix) which would otherwise match /Premium/.
-    expect(screen.getByRole('button', { name: /lower latency/ })).toBeInTheDocument();
+    // an interactive chip button which would otherwise match /Supersonic/.
+    const chip = screen.getByRole('button', { name: /lower latency/ });
+    expect(chip).toBeInTheDocument();
+    expect(chip).toHaveTextContent('Supersonic');
   });
 
   it('locked (free): selecting a FREE option (40 ms) passes through unchanged', () => {
@@ -172,13 +175,13 @@ describe('AudioOpusSection — L2 ptime option lock', () => {
     expect(mockSetDraftAudioSetting).toHaveBeenCalledWith('frameSize', 40);
   });
 
-  it('entitled (premium minPtime 10): the 10 ms option is NOT marked premium and passes through', () => {
+  it('entitled (premium minPtime 10): the 10 ms option is NOT marked Supersonic and passes through', () => {
     setEntitlement({ minPtimeMs: 10 });
     render(<AudioOpusSection qualityTier="standard" />);
     const tenMs = screen.getByRole('option', {
       name: '10 ms (lowest latency)',
     }) as HTMLOptionElement;
-    expect(tenMs.textContent).not.toContain('Premium');
+    expect(tenMs.textContent).not.toContain('Supersonic');
     fireEvent.change(frameSizeSelect(), { target: { value: '10' } });
     expect(mockSetDraftAudioSetting).toHaveBeenCalledWith('frameSize', 10);
   });

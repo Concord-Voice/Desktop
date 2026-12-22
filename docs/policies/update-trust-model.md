@@ -1,6 +1,6 @@
 # Update Trust Model
 
-> **Status:** Living document. Last updated 2026-10-24 (#2455; Desktop extraction D1).
+> **Status:** Living document. Last updated 2026-12-22 (#45; staged rollouts & crash-loop protection).
 > **Audience:** Concord Voice contributors, security reviewers, and users who want to understand what they trust when accepting an auto-update.
 
 ## Release authority during extraction
@@ -40,7 +40,7 @@ This document describes which of those properties each platform verifies, and ho
 **Shipped in #404; runtime hardening added in #644.**
 
 - **Build-time:** artifacts are signed by Microsoft Azure Trusted Signing using OIDC federation (no long-lived keys in CI). Leaf certs are 72-hour short-lived, auto-renewed daily. All signatures are RFC 3161 timestamped, so they remain valid past leaf expiry.
-- **Alpha release CI verification** (`build-desktop.yml` — "Verify Windows signature" step, which runs [`desktop/scripts/verify-windows-signature.ps1`](../../desktop/scripts/verify-windows-signature.ps1)): every build verifies Authenticode status, requires leaf CN `Concord Voice LLC`, requires RFC 3161 timestamp, and requires the issuer CN to match `^Microsoft ID Verified CS `. The checks live in a script file because the protected Semgrep scan cannot parse PowerShell inside a `run:` block ([`workflow-failure-patterns.md`](../reference/workflow-failure-patterns.md) P18).
+- **Alpha release CI verification** (`build-desktop.yml` — "Verify Windows signature" step, which runs [`desktop/scripts/verify-windows-signature.ps1`](../../desktop/scripts/verify-windows-signature.ps1)): every build verifies Authenticode status, requires leaf CN `Concord Voice LLC`, requires RFC 3161 timestamp, and requires the issuer CN to match `^Microsoft ID Verified CS `. The checks live in a script file because the protected Semgrep scan cannot parse PowerShell inside a `run:` block.
 - **Download-time:** `electron-updater` invokes Concord's `verifyUpdateCodeSignature` hook for fresh NSIS downloads. The hook requires valid Windows Authenticode status, a leaf publisher in the packaged `app-update.yml` publisher list supplied by upstream, and an issuing intermediate matching `^Microsoft ID Verified CS `. That packaged list is generated from the shared `ALLOWED_WINDOWS_PUBLISHERS` constant (currently `Concord Voice LLC`) and arms upstream verification. See [`verifyWindowsSignature.ts`](../../desktop/src/main/verifyWindowsSignature.ts).
 - **Install-time (#2455):** every Windows `safeQuitAndInstall()` attempt independently verifies Authenticode, the compiled `ALLOWED_WINDOWS_PUBLISHERS` allowlist, and the Trusted Signing intermediate pin in the installing session, including installers reused from a previous session's cache. The packaged publisher list cannot broaden installation trust. `electron-updater` 6.8.9 can return a cache hit before invoking its download hook, so the hook alone is insufficient. Concord captures the pending artifact, blocks overlapping downloads and installs, and rejects an attempt if its pending generation changes while verification is running. A missing or rejected artifact never reaches `quitAndInstall()` or releases the quit veto.
 - **Rejection cleanup:** clears pending install metadata and the prepared-install sentinel, then attempts to purge only the canonical pending directory. Cleanup failure does not permit installation. Logs and differential-update metadata remain available.
@@ -95,7 +95,7 @@ The packaged binary update feed is `https://github.com/Concord-Voice/Desktop/rel
 
 High-risk releases use a two-layer staged-rollout control:
 
-1. **Immutable manifest floor (`latest*.yml`):** Optional integer `stagingPercentage` (`0..100`) emitted by Release-Ops at publish time. Legacy clients and offline-policy fallbacks honor this floor.
+1. **Immutable manifest baseline (`latest*.yml`):** Optional integer `stagingPercentage` (`0..100`) emitted by Release-Ops at publish time. Legacy clients and offline-policy fallbacks honor this baseline percentage (while `rollout-policy.json` can raise it or lower it to `0%` on halt).
 2. **Mutable rollout policy (`ROLLOUT_POLICY_URL`):** `https://raw.githubusercontent.com/Concord-Voice/Desktop/rollout-policy/rollout-policy.json`, updated exclusively by `Release-Ops`'s operator-only `desktop-rollout.yml` workflow using the Publisher App token on the protected `rollout-policy` branch. It carries only `{ schemaVersion, version, stagingPercentage, halted, updatedAt }` — zero URLs, hashes, or downgrade flags.
    - **Cohort isolation:** Cohort bucketing hashes a local 32-byte random salt (`userData/rollout-cohort.json`, mode `0600`) with the candidate version (`SHA-256(salt + ":" + version)`). This salt is strictly separate from `machineId.ts` (`X-Machine-Id`), never transmitted, and never logged.
    - **No-downgrade & halt semantics:** `autoUpdater.allowDowngrade` is pinned `false`. A `halted: true` or `stagingPercentage: 0` verdict blocks admission for all check reasons (including `attestation_required` retries) and discards any matching downloaded-but-uninstalled pending update.

@@ -8,7 +8,6 @@ import type {
   PolicyFetcher,
   RolloutPolicy,
   RolloutPolicyFetchResult,
-  UpdateCheckReason,
 } from '../../../src/main/stagedRollout';
 
 // ── Hoisted mocks ────────────────────────────────────────────────────────
@@ -764,60 +763,67 @@ describe('stagedRollout', () => {
       );
     });
 
-    it('applies uniform gating across scheduled, user_triggered, and attestation_required (no bypass)', async () => {
+    it('passes redirect: "error" to fetcher and returns unavailable on redirect rejection', async () => {
+      const { fetchRolloutPolicy } = await import('../../../src/main/stagedRollout');
+      const fetcher = vi.fn().mockRejectedValue(new TypeError('redirect mode is set to error'));
+
+      const result = await fetchRolloutPolicy(fetcher as unknown as PolicyFetcher);
+
+      expect(fetcher).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ redirect: 'error', cache: 'no-store' })
+      );
+      expect(result).toEqual({ status: 'unavailable', reason: 'redirect mode is set to error' });
+    });
+
+    it('applies uniform gating regardless of check type', async () => {
       const { evaluateRolloutAdmission } = await import('../../../src/main/stagedRollout');
-      const reasons: UpdateCheckReason[] = ['scheduled', 'user_triggered', 'attestation_required'];
       const outOfCohort = await findSaltForCohort('1.2.3', (b) => b >= 15);
       const inCohort = await findSaltForCohort('1.2.3', (b) => b < 15);
 
-      for (const checkReason of reasons) {
-        expect(
-          evaluateRolloutAdmission({
-            version: '1.2.3',
-            policyFetch: { status: 'ok', policy: makeValidPolicy({ stagingPercentage: 15 }) },
-            salt: outOfCohort.salt,
-            isLocallyBlocked: () => false,
-            checkReason,
-          })
-        ).toEqual({
-          admit: false,
-          reason: 'out-of-cohort',
-          bucket: outOfCohort.bucket,
-          effectivePercentage: 15,
-        });
+      expect(
+        evaluateRolloutAdmission({
+          version: '1.2.3',
+          policyFetch: { status: 'ok', policy: makeValidPolicy({ stagingPercentage: 15 }) },
+          salt: outOfCohort.salt,
+          isLocallyBlocked: () => false,
+        })
+      ).toEqual({
+        admit: false,
+        reason: 'out-of-cohort',
+        bucket: outOfCohort.bucket,
+        effectivePercentage: 15,
+      });
 
-        expect(
-          evaluateRolloutAdmission({
-            version: '1.2.3',
-            policyFetch: {
-              status: 'ok',
-              policy: makeValidPolicy({ halted: true, stagingPercentage: 100 }),
-            },
-            salt: inCohort.salt,
-            isLocallyBlocked: () => false,
-            checkReason,
-          })
-        ).toEqual({
-          admit: false,
-          reason: 'halted',
-          effectivePercentage: 0,
-        });
+      expect(
+        evaluateRolloutAdmission({
+          version: '1.2.3',
+          policyFetch: {
+            status: 'ok',
+            policy: makeValidPolicy({ halted: true, stagingPercentage: 100 }),
+          },
+          salt: inCohort.salt,
+          isLocallyBlocked: () => false,
+        })
+      ).toEqual({
+        admit: false,
+        reason: 'halted',
+        effectivePercentage: 0,
+      });
 
-        expect(
-          evaluateRolloutAdmission({
-            version: '1.2.3',
-            policyFetch: { status: 'ok', policy: makeValidPolicy({ stagingPercentage: 15 }) },
-            salt: inCohort.salt,
-            isLocallyBlocked: () => false,
-            checkReason,
-          })
-        ).toEqual({
-          admit: true,
-          reason: 'cohort-admitted',
-          bucket: inCohort.bucket,
-          effectivePercentage: 15,
-        });
-      }
+      expect(
+        evaluateRolloutAdmission({
+          version: '1.2.3',
+          policyFetch: { status: 'ok', policy: makeValidPolicy({ stagingPercentage: 15 }) },
+          salt: inCohort.salt,
+          isLocallyBlocked: () => false,
+        })
+      ).toEqual({
+        admit: true,
+        reason: 'cohort-admitted',
+        bucket: inCohort.bucket,
+        effectivePercentage: 15,
+      });
     });
   });
 });

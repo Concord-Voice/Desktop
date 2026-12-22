@@ -685,7 +685,13 @@ async function encryptAndBuildForm(
   return formData;
 }
 
-export function useFileUpload() {
+export interface UseFileUploadOptions {
+  /** Server-wide upload cap (`serverEntitlementsFor(tier).maxUploadBytes`, with
+   *  negative self-host sentinel already mapped to a positive ceiling). */
+  serverMaxUploadBytes?: number;
+}
+
+export function useFileUpload(options?: UseFileUploadOptions) {
   const [files, setFiles] = useState<FileUploadState[]>([]);
   const [isUploading, setIsUploading] = useState(false);
 
@@ -694,6 +700,7 @@ export function useFileUpload() {
   // reconnect blip (#2172), so a hydration gate here could only ever escalate
   // above the store's current value. See `resolveAttachmentLimit`.
   const userMaxAttachmentBytes = useEntitlement((e) => e.maxAttachmentBytes);
+  const serverMaxUploadBytes = options?.serverMaxUploadBytes;
   // Fail-closed: a null capability set, a missing `features`, or an absent flag
   // all read as false, which keeps the legacy ceiling. Only an explicit `true`
   // from a server that advertises the session routes lifts it — the direction
@@ -718,11 +725,16 @@ export function useFileUpload() {
       ? ENVELOPE_VERSION_V3
       : ENVELOPE_VERSION_V2;
   const limit = useMemo(
-    // #1556 SEAM: pass `serverMaxUploadBytes` here once the server composes the
-    // Mach axis. Nothing else in this file changes when it does.
     () =>
-      resolveAttachmentLimit({ userMaxAttachmentBytes, chunkedUploadSupported, capabilityUnknown }),
-    [userMaxAttachmentBytes, chunkedUploadSupported, capabilityUnknown]
+      resolveAttachmentLimit({
+        userMaxAttachmentBytes,
+        ...(chunkedUploadSupported && serverMaxUploadBytes !== undefined
+          ? { serverMaxUploadBytes }
+          : {}),
+        chunkedUploadSupported,
+        capabilityUnknown,
+      }),
+    [userMaxAttachmentBytes, serverMaxUploadBytes, chunkedUploadSupported, capabilityUnknown]
   );
 
   // `addFiles` is a useCallback with an EMPTY dep array whose body runs inside a

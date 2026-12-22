@@ -65,6 +65,7 @@ export type StabilityWindowResult =
   | { status: 'crash-loop'; crashLoopResult: SentinelResult };
 
 let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
+let stabilityMonitoringActive = false;
 let cachedBlockedVersions: string[] | null = null;
 let cachedBlockedDir: string | null = null;
 
@@ -410,8 +411,11 @@ export async function prepareForUpdate(
  */
 export async function finalizeUpdate(
   logger: UpdateLogger,
-  sentinel: SentinelResult
+  sentinel: SentinelResult,
+  options?: { purgePendingCache?: boolean; removeSentinel?: boolean }
 ): Promise<void> {
+  const purgePendingCache = options?.purgePendingCache ?? true;
+  const removeSentinel = options?.removeSentinel ?? true;
   logger.info(`Finalizing successful update: v${sentinel.fromVersion} → v${sentinel.toVersion}`);
 
   // Write deferred cleanup manifest as safety net (in case we crash mid-cleanup)
@@ -427,8 +431,8 @@ export async function finalizeUpdate(
     // Non-fatal — cleanup will still proceed
   }
 
-  // 1. Delete sentinel file
-  if (safeUnlink(sentinelPath())) {
+  // 1. Delete sentinel file (skipped when deferred past startup update checks)
+  if (removeSentinel && safeUnlink(sentinelPath())) {
     logger.info('Removed update sentinel');
   }
 
@@ -439,14 +443,17 @@ export async function finalizeUpdate(
     }
   }
 
-  // 3. Purge electron-updater download cache
-  const cacheOutcome = purgePendingUpdateCache(logger);
+  // 3. Purge electron-updater download cache (skipped on deferred confirmation so
+  //    newer updates downloaded during the 60s window are never deleted)
+  const cacheOutcome = purgePendingCache ? purgePendingUpdateCache(logger) : 'skipped';
 
   // 4. Purge empty/trivial log files
   pruneTrivialLogs(logDir, logger);
 
   // 5. Remove stale electron-updater metadata from userData
-  purgeUpdaterMetadata(logger);
+  if (purgePendingCache) {
+    purgeUpdaterMetadata(logger);
+  }
 
   // 6. Remove cleanup manifest (cleanup completed successfully)
   if (cacheOutcome === 'failed') {
@@ -592,11 +599,13 @@ export function beginUpdateStabilityWindow(
 ): StabilityWindowResult {
   const state = readStabilityState();
   if (!updateStabilityFromSentinel(state, sentinel, currentVersion) || !state.pendingFinalization) {
+    stabilityMonitoringActive = false;
     return { status: 'idle' };
   }
 
   const pending = state.pendingFinalization;
   if (state.earlyCrashes >= CRASH_LOOP_THRESHOLD) {
+    stabilityMonitoringActive = false;
     logger.error(
       `Post-update crash loop detected for v${pending.toVersion} (${state.earlyCrashes} early crashes); blocking version locally`
     );
@@ -618,6 +627,7 @@ export function beginUpdateStabilityWindow(
     return { status: 'crash-loop', crashLoopResult };
   }
 
+  stabilityMonitoringActive = true;
   try {
     writeStabilityState(state);
   } catch (err) {
@@ -635,8 +645,30 @@ export async function confirmUpdateStability(logger: UpdateLogger): Promise<void
     clearTimeout(stabilityTimer);
     stabilityTimer = null;
   }
+  stabilityMonitoringActive = false;
   const state = readStabilityState();
   const pending = state.pendingFinalization;
+  if (pending && state.earlyCrashes >= CRASH_LOOP_THRESHOLD) {
+    logger.error(
+      `Post-update crash loop detected at stability check for v${pending.toVersion} (${state.earlyCrashes} early crashes); blocking version locally`
+    );
+    state.blockedVersions = appendBlockedVersion(state.blockedVersions, pending.toVersion);
+    state.pendingFinalization = null;
+    state.bootInProgress = false;
+    state.confirmed = false;
+    try {
+      writeStabilityState(state);
+    } catch (err) {
+      logger.warn(`Failed to persist crash-loop blocklist: ${(err as Error).message}`);
+    }
+    await finalizeRollback(logger, {
+      type: 'rollback',
+      fromVersion: pending.fromVersion,
+      toVersion: pending.toVersion,
+      backupPath: pending.backupPath,
+    });
+    return;
+  }
   state.confirmed = true;
   state.pendingFinalization = null;
   state.bootInProgress = false;
@@ -646,12 +678,16 @@ export async function confirmUpdateStability(logger: UpdateLogger): Promise<void
     logger.warn(`Failed to persist stability confirmation: ${(err as Error).message}`);
   }
   if (pending) {
-    await finalizeUpdate(logger, {
-      type: 'success',
-      fromVersion: pending.fromVersion,
-      toVersion: pending.toVersion,
-      backupPath: pending.backupPath,
-    });
+    await finalizeUpdate(
+      logger,
+      {
+        type: 'success',
+        fromVersion: pending.fromVersion,
+        toVersion: pending.toVersion,
+        backupPath: pending.backupPath,
+      },
+      { purgePendingCache: false, removeSentinel: false }
+    );
   }
 }
 
@@ -714,6 +750,10 @@ export function markStabilityGracefulQuit(): void {
     clearTimeout(stabilityTimer);
     stabilityTimer = null;
   }
+  if (!stabilityMonitoringActive) {
+    return;
+  }
+  stabilityMonitoringActive = false;
   try {
     const currentVersion = app.getVersion();
     const state = readStabilityState();
@@ -736,6 +776,7 @@ export function _resetStabilityStateForTesting(): void {
     clearTimeout(stabilityTimer);
     stabilityTimer = null;
   }
+  stabilityMonitoringActive = false;
   cachedBlockedVersions = null;
   cachedBlockedDir = null;
 }

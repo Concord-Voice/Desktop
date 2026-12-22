@@ -1767,19 +1767,24 @@ function handleRendererCrash(service: ServiceRecord, contents: WebContents, reas
   const { tripped } = recordRemoteSpaCrash(app.getVersion());
   if (!tripped) return;
 
-  setRemoteSpaState(null);
-  if (!contents.isDestroyed()) {
-    void contents.loadURL('app://concord/index.html').catch(() => {});
+  if (contents.isDestroyed()) {
+    setRemoteSpaState(null);
+    return;
   }
-  const binding = bindingFor(contents);
-  const record = binding ? recordFor(binding.connectionId) : undefined;
-  const ref = record ? refOf(record) : null;
-  if (ref !== null) {
-    sendToConnection(ref, 'app:configFetchFailed', {
-      reason: SPA_FALLBACK_MESSAGE.rejected,
-      kind: 'rejected',
-    });
-  }
+  void loadBundledFallback(contents).then(() => {
+    setTimeout(() => {
+      if (contents.isDestroyed()) return;
+      const binding = bindingFor(contents);
+      const record = binding ? recordFor(binding.connectionId) : undefined;
+      const ref = record ? refOf(record) : null;
+      if (ref !== null) {
+        sendToConnection(ref, 'app:configFetchFailed', {
+          reason: SPA_FALLBACK_MESSAGE.rejected,
+          kind: 'rejected',
+        });
+      }
+    }, 2000);
+  });
 }
 
 // Client Behavior [X] close intercept (#806). When the user clicks the
@@ -1834,7 +1839,7 @@ const broadcastPushTarget = {
   webContents: { send: broadcastToPrimaries },
 };
 
-const createWindow = async (): Promise<void> => {
+const createWindow = async (): Promise<boolean> => {
   // Build the per-platform window config (#806). Pure factory so
   // each platform gets the correct titleBarStyle / titleBarOverlay shape:
   //   - darwin → hiddenInset (preserves traffic-light controls)
@@ -1962,12 +1967,12 @@ const createWindow = async (): Promise<void> => {
   if (!opened?.ok) {
     console.error('[MAIN] the saas connection could not be opened');
     revealLoadFailure(win, 'Could not load application — please reinstall');
-    return;
+    return false;
   }
   const contents = opened.record.webContents;
   // A quit during the saas load closed the window under it: there is nothing left to
   // restore views into, and its contents can no longer take DevTools.
-  if (shellWindow() === null || contents.isDestroyed()) return;
+  if (shellWindow() === null || contents.isDestroyed()) return false;
 
   // One view per other persisted connection, then the last-foreground one is shown.
   void restorePersistedConnections(
@@ -1986,6 +1991,7 @@ const createWindow = async (): Promise<void> => {
   if (readDeveloperModePref() && !contents.isDevToolsOpened()) {
     contents.openDevTools({ mode: 'detach' });
   }
+  return true;
 };
 
 // Track rollback result so we can notify the renderer after window creation
@@ -2259,8 +2265,8 @@ app.whenReady().then(async () => {
     }
   }
 
-  void createWindow().then(() => {
-    if (monitoringUpdateStability && updateLogger) {
+  void createWindow().then((loaded) => {
+    if (loaded && monitoringUpdateStability && updateLogger) {
       scheduleUpdateStabilityConfirmation(updateLogger);
     }
     drainPendingDeepLinks();

@@ -54,6 +54,7 @@ interface VoiceTextChatComposerProps {
   isDMCall: boolean;
   dmPrivacyLevel: number;
   targetId: string;
+  serverId?: string;
   targetName: string;
   currentUserId: string;
   replyingTo: MessageInputProps['replyingTo'];
@@ -67,6 +68,7 @@ const VoiceTextChatComposer: React.FC<VoiceTextChatComposerProps> = ({
   isDMCall,
   dmPrivacyLevel,
   targetId,
+  serverId,
   targetName,
   currentUserId,
   replyingTo,
@@ -91,6 +93,7 @@ const VoiceTextChatComposer: React.FC<VoiceTextChatComposerProps> = ({
         onSendMessage={onSendMessage}
         onTyping={onTyping}
         channelId={isDMCall ? undefined : targetId}
+        serverId={isDMCall ? undefined : serverId}
         conversationId={isDMCall ? targetId : undefined}
         channelName={targetName}
         disabled={!currentUserId}
@@ -320,6 +323,7 @@ const VoiceTextChat: React.FC = () => {
             isDMCall={isDMCall}
             dmPrivacyLevel={dmPrivacyLevel}
             targetId={targetId}
+            serverId={ctx.serverId}
             targetName={targetName}
             currentUserId={currentUserId}
             replyingTo={replyingTo}

@@ -97,7 +97,7 @@
     "gemoji": "^8.1.0",
     "globals": "^17.15.0",
     "ioredis": "^6.1.1",
-    "jsdom": "^31.0.1",
+    "jsdom": "~31.2.0",
     "msw": "^3.0.10",
     "node-gyp": "13.2.0",
     "prettier": "^3.10.2",
@@ -112,6 +112,7 @@
     "vitest": "^5.0.3",
     "yaml": "^2.9.1"
   },
+  "//jsdom_2026_12_22": "jsdom stays on 31.2.x. jsdom 31.3.0 moved its generated bindings, and Vitest 5.1.2 cannot find them, so URL.createObjectURL fails for every jsdom Blob ('Vitest cannot read the bytes of a jsdom Blob'). Return to a caret range once Vitest supports the new layout.",
   "//engines": "node's floor was raised from the former >=24.0.0 when jsdom 30 landed here (PR #2709): jsdom@30 declares node ^22.22.2 || ^24.15.0 || >=26.0.0, so >=24.0.0 advertised 24.0-24.14 as supported while the test environment was not. This mirrors the same correction made in client/admin (PR #2715). Advisory only — no .npmrc in this repo sets engine-strict — and CI is unaffected either way because setup-node's `node-version: 24` resolves the newest 24.x.",
   "engines": {
     "node": ">=24.15.0",
@@ -149,6 +150,7 @@
     "ip-address": "^10.3.1",
     "js-yaml": "^4.3.2",
     "nanoid": "^3.3.17",
+    "plist": "3.1.0",
     "socket.io-parser": "~4.2.7",
     "global-agent@3.0.0": {
       "roarr": "3.3.0"
@@ -168,5 +170,6 @@
   "//overrides_security_2026_12_12": "Supersedes the tar 7 hold below. node-gyp 13.2.0 accepts tar 8 input streams and is the only release admitted inside the seven-day window. Electron Rebuild 4.2.1 must use the same node-gyp for header downloads. app-builder-lib 26.18.0 uses the compatible file APIs. Remove each scoped override when its parent supports the patched dependency. The minimatch floor also covers GHSA-3924-r96c-gp9w in modern callers and the legacy adapter.",
   "//overrides_security_2026_12_02": "Raised for the 2026-12-01 HIGH/CRITICAL advisories. ws ^8.23.0 closes GHSA-37g9-w4hg-h9qr (>= 8.0.0 < 8.23.0); runtime-reachable via socket.io-client > engine.io-client, so it supersedes the ^8.21.3 floor described above. cross-spawn ^7.1.0 (new entry) closes GHSA-ghv9-86vm-4v8m (>= 7.0.0 < 7.1.0); every consumer declares ^7.0.x, so no skew. Legacy minimatch ranges now resolve >= 11.0.7, above GHSA-cf2h-pxjq-68xw (11.0.0 - 11.0.6); tools/minimatch-compat moved with it. tar ^7.5.24 closes GHSA-ph3c-p786-j4rp (< 7.5.24) and supersedes ^7.5.22 above. Every other tar advisory is patched only in tar 8, a rewrite whose Pack/Unpack are no longer Node streams; node-gyp and app-builder-lib still declare ^7.5.7 and node-gyp pipes its header download into tar.extract(), so tar stays on 7.x. cross-spawn and tar were locked inside the 7-day min-release-age window, as security fixes (the same exception Dependabot security updates get).",
   "//overrides_compat_2026_11_01": "Patch GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c using glob >=14.0.6, and GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw using minimatch >=11.0.7. Legacy glob and minimatch API ranges resolve to private tools/glob-compat and tools/minimatch-compat adapters; their actual matching/traversal dependencies are patched upstream aliases. Do not force modern exports into legacy callers or restore the removed RegExp matcher internals. See tools/README.md and test:dependency-compat for the audited consumer contract. Modern ranges resolve directly to upstream packages. The minimatch 10 entry in the historical security note above is superseded by this scoped policy.",
+  "//overrides_plist_2026_12_22": "plist is held at 3.1.0: app-builder-lib pins it exactly, and it is the version accepted for GHSA-rwwr-mcmf-whxp in .audit-allowlist.json and osv-scanner.toml. Every other consumer declares ^3.0.5 or ^3.1.0, so none leaves its range. Without the hold, the weekly lockfile refresh nests 3.1.1. That release has the same XML-only parser, but the protected OSV scan ignores repository exceptions and reports it as a new vulnerability. Remove the hold when every caller accepts plist 5.0.1 or later.",
   "//overrides_postcss_2026_12_03": "PostCSS ^8.5.33 supersedes the earlier ^8.5.32 floor above: Vite 8.4.0 declares ^8.5.33, so its override must not resolve below that range."
 }

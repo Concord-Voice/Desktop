@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
+import { Lock } from 'lucide-react';
 import {
   AUDIO_QUALITY_TIERS,
   AUDIO_TIER_ORDER,
@@ -103,7 +104,7 @@ const ChannelAudioQualitySlider: React.FC<ChannelAudioQualitySliderProps> = ({
               {label}
               {locked && (
                 <span className="settings-tier-lock-glyph" aria-hidden="true">
-                  {'\u{1F512}'}
+                  <Lock size={11} aria-hidden="true" />
                 </span>
               )}
             </button>

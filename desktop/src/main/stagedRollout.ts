@@ -30,8 +30,6 @@ const ALLOWED_POLICY_KEYS = new Set([
   'updatedAt',
 ]);
 
-export type UpdateCheckReason = 'scheduled' | 'user_triggered' | 'attestation_required';
-
 export interface RolloutPolicy {
   schemaVersion: 1;
   version: string;
@@ -226,6 +224,7 @@ export async function fetchRolloutPolicy(
       signal: controller.signal,
       headers: { 'Cache-Control': 'no-cache' },
       cache: 'no-store',
+      redirect: 'error',
     });
 
     if (response.status === 404) return { status: 'not-found' };
@@ -261,8 +260,6 @@ export interface EvaluateRolloutParams {
   policyFetch: RolloutPolicyFetchResult;
   salt: string;
   isLocallyBlocked: (version: string) => boolean;
-  /** Passed for audit/context; cohort gating is uniform across all check reasons. */
-  checkReason?: UpdateCheckReason;
 }
 
 function evaluatePercentage(pct: number, salt: string, version: string): RolloutDecision {

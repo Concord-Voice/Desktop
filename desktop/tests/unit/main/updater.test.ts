@@ -1144,5 +1144,90 @@ describe('updater', () => {
         })
       );
     });
+
+    it('admits update-available when manifest stagingPercentage === 0 but rollout-policy.json admits the cohort', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: false,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0', stagingPercentage: 0 })).resolves.toBe(true);
+
+      getEventHandler('update-available')({
+        version: '2.0.0',
+        stagingPercentage: 0,
+        releaseDate: '2026-12-20',
+        releaseNotes: '',
+      });
+
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:available',
+        expect.objectContaining({ version: '2.0.0' })
+      );
+    });
+
+    it('discards an in-flight download when update-downloaded fires after isUserWithinRollout recorded a halt', async () => {
+      const { updater } = await loadModule();
+      const onTray = vi.fn();
+      updater.initAutoUpdater(() => mockWindow, undefined, onTray);
+
+      let resolveDownload!: (files: string[]) => void;
+      mockAutoUpdater.downloadUpdate.mockImplementationOnce(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveDownload = resolve;
+          })
+      );
+      const dlPromise = updater.downloadUpdate();
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      // Download completes after halt was observed: update-downloaded must discard, not arm.
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/u.exe',
+      });
+      expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+      expect(mockSend).not.toHaveBeenCalledWith('update:downloaded', expect.anything());
+      expect(onTray).toHaveBeenLastCalledWith('none');
+
+      resolveDownload(['/tmp/u.exe']);
+      await dlPromise;
+
+      await updater.safeQuitAndInstall();
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it('refuses downloadUpdate after isUserWithinRollout denies admission with halted', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      mockPolicyResponse(200, {
+        schemaVersion: 1,
+        version: '2.0.0',
+        stagingPercentage: 100,
+        halted: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '2.0.0' })).resolves.toBe(false);
+
+      await expect(updater.downloadUpdate()).rejects.toThrow(/no longer eligible/i);
+      expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+    });
   });
 });

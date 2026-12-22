@@ -233,6 +233,28 @@ test('an unlinked mediasoup video probator does not block the paired fault-contr
   assert.equal(verdict?.verdict, 'drift');
 });
 
+test('a Sender-Report-linked mediasoup video probator does not block the paired fault-control ramp', () => {
+  const fork = createFaultControlFork();
+  const detector = createAvSyncDriftDetector();
+  const startedAt = 1_000_000;
+  let verdict;
+  for (let elapsed = 0; elapsed <= 65_000; elapsed += 5_000) {
+    const now = startedAt + elapsed;
+    const raw = avSyncEntries(now, 100, 100);
+    // mediasoup >= 3.34.0. First in the report, so selection cannot depend on order.
+    raw.unshift(
+      { id: 'v:IT01V1234', type: 'inbound-rtp', kind: 'video', ssrc: 1234, remoteId: 'v:ROV1234',
+        timestamp: now, jitterBufferDelay: 0, jitterBufferEmittedCount: 0 },
+      { id: 'v:ROV1234', type: 'remote-outbound-rtp', kind: 'video', ssrc: 1234, localId: 'v:IT01V1234',
+        timestamp: now, remoteTimestamp: now - 5_000 },
+    );
+    const control = fork(raw, elapsed);
+    assert.equal(control.normalized, true);
+    verdict = detector.observe(control.entries, now);
+  }
+  assert.equal(verdict?.verdict, 'drift');
+});
+
 test('a one-sided frozen audio Sender Report does not contaminate the normalized control clock basis', () => {
   const rawDetector = createAvSyncDriftDetector();
   const controlDetector = createAvSyncDriftDetector();

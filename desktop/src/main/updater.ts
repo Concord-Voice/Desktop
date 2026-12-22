@@ -16,7 +16,6 @@ import {
   fetchRolloutPolicy,
   getOrCreateRolloutSalt,
   type RolloutDecision,
-  type UpdateCheckReason,
 } from './stagedRollout';
 import { updateSplashStatus, showSplashProgress, updateSplashError } from './splashWindow';
 import { extractChain, verifyChain } from './verifyWindowsSignature';
@@ -97,9 +96,8 @@ let pendingDownloadedFile: string | null = null;
 let pendingGeneration = 0;
 let installInFlight = false;
 let downloadsInFlight = 0;
-let attestationCheckDepth = 0;
-let userCheckDepth = 0;
 let lastRolloutDecision: { version: string; decision: RolloutDecision } | null = null;
+const haltedVersions = new Set<string>();
 // Status-aware tray (tray-status spec §4): the update phase is main-owned and reaches
 // the tray through this callback, injected by main.ts at init. `announcedUpdateVersion`
 // remembers an `update-available` that has not been downloaded yet, so an unrelated
@@ -108,6 +106,22 @@ let lastRolloutDecision: { version: string; decision: RolloutDecision } | null =
 export type TrayUpdateState = 'none' | 'available' | 'downloading' | 'ready';
 let onTrayUpdateState: ((state: TrayUpdateState, percent?: number) => void) | null = null;
 let announcedUpdateVersion: string | null = null;
+
+/** Clear pending update state when a version is halted or locally blocked. */
+function clearRevokedPendingUpdate(version: string): void {
+  if (announcedUpdateVersion === version) {
+    announcedUpdateVersion = null;
+  }
+  if (pendingUpdateVersion === version && !installInFlight && downloadsInFlight === 0) {
+    pendingUpdateVersion = null;
+    pendingDownloadedFile = null;
+    pendingGeneration += 1;
+    discardPreparedUpdate(requireLogger(), true);
+    notifyTray(settledTrayState());
+  } else if (!pendingUpdateVersion && downloadsInFlight === 0) {
+    notifyTray(settledTrayState());
+  }
+}
 
 function notifyTray(state: TrayUpdateState, percent?: number): void {
   if (onTrayUpdateState === null) return;
@@ -211,10 +225,6 @@ function ensureUpdaterReady(): void {
   // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
   // isUpdateAvailable() before update-available is emitted.
   autoUpdater.isUserWithinRollout = async (info: UpdateInfo): Promise<boolean> => {
-    let checkReason: UpdateCheckReason = 'scheduled';
-    if (attestationCheckDepth > 0) checkReason = 'attestation_required';
-    else if (userCheckDepth > 0) checkReason = 'user_triggered';
-
     const policyFetch = await fetchRolloutPolicy(net.fetch);
     const salt = getOrCreateRolloutSalt(app.getPath('userData'), logger);
     const manifestStagingPercentage = (info as UpdateInfo & { stagingPercentage?: unknown })
@@ -225,9 +235,13 @@ function ensureUpdaterReady(): void {
       policyFetch,
       salt,
       isLocallyBlocked: isVersionLocallyBlocked,
-      checkReason,
     });
     lastRolloutDecision = { version: info.version, decision };
+    if (decision.admit) {
+      haltedVersions.delete(info.version);
+    } else if (decision.reason === 'halted') {
+      haltedVersions.add(info.version);
+    }
     const safeVersion = typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
     const pctSuffix =
       decision.effectivePercentage !== undefined ? `, pct=${decision.effectivePercentage}` : '';
@@ -236,19 +250,9 @@ function ensureUpdaterReady(): void {
     );
     if (
       !decision.admit &&
-      (decision.reason === 'halted' || decision.reason === 'local-blocklist') &&
-      pendingUpdateVersion === info.version &&
-      !installInFlight &&
-      downloadsInFlight === 0
+      (decision.reason === 'halted' || decision.reason === 'local-blocklist')
     ) {
-      pendingUpdateVersion = null;
-      pendingDownloadedFile = null;
-      pendingGeneration += 1;
-      if (announcedUpdateVersion === info.version) {
-        announcedUpdateVersion = null;
-      }
-      discardPreparedUpdate(requireLogger(), true);
-      notifyTray(settledTrayState());
+      clearRevokedPendingUpdate(info.version);
     }
     return decision.admit;
   };
@@ -290,17 +294,24 @@ function ensureUpdaterReady(): void {
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     // Defense-in-depth: suppress announcement if denied by local blocklist,
-    // cached rollout decision, or invalid/halted manifest stagingPercentage.
+    // cached rollout decision, invalid manifest value, or manifest=0 without policy admission.
     const manifestPct = (info as UpdateInfo & { stagingPercentage?: unknown }).stagingPercentage;
-    const cachedDenied =
-      lastRolloutDecision?.version === info.version && !lastRolloutDecision.decision.admit;
-    const invalidOrHaltedManifest =
+    const cachedMatches = lastRolloutDecision?.version === info.version;
+    const cachedAdmitted = cachedMatches && lastRolloutDecision?.decision.admit === true;
+    const cachedDenied = cachedMatches && lastRolloutDecision?.decision.admit === false;
+    const invalidManifestPct =
       manifestPct !== undefined &&
       (typeof manifestPct !== 'number' ||
         !Number.isInteger(manifestPct) ||
-        manifestPct <= 0 ||
+        manifestPct < 0 ||
         manifestPct > 100);
-    if (isVersionLocallyBlocked(info.version) || cachedDenied || invalidOrHaltedManifest) {
+    const manifestHalted = manifestPct === 0;
+    if (
+      isVersionLocallyBlocked(info.version) ||
+      cachedDenied ||
+      invalidManifestPct ||
+      (manifestHalted && !cachedAdmitted)
+    ) {
       const safeVersion =
         typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
       requireLogger().info(`Update announcement suppressed for v${safeVersion} by rollout guard`);
@@ -350,6 +361,20 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-downloaded', (event: UpdateDownloadedEvent) => {
+    if (isVersionLocallyBlocked(event.version) || haltedVersions.has(event.version)) {
+      const safeVersion =
+        typeof event.version === 'string' ? event.version.replace(/[\r\n]/g, '') : '';
+      requireLogger().warn(
+        `Discarding downloaded update v${safeVersion}: revoked by rollout guard`
+      );
+      if (announcedUpdateVersion === event.version) {
+        announcedUpdateVersion = null;
+      }
+      discardPreparedUpdate(requireLogger(), true);
+      notifyTray(settledTrayState());
+      sendToRenderer('update:not-available', { version: app.getVersion() });
+      return;
+    }
     pendingGeneration += 1;
     pendingUpdateVersion = event.version;
     pendingDownloadedFile = event.downloadedFile;
@@ -459,18 +484,23 @@ export async function forceCheckForUpdates(
   reason: 'attestation_required' | 'user_triggered'
 ): Promise<void> {
   logger?.info(`forceCheckForUpdates: ${reason}`);
-  if (reason === 'attestation_required') attestationCheckDepth += 1;
-  else userCheckDepth += 1;
-  try {
-    await autoUpdater.checkForUpdates();
-  } finally {
-    if (reason === 'attestation_required') attestationCheckDepth -= 1;
-    else userCheckDepth -= 1;
-  }
+  await autoUpdater.checkForUpdates();
 }
 
 export async function downloadUpdate(): Promise<string[]> {
   if (installInFlight) throw new Error('Update installation in progress. Please try again later.');
+  const targetRevoked =
+    announcedUpdateVersion !== null
+      ? isVersionLocallyBlocked(announcedUpdateVersion) ||
+        haltedVersions.has(announcedUpdateVersion) ||
+        (lastRolloutDecision?.version === announcedUpdateVersion &&
+          !lastRolloutDecision.decision.admit)
+      : lastRolloutDecision !== null && !lastRolloutDecision.decision.admit;
+  if (targetRevoked) {
+    announcedUpdateVersion = null;
+    notifyTray(settledTrayState());
+    throw new Error('Update is no longer eligible for download.');
+  }
   // Upstream changes its installer selection before emitting update-downloaded.
   downloadsInFlight += 1;
   try {
@@ -596,8 +626,12 @@ export async function safeQuitAndInstall(): Promise<void> {
     sendToRenderer('update:error', { message: 'No update downloaded.' });
     return;
   }
-  if (isVersionLocallyBlocked(targetVersion)) {
-    logger?.warn(`Refusing install of locally blocked version v${targetVersion}`);
+  const locallyBlocked = isVersionLocallyBlocked(targetVersion);
+  const remotelyHalted = haltedVersions.has(targetVersion);
+  if (locallyBlocked || remotelyHalted) {
+    logger?.warn(
+      `Refusing install of ${locallyBlocked ? 'locally blocked' : 'remotely halted'} version v${targetVersion}`
+    );
     pendingUpdateVersion = null;
     pendingDownloadedFile = null;
     pendingGeneration += 1;
@@ -607,8 +641,9 @@ export async function safeQuitAndInstall(): Promise<void> {
     discardPreparedUpdate(requireLogger(), true);
     notifyTray(settledTrayState());
     sendToRenderer('update:error', {
-      message:
-        'This update version previously crashed on startup and has been blocked. A newer fixed release is required.',
+      message: locallyBlocked
+        ? 'This update version previously crashed on startup and has been blocked. A newer fixed release is required.'
+        : 'This update release has been paused. A newer release is required.',
     });
     return;
   }

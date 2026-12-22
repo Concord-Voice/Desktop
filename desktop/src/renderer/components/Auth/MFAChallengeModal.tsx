@@ -20,16 +20,19 @@ import TOTPInput from './TOTPInput';
 import BackupCodeInput from './BackupCodeInput';
 import WebAuthnPrompt from './WebAuthnPrompt';
 import MFAMethodPicker, {
-  mfaMethodSubtitle,
-  getDefaultMethod,
+  getVerificationPanel,
   getAvailableCategories,
+  getPreferredMethod,
   MFAMethodCategory,
 } from './MFAMethodPicker';
-import { useSignInEmailCode, type SignInEmailCode } from './signInEmailCode';
+import {
+  EmailPhoneContinuationSchema,
+  useSignInEmailCode,
+  type SignInEmailCode,
+} from './signInEmailCode';
 import SendNewCodeButton from './SendNewCodeButton';
 import { PhoneChallenge, eligiblePhoneOffer, useChallengePhoneOffer } from './PhoneChallenge';
 import { responseIssuedSessionID, revokeMalformedLoginSession } from './loginSessionRevoke';
-import { intersectInline, pickDefaultMethod } from '../../services/system/stepUpRequirements';
 import { bufferToBase64url } from '../../utils/crypto/base64url';
 import { usePhoneMfa, type PhoneMfaCapability } from '../../stores/ui/clientConfigStore';
 import './TOTPInput.css';
@@ -100,27 +103,9 @@ function emailCodeForIssuer(
   sent: SignInEmailCode
 ): SignInEmailCode {
   const issuerUnknown = Boolean(challengeToken) && issuer === null;
-  return issuerUnknown && methods.includes('email') ? NO_ISSUER_EMAIL_CODE : sent;
-}
-
-/**
- * The method a challenge opens on: the server's `default_method` (the factor
- * the account used most recently) when the challenge offers it, else the
- * strongest offered method (#3663 review).
- */
-function challengeDefaultMethod(
-  methods: string[],
-  recoveryOnlyMethods: string[],
-  serverDefault: string | null,
-  phoneEligible: boolean | undefined
-): MFAMethodCategory {
-  const offered = intersectInline(
-    getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible)
-  );
-  return (
-    pickDefaultMethod(offered, serverDefault) ??
-    getDefaultMethod(methods, recoveryOnlyMethods, phoneEligible)
-  );
+  return issuerUnknown && (methods.includes('email') || methods.includes('email_phone'))
+    ? NO_ISSUER_EMAIL_CODE
+    : sent;
 }
 
 const WEBAUTHN_SPENT = 'This security key request can no longer be used. Cancel and try again.';
@@ -196,15 +181,6 @@ const WebAuthnPanel: React.FC<{
   );
 };
 
-function initialChallengeMode(
-  mixed: boolean,
-  first: MFAMethodCategory | undefined,
-  fallback: MFAMethodCategory
-): MFAMethodCategory | 'method-select' {
-  if (!mixed) return fallback;
-  return first === 'totp' || first === 'webauthn' ? first : 'method-select';
-}
-
 // A capability response can change the choices without changing the token or
 // methods. Never open a fallback panel that the live challenge does not offer.
 function activeChallengeMode(
@@ -236,6 +212,17 @@ function checkProofOrigin(
   }
 }
 
+function continuePairedSignIn(
+  token: string,
+  data: unknown,
+  setVerified: (verified: boolean) => void
+) {
+  if (!EmailPhoneContinuationSchema.safeParse(data).success) {
+    throw new Error('Email verification could not continue phone verification. Start again.');
+  }
+  if (isLiveChallenge(token)) setVerified(true);
+}
+
 function continueRecovery(
   token: string,
   data: unknown,
@@ -253,6 +240,37 @@ function continueRecovery(
   useMFAChallengeStore
     .getState()
     .continueRecoveryChallenge(continuation.methods, continuation.phoneMfa, token);
+}
+
+type ChallengeProof = { method: string; code?: string; assertion?: unknown };
+
+async function postChallengeProof(
+  selection: RuntimeServerSelection,
+  challengeToken: string,
+  proof: ChallengeProof,
+  includeRemainingMethods: boolean,
+  timeout: AbortSignal
+) {
+  const machineId = await ensureMachineId(selection.apiBase);
+  if (!runtimeServerSelectionIsCurrent(selection)) throw new ChallengeOriginChangedError();
+  const res = await fetch(`${selection.apiBase}/api/v1/auth/mfa/verify`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(machineId ? { 'X-Machine-Id': machineId } : {}),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      mfa_challenge_token: challengeToken,
+      ...proof,
+      ...(includeRemainingMethods ? { include_remaining_methods: true } : {}),
+    }),
+    signal: timeout,
+  });
+
+  const data = await safeJson<MFAVerifyResponse & { error?: string }>(res);
+  checkProofOrigin(selection, res, data);
+  return { res, data };
 }
 
 const MFAChallengeModal: React.FC = () => {
@@ -284,7 +302,7 @@ const MFAChallengeModal: React.FC = () => {
   const defaultMethod = useMemo(
     () =>
       methods.length > 0
-        ? challengeDefaultMethod(methods, recoveryOnlyMethods, serverDefault, phoneEligible)
+        ? getPreferredMethod(methods, serverDefault, recoveryOnlyMethods, phoneEligible)
         : 'totp',
     [methods, recoveryOnlyMethods, serverDefault, phoneEligible]
   );
@@ -293,18 +311,34 @@ const MFAChallengeModal: React.FC = () => {
     () => getAvailableCategories(methods, recoveryOnlyMethods, phoneEligible),
     [methods, recoveryOnlyMethods, phoneEligible]
   );
-  // Base the initial choice on the issued offer. A pending capability
-  // lookup must never turn a mixed challenge into an automatic email send.
-  // Only the live intersection above can enable the actual phone controls.
-  const mixed =
-    phoneChallengePurpose &&
-    phoneMfa &&
-    methods.includes('sms') &&
-    !recoveryOnlyMethods.includes('sms') &&
-    available.includes('email-sms');
-  const initialMode = initialChallengeMode(Boolean(mixed), available[0], defaultMethod);
+  function initialChallengeChoice() {
+    // Base the initial choice on the issued offer. A pending capability
+    // lookup must never turn a mixed challenge into an automatic email send.
+    // Only the live intersection can enable the actual phone controls.
+    const mixed =
+      phoneChallengePurpose &&
+      Boolean(phoneMfa) &&
+      methods.includes('sms') &&
+      !recoveryOnlyMethods.includes('sms') &&
+      available.includes('email-sms');
+    const initialMode: MFAMethodCategory | 'method-select' =
+      mixed &&
+      serverDefault !== 'email' &&
+      !(serverDefault === 'sms' && phoneEligible) &&
+      available[0] !== 'totp' &&
+      available[0] !== 'webauthn'
+        ? 'method-select'
+        : defaultMethod;
+    return { mixed, initialMode };
+  }
+
+  const { mixed, initialMode } = initialChallengeChoice();
   const [chosenMode, setChosenMode] = useState<MFAMethodCategory | 'method-select'>(initialMode);
-  const unavailable = phoneChallengePurpose && methods.includes('sms') && available.length === 0;
+  const [emailPhoneVerified, setEmailPhoneVerified] = useState(false);
+  const unavailable =
+    phoneChallengePurpose &&
+    (methods.includes('sms') || methods.includes('email_phone')) &&
+    available.length === 0;
   const mode = activeChallengeMode(chosenMode, available, unavailable);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -332,6 +366,7 @@ const MFAChallengeModal: React.FC = () => {
       setError('');
       setLoading(false);
       setWebauthnSpent(false);
+      setEmailPhoneVerified(false);
     }
   } else if (methods !== prevMethodsRef.current) {
     // A valid recovery partial keeps its token and WebAuthn ceremony, but the
@@ -345,13 +380,13 @@ const MFAChallengeModal: React.FC = () => {
   const hasMultipleMethods = available.length > 1;
 
   // #2424: single verification path for both TOTP/backup and WebAuthn proofs.
-  // For the 'sso_login' purpose it routes the proof through the sso:completeMFA
+  // For 'sso_login' it routes terminal proofs through the sso:completeMFA
   // MAIN handler (refresh token never reaches the renderer); every other purpose
   // keeps the existing renderer-side POST to /api/v1/auth/mfa/verify. The
   // completeChallenge `forToken` argument binds the result to this challenge so a
   // late proof cannot settle a superseding challenge (AC-11).
   const submitMfaProof = useCallback(
-    async (proof: { method: string; code?: string; assertion?: unknown }): Promise<void> => {
+    async (proof: ChallengeProof): Promise<void> => {
       if (!challengeToken) return;
       // No recorded issuer means no server this token may go to.
       if (!challengeSelection) {
@@ -373,7 +408,9 @@ const MFAChallengeModal: React.FC = () => {
         requireOrigin();
         // `proof` already carries exactly the fields for its method ({method,code}
         // or {method,assertion}), so it spreads directly into the payload/body.
-        if (purpose === 'sso_login' && ssoContext) {
+        // Only the intermediate email step is renderer-direct for SSO.
+        // The terminal phone step follows the existing main-process session flow.
+        if (purpose === 'sso_login' && ssoContext && proof.method !== 'email_phone') {
           const completion = await completeSSOMFA(
             {
               provider: ssoContext.provider,
@@ -392,27 +429,17 @@ const MFAChallengeModal: React.FC = () => {
           return;
         }
 
-        const machineId = await ensureMachineId(selection.apiBase);
-        requireOrigin();
-        const includeRemainingMethods =
-          purpose === 'recovery' && phoneCapability?.recoverySupported === true;
-        const res = await fetch(`${selection.apiBase}/api/v1/auth/mfa/verify`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(machineId ? { 'X-Machine-Id': machineId } : {}),
-          },
-          credentials: 'include',
-          body: JSON.stringify({
-            mfa_challenge_token: challengeToken,
-            ...proof,
-            ...(includeRemainingMethods ? { include_remaining_methods: true } : {}),
-          }),
-          signal: timeout,
-        });
-
-        const data = await safeJson<MFAVerifyResponse & { error?: string }>(res);
-        checkProofOrigin(selection, res, data);
+        const { res, data } = await postChallengeProof(
+          selection,
+          challengeToken,
+          proof,
+          purpose === 'recovery' && phoneCapability?.recoverySupported === true,
+          timeout
+        );
+        if (res.ok && proof.method === 'email_phone') {
+          continuePairedSignIn(challengeToken, data, setEmailPhoneVerified);
+          return;
+        }
         if (res.ok && purpose === 'recovery' && isPartialRecoveryResponse(data)) {
           continueRecovery(challengeToken, data, webauthnOptions, phoneCapability, setError);
           return;
@@ -572,10 +599,17 @@ const MFAChallengeModal: React.FC = () => {
   // challenge was raised under, and only while that is still the selection.
   // The hook reads a null selection as no challenge open, so a challenge with
   // no issuer is refused here.
+  const panel = getVerificationPanel(
+    mode,
+    emailPhoneVerified,
+    unavailable,
+    'Choose how to receive your phone verification code',
+    'Step 2 of 2: choose how to receive your phone verification code'
+  );
   const sendEmailCode = useSignInEmailCode({
     challengeToken,
     serverSelection: challengeSelection,
-    mode,
+    mode: panel.emailMode,
     methods,
     originChangedError: ORIGIN_CHANGED_ERROR,
     isCurrent: isLiveChallenge,
@@ -589,12 +623,6 @@ const MFAChallengeModal: React.FC = () => {
     setChosenMode(method);
     setError('');
   };
-
-  const subtitle = mfaMethodSubtitle(
-    mode,
-    unavailable,
-    'Choose how to receive your phone verification code'
-  );
 
   // No portal: #root goes inert while a ui/Modal is open, but a showModal()
   // dialog escapes an inert ancestor (measured, Chromium 152).
@@ -632,7 +660,7 @@ const MFAChallengeModal: React.FC = () => {
       <div className="mfa-modal">
         <h3 id={`${stackId}-title`}>Verify Your Identity</h3>
         <p id={`${stackId}-desc`} className="mfa-modal-desc">
-          {subtitle}
+          {panel.subtitle}
         </p>
 
         {unavailable && (
@@ -702,6 +730,18 @@ const MFAChallengeModal: React.FC = () => {
           </>
         )}
 
+        {panel.showPairedEmail && (
+          <>
+            <TOTPInput
+              key={inputKey}
+              onSubmit={(code) => handleVerify(code, 'email_phone')}
+              disabled={loading}
+              error={error}
+            />
+            <SendNewCodeButton emailCode={emailCode} disabled={loading} />
+          </>
+        )}
+
         {phoneOffer && challengeSelection && phoneEligible && (
           <PhoneChallenge
             token={challengeToken}
@@ -710,7 +750,7 @@ const MFAChallengeModal: React.FC = () => {
             onSubmit={(code) => handleVerify(code, 'sms')}
             disabled={loading}
             error={error}
-            active={mode === 'phone'}
+            active={panel.phoneActive}
           />
         )}
 

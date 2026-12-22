@@ -3,12 +3,14 @@ import KeyIcon from './icons/KeyIcon';
 import PhoneIcon from './icons/PhoneIcon';
 
 /** MFA method categories in priority order (highest security first) */
-export type MFAMethodCategory = 'webauthn' | 'totp' | 'phone' | 'email-sms' | 'backup';
+export type MFAMethodCategory =
+  'webauthn' | 'totp' | 'phone' | 'email-phone' | 'email-sms' | 'backup';
 
 const METHOD_SUBTITLES = {
   totp: 'Enter the 6-digit code from your authenticator app',
   backup: 'Enter one of your backup codes',
   webauthn: 'Use your security key or biometrics',
+  'email-phone': 'Step 1 of 2: enter the code sent to your email',
   'email-sms': 'Enter the verification code sent to you',
 } as const;
 
@@ -21,6 +23,24 @@ export function mfaMethodSubtitle(
   if (mode === 'method-select') return 'Select a verification method';
   if (mode === 'phone') return phonePrompt;
   return METHOD_SUBTITLES[mode];
+}
+
+// Keep the selected method paired while advancing only its visible step.
+// Both sign-in surfaces must stop email delivery before activating the phone.
+export function getVerificationPanel(
+  mode: MFAMethodCategory | 'method-select',
+  emailVerified: boolean,
+  unavailable: boolean,
+  phonePrompt: string,
+  pairedPhonePrompt: string
+) {
+  const secondStep = mode === 'email-phone' && emailVerified;
+  return {
+    emailMode: secondStep ? ('method-select' as const) : mode,
+    showPairedEmail: mode === 'email-phone' && !emailVerified,
+    phoneActive: mode === 'phone' || secondStep,
+    subtitle: secondStep ? pairedPhonePrompt : mfaMethodSubtitle(mode, unavailable, phonePrompt),
+  };
 }
 
 interface MethodOption {
@@ -48,6 +68,25 @@ const ALL_METHODS: MethodOption[] = [
     label: 'Phone Code',
     description: 'Verification code sent to your phone',
     icon: <PhoneIcon />,
+  },
+  {
+    category: 'email-phone',
+    label: 'Email + phone verification',
+    description: 'Verify your email, then choose how to receive a phone code',
+    icon: (
+      <svg
+        aria-hidden="true"
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      >
+        <path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+        <path d="M18 15v4m-2-2h4" />
+      </svg>
+    ),
   },
   {
     category: 'email-sms',
@@ -88,7 +127,14 @@ const ALL_METHODS: MethodOption[] = [
 ];
 
 /** Security priority: higher index = lower security */
-const PRIORITY: MFAMethodCategory[] = ['webauthn', 'totp', 'phone', 'email-sms', 'backup'];
+const PRIORITY: MFAMethodCategory[] = [
+  'webauthn',
+  'totp',
+  'phone',
+  'email-phone',
+  'email-sms',
+  'backup',
+];
 
 /** Maps raw server method strings to our categories.
  *
@@ -106,6 +152,8 @@ function methodToCategory(
       return 'webauthn';
     case 'totp':
       return 'totp';
+    case 'email_phone':
+      return phoneEligible ? 'email-phone' : null;
     case 'email':
       return 'email-sms';
     case 'sms':
@@ -153,6 +201,21 @@ export function getDefaultMethod(
 ): MFAMethodCategory {
   const available = getAvailableCategories(methods, excludeMethods, phoneEligible);
   return available[0] || 'totp';
+}
+
+/** The server's advisory default, only when this exact challenge still offers it. */
+export function getPreferredMethod(
+  methods: string[],
+  serverDefault: string | null | undefined,
+  excludeMethods?: string[],
+  phoneEligible?: boolean
+): MFAMethodCategory {
+  const available = getAvailableCategories(methods, excludeMethods, phoneEligible);
+  const preferred =
+    typeof serverDefault === 'string' && methods.includes(serverDefault)
+      ? methodToCategory(serverDefault, phoneEligible)
+      : null;
+  return preferred && available.includes(preferred) ? preferred : available[0] || 'totp';
 }
 
 interface MFAMethodPickerProps {

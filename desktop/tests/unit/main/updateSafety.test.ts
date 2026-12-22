@@ -1253,5 +1253,116 @@ describe('updateSafety', () => {
         _resetStabilityStateForTesting();
       }
     });
+
+    it('confirmUpdateStability() trips crash-loop blocklist and preserves backup when earlyCrashes >= CRASH_LOOP_THRESHOLD', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+
+      const mod = await loadModule();
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        expect(
+          mod.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        mod.recordEarlyCrash('renderer-gone', logger);
+        mod.recordEarlyCrash('renderer-gone', logger);
+        await mod.confirmUpdateStability(logger);
+
+        expect(mod.isVersionLocallyBlocked('2.0.0')).toBe(true);
+        expect(fs.existsSync(backupFile)).toBe(true);
+        const stability = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(stability.confirmed).toBe(false);
+        expect(stability.pendingFinalization).toBeNull();
+      } finally {
+        mod._resetStabilityStateForTesting();
+      }
+    });
+
+    it('confirmUpdateStability() preserves pending download cache and a newer update-sentinel.json', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpDir);
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      const newerSentinel = path.join(userDataDir, 'update-sentinel.json');
+
+      const mod = await loadModule();
+      const pendingDir = mod.resolvePendingUpdateCacheDir();
+      const newerInstaller = path.join(pendingDir, 'ConcordVoice-2.1.0.exe');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.mkdirSync(pendingDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(newerInstaller, 'newer-installer-bytes');
+
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        expect(
+          mod.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        // Simulate a newer update downloaded and prepared during the 60s window
+        fs.writeFileSync(
+          newerSentinel,
+          JSON.stringify({
+            fromVersion: '2.0.0',
+            toVersion: '2.1.0',
+            backupPath: '',
+            timestamp: Date.now(),
+            platform: 'win32',
+          })
+        );
+
+        await mod.confirmUpdateStability(logger);
+
+        expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(newerInstaller)).toBe(true);
+        expect(fs.existsSync(newerSentinel)).toBe(true);
+      } finally {
+        homedirSpy.mockRestore();
+        mod._resetStabilityStateForTesting();
+      }
+    });
+
+    it('markStabilityGracefulQuit() is a no-op when stability monitoring is not active in-process (secondary instance)', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const stateFile = path.join(userDataDir, 'update-stability.json');
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({
+          pendingFinalization: { fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: '' },
+          earlyCrashes: 0,
+          bootInProgress: true,
+          confirmed: false,
+          blockedVersions: [],
+        })
+      );
+
+      const mod = await loadModule();
+      try {
+        // Without beginUpdateStabilityWindow() in this process, bootInProgress must stay true
+        mod.markStabilityGracefulQuit();
+        const after = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+        expect(after.bootInProgress).toBe(true);
+      } finally {
+        mod._resetStabilityStateForTesting();
+      }
+    });
   });
 });
