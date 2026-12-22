@@ -39,7 +39,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Fixed
 
-- **Direct Messages:** "Rotate Encryption Key" in a group DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+- **Direct Messages:** On compatible servers, "Rotate Encryption Key" in a DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
 
 ## [0.5.1] - 2026-12-21
 

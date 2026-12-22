@@ -1951,11 +1951,12 @@ class E2EEService {
    * Manual seal-and-rotate for a DM conversation. Generates the successor key,
    * wraps it for every participant that HAS a public key, and posts the batch to
    * the DM rotate route, which commits the wraps and the revocation of the
-   * current epoch in one transaction — or refuses. The server-channel path records the revocation
-   * first and lets any member's rotation coordinator establish the successor;
-   * for a DM that coordinator used to resolve members through a server the
-   * conversation does not have and returned silently, so a rotation posted
-   * without its wraps revoked the only epoch anyone held (prod, 2026-09-17).
+   * current epoch in one transaction — or refuses. The server-channel path
+   * records the revocation first and lets any member's rotation coordinator
+   * establish the successor; for a DM that coordinator used to resolve members
+   * through a server the conversation does not have and returned silently, so a
+   * rotation posted without its wraps revoked the only epoch anyone held (prod,
+   * 2026-09-17).
    *
    * Resolves to the server's Response so the caller keeps useRotateKey's
    * status mapping (429 retry-after, the server's error text); throws
@@ -1999,6 +2000,12 @@ class E2EEService {
     // through the pending queue. A failed lookup is not proof of keylessness.
     if (missing.length > absent.length || memberPublicKeys.size === 0)
       throw new DMRotationError("Couldn't read a participant's encryption key; try again");
+    if (absent.length > 0) {
+      console.warn('[E2EE] DM key rotation omitted participants without a public key', {
+        conversationId,
+        omitted: absent.length,
+      });
+    }
     // This path is always an established-epoch rotation, so every wrap must
     // carry its recipient's identity-key version — that is what activates the
     // server's #2420 recipient-freshness guard. A key fetched without a

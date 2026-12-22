@@ -141,7 +141,11 @@ describe('e2eeService — DM rotation', () => {
       expect(callsTo(KEYS_PATH)).toHaveLength(1);
     });
 
-    it('omits a participant the server confirms has no key', async () => {
+    it.each([
+      ['a 404', () => jsonResponse(404, { error: 'not found' })],
+      ['a 200 without public_key', () => jsonResponse(200, {})],
+    ])('omits a participant the server confirms has no key (%s)', async (_label, keyless) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       let posted: Record<string, unknown> | null = null;
       routes({
         [KEYS_PATH]: () =>
@@ -150,7 +154,7 @@ describe('e2eeService — DM rotation', () => {
           jsonResponse(200, { public_key: pubKeyBase64, key_version: 3 }),
         [publicKeyPath('u2')]: () =>
           jsonResponse(200, { public_key: pubKeyBase64, key_version: 1 }),
-        [publicKeyPath('u3')]: () => jsonResponse(404, { error: 'not found' }),
+        [publicKeyPath('u3')]: keyless,
         [ROTATE_PATH]: (init) => {
           posted = JSON.parse(String(init?.body));
           return jsonResponse(200, { message: 'Key rotated', new_key_version: 2 });
@@ -166,18 +170,31 @@ describe('e2eeService — DM rotation', () => {
       };
       expect(Object.keys(body.wrapped_keys).sort()).toEqual(['u1', 'u2']);
       expect(body.wrapped_key_versions).toEqual({ u1: 3, u2: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        '[E2EE] DM key rotation omitted participants without a public key',
+        { conversationId: CONV, omitted: 1 }
+      );
+      warn.mockRestore();
     });
 
     // A failed lookup may be transient: treating it as keyless would omit a
     // participant who holds a key, so it refuses even beside a confirmed one.
-    it('refuses before posting when a public key lookup fails', async () => {
+    it.each([
+      ['a 500', () => jsonResponse(500, { error: 'unavailable' })],
+      [
+        'a rejected request',
+        () => {
+          throw new TypeError('Failed to fetch');
+        },
+      ],
+    ])('refuses before posting when a public key lookup fails (%s)', async (_label, failed) => {
       routes({
         [KEYS_PATH]: () =>
           jsonResponse(200, { key: { wrapped_key: wrappedCurrent, key_version: 1 } }),
         [publicKeyPath('u1')]: () =>
           jsonResponse(200, { public_key: pubKeyBase64, key_version: 1 }),
         [publicKeyPath('u2')]: () => jsonResponse(404, { error: 'not found' }),
-        [publicKeyPath('u3')]: () => jsonResponse(500, { error: 'unavailable' }),
+        [publicKeyPath('u3')]: failed,
       });
 
       await expect(e2eeService.rotateDMKey(CONV, ['u1', 'u2', 'u3'])).rejects.toThrow(

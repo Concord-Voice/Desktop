@@ -106,7 +106,7 @@ describe('DMConversationContextMenu', () => {
   });
 
   // The rotation goes through e2eeService.rotateDMKey, which wraps the
-  // successor for every participant before it posts. A bare POST to the
+  // successor for every keyed participant before it posts. A bare POST to the
   // route revoked the only epoch anyone held (prod, 2026-09-17).
   it('rotates through e2eeService with every participant and shows success', async () => {
     mockRotateDMKey.mockResolvedValue({ ok: true, status: 200 } as Response);
