@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '../../../test-utils';
+import { render, screen, fireEvent, waitFor } from '../../../test-utils';
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
@@ -177,7 +177,7 @@ describe('AirspacePage', () => {
     expect(screen.getByLabelText('Search Airspace servers')).toHaveValue('');
   });
 
-  it('does not query the directory on a server without airspaceSupported', async () => {
+  it('leaves the route without querying the directory on a server without airspaceSupported', async () => {
     let requested = false;
     server.use(
       http.get(`${API_BASE}/api/v1/directory/servers`, () => {
@@ -192,8 +192,11 @@ describe('AirspacePage', () => {
       }),
     });
 
+    globalThis.history.replaceState({}, '', '/app/airspace');
+
     render(<AirspacePage />);
 
+    await waitFor(() => expect(globalThis.location.pathname).toBe('/app'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requested).toBe(false);
   });
