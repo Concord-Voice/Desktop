@@ -26,10 +26,22 @@ const desktopRoot = path.resolve(__dirname, '../../../');
 const pkgJsonPath = path.join(desktopRoot, 'package.json');
 const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
 
+// Forge fills the public `maker.config` in prepareConfig(). Where the constructor argument
+// is kept before that is private to Forge, so prepare every maker before reading it.
+async function prepareMakers(config: ForgeConfig): Promise<ForgeConfig> {
+  for (const maker of config.makers ?? []) {
+    const name = maker.constructor?.name;
+    if (!('prepareConfig' in maker)) throw new Error(`Maker ${name} has no prepareConfig()`);
+    await maker.prepareConfig('x64');
+    if (!maker.config) throw new Error(`Maker ${name} has no config after prepareConfig()`);
+  }
+  return config;
+}
+
 // Dynamic import for the ES module forge config
 async function loadForgeConfig() {
   const mod = await import('../../../forge.config');
-  return mod.default;
+  return prepareMakers(mod.default);
 }
 
 // Captured at module-load time — the pristine, un-mutated property descriptor
@@ -79,7 +91,7 @@ async function loadForgeConfigForPlatform(platform: NodeJS.Platform): Promise<Fo
   try {
     vi.resetModules();
     const mod = await import('../../../forge.config');
-    return mod.default;
+    return await prepareMakers(mod.default);
   } finally {
     Object.defineProperty(process, 'platform', originalDescriptor);
   }
@@ -89,14 +101,14 @@ async function loadForgeConfigForPlatform(platform: NodeJS.Platform): Promise<Fo
 
 /**
  * Extract maker options from a forge config maker instance.
- * electron-forge stores constructor args in `configOrConfigFetcher`.
+ * The loaders above call prepareConfig(), which sets the public `config`.
  * MakerSquirrel stores options directly; Deb/Rpm/AppImage wrap in `options`.
  */
 function getMakerOptions(config: any, platform: string) {
   for (const maker of config.makers ?? []) {
     const name = maker.constructor?.name ?? '';
     if (name.toLowerCase().includes(platform.toLowerCase())) {
-      const cfg = maker.configOrConfigFetcher ?? {};
+      const cfg = maker.config;
       // Deb, Rpm, AppImage use { options: { ... } } wrapper
       return cfg.options ?? cfg;
     }
@@ -894,7 +906,7 @@ describe('Packaging Identity (#382)', () => {
     it('no maker config contains "electron" or "my-app" in identity fields', async () => {
       const config = await loadForgeConfig();
       for (const maker of config.makers ?? []) {
-        const cfg = maker.configOrConfigFetcher ?? {};
+        const cfg = maker.config;
         // Deb/Rpm/AppImage nest under options; Squirrel is flat
         const opts = cfg.options ?? cfg;
         const name = (opts.name ?? '').toLowerCase();

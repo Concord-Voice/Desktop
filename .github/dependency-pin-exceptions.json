@@ -40,7 +40,7 @@
       "ecosystem": "npm",
       "workspace": "desktop",
       "package": "@electron-forge/plugin-fuses",
-      "pinned": "8.0.1",
+      "pinned": "8.1.1",
       "reason": "Mutates security-sensitive Electron fuse bits during desktop packaging, before signing and notarization. Exact-pinned so a package that rewrites the executable cannot change under npm ci without a reviewed dependency bump.",
       "authority": "#2468; internal-reference; internal-reference § Package and capture hardening",
       "recorded": "2026-08-27",
