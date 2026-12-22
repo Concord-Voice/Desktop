@@ -250,6 +250,13 @@ function selectInbound(
   return chosen;
 }
 
+/** The entry's kind, or `null` for one this detector never measures: another kind, or either
+ *  entry of mediasoup's probator (test 2 in the comment above `bumpCount`). */
+function admittedKind(entry: AvSyncStatsEntry): Kind | null {
+  if (entry.ssrc === PROBATOR_SSRC) return null;
+  return entry.kind === 'audio' || entry.kind === 'video' ? entry.kind : null;
+}
+
 function classifyEntries(entries: Iterable<unknown>): Classification {
   const outbound = new Map<Kind, AvSyncStatsEntry>();
   const inboundCounts = new Map<Kind, number>();
@@ -266,9 +273,8 @@ function classifyEntries(entries: Iterable<unknown>): Classification {
     // different question from "is there a measurable stream" and drives `missing-stats`.
     if (isInbound) sawInbound = true;
 
-    const kind = entry.kind;
-    if (kind !== 'audio' && kind !== 'video') continue;
-    if (entry.ssrc === PROBATOR_SSRC) continue;
+    const kind = admittedKind(entry);
+    if (kind === null) continue;
 
     if (isInbound) {
       // No string `remoteId` means no Sender Report partner: not measurable, and not
