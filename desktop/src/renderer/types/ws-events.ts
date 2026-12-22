@@ -1362,6 +1362,16 @@ export const AfterburnerPoolUpdatedSchema = z.object({
 });
 
 /**
+ * `server_boost_updated` — server boost attribution or summary state changed.
+ */
+export const ServerBoostUpdatedSchema = z.object({
+  type: z.literal('server_boost_updated'),
+  data: z.object({
+    server_id: UUID,
+  }),
+});
+
+/**
  * `server_deleted` — server purged.
  * Server emitter: `services/control-plane/internal/servers/handlers.go:548`
  * (`OutgoingMessage{Type: "server_deleted", ...}`).
@@ -2245,13 +2255,14 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   RichPresenceUpdateSchema,
   RichPresenceClearSchema,
 
-  // Channel + server lifecycle (15)
+  // Channel + server lifecycle (16)
   MemberJoinedSchema,
   MemberRemovedSchema,
   MemberTimeoutSchema,
   ServerUpdatedSchema,
   ServerTierChangedSchema,
   AfterburnerPoolUpdatedSchema,
+  ServerBoostUpdatedSchema,
   ServerDeletedSchema,
   ChannelUpdatedSchema,
   ChannelCreatedSchema,
@@ -2309,12 +2320,12 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 91 schemas (87 subscriber + 4 envelope-only;
+// TOTAL: 92 schemas (88 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
 // +voice_roster_snapshot voice roster v2; +afterburner_pool_updated;
-// +subscription_grace_started).
+// +subscription_grace_started; +server_boost_updated).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2400,6 +2411,7 @@ export type MemberTimeoutPayload = z.infer<typeof MemberTimeoutSchema>['data'];
 export type ServerUpdatedPayload = z.infer<typeof ServerUpdatedSchema>['data'];
 export type ServerTierChangedPayload = z.infer<typeof ServerTierChangedSchema>['data'];
 export type AfterburnerPoolUpdatedPayload = z.infer<typeof AfterburnerPoolUpdatedSchema>['data'];
+export type ServerBoostUpdatedPayload = z.infer<typeof ServerBoostUpdatedSchema>['data'];
 export type ServerDeletedPayload = z.infer<typeof ServerDeletedSchema>['data'];
 export type ChannelUpdatedPayload = z.infer<typeof ChannelUpdatedSchema>['data'];
 export type ChannelCreatedPayload = z.infer<typeof ChannelCreatedSchema>['data'];

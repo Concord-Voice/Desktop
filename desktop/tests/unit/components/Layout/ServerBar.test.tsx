@@ -4,6 +4,10 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import { useNotificationPrefsStore } from '@/renderer/stores/ui/notificationPrefsStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { mockServer, mockServer2 } from '../../../mocks/fixtures';
 import { vi } from 'vitest';
@@ -67,6 +71,22 @@ describe('ServerBar', () => {
 
   it('renders add server button', () => {
     render(<ServerBar onOpenActionModal={onOpenActionModal} onContextMenu={onContextMenu} />);
+    expect(screen.getByLabelText('Add Server')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['is missing', {}, false],
+    ['is false', { airspaceSupported: false }, false],
+    ['is true', { airspaceSupported: true }, true],
+  ])('shows Explore Airspace only when supported: airspaceSupported %s', (_, features, shown) => {
+    useClientConfigStore.setState({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features,
+      }),
+    });
+    render(<ServerBar onOpenActionModal={onOpenActionModal} onContextMenu={onContextMenu} />);
+    expect(screen.queryByLabelText('Explore Airspace') !== null).toBe(shown);
     expect(screen.getByLabelText('Add Server')).toBeInTheDocument();
   });
 
