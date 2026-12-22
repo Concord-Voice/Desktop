@@ -31,6 +31,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
 
+### Added
+
+- **Billing & Server Boost:** Added a clickable Server Boost Bar above the channel list, a Server Boost modal with opt-in booster attribution and inline Afterburner pool pledging, and redesigned Mach 1–3 tier cards in Server Settings.
+- **MFA:** After setting up an authenticator app or security key, you can manage email and phone verification separately in Security settings on supported servers. Hardened Mode pairs them into one email-first choice alongside your other sign-in methods. Sign-in remembers your last successful choice.
+
 ### Changed
 
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
@@ -40,6 +45,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 ### Fixed
 
 - **Direct Messages:** On compatible servers, "Rotate Encryption Key" in a DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+- **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
 

@@ -22,6 +22,7 @@ import {
   handleCallTimedOut,
 } from '../../services/voice/voiceService/callStateMachine';
 import { voiceService } from '../../services/voice/voiceService';
+import { OPEN_AFTERBURNER_POOL_STATES } from '../../components/Servers/serverBoostCopy';
 import type {
   DMExpirationEventPayload,
   ExpirationEventPayload,
@@ -2309,6 +2310,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       });
     });
 
+    const unsubAfterburnerPoolUpdated = wsService.on('afterburner_pool_updated', (msg) => {
+      const data = msg.data;
+      useServerStore.getState().updateServer(data.server_id, {
+        afterburner_pool_state: OPEN_AFTERBURNER_POOL_STATES.has(data.state)
+          ? (data.state as 'pledging' | 'activating' | 'active' | 'dissolving')
+          : null,
+      });
+    });
+
     // Channel updated — msg.data narrowed to ChannelUpdatedPayload.
     // channel_id schema-required; `type` is z.string().optional() on the
     // wire but the store narrows to the 3 known channel kinds, so cast at
@@ -3397,6 +3407,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubProfileUpdated();
       unsubServerUpdated();
       unsubServerTierChanged();
+      unsubAfterburnerPoolUpdated();
       unsubChannelUpdated();
       unsubChannelCreated();
       unsubChannelDeleted();

@@ -1,0 +1,240 @@
+/* Server Boost section in Server Settings — aligns with SubscriptionSection design tokens */
+
+.server-boost-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  margin-bottom: 14px;
+}
+
+.server-boost-status-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.server-boost-status-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.server-boost-status-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: calc(15px * var(--font-scale, 1));
+  color: var(--text-primary);
+}
+
+.server-boost-status-icon {
+  color: var(--accent-primary);
+}
+
+.server-boost-entitlement-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.server-boost-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 500;
+}
+
+.server-boost-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.server-boost-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.server-boost-interval-group {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+}
+
+.server-boost-interval-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.server-boost-interval-btn.active {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.server-boost-interval-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.server-boost-save-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--brand-fill);
+  color: var(--on-brand);
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 700;
+}
+
+.server-boost-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.server-boost-plan-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.server-boost-plan-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.server-boost-plan-card__name {
+  margin: 0;
+  font-size: calc(16px * var(--font-scale, 1));
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.server-boost-plan-card__badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+}
+
+.server-boost-plan-card__price-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.server-boost-plan-card__price-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.server-boost-plan-card__regular {
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.server-boost-plan-card__amount {
+  color: var(--text-primary);
+  font-size: calc(19px * var(--font-scale, 1));
+  font-weight: 700;
+}
+
+.server-boost-plan-card__founders-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+}
+
+.server-boost-plan-card__alt-price {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.server-boost-plan-card__perks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--font-scale, 1));
+  line-height: 1.4;
+}
+
+.server-boost-plan-card__perks li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.server-boost-plan-card__perks svg {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.server-boost-plan-card__cta {
+  width: 100%;
+  margin-top: auto;
+}
+
+.server-boost-founders-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.45;
+}

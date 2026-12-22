@@ -56,6 +56,7 @@ interface Challenge {
   token: string;
   methods: string[];
   phone_mfa?: unknown;
+  default_method?: string;
 }
 
 interface SendRecord {
@@ -92,6 +93,9 @@ function serveChallenges(challenges: Challenge[]) {
         mfa_challenge_token: challenge.token,
         methods: challenge.methods,
         recovery_only_methods: [],
+        ...(challenge.default_method === undefined
+          ? {}
+          : { default_method: challenge.default_method }),
         ...(challenge.phone_mfa === undefined ? {} : { phone_mfa: challenge.phone_mfa }),
       });
     })
@@ -110,6 +114,18 @@ function recordSends(
     })
   );
   return sends;
+}
+
+function recordVerifies(respond: (body: unknown) => Response | Promise<Response>) {
+  const verifies: unknown[] = [];
+  server.use(
+    http.post(`*${VERIFY_PATH}`, async ({ request }) => {
+      const body: unknown = await request.json();
+      verifies.push(body);
+      return respond(body);
+    })
+  );
+  return verifies;
 }
 
 async function signIn(user: ReturnType<typeof userEvent.setup>) {
@@ -284,6 +300,70 @@ describe('Login two-factor step requests the sign-in email code', () => {
     await user.click(screen.getByRole('button', { name: /Email Code/ }));
     await waitFor(() => expect(sends).toHaveLength(1));
     expect(sends[0].body).toEqual({ mfa_challenge_token: 'tok-mixed-choice' });
+  });
+
+  it('honors an offered email_phone default, requires email first, then preserves the challenge for phone', async () => {
+    enableText();
+    serveChallenges([
+      {
+        token: 'tok-email-phone',
+        methods: ['totp', 'email_phone'],
+        default_method: 'email_phone',
+        phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    const verifies = recordVerifies((body) => {
+      expect(body).toEqual({
+        method: 'email_phone',
+        code: '123456',
+        mfa_challenge_token: 'tok-email-phone',
+      });
+      return HttpResponse.json({ mfa_required: true, next_method: 'sms' });
+    });
+    const user = userEvent.setup();
+    renderLogin();
+    await signIn(user);
+    await waitFor(() => expect(sends).toHaveLength(1));
+    expect(sends[0].body).toEqual({ mfa_challenge_token: 'tok-email-phone' });
+    expect(screen.getByText(/step 1 of 2/i)).toBeInTheDocument();
+    const first = document.querySelector<HTMLInputElement>('.totp-digit');
+    if (!first) throw new Error('no email code input is rendered');
+    await user.click(first);
+    await user.paste('123456');
+    await waitFor(() => expect(verifies).toHaveLength(1));
+    expect(screen.getByText(/step 2 of 2/i)).toBeInTheDocument();
+    expect(screen.getByText('+*******0123')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
+  });
+
+  it('keeps alternatives selectable after a paired email stage and never treats the partial response as login success', async () => {
+    enableText();
+    serveChallenges([
+      {
+        token: 'tok-paired-alternative',
+        methods: ['totp', 'email_phone'],
+        default_method: 'email_phone',
+        phone_mfa: { masked_destination: '+*******0123', routes: ['text'] },
+      },
+    ]);
+    const sends = recordSends();
+    const verifies = recordVerifies(() =>
+      HttpResponse.json({ mfa_required: true, next_method: 'sms' })
+    );
+    const user = userEvent.setup();
+    renderLogin();
+    await signIn(user);
+    await waitFor(() => expect(sends).toHaveLength(1));
+    const first = document.querySelector<HTMLInputElement>('.totp-digit');
+    if (!first) throw new Error('no email code input is rendered');
+    await user.click(first);
+    await user.paste('123456');
+    await waitFor(() => expect(verifies).toHaveLength(1));
+    expect(props.onSuccess).not.toHaveBeenCalled();
+    await user.click(screen.getByText('Choose another form of verification'));
+    await user.click(screen.getByRole('button', { name: /Authenticator App/ }));
+    expect(screen.getByText(/6-digit code from your authenticator app/i)).toBeInTheDocument();
   });
 
   it.each([
