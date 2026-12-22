@@ -105,7 +105,7 @@ function getMakerOptions(config: any, platform: string) {
   for (const maker of config.makers ?? []) {
     const name = maker.constructor?.name ?? '';
     if (name.toLowerCase().includes(platform.toLowerCase())) {
-      const cfg = maker.config ?? {};
+      const cfg = maker.config;
       // Deb, Rpm, AppImage use { options: { ... } } wrapper
       return cfg.options ?? cfg;
     }
@@ -903,7 +903,7 @@ describe('Packaging Identity (#382)', () => {
     it('no maker config contains "electron" or "my-app" in identity fields', async () => {
       const config = await loadForgeConfig();
       for (const maker of config.makers ?? []) {
-        const cfg = maker.config ?? {};
+        const cfg = maker.config;
         // Deb/Rpm/AppImage nest under options; Squirrel is flat
         const opts = cfg.options ?? cfg;
         const name = (opts.name ?? '').toLowerCase();
