@@ -41,7 +41,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Changed
 
-- **Channels:** Adopted Model A SPA channel separation (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds serve `main` HEAD via `https://spa.concordvoice.chat/index.html` with v2-only signed manifests.
+- **Channels:** Documented the Model A SPA channel deployment policy (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds target `https://spa.concordvoice.chat/index.html` with v2-only signed manifests (client-side channel selection remains held on Stable until #95).
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
 
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
