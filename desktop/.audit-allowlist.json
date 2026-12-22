@@ -18,8 +18,8 @@
     {
       "id": "GHSA-rwwr-mcmf-whxp",
       "package": "plist",
-      "reason": "Desktop paths: app-builder-lib 26.18.0 (pins 3.1.0), @electron/osx-sign, @electron/universal and @electron/packager (ask for ^3.x) > plist 3.1.0. Not affected: the flaw is in parseBinary, the binary property-list parser, and plist 3.1.0 has no binary parser. Maintainer-approved exception to the no-fixed-version rule: 5.0.1 is fixed, but it is an ES module two majors up, and forcing it on these parents risks macOS packaging and signing. Dev-only transitive (npm audit --omit=dev is clean); it does not ship. Re-check for parents that accept plist >= 5.0.1 by review_by.",
-      "review_by": "2027-01-29",
+      "reason": "Desktop paths: @electron/packager, @electron/osx-sign and @electron/universal (via @electron-forge/cli) and app-builder-lib (which pins plist 3.1.0 exactly, with its own osx-sign and universal) > plist 3.1.0, macOS packaging and signing only. Not affected: the advisory is in parseBinary, the binary property-list parser, which plist 3.x does not have (lib/ holds only parse.js and build.js for XML plists). A fixed release exists but cannot be used: the 5.x line is ESM with named exports only, every one of these callers uses a default import (`import plist from 'plist'`), and their latest releases still depend on plist 3, so an override breaks packaging and signing. Dev-only transitive (npm ls plist --omit=dev is empty) that parses repo-owned entitlement and Info.plist files. Re-check for caller releases on plist 5 by review_by.",
+      "review_by": "2027-03-21",
       "scope": "dev"
     }
   ]
