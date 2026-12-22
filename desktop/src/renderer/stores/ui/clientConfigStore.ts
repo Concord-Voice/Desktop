@@ -116,6 +116,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane supports Mach 2+ custom vanity invite links.
      *  Absent on older self-hosted servers. */
     vanityInvitesSupported: z.boolean().optional(),
+    /** Whether this control plane serves the Airspace public server directory.
+     *  Absent on older self-hosted servers, which have no directory routes. */
+    airspaceSupported: z.boolean().optional(),
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
@@ -292,6 +295,16 @@ export function isVanityInvitesUnsupported(capabilities: ServerCapabilities | nu
 
 export function useVanityInvitesUnsupported(): boolean {
   return useClientConfigStore((s) => isVanityInvitesUnsupported(s.serverCapabilities));
+}
+
+/** Whether the connected server is CONFIRMED not to serve Airspace. Fails open
+ *  while capabilities are loading, like `isVanityInvitesUnsupported`. */
+export function isAirspaceUnsupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities !== null && capabilities.features.airspaceSupported !== true;
+}
+
+export function useAirspaceUnsupported(): boolean {
+  return useClientConfigStore((s) => isAirspaceUnsupported(s.serverCapabilities));
 }
 
 export function usePhoneMfa(): PhoneMfaCapability | undefined {
