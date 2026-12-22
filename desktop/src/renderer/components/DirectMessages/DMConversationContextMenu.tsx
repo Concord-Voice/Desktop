@@ -46,8 +46,8 @@ const DMConversationContextMenu: React.FC<DMConversationContextMenuProps> = ({
 }) => {
   const canRotateKey = !conversation.isGroup || conversation.createdBy === currentUserId;
 
-  // A DM rotation carries the successor wraps for every participant so the
-  // server commits them with the revocation, or refuses (e2eeService.rotateDMKey).
+  // A DM rotation carries the successor wraps for every keyed participant so
+  // the server commits them with the revocation, or refuses (e2eeService.rotateDMKey).
   const rotateDMKey = useCallback(
     () =>
       e2eeService.rotateDMKey(

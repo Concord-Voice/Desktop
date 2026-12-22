@@ -5,7 +5,8 @@
  * request, the server recorded the revocation of epoch 1, and no successor
  * epoch was ever wrapped for anyone — the conversation was undecryptable for
  * every participant. `rotateDMKey` wraps the successor for every participant
- * and posts the batch the server now commits with the revocation, or refuses.
+ * that has a public key and posts the batch the server now commits with the
+ * revocation, or refuses.
  *
  * The backoff closes the second finding from the same console: the sidebar's
  * preview decrypt re-ran on every store change and re-fetched the same 404 a
@@ -140,17 +141,77 @@ describe('e2eeService — DM rotation', () => {
       expect(callsTo(KEYS_PATH)).toHaveLength(1);
     });
 
-    it('refuses before posting when a participant has no public key', async () => {
+    it.each([
+      ['a 404', () => jsonResponse(404, { error: 'not found' })],
+      ['a 200 without public_key', () => jsonResponse(200, {})],
+    ])('omits a participant the server confirms has no key (%s)', async (_label, keyless) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let posted: Record<string, unknown> | null = null;
+      routes({
+        [KEYS_PATH]: () =>
+          jsonResponse(200, { key: { wrapped_key: wrappedCurrent, key_version: 1 } }),
+        [publicKeyPath('u1')]: () =>
+          jsonResponse(200, { public_key: pubKeyBase64, key_version: 3 }),
+        [publicKeyPath('u2')]: () =>
+          jsonResponse(200, { public_key: pubKeyBase64, key_version: 1 }),
+        [publicKeyPath('u3')]: keyless,
+        [ROTATE_PATH]: (init) => {
+          posted = JSON.parse(String(init?.body));
+          return jsonResponse(200, { message: 'Key rotated', new_key_version: 2 });
+        },
+      });
+
+      const res = await e2eeService.rotateDMKey(CONV, ['u1', 'u2', 'u3']);
+
+      expect(res.ok).toBe(true);
+      const body = posted as unknown as {
+        wrapped_keys: Record<string, string>;
+        wrapped_key_versions: Record<string, number>;
+      };
+      expect(Object.keys(body.wrapped_keys).sort()).toEqual(['u1', 'u2']);
+      expect(body.wrapped_key_versions).toEqual({ u1: 3, u2: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        '[E2EE] DM key rotation omitted participants without a public key',
+        { conversationId: CONV, omitted: 1 }
+      );
+      warn.mockRestore();
+    });
+
+    // A failed lookup may be transient: treating it as keyless would omit a
+    // participant who holds a key, so it refuses even beside a confirmed one.
+    it.each([
+      ['a 500', () => jsonResponse(500, { error: 'unavailable' })],
+      [
+        'a rejected request',
+        () => {
+          throw new TypeError('Failed to fetch');
+        },
+      ],
+    ])('refuses before posting when a public key lookup fails (%s)', async (_label, failed) => {
       routes({
         [KEYS_PATH]: () =>
           jsonResponse(200, { key: { wrapped_key: wrappedCurrent, key_version: 1 } }),
         [publicKeyPath('u1')]: () =>
           jsonResponse(200, { public_key: pubKeyBase64, key_version: 1 }),
         [publicKeyPath('u2')]: () => jsonResponse(404, { error: 'not found' }),
+        [publicKeyPath('u3')]: failed,
       });
 
-      await expect(e2eeService.rotateDMKey(CONV, ['u1', 'u2'])).rejects.toThrow(
-        new DMRotationError('A participant has no encryption key yet')
+      await expect(e2eeService.rotateDMKey(CONV, ['u1', 'u2', 'u3'])).rejects.toThrow(
+        new DMRotationError("Couldn't read a participant's encryption key; try again")
+      );
+      expect(callsTo(ROTATE_PATH)).toHaveLength(0);
+    });
+
+    it('refuses before posting when no participant has a public key', async () => {
+      routes({
+        [KEYS_PATH]: () =>
+          jsonResponse(200, { key: { wrapped_key: wrappedCurrent, key_version: 1 } }),
+        [publicKeyPath('u1')]: () => jsonResponse(404, { error: 'not found' }),
+      });
+
+      await expect(e2eeService.rotateDMKey(CONV, ['u1'])).rejects.toThrow(
+        new DMRotationError("Couldn't read a participant's encryption key; try again")
       );
       expect(callsTo(ROTATE_PATH)).toHaveLength(0);
     });

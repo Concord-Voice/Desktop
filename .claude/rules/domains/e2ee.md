@@ -282,7 +282,8 @@ channel coordinator (`performKeyRotation` in `useWebSocket.ts`) resolves members
 through a server, so it cannot rotate a DM.
 
 **Server contract.** `POST /dm/conversations/{id}/rotate-key` REQUIRES the
-successor batch — `wrapped_keys` for EVERY participant plus `key_version` and
+successor batch — `wrapped_keys` for every participant that has a public key
+("keyed" below), plus `key_version` and
 `wrapped_key_versions` (`key_fingerprint` is accepted and, as on the unified
 route, ignored for DM contexts) — and commits the wraps and the revocation in
 ONE transaction (`rotateDMKeyTx`, `internal/channels/dm_rotation.go`). A
@@ -293,7 +294,7 @@ alone; the unified `/e2ee/keys` route is gated on HOLDING the current epoch,
 not on role, so a current-epoch holder can establish a successor there directly
 without a `key_revocation` cue — the documented self-heal path
 (`performDMKeyRotation`), which the completeness fence forces to cover every
-participant, so it is a benign re-key everyone receives, never a lockout
+keyed participant, so it is a benign re-key every key holder receives, never a lockout
 (accepted in security review). Its per-conversation budget (10 per 24 h) is READ
 before the transaction and SPENT only by a committed rotation, because every
 participant shares it and the route refuses several request shapes: if
@@ -307,8 +308,10 @@ both routes, under the conversation row lock (`distributeDMKeysTx`,
 with `current_version`, so the claimant can claim the real successor instead
 of guessing), and — on a rotation, i.e. when a previous epoch exists — the
 claimant must HOLD that epoch (403) and the batch must cover every
-`dm_participants` row (400 with `missing`). A batch that names every
-participant but whose `wrapped_key_versions` no longer match a recipient's
+`dm_participants` row whose user has a `public_keys` row (400 with `missing`).
+A keyless participant may be omitted; their first fetch after enrolling queues
+them for the successor. A batch that names every
+keyed participant but whose `wrapped_key_versions` no longer match a recipient's
 identity key is REFUSED as a whole (409 with `stale_recipients`), not
 committed with that recipient skipped: skipped, they would be stranded at the
 revoked epoch with no way to claim out. AT the current epoch the batch is a
@@ -350,8 +353,11 @@ for the epoch the caller holds — disclosing nothing the caller and every
 participant's `key_revocation` push did not already have.
 
 **Client contract.** The context-menu action calls `e2eeService.rotateDMKey`,
-which fetches every participant's public key, wraps a fresh key for all of
-them, and posts the batch; any participant it cannot wrap for — or whose
+which fetches every participant's public key, wraps a fresh key for every keyed
+one, and posts the batch. Only a participant the server CONFIRMS is keyless
+(`absent`: a 404, or a 200 without `public_key`) is omitted. A failed lookup is
+not proof of keylessness, so it refuses the rotation, as does a conversation
+with no keyed participant. Any keyed participant it cannot wrap for — or whose
 `/public-key` response carries no version, because a rotation must name
 every `wrapped_key_versions` entry and skipping one participant would make a
 partial successor claim — is a `DMRotationError` shown

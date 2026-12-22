@@ -17,8 +17,8 @@ interface UseRotateKeyResult {
  */
 /**
  * @param request — performs the rotation instead of a bare POST to `endpoint`.
- * A DM rotation must carry the successor wraps for every participant (see
- * e2eeService.rotateDMKey); a server channel's rotation is still the bare
+ * A DM rotation must carry the successor wraps for every keyed participant
+ * (see e2eeService.rotateDMKey); a server channel's rotation is still the bare
  * POST, its successor established by the rotation coordinator.
  */
 export function useRotateKey(
