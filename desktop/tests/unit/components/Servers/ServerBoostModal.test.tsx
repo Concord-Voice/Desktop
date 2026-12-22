@@ -296,4 +296,91 @@ describe('ServerBoostModal', () => {
     });
     expect(callOrder).toEqual(['close', 'openSettings']);
   });
+
+  it('handles pledge validation, withdraw, preset buttons, and error states cleanly', async () => {
+    const pool = {
+      pool_id: '33333333-3333-4333-8333-333333333333',
+      target_tier: 'mach2' as const,
+      target_net_cents: 749,
+      min_pledge_net_cents: 100,
+      founders_pricing: true,
+      state: 'pledging' as const,
+      funded_net_cents: 300,
+      contributor_count: 2,
+      dissolve_at_cycle_end: false,
+      current_cycle_start: null,
+      current_cycle_end: null,
+      dissolve_reason: null,
+    };
+
+    const fetchSpy = vi
+      .spyOn(serverBillingApi, 'fetchServerBoostSummary')
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockResolvedValueOnce(
+        makeSummary({
+          source: 'afterburner',
+          tier: 'mach2',
+          afterburner_pool: pool,
+          my_pledge: null,
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSummary({
+          source: 'afterburner',
+          tier: 'mach2',
+          afterburner_pool: pool,
+          my_pledge: {
+            pledge_id: '44444444-4444-4444-8444-444444444444',
+            pledge_net_cents: 200,
+            charge_gross_cents: 237,
+            state: 'pledged',
+            cancel_at_period_end: false,
+          },
+        })
+      );
+
+    useChatStore.setState({ isConnected: false });
+
+    render(
+      <ModalProvider>
+        <ServerBoostModal isOpen server={baseServer} onClose={vi.fn()} />
+      </ModalProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Network offline')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Refresh'));
+    await waitFor(() => {
+      expect(screen.getByTestId('boost-modal-pledge-form')).toBeInTheDocument();
+    });
+
+    const input = screen.getByLabelText('Monthly Pledge (USD)');
+    fireEvent.change(input, { target: { value: '0.50' } });
+    fireEvent.click(screen.getByText('Pledge with Card'));
+    await waitFor(() => {
+      expect(screen.getByText(/Enter an amount between/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Remaining/));
+    expect((input as HTMLInputElement).value).toBe('4.49');
+    fireEvent.click(screen.getByText(/Min \(/));
+    expect((input as HTMLInputElement).value).toBe('1.00');
+
+    const withdrawSpy = vi
+      .spyOn(serverBillingApi, 'withdrawAfterburnerPledge')
+      .mockResolvedValueOnce();
+
+    // Trigger refresh to load my_pledge row
+    fireEvent.click(screen.getByText('Refresh'));
+    await waitFor(() => {
+      expect(screen.getByText('Withdraw Pledge')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Withdraw Pledge'));
+    await waitFor(() => {
+      expect(withdrawSpy).toHaveBeenCalledWith(baseServer.id, pool.pool_id, expect.anything());
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
 });

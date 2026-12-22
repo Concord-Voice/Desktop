@@ -474,11 +474,96 @@ const ServerBoostModal: React.FC<ServerBoostModalProps> = ({ isOpen, server, onC
       ? TIER_HIGHLIGHTS[summary.tier as ServerBoostPlan]
       : null;
 
+  let periodEndText = '';
+  if (summary?.current_period_end) {
+    const verb = summary.cancel_at_period_end ? 'Ends' : 'Renews';
+    periodEndText = ` · ${verb} ${new Date(summary.current_period_end).toLocaleDateString()}`;
+  }
+
+  let bodyContent: React.ReactNode = null;
+  if (loading && !summary) {
+    bodyContent = (
+      <div className="server-boost-modal__loading">
+        <LoadingSpinner size="small" inline /> Loading boost details...
+      </div>
+    );
+  } else if (summary) {
+    bodyContent = (
+      <>
+        <div className="server-boost-modal__hero">
+          <div className="server-boost-modal__hero-top">
+            <span className="server-boost-modal__tier-name">
+              <Zap size={16} className="server-boost-modal__tier-icon" aria-hidden="true" />
+              {serverTierLabel(summary.tier)}
+            </span>
+            {summary.status && <span className="server-boost-modal__pill">{summary.status}</span>}
+          </div>
+          <p className="server-boost-modal__muted">
+            {sourceSubtitle(summary)}
+            {periodEndText}
+          </p>
+          {tierPerks && (
+            <ul className="server-boost-modal__perks">
+              {tierPerks.map((perk) => (
+                <li key={perk}>
+                  <Check size={13} aria-hidden="true" />
+                  <span>{perk}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <BoosterAttributionCard
+          summary={summary}
+          busyAction={busyAction}
+          onToggleCredit={(next) => void handleToggleCredit(next)}
+        />
+
+        {summary.afterburner_pool && (
+          <AfterburnerPoolSection
+            pool={summary.afterburner_pool}
+            myPledge={summary.my_pledge}
+            pledgeDollars={pledgeDollars}
+            setPledgeDollars={setPledgeDollars}
+            busyAction={busyAction}
+            launcherAvailable={launcherAvailable}
+            onPledge={() => void handlePledge()}
+            onWithdraw={() => void handleWithdraw()}
+          />
+        )}
+
+        {summary.tier === 'groundspeed' && !summary.afterburner_pool && (
+          <div className="server-boost-modal__card" data-testid="boost-modal-unboosted">
+            <p className="server-boost-modal__muted">
+              This server is currently on Groundspeed (Free) with no active boost or Afterburner
+              pool.
+            </p>
+          </div>
+        )}
+
+        {(summary.can_manage_boost || summary.can_initiate_afterburner) && (
+          <div className="server-boost-modal__footer">
+            <button
+              type="button"
+              className="server-boost-modal__secondary-btn"
+              onClick={handleOpenSettings}
+              data-testid="boost-modal-manage-settings"
+            >
+              <Settings size={14} aria-hidden="true" />
+              Manage in Server Settings
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Server Boost" width="medium">
       <div className="server-boost-modal" data-testid="server-boost-modal">
         {!wsConnected && (
-          <div className="server-boost-modal__offline-cue" role="status">
+          <output className="server-boost-modal__offline-cue">
             <span>Live updates paused while offline.</span>
             <button
               type="button"
@@ -488,88 +573,12 @@ const ServerBoostModal: React.FC<ServerBoostModalProps> = ({ isOpen, server, onC
               <RefreshCw size={12} aria-hidden="true" />
               Refresh
             </button>
-          </div>
+          </output>
         )}
 
         {error && <ErrorBanner error={error} />}
 
-        {loading && !summary ? (
-          <div className="server-boost-modal__loading">
-            <LoadingSpinner size="small" inline /> Loading boost details...
-          </div>
-        ) : summary ? (
-          <>
-            <div className="server-boost-modal__hero">
-              <div className="server-boost-modal__hero-top">
-                <span className="server-boost-modal__tier-name">
-                  <Zap size={16} className="server-boost-modal__tier-icon" aria-hidden="true" />
-                  {serverTierLabel(summary.tier)}
-                </span>
-                {summary.status && (
-                  <span className="server-boost-modal__pill">{summary.status}</span>
-                )}
-              </div>
-              <p className="server-boost-modal__muted">
-                {sourceSubtitle(summary)}
-                {summary.current_period_end
-                  ? ` · ${summary.cancel_at_period_end ? 'Ends' : 'Renews'} ${new Date(summary.current_period_end).toLocaleDateString()}`
-                  : ''}
-              </p>
-              {tierPerks && (
-                <ul className="server-boost-modal__perks">
-                  {tierPerks.map((perk) => (
-                    <li key={perk}>
-                      <Check size={13} aria-hidden="true" />
-                      <span>{perk}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <BoosterAttributionCard
-              summary={summary}
-              busyAction={busyAction}
-              onToggleCredit={(next) => void handleToggleCredit(next)}
-            />
-
-            {summary.afterburner_pool && (
-              <AfterburnerPoolSection
-                pool={summary.afterburner_pool}
-                myPledge={summary.my_pledge}
-                pledgeDollars={pledgeDollars}
-                setPledgeDollars={setPledgeDollars}
-                busyAction={busyAction}
-                launcherAvailable={launcherAvailable}
-                onPledge={() => void handlePledge()}
-                onWithdraw={() => void handleWithdraw()}
-              />
-            )}
-
-            {summary.tier === 'groundspeed' && !summary.afterburner_pool && (
-              <div className="server-boost-modal__card" data-testid="boost-modal-unboosted">
-                <p className="server-boost-modal__muted">
-                  This server is currently on Groundspeed (Free) with no active boost or Afterburner
-                  pool.
-                </p>
-              </div>
-            )}
-
-            {(summary.can_manage_boost || summary.can_initiate_afterburner) && (
-              <div className="server-boost-modal__footer">
-                <button
-                  type="button"
-                  className="server-boost-modal__secondary-btn"
-                  onClick={handleOpenSettings}
-                  data-testid="boost-modal-manage-settings"
-                >
-                  <Settings size={14} aria-hidden="true" />
-                  Manage in Server Settings
-                </button>
-              </div>
-            )}
-          </>
-        ) : null}
+        {bodyContent}
       </div>
     </Modal>
   );
