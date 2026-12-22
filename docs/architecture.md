@@ -80,6 +80,8 @@ A desktop application update can change Electron, the native modules, and the pr
 
 Release-Ops verifies, signs, and publishes the release. Windows checks the publisher chain. Linux checks a detached signature. macOS uses platform code signing and notarization. See [the release procedure](release.md) and [updater](../desktop/src/main/updater.ts).
 
+High-risk releases use a two-layer staged-rollout gate: optional `stagingPercentage` in `latest*.yml` plus a mutable `rollout-policy.json` override (`rollout-policy` branch) evaluated against a strictly local cohort salt. A 60-second post-update stability window and local crash-loop blocklist protect binary rollouts without automatic telemetry, while a 30-minute local crash-loop guard falls back to the bundled renderer if the hosted remote SPA repeatedly crashes on startup. See [staged rollout](../desktop/src/main/stagedRollout.ts), [update safety](../desktop/src/main/updateSafety.ts), [SPA crash guard](../desktop/src/main/spaCrashGuard.ts), and [the staged-rollout playbook](runbooks/staged-rollout-playbook.md).
+
 ## Related guides
 
 - [System guide for this revision](https://github.com/Concord-Voice/.github/blob/b34cc002e721b713df2d8bb729ff02699f733691/docs/architecture.md)

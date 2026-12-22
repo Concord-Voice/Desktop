@@ -774,6 +774,16 @@ export function shutdownCaptureLeaseForQuit(): void {
   }
 }
 
+const intentionalCrashContents = new WeakSet<Electron.WebContents>();
+
+/**
+ * Consume a one-shot marker indicating `contents` was intentionally crashed by
+ * `crashAndReloadRenderer` so crash-loop guards do not count it.
+ */
+export function consumeIntentionalRendererCrash(contents: Electron.WebContents): boolean {
+  return intentionalCrashContents.delete(contents);
+}
+
 /**
  * R1, Q4: a crash cannot be vetoed by `beforeunload`; the reload then starts a new
  * process. The reload runs from `render-process-gone`, not right after the crash: the
@@ -784,6 +794,7 @@ export function shutdownCaptureLeaseForQuit(): void {
 export function crashAndReloadRenderer(record: ConnectionRecord): void {
   const contents = record.webContents;
   if (contents.isDestroyed()) return;
+  intentionalCrashContents.add(contents);
   contents.once('render-process-gone', () => {
     if (!contents.isDestroyed()) contents.reload();
   });

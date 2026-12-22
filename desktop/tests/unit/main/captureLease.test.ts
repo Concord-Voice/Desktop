@@ -34,6 +34,7 @@ import {
   _resetCaptureLeaseForTesting,
   acquire,
   captureLeaseCounts,
+  consumeIntentionalRendererCrash,
   crashAndReloadRenderer,
   holderRef,
   initCaptureLease,
@@ -1281,5 +1282,24 @@ describe('counts and the default crash', () => {
     } as unknown as ConnectionRecord;
     expect(() => crashAndReloadRenderer(record)).not.toThrow();
     expect(crash).not.toHaveBeenCalled();
+    expect(consumeIntentionalRendererCrash(record.webContents)).toBe(false);
+  });
+
+  it('crashAndReloadRenderer marks contents so consumeIntentionalRendererCrash returns true once then false', () => {
+    const webContents = {
+      isDestroyed: () => false,
+      once: vi.fn(),
+      forcefullyCrashRenderer: vi.fn(),
+      reload: vi.fn(),
+    } as unknown as Electron.WebContents;
+    const unmarked = { isDestroyed: () => false } as unknown as Electron.WebContents;
+
+    expect(consumeIntentionalRendererCrash(unmarked)).toBe(false);
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(false);
+
+    crashAndReloadRenderer({ webContents } as unknown as ConnectionRecord);
+
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(true);
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(false);
   });
 });
