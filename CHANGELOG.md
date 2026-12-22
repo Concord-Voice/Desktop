@@ -40,6 +40,8 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 ### Fixed
 
 - **Direct Messages:** On compatible servers, "Rotate Encryption Key" in a DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
+- **Airspace:** The Airspace button and the **Explore Airspace** choice now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
 
 ## [0.5.1] - 2026-12-21
 
