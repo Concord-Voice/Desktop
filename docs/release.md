@@ -22,3 +22,17 @@ Desktop builds release artifacts but never signs or publishes them. Release-Ops 
 `verify-unsigned-desktop.py` (run by `lint-pr-release-trust.sh`) keeps `release.yml` to
 attestation permissions only. It fails when the release packaging steps drift from
 `build-desktop.yml`'s, or when an uploaded path is not attested.
+
+## High-risk staged rollouts
+
+For high-risk releases (Electron, Chromium, or `mediasoup` major bumps, native
+capture ABI changes, or updater/fuses changes), follow the
+[Desktop Staged-Rollout Playbook](runbooks/staged-rollout-playbook.md):
+
+1. Set `DESKTOP_INITIAL_STAGING_PERCENTAGE=5` in `Release-Ops` before tagging so
+   `sign-desktop.yml` emits `stagingPercentage: 5` in `latest*.yml`.
+2. Step the rollout (`5 → 25 → 50 → 100`) or halt (`0`) via `Release-Ops`'s
+   `desktop-rollout.yml` workflow, which updates `rollout-policy.json` on the
+   `rollout-policy` branch.
+3. Never raise `CLIENT_MIN_VERSION` to a version below 100%, and never attempt
+   to downgrade — always roll forward (`vX.Y.(Z+1)`).

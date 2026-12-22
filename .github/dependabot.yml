@@ -146,6 +146,11 @@ updates:
     labels:
       - "area: deps"
       - "area: desktop"
+    ignore:
+      # Version updates only: update-types never filters security updates.
+      # Vitest 5.1.2 cannot read jsdom 31.3.0 Blobs, so jsdom stays on 31.2.
+      - dependency-name: "jsdom"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     # Caps open version-update PRs (the weekly batch plus majors). Security
     # updates have their own separate limit.
     open-pull-requests-limit: 5
