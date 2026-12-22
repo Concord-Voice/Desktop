@@ -13,7 +13,14 @@
 #     with <host> listed in .github/scripts/approved-registries.txt (owned by
 #     the security team in CODEOWNERS, like this script). No port, no
 #     credentials, no empty path segment (npm rebuilds `//host/…` paths into a
-#     new host), no backslash, query or whitespace.
+#     new host), no backslash, query or whitespace. The path must be the
+#     npm tarball of the entry itself, <name>/-/<basename>-<version>.tgz, so
+#     an entry named left-pad cannot install another package's tarball. A v3
+#     `name` that differs from the key (an npm alias) must be declared as
+#     `<key>: npm:<name>@…` in some request map in the lockfile. Limit: those
+#     maps are lockfile data, which npm ci also trusts without reading the
+#     parent's tarball, so this proves the lockfile agrees with itself, not
+#     that a package really requested the alias. Lockfile diff review covers that.
 #   - or a relative local path: `file:<relative>`, or a `link: true` entry.
 #     These are the in-repo compat packages; npm copies them, fetches nothing.
 #   - `version` must be plain semver, an `npm:<name>@<semver>` alias, or a
@@ -98,7 +105,12 @@ for f in "$@"; do
           # Lockfile entries only: packages["<key>"], and the v1 tree
           # dependencies.<name>(.dependencies.<name>)*. A dependency map that
           # happens to hold a package named "version" is not an entry.
-          [ paths(type == "object") as $p
+          # v3 aliases that some request map declares, as "<alias> <real name>".
+          ( [ (.packages // {})[] | objects
+              | (.dependencies, .devDependencies, .optionalDependencies, .peerDependencies) | objects
+              | to_entries[] | select((.value | type) == "string" and (.value | startswith("npm:")))
+              | "\(.key) \(.value[4:] | sub("@[^@]*\\z"; ""))" ] ) as $aliases
+          | [ paths(type == "object") as $p
             | select(($p | length) == 2 and $p[0] == "packages"
                      or (($p | length) > 0 and ($p | length) % 2 == 0
                          and ([range(0; $p | length; 2) as $i | $p[$i]] | all(. == "dependencies"))))
@@ -110,8 +122,30 @@ for f in "$@"; do
               $e.resolved as $u
               | select(($u | startswith("file:") and (.[5:] | relpath)) or (($v1 | not) and $e.link == true and ($u | relpath)) | not)
               | ($u | host) as $h
-              | select($h == null or ($ok | index($h)) == null)
-              | [$k, (if $h == null then "is not a plain https registry URL" else "resolves to unapproved host \($h)" end), $u]
+              | if $h == null or ($ok | index($h)) == null then
+                  [$k, (if $h == null then "is not a plain https registry URL" else "resolves to unapproved host \($h)" end), $u]
+                else
+                  # An approved host is not enough: the URL must be the
+                  # tarball of the package and version of this entry, so an
+                  # entry cannot install another package from the same host.
+                  # An npm: alias names the real package in its version (v1)
+                  # or its `name` (v3).
+                  ($k | sub("\\A.*node_modules/"; "")) as $base
+                  | ((if $v1 then $k else ($e.name // $base) end) | tostring) as $n0
+                  # A v3 `name` that differs from the key is an alias. Trust it
+                  # only when a request map declares that alias, or an entry
+                  # could name any package on the host.
+                  | if ($v1 | not) and $n0 != $base and ($aliases | index("\($base) \($n0)")) == null then
+                      [$k, "names package \($n0), but no request map aliases \($base) to it", $u]
+                    else
+                  (($e.version // "") | tostring) as $v0
+                  | (if ($v0 | startswith("npm:")) then ($v0[4:] | sub("@[^@]*\\z"; "")) else $n0 end) as $n
+                  | (if ($v0 | startswith("npm:")) then ($v0 | sub("\\A.*@"; "")) else $v0 end) as $v
+                  | "https://\($h)/\($n)/-/\($n | sub("\\A@[^/]+/"; ""))-\($v).tgz" as $want
+                  | select($u != $want)
+                  | [$k, "resolves to a tarball that is not \($n)@\($v) (want \($want))", $u]
+                    end
+                end
             # No resolved URL: npm resolves the entry from config. Skip the
             # root, bundled entries, v1 local file: entries, and v3 links and
             # link targets (keys outside node_modules/). Exemptions follow the
@@ -132,6 +166,10 @@ for f in "$@"; do
             else empty end,
             ( select(($e.version | type) == "string" and ($e.version | okversion | not))
               | [$k, "has a version that is not a registry version", $e.version] ),
+            # v3 records an alias in `name` and keeps `version` plain. An npm:
+            # version there would let the tarball check skip the alias check.
+            ( select(($v1 | not) and ($e.version | type) == "string" and ($e.version | startswith("npm:")))
+              | [$k, "has an npm: version, which a v3 lockfile records in name", $e.version] ),
             # Request maps, the root included. v1 keeps them in `requires`; its
             # `dependencies` is the entry tree, checked as entries above.
             ( (if $v1 then ["requires"] else ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] end)[] as $m
