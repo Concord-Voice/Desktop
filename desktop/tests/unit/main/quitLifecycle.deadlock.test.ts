@@ -258,6 +258,10 @@ vi.mock('../../../src/main/updateSafety', () => ({
   finalizeUpdate: vi.fn(() => Promise.resolve()),
   finalizeRollback: vi.fn(() => Promise.resolve()),
   runDeferredCleanup: vi.fn(() => Promise.resolve()),
+  beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
+  scheduleUpdateStabilityConfirmation: vi.fn(),
+  recordEarlyCrash: vi.fn(),
+  markStabilityGracefulQuit: vi.fn(),
 }));
 vi.mock('../../../src/main/userDataMigration', () => ({ migrateUserData: vi.fn() }));
 vi.mock('../../../src/main/splashWindow', () => ({
@@ -267,6 +271,12 @@ vi.mock('../../../src/main/splashWindow', () => ({
 }));
 vi.mock('../../../src/main/spaLoader', () => ({
   resolveSpaSource: vi.fn(() => Promise.resolve({ mode: 'bundled', reason: 'test' })),
+  isUnexpectedBundled: vi.fn(() => false),
+  classifyFallbackReason: vi.fn(() => 'rejected'),
+  isTransientRemoteFailure: vi.fn(() => false),
+  captureSpaHash: vi.fn(() => Promise.resolve()),
+  hashEntryHtml: vi.fn(() => Promise.resolve(null)),
+  SPA_NO_CACHE_LOAD_OPTIONS: { extraHeaders: 'Cache-Control: no-cache\nPragma: no-cache\n' },
 }));
 vi.mock('../../../src/main/ipcContract', () => ({ IPC_CONTRACT_VERSION: '1.0' }));
 vi.mock('../../../src/main/permissionManager', () => ({ registerIpcHandlers: vi.fn() }));

@@ -10,7 +10,14 @@ import fs from 'node:fs';
 import { UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
 import { createUpdateLogger, type UpdateLogger } from './updateLogger';
-import { prepareForUpdate, discardPreparedUpdate } from './updateSafety';
+import { prepareForUpdate, discardPreparedUpdate, isVersionLocallyBlocked } from './updateSafety';
+import {
+  evaluateRolloutAdmission,
+  fetchRolloutPolicy,
+  getOrCreateRolloutSalt,
+  type RolloutDecision,
+  type UpdateCheckReason,
+} from './stagedRollout';
 import { updateSplashStatus, showSplashProgress, updateSplashError } from './splashWindow';
 import { extractChain, verifyChain } from './verifyWindowsSignature';
 import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignature';
@@ -90,6 +97,9 @@ let pendingDownloadedFile: string | null = null;
 let pendingGeneration = 0;
 let installInFlight = false;
 let downloadsInFlight = 0;
+let attestationCheckDepth = 0;
+let userCheckDepth = 0;
+let lastRolloutDecision: { version: string; decision: RolloutDecision } | null = null;
 // Status-aware tray (tray-status spec §4): the update phase is main-owned and reaches
 // the tray through this callback, injected by main.ts at init. `announcedUpdateVersion`
 // remembers an `update-available` that has not been downloaded yet, so an unrelated
@@ -192,9 +202,56 @@ function ensureUpdaterReady(): void {
   // autoInstallOnAppQuit is false so updates always go through safeQuitAndInstall (#384).
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  // No-downgrade invariant (#45): never allow downgrades across feeds or channels.
+  autoUpdater.allowDowngrade = false;
 
   // Read persisted preference (defaults to true for 0.x pre-release cycle)
   autoUpdater.allowPrerelease = readUpdatePrefs().allowPrerelease;
+
+  // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
+  // isUpdateAvailable() before update-available is emitted.
+  autoUpdater.isUserWithinRollout = async (info: UpdateInfo): Promise<boolean> => {
+    const checkReason: UpdateCheckReason =
+      attestationCheckDepth > 0
+        ? 'attestation_required'
+        : userCheckDepth > 0
+          ? 'user_triggered'
+          : 'scheduled';
+    const policyFetch = await fetchRolloutPolicy(net.fetch);
+    const salt = getOrCreateRolloutSalt(app.getPath('userData'), logger);
+    const manifestStagingPercentage = (info as UpdateInfo & { stagingPercentage?: unknown })
+      .stagingPercentage;
+    const decision = evaluateRolloutAdmission({
+      version: info.version,
+      manifestStagingPercentage,
+      policyFetch,
+      salt,
+      isLocallyBlocked: isVersionLocallyBlocked,
+      checkReason,
+    });
+    lastRolloutDecision = { version: info.version, decision };
+    const safeVersion = typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
+    requireLogger().info(
+      `Rollout admission for v${safeVersion}: ${decision.admit ? 'admitted' : 'denied'} (${decision.reason}${decision.effectivePercentage !== undefined ? `, pct=${decision.effectivePercentage}` : ''})`
+    );
+    if (
+      !decision.admit &&
+      (decision.reason === 'halted' || decision.reason === 'local-blocklist') &&
+      pendingUpdateVersion === info.version &&
+      !installInFlight &&
+      downloadsInFlight === 0
+    ) {
+      pendingUpdateVersion = null;
+      pendingDownloadedFile = null;
+      pendingGeneration += 1;
+      if (announcedUpdateVersion === info.version) {
+        announcedUpdateVersion = null;
+      }
+      discardPreparedUpdate(requireLogger(), true);
+      notifyTray(settledTrayState());
+    }
+    return decision.admit;
+  };
 
   // Windows-only runtime cert-chain verification. Defeats MITM scenarios
   // where an attacker obtains a CN-matching cert from a different CA —
@@ -232,6 +289,29 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
+    // Defense-in-depth: suppress announcement if denied by local blocklist,
+    // cached rollout decision, or invalid/halted manifest stagingPercentage.
+    const manifestPct = (info as UpdateInfo & { stagingPercentage?: unknown }).stagingPercentage;
+    const cachedDenied =
+      lastRolloutDecision?.version === info.version && !lastRolloutDecision.decision.admit;
+    const invalidOrHaltedManifest =
+      manifestPct !== undefined &&
+      (typeof manifestPct !== 'number' ||
+        !Number.isInteger(manifestPct) ||
+        manifestPct <= 0 ||
+        manifestPct > 100);
+    if (isVersionLocallyBlocked(info.version) || cachedDenied || invalidOrHaltedManifest) {
+      const safeVersion =
+        typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
+      requireLogger().info(`Update announcement suppressed for v${safeVersion} by rollout guard`);
+      if (announcedUpdateVersion === info.version) {
+        announcedUpdateVersion = null;
+      }
+      updateSplashStatus('All systems go');
+      sendToRenderer('update:not-available', { version: app.getVersion() });
+      notifyTray(settledTrayState());
+      return;
+    }
     requireLogger().info(
       `Update available: v${app.getVersion()} → v${info.version} (released ${info.releaseDate ?? 'unknown'})`
     );
@@ -379,7 +459,14 @@ export async function forceCheckForUpdates(
   reason: 'attestation_required' | 'user_triggered'
 ): Promise<void> {
   logger?.info(`forceCheckForUpdates: ${reason}`);
-  await autoUpdater.checkForUpdates();
+  if (reason === 'attestation_required') attestationCheckDepth += 1;
+  else userCheckDepth += 1;
+  try {
+    await autoUpdater.checkForUpdates();
+  } finally {
+    if (reason === 'attestation_required') attestationCheckDepth -= 1;
+    else userCheckDepth -= 1;
+  }
 }
 
 export async function downloadUpdate(): Promise<string[]> {
@@ -507,6 +594,22 @@ export async function safeQuitAndInstall(): Promise<void> {
   if (!targetVersion) {
     logger?.error('safeQuitAndInstall called but no pending update version');
     sendToRenderer('update:error', { message: 'No update downloaded.' });
+    return;
+  }
+  if (isVersionLocallyBlocked(targetVersion)) {
+    logger?.warn(`Refusing install of locally blocked version v${targetVersion}`);
+    pendingUpdateVersion = null;
+    pendingDownloadedFile = null;
+    pendingGeneration += 1;
+    if (announcedUpdateVersion === targetVersion) {
+      announcedUpdateVersion = null;
+    }
+    discardPreparedUpdate(requireLogger(), true);
+    notifyTray(settledTrayState());
+    sendToRenderer('update:error', {
+      message:
+        'This update version previously crashed on startup and has been blocked. A newer fixed release is required.',
+    });
     return;
   }
   // Own the install before the first await; public downloads cannot overlap it.

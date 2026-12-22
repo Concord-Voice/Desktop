@@ -120,11 +120,11 @@ Ranked by value to an attacker.
 | S14 | OAuth loopback listener on 127.0.0.1 | `desktop/src/main/ssoLoopback.ts` | Any local process; any page in the user's browser | Query and POST body | |
 | S15 | `concord:` deep links (invite, friend, account erasure) | `desktop/src/main/deepLink.ts` | Unauthenticated: any page or local process | URL | |
 | S16 | Self-hosted server probe and approval | `desktop/src/main/selfHostedProbe.ts`, `desktop/src/main/guardedRequest.ts`, `desktop/src/main/egressPolicy.ts`, `desktop/src/main/selfHostedApprovals.ts` | User-entered origin; that server | Origin, DNS answers, redirects, discovery JSON | |
-| S17 | Update feed and artifacts | `desktop/src/main/updater.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/shared/updateEndpoint.ts` | Feed host: one public release address fixed in the binary at build time, the same for every connection, so a self-hosted server cannot be the feed host for its users; network; local cache writer | Manifest, installer, detached signature | |
+| S17 | Update feed, rollout policy, and artifacts | `desktop/src/main/updater.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/shared/updateEndpoint.ts` | Feed host and `ROLLOUT_POLICY_URL`: fixed public release and policy addresses baked in at build time, never steered by self-hosted servers; network; local cache writer | Manifest, rollout policy, installer, detached signature | |
 | S18 | Permission requests (media, display capture, clipboard, HID) | `desktop/src/main/connectionSession.ts`, `desktop/src/main/capturePolicy.ts` | Any script in a view | Permission name, frame details | |
 | S19 | Native audio capture and its port relay | `desktop/src/main/audiocapHost.ts`, `desktop/src/preload/audiocapRelay.ts` | Foreground view; the child process | Source id; PCM quanta; child messages | |
 | S20 | Billing sheet | `desktop/src/main/billing/billingWindow.ts` | Hosted view; payment provider pages | URL; third-party page content | |
-| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/tokenManager.ts` | Local file writer | JSON, ciphertext | |
+| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/tokenManager.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/main/spaCrashGuard.ts` | Local file writer | JSON, ciphertext | |
 | S22 | Developer mode (opens DevTools) | `desktop/src/main/main.ts` | Foreground view | Boolean | Yes: convenience in release builds |
 | S23 | Dependencies, lockfiles, Actions | `desktop/package.json`, `.github/workflows/`, `.github/dependabot.yml` | Build-time | Package and action code | |
 | S24 | Workflows on `pull_request_target` | `.github/workflows/labeler.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/classify-release-comment.yml` | Build-time: any fork pull request | PR metadata | |
@@ -247,7 +247,12 @@ Ranked. Scans start here. These describe where the design is thin, not present d
 6. **W6. Update trust has no freshness and no atomic install.** A feed controller can hold
    users on an old signed build. Verification and execution are separate steps on a
    user-writable cache. macOS has no app-level check and relies on the OS. All three are
-   documented residuals.
+   documented residuals. `rollout-policy.json` (#45) is likewise unsigned and relies on
+   HTTPS Web PKI plus GitHub branch ruleset restriction to the Publisher App; compromising
+   it can freeze updates or accelerate a signed canary to 100%, never execute untrusted code
+   or downgrade binaries. Local `userData` state (`rollout-cohort.json`, `update-stability.json`,
+   `spa-crash-guard.json`) is writable by same-user processes and can at most suppress updates
+   or latch bundled SPA on that device.
 7. **W7. Long-lived secrets at rest under one OS control.** Remember Me keeps the refresh
    token and E2EE session keys on disk, protected only by the OS keychain. On Windows and
    Linux any process running as the user can ask it; on macOS the item is bound to the

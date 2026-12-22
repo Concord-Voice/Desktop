@@ -120,11 +120,15 @@ import {
 import { getBuildTag } from './buildInfo';
 import {
   checkUpdateSentinel,
-  finalizeUpdate,
   finalizeRollback,
   runDeferredCleanup,
+  beginUpdateStabilityWindow,
+  scheduleUpdateStabilityConfirmation,
+  recordEarlyCrash,
+  markStabilityGracefulQuit,
   type SentinelResult,
 } from './updateSafety';
+import { clearRemoteSpaLatch, recordRemoteSpaCrash, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
 import {
   resolveSpaSource,
   isUnexpectedBundled,
@@ -220,6 +224,7 @@ import {
 } from './ipcContract';
 import { registerIpcHandlers as registerPermissionHandlers } from './permissionManager';
 import {
+  consumeIntentionalRendererCrash,
   holderRef,
   initCaptureLease,
   isHolder,
@@ -1564,7 +1569,10 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
     }, 2000);
     // Self-heal the cold-start race: retry on a warm network and switch to
     // remote if it becomes reachable (#1742 follow-up launch-time retry).
-    scheduleSpaSourceRetry(contents);
+    // Skip retry timers while the local SPA crash-loop latch is active (#45).
+    if (decision.reason !== SPA_CRASH_LOOP_REASON) {
+      scheduleSpaSourceRetry(contents);
+    }
   }
 }
 
@@ -1738,12 +1746,36 @@ function wireConnectionView(contents: WebContents, service: ServiceRecord): void
 
   // Log renderer crashes to diagnose voice join segfaults. Deep links are saas-only.
   contents.on('render-process-gone', (_event, details) => {
+    const intentional = consumeIntentionalRendererCrash(contents);
     if (service.kind === 'saas') {
       resetDeepLinkDelivery();
       // A crashed renderer takes any erasure capability with it, cold-start ones too.
       forgetErasureConfirmations();
     }
     console.error('[MAIN] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
+
+    if (!intentional && details.reason !== 'clean-exit') {
+      recordEarlyCrash('renderer-gone', getUpdateLogger());
+
+      if (service.kind === 'saas' && app.isPackaged && getRemoteSpaUrl() !== null) {
+        const { tripped } = recordRemoteSpaCrash(app.getVersion());
+        if (tripped) {
+          setRemoteSpaState(null);
+          if (!contents.isDestroyed()) {
+            void contents.loadURL('app://concord/index.html').catch(() => {});
+          }
+          const binding = bindingFor(contents);
+          const record = binding ? recordFor(binding.connectionId) : undefined;
+          const ref = record ? refOf(record) : null;
+          if (ref !== null) {
+            sendToConnection(ref, 'app:configFetchFailed', {
+              reason: SPA_FALLBACK_MESSAGE.rejected,
+              kind: 'rejected',
+            });
+          }
+        }
+      }
+    }
   });
 }
 
@@ -2169,19 +2201,13 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
+  let monitoringUpdateStability = false;
   if (updateLogger) {
     // Check for deferred cleanup from a previous incomplete finalization
     runDeferredCleanup(updateLogger).catch(() => {});
 
     const sentinelResult = checkUpdateSentinel(updateLogger);
-    if (sentinelResult.type === 'success') {
-      updateLogger.info(
-        `Update validated: v${sentinelResult.fromVersion} → v${sentinelResult.toVersion}`
-      );
-      finalizeUpdate(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Post-update cleanup failed: ${(err as Error).message}`);
-      });
-    } else if (sentinelResult.type === 'rollback') {
+    if (sentinelResult.type === 'rollback') {
       updateLogger.warn(
         `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
       );
@@ -2189,6 +2215,19 @@ app.whenReady().then(async () => {
         updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
       });
       rollbackResult = sentinelResult;
+    } else {
+      const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
+      if (stability.status === 'monitoring') {
+        monitoringUpdateStability = true;
+        updateLogger.info(
+          `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
+        );
+      } else if (stability.status === 'crash-loop') {
+        finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
+          updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
+        });
+        rollbackResult = stability.crashLoopResult;
+      }
     }
   }
 
@@ -2207,6 +2246,9 @@ app.whenReady().then(async () => {
   }
 
   void createWindow().then(() => {
+    if (monitoringUpdateStability && updateLogger) {
+      scheduleUpdateStabilityConfirmation(updateLogger);
+    }
     drainPendingDeepLinks();
     setTimeout(drainPendingDeepLinks, 1000);
 
@@ -2348,6 +2390,7 @@ app.on('window-all-closed', () => {
 // event, so release the close-to-tray veto at the update-specific hook too (#1897).
 electronAutoUpdater.on('before-quit-for-update', () => {
   isQuitting = true;
+  markStabilityGracefulQuit();
   destroyPipWindowsForQuit();
   // #87: abort an open capture-move dialog and disarm the handoff crash timer, so no
   // renderer is crashed during shutdown. Synchronous, like everything on this path.
@@ -2363,6 +2406,7 @@ app.on('before-quit', () => {
   // Release the [X] close intercept's veto so the window can actually close and
   // the quit can complete — without this, app.quit() deadlocks (#1383).
   isQuitting = true;
+  markStabilityGracefulQuit();
   destroyPipWindowsForQuit();
   // #87: same as the update hook above.
   shutdownCaptureLeaseForQuit();
@@ -2393,6 +2437,7 @@ app.on('will-quit', () => {
 // Registering this listener disables Node's default crash behavior, so we must exit explicitly.
 process.on('uncaughtException', (error) => {
   const ul = getUpdateLogger();
+  recordEarlyCrash('uncaught-exception', ul);
   ul?.error(`Uncaught exception: ${error.message}\n${error.stack ?? ''}`);
   ul?.flush();
   // THE LOAD-BEARING HOOK (#3195). app.exit() fires NEITHER 'before-quit' NOR
@@ -2611,6 +2656,7 @@ registerIpc(
     if (!saasContents || saasContents.isDestroyed() || !app.isPackaged) {
       return { mode: 'bundled', changed: false };
     }
+    clearRemoteSpaLatch();
     const before = getSpaHash();
     const decision = await resolveSpaSource();
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
