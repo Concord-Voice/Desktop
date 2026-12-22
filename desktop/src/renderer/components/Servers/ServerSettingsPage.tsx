@@ -43,6 +43,7 @@ import { Permissions, canManageServerSubscriptionSetup } from '../../utils/polic
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
 import {
   useServerTagsUnsupported,
+  useAirspaceUnsupported,
   useVanityInvitesUnsupported,
 } from '../../stores/ui/clientConfigStore';
 import { validateServerTagTextDraft } from '../../utils/ui/serverTagPresets';
@@ -172,6 +173,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const canManageServer = server ? hasServerPerm(server.id, Permissions.MANAGE_SERVER) : false;
   const canManageInvites = server ? hasServerPerm(server.id, Permissions.INVITE) : false;
   const vanityInvitesUnsupported = useVanityInvitesUnsupported();
+  const airspaceUnsupported = useAirspaceUnsupported();
+  const canManageDirectory = canManageServer && !airspaceUnsupported;
   const canManageRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES) : false;
   const canAssignRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) : false;
   const invites = useInviteStore((state) => state.invites[serverId] ?? EMPTY_INVITES);
@@ -241,7 +244,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     {
       id: 'airspace',
       label: 'Airspace',
-      permCheck: canManageServer,
+      permCheck: canManageDirectory,
       icon: <Compass size={18} aria-hidden="true" />,
     },
     {
@@ -786,7 +789,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       case 'general':
         return renderGeneralSection();
       case 'airspace':
-        return canManageServer && server ? (
+        return canManageDirectory && server ? (
           <ServerDirectorySection
             key={server.id}
             server={server}
