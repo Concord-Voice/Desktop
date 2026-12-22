@@ -247,6 +247,11 @@ updates:
         versions: [">=4.26"]
       - dependency-name: "tomli"
         versions: [">=2.5"]
+      # Semgrep imports LoggingHandler, which opentelemetry-sdk 1.46 removed. The
+      # 0.x contrib packages move in step with the 1.x ones (0.67 pairs with 1.46).
+      # This stops security updates past the caps too. The weekly OSV scan reports them.
+      - dependency-name: "opentelemetry-*"
+        versions: [">=0.67b0,<1", ">=1.46"]
     groups:
       python-tooling:
         update-types: ["minor", "patch"]
