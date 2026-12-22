@@ -113,9 +113,13 @@ describe('stagedRollout', () => {
 
       expect(salt).toMatch(/^[0-9a-f]{64}$/);
       const cohortPath = path.join(userDataDir, ROLLOUT_COHORT_FILENAME);
-      expect(fs.existsSync(cohortPath)).toBe(true);
-      expect(fs.statSync(cohortPath).mode & 0o777).toBe(0o600);
-      expect(JSON.parse(fs.readFileSync(cohortPath, 'utf-8'))).toEqual({ salt });
+      const fd = fs.openSync(cohortPath, 'r');
+      try {
+        expect(fs.fstatSync(fd).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(fs.readFileSync(fd, 'utf-8'))).toEqual({ salt });
+      } finally {
+        fs.closeSync(fd);
+      }
     });
 
     it('reuses cached salt in-process and persisted salt after cache reset', async () => {

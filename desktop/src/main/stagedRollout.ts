@@ -134,7 +134,7 @@ export function getOrCreateRolloutSalt(
  */
 export function computeCohortBucket(salt: string, version: string): number {
   const digest = createHash('sha256').update(`${salt}:${version}`, 'utf8').digest();
-  return Math.floor((digest.readUInt32BE(0) / 0x1_0000_0000) * 100);
+  return Math.floor((digest.readUInt32BE(0) / 0x100000000) * 100);
 }
 
 /** Validate a parsed JSON value against the strict rollout-policy schema. */
@@ -170,6 +170,41 @@ export function parseRolloutPolicy(data: unknown): RolloutPolicy | null {
 
 export type PolicyFetcher = typeof net.fetch;
 
+async function readBoundedResponseBody(
+  response: Awaited<ReturnType<PolicyFetcher>>
+): Promise<{ ok: true; buf: Buffer } | { ok: false; reason: string }> {
+  const rawLength = response.headers.get('content-length');
+  if (rawLength !== null) {
+    const declared = Number(rawLength);
+    if (Number.isFinite(declared) && declared > ROLLOUT_POLICY_MAX_BYTES) {
+      return { ok: false, reason: 'content-length exceeds 4 KiB cap' };
+    }
+  }
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = Buffer.from(await response.arrayBuffer());
+    return buf.byteLength > ROLLOUT_POLICY_MAX_BYTES
+      ? { ok: false, reason: 'body exceeds 4 KiB cap' }
+      : { ok: true, buf };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    totalBytes += value.byteLength;
+    if (totalBytes > ROLLOUT_POLICY_MAX_BYTES) {
+      await reader.cancel().catch(() => {});
+      return { ok: false, reason: 'body exceeds 4 KiB cap' };
+    }
+    chunks.push(value);
+  }
+  return { ok: true, buf: Buffer.concat(chunks, totalBytes) };
+}
+
 /**
  * Fetch and strictly validate the mutable rollout-policy.json document.
  * Whole-operation timeout spans headers and body; enforces a 4 KiB cap.
@@ -193,59 +228,23 @@ export async function fetchRolloutPolicy(
       cache: 'no-store',
     });
 
-    if (response.status === 404) {
-      return { status: 'not-found' };
-    }
-    if (!response.ok) {
-      return { status: 'unavailable', reason: `HTTP ${response.status}` };
-    }
+    if (response.status === 404) return { status: 'not-found' };
+    if (!response.ok) return { status: 'unavailable', reason: `HTTP ${response.status}` };
 
-    const rawLength = response.headers.get('content-length');
-    if (rawLength !== null) {
-      const declared = Number(rawLength);
-      if (Number.isFinite(declared) && declared > ROLLOUT_POLICY_MAX_BYTES) {
-        return { status: 'malformed', reason: 'content-length exceeds 4 KiB cap' };
-      }
-    }
-
-    let buf: Buffer;
-    if (response.body && typeof response.body.getReader === 'function') {
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let totalBytes = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          totalBytes += value.byteLength;
-          if (totalBytes > ROLLOUT_POLICY_MAX_BYTES) {
-            await reader.cancel().catch(() => {});
-            return { status: 'malformed', reason: 'body exceeds 4 KiB cap' };
-          }
-          chunks.push(value);
-        }
-      }
-      buf = Buffer.concat(chunks, totalBytes);
-    } else {
-      buf = Buffer.from(await response.arrayBuffer());
-      if (buf.byteLength > ROLLOUT_POLICY_MAX_BYTES) {
-        return { status: 'malformed', reason: 'body exceeds 4 KiB cap' };
-      }
-    }
+    const bodyResult = await readBoundedResponseBody(response);
+    if (!bodyResult.ok) return { status: 'malformed', reason: bodyResult.reason };
 
     let parsed: unknown;
     try {
-      parsed = JSON.parse(buf.toString('utf-8'));
+      parsed = JSON.parse(bodyResult.buf.toString('utf-8'));
     } catch {
       return { status: 'malformed', reason: 'invalid JSON' };
     }
 
     const policy = parseRolloutPolicy(parsed);
-    if (!policy) {
-      return { status: 'malformed', reason: 'schema validation failed' };
-    }
-
-    return { status: 'ok', policy };
+    return policy
+      ? { status: 'ok', policy }
+      : { status: 'malformed', reason: 'schema validation failed' };
   } catch (err) {
     return {
       status: 'unavailable',
@@ -264,6 +263,19 @@ export interface EvaluateRolloutParams {
   isLocallyBlocked: (version: string) => boolean;
   /** Passed for audit/context; cohort gating is uniform across all check reasons. */
   checkReason?: UpdateCheckReason;
+}
+
+function evaluatePercentage(pct: number, salt: string, version: string): RolloutDecision {
+  if (pct === 0) {
+    return { admit: false, reason: 'halted', effectivePercentage: 0 };
+  }
+  if (pct === 100) {
+    return { admit: true, reason: 'full-rollout', effectivePercentage: 100 };
+  }
+  const bucket = computeCohortBucket(salt, version);
+  return bucket < pct
+    ? { admit: true, reason: 'cohort-admitted', bucket, effectivePercentage: pct }
+    : { admit: false, reason: 'out-of-cohort', bucket, effectivePercentage: pct };
 }
 
 /**
@@ -286,27 +298,10 @@ export function evaluateRolloutAdmission(params: EvaluateRolloutParams): Rollout
   }
 
   if (policyFetch.status === 'ok' && policyFetch.policy.version === version) {
-    const { halted, stagingPercentage } = policyFetch.policy;
-    if (halted || stagingPercentage === 0) {
+    if (policyFetch.policy.halted) {
       return { admit: false, reason: 'halted', effectivePercentage: 0 };
     }
-    if (stagingPercentage === 100) {
-      return { admit: true, reason: 'full-rollout', effectivePercentage: 100 };
-    }
-    const bucket = computeCohortBucket(salt, version);
-    return bucket < stagingPercentage
-      ? {
-          admit: true,
-          reason: 'cohort-admitted',
-          bucket,
-          effectivePercentage: stagingPercentage,
-        }
-      : {
-          admit: false,
-          reason: 'out-of-cohort',
-          bucket,
-          effectivePercentage: stagingPercentage,
-        };
+    return evaluatePercentage(policyFetch.policy.stagingPercentage, salt, version);
   }
 
   // Fallback to immutable manifest stagingPercentage when policy is absent,
@@ -324,28 +319,7 @@ export function evaluateRolloutAdmission(params: EvaluateRolloutParams): Rollout
     return { admit: false, reason: 'invalid-staging-percentage' };
   }
 
-  if (manifestStagingPercentage === 0) {
-    return { admit: false, reason: 'halted', effectivePercentage: 0 };
-  }
-
-  if (manifestStagingPercentage === 100) {
-    return { admit: true, reason: 'full-rollout', effectivePercentage: 100 };
-  }
-
-  const bucket = computeCohortBucket(salt, version);
-  return bucket < manifestStagingPercentage
-    ? {
-        admit: true,
-        reason: 'cohort-admitted',
-        bucket,
-        effectivePercentage: manifestStagingPercentage,
-      }
-    : {
-        admit: false,
-        reason: 'out-of-cohort',
-        bucket,
-        effectivePercentage: manifestStagingPercentage,
-      };
+  return evaluatePercentage(manifestStagingPercentage, salt, version);
 }
 
 export function _resetRolloutCohortForTesting(): void {

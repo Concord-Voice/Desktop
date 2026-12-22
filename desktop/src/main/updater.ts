@@ -211,12 +211,10 @@ function ensureUpdaterReady(): void {
   // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
   // isUpdateAvailable() before update-available is emitted.
   autoUpdater.isUserWithinRollout = async (info: UpdateInfo): Promise<boolean> => {
-    const checkReason: UpdateCheckReason =
-      attestationCheckDepth > 0
-        ? 'attestation_required'
-        : userCheckDepth > 0
-          ? 'user_triggered'
-          : 'scheduled';
+    let checkReason: UpdateCheckReason = 'scheduled';
+    if (attestationCheckDepth > 0) checkReason = 'attestation_required';
+    else if (userCheckDepth > 0) checkReason = 'user_triggered';
+
     const policyFetch = await fetchRolloutPolicy(net.fetch);
     const salt = getOrCreateRolloutSalt(app.getPath('userData'), logger);
     const manifestStagingPercentage = (info as UpdateInfo & { stagingPercentage?: unknown })
@@ -231,8 +229,10 @@ function ensureUpdaterReady(): void {
     });
     lastRolloutDecision = { version: info.version, decision };
     const safeVersion = typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
+    const pctSuffix =
+      decision.effectivePercentage !== undefined ? `, pct=${decision.effectivePercentage}` : '';
     requireLogger().info(
-      `Rollout admission for v${safeVersion}: ${decision.admit ? 'admitted' : 'denied'} (${decision.reason}${decision.effectivePercentage !== undefined ? `, pct=${decision.effectivePercentage}` : ''})`
+      `Rollout admission for v${safeVersion}: ${decision.admit ? 'admitted' : 'denied'} (${decision.reason}${pctSuffix})`
     );
     if (
       !decision.admit &&

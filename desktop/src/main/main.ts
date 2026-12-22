@@ -1746,37 +1746,40 @@ function wireConnectionView(contents: WebContents, service: ServiceRecord): void
 
   // Log renderer crashes to diagnose voice join segfaults. Deep links are saas-only.
   contents.on('render-process-gone', (_event, details) => {
-    const intentional = consumeIntentionalRendererCrash(contents);
     if (service.kind === 'saas') {
       resetDeepLinkDelivery();
       // A crashed renderer takes any erasure capability with it, cold-start ones too.
       forgetErasureConfirmations();
     }
     console.error('[MAIN] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
-
-    if (!intentional && details.reason !== 'clean-exit') {
-      recordEarlyCrash('renderer-gone', getUpdateLogger());
-
-      if (service.kind === 'saas' && app.isPackaged && getRemoteSpaUrl() !== null) {
-        const { tripped } = recordRemoteSpaCrash(app.getVersion());
-        if (tripped) {
-          setRemoteSpaState(null);
-          if (!contents.isDestroyed()) {
-            void contents.loadURL('app://concord/index.html').catch(() => {});
-          }
-          const binding = bindingFor(contents);
-          const record = binding ? recordFor(binding.connectionId) : undefined;
-          const ref = record ? refOf(record) : null;
-          if (ref !== null) {
-            sendToConnection(ref, 'app:configFetchFailed', {
-              reason: SPA_FALLBACK_MESSAGE.rejected,
-              kind: 'rejected',
-            });
-          }
-        }
-      }
-    }
+    handleRendererCrash(service, contents, details.reason);
   });
+}
+
+function handleRendererCrash(service: ServiceRecord, contents: WebContents, reason: string): void {
+  const intentional = consumeIntentionalRendererCrash(contents);
+  if (intentional || reason === 'clean-exit') return;
+
+  recordEarlyCrash('renderer-gone', getUpdateLogger());
+
+  if (service.kind !== 'saas' || !app.isPackaged || getRemoteSpaUrl() === null) return;
+
+  const { tripped } = recordRemoteSpaCrash(app.getVersion());
+  if (!tripped) return;
+
+  setRemoteSpaState(null);
+  if (!contents.isDestroyed()) {
+    void contents.loadURL('app://concord/index.html').catch(() => {});
+  }
+  const binding = bindingFor(contents);
+  const record = binding ? recordFor(binding.connectionId) : undefined;
+  const ref = record ? refOf(record) : null;
+  if (ref !== null) {
+    sendToConnection(ref, 'app:configFetchFailed', {
+      reason: SPA_FALLBACK_MESSAGE.rejected,
+      kind: 'rejected',
+    });
+  }
 }
 
 // Client Behavior [X] close intercept (#806). When the user clicks the
@@ -2014,6 +2017,42 @@ function runCaptureLeaseCeremony(
   return runCaptureCeremony(win, fromService, toService, signal);
 }
 
+function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger>): {
+  monitoringUpdateStability: boolean;
+  startupRollback: SentinelResult | null;
+} {
+  if (!updateLogger) {
+    return { monitoringUpdateStability: false, startupRollback: null };
+  }
+  runDeferredCleanup(updateLogger).catch(() => {});
+
+  const sentinelResult = checkUpdateSentinel(updateLogger);
+  if (sentinelResult.type === 'rollback') {
+    updateLogger.warn(
+      `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
+    );
+    finalizeRollback(updateLogger, sentinelResult).catch((err) => {
+      updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return { monitoringUpdateStability: false, startupRollback: sentinelResult };
+  }
+
+  const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
+  if (stability.status === 'monitoring') {
+    updateLogger.info(
+      `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
+    );
+    return { monitoringUpdateStability: true, startupRollback: null };
+  }
+  if (stability.status === 'crash-loop') {
+    finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
+      updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return { monitoringUpdateStability: false, startupRollback: stability.crashLoopResult };
+  }
+  return { monitoringUpdateStability: false, startupRollback: null };
+}
+
 // App lifecycle handlers
 app.whenReady().then(async () => {
   if (maybePromptMove()) return;
@@ -2201,34 +2240,9 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
-  let monitoringUpdateStability = false;
-  if (updateLogger) {
-    // Check for deferred cleanup from a previous incomplete finalization
-    runDeferredCleanup(updateLogger).catch(() => {});
-
-    const sentinelResult = checkUpdateSentinel(updateLogger);
-    if (sentinelResult.type === 'rollback') {
-      updateLogger.warn(
-        `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
-      );
-      finalizeRollback(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
-      });
-      rollbackResult = sentinelResult;
-    } else {
-      const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
-      if (stability.status === 'monitoring') {
-        monitoringUpdateStability = true;
-        updateLogger.info(
-          `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
-        );
-      } else if (stability.status === 'crash-loop') {
-        finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
-          updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
-        });
-        rollbackResult = stability.crashLoopResult;
-      }
-    }
+  const { monitoringUpdateStability, startupRollback } = initStartupUpdateSafety(updateLogger);
+  if (startupRollback) {
+    rollbackResult = startupRollback;
   }
 
   // Show branded splash while the main window loads (#387)

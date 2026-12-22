@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Desktop auto-updates now support staged rollouts with emergency halt control and local startup and remote-SPA crash-loop protection.
+
+### Added
+
+- **Updater:** Staged rollout cohort gating, remote rollout-policy halt control, post-update 60-second startup stability guard, and local remote-SPA crash-loop fallback (#45).
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.

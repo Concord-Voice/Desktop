@@ -547,6 +547,39 @@ export function isVersionLocallyBlocked(version: string): boolean {
   return state.blockedVersions.includes(version);
 }
 
+function updateStabilityFromSentinel(
+  state: UpdateStabilityState,
+  sentinel: SentinelResult,
+  currentVersion: string
+): boolean {
+  if (sentinel.type === 'success') {
+    safeUnlink(sentinelPath());
+    const toVersion = sentinel.toVersion ?? currentVersion;
+    const fromVersion = sentinel.fromVersion ?? '';
+    const backupPath = sentinel.backupPath ?? '';
+
+    if (state.pendingFinalization?.toVersion === toVersion && !state.confirmed) {
+      if (state.bootInProgress) state.earlyCrashes += 1;
+    } else {
+      state.pendingFinalization = { fromVersion, toVersion, backupPath };
+      state.earlyCrashes = 0;
+      state.confirmed = false;
+    }
+    state.bootInProgress = true;
+    return true;
+  }
+
+  const resumingPending =
+    (sentinel.type === 'none' || sentinel.type === 'stale') &&
+    state.pendingFinalization?.toVersion === currentVersion &&
+    !state.confirmed;
+  if (!resumingPending) return false;
+
+  if (state.bootInProgress) state.earlyCrashes += 1;
+  state.bootInProgress = true;
+  return true;
+}
+
 /**
  * Begin or resume the post-update startup stability window.
  * Consumes `update-sentinel.json` once on `sentinel.type === 'success'` and
@@ -558,41 +591,11 @@ export function beginUpdateStabilityWindow(
   logger: UpdateLogger
 ): StabilityWindowResult {
   const state = readStabilityState();
-
-  if (sentinel.type === 'success') {
-    safeUnlink(sentinelPath());
-    const toVersion = sentinel.toVersion ?? currentVersion;
-    const fromVersion = sentinel.fromVersion ?? '';
-    const backupPath = sentinel.backupPath ?? '';
-
-    if (state.pendingFinalization?.toVersion === toVersion && !state.confirmed) {
-      if (state.bootInProgress) {
-        state.earlyCrashes += 1;
-      }
-    } else {
-      state.pendingFinalization = { fromVersion, toVersion, backupPath };
-      state.earlyCrashes = 0;
-      state.confirmed = false;
-    }
-    state.bootInProgress = true;
-  } else if (
-    (sentinel.type === 'none' || sentinel.type === 'stale') &&
-    state.pendingFinalization?.toVersion === currentVersion &&
-    !state.confirmed
-  ) {
-    if (state.bootInProgress) {
-      state.earlyCrashes += 1;
-    }
-    state.bootInProgress = true;
-  } else {
+  if (!updateStabilityFromSentinel(state, sentinel, currentVersion) || !state.pendingFinalization) {
     return { status: 'idle' };
   }
 
   const pending = state.pendingFinalization;
-  if (!pending) {
-    return { status: 'idle' };
-  }
-
   if (state.earlyCrashes >= CRASH_LOOP_THRESHOLD) {
     logger.error(
       `Post-update crash loop detected for v${pending.toVersion} (${state.earlyCrashes} early crashes); blocking version locally`
