@@ -1194,7 +1194,8 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
-  and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. CONTROL/blocked rows
+  and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. It also cancels a
+  join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). CONTROL/blocked rows
   are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,
