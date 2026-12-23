@@ -37,6 +37,18 @@
 //      itself reported as a main-frame navigation with no initiator, exactly
 //      like a reload.
 //  12. `destroy()` ends a child whatever its `beforeunload` says.
+//  13. Main builds the window from its OWN options. From what Electron passes to
+//      `createWindow` it takes only the guest webContents and webPreferences, because
+//      the page's `features` string fills the rest. A hostile `features` string
+//      changes neither the bounds nor the child's sandbox, and a guest main refuses
+//      inside `createWindow` is never shown.
+//  14. Input the user really makes on the child reaches main as `input-event`.
+//      A click or key event that script makes does not, so main can tell them apart.
+//  15. Audio the opener plays keeps playing while a child opens and closes and while
+//      the opener's window is hidden.
+//  16. The child also keeps playing while the opener's view is hidden
+//      (`setVisible(false)`, the background-connection state) and while the shell
+//      window is minimized.
 //
 // Rows marked `info` are reported, not judged: they record facts the design
 // reads but does not rest on (which webContents a bridge call from the child
@@ -124,8 +136,22 @@ const SETUP = `(async () => {
   await pc1.setRemoteDescription(answer);
   const remote = new MediaStream([receiver.track]);
 
+  // Audio the opener plays, the way the product plays remote voices: a MediaStream in an
+  // <audio> element of the opener's own document.
+  const actx = new AudioContext();
+  const osc = actx.createOscillator();
+  const gain = actx.createGain();
+  gain.gain.value = 0.001;
+  const dest = actx.createMediaStreamDestination();
+  osc.connect(gain).connect(dest);
+  osc.start();
+  const audio = document.createElement('audio');
+  audio.srcObject = dest.stream;
+  document.body.append(audio);
+  await audio.play().catch(() => {});
+
   window.__probe = {
-    local, remote, pc2,
+    local, remote, pc2, audio, actx,
     entered: () => new Promise((resolve) => {
       transformWorker.onmessage = (e) => resolve(e.data);
       transformWorker.postMessage(0);
@@ -134,9 +160,15 @@ const SETUP = `(async () => {
   return true;
 })()`;
 
+// What a compromised page would ask for. Main must ignore all of it.
+const HOSTILE_FEATURES =
+  'popup,width=611,height=377,left=71,top=83,nodeIntegration=yes,contextIsolation=no,sandbox=no,webviewTag=yes';
+// The bounds main chooses for every probe child.
+const MAIN_BOUNDS = { x: 40, y: 50, width: 320, height: 240 };
+
 // Opens the child and renders both streams into ITS document, from the opener's realm.
 const OPEN = (name) => `(() => {
-  const child = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240,left=40,top=50');
+  const child = window.open('', ${JSON.stringify(name)}, ${JSON.stringify(HOSTILE_FEATURES)});
   if (!child) return { opened: false };
   let scriptable = false;
   let href = null;
@@ -156,8 +188,15 @@ const OPEN = (name) => `(() => {
     opened: true, scriptable, href,
     foreignRealm: child.document.createElement('div') instanceof HTMLElement === false,
     bridgeInChild: typeof child.probeBridge,
+    nodeInChild: typeof child.require + '/' + typeof child.process,
   };
 })()`;
+
+const AUDIO = `({
+  time: window.__probe.audio.currentTime,
+  paused: window.__probe.audio.paused,
+  context: window.__probe.actx.state,
+})`;
 
 const SAMPLE = `(async () => {
   const child = window.__probe.child;
@@ -168,6 +207,7 @@ const SAMPLE = `(async () => {
   return {
     direct: frames('direct'),
     received: frames('received'),
+    audio: ${AUDIO},
     entered: await window.__probe.entered(),
     openerVisibility: document.visibilityState,
     childVisibility: child.document.visibilityState,
@@ -209,20 +249,31 @@ async function main() {
   const navigations = new Map(); // frameName -> did-start-navigation records
   const vetoed = [];
   let handlerCalls = 0;
+  let refusedGuest = null;
   opener.setWindowOpenHandler(({ url, frameName, features }) => {
     handlerCalls += 1;
     if (url !== 'about:blank') return { action: 'deny' };
     return {
       action: 'allow',
       createWindow: (options) => {
+        // Never spread `options`: the page's features string fills it.
         const child = new BrowserWindow({
-          ...options,
-          width: 320,
-          height: 240,
+          webContents: options.webContents,
+          webPreferences: options.webPreferences,
+          ...MAIN_BOUNDS,
+          show: false,
           frame: false,
           alwaysOnTop: true,
           skipTaskbar: true,
         });
+        if (frameName === 'probe-guard-refused') {
+          // The product's creation guard failing: hand the guest back, never show or
+          // record the window, and destroy it on a later tick.
+          refusedGuest = { win: child, shownBeforeDestroy: child.isVisible() };
+          setImmediate(() => child.destroy());
+          return options.webContents;
+        }
+        child.show();
         children.set(frameName, child);
         let protectionThrew = false;
         try {
@@ -313,6 +364,43 @@ async function main() {
     options: made.fromFeatures,
     bounds: childWin.getBounds(),
   });
+  const bounds = childWin.getBounds();
+  check(
+    "main's own bounds apply, not the ones in the page's features string",
+    bounds.width === MAIN_BOUNDS.width &&
+      bounds.height === MAIN_BOUNDS.height &&
+      made.fromFeatures.width === 611,
+    { bounds, asked: made.fromFeatures }
+  );
+  const prefs = child.getLastWebPreferences();
+  check(
+    'a hostile features string does not weaken the child: sandboxed, isolated, no Node',
+    prefs.sandbox === true &&
+      prefs.contextIsolation === true &&
+      prefs.nodeIntegration === false &&
+      opened.nodeInChild === 'undefined/undefined',
+    {
+      sandbox: prefs.sandbox,
+      contextIsolation: prefs.contextIsolation,
+      nodeIntegration: prefs.nodeIntegration,
+      webviewTag: prefs.webviewTag,
+      nodeInChild: opened.nodeInChild,
+    }
+  );
+  const refusedPage = await js(`(async () => {
+    const w = window.open('', 'probe-guard-refused', 'popup');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return { gotWindow: w !== null, closed: w ? w.closed : null };
+  })()`);
+  check(
+    'a guest main refuses inside createWindow is never shown and is destroyed',
+    refusedGuest !== null &&
+      refusedGuest.shownBeforeDestroy === false &&
+      refusedGuest.win.isDestroyed() &&
+      !opener.isDestroyed() &&
+      refusedPage.closed !== false,
+    { shownBeforeDestroy: refusedGuest && refusedGuest.shownBeforeDestroy, page: refusedPage }
+  );
   info(
     'child window geometry as the opener reads it',
     await js(
@@ -346,6 +434,63 @@ async function main() {
     'a received track with a creation-time RTCRtpScriptTransform plays in the child <video>',
     first.received.width > 0 && first.received.frames > 5 && first.entered > 5,
     { ...first.received, enteredTransform: first.entered }
+  );
+
+  // 15. Opening the child did not stop the opener's audio.
+  const audioAtOpen = await js(AUDIO);
+  await sleep(1000);
+  const audioAfterOpen = await js(AUDIO);
+  check(
+    "the opener's audio keeps playing after a child opens",
+    audioAfterOpen.paused === false && audioAfterOpen.time - audioAtOpen.time > 0.5,
+    { advancedBy: audioAfterOpen.time - audioAtOpen.time, ...audioAfterOpen }
+  );
+
+  // 14. Main can tell input the user makes from events script makes. Main injects the
+  //     first kind with sendInputEvent, which enters where OS input does.
+  const COUNTED = new Set([
+    'mouseUp',
+    'keyDown',
+    'rawKeyDown',
+    'keyUp',
+    'touchEnd',
+    'gestureTap',
+    'pointerUp',
+  ]);
+  const inputSeen = [];
+  child.on('input-event', (_event, input) => inputSeen.push(input.type));
+  await js(`(async () => {
+    const d = window.__probe.child.document;
+    window.__probe.trusted = [];
+    for (const type of ['mouseup', 'keydown']) {
+      d.addEventListener(type, (e) => window.__probe.trusted.push(type + ':' + e.isTrusted));
+    }
+    d.body.click();
+    d.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    d.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    d.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    window.__probe.child.focus();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return true;
+  })()`);
+  const scripted = inputSeen.filter((type) => COUNTED.has(type));
+  check(
+    'click and key events that script makes on the child do not reach main as input-event',
+    scripted.length === 0,
+    { seen: scripted }
+  );
+  inputSeen.length = 0;
+  child.sendInputEvent({ type: 'mouseDown', x: 20, y: 20, button: 'left', clickCount: 1 });
+  child.sendInputEvent({ type: 'mouseUp', x: 20, y: 20, button: 'left', clickCount: 1 });
+  child.sendInputEvent({ type: 'keyDown', keyCode: 'A' });
+  child.sendInputEvent({ type: 'keyUp', keyCode: 'A' });
+  await sleep(400);
+  const delivered = [...new Set(inputSeen.filter((type) => COUNTED.has(type)))];
+  check(
+    'input delivered to the child reaches main as input-event',
+    delivered.includes('mouseUp') &&
+      delivered.some((type) => type.endsWith('KeyDown') || type === 'keyDown'),
+    { seen: delivered, page: await js('window.__probe.trusted') }
   );
 
   // 5. The opener's stylesheets, copied node by node, apply in the child under the
@@ -489,7 +634,46 @@ async function main() {
     ticks: after.ticks - before.ticks,
     overMs: Math.round(after.t - before.t),
   });
+  check(
+    "the opener's audio keeps playing while the opener is hidden",
+    hiddenB.audio.paused === false && hiddenB.audio.time - hiddenA.audio.time > 2,
+    { advancedBy: hiddenB.audio.time - hiddenA.audio.time, context: hiddenB.audio.context }
+  );
   win.show();
+
+  // 16. The two other ways the opener's document goes out of sight in the product:
+  //     its view hidden while another connection is in front, and the shell minimized.
+  const playsWhile = async (label) => {
+    await sleep(1000);
+    const a = await js(SAMPLE);
+    await sleep(3000);
+    const b = await js(SAMPLE);
+    check(
+      `the received stream and the opener's audio keep playing while ${label}`,
+      b.received.frames - a.received.frames > 30 &&
+        b.entered - a.entered > 30 &&
+        b.audio.paused === false &&
+        b.audio.time - a.audio.time > 2,
+      {
+        framesIn3s: b.received.frames - a.received.frames,
+        audioAdvancedBy: b.audio.time - a.audio.time,
+        opener: b.openerVisibility,
+        child: b.childVisibility,
+      }
+    );
+  };
+  view.setVisible(false);
+  await playsWhile("the opener's view is hidden with setVisible(false)");
+  view.setVisible(true);
+  win.minimize();
+  await sleep(1500);
+  if (win.isMinimized()) {
+    await playsWhile('the shell window is minimized');
+  } else {
+    info('this host cannot minimize the shell window, so that row did not run', {});
+  }
+  win.restore();
+  await sleep(500);
 
   // 4. Zoom on the opener's frame does not reach the child.
   await js('window.probeBridge.setZoom(1.5)');
@@ -608,7 +792,7 @@ async function main() {
   const freeBounds = children.get('probe-pip-free').getBounds();
   check(
     'control: without the veto the same calls move and size the window',
-    // A framed window reports its outer size, which is larger than the 500x400 asked for.
+    // Windows reports 516x408 here: the size includes its invisible resize border.
     freeBounds.width >= 500 && freeBounds.height >= 400,
     { bounds: freeBounds }
   );
@@ -708,6 +892,39 @@ async function main() {
     children.get('probe-pip-second').isDestroyed(),
     {}
   );
+
+  const audioA = await js(AUDIO);
+  await sleep(1000);
+  const audioB = await js(AUDIO);
+  check(
+    "the opener's audio keeps playing after children close",
+    audioB.paused === false && audioB.time - audioA.time > 0.5,
+    { advancedBy: audioB.time - audioA.time }
+  );
+
+  // info: closing a pop-out and opening the same name again in the same task.
+  const callsBeforeReopen = handlerCalls;
+  const reopen = await js(`(async () => {
+    const a = window.open('', 'probe-pip-reopen', 'popup');
+    if (!a) return { opened: false };
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    a.close();
+    const b = window.open('', 'probe-pip-reopen', 'popup');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return {
+      opened: true,
+      sameObject: a === b,
+      firstClosed: a.closed,
+      second: b === null ? 'null' : b.closed ? 'closed' : 'open',
+    };
+  })()`);
+  const reopened = children.get('probe-pip-reopen');
+  info('close(), then window.open of the same name in the same task', {
+    ...reopen,
+    askedMain: handlerCalls - callsBeforeReopen,
+    liveWindowInMain: Boolean(reopened) && !reopened.isDestroyed(),
+  });
+  if (reopened && !reopened.isDestroyed()) reopened.destroy();
 
   // info: does a reload of the opener take the child with it?
   opener.reload();
