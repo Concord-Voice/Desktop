@@ -6,7 +6,7 @@
 
 ## Goal
 
-One source tree produces two builds: the desktop renderer in `dist/renderer`, unchanged, and a browser build in `dist/web` with its own headers, version and size budget. CI builds and checks both on every pull request.
+One source tree produces two builds: the desktop renderer in `dist/renderer`, unchanged, and a browser build in `dist/web` with its own headers, version and size budget. CI builds and checks both on every pull request that changes the desktop client.
 
 The page that `dist/web` serves still shows the existing "Get the Concord desktop app" notice, because `isUnsupportedBrowser()` (`desktop/src/renderer/components/ui/DesktopAppRequired.tsx:8`) is unchanged. Nothing deploys it yet.
 
@@ -55,33 +55,13 @@ Six settings in the web config need a reason:
 - **`envDir: false`.** The build reads no `.env` file.
 - **`envPrefix: 'CONCORD_WEB_'`.** Vite also copies matching variables from the process environment, whatever `envDir` says. With the default prefix, a shell that exports `VITE_SERVER_HOST` would put that host in the public bundle. No variable uses the new prefix, so none reaches the bundle.
 - **`NODE_ENV` is set to `production`, and `VITE_USER_NODE_ENV` is removed.** Vite builds a development bundle when the shell exports either one as `development`. In that bundle `import.meta.env.PROD` is false, so the page would open the app instead of the notice.
-- **`css.postcss` is an empty object.** Otherwise Vite searches the folders above the repository for a PostCSS config and runs it.
+- **`css.postcss` is an empty object.** Otherwise Vite searches for a PostCSS config up to the workspace root and runs it. The workspace root can be a folder above the repository.
 - **`publicDir` is `desktop/public`.** Sounds, fonts and branding ship from one place. Vite copies that folder first, so the emitted `_headers` replaces the desktop one. The verifier proves it. `site.webmanifest` is copied too, but nothing links it.
 - **`build.target` is `chrome116, edge116, firefox125, safari17.4`.** This is the text-capable floor. A higher floor would leave those browsers unable to parse the bundle, so PR 2 could not show them "text works, voice does not".
 
 ## Headers
 
-`dist/web/_headers`, exactly:
-
-```
-# Generated from desktop/scripts/web-headers.ts. Do not edit.
-/*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.concordvoice.chat wss://api.concordvoice.chat https://media.concordvoice.chat wss://media.concordvoice.chat; img-src 'self' data: blob: https://api.concordvoice.chat; media-src 'self' blob: https://api.concordvoice.chat; font-src 'self'; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
-  Cross-Origin-Opener-Policy: same-origin
-  Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()
-  Referrer-Policy: strict-origin-when-cross-origin
-  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
-  X-Content-Type-Options: nosniff
-  X-Frame-Options: DENY
-/
-  Cache-Control: no-cache
-/index.html
-  Cache-Control: no-cache
-/version.json
-  Cache-Control: no-store
-/assets/*
-  Cache-Control: public, max-age=31536000, immutable
-```
+`desktop/scripts/web-headers.ts` holds the text of `dist/web/_headers`. The reasons:
 
 | Directive | Why |
 | --- | --- |
@@ -187,7 +167,7 @@ Step 3 holds because PR 1 changes no renderer code and no bundled document. `CHA
 | --- | --- |
 | `tests/unit/build/vite-base-relative.test.ts`, over both configs | An absolute base breaks a path such as `/app/` |
 | `tests/unit/build/vite-web-env.test.ts`: the config that Vite resolves under a hostile environment | A `VITE_*` value or a development build in public |
-| `scripts/web-headers.test.ts`: per-path `Cache-Control`, security headers on every path, the exact host list, `script-src`, closed directives, line length | A dev host or wildcard in production, joined cache values, a line that the host drops |
+| `scripts/web-headers.test.ts`: per-path `Cache-Control`, security headers on every path, the exact policy, line length | A dev host or wildcard in production, joined cache values, a line that the host drops |
 | `scripts/web-build-info.test.ts`, on real temporary Git repositories | Counting merged branch commits, a changed or untracked file, or an ignored file in `public/`, reported as clean, a short count from a shallow clone |
 | `scripts/web-build-checks.test.ts`: one good output, then one broken output per rule | A rule that never fires |
 | The verifier entry as a child process on an empty folder, in a repository of its own | An entry that exits 0 without checking |

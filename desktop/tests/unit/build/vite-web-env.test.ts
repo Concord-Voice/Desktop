@@ -25,5 +25,5 @@ it.each([
   // Exact, so any variable that reaches import.meta.env fails here.
   expect(config.env).toEqual({ BASE_URL: './', MODE: 'production', DEV: false, PROD: true });
   expect(config.envDir).toBe(false);
-  expect(config.css.postcss).toEqual({}); // else Vite searches the folders above the repository
+  expect(config.css.postcss).toEqual({}); // else Vite searches up to the workspace root
 });

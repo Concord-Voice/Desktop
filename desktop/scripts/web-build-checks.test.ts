@@ -9,6 +9,9 @@ import { parse as parseYaml } from 'yaml';
 import { initialGzipBytes, webBuildProblems } from './web-build-checks';
 import { renderHostedHeaders } from './web-headers';
 
+// A Git hook exports GIT_DIR, which would point the commands below at the developer's repository.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+
 const INFO = { version: '0.6.12', commit: 'a'.repeat(40) };
 const GOOD: Record<string, string> = {
   'index.html':

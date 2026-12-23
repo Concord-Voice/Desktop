@@ -29,7 +29,7 @@ export default defineConfig({
   envDir: false, // read no .env file
   envPrefix: 'CONCORD_WEB_', // no VITE_* value from the build machine reaches the public bundle
   base: './',
-  css: { postcss: {} }, // do not search the folders above the repository for a PostCSS config
+  css: { postcss: {} }, // load no PostCSS config from a workspace above the repository
   plugins: [...sharedPlugins(), webStaticFilesPlugin],
   resolve: { alias: resolveAlias },
   build: {

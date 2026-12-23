@@ -65,30 +65,30 @@ describe('hosted _headers for the web client', () => {
     }
   );
 
-  it('allows script only from the page origin, plus WebAssembly', () => {
-    expect(csp['script-src']).toEqual(["'self'", "'wasm-unsafe-eval'"]);
-  });
-
-  it('names exact hosts: no loopback, wildcard or bare scheme', () => {
-    const hosts = Object.values(csp)
-      .flat()
-      .filter((value) => !value.startsWith("'") && value !== 'data:' && value !== 'blob:');
-    expect(new Set(hosts)).toEqual(
-      new Set([
-        'https://api.concordvoice.chat',
+  it('allows exactly these sources: no loopback, wildcard or bare scheme', () => {
+    const api = 'https://api.concordvoice.chat';
+    expect(csp).toEqual({
+      'default-src': ["'self'"],
+      'script-src': ["'self'", "'wasm-unsafe-eval'"],
+      'style-src': ["'self'", "'unsafe-inline'"],
+      'connect-src': [
+        "'self'",
+        api,
         'wss://api.concordvoice.chat',
         'https://media.concordvoice.chat',
         'wss://media.concordvoice.chat',
-      ])
-    );
+      ],
+      'img-src': ["'self'", 'data:', 'blob:', api],
+      'media-src': ["'self'", 'blob:', api],
+      'font-src': ["'self'"],
+      'worker-src': ["'self'"],
+      'frame-src': ["'none'"],
+      'object-src': ["'none'"],
+      'base-uri': ["'none'"],
+      'form-action': ["'none'"],
+      'frame-ancestors': ["'none'"],
+    });
   });
-
-  it.each(['frame-src', 'object-src', 'base-uri', 'form-action', 'frame-ancestors'])(
-    'closes %s',
-    (directive) => {
-      expect(csp[directive]).toEqual(["'none'"]);
-    }
-  );
 
   it('lets the page capture camera, microphone and screen', () => {
     expect(headersFor('/')['Permissions-Policy']).toContain(

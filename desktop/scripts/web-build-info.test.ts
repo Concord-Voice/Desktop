@@ -6,6 +6,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { webBuildInfo } from './web-build-info';
 
+// A Git hook exports GIT_DIR, which would point the commands below at the developer's repository.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+
 // Real repositories. The developer's own Git config is ignored, so commit signing cannot interfere.
 const env = {
   ...process.env,
