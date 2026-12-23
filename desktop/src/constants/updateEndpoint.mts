@@ -8,6 +8,8 @@
 // GitHub serves release assets through /releases/latest/download/<asset>, which
 // electron-updater's generic provider consumes by appending latest*.yml and the
 // artifact paths advertised by those manifests.
+//
+// Temporary line for one CI run.
 
 export {
   UPDATE_ENDPOINT_URL,
@@ -15,4 +17,3 @@ export {
   PILOT_TICKET_ENDPOINT_URL,
   PILOT_TICKET_HEADER,
 } from '../shared/updateEndpoint';
-

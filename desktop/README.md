@@ -210,4 +210,3 @@ without the value produces an inert Google SSO (empty secret), not a failure.
 - [x] Native notifications
 - [x] Lazy loading and code splitting
 - [ ] Push-to-talk with global shortcuts
-
