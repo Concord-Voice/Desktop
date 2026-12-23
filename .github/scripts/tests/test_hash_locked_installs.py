@@ -260,6 +260,11 @@ for a in sys.argv[1:]:
         result = self.scan_change([".semgrep/tests/a.jsx", "prototypes/a.jsx", "src/a.test.jsx", "README.md"])
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_go_rules_read_only_go_files(self):
+        # Without this, a named .mts file that mentions a Go call is parsed as Go.
+        rules = yaml.safe_load((ROOT / ".semgrep/concord-go-security.yml").read_text())["rules"]
+        self.assertEqual([r["paths"].get("include") for r in rules], [["*.go"]] * len(rules))
+
     def test_ignore_file_names_no_generic_folder(self):
         lines = (ROOT / ".semgrepignore").read_text().splitlines()
         self.assertFalse([p for p in lines if p and not p.startswith("#") and "/" not in p.rstrip("/")])

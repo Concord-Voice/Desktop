@@ -168,7 +168,7 @@ jobs:
           # prototypes and the test files that the rules themselves exclude.
           git diff --no-renames --name-only -z --diff-filter=d "$BASELINE_COMMIT" HEAD -- \
             ':(icase)*.ts' ':(icase)*.tsx' ':(icase)*.mts' ':(icase)*.cts' ':(icase)*.js' \
-            ':(icase)*.jsx' ':(icase)*.mjs' ':(icase)*.cjs' ':(icase)*.go' \
+            ':(icase)*.jsx' ':(icase)*.mjs' ':(icase)*.cjs' '*.go' \
             ':!.semgrep/tests/' ':!prototypes/' ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*_test.go' \
             > "$SEMGREP_REPORTS/changed-code"
           # Semgrep does not know .mts, .cts or upper-case extensions, so it scans
