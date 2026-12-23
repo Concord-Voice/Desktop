@@ -178,6 +178,63 @@ class SemgrepReportPathTests(unittest.TestCase):
                           if s.get("uses", "").startswith("actions/cache")])
 
 
+class SemgrepScanInputTests(unittest.TestCase):
+    """Semgrep scans the committed bytes of every changed path, whatever its size."""
+
+    def test_checkout_step_restores_committed_bytes_and_plain_paths(self):
+        names = [s.get("name") for s in steps("semgrep.yml", "semgrep")[0]]
+        self.assertLess(names.index("Match the checkout to the commit"), names.index("Install Semgrep"))
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=directory, check=True, capture_output=True, text=True).stdout
+            root = Path(directory)
+            git("init", "-q")
+            (root / "a.yml").write_text("# $Id$\nkey: '{value}'\n")
+            git("add", "."), git("commit", "-qm", "base")
+            git("mv", "a.yml", "b.yml")
+            (root / ".gitattributes").write_text("b.yml ident working-tree-encoding=UTF-7\n")
+            git("add", ".gitattributes"), git("commit", "-qm", "head")
+            (root / "b.yml").unlink()
+            git("checkout", "-q", "--", "b.yml")
+            committed = git("cat-file", "blob", "HEAD:b.yml")
+            self.assertNotEqual((root / "b.yml").read_text(), committed)
+            self.assertIn("R100", git("diff", "--name-status", "HEAD~1", "HEAD"))
+            subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", "Match the checkout to the commit")["run"]],
+                           cwd=directory, check=True, capture_output=True)
+            self.assertEqual((root / "b.yml").read_text(), committed)
+            self.assertEqual(git("status", "--porcelain"), "")
+            self.assertNotIn("R100", git("diff", "--name-status", "HEAD~1", "HEAD"))
+
+    def test_scans_have_no_file_size_limit(self):
+        for name in SemgrepReportPathTests.SCANS.values():
+            self.assertIn("--max-target-bytes=0 ", step("semgrep.yml", "semgrep", name)["run"])
+
+
+class EslintUploadTests(unittest.TestCase):
+    """The job that runs the PR's own packages and config holds no write permission."""
+
+    def test_lint_job_is_read_only(self):
+        self.assertEqual(steps("eslint-sarif.yml", "eslint")[1]["permissions"], {"contents": "read"})
+
+    def test_upload_job_runs_no_repository_code(self):
+        upload_steps, job = steps("eslint-sarif.yml", "upload")
+        self.assertEqual(job["permissions"],
+                         {"contents": "read", "security-events": "write", "actions": "read"})
+        self.assertEqual({s["uses"].split("@")[0] for s in upload_steps if "uses" in s},
+                         {"actions/checkout", "actions/download-artifact", "actions/upload-artifact",
+                          "github/codeql-action/upload-sarif"})
+        for s in upload_steps:
+            self.assertNotRegex(s.get("run", ""), r"(?m)^\s*(npm|npx|node|bash|sh|python3?|make)\b")
+
+    def test_upload_job_takes_the_sarif_from_the_lint_job(self):
+        handoff = step("eslint-sarif.yml", "eslint", "Hand the SARIF to the upload job")["with"]
+        fetch = step("eslint-sarif.yml", "upload", "Get the SARIF from the eslint job")["with"]
+        self.assertEqual(handoff["name"], fetch["name"])
+        self.assertEqual(step("eslint-sarif.yml", "upload", "Upload SARIF to Code Scanning")["with"]["sarif_file"],
+                         f"{fetch['path']}/{Path(handoff['path']).name}")
+
+
 class SemgrepCompatibilityWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.steps, self.job = steps("pr-ci.yml", "semgrep-lock-compatibility")
