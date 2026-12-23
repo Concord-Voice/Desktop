@@ -15,7 +15,7 @@ The old pop-out was a second copy of the app with its own media connection. This
 
 - Paths starting with `src/`, `scripts/` or `tests/` are under `desktop/`. `R/` means `desktop/src/renderer/`.
 - "Handoff" is the frontend handoff for this work: `2026-12-23-pip-call-popout-frontend.md`, beside this file. Where the two differ, this spec wins; section 3.9 lists the differences.
-- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P16 are listed in section 6.
+- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P21 are listed in section 6.
 - NOT MEASURED marks engine or OS behaviour that nobody has run. Section 6 says which of those block merge.
 - The architect wrote this spec from code reading and the Linux probe run. The orchestrator then added the Windows and macOS probe results in section 6.
 
@@ -76,7 +76,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 1. Build the `BrowserWindow` with `show: false`, from main-chosen options plus the guest `webContents` and `webPreferences` that Electron passes in. Do not spread the rest of `options`, because the page's `features` string fills it (P9).
 2. Apply content protection with the existing helper, `applyContentProtectionAtCreation`.
 3. Guard: `child.webContents.opener` is non-null and has the same `frameTreeNodeId` as the opener's `mainFrame`, and `child.webContents.session` is the service's session (P2, P3). This refuses a subframe (P11) and a `noopener` call.
-4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. NOT MEASURED; see T0-3.
+4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. Measured: the window is never visible and the page sees it closed (P18).
 5. Veto `content-bounds-updated`, so the page cannot move or size the window (P8).
 6. Record the window under `<connectionId>:<id>` with the opener's `ConnectionRef`. If that key already holds a closing window, destroy the old one. A `closed` handler removes the entry only if it still points at its own window.
 7. Show the window.
@@ -99,7 +99,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | DevTools | On `devtools-opened`, close it unless `!app.isPackaged \|\| readDeveloperModePref()`. In production the default application menu applies to a focused pop-out, and DevTools there is a console in the app's own process. |
 | Menu | Packaged Windows and Linux: `removeMenu()`, plus a main-side Ctrl+W close through `before-input-event` (precedent: `src/main/billing/billingWindow.ts:286`). macOS keeps the default menu. Its Reload and Close items reach the opener as `pagehide` (P14, P15). |
 | Zoom | The app's UI scale does not reach the pop-out (P6). On macOS a menu zoom affects pop-outs only. Accepted. |
-| Focus an open window | "Show Pop-Out" calls `child.focus()`. Whether that raises the window is NOT MEASURED. If it does not, the same click closes and reopens it at the remembered bounds. Do not add a "show" channel. |
+| Focus an open window | "Show Pop-Out" calls `child.focus()`. Whether that raises the window is NOT MEASURED. If it does not, the same click closes and reopens it at the remembered bounds; close then open of the same name in one task gives a new live window (P21). Do not add a "show" channel. |
 
 ### 3.4 Bridge and IPC contract
 
@@ -119,7 +119,7 @@ Both look up `<sender connectionId>:<id>`. Another connection's window is the sa
 
 The input check stops a hidden connection promoting itself. Becoming the foreground grants the `app-global-mutate` channels, such as opening the OS browser. An `isFocused()` check is not enough, because the opener's script can call `child.focus()`.
 
-Main records the time of `input-event` events of type `mouseUp`, `keyDown`, `rawKeyDown`, `keyUp`, `touchEnd`, `gestureTap` or `pointerUp` on the child. Electron documents `input-event` as "Emitted when an input event is sent to the WebContents". That a script-made click does not emit it is NOT MEASURED. If T0-4 disproves it, `pip:return` serves the foreground connection only.
+Main records the time of `input-event` events of type `mouseUp`, `keyDown`, `rawKeyDown`, `keyUp`, `touchEnd`, `gestureTap` or `pointerUp` on the child. Electron documents `input-event` as "Emitted when an input event is sent to the WebContents". Measured on the three OSes (P19): a click, `mouseup`, `pointerup` or `keydown` that script makes emits none of these, and input delivered to the child emits `mouseUp`, `rawKeyDown` and `keyUp`.
 
 A screen reader may press the button without an input event. In that case Return still works for the foreground connection, and a background connection gets the refusal text in section 3.9.
 
@@ -284,7 +284,8 @@ Rows that are reported, not judged, and differ by OS:
 
 - Content protection applied in `createWindow` reads back as on for macOS and Windows. Linux has no content protection.
 - The geometry the opener reads from the child is wrong on Linux and macOS and plausible on Windows. Main owns the bounds on every OS.
-- With the opener hidden, the received stream rendered 91 frames in 3 seconds on Linux and Windows and 49 on the macOS runner. The row is judged on frames advancing, not on a rate.
+- With the opener hidden, the received stream rendered 91 frames in 3 seconds on Linux and Windows and 40 to 49 on the macOS runner. The rows are judged on frames advancing, not on a rate.
+- The opener's `setInterval(100)` fires about once a second while its window is hidden and it plays no audio, and at the full rate while it plays audio. Pop-out code must not depend on either.
 
 The real app origins are NOT MEASURED by the probe. The e2e test in T7 covers `app://concord`.
 
@@ -306,6 +307,11 @@ The real app origins are NOT MEASURED by the probe. The e2e test in T7 covers `a
 | P14 | A child reload fires `pagehide` in the opener |
 | P15 | Closing the child fires `pagehide` in the opener |
 | P16 | `beforeunload` can hold `close()` but not `destroy()` |
+| P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. A `features` string that asks for Node access, no isolation and no sandbox changes nothing. |
+| P18 | A guest that main refuses inside `createWindow` is never visible and is destroyed. The page gets a window object that reports closed. |
+| P19 | Script-made click and key events on the child do not reach main as `input-event`. Input delivered to the child does. |
+| P20 | The opener's audio keeps playing when a child opens, when children close, and while the opener is out of sight. The child's video keeps playing while the shell window is hidden, while the opener's view is hidden with `setVisible(false)`, and while the shell window is minimized (the minimize row does not run under xvfb). |
+| P21 | `close()`, then `window.open('', sameName)` in the same task, gives a new live window (reported, not judged) |
 
 A separate React 19 portal harness also passed on Linux: clicks and key presses reach React handlers, updates work while the opener is hidden, and close and reopen are clean. It is not in the repository. The e2e test in T7 replaces it.
 
@@ -317,11 +323,11 @@ A separate React 19 portal harness also passed on Linux: clicks and key presses 
 |---|---|---|---|---|
 | T0-1 | P1 to P16 | Automated | Windows x64, macOS arm64 | **Blocks merge.** If P1 to P5 fail, stop and return to the architect. **Result: passed on both (section 6.1).** |
 | T0-2 | Open, play and style a pop-out from `app://concord`, `spa-cache://concord` and the remote renderer origin | The T7 e2e test for `app://`; hand for the others | One OS each | **Blocks merge** |
-| T0-3 | Creation with only the guest contents and main's own options; a refused guest never shows, is destroyed and does not crash; a hostile `features` string gives the child no Node access | Automated | Linux, Windows, macOS | **Blocks merge** |
-| T0-4 | Real input emits `input-event`; `element.click()` and a dispatched event do not | Automated | Linux, Windows, macOS | `pip:return` serves the foreground connection only |
-| T0-5 | Opener audio keeps playing while a pop-out opens, closes, and the opener is hidden | Automated | Linux, Windows, macOS | **Blocks merge** |
-| T0-6 | The child keeps playing when the opener's view is hidden with `setVisible(false)`, when the window is minimized, and for 6 minutes | Automated for the first two; hand for 6 minutes | Windows, macOS | **Blocks merge** |
-| T0-7 | Close, then `window.open('', sameName)` in the same task, gives a new window | Automated | Linux, Windows, macOS | The service waits for `closed` before it reopens |
+| T0-3 | Creation with only the guest contents and main's own options; a refused guest never shows, is destroyed and does not crash; a hostile `features` string gives the child no Node access | Automated | Linux, Windows, macOS | **Blocks merge. Result: passed on the three (P17, P18).** |
+| T0-4 | Real input emits `input-event`; `element.click()` and a dispatched event do not | Automated; "real" input is injected with `sendInputEvent` | Linux, Windows, macOS | `pip:return` serves the foreground connection only. **Result: passed on the three (P19).** |
+| T0-5 | Opener audio keeps playing while a pop-out opens, closes, and the opener is hidden | Automated | Linux, Windows, macOS | **Blocks merge. Result: passed on the three (P20).** |
+| T0-6 | The child keeps playing when the opener's view is hidden with `setVisible(false)`, when the window is minimized, and for 6 minutes | Automated for the first two; hand for 6 minutes | Windows, macOS | **Blocks merge. Result: the two automated rows passed on Windows and macOS (P20). The 6-minute run is still owed.** |
+| T0-7 | Close, then `window.open('', sameName)` in the same task, gives a new window | Automated | Linux, Windows, macOS | The service waits for `closed` before it reopens. **Result: a new live window on the three (P21).** |
 | T0-8 | `child.focus()` raises a covered pop-out | Hand | Windows, macOS | Close and reopen in the same click |
 | T0-9 | Always on top of another app's normal window; drag by the header; resize by the edge | Hand | Windows, macOS, Linux X11 | **Blocks merge** |
 | T0-10 | Content protection hides the pop-out from a screenshot | Hand | Windows, macOS | Record in the residuals |
