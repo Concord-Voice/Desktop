@@ -382,7 +382,19 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
     // 1. Update draft store (smart change detection)
     set((state) => {
       if (!state.snapshot) return state;
-      const snapshotValue = state.snapshot.appearance[key];
+      // Until the user drafts a palette the live one is the baseline, because
+      // preferences sync can replace it while Settings is open.
+      const snapshot =
+        key === 'customColors' && !('customColors' in state.drafts.appearance)
+          ? {
+              ...state.snapshot,
+              appearance: {
+                ...state.snapshot.appearance,
+                customColors: useSettingsStore.getState().appearance.customColors,
+              },
+            }
+          : state.snapshot;
+      const snapshotValue = snapshot.appearance[key];
       const newDrafts = { ...state.drafts.appearance };
 
       if (deepEqual(value, snapshotValue)) {
@@ -391,7 +403,7 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
         (newDrafts as Record<string, unknown>)[key as string] = value;
       }
 
-      return { drafts: { ...state.drafts, appearance: newDrafts } };
+      return { snapshot, drafts: { ...state.drafts, appearance: newDrafts } };
     });
 
     // 2. Write through to real store for live DOM preview

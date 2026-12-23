@@ -840,6 +840,21 @@ describe('draftSettingsStore', () => {
         });
       });
 
+      it('returns to a synced palette when it was edited afterwards', () => {
+        useDraftSettingsStore.getState().initialize();
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, customColors: saved },
+        }));
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+        });
+      });
+
       it('drops a first palette that was never applied', () => {
         useDraftSettingsStore.getState().initialize();
 

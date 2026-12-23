@@ -346,10 +346,10 @@ describe('VideoConfigSection — L6 native-exceeds guard', () => {
   it('locked (free): source/native on a 4K display is tiered to 30fps (no 60/90/120)', async () => {
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => {
-      expect(screen.queryByRole('option', { name: '120 FPS' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('option', { name: '90 FPS' })).not.toBeInTheDocument();
-    });
+    // Pending display info fails open, so wait for the reported display.
+    await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+    expect(screen.queryByRole('option', { name: '120 FPS' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '90 FPS' })).not.toBeInTheDocument();
     // #2163: source resolves to the 4K display, clamped to 1080p for free → 30fps
     // max, so 60 FPS is NOT offered; 30 FPS is.
     expect(screen.queryByRole('option', { name: '60 FPS' })).not.toBeInTheDocument();
@@ -509,7 +509,9 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     mockDraft({ screenResolution: 'source', screenFrameRate: 30 });
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument());
+    // Pending display info fails open, so wait for the reported display.
+    await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+    expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument();
     // No over-cap fps option is injected (30 is already offered). '60 FPS' here is
     // the frame-rate axis only — camera presets use lowercase "60fps".
     expect(screen.queryByRole('option', { name: /60 FPS/ })).not.toBeInTheDocument();
@@ -628,8 +630,12 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     expect(screenFrameRateSelect().value).toBe('0');
   });
 
-  it('pre-hydrate keeps Native fps available', async () => {
-    useSubscriptionStore.setState({ hydrated: false, degraded: false });
+  it.each([
+    { state: 'pre-hydrate', tier: 'free', hydrated: false, degraded: false },
+    { state: 'degraded premium', tier: 'premium', hydrated: true, degraded: true },
+  ])('$state keeps Native fps available', async ({ tier, hydrated, degraded }) => {
+    setEntitlement({ tier });
+    useSubscriptionStore.setState({ hydrated, degraded });
     mockDraft({ screenResolution: '1080p', screenFrameRate: 0 });
     render(<VideoConfigSection />);
     openDetails();
