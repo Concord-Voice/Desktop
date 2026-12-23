@@ -29,6 +29,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.6.0] - 2026-12-22
+
 Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
 
 ### Added
@@ -39,8 +41,8 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 
 ### Changed
 
+- **Channels:** Documented the Model A SPA channel deployment policy (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds target `https://spa.concordvoice.chat/index.html` with v2-only signed manifests (client-side channel selection remains held on Stable until #95).
 - **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
-
 - **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
 - **Dependencies:** Updated Electron to 45.7.0, mediasoup-client to 3.27.1, react-router to 8.5.4 and lucide-react to 1.92.0, and refreshed the other locked packages within their existing ranges.
 
@@ -50,7 +52,6 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
->>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 
