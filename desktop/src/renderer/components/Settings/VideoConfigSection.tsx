@@ -698,7 +698,8 @@ const VideoConfigSection: React.FC = () => {
   // The stream axis the DISPLAY seams enforce (resolution/fps tiering + native-exceeds
   // note). Composes the personal stream entitlement with the contextual server's Mach
   // video floor (Desktop #54) and fails OPEN through effectiveStreamAxis exactly when
-  // the picker and produce boundary do (pre-hydrate, or a degraded premium).
+  // the picker does (pre-hydrate, or a degraded premium). Pre-hydrate the capture is
+  // narrower: it clamps a session admitted as `free`.
   const effectiveStream = useMemo(
     () => effectiveStreamAxis({ hydrated, degraded, entitlement }, serverVideoFloor),
     [hydrated, degraded, entitlement, serverVideoFloor]
@@ -845,7 +846,7 @@ const VideoConfigSection: React.FC = () => {
   // captures at 1080p, so 30fps, not the raw display). It tiers against effectiveStream
   // (the shared fail-open gate), NOT the raw entitlement axis, so pre-hydrate (or for a
   // degraded premium) the full fps ladder is offered instead of the FREE default, keeping
-  // the offered fps in lockstep with both the picker and the produce capture (#2172).
+  // the offered fps in lockstep with the picker, and with the capture once hydrated (#2172).
   const streamFpsCeilingFor = useCallback(
     (dims: { w: number; h: number }): number =>
       clampScreenCapture(dims.w, dims.h, effectiveStream.fps, effectiveStream).fps,

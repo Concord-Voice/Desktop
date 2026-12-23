@@ -45,7 +45,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 - **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
 - **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.
 - **Screen share:** On the Free plan, Native frame rate can no longer be selected on a display that is faster than the plan allows. Settings and the share window now show the rate you get: 30 FPS at 1080p or 60 FPS at 720p.
-- **Screen share:** Your plan's limit now applies from the start of a call, before your plan details finish loading, and a damaged saved resolution or frame rate falls back to Native.
+- **Screen share:** Your plan's limit now applies from the start of a call, before your plan details finish loading, and a damaged saved resolution or frame rate is treated as Native when you share.
 - **Settings:** If your settings can't sync because the server is unreachable, Concord now tries again for a few minutes, keeps your change when the connection returns, and first takes over what your other devices saved. A setting you change right after a password change is no longer undone.
 
 ## [0.6.0] - 2026-12-22

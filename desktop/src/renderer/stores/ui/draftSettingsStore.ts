@@ -224,9 +224,9 @@ export function adoptSyncedAppearance(patch: Partial<AppearanceSettings>): void 
   useSettingsStore.setState({ appearance: { ...appearance, ...patch, ...preview } });
 }
 
-/** Preferences sync waits 3 s before it uploads, and a relaunch would drop that upload: the
- * next start would then restore the old server copy over what was just applied. The time
- * limit keeps an offline client able to relaunch. */
+/** Preferences sync waits 3 s before it uploads, and longer after a failed upload. The waiting
+ * changes are only in memory, so a relaunch would drop them: the next start would then
+ * restore the old server copy over what was just applied. The time limit keeps an offline client able to relaunch. */
 async function uploadBeforeRelaunch(): Promise<void> {
   const upload = import('../../services/system/preferencesSync').then((m) =>
     m.preferencesSyncService.flushPendingPush()

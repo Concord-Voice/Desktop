@@ -180,9 +180,9 @@ function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesS
 class PreferencesSyncService {
   // Bounded retry for a startup 401. A transient auth-bootstrap race can 401 the
   // very first preferences fetch even though the token is valid (proven by the
-  // WS connecting moments later on the same token). fetchAndApply has no other
-  // re-trigger for a single-device user — the only one is a cross-device
-  // 'preferences_updated' WS push — so without this a transient 401 silently
+  // WS connecting moments later on the same token). Little else
+  // re-triggers fetchAndApply for a single-device user — a 'preferences_updated' WS
+  // push, a reconnect, or the read before an upload retry — so without this a transient 401 silently
   // skips the remote-preference PULL for the whole session. The precipitating
   // 401's exact server-side cause is unpinned; the bounded retry is the net.
   private static readonly MAX_AUTH_RETRIES = 2;
@@ -233,6 +233,7 @@ class PreferencesSyncService {
   /**
    * Fetch preferences from server, decrypt, and apply to local stores.
    * If the server has no preferences yet, pushes current local state as initial sync.
+   * Changes that still wait for an upload are kept, except on the first read after sign-in.
    */
   async fetchAndApply(
     guard?: HydrationLifecycleGuard,
@@ -542,7 +543,7 @@ class PreferencesSyncService {
   }
 
   /**
-   * Stop watching stores and clear pending debounce.
+   * Stop watching stores, cancel timers and uploads, and drop the changes that still wait.
    */
   stopWatching(): void {
     this.watchGeneration++;

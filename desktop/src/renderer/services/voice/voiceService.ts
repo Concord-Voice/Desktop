@@ -1707,7 +1707,7 @@ class VoiceService {
 
   /**
    * Calculate recommended screen share bitrate using current screen settings.
-   * Resolves 'source' resolution to actual capture dimensions when available.
+   * Resolves 'source' (or a damaged value) to actual capture dimensions when available.
    * If codecMime is not provided, infers from active screen codec or preferred codec.
    */
   private calculateScreenBitrate(codecMime?: string | null): number {
@@ -1717,7 +1717,7 @@ class VoiceService {
       codecMime = activeCodec ?? preferredCodec ?? null;
     }
     const vs = useVideoSettingsStore.getState();
-    // For 'source' resolution, use actual capture dimensions if available
+    // For 'source' (or a damaged value), use actual capture dimensions if available
     let source = { w: 3840, h: 2160 };
     const screenTrack = this.localScreenStream?.getVideoTracks()[0];
     if (screenTrack?.readyState === 'live') {
@@ -1738,7 +1738,8 @@ class VoiceService {
    * active voice server's Mach video floor (#2163, Desktop #54). Reads the live
    * subscription and active voice server snapshots; DM calls (activeServerId ===
    * null), Groundspeed, and unknown/absent tiers receive no floor. Premium/native
-   * and the pre-hydrate window are no-ops (fail-open premium safety).
+   * is a no-op, and so is the pre-hydrate window (fail-open premium safety) unless
+   * the join response admitted this session as `free`.
    */
   private clampScreenToEntitlement(
     w: number,
@@ -5981,6 +5982,7 @@ class VoiceService {
    * to 1080p30 (Codex review #2172). Mirrors the Settings UI, which resolves 'source'
    * via getDisplayInfo. Fixed presets and WxH parse via the shared resolveScreenDims;
    * falls back to 4K when getDisplayInfo is unavailable (dev/web) — a safe over-clamp.
+   * A damaged saved value gets the same 4K fallback, without a display lookup.
    *
    * Uses the largest-area display, NOT the specific shared `sourceId` (Gitar review
    * #2172): on a multi-monitor setup, sharing a smaller secondary is conservatively
@@ -6505,8 +6507,8 @@ class VoiceService {
     const screenFps = frameRate > 0 ? frameRate : 60;
     // #2163: resolve 'source'/native to the REAL display dims (not a 4K fallback),
     // then clamp res/fps to the free stream entitlement (tiered pixel-rate) so a
-    // sub-1080p Native share keeps its correct fps tier. Premium/native + pre-hydrate
-    // are structural no-ops.
+    // sub-1080p Native share keeps its correct fps tier. Premium/native is a
+    // structural no-op; for pre-hydrate see clampScreenToEntitlement.
     const rawRes = await this.resolveCaptureDims(resolution);
     if (!isCurrent()) {
       stopStreamTracks(preAcquired?.stream);

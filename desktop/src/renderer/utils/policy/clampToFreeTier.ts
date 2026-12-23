@@ -70,7 +70,7 @@ function cameraPresetExceedsCaps(cameraPreset: string, camera: VideoAxisLimit): 
 /**
  * Dims for a screen-share resolution the reset clamp can resolve WITHOUT a live
  * display probe: a fixed preset (720p/1080p/…) or a custom `WxH` string (the dims
- * are encoded in the value). 'source'/native returns undefined — it genuinely
+ * are encoded in the value). 'source'/native, or a damaged value, returns undefined — it
  * needs display dims this pure snapshot lacks, so it is left to the produce
  * boundary (#2163).
  */
@@ -144,8 +144,8 @@ export function clampToFreeTier(
 
   // 6. Screen-share resolution over the STREAM-axis height ceiling -> highest
   //    permitted fixed resolution (#2163). Fixed presets AND custom WxH picks are
-  //    clamped here (both encode their dims); only 'source'/native is left to the
-  //    produce boundary (it needs display dims this pure snapshot lacks).
+  //    clamped here (both encode their dims); only 'source'/native or a
+  //    damaged value is left to the produce boundary (it needs display dims this pure snapshot lacks).
   const screenDims = fixedOrCustomScreenDims(settings.screenResolution);
   if (screenDims && screenDims.h > limits.stream.height) {
     next.screenResolution = highestFreeScreenResolution(limits.stream.height);

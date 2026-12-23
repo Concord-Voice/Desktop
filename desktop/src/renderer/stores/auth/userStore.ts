@@ -1185,9 +1185,9 @@ export const useUserStore = wrapStore(
             // finally block restarts them only while this session is still
             // current (account teardown owns them otherwise). startWatching is
             // idempotent (it stops first), so early-return paths are safe.
-            // Accepted residual: a local edit inside its ≤3s debounce at this
-            // instant stays local-only until the user's next edit of that
-            // domain (no data loss — the store keeps it; the rotation pushes
+            // Accepted residual: a local edit that is not uploaded yet (inside its
+            // ≤3s debounce, or a preferences upload that waits for a retry) stays
+            // local-only until the user's next edit of that domain (no data loss — the store keeps it; the rotation pushes
             // the authoritative SERVER state). The alternative — letting the
             // debounce fire — is the old-key-overwrite race this quiesce
             // exists to close.

@@ -13,7 +13,8 @@ export const SCREEN_RES_DIMS: Record<string, { w: number; h: number }> = {
 /**
  * Resolve a screen-share resolution selection to pixel dimensions. Handles the
  * fixed presets, a literal `WxH` custom string, and 'source' (via the caller's
- * detected/actual source dims). Unknown → the provided source dims.
+ * detected/actual source dims). Unknown, or a zero or overflowing area → the
+ * provided source dims.
  */
 export function resolveScreenDims(
   res: string,

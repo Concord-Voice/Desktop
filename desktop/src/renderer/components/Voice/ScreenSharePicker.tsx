@@ -589,9 +589,10 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   // pixel-rate; without mirroring that here the picker would offer an fps the
   // capture silently drops (e.g. free 1080p60 becomes 1080p30). Derive the fps ceiling
   // from the SAME effectiveStreamAxis gate the produce boundary uses, reading the full
-  // subscription snapshot (not just the entitlement) so the ceiling FAILS OPEN exactly
-  // when produce does — pre-hydrate, or a degraded premium (#2172). Otherwise a premium
-  // user sharing before login-hydrate would be clamped against the pre-hydrate free floor.
+  // subscription snapshot (not just the entitlement) so the ceiling FAILS OPEN
+  // pre-hydrate, or for a degraded premium (#2172). Pre-hydrate the capture is narrower: it
+  // clamps a session admitted as `free` (voiceService.clampScreenToEntitlement).
+  // Otherwise a premium user sharing before login-hydrate would be clamped against the pre-hydrate free floor.
   const hydrated = useSubscriptionStore((s) => s.hydrated);
   const degraded = useSubscriptionStore((s) => s.degraded);
   const entitlement = useSubscriptionStore((s) => s.entitlement);
@@ -680,7 +681,8 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   // AUTHORITATIVE entitlement clamp; snapping here to the {5,15,30,60} option list
   // would silently halve a premium user's persisted 120/90/75fps share to 60 (#2172).
   // The <select> shows this exact value — injected as its own option below when it is
-  // not one of the discrete choices — so the display and the capture never disagree.
+  // not one of the discrete choices — so the display and the
+  // capture agree once the entitlement has hydrated.
   // Native (0) is captured at 60 (voiceService), so it is clamped as 60 here: passing 0
   // through matched no option and left the <select> without a real value.
   const effectiveFrameRate = Math.min(frameRate > 0 ? frameRate : 60, fpsCeiling);
