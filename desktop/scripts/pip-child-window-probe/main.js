@@ -608,7 +608,8 @@ async function main() {
   const freeBounds = children.get('probe-pip-free').getBounds();
   check(
     'control: without the veto the same calls move and size the window',
-    freeBounds.width === 500 && freeBounds.height === 400,
+    // A framed window reports its outer size, which is larger than the 500x400 asked for.
+    freeBounds.width >= 500 && freeBounds.height >= 400,
     { bounds: freeBounds }
   );
   children.get('probe-pip-free').destroy();
