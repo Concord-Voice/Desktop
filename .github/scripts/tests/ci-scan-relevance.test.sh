@@ -333,7 +333,8 @@ run_policy_case license-tool-adapter dev-counts-only desktop/tools/glob-compat/i
 run_policy_case license-tool-config dev-counts-only .github/tools/license-checker/.npmrc || tool_input_failures=1
 run_policy_case license-tool-fixture dev-counts-only .github/tools/license-checker/compatibility.test.mjs || tool_input_failures=1
 [[ "$tool_input_failures" -eq 0 ]] || exit 1
-run_policy_case notice semgrep_community NOTICE.md
+# NOTICE.md is a desktop build input, so its coverage run also selects Sonar.
+run_policy_case notice semgrep_community,sonar NOTICE.md
 run_policy_case go-import-reachability codeql_go,govulncheck,osv,semgrep_custom,semgrep_community,sonar services/control-plane/internal/example/example.go
 run_policy_case go-toolchain-test-only semgrep_community scripts/test-check-go-toolchain.py
 run_policy_case guard-workflow-lint codeql_actions,codeql_go,codeql_js,eslint,govulncheck,osv,semgrep_custom,semgrep_community,semgrep_canary,sonar \
@@ -392,6 +393,31 @@ run_policy_case wrapper-gate all-scanners .github/workflows/required-pr-build.ym
 run_policy_case workflow-lint-source-migration guard-input fixtures/policy/repository/apply-alpha-scan-relevance.sh
 run_policy_case desktop-input-authority-vectors desktop-input services/control-plane/internal/authoritycontract/testdata/vectors.json
 run_policy_case desktop-input-vector-generator desktop-input scripts/authority-vectors/gen.mjs
+# Each file is read by the desktop build, its tests or its CI steps. Every one must exist,
+# so a rename cannot leave a stale filter entry behind.
+for input in .github/workflows/build-desktop.yml .github/workflows/release.yml \
+  .claude/rules/domains/electron.md ADD-ON-PERMISSION.md CHANGELOG.md LICENSE NOTICE.md \
+  docs/design/account-key-authority-vectors.json docs/design/trusted-recovery-v2-vectors.json \
+  docs/legal/terms-of-service.md docs/privacy-policy.md infrastructure/signing/linux-update.pub \
+  scripts/build-emoji-shortcodes.ts scripts/security/npm-audit-gate.sh \
+  services/control-plane/internal/authoritycontract/reason.go \
+  services/control-plane/internal/age/testdata/age-claim-canonical-v1.json \
+  services/control-plane/internal/rbac/testdata/role_reorder_contract.json \
+  services/control-plane/internal/stepup/purpose.go; do
+  test -f "$REPO_ROOT/$input"
+  run_policy_case "desktop-input-${input//[^A-Za-z0-9]/-}" desktop-input "$input"
+done
+# The main-build filter in build.yml must list the same paths.
+python3 - "$REPO_ROOT" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+root = Path(sys.argv[1])
+policy = yaml.safe_load((root / '.github/ci/scan-relevance.yml').read_text())
+steps = yaml.safe_load((root / '.github/workflows/build.yml').read_text())['jobs']['changes']['steps']
+filters = next(s['with']['filters'] for s in steps if s.get('id') == 'filter')
+assert sorted(policy['desktop']) == sorted(yaml.safe_load(filters)['desktop']), 'desktop filters differ'
+PY
 run_policy_case spa-input-deploy-script guard-input fixtures/policy/deployment/deploy-spa.sh
 python3 - "$REPO_ROOT" <<'PY'
 import sys
