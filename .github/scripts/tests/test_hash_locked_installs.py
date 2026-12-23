@@ -116,11 +116,11 @@ class SemgrepReportPathTests(unittest.TestCase):
     """Every report a later step reads must come from this job's own scan."""
 
     SCANS = {"custom": "Run Semgrep (custom rules)", "community": "Run Semgrep (community rulesets)"}
-    CLEAN = '{"results": [], "errors": [], "runs": []}'
+    CLEAN = '{"results": [], "errors": [], "runs": [], "paths": {"scanned": []}}'
     # Writes one finding to each requested report, like a healthy scan.
     WRITES_FINDING = """for a in "$@"; do case "$a" in
       --json-output=*|--sarif-output=*)
-        echo '{"results": [{"check_id": "r", "extra": {"severity": "ERROR"}}], "errors": []}' > "${a#*=}";;
+        echo '{"results": [{"check_id": "r", "extra": {"severity": "ERROR"}}], "errors": [], "paths": {"scanned": []}}' > "${a#*=}";;
     esac; done; exit 1"""
 
     def run_scan(self, name, scanner):
@@ -133,6 +133,8 @@ class SemgrepReportPathTests(unittest.TestCase):
             stub = root / "bin/semgrep"
             stub.write_text(f"#!/bin/bash\n{scanner}\n")
             stub.chmod(0o755)
+            (root / "bin/git").write_text("#!/bin/bash\n")  # no changed code files
+            (root / "bin/git").chmod(0o755)
             env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "BASELINE_COMMIT": "a" * 40,
                    "SEMGREP_TRUSTED_IGNORE_NAME": ".ignore", "EXTERNAL_VERDICT": "true", "PYTHONSAFEPATH": "1",
                    "SEMGREP_REPORTS": str(root / "reports"), "GITHUB_OUTPUT": str(root / "output")}
@@ -205,6 +207,62 @@ class SemgrepScanInputTests(unittest.TestCase):
             self.assertEqual((root / "b.yml").read_text(), committed)
             self.assertEqual(git("status", "--porcelain"), "")
             self.assertNotIn("R100", git("diff", "--name-status", "HEAD~1", "HEAD"))
+
+    # Scans the named targets, and any file that a folder walk finds by its extension.
+    SCANNER = """import json, os, sys
+targets = [a[2:] for a in sys.argv[1:] if a.startswith("./")]
+walked = [os.path.relpath(os.path.join(d, f)) for d, _, names in os.walk(".") for f in names
+          if f.endswith((".ts", ".go")) and not os.path.islink(os.path.join(d, f))]
+report = {"results": [], "errors": [], "paths": {"scanned": targets + walked}}
+for a in sys.argv[1:]:
+    if a.startswith("--json-output="):
+        json.dump(report, open(a.split("=", 1)[1], "w"))
+"""
+
+    def scan_change(self, files, link=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "reports").mkdir(), (root / "bin").mkdir(), (root / "checkout").mkdir()
+            (root / "bin/scanner.py").write_text(self.SCANNER)
+            (root / "bin/semgrep").write_text(f'#!/bin/bash\nexec python3 "{root}/bin/scanner.py" "$@"\n')
+            (root / "bin/semgrep").chmod(0o755)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=root / "checkout", check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q"), git("commit", "-qm", "base", "--allow-empty")
+            base = git("rev-parse", "HEAD")
+            for name in files:
+                path = root / "checkout" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+            if link:
+                (root / "checkout" / link).symlink_to("target")
+            git("add", "-A"), git("commit", "-qm", "head")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "BASELINE_COMMIT": base,
+                   "SEMGREP_TRUSTED_IGNORE_NAME": ".ignore", "EXTERNAL_VERDICT": "true",
+                   "SEMGREP_REPORTS": str(root / "reports"), "GITHUB_OUTPUT": str(root / "output")}
+            return subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", "Run Semgrep (custom rules)")["run"]],
+                                  cwd=root / "checkout", env=env, capture_output=True, text=True)
+
+    def test_custom_scan_names_files_with_unusual_extensions(self):
+        result = self.scan_change(["a.ts", "src/b.mts", "c.cts", "D.TS", '-e "$(id)"\n.mts'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_custom_scan_fails_when_a_changed_code_file_was_not_scanned(self):
+        for files, link in ((["a.jsx"], None), (["a.ts"], "link.ts")):
+            with self.subTest(files=files, link=link):
+                result = self.scan_change(files, link)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("did not scan 1 changed code file(s)", result.stderr)
+
+    def test_custom_scan_needs_no_scan_of_fixtures_tests_and_other_files(self):
+        result = self.scan_change([".semgrep/tests/a.jsx", "prototypes/a.jsx", "src/a.test.jsx", "README.md"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ignore_file_names_no_generic_folder(self):
+        lines = (ROOT / ".semgrepignore").read_text().splitlines()
+        self.assertFalse([p for p in lines if p and not p.startswith("#") and "/" not in p.rstrip("/")])
 
     def test_scans_have_no_file_size_limit(self):
         for name in SemgrepReportPathTests.SCANS.values():
