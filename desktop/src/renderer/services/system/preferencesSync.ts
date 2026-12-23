@@ -24,7 +24,10 @@ import {
   type SidebarProfiles,
 } from '../../stores/ui/layoutStore';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from './postLoginHydrationLifecycle';
 
@@ -197,6 +200,8 @@ class PreferencesSyncService {
   private pendingAppearance: Partial<AppearanceSettings> = {};
   private pendingLayout = false;
   private watchGeneration = 0;
+  // The sign-in that the watchers and the waiting changes belong to.
+  private watchedSession: AuthLifecycleSnapshot | null = null;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
   // The read after sign-in replaces local changes. The read after a password change does not.
@@ -432,10 +437,12 @@ class PreferencesSyncService {
    * Start watching local stores for changes and schedule debounced pushes.
    */
   startWatching(initialReadPending: boolean | 'refresh-before-save' = false): void {
-    // A reconnect starts this again without a stop, in the same session. Sign-out stops it.
-    const sameSession = this.unsubscribers.length > 0;
+    // A reconnect starts this again in the same session. Another account must not get the
+    // waiting changes, and not every sign-out path calls stopWatching.
+    const sameSession = this.watchedSession !== null && isSameAuthLifecycle(this.watchedSession);
     const { pendingAppearance, pendingLayout } = this;
     this.stopWatching();
+    this.watchedSession = captureAuthLifecycle();
     if (sameSession) {
       this.pendingAppearance = pendingAppearance;
       this.pendingLayout = pendingLayout;
@@ -539,6 +546,7 @@ class PreferencesSyncService {
    */
   stopWatching(): void {
     this.watchGeneration++;
+    this.watchedSession = null;
     this.readSequence++;
     this.retrySourceRead = false;
     this.initialReadPending = false;
@@ -585,7 +593,11 @@ class PreferencesSyncService {
       // A failed reread must leave this edit queued for a successful manual retry.
       this.blockedPush = true;
       const source = await this.fetchAndApply(guard, 0, true);
-      if (source.readFailed || !this.isOperationCurrent(generation, guard)) return;
+      if (!this.isOperationCurrent(generation, guard)) return;
+      if (source.readFailed) {
+        this.scheduleRetry();
+        return;
+      }
     }
     if (this.initialReadPending) {
       this.blockedPush = true;
@@ -740,10 +752,10 @@ class PreferencesSyncService {
 
   /** Upload a waiting change now instead of when its delay ends. */
   async flushPendingPush(): Promise<void> {
-    if (!this.debounceTimer) return;
-    clearTimeout(this.debounceTimer);
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    else if (!this.hasPending()) return;
     this.debounceTimer = null;
-    await this.pushPreferences();
+    await this.pushNow(this.watchGeneration);
   }
 
   private hasPending(): boolean {
@@ -768,12 +780,23 @@ class PreferencesSyncService {
   /** Upload again later. The changes keep waiting when the retries run out. */
   private retryPush(): void {
     this.readBeforePush = true;
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry(): void {
     if (this.debounceTimer || this.pushRetries >= MAX_PUSH_RETRIES) return;
     this.schedulePush(this.pushRetries + 1);
   }
 
+  private pushNow(generation: number): Promise<void> {
+    return this.readBeforePush
+      ? this.readThenPush(generation)
+      : this.pushPreferences(undefined, generation);
+  }
+
   /** Take over what other devices saved, then upload the changes that still wait. */
   private async readThenPush(generation: number): Promise<void> {
+    if (!this.isOperationCurrent(generation)) return;
     this.retryReadActive = true;
     const result = await this.fetchAndApply();
     if (!this.isOperationCurrent(generation)) return;
@@ -795,8 +818,7 @@ class PreferencesSyncService {
       () => {
         if (this.debounceTimer !== timer) return;
         this.debounceTimer = null;
-        if (this.readBeforePush) void this.readThenPush(generation);
-        else void this.pushPreferences(undefined, generation);
+        void this.pushNow(generation);
       },
       DEBOUNCE_MS * 2 ** retry
     );
@@ -804,7 +826,11 @@ class PreferencesSyncService {
   }
 
   private isOperationCurrent(generation: number, guard?: HydrationLifecycleGuard): boolean {
-    return generation === this.watchGeneration && isHydrationLifecycleCurrent(guard);
+    return (
+      generation === this.watchGeneration &&
+      (this.watchedSession === null || isSameAuthLifecycle(this.watchedSession)) &&
+      isHydrationLifecycleCurrent(guard)
+    );
   }
 }
 
