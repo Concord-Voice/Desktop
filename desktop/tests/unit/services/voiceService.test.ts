@@ -499,7 +499,8 @@ async function joinVoiceChannel(
   onMicPublication?: (track: MediaStreamTrack) => void,
   authorization?: Promise<ReturnType<typeof makeJoinResponse>>
 ) {
-  setupAuth();
+  // Signing in again counts as an account change and would end the call being switched.
+  if (!useAuthStore.getState().accessToken) setupAuth();
   mockApiFetch.mockResolvedValueOnce({
     ok: true,
     json: vi
@@ -2313,7 +2314,6 @@ describe('VoiceService', () => {
 
     it('leaves existing channel before joining new one', async () => {
       await joinVoiceChannel();
-      setupAuth();
       mockApiFetch.mockResolvedValueOnce({
         ok: true,
         json: vi.fn().mockResolvedValue(makeJoinResponse({ id: 'ch2' })),

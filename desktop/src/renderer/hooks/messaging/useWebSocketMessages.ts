@@ -758,26 +758,22 @@ function handleVoiceStateUpdate(
  * leave+rejoin (D2) lets the existing AuthorizeJoin / Socket.IO / produce-
  * consume flow handle the actual media transition.
  *
- * `joinChannel` already leaves the active channel internally, but we leave
- * explicitly first so the sidebar updates promptly and the intent is clear.
+ * `joinChannel` leaves the active channel itself. Do not call `leaveChannel`
+ * first: that ends the call and clears the user's mute and deafen, so a moved
+ * user would arrive with a live microphone.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
   const { to_channel_id: toChannelId } = msg.data;
 
-  // Sequence leave → join. Both are async; we chain so the join authorizes
-  // only after the leave's cleanup settles. Errors are logged, not thrown —
-  // a failed move must not crash the WS dispatch loop.
-  voiceService
-    .leaveChannel()
-    .then(() => voiceService.joinChannel(toChannelId))
-    .catch((err: unknown) => {
-      // Inline the message so the last console.error arg is not a bare
-      // identifier (no-restricted-syntax raw-err guard, observability.md).
-      console.error(
-        '[WebSocket] voice_move handling failed:',
-        err instanceof Error ? err.message : 'voice_move_failed'
-      );
-    });
+  // Errors are logged, not thrown: a failed move must not crash the WS dispatch loop.
+  voiceService.joinChannel(toChannelId).catch((err: unknown) => {
+    // Inline the message so the last console.error arg is not a bare
+    // identifier (no-restricted-syntax raw-err guard, observability.md).
+    console.error(
+      '[WebSocket] voice_move handling failed:',
+      err instanceof Error ? err.message : 'voice_move_failed'
+    );
+  });
 }
 
 /**

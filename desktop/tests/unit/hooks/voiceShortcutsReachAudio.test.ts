@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
-import { useKeyboardShortcuts } from '@/renderer/hooks/ui/useKeyboardShortcuts';
+import { useKeyboardShortcuts, useVoiceShortcuts } from '@/renderer/hooks/ui/useKeyboardShortcuts';
 import { voiceService } from '@/renderer/services/voice/voiceService';
 import { useVoiceStore, type VoiceParticipant } from '@/renderer/stores/voice/voiceStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
@@ -76,7 +76,7 @@ describe('voice shortcuts change the call audio, not only the store', () => {
       settings: { musicMode: false, autoGainControl: true },
     };
     svc.socket = { emit, on: vi.fn(), disconnect: vi.fn(), io: { on: vi.fn() } };
-    renderHook(() => useKeyboardShortcuts());
+    renderHook(() => useVoiceShortcuts());
   });
 
   afterEach(() => {
@@ -111,6 +111,12 @@ describe('voice shortcuts change the call audio, not only the store', () => {
     expect(incoming.paused, 'incoming audio must be paused while deafened').toBe(true);
     await waitFor(() => expect(mic.paused, 'deafening must mute the microphone').toBe(true));
     expect(emit).toHaveBeenCalledWith('set-deafen', { isDeafened: true });
+  });
+
+  it('mute shortcut still works after MainView unmounts', async () => {
+    renderHook(() => useKeyboardShortcuts()).unmount();
+    press('m');
+    await waitFor(() => expect(mic.paused).toBe(true));
   });
 
   it('mute shortcut cannot lift a server mute', async () => {
