@@ -160,36 +160,64 @@ const SETUP = `(async () => {
   return true;
 })()`;
 
-// What a compromised page would ask for. Main must ignore all of it.
-const HOSTILE_FEATURES =
-  'popup,width=611,height=377,left=71,top=83,nodeIntegration=yes,contextIsolation=no,sandbox=no,webviewTag=yes';
 // The bounds main chooses for every probe child.
 const MAIN_BOUNDS = { x: 40, y: 50, width: 320, height: 240 };
 
-// Opens the child and renders both streams into ITS document, from the opener's realm.
-const OPEN = (name) => `(() => {
-  const child = window.open('', ${JSON.stringify(name)}, ${JSON.stringify(HOSTILE_FEATURES)});
-  if (!child) return { opened: false };
-  let scriptable = false;
-  let href = null;
-  try { href = child.location.href; scriptable = child.document !== document; } catch {}
-  if (!scriptable) return { opened: true, scriptable: false };
-  const mount = (id, stream) => {
-    const v = child.document.createElement('video');
-    v.id = id; v.muted = true; v.autoplay = true; v.playsInline = true;
-    v.srcObject = stream;
-    child.document.body.append(v);
-    v.play().catch(() => {});
+// Page-side helpers, installed once. Every string this probe runs in the page is fixed
+// text: a window name reaches the page as a literal at the call site, never by building
+// code from a value.
+const HELPERS = `(() => {
+  const probe = window.__probe;
+  probe.watched = {};
+  // Opens the child and renders both streams into ITS document, from the opener's realm.
+  // The features are what a compromised page would ask for. Main must ignore all of it.
+  probe.open = (name) => {
+    const child = window.open(
+      '',
+      name,
+      'popup,width=611,height=377,left=71,top=83,nodeIntegration=yes,contextIsolation=no,sandbox=no,webviewTag=yes'
+    );
+    if (!child) return { opened: false };
+    let scriptable = false;
+    let href = null;
+    try { href = child.location.href; scriptable = child.document !== document; } catch {}
+    if (!scriptable) return { opened: true, scriptable: false };
+    const mount = (id, stream) => {
+      const v = child.document.createElement('video');
+      v.id = id; v.muted = true; v.autoplay = true; v.playsInline = true;
+      v.srcObject = stream;
+      child.document.body.append(v);
+      v.play().catch(() => {});
+    };
+    mount('direct', probe.local);
+    mount('received', probe.remote);
+    probe.child = child;
+    return {
+      opened: true, scriptable, href,
+      foreignRealm: child.document.createElement('div') instanceof HTMLElement === false,
+      bridgeInChild: typeof child.probeBridge,
+      nodeInChild: typeof child.require + '/' + typeof child.process,
+    };
   };
-  mount('direct', window.__probe.local);
-  mount('received', window.__probe.remote);
-  window.__probe.child = child;
-  return {
-    opened: true, scriptable, href,
-    foreignRealm: child.document.createElement('div') instanceof HTMLElement === false,
-    bridgeInChild: typeof child.probeBridge,
-    nodeInChild: typeof child.require + '/' + typeof child.process,
+  probe.moveAndSize = async (name) => {
+    const w = window.open('', name, 'popup,width=320,height=240');
+    w.resizeTo(500, 400);
+    w.moveTo(90, 110);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return true;
   };
+  probe.openWatched = (name) => {
+    const w = window.open('', name, 'popup,width=320,height=240');
+    if (!w) return false;
+    probe.watched[name] = { w, pagehide: 0 };
+    w.addEventListener('pagehide', () => { probe.watched[name].pagehide++; });
+    return true;
+  };
+  probe.readWatched = (name) => ({
+    pagehide: probe.watched[name].pagehide,
+    closed: probe.watched[name].w.closed,
+  });
+  return true;
 })()`;
 
 const AUDIO = `({
@@ -318,11 +346,15 @@ async function main() {
   await opener.loadURL('probe://app/index.html');
   const js = (code, gesture = false) => opener.executeJavaScript(code, gesture);
 
-  check('the opener builds its media pipeline', (await js(SETUP)) === true, {});
+  check(
+    'the opener builds its media pipeline',
+    (await js(SETUP)) === true && (await js(HELPERS)) === true,
+    {}
+  );
 
   // 1. Open WITHOUT user activation: the renderer awaits an IPC grant first, so the
   //    click's activation may be spent by the time it calls window.open().
-  const opened = await js(OPEN('probe-pip'));
+  const opened = await js(`window.__probe.open('probe-pip')`);
   check("window.open('') returns a window with no user activation", opened.opened, opened);
   check('the child document is scriptable from the opener', opened.scriptable === true, opened);
   const childWin = children.get('probe-pip');
@@ -772,24 +804,15 @@ async function main() {
   });
 
   // 8. Main owns the window. The page cannot move or size it.
-  const moveAndSize = (name) =>
-    js(`(async () => {
-      const w = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240');
-      if (${JSON.stringify(name)} !== 'probe-pip') window.__probe[${JSON.stringify(name)}] = w;
-      w.resizeTo(500, 400);
-      w.moveTo(90, 110);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      return true;
-    })()`);
   const boundsBefore = childWin.getBounds();
-  await moveAndSize('probe-pip');
+  await js(`window.__probe.moveAndSize('probe-pip')`);
   const boundsAfter = childWin.getBounds();
   check(
     'a content-bounds-updated veto stops the page moving or sizing the pop-out',
     JSON.stringify(boundsBefore) === JSON.stringify(boundsAfter),
     { before: boundsBefore, after: boundsAfter }
   );
-  await moveAndSize('probe-pip-free');
+  await js(`window.__probe.moveAndSize('probe-pip-free')`);
   const freeBounds = children.get('probe-pip-free').getBounds();
   check(
     'control: without the veto the same calls move and size the window',
@@ -820,26 +843,12 @@ async function main() {
   if (children.get('probe-sub')) children.get('probe-sub').destroy();
 
   // 10. The opener learns that the child's document is gone, however that happened.
-  const openWatched = (name) =>
-    js(`(() => {
-      const w = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240');
-      if (!w) return false;
-      window.__probe.watched = window.__probe.watched || {};
-      window.__probe.watched[${JSON.stringify(name)}] = { w, pagehide: 0 };
-      w.addEventListener('pagehide', () => { window.__probe.watched[${JSON.stringify(name)}].pagehide++; });
-      return true;
-    })()`);
-  const watched = (name) =>
-    js(
-      `(({ w, pagehide }) => ({ pagehide, closed: w.closed }))(window.__probe.watched[${JSON.stringify(name)}])`
-    );
-
-  await openWatched('probe-pip-reload');
+  await js(`window.__probe.openWatched('probe-pip-reload')`);
   const reloadWin = children.get('probe-pip-reload');
   await sleep(300);
   reloadWin.webContents.reload(); // what the default menu's Reload accelerator does
   await sleep(700);
-  const afterReload = await watched('probe-pip-reload');
+  const afterReload = await js(`window.__probe.readWatched('probe-pip-reload')`);
   check(
     'the opener hears pagehide when the child is reloaded',
     afterReload.pagehide >= 1 && !reloadWin.isDestroyed(),
@@ -849,12 +858,12 @@ async function main() {
   await sleep(500);
   check('the opener can still close a child that was reloaded', reloadWin.isDestroyed(), {});
 
-  await openWatched('probe-pip-closed');
+  await js(`window.__probe.openWatched('probe-pip-closed')`);
   const closedWin = children.get('probe-pip-closed');
   await sleep(300);
   closedWin.close(); // what the OS close gesture and the Close accelerator do
   await sleep(500);
-  const afterClose = await watched('probe-pip-closed');
+  const afterClose = await js(`window.__probe.readWatched('probe-pip-closed')`);
   check(
     'the opener hears pagehide when the user closes the child',
     afterClose.pagehide >= 1 && afterClose.closed === true && closedWin.isDestroyed(),
@@ -862,7 +871,7 @@ async function main() {
   );
 
   // 11. destroy() ends a child whose document vetoes close(), and tells the page nothing.
-  await openWatched('probe-pip-veto');
+  await js(`window.__probe.openWatched('probe-pip-veto')`);
   const vetoWin = children.get('probe-pip-veto');
   await vetoWin.webContents.executeJavaScript(
     'window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = false; }; true',
@@ -875,7 +884,7 @@ async function main() {
   });
   if (!vetoWin.isDestroyed()) vetoWin.destroy();
   await sleep(300);
-  const afterDestroy = await watched('probe-pip-veto');
+  const afterDestroy = await js(`window.__probe.readWatched('probe-pip-veto')`);
   check(
     'destroy() ends a child whatever its beforeunload says, and the opener sees it closed',
     vetoWin.isDestroyed() && afterDestroy.closed === true,
@@ -885,7 +894,7 @@ async function main() {
     pagehide: afterDestroy.pagehide,
   });
 
-  await js(OPEN('probe-pip-second'));
+  await js(`window.__probe.open('probe-pip-second')`);
   await js('window.__probe.child.close()');
   await sleep(500);
   check(
