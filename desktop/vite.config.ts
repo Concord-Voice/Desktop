@@ -94,7 +94,7 @@ export default defineConfig(() => {
     },
     build: {
       outDir: 'dist/renderer',
-      sourcemap: 'hidden',
+      sourcemap: 'hidden' as const,
       emptyOutDir: true,
       rollupOptions: {
         input: {

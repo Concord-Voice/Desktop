@@ -82,6 +82,19 @@ Release-Ops verifies, signs, and publishes the release. Windows checks the publi
 
 High-risk releases use a two-layer staged-rollout gate: optional `stagingPercentage` in `latest*.yml` plus a mutable `rollout-policy.json` override (`rollout-policy` branch) evaluated against a strictly local cohort salt. A 60-second post-update stability window and local crash-loop blocklist protect binary rollouts without automatic telemetry, while a 30-minute local crash-loop guard falls back to the bundled renderer if the hosted remote SPA repeatedly crashes on startup. See [staged rollout](../desktop/src/main/stagedRollout.ts), [update safety](../desktop/src/main/updateSafety.ts), [SPA crash guard](../desktop/src/main/spaCrashGuard.ts), and [the staged-rollout playbook](runbooks/staged-rollout-playbook.md).
 
+## Web client build
+
+`npm run build:web` builds the same renderer for a browser and writes it to `desktop/dist/web`. Its page still shows the notice that Concord needs the desktop app, and nothing deploys it yet. The desktop build in `dist/renderer` is separate and never contains web files. Both builds share their plugins, aliases and chunk rules. See [the web config](../desktop/vite.web.config.ts) and [the shared pieces](../desktop/scripts/vite-shared.ts).
+
+The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the commits on `main` for the third, so the build needs full Git history. `npm run verify:web` checks the output for header changes, a wrong version, source maps and [the size budget](../desktop/scripts/web-build-checks.ts).
+
+Whoever serves `dist/web` must keep these rules:
+
+- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. The functions in `desktop/functions/assets/` are a working example. After each deployment, request a missing asset and check the answer.
+- The host applies `_headers` or sends the same headers itself. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. Check the live header after each deployment. Cloudflare does not apply `_headers` to responses that Worker code makes.
+- A new media host goes into `web-headers.ts` before a server hands it out. Otherwise the browser blocks voice.
+- A deployment builds a commit on `main` from a clean checkout.
+
 ## Related guides
 
 - [System guide for this revision](https://github.com/Concord-Voice/.github/blob/b34cc002e721b713df2d8bb729ff02699f733691/docs/architecture.md)

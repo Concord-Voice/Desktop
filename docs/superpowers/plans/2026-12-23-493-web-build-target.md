@@ -409,7 +409,8 @@ describe('webBuildInfo', () => {
     expect(webBuildInfo(repo)).toEqual({ version: '0.6.3', commit: git('rev-parse', 'HEAD') });
   });
 
-  it('marks a build with an untracked file, which public/ would ship', () => {
+  it('marks a build with an untracked file, even when Git is set to hide those', () => {
+    git('config', 'status.showUntrackedFiles', 'no');
     writeFileSync(path.join(repo, 'stray.png'), '');
     expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
   });
@@ -473,7 +474,8 @@ export function webBuildInfo(desktopDir: string): WebBuildInfo {
   };
   const [major, minor] = version.split('.');
   const count = git('rev-list', '--first-parent', '--count', 'HEAD');
-  const dirty = git('status', '--porcelain') !== '';
+  // Explicit, because a developer's Git config can hide untracked files.
+  const dirty = git('status', '--porcelain', '--untracked-files=normal') !== '';
   return {
     version: `${major}.${minor}.${count}`,
     commit: git('rev-parse', 'HEAD') + (dirty ? '-dirty' : ''),
@@ -528,6 +530,36 @@ describe.each(['vite.config.ts', 'vite.web.config.ts'])('%s — relative base', 
 Run: `npx vitest run tests/unit/build/vite-base-relative.test.ts`
 Expected: 2 pass, 2 fail with ENOENT for `vite.web.config.ts`.
 
+Create `desktop/tests/unit/build/vite-web-env.test.ts`. It asks Vite for the config it would build with, while the environment holds a `VITE_*` value and `NODE_ENV=development`:
+
+```ts
+// @vitest-environment node
+import path from 'node:path';
+import { resolveConfig } from 'vite';
+import { afterEach, expect, it, vi } from 'vitest';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it('keeps the build machine environment out of the web client', async () => {
+  vi.stubEnv('NODE_ENV', 'development');
+  vi.stubEnv('VITE_SERVER_HOST', 'leak.example.org');
+
+  // The arguments that `vite build` passes.
+  const config = await resolveConfig(
+    { configFile: path.resolve(__dirname, '../../../vite.web.config.ts'), logLevel: 'silent' },
+    'build',
+    'production',
+    'production'
+  );
+
+  // Exact, so any variable that reaches import.meta.env fails here.
+  expect(config.env).toEqual({ BASE_URL: './', MODE: 'production', DEV: false, PROD: true });
+  expect(config.envDir).toBe(false);
+});
+```
+
 - [ ] **Step 2: Create the page and its entry**
 
 `desktop/web/index.html`:
@@ -576,6 +608,10 @@ const webStaticFilesPlugin: Plugin = {
     });
   },
 };
+
+// Vite builds a development bundle when the shell exports NODE_ENV=development, and that bundle
+// opens the app instead of the desktop-app notice. Vite reads this after it loads the config.
+process.env.NODE_ENV = 'production';
 
 export default defineConfig({
   root: path.resolve(__dirname, 'web'),
@@ -654,9 +690,9 @@ git commit -m "feat: add a web client build of the renderer"
 
 ```ts
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -745,14 +781,35 @@ describe('webBuildProblems', () => {
 
 describe('verify-web-build.ts', () => {
   it('fails on an empty folder: the entry always runs its checks', () => {
+    // A repository of its own. CI test shards have a shallow checkout, where the version step would
+    // stop the entry before it checks anything.
+    const repo = path.join(dist, 'repo');
+    const empty = path.join(dist, 'empty');
+    mkdirSync(empty);
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    execFileSync('git', ['init', '-q', repo], { env });
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'first'], { cwd: repo, env });
+
     const result = spawnSync(
       process.execPath,
-      ['--import', 'tsx', path.join(__dirname, 'verify-web-build.ts'), dist],
-      { cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 25_000 }
+      ['--import', 'tsx', path.join(__dirname, 'verify-web-build.ts'), empty],
+      {
+        cwd: path.resolve(__dirname, '..'),
+        encoding: 'utf8',
+        env: { ...env, GIT_DIR: path.join(repo, '.git'), GIT_WORK_TREE: repo },
+        timeout: 25_000,
+      }
     );
+    expect(result.stderr).toMatch(/index\.html is missing/);
     expect(result.status).toBe(1);
-    // CI test shards use a shallow checkout, where the version check stops the run first.
-    expect(result.stderr).toMatch(/index\.html is missing|full Git history/);
   }, 30_000);
 });
 ```
@@ -981,32 +1038,30 @@ The repository guard refuses edits to these four files until the owner creates a
 
 ```ts
 describe('CI wiring', () => {
-  interface Step {
-    name?: string;
-    run?: string;
-    with?: Record<string, unknown>;
-  }
   const workflow = path.resolve(__dirname, '../../.github/workflows/build.yml');
-  const steps: Step[] = parseYaml(readFileSync(workflow, 'utf8')).jobs['desktop-checks'].steps;
+  const { steps } = parseYaml(readFileSync(workflow, 'utf8')).jobs['desktop-checks'];
 
   it('checks out full history, which the version needs', () => {
-    expect(steps[0].with?.['fetch-depth']).toBe(0);
+    expect(steps[0].with['fetch-depth']).toBe(0);
   });
 
+  // The whole step, so that a changed condition or `continue-on-error` fails here too.
   it.each([
     ['Typecheck', 'npm run typecheck'],
-    ['Build web client', 'npm run build:web'],
-    ['Verify web client', 'npm run verify:web'],
+    ['Build and verify web client', 'npm run build:web && npm run verify:web'],
   ])('runs "%s" and lets it fail the job', (name, run) => {
-    const step = steps.find((candidate) => candidate.name === name);
-    expect(step?.run).toBe(run);
-    expect(step).not.toHaveProperty('continue-on-error');
+    expect(steps.find((step: { name?: string }) => step.name === name)).toEqual({
+      name,
+      if: "${{ !cancelled() && steps.setup-ok.outcome == 'success' }}",
+      'working-directory': 'desktop',
+      run,
+    });
   });
 });
 ```
 
 Run: `npx vitest run tests/unit/main/packagingIdentity.test.ts scripts/web-build-checks.test.ts`
-Expected: FAIL on `/web`, `/web/index.html`, `/dist/web`, `/dist/web/index.html` and the 4 wiring tests. `/vite.web.config.ts` already passes.
+Expected: FAIL on `/web`, `/web/index.html`, `/dist/web`, `/dist/web/index.html` and the 3 wiring tests. `/vite.web.config.ts` already passes.
 
 - [ ] **Step 3: `desktop/forge.config.ts`.** Add `web` to the end of the first path alternation, and one rule under it:
 
@@ -1038,16 +1093,10 @@ After "Format check":
 After "Build":
 
 ```yaml
-      - name: Build web client
-        id: build-web
+      - name: Build and verify web client
         if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
         working-directory: desktop
-        run: npm run build:web
-
-      - name: Verify web client
-        if: ${{ !cancelled() && steps.build-web.outcome == 'success' }}
-        working-directory: desktop
-        run: npm run verify:web
+        run: npm run build:web && npm run verify:web
 ```
 
 - [ ] **Step 5: The last two lists.** In `classify-release.sh`, after `'desktop/vite.config.ts' \`:
@@ -1095,7 +1144,7 @@ npm run build:web && npm run verify:web
 npx tsc -p scripts/tsconfig.json | grep -E 'vite-shared|web-|verify-web-build'
 ```
 
-Expected: the first two lines pass. The last prints nothing: `npm run typecheck` does not cover `scripts/`, so this shows that the new files have no type errors. The command itself exits non-zero, because of older errors in `audiocap-matrix-probe/classify.test.ts`.
+Expected: the first two lines pass. The last prints nothing: `npm run typecheck` does not cover `scripts/`, so this shows that the new files there have no type errors. Check `vite.web.config.ts` the same way, with a temporary tsconfig that extends `scripts/tsconfig.json` and lists that file. The command itself exits non-zero, because of older errors in `audiocap-matrix-probe/classify.test.ts`.
 
 - [ ] **2. Desktop output is unchanged:** `diff -r "$BEFORE/renderer" dist/renderer && echo UNCHANGED`
 
@@ -1106,7 +1155,7 @@ Expected: `UNCHANGED`. A difference means that a bundled file changed; find it b
 ```bash
 S="$(mktemp -d)"; REPO="$(git rev-parse --show-toplevel)"
 for n in 1 2; do
-  git clone -q --branch feature/web-client-build-target "file://$REPO" "$S/$n"
+  git clone -q --branch feature/web-client-build "file://$REPO" "$S/$n"
   (cd "$S/$n/desktop" && npm ci --ignore-scripts --no-audit --no-fund && npm run build:web)
 done
 diff -r "$S/1/desktop/dist/web" "$S/2/desktop/dist/web" && echo REPRODUCIBLE

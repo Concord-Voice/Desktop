@@ -27,7 +27,8 @@ export function webBuildInfo(desktopDir: string): WebBuildInfo {
   };
   const [major, minor] = version.split('.');
   const count = git('rev-list', '--first-parent', '--count', 'HEAD');
-  const dirty = git('status', '--porcelain') !== '';
+  // Explicit, because a developer's Git config can hide untracked files.
+  const dirty = git('status', '--porcelain', '--untracked-files=normal') !== '';
   return {
     version: `${major}.${minor}.${count}`,
     commit: git('rev-parse', 'HEAD') + (dirty ? '-dirty' : ''),

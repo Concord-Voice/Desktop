@@ -52,7 +52,8 @@ describe('webBuildInfo', () => {
     expect(webBuildInfo(repo)).toEqual({ version: '0.6.3', commit: git('rev-parse', 'HEAD') });
   });
 
-  it('marks a build with an untracked file, which public/ would ship', () => {
+  it('marks a build with an untracked file, even when Git is set to hide those', () => {
+    git('config', 'status.showUntrackedFiles', 'no');
     writeFileSync(path.join(repo, 'stray.png'), '');
     expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
   });

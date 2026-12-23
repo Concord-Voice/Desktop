@@ -50,10 +50,11 @@ Changed:
 | `CODEOWNERS` | Security owns `desktop/scripts/web-headers*`. |
 | `docs/architecture.md`, `docs/threat-model.md`, `desktop/README.md` | See "Quality criteria". |
 
-Four settings in the web config need a reason:
+Five settings in the web config need a reason:
 
 - **`envDir: false`.** The build reads no `.env` file.
-- **`envPrefix: 'CONCORD_WEB_'`.** Vite also copies matching variables from the process environment, whatever `envDir` says. With the default prefix, a shell that exports `VITE_SERVER_HOST` would put that host in the public bundle. No variable uses the new prefix, so nothing from the environment reaches the bundle.
+- **`envPrefix: 'CONCORD_WEB_'`.** Vite also copies matching variables from the process environment, whatever `envDir` says. With the default prefix, a shell that exports `VITE_SERVER_HOST` would put that host in the public bundle. No variable uses the new prefix, so none reaches the bundle.
+- **`NODE_ENV` is set to `production` in the config.** Vite builds a development bundle when the shell exports `NODE_ENV=development`. In that bundle `import.meta.env.PROD` is false, so the page would open the app instead of the notice.
 - **`publicDir` is `desktop/public`.** Sounds, fonts and branding ship from one place. Vite copies that folder first, so the emitted `_headers` replaces the desktop one. The verifier proves it. `site.webmanifest` is copied too, but nothing links it.
 - **`build.target` is `chrome116, edge116, firefox125, safari17.4`.** This is the text-capable floor. A higher floor would leave those browsers unable to parse the bundle, so PR 2 could not show them "text works, voice does not".
 
@@ -160,7 +161,7 @@ The hosted deployment and Concord-Voice/Self-Hosted#795 implement it.
 | Header CSP | Script injection, framing, sending data to other hosts | A host that ignores `_headers`; an attacker who uses the allowed API; inline styles |
 | `form-action 'none'` | Credentials leaving in a native form post | A script that sends them to an allowed host |
 | `version.json` | Nothing. It tells a user or operator which commit was built. | A server that serves something else under the same name |
-| `envPrefix` | A host name or other value from the build machine in the public bundle | A value that someone writes into the source |
+| `envPrefix`, `envDir` and the `NODE_ENV` setting | A host name from the build machine in the public bundle, or a development build in public | A value that someone writes into the source |
 | Verifier | Shipped source maps, header drift, a build labelled with the wrong commit | Changes after the build. Nothing is signed. |
 | Shallow-clone failure | A wrong, low version | A build from a branch that is not `main` |
 | `app.asar` exclusion | Web files inside the desktop installer. The archive check accepts anything under `/dist`, so this rule is the only guard. | Other stray files under `/dist` |
@@ -180,11 +181,12 @@ Step 3 holds because PR 1 changes no renderer code and no bundled document. `CHA
 | Test | Failure it catches |
 | --- | --- |
 | `tests/unit/build/vite-base-relative.test.ts`, over both configs | An absolute base breaks a path such as `/app/` |
+| `tests/unit/build/vite-web-env.test.ts`: the config that Vite resolves under a hostile environment | A `VITE_*` value or a development build in public |
 | `scripts/web-headers.test.ts`: per-path `Cache-Control`, security headers on every path, the exact host list, `script-src`, closed directives, line length | A dev host or wildcard in production, joined cache values, a line that the host drops |
 | `scripts/web-build-info.test.ts`, on real temporary Git repositories | Counting merged branch commits, a changed or untracked file reported as clean, a short count from a shallow clone |
 | `scripts/web-build-checks.test.ts`: one good output, then one broken output per rule | A rule that never fires |
-| The verifier entry as a child process on an empty folder | An entry that exits 0 without checking |
-| Workflow wiring in the same file | A deleted step, a lost `fetch-depth: 0`, or `continue-on-error` |
+| The verifier entry as a child process on an empty folder, in a repository of its own | An entry that exits 0 without checking |
+| Workflow wiring in the same file | A deleted or disabled step, a lost `fetch-depth: 0`, or `continue-on-error` |
 | `tests/unit/main/packagingIdentity.test.ts`: `/web`, `/dist/web`, `/vite.web.config.ts` excluded | Web files inside `app.asar` |
 
 By hand, with evidence in the pull request: a build with `VITE_SERVER_HOST` set that does not contain the value, the desktop output comparison, two clean clones that produce the same `dist/web`, and the page opened in Chromium under the real headers with no CSP violation.

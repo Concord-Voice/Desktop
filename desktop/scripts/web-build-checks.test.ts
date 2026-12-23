@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -90,13 +90,34 @@ describe('webBuildProblems', () => {
 
 describe('verify-web-build.ts', () => {
   it('fails on an empty folder: the entry always runs its checks', () => {
+    // A repository of its own. CI test shards have a shallow checkout, where the version step would
+    // stop the entry before it checks anything.
+    const repo = path.join(dist, 'repo');
+    const empty = path.join(dist, 'empty');
+    mkdirSync(empty);
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    execFileSync('git', ['init', '-q', repo], { env });
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'first'], { cwd: repo, env });
+
     const result = spawnSync(
       process.execPath,
-      ['--import', 'tsx', path.join(__dirname, 'verify-web-build.ts'), dist],
-      { cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 25_000 }
+      ['--import', 'tsx', path.join(__dirname, 'verify-web-build.ts'), empty],
+      {
+        cwd: path.resolve(__dirname, '..'),
+        encoding: 'utf8',
+        env: { ...env, GIT_DIR: path.join(repo, '.git'), GIT_WORK_TREE: repo },
+        timeout: 25_000,
+      }
     );
+    expect(result.stderr).toMatch(/index\.html is missing/);
     expect(result.status).toBe(1);
-    // CI test shards use a shallow checkout, where the version check stops the run first.
-    expect(result.stderr).toMatch(/index\.html is missing|full Git history/);
   }, 30_000);
 });
