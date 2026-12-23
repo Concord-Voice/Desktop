@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ServiceId } from '../../../src/shared/connectionIdentity';
-import { isConnectionId } from '../../../src/shared/connectionIdentity';
+import { isConnectionId, type ServiceId } from '../../../src/shared/connectionIdentity';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/concord-test-userdata' } }));
 
@@ -26,6 +25,7 @@ import {
   advanceGeneration,
   bindSender,
   bindingFor,
+  boundRecordFor,
   disposeConnection,
   foreground,
   getService,
@@ -195,18 +195,19 @@ describe('sender bindings', () => {
     expect(bindingFor(twin)).toBeUndefined();
   });
 
-  it('resolves a pip to the opener connection with role pip', () => {
-    const rec = mustOpen(mustRegister(A).serviceId);
-    const pip = wcObj(50);
-    bindSender(pip, rec.connectionId, 'pip');
-    expect(bindingFor(pip)).toEqual({ connectionId: rec.connectionId, role: 'pip' });
-  });
-
-  it('primaries() lists only primary webContents', () => {
+  it('primaries() lists the bound primary and no unbound webContents, such as a call pop-out', () => {
     const rec = mustOpen(mustRegister(A).serviceId, wcObj(1));
     bindSender(rec.webContents, rec.connectionId, 'primary');
-    bindSender(wcObj(2), rec.connectionId, 'pip');
+    const popout = wcObj(2);
+    expect(bindingFor(popout)).toBeUndefined();
     expect(primaries()).toEqual([rec.webContents]);
+  });
+
+  it('admits the bound primary and no unbound webContents, such as a call pop-out', () => {
+    const rec = mustOpen(mustRegister(A).serviceId, wcObj(1));
+    bindSender(rec.webContents, rec.connectionId, 'primary');
+    expect(boundRecordFor(rec.webContents)).toEqual({ record: rec, role: 'primary' });
+    expect(boundRecordFor(wcObj(2))).toBeUndefined();
   });
 });
 
@@ -290,36 +291,24 @@ describe('hardening (guards added beyond the plan matrix)', () => {
     expect(rec.generation).toBe(1);
   });
 
-  it('refuses to rebind a webContents to another connection or role; same binding is idempotent', () => {
+  it('refuses to rebind a webContents to another connection; same binding is idempotent', () => {
     const a = mustOpen(mustRegister(A).serviceId, wcObj(1));
     const b = mustOpen(mustRegister(B).serviceId, wcObj(2));
     bindSender(a.webContents, a.connectionId, 'primary');
     expect(() => bindSender(a.webContents, a.connectionId, 'primary')).not.toThrow();
     expect(() => bindSender(a.webContents, b.connectionId, 'primary')).toThrow();
-    expect(() => bindSender(a.webContents, a.connectionId, 'pip')).toThrow();
     expect(bindingFor(a.webContents)).toEqual({ connectionId: a.connectionId, role: 'primary' });
   });
 
-  it("refuses to bind another connection's not-yet-bound primary, or a primary as a pip", () => {
+  it("refuses to bind another connection's not-yet-bound primary", () => {
     const a = mustOpen(mustRegister(A).serviceId, wcObj(1));
     const b = mustOpen(mustRegister(B).serviceId, wcObj(2));
-    expect(() => bindSender(a.webContents, b.connectionId, 'pip')).toThrow();
     expect(() => bindSender(a.webContents, b.connectionId, 'primary')).toThrow();
-    expect(() => bindSender(a.webContents, a.connectionId, 'pip')).toThrow();
     expect(bindingFor(a.webContents)).toBeUndefined();
-    expect(b.pips.has(a.webContents)).toBe(false);
+    expect(boundRecordFor(a.webContents)).toBeUndefined();
+    // Control: the same webContents binds to its own connection.
     expect(() => bindSender(a.webContents, a.connectionId, 'primary')).not.toThrow();
-  });
-
-  it('refuses to rebind a pip to another connection or role', () => {
-    const a = mustOpen(mustRegister(A).serviceId, wcObj(1));
-    const b = mustOpen(mustRegister(B).serviceId, wcObj(2));
-    const pip = wcObj(3);
-    bindSender(pip, a.connectionId, 'pip');
-    expect(() => bindSender(pip, b.connectionId, 'pip')).toThrow();
-    expect(() => bindSender(pip, a.connectionId, 'primary')).toThrow();
-    expect(bindingFor(pip)).toEqual({ connectionId: a.connectionId, role: 'pip' });
-    expect(b.pips.has(pip)).toBe(false);
+    expect(boundRecordFor(a.webContents)).toEqual({ record: a, role: 'primary' });
   });
 
   it("announces 'disposed' once when a listener re-enters disposeConnection", () => {
@@ -420,16 +409,15 @@ describe('hardening (guards added beyond the plan matrix)', () => {
     expect(() => advanceGeneration(rec.connectionId, 'renderer-gone')).toThrow();
   });
 
-  it('dispose drops the bindings of the primary and its pips', () => {
-    const rec = mustOpen(mustRegister(A).serviceId, wcObj(1));
-    const pip = wcObj(2);
-    bindSender(rec.webContents, rec.connectionId, 'primary');
-    bindSender(pip, rec.connectionId, 'pip');
-    expect(rec.pips.has(pip)).toBe(true);
-    disposeConnection(rec.connectionId);
-    expect(bindingFor(rec.webContents)).toBeUndefined();
-    expect(bindingFor(pip)).toBeUndefined();
-    expect(rec.pips.has(pip)).toBe(true); // left for the caller to destroy (§3.9)
+  it("dispose drops that primary's binding and leaves another connection's", () => {
+    const a = mustOpen(mustRegister(A).serviceId, wcObj(1));
+    const b = mustOpen(mustRegister(B).serviceId, wcObj(2));
+    bindSender(a.webContents, a.connectionId, 'primary');
+    bindSender(b.webContents, b.connectionId, 'primary');
+    disposeConnection(a.connectionId);
+    expect(bindingFor(a.webContents)).toBeUndefined();
+    expect(boundRecordFor(a.webContents)).toBeUndefined();
+    expect(boundRecordFor(b.webContents)).toEqual({ record: b, role: 'primary' });
   });
 
   it('setForeground refuses an unknown connection and accepts null', () => {

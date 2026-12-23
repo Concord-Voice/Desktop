@@ -28,7 +28,7 @@ vi.mock('electron', () => ({
   ipcMain: mockIpcMain,
 }));
 
-// The real table lists the 77 production channels; this suite pins the registry's own
+// The real table lists the production channels; this suite pins the registry's own
 // behaviour against a small table so it does not depend on which handlers are migrated.
 vi.mock('../../../../src/main/ipc/channelClassification', () => ({
   CHANNEL_CLASSES: {
@@ -36,7 +36,6 @@ vi.mock('../../../../src/main/ipc/channelClassification', () => ({
     'test:read': 'app-global-read',
     'test:mutate': 'app-global-mutate',
     'test:saas': 'saas-only',
-    'test:pip': 'pip-scoped',
     'test:low': 'exempt-low-stakes',
     'test:event': 'connection-bound',
   },
@@ -72,11 +71,6 @@ function conn(origin: string, id: number) {
   if (!o.ok) throw new Error(o.reason);
   bindSender(wc, o.record.connectionId, 'primary');
   return { wc, record: o.record };
-}
-function pipOf(c: ReturnType<typeof conn>, id: number) {
-  const wc = fakeWc(id);
-  bindSender(wc, c.record.connectionId, 'pip');
-  return wc;
 }
 const ev = (wc: unknown, url = 'app://concord/index.html') => {
   const mainId = (wc as { mainFrame: { frameTreeNodeId: number } }).mainFrame.frameTreeNodeId;
@@ -114,39 +108,12 @@ describe('registerIpc admission classes', () => {
     expect(arg).toBe(7);
   });
 
-  it('connection-bound refuses an unbound sender and a PiP without running the handler', () => {
-    const c = conn(SAAS_ORIGIN, 1);
-    const handler = vi.fn();
-    registerIpc('test:bound', 'connection-bound', handler);
-    expect(invoke('test:bound', ev(fakeWc(99)))).toEqual({
-      status: 'rejected',
-      reason: 'untrusted-sender',
-    });
-    expect(invoke('test:bound', ev(pipOf(c, 5)))).toEqual({
-      status: 'rejected',
-      reason: 'untrusted-sender',
-    });
-    expect(handler).not.toHaveBeenCalled();
-  });
-
   it('app-global-read admits any registered primary, background included', () => {
     conn(SAAS_ORIGIN, 1);
     const bg = conn(A, 2);
     const handler = vi.fn(() => 'read');
     registerIpc('test:read', 'app-global-read', handler);
     expect(invoke('test:read', ev(bg.wc))).toBe('read');
-  });
-
-  it('app-global-read refuses an unbound sender and a PiP', () => {
-    const c = conn(SAAS_ORIGIN, 1);
-    const handler = vi.fn();
-    registerIpc('test:read', 'app-global-read', handler);
-    expect(invoke('test:read', ev(fakeWc(99)))).toEqual({
-      status: 'rejected',
-      reason: 'untrusted-sender',
-    });
-    expect(invoke('test:read', ev(pipOf(c, 5)))).toMatchObject({ status: 'rejected' });
-    expect(handler).not.toHaveBeenCalled();
   });
 
   it('app-global-mutate admits the foreground primary', () => {
@@ -187,25 +154,6 @@ describe('registerIpc admission classes', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it('pip-scoped admits a PiP and its primary', () => {
-    const c = conn(SAAS_ORIGIN, 1);
-    const pip = pipOf(c, 5);
-    const handler = vi.fn(() => 'pip');
-    registerIpc('test:pip', 'pip-scoped', handler);
-    expect(invoke('test:pip', ev(pip))).toBe('pip');
-    expect(invoke('test:pip', ev(c.wc))).toBe('pip');
-    const roles = handler.mock.calls.map((c0) => (c0 as unknown as [{ role: string }])[0].role);
-    expect(roles).toEqual(['pip', 'primary']);
-  });
-
-  it('pip-scoped refuses an unbound sender', () => {
-    conn(SAAS_ORIGIN, 1);
-    const handler = vi.fn();
-    registerIpc('test:pip', 'pip-scoped', handler);
-    expect(invoke('test:pip', ev(fakeWc(99)))).toMatchObject({ status: 'rejected' });
-    expect(handler).not.toHaveBeenCalled();
-  });
-
   it('exempt-low-stakes admits the foreground primary', () => {
     const fg = conn(SAAS_ORIGIN, 1);
     setForeground(fg.record.connectionId);
@@ -227,6 +175,27 @@ describe('registerIpc admission classes', () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
+
+  // The call pop-out's webContents is never bound, so no class may admit it.
+  it.each([
+    ['test:bound', 'connection-bound', { status: 'rejected', reason: 'untrusted-sender' }],
+    ['test:read', 'app-global-read', { status: 'rejected', reason: 'untrusted-sender' }],
+    ['test:mutate', 'app-global-mutate', { status: 'rejected', reason: 'untrusted-sender' }],
+    ['test:saas', 'saas-only', { status: 'rejected', reason: 'untrusted-sender' }],
+    ['test:low', 'exempt-low-stakes', undefined],
+  ] as const)(
+    '%s (%s) runs for the bound primary and refuses an unbound webContents',
+    (channel, cls, refusal) => {
+      const c = conn(SAAS_ORIGIN, 1);
+      setForeground(c.record.connectionId);
+      const handler = vi.fn(() => 'ran');
+      registerIpc(channel, cls, handler);
+      expect(invoke(channel, ev(c.wc))).toBe('ran');
+      handler.mockClear();
+      expect(invoke(channel, ev(fakeWc(99)))).toEqual(refusal);
+      expect(handler).not.toHaveBeenCalled();
+    }
+  );
 
   it('refused handle returns opts.refusal(reason) when supplied', () => {
     conn(SAAS_ORIGIN, 1);

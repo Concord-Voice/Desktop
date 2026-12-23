@@ -43,9 +43,6 @@ vi.mock('@/renderer/components/Settings/AccountErasureSection', () => ({
 vi.mock('@/renderer/components/Servers/ServerSettingsPage', () => ({
   default: () => <div data-testid="server-settings-page">ServerSettingsPage</div>,
 }));
-vi.mock('@/renderer/components/Voice/PipWindow', () => ({
-  default: () => <div data-testid="pip-window">PipWindow</div>,
-}));
 vi.mock('@/renderer/components/Voice/ParticipantGrid', () => ({
   AudioOutputs: () => <div data-testid="audio-outputs" />,
 }));
@@ -260,22 +257,6 @@ describe('App', () => {
     render(<App />);
     expect(screen.queryByRole('dialog', { name: 'Unable to join voice' })).not.toBeInTheDocument();
     expect(screen.getByTestId('auth-flow')).toBeInTheDocument();
-  });
-
-  it('does not show the microphone join dialog in a PiP window', () => {
-    useVoiceStore.setState({ joinError: 'Choose another microphone and retry.' } as Parameters<
-      typeof useVoiceStore.setState
-    >[0]);
-    const originalHash = window.location.hash;
-    window.location.hash = '#/pip/pip-test';
-    try {
-      render(<App />);
-      expect(
-        screen.queryByRole('dialog', { name: 'Unable to join voice' })
-      ).not.toBeInTheDocument();
-    } finally {
-      window.location.hash = originalHash;
-    }
   });
 
   it('renders app container with correct class', () => {

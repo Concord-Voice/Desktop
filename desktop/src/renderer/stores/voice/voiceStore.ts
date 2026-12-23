@@ -513,9 +513,6 @@ interface VoiceState {
   // stage) vs 'tile' (uniform grid of streams + frames)
   voiceViewMode: VoiceViewMode;
 
-  // PiP state
-  pipWindows: string[];
-
   // Stream focus behavior
   keepActiveWhileUnfocused: boolean;
   // When true, the local user's own stream previews are hidden to save GPU/decode resources
@@ -523,7 +520,6 @@ interface VoiceState {
 
   // Persistent voice controls (when navigated away from voice channel)
   voiceControlsPinned: boolean;
-  voiceControlsPoppedOut: boolean;
   persistentTextChatHeight: number;
 
   // DM voice call state
@@ -668,10 +664,6 @@ interface VoiceState {
   setVoiceViewMode: (mode: VoiceViewMode) => void;
   toggleVoiceViewMode: () => void;
 
-  // PiP
-  addPipWindow: (id: string) => void;
-  removePipWindow: (id: string) => void;
-
   // Stream focus behavior
   setKeepActiveWhileUnfocused: (keep: boolean) => void;
   setLocalStreamPaused: (paused: boolean) => void;
@@ -679,7 +671,6 @@ interface VoiceState {
   // Persistent voice controls
   setVoiceControlsPinned: (pinned: boolean) => void;
   toggleVoiceControlsPinned: () => void;
-  setVoiceControlsPoppedOut: (poppedOut: boolean) => void;
   setPersistentTextChatHeight: (height: number) => void;
 
   // DM voice call
@@ -876,7 +867,6 @@ const initialState = {
   streamBarHeight: 120,
   stageLayout: 'focus' as 'equal' | 'focus',
   voiceViewMode: 'front-center' as VoiceViewMode,
-  pipWindows: [] as string[],
   keepActiveWhileUnfocused: (() => {
     try {
       return localStorage.getItem('concord:keep-active-unfocused') === 'true';
@@ -886,7 +876,6 @@ const initialState = {
   })(),
   localStreamPaused: false,
   voiceControlsPinned: true,
-  voiceControlsPoppedOut: false,
   persistentTextChatHeight: 250,
   isDMCall: false,
   dmConversationId: null as string | null,
@@ -1878,16 +1867,6 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       enterViewModePatch(state, state.voiceViewMode === 'tile' ? 'front-center' : 'tile')
     ),
 
-  // PiP
-  addPipWindow: (id) =>
-    set((state) => ({
-      pipWindows: state.pipWindows.includes(id) ? state.pipWindows : [...state.pipWindows, id],
-    })),
-  removePipWindow: (id) =>
-    set((state) => ({
-      pipWindows: state.pipWindows.filter((w) => w !== id),
-    })),
-
   // Stream focus behavior
   setKeepActiveWhileUnfocused: (keep) => {
     set({ keepActiveWhileUnfocused: keep });
@@ -1902,7 +1881,6 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
   setVoiceControlsPinned: (voiceControlsPinned) => set({ voiceControlsPinned }),
   toggleVoiceControlsPinned: () =>
     set((state) => ({ voiceControlsPinned: !state.voiceControlsPinned })),
-  setVoiceControlsPoppedOut: (voiceControlsPoppedOut) => set({ voiceControlsPoppedOut }),
   setPersistentTextChatHeight: (persistentTextChatHeight) => set({ persistentTextChatHeight }),
 
   setDMCall: (isDMCall, conversationId) =>

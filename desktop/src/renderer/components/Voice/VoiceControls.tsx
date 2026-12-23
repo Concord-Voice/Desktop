@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { errorMessage } from '../../utils/runtime/redactError';
 import {
-  ExternalLink,
   HeadphoneOff,
   Headphones,
   MessageSquare,
@@ -12,6 +11,7 @@ import {
   Monitor,
   MoreHorizontal,
   PhoneOff,
+  PictureInPicture2,
   Pin,
   PinOff,
   Tv,
@@ -33,42 +33,28 @@ import {
 import { screenAudioInterruptMessage } from '../../utils/policy/screenAudioInterruptCopy';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useHasVoiceTextTarget } from '../../hooks/voice/useVoiceTextChatTarget';
-import { useOsPermissionStore } from '../../stores/voice/osPermissionStore';
 // voiceService is loaded on-demand via dynamic import() — see voiceService.ts
 import ScreenSharePicker from './ScreenSharePicker';
 import MediaPolicyNotice, { mediaPolicyNoticeRowId } from './MediaPolicyNotice';
 import './VoiceControls.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
+import { popoutWindows } from '../../services/voice/popoutWindows';
+import { watchedShares } from '../../utils/ui/popoutLayout';
+import {
+  checkPermissionOrWarn,
+  deafenTitle,
+  getVoiceService,
+  leaveVoice,
+  muteTitle,
+  openCallPopout,
+  openScreenPopout,
+  toggleCamera,
+  toggleDeafen,
+  toggleMute,
+} from './voiceControlActions';
 
-/**
- * JIT permission pre-check: verify an OS permission before starting a media action.
- * Returns true if permission was denied (caller should abort).
- */
-async function checkPermissionOrWarn(
-  permType: 'camera' | 'screen',
-  errorMessage: string
-): Promise<boolean> {
-  const permStore = useOsPermissionStore.getState();
-  const status = await permStore.checkOne(permType);
-  if (status === 'denied' || status === 'restricted') {
-    useVoiceStore.getState().setVideoSlotError(errorMessage);
-    permStore.openSettings(permType);
-    return true;
-  }
-  return false;
-}
-
-/**
- * Compute mute button tooltip based on enforcement state. All three arguments are
- * REQUIRED: a defaulted `policed` would have exactly one caller that forgot it.
- */
-function muteTitle(policed: boolean, serverMuted: boolean, selfMuted: boolean): string {
-  // The #2153 latch wins: serverUnmuteUser cannot lift it (handoff §1a precedence).
-  if (policed) return 'Microphone paused — leave and rejoin to use it';
-  if (serverMuted) return 'Server-muted by a moderator';
-  if (selfMuted) return 'Unmute';
-  return 'Mute';
-}
+const isCallPoppedOut = () =>
+  popoutWindows.getSnapshot().some((entry) => entry.kind === 'call' && !entry.win.closed);
 
 function micActiveLabel(policed: boolean, serverMuted: boolean): string {
   if (policed) return 'Paused';
@@ -115,18 +101,6 @@ function screenAudioActiveLabel(verdict: ScreenAudioVerdict, targetLabel: string
   if (!targetLabel) return 'App sound';
   const shortLabel = targetLabel.length > 18 ? `${targetLabel.slice(0, 17)}\u2026` : targetLabel;
   return `App: ${shortLabel}`;
-}
-
-function deafenTitle(serverDeafened: boolean, selfDeafened: boolean): string {
-  if (serverDeafened) return 'Server-deafened by a moderator';
-  if (selfDeafened) return 'Undeafen';
-  return 'Deafen';
-}
-
-/** Lazily import and return the voice service. */
-async function getVoiceService() {
-  const { voiceService } = await import('../../services/voice/voiceService');
-  return voiceService;
 }
 
 /** Attach mousedown + keydown listeners that dismiss a popup when clicking outside or pressing Escape. */
@@ -259,16 +233,6 @@ function useScreenAudioInterruptNotice() {
   };
 }
 
-/** Build PiP window options for the given mode. */
-function buildPipOptions(mode: 'frames' | 'screen', producerId?: string) {
-  const isFrames = mode === 'frames';
-  return {
-    id: isFrames ? 'frames-main' : `screen-${producerId || ''}`,
-    width: isFrames ? 320 : 400,
-    height: isFrames ? 240 : 300,
-  };
-}
-
 /** Start or stop screen sharing, showing the picker on Electron. */
 async function toggleScreenShareAction(
   isScreenSharing: boolean,
@@ -298,51 +262,37 @@ async function toggleScreenShareAction(
 interface UtilityMenuProps {
   utilityMenuRef: React.RefObject<HTMLDivElement | null>;
   style: React.CSSProperties;
-  tunedInIds: string[];
-  activeScreenShares: Record<string, ActiveScreenShare>;
-  onOpenPip: (mode: 'frames' | 'screen', producerId?: string) => void;
+  /** The shares that can be popped out. Empty on a shell without pop-outs. */
+  popoutShares: ActiveScreenShare[];
+  onPopOutShare: (userId: string) => void;
   /** Live value of the persisted keep-active preference. */
   keepActive: boolean;
   onToggleKeepActive: () => void;
   /** Only meaningful while sharing, so the item is hidden otherwise. */
   showKeepActive: boolean;
-  /** False on a non-Electron build, where the pop-out targets do not exist. */
-  showPipItems: boolean;
 }
 
-/** Portaled PiP menu — lists pop-out targets for user frames and active screen shares. */
+/** Portaled More menu — screen shares to pop out, and the keep-active preference. */
 const UtilityMenu: React.FC<UtilityMenuProps> = ({
   utilityMenuRef,
   style,
-  tunedInIds,
-  activeScreenShares,
-  onOpenPip,
+  popoutShares,
+  onPopOutShare,
   keepActive,
   onToggleKeepActive,
   showKeepActive,
-  showPipItems,
 }) => (
   <div ref={utilityMenuRef} className="voice-controls__utility-menu" style={style}>
-    {showPipItems && (
-      <button className="voice-controls__utility-menu-item" onClick={() => onOpenPip('frames')}>
-        Pop Out User Frames
+    {popoutShares.map((share) => (
+      <button
+        key={share.producerId}
+        type="button"
+        className="voice-controls__utility-menu-item"
+        onClick={() => onPopOutShare(share.userId)}
+      >
+        Pop Out {share.displayName || share.username}&apos;s Screen
       </button>
-    )}
-    {showPipItems &&
-      tunedInIds.map((producerId) => {
-        // Resolve the owner via the producerId → owner metadata seam (#2088)
-        const meta = activeScreenShares[producerId];
-        const name = meta?.displayName || meta?.username || 'User';
-        return (
-          <button
-            key={producerId}
-            className="voice-controls__utility-menu-item"
-            onClick={() => onOpenPip('screen', producerId)}
-          >
-            Pop Out {name}&apos;s Screen
-          </button>
-        );
-      })}
+    ))}
     {/* A durable preference (localStorage `concord:keep-active-unfocused`), not a
         per-moment action — which is the whole reason it left the bar. Plain button
         with aria-pressed rather than menuitemcheckbox: this container is a div of
@@ -496,11 +446,9 @@ const StreamControls: React.FC<{ context: 'voiceView' | 'persistent' }> = ({ con
 interface VoiceControlsProps {
   /** 'voiceView' = inside VoiceView, 'persistent' = navigated-away bar */
   context?: 'voiceView' | 'persistent';
-  /** Callback to pop out the controls bar (managed by parent PersistentVoiceBar) */
-  onPopOut?: () => void;
 }
 
-const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', onPopOut }) => {
+const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView' }) => {
   const connectionState = useVoiceStore((s) => s.connectionState);
   const isMuted = useVoiceStore((s) => s.isMuted);
   const isDeafened = useVoiceStore((s) => s.isDeafened);
@@ -552,40 +500,16 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
   const utilityWrapRef = useRef<HTMLDivElement>(null);
   const utilityMenuRef = useRef<HTMLDivElement>(null);
 
-  // Electron PiP — check if electron API is available
-  const hasElectronPip = !!globalThis.electron?.openPipWindow;
-
-  const handleToggleMute = async () => {
-    try {
-      await (await getVoiceService()).toggleMute();
-    } catch {
-      console.error('Toggling mute failed');
-    }
-  };
-
-  const handleToggleDeafen = async () => {
-    try {
-      (await getVoiceService()).toggleDeafen();
-    } catch {
-      console.error('Toggling deafen failed');
-    }
-  };
-
-  const handleToggleVideo = async () => {
-    const needsPermission = !isVideoOn;
-    const denied =
-      needsPermission &&
-      (await checkPermissionOrWarn(
-        'camera',
-        'Camera access denied. Grant permission in System Settings > Privacy & Security.'
-      ));
-    if (denied) return;
-    try {
-      await (await getVoiceService()).toggleVideo();
-    } catch {
-      console.error('Toggling video failed');
-    }
-  };
+  // PopoutHost draws a pop-out, and App mounts it only for a live call. A window opened
+  // while the call is still connecting would have nothing in it.
+  const canPopOut =
+    popoutWindows.isSupported() &&
+    (connectionState === 'connected' || connectionState === 'reconnecting');
+  const isPoppedOut = useSyncExternalStore(popoutWindows.subscribe, isCallPoppedOut);
+  const popoutShares = canPopOut ? watchedShares(activeScreenShares, tunedInScreenShares) : [];
+  const showMoreMenu = isScreenSharing || popoutShares.length > 0;
+  // The More button can go while its menu is open. The menu must not be open when it returns.
+  if (!showMoreMenu && showUtilityMenu) setShowUtilityMenu(false);
 
   const handleToggleScreen = async () => {
     try {
@@ -646,10 +570,6 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
     }
   };
 
-  const handleLeave = async () => {
-    await (await getVoiceService()).leaveChannel();
-  };
-
   // Auto-dismiss video slot error after 5 seconds
   useEffect(() => {
     if (!videoSlotError) return;
@@ -657,7 +577,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
     return () => clearTimeout(timer);
   }, [videoSlotError, setVideoSlotError]);
 
-  // Close PiP menu on click outside or Escape
+  // Close the More menu on click outside or Escape
   useEffect(() => {
     if (!showUtilityMenu) return;
     return attachDismissListeners(utilityWrapRef, utilityMenuRef, (viaKeyboard) => {
@@ -669,18 +589,6 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
       if (viaKeyboard) utilityWrapRef.current?.querySelector('button')?.focus();
     });
   }, [showUtilityMenu]);
-
-  const handleOpenPip = useCallback(async (mode: 'frames' | 'screen', producerId?: string) => {
-    if (!globalThis.electron?.openPipWindow) return;
-    try {
-      await globalThis.electron.openPipWindow(buildPipOptions(mode, producerId));
-    } catch {
-      useVoiceStore.getState().setVideoSlotError('Could not open PiP. Close one or retry.');
-    }
-    setShowUtilityMenu(false);
-  }, []);
-
-  const tunedInIds = Object.keys(tunedInScreenShares);
 
   if (connectionState === 'disconnected') return null;
 
@@ -713,7 +621,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
             <div className="voice-controls__cluster">
               <MediaButton
                 isActive={isMuted || isServerMuted || micPoliced}
-                onClick={handleToggleMute}
+                onClick={() => void toggleMute()}
                 title={muteTitle(micPoliced, isServerMuted, isMuted)}
                 activeIcon={<MicOff size={18} />}
                 inactiveIcon={<Mic size={18} />}
@@ -725,7 +633,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
 
               <MediaButton
                 isActive={isDeafened || isServerDeafened}
-                onClick={handleToggleDeafen}
+                onClick={() => void toggleDeafen()}
                 title={deafenTitle(isServerDeafened, isDeafened)}
                 activeIcon={<HeadphoneOff size={18} />}
                 inactiveIcon={<Headphones size={18} />}
@@ -736,7 +644,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
 
               <MediaButton
                 isActive={isVideoOn}
-                onClick={handleToggleVideo}
+                onClick={() => void toggleCamera()}
                 title={isVideoOn ? 'Stop Video' : 'Start Video'}
                 activeIcon={<VideoOff size={18} />}
                 inactiveIcon={<Video size={18} />}
@@ -825,11 +733,9 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
                 </button>
               )}
 
-              {/* `||`, not `&&`: the menu now also carries the keep-active preference,
-                which is share-scoped and has nothing to do with Electron. Gating the
-                trigger on hasElectronPip alone would make that preference
-                unreachable on any build without pop-out windows. */}
-              {(hasElectronPip || isScreenSharing) && (
+              {/* Shown only when the menu has something in it: the keep-active preference
+                while you share, or a share to pop out. */}
+              {showMoreMenu && (
                 <div ref={utilityWrapRef} className="voice-controls__utility-wrap">
                   <button
                     className="voice-controls__btn"
@@ -843,11 +749,18 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
                 </div>
               )}
 
-              {/* Pop-Out controls button — persistent context only */}
-              {context === 'persistent' && onPopOut && (
-                <button className="voice-controls__btn" onClick={onPopOut} title="Pop out controls">
-                  <ExternalLink size={18} />
-                  <span className="voice-controls__btn-label">Pop Out</span>
+              {canPopOut && (
+                <button
+                  type="button"
+                  className="voice-controls__btn"
+                  onClick={openCallPopout}
+                  aria-label={isPoppedOut ? 'Show pop-out' : 'Pop out call'}
+                  title={isPoppedOut ? 'Show pop-out' : 'Pop out call'}
+                >
+                  <PictureInPicture2 size={18} aria-hidden="true" />
+                  <span className="voice-controls__btn-label">
+                    {isPoppedOut ? 'Show Pop-Out' : 'Pop Out'}
+                  </span>
                 </button>
               )}
             </div>
@@ -857,7 +770,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
             <div className="voice-controls__cluster">
               <button
                 className="voice-controls__btn voice-controls__btn--danger"
-                onClick={handleLeave}
+                onClick={() => void leaveVoice()}
                 title="Leave Voice"
               >
                 <PhoneOff size={18} />
@@ -896,19 +809,21 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView', on
           document.body
         )}
 
-      {/* Portaled PiP menu — escapes overflow:hidden ancestors */}
-      {showUtilityMenu &&
+      {/* Portaled More menu — escapes overflow:hidden ancestors */}
+      {showMoreMenu &&
+        showUtilityMenu &&
         createPortal(
           <UtilityMenu
             utilityMenuRef={utilityMenuRef}
             style={getPortalStyle(utilityWrapRef)}
-            tunedInIds={tunedInIds}
-            activeScreenShares={activeScreenShares}
-            onOpenPip={handleOpenPip}
+            popoutShares={popoutShares}
+            onPopOutShare={(userId) => {
+              openScreenPopout(userId);
+              setShowUtilityMenu(false);
+            }}
             keepActive={keepActiveWhileUnfocused}
             onToggleKeepActive={() => setKeepActiveWhileUnfocused(!keepActiveWhileUnfocused)}
             showKeepActive={isScreenSharing}
-            showPipItems={hasElectronPip}
           />,
           document.body
         )}

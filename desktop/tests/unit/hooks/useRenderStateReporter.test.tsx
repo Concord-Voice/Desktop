@@ -198,3 +198,214 @@ describe('useRenderStateReporter (#1924 window-hide demand)', () => {
     expect(roDisconnect).toHaveBeenCalled();
   });
 });
+
+describe('useRenderStateReporter on an element in another document (pop-out)', () => {
+  /** One window's observer constructors, recording every instance they build. */
+  function makeObservers() {
+    const io: Array<{
+      emit: (isIntersecting: boolean) => void;
+      observe: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const ro: Array<{
+      emit: () => void;
+      observe: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    class IO {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor(cb: (e: Array<{ isIntersecting: boolean }>) => void) {
+        io.push({
+          emit: (isIntersecting) => cb([{ isIntersecting }]),
+          observe: this.observe,
+          disconnect: this.disconnect,
+        });
+      }
+    }
+    class RO {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor(cb: () => void) {
+        ro.push({ emit: cb, observe: this.observe, disconnect: this.disconnect });
+      }
+    }
+    return { IO, RO, io, ro };
+  }
+
+  type Observers = ReturnType<typeof makeObservers>;
+
+  let main: Observers;
+  let popout: Observers;
+  let iframe: HTMLIFrameElement;
+  let frameDoc: Document;
+  let mainState: DocumentVisibilityState;
+  let frameState: DocumentVisibilityState;
+
+  function install(target: Window, observers: Observers) {
+    Object.assign(target, {
+      IntersectionObserver: observers.IO,
+      ResizeObserver: observers.RO,
+    });
+  }
+
+  function setState(doc: Document, state: DocumentVisibilityState) {
+    if (doc === document) mainState = state;
+    else frameState = state;
+    doc.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  beforeEach(() => {
+    setRemoteVideoRenderState.mockClear();
+    removeRemoteVideoTile.mockClear();
+    main = makeObservers();
+    popout = makeObservers();
+    iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    frameDoc = iframe.contentDocument!;
+    mainState = 'visible';
+    frameState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => mainState,
+    });
+    Object.defineProperty(frameDoc, 'visibilityState', {
+      configurable: true,
+      get: () => frameState,
+    });
+    install(window, main);
+    install(iframe.contentWindow!, popout);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    iframe.remove();
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  });
+
+  async function mountIn(doc: Document, source: 'camera' | 'screen', observers: Observers) {
+    const el = doc.createElement('div');
+    doc.body.appendChild(el);
+    el.getBoundingClientRect = () => ({ width: 320, height: 180 }) as DOMRect;
+    const elementRef = { current: el as HTMLElement | null };
+    const view = renderHook(() =>
+      useRenderStateReporter({
+        userId: 'user-a',
+        tileId: 'tile-a',
+        source,
+        elementRef,
+        role: 'focus',
+        enabled: true,
+      })
+    );
+    // Observation starts once the lazy voiceService import resolves.
+    await waitFor(() => expect(observers.io[0]?.observe).toHaveBeenCalledWith(el));
+    observers.io[0].emit(true);
+    return { el, ...view };
+  }
+
+  const lastReport = () => setRemoteVideoRenderState.mock.lastCall?.[2];
+
+  it('takes both observers from the element window, not the main one', async () => {
+    const { el } = await mountIn(frameDoc, 'camera', popout);
+
+    expect(popout.io).toHaveLength(1);
+    expect(popout.ro).toHaveLength(1);
+    expect(popout.ro[0].observe).toHaveBeenCalledWith(el);
+    expect(main.io).toHaveLength(0);
+    expect(main.ro).toHaveLength(0);
+
+    setRemoteVideoRenderState.mockClear();
+    popout.ro[0].emit();
+    expect(setRemoteVideoRenderState).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the main window observers for an element in the main document', async () => {
+    const { el } = await mountIn(document, 'camera', main);
+
+    expect(main.io).toHaveLength(1);
+    expect(main.ro).toHaveLength(1);
+    expect(main.ro[0].observe).toHaveBeenCalledWith(el);
+    expect(popout.io).toHaveLength(0);
+    expect(popout.ro).toHaveLength(0);
+  });
+
+  it('falls back to the global observers when the element window has none', async () => {
+    Object.assign(iframe.contentWindow!, {
+      IntersectionObserver: undefined,
+      ResizeObserver: undefined,
+    });
+
+    const { el } = await mountIn(frameDoc, 'camera', main);
+
+    expect(main.ro[0].observe).toHaveBeenCalledWith(el);
+  });
+
+  it.each<['camera' | 'screen']>([['camera'], ['screen']])(
+    '%s: reads the element document as visible while the main document is hidden',
+    async (source) => {
+      mainState = 'hidden';
+
+      await mountIn(frameDoc, source, popout);
+
+      expect(lastReport()).toMatchObject({ visible: true, focusedWindow: true });
+    }
+  );
+
+  it.each<['camera' | 'screen', boolean]>([
+    ['camera', true],
+    ['screen', false],
+  ])(
+    '%s: reads a hidden element document while the main one is visible (visible %s)',
+    async (source, visible) => {
+      frameState = 'hidden';
+
+      await mountIn(frameDoc, source, popout);
+
+      expect(lastReport()).toMatchObject({ visible, focusedWindow: false });
+    }
+  );
+
+  it('reports again when the element document hides and shows', async () => {
+    await mountIn(frameDoc, 'screen', popout);
+    setRemoteVideoRenderState.mockClear();
+
+    setState(frameDoc, 'hidden');
+    expect(setRemoteVideoRenderState).toHaveBeenCalledTimes(1);
+    expect(lastReport()).toMatchObject({ visible: false, focusedWindow: false });
+
+    setState(frameDoc, 'visible');
+    expect(setRemoteVideoRenderState).toHaveBeenCalledTimes(2);
+    expect(lastReport()).toMatchObject({ visible: true, focusedWindow: true });
+  });
+
+  it('ignores visibilitychange on the main document', async () => {
+    await mountIn(frameDoc, 'screen', popout);
+    setRemoteVideoRenderState.mockClear();
+
+    setState(document, 'hidden');
+    setState(document, 'visible');
+
+    expect(setRemoteVideoRenderState).not.toHaveBeenCalled();
+  });
+
+  it('removes its listener and observers from the element window on unmount', async () => {
+    const added = vi.spyOn(frameDoc, 'addEventListener');
+    const removed = vi.spyOn(frameDoc, 'removeEventListener');
+    const { unmount } = await mountIn(frameDoc, 'camera', popout);
+    const listener = added.mock.calls.find(([type]) => type === 'visibilitychange')?.[1];
+    expect(listener).toBeTypeOf('function');
+    expect(popout.io[0].disconnect).not.toHaveBeenCalled();
+    expect(popout.ro[0].disconnect).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(removed).toHaveBeenCalledWith('visibilitychange', listener);
+    expect(popout.io[0].disconnect).toHaveBeenCalled();
+    expect(popout.ro[0].disconnect).toHaveBeenCalled();
+    expect(removeRemoteVideoTile).toHaveBeenCalledWith('user-a', 'tile-a', 'camera');
+  });
+});

@@ -287,7 +287,14 @@ async function main() {
         // Never spread `options`: the page's features string fills it.
         const child = new BrowserWindow({
           webContents: options.webContents,
-          webPreferences: options.webPreferences,
+          // As the product does: the guest's preferences, with these four set again.
+          webPreferences: {
+            ...options.webPreferences,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            webviewTag: false,
+          },
           ...MAIN_BOUNDS,
           show: false,
           frame: false,
@@ -406,10 +413,11 @@ async function main() {
   );
   const prefs = child.getLastWebPreferences();
   check(
-    'a hostile features string does not weaken the child: sandboxed, isolated, no Node',
+    'a hostile features string does not weaken the child: sandboxed, isolated, no Node, no webview',
     prefs.sandbox === true &&
       prefs.contextIsolation === true &&
       prefs.nodeIntegration === false &&
+      prefs.webviewTag === false &&
       opened.nodeInChild === 'undefined/undefined',
     {
       sandbox: prefs.sandbox,
@@ -877,10 +885,18 @@ async function main() {
     'window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = false; }; true',
     true
   );
+  let closeAsked = 0;
+  vetoWin.on('close', () => {
+    closeAsked += 1;
+  });
   vetoWin.close();
   await sleep(500);
   info('control: a beforeunload veto in the child holds against close()', {
     stillOpen: !vetoWin.isDestroyed(),
+  });
+  // The product ends a pop-out a moment after this event, so a held close still closes.
+  check("main hears 'close' for a close the page may then hold", closeAsked === 1, {
+    closeAsked,
   });
   if (!vetoWin.isDestroyed()) vetoWin.destroy();
   await sleep(300);
@@ -935,6 +951,35 @@ async function main() {
     liveWindowInMain: Boolean(reopened) && !reopened.isDestroyed(),
   });
   if (reopened && !reopened.isDestroyed()) reopened.destroy();
+
+  // info (T0-8): can the opener's script bring its pop-out to the front and give it the
+  // keyboard? The control is main focusing the same window. With no window manager (a
+  // headless Linux runner) the control fails too, and the row says nothing.
+  await js(`window.__probe.openWatched('probe-pip-focus')`);
+  const focusWin = children.get('probe-pip-focus');
+  const focusChild = `(window.__probe.watched['probe-pip-focus'].w.focus(), true)`;
+  const focusShell = async () => {
+    win.focus();
+    opener.focus();
+    await sleep(400);
+  };
+  const tookFocus = async (act) => {
+    await focusShell();
+    const shellHadFocus = win.isFocused();
+    await act();
+    await sleep(400);
+    return { shellHadFocus, popoutFocused: focusWin.isFocused() };
+  };
+  const focusRows = {
+    mainControl: await tookFocus(async () => focusWin.focus()),
+    script: await tookFocus(() => js(focusChild)),
+    scriptWithGesture: await tookFocus(() => js(focusChild, true)),
+  };
+  view.setVisible(false);
+  focusRows.scriptFromHiddenView = await tookFocus(() => js(focusChild));
+  view.setVisible(true);
+  info("can the opener's script focus its pop-out", focusRows);
+  focusWin.destroy();
 
   // info: does a reload of the opener take the child with it?
   opener.reload();

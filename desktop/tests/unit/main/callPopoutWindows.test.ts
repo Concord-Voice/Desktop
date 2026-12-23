@@ -1,0 +1,1061 @@
+// @vitest-environment node
+// Call pop-out windows (spec 2026-12-23-pip-call-popout-design §3.2, §3.3, §3.4, §3.7).
+// The registry and the open policy are real; electron and the shell window are fakes.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindowConstructorOptions, Rectangle } from 'electron';
+import type * as PopoutModule from '@/main/callPopoutWindows';
+import type * as RegistryModule from '@/main/connectionRegistry';
+import type { ConnectionRecord, ServiceRecord } from '@/main/connectionRegistry';
+
+const h = vi.hoisted(() => {
+  class Emitter {
+    handlers = new Map<string, Array<(...args: any[]) => void>>();
+    on(event: string, listener: (...args: any[]) => void): this {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), listener]);
+      return this;
+    }
+    emit(event: string, ...args: unknown[]): void {
+      for (const listener of this.handlers.get(event) ?? []) listener(...args);
+    }
+  }
+
+  const state = {
+    packaged: true,
+    windows: [] as any[],
+    calls: [] as string[],
+    primaryArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    shellArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    matched: [] as unknown[],
+    shell: null as any,
+    activate: vi.fn(),
+  };
+
+  class BrowserWindow extends Emitter {
+    readonly options: Record<string, any>;
+    readonly webContents: any;
+    bounds: { x: number; y: number; width: number; height: number };
+    destroyed = false;
+    /** Set to hold back 'closed', as a window that is still closing does. */
+    deferClosed = false;
+    show = vi.fn(() => {
+      state.calls.push('show');
+    });
+    close = vi.fn();
+    destroy = vi.fn(() => {
+      this.destroyed = true;
+      if (!this.deferClosed) this.emit('closed');
+    });
+    removeMenu = vi.fn();
+    setAlwaysOnTop = vi.fn();
+    constructor(options: Record<string, any>) {
+      super();
+      this.options = options;
+      this.webContents = options.webContents;
+      this.bounds = {
+        x: options.x,
+        y: options.y,
+        width: options.width,
+        height: options.height,
+      };
+      state.windows.push(this);
+    }
+    isDestroyed(): boolean {
+      return this.destroyed;
+    }
+    getBounds(): { x: number; y: number; width: number; height: number } {
+      if (this.destroyed) throw new Error('Object has been destroyed');
+      return { ...this.bounds };
+    }
+  }
+
+  return { state, Emitter, BrowserWindow };
+});
+
+vi.mock('electron', () => ({
+  app: {
+    get isPackaged() {
+      return h.state.packaged;
+    },
+  },
+  BrowserWindow: h.BrowserWindow,
+  screen: {
+    getPrimaryDisplay: () => ({ workArea: { ...h.state.primaryArea } }),
+    getDisplayMatching: (rect: unknown) => {
+      h.state.matched.push(rect);
+      return { workArea: { ...h.state.shellArea } };
+    },
+  },
+}));
+
+vi.mock('@/main/shellWindow', () => ({
+  shellWindow: () => h.state.shell,
+  activateConnection: (serviceId: unknown) => h.state.activate(serviceId),
+}));
+
+type FakeWindow = InstanceType<typeof h.BrowserWindow>;
+
+interface Connection {
+  readonly record: ConnectionRecord;
+  readonly service: ServiceRecord;
+  readonly opener: any;
+}
+
+let popouts: typeof PopoutModule;
+let registry: typeof RegistryModule;
+let developerMode: boolean;
+let protectAtCreation: ReturnType<typeof vi.fn>;
+let nextFrameId: number;
+const realPlatform = process.platform;
+
+function setPlatform(platform: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+}
+
+function connect(origin: string): Connection {
+  const registered = registry.registerService(origin, {
+    makeSession: () => ({ origin }) as never,
+    makeCustody: () => ({}) as never,
+    isValidatedSelfHostedApiBase: () => true,
+  });
+  if (!registered.ok) throw new Error(registered.reason);
+  const frameTreeNodeId = nextFrameId++;
+  const opener = { mainFrame: { frameTreeNodeId } };
+  const opened = registry.openConnection(registered.service.serviceId, opener as never, null);
+  if (!opened.ok) throw new Error(opened.reason);
+  return { record: opened.record, service: registered.service, opener };
+}
+
+const connectA = (): Connection => connect('https://api.concordvoice.chat');
+const connectB = (): Connection => connect('https://b.example.test');
+const connectC = (): Connection => connect('https://c.example.test');
+
+function admit(c: Connection, name: string) {
+  return popouts.admitCallPopout(c.opener, c.record, c.service, name);
+}
+
+function makeGuest(c: Connection): any {
+  const guest: any = new h.Emitter();
+  guest.opener = { frameTreeNodeId: c.opener.mainFrame.frameTreeNodeId };
+  guest.session = c.service.session;
+  guest.closeDevTools = vi.fn();
+  return guest;
+}
+
+/**
+ * Build the admitted window with `front` in the foreground, as the window is built during the
+ * open. The previous foreground is put back afterwards, so a test chooses who is in front later.
+ */
+function createFrom(
+  front: Connection | null,
+  response: ReturnType<typeof admit>,
+  options: Record<string, unknown>
+): unknown {
+  if (!response || response.action !== 'allow' || !response.createWindow) {
+    throw new Error('expected the open to be admitted');
+  }
+  const before = registry.foreground();
+  registry.setForeground(front?.record.connectionId ?? null);
+  try {
+    return response.createWindow(options as BrowserWindowConstructorOptions);
+  } finally {
+    registry.setForeground(before?.connectionId ?? null);
+  }
+}
+
+/** Admit and create one pop-out; returns its window. */
+function open(c: Connection, id = 'call'): FakeWindow {
+  createFrom(c, admit(c, `concord-pip:${id}`), { webContents: makeGuest(c) });
+  return h.state.windows.at(-1) as FakeWindow;
+}
+
+const position = (w: FakeWindow) => ({ x: w.options.x, y: w.options.y });
+
+beforeEach(async () => {
+  vi.useFakeTimers({
+    toFake: ['performance', 'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate'],
+  });
+  vi.resetModules();
+  Object.assign(h.state, {
+    packaged: true,
+    windows: [],
+    calls: [],
+    primaryArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    shellArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    matched: [],
+  });
+  h.state.shell = {
+    getBounds: vi.fn(() => ({ x: 10, y: 10, width: 1280, height: 720 })),
+    isMinimized: vi.fn(() => false),
+    restore: vi.fn(() => h.state.calls.push('restore')),
+    show: vi.fn(() => h.state.calls.push('shell.show')),
+    focus: vi.fn(() => h.state.calls.push('shell.focus')),
+  };
+  h.state.activate = vi.fn(() => {
+    h.state.calls.push('activate');
+    return true;
+  });
+  developerMode = false;
+  nextFrameId = 1;
+  protectAtCreation = vi.fn(() => h.state.calls.push('protect'));
+  setPlatform('linux');
+  registry = await import('@/main/connectionRegistry');
+  popouts = await import('@/main/callPopoutWindows');
+  popouts.initCallPopouts({
+    protectAtCreation: protectAtCreation as never,
+    readDeveloperModePref: () => developerMode,
+  });
+});
+
+afterEach(() => {
+  setPlatform(realPlatform);
+  vi.useRealTimers();
+});
+
+describe('admission', () => {
+  it('refuses every open before initCallPopouts', async () => {
+    const a = connectA();
+    expect(admit(a, 'concord-pip:call')).toMatchObject({ action: 'allow' });
+    popouts._resetCallPopoutsForTesting();
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+
+    vi.resetModules();
+    registry = await import('@/main/connectionRegistry');
+    popouts = await import('@/main/callPopoutWindows');
+    expect(admit(connectA(), 'concord-pip:call')).toBeNull();
+  });
+
+  it.each([
+    'concord-pip:call',
+    'concord-pip:screen-user-a',
+    'concord-pip:screen-x',
+    `concord-pip:screen-${'x'.repeat(121)}`,
+  ])('admits the window name %s', (name) => {
+    expect(admit(connectA(), name)).toMatchObject({ action: 'allow' });
+  });
+
+  it.each([
+    '',
+    'call',
+    'other-pip:call',
+    // Wrong prefixes of the same length as the right one, so the rest is a valid id.
+    'another-pip:call',
+    'another-pip:screen-user-a',
+    'concord-pip:myscreen-a',
+    'concord-pip:',
+    'concord-pip:screen-',
+    'concord-pip:screen',
+    'concord-pip:other',
+    'concord-pip:calls',
+    'concord-pip:screen-user:a',
+    'concord-pip:screen-user a',
+    `concord-pip:screen-${'x'.repeat(122)}`,
+  ])('refuses the window name "%s"', (name) => {
+    const a = connectA();
+    expect(admit(a, 'concord-pip:call')).not.toBeNull();
+    expect(admit(a, name)).toBeNull();
+  });
+});
+
+describe('caps', () => {
+  const fill = (c: Connection, count: number): FakeWindow[] =>
+    Array.from({ length: count }, (_, i) => open(c, `screen-${i}`));
+
+  it('allows 6 live pop-outs per connection and refuses the 7th', () => {
+    const a = connectA();
+    fill(a, 6);
+    expect(popouts.callPopoutWindows()).toHaveLength(6);
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+  });
+
+  it('does not count a reopen under a live key', () => {
+    const a = connectA();
+    fill(a, 6);
+    expect(admit(a, 'concord-pip:screen-0')).not.toBeNull();
+  });
+
+  it('frees a place when a pop-out closes', () => {
+    const a = connectA();
+    const [first] = fill(a, 6);
+    first.destroy();
+    expect(admit(a, 'concord-pip:call')).not.toBeNull();
+  });
+
+  it('allows 12 per process across connections and refuses the 13th', () => {
+    const [a, b, c] = [connectA(), connectB(), connectC()];
+    fill(a, 6);
+    fill(b, 5);
+    // Control: one connection with room of its own still gets the 12th.
+    open(b, 'call');
+    expect(popouts.callPopoutWindows()).toHaveLength(12);
+    expect(admit(c, 'concord-pip:call')).toBeNull();
+    // A live key is still replaceable at the ceiling.
+    expect(admit(b, 'concord-pip:call')).not.toBeNull();
+  });
+
+  it('spends no open-rate token on a refusal by the cap', () => {
+    const a = connectA();
+    const [first] = fill(a, 6);
+    for (let i = 0; i < 5; i++) expect(admit(a, 'concord-pip:call')).toBeNull();
+    first.destroy();
+    // Two of the eight tokens are left.
+    expect(admit(a, 'concord-pip:call')).not.toBeNull();
+    expect(admit(a, 'concord-pip:call')).not.toBeNull();
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+  });
+});
+
+describe('open rate', () => {
+  const exhaust = (c: Connection): void => {
+    for (let i = 0; i < 8; i++) expect(admit(c, 'concord-pip:call')).not.toBeNull();
+  };
+
+  it('refuses the 9th open in 3 seconds and allows it after the window passes', () => {
+    const [a, b] = [connectA(), connectB()];
+    exhaust(a);
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+    expect(admit(b, 'concord-pip:call')).not.toBeNull();
+    vi.advanceTimersByTime(2_999);
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(admit(a, 'concord-pip:call')).not.toBeNull();
+  });
+
+  it.each([
+    ['disposed', true],
+    ['document', false],
+    ['credential-start', false],
+  ] as const)('after a %s advance, a spent budget is released: %s', (reason, released) => {
+    const a = connectA();
+    exhaust(a);
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+    registry.advanceGeneration(a.record.connectionId, reason);
+    expect(admit(a, 'concord-pip:call') !== null).toBe(released);
+  });
+});
+
+describe('window creation', () => {
+  it.each([
+    ['call', 'call', 'Concord Voice call', 400, 300, 240, 180],
+    ['screen', 'screen-user-a', 'Concord Voice screen share', 480, 294, 240, 160],
+  ])(
+    "builds the %s window from main's own options only",
+    (_kind, id, title, width, height, minWidth, minHeight) => {
+      const a = connectA();
+      const guest = makeGuest(a);
+      const webPreferences = { sandbox: true };
+      const pinned = {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: false,
+      };
+      const returned = createFrom(a, admit(a, `concord-pip:${id}`), {
+        webContents: guest,
+        webPreferences,
+        alwaysOnTop: false,
+        fullscreen: true,
+        frame: true,
+        show: true,
+        width: 5000,
+        height: 5000,
+        x: -4000,
+        y: -4000,
+        title: 'hostile title',
+        skipTaskbar: false,
+        minimizable: true,
+        parent: {},
+      });
+
+      expect(returned).toBe(guest);
+      const [window] = h.state.windows as FakeWindow[];
+      expect(window.options.webContents).toBe(guest);
+      expect(window.options).toStrictEqual({
+        webContents: guest,
+        webPreferences: pinned,
+        x: 1920 - width - 16,
+        y: 1040 - height - 16,
+        width,
+        height,
+        minWidth,
+        minHeight,
+        title,
+        frame: false,
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: true,
+        fullscreenable: false,
+        maximizable: false,
+        minimizable: false,
+        backgroundColor: '#000',
+        show: false,
+      });
+    }
+  );
+
+  it.each([
+    [
+      'hostile values',
+      {
+        webPreferences: {
+          sandbox: false,
+          contextIsolation: false,
+          nodeIntegration: true,
+          webviewTag: true,
+          zoomFactor: 2,
+        },
+      },
+      { zoomFactor: 2 },
+    ],
+    ['no webPreferences at all', {}, {}],
+  ])('pins the security preferences over a guest with %s', (_case, guestOptions, kept) => {
+    const a = connectA();
+    createFrom(a, admit(a, 'concord-pip:call'), { webContents: makeGuest(a), ...guestOptions });
+    const window = h.state.windows[0] as FakeWindow;
+    expect(window.options.webPreferences).toStrictEqual({
+      ...kept,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+    });
+  });
+
+  it('protects the window before showing it, and records it', () => {
+    const window = open(connectA());
+    expect(protectAtCreation).toHaveBeenCalledWith(window);
+    expect(h.state.calls).toEqual(['protect', 'show']);
+    expect(popouts.callPopoutWindows()).toEqual([window]);
+  });
+
+  it('never binds the pop-out as a sender', () => {
+    const window = open(connectA());
+    expect(registry.bindingFor(window.webContents)).toBeUndefined();
+    expect(registry.boundRecordFor(window.webContents)).toBeUndefined();
+  });
+
+  it.each([
+    ['its opener is null', (guest: any) => (guest.opener = null)],
+    ['its opener is another frame', (guest: any) => (guest.opener = { frameTreeNodeId: 999 })],
+    ['its session is not the service session', (guest: any) => (guest.session = {})],
+    [
+      'reading its opener throws',
+      (guest: any) =>
+        Object.defineProperty(guest, 'opener', {
+          get: () => {
+            throw new Error('Render frame was disposed');
+          },
+        }),
+    ],
+  ])('refuses a child when %s, leaving the live pop-out alone', (_case, spoil) => {
+    const a = connectA();
+    const live = open(a);
+    const guest = makeGuest(a);
+    spoil(guest);
+
+    const returned = createFrom(a, admit(a, 'concord-pip:call'), { webContents: guest });
+
+    const refused = h.state.windows.at(-1) as FakeWindow;
+    expect(returned).toBe(guest);
+    expect(refused).not.toBe(live);
+    expect(refused.show).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([live]);
+    // Electron needs the guest back first.
+    expect(refused.destroy).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(refused.destroy).toHaveBeenCalledTimes(1);
+    expect(live.destroy).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([live]);
+  });
+
+  it.each([
+    ['another connection is in front', (other: Connection) => other],
+    ['no connection is in front', () => null],
+  ])(
+    'refuses a child when %s as the window is built, leaving the live pop-out alone',
+    (_case, pickFront) => {
+      const [a, b] = [connectA(), connectB()];
+      const live = open(a);
+      registry.setForeground(a.record.connectionId);
+      const response = admit(a, 'concord-pip:call');
+      const guest = makeGuest(a);
+
+      const returned = createFrom(pickFront(b), response, { webContents: guest });
+
+      const refused = h.state.windows.at(-1) as FakeWindow;
+      expect(returned).toBe(guest);
+      expect(refused).not.toBe(live);
+      expect(refused.show).not.toHaveBeenCalled();
+      expect(popouts.callPopoutWindows()).toEqual([live]);
+      expect(refused.destroy).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(refused.destroy).toHaveBeenCalledTimes(1);
+      expect(live.destroy).not.toHaveBeenCalled();
+      expect(popouts.callPopoutWindows()).toEqual([live]);
+    }
+  );
+
+  it('does not destroy a refused child twice', () => {
+    const a = connectA();
+    const guest = makeGuest(a);
+    guest.opener = null;
+    createFrom(a, admit(a, 'concord-pip:call'), { webContents: guest });
+    const refused = h.state.windows[0] as FakeWindow;
+    refused.destroy();
+    vi.runAllTimers();
+    expect(refused.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the page from moving, sizing or renaming its window', () => {
+    const window = open(connectA());
+    const boundsEvent = { preventDefault: vi.fn() };
+    const titleEvent = { preventDefault: vi.fn() };
+    window.webContents.emit('content-bounds-updated', boundsEvent, {});
+    window.emit('page-title-updated', titleEvent, 'hostile title');
+    expect(boundsEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(titleEvent.preventDefault).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a close the page holds', () => {
+  // The fake's close() does nothing and emitting 'close' leaves the window live: a held close.
+  it('destroys the window 1000 ms after close, and not before', () => {
+    const window = open(connectA());
+
+    window.emit('close', { preventDefault: vi.fn() });
+
+    expect(window.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(999);
+    expect(window.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(window.destroy).toHaveBeenCalledTimes(1);
+    expect(popouts.callPopoutWindows()).toEqual([]);
+  });
+
+  it('does not destroy a window again that went before the grace ran out', () => {
+    const window = open(connectA());
+    window.emit('close', { preventDefault: vi.fn() });
+    window.destroy();
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(window.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('never destroys a pop-out that was not asked to close', () => {
+    const a = connectA();
+    const closing = open(a, 'call');
+    const staying = open(a, 'screen-user-a');
+    closing.emit('close', { preventDefault: vi.fn() });
+
+    vi.advanceTimersByTime(60_000);
+
+    expect(closing.destroy).toHaveBeenCalledTimes(1);
+    expect(staying.destroy).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([staying]);
+  });
+});
+
+describe('DevTools and menu', () => {
+  it.each([
+    ['packaged, developer mode off', true, false, 1],
+    ['packaged, developer mode on', true, true, 0],
+    ['unpackaged', false, false, 0],
+  ])('%s', (_case, packaged, devMode, closes) => {
+    h.state.packaged = packaged;
+    developerMode = devMode;
+    const window = open(connectA());
+    window.webContents.emit('devtools-opened');
+    expect(window.webContents.closeDevTools).toHaveBeenCalledTimes(closes);
+  });
+
+  const press = (window: FakeWindow, input: Record<string, unknown>) => {
+    const event = { preventDefault: vi.fn() };
+    window.webContents.emit('before-input-event', event, input);
+    return event;
+  };
+
+  it.each(['win32', 'linux'] as const)('packaged %s removes the menu and keeps Ctrl+W', (os) => {
+    setPlatform(os);
+    const window = open(connectA());
+    expect(window.removeMenu).toHaveBeenCalledTimes(1);
+
+    for (const key of ['w', 'W']) {
+      window.close.mockClear();
+      const event = press(window, { type: 'keyDown', control: true, key });
+      expect(window.close).toHaveBeenCalledTimes(1);
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    ['keyUp', { type: 'keyUp', control: true, key: 'w' }],
+    ['no Control', { type: 'keyDown', control: false, key: 'w' }],
+    ['another key', { type: 'keyDown', control: true, key: 'r' }],
+  ])('leaves the window open on %s', (_case, input) => {
+    const window = open(connectA());
+    const event = press(window, input);
+    expect(window.close).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['packaged darwin', 'darwin', true],
+    ['unpackaged win32', 'win32', false],
+    ['unpackaged linux', 'linux', false],
+    ['unpackaged darwin', 'darwin', false],
+  ] as const)('%s keeps the menu and adds no key handler', (_case, os, packaged) => {
+    setPlatform(os);
+    h.state.packaged = packaged;
+    const window = open(connectA());
+    expect(window.removeMenu).not.toHaveBeenCalled();
+    expect(window.webContents.handlers.has('before-input-event')).toBe(false);
+  });
+});
+
+describe('bounds', () => {
+  const AREA: Rectangle = { x: 100, y: 50, width: 1600, height: 900 };
+
+  beforeEach(() => {
+    h.state.shellArea = { ...AREA };
+    h.state.primaryArea = { x: 0, y: 0, width: 1000, height: 800 };
+  });
+
+  const moveTo = (window: FakeWindow, bounds: Rectangle, event: 'move' | 'resize' = 'move') => {
+    window.bounds = { ...bounds };
+    window.emit(event);
+  };
+
+  it("opens at the bottom right of the shell's display with a 16 px margin", () => {
+    const window = open(connectA());
+    expect(h.state.matched).toEqual([{ x: 10, y: 10, width: 1280, height: 720 }]);
+    expect(position(window)).toEqual({ x: 1284, y: 634 });
+  });
+
+  it('uses the primary display when there is no shell window', () => {
+    h.state.shell = null;
+    const window = open(connectA());
+    expect(h.state.matched).toEqual([]);
+    expect(position(window)).toEqual({ x: 1000 - 400 - 16, y: 800 - 300 - 16 });
+  });
+
+  it.each(['move', 'resize'] as const)('reuses the bounds remembered on %s', (event) => {
+    const a = connectA();
+    const first = open(a);
+    const bounds = { x: 300, y: 200, width: 500, height: 350 };
+    moveTo(first, bounds, event);
+    first.destroy();
+
+    const second = open(a);
+    expect(second.options).toMatchObject(bounds);
+    expect(h.state.matched.at(-1)).toEqual(bounds);
+  });
+
+  it.each([
+    [
+      'larger than the area and off it',
+      { x: 5000, y: -900, width: 3000, height: 2000 },
+      { x: 100, y: 50, width: 1600, height: 900 },
+    ],
+    [
+      'over the bottom right edge',
+      { x: 1650, y: 900, width: 500, height: 300 },
+      { x: 1200, y: 650, width: 500, height: 300 },
+    ],
+    [
+      'over the top left edge',
+      { x: -50, y: -50, width: 500, height: 300 },
+      { x: 100, y: 50, width: 500, height: 300 },
+    ],
+  ])('clamps remembered bounds that are %s', (_case, remembered, expected) => {
+    const a = connectA();
+    const first = open(a);
+    moveTo(first, remembered);
+    first.destroy();
+    expect(open(a).options).toMatchObject(expected);
+  });
+
+  it('remembers call and screen bounds separately', () => {
+    const a = connectA();
+    const call = open(a, 'call');
+    moveTo(call, { x: 300, y: 200, width: 500, height: 350 });
+    call.destroy();
+
+    const screenShare = open(a, 'screen-user-a');
+    expect(screenShare.options).toMatchObject({ x: 1204, y: 640, width: 480, height: 294 });
+    moveTo(screenShare, { x: 700, y: 400, width: 600, height: 400 });
+    screenShare.destroy();
+
+    expect(open(a, 'call').options).toMatchObject({ x: 300, y: 200, width: 500, height: 350 });
+    expect(open(a, 'screen-user-a').options).toMatchObject({ x: 700, y: 400, width: 600 });
+  });
+
+  it('never opens exactly over a live pop-out, stepping in from the bottom right', () => {
+    const [a, b] = [connectA(), connectB()];
+    const windows = [open(a, 'screen-user-a'), open(a, 'screen-user-b'), open(b, 'screen-user-a')];
+    expect(windows.map(position)).toEqual([
+      { x: 1204, y: 640 },
+      { x: 1180, y: 616 },
+      { x: 1156, y: 592 },
+    ]);
+  });
+
+  it('steps down and right from a remembered top left position', () => {
+    const a = connectA();
+    const first = open(a, 'screen-user-a');
+    moveTo(first, { x: 100, y: 50, width: 480, height: 294 });
+    expect(position(open(a, 'screen-user-b'))).toEqual({ x: 124, y: 74 });
+  });
+
+  it('lets a replacement take the place of the window it replaces', () => {
+    const a = connectA();
+    const first = open(a);
+    expect(position(open(a))).toEqual(position(first));
+  });
+
+  it('returns when every step is clamped back onto a live pop-out', { timeout: 2_000 }, () => {
+    const a = connectA();
+    const first = open(a, 'screen-user-a');
+    moveTo(first, AREA);
+
+    // A test timeout cannot stop a synchronous loop, so an endless one is made to throw.
+    const min = Math.min;
+    let calls = 0;
+    const guard = vi.spyOn(Math, 'min').mockImplementation((...values) => {
+      if (++calls > 100) throw new Error('placeBounds did not stop stepping');
+      return min(...values);
+    });
+    try {
+      expect(open(a, 'screen-user-b').options).toMatchObject(AREA);
+    } finally {
+      guard.mockRestore();
+    }
+  });
+
+  it('ignores a destroyed window that has not reported closed yet', () => {
+    const a = connectA();
+    const first = open(a, 'screen-user-a');
+    first.deferClosed = true;
+    first.destroy();
+    expect(position(open(a, 'screen-user-b'))).toEqual(position(first));
+  });
+});
+
+describe('replacement', () => {
+  it('destroys the live window and records the new one', () => {
+    const a = connectA();
+    const first = open(a);
+    const second = open(a);
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(first.close).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([second]);
+  });
+
+  it("keeps the new entry when the old window's 'closed' arrives late", () => {
+    const a = connectA();
+    const first = open(a);
+    first.deferClosed = true;
+    const second = open(a);
+    first.emit('closed');
+    expect(popouts.callPopoutWindows()).toEqual([second]);
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(true);
+    expect(second.setAlwaysOnTop).toHaveBeenCalledWith(true);
+  });
+});
+
+describe('teardown', () => {
+  const setUp = () => {
+    const [a, b] = [connectA(), connectB()];
+    const own = [open(a, 'call'), open(a, 'screen-user-a')];
+    const other = open(b, 'call');
+    return { a, own, other };
+  };
+
+  it.each(['document', 'renderer-gone', 'disposed'] as const)(
+    "destroys that connection's pop-outs on a %s advance",
+    (reason) => {
+      const { a, own, other } = setUp();
+      registry.advanceGeneration(a.record.connectionId, reason);
+      for (const window of own) {
+        expect(window.destroy).toHaveBeenCalledTimes(1);
+        expect(window.close).not.toHaveBeenCalled();
+      }
+      expect(other.destroy).not.toHaveBeenCalled();
+      expect(popouts.callPopoutWindows()).toEqual([other]);
+    }
+  );
+
+  it.each(['credential-start', 'credential-end'] as const)(
+    'keeps the pop-outs on a %s advance',
+    (reason) => {
+      const { a, own, other } = setUp();
+      registry.advanceGeneration(a.record.connectionId, reason);
+      for (const window of [...own, other]) expect(window.destroy).not.toHaveBeenCalled();
+      expect(popouts.callPopoutWindows()).toEqual([...own, other]);
+    }
+  );
+
+  it('destroys every pop-out with destroy() for quit, skipping one already destroyed', () => {
+    const { own, other } = setUp();
+    own[0].deferClosed = true;
+    own[0].destroy();
+    popouts.destroyAllCallPopouts();
+    for (const window of [...own, other]) {
+      expect(window.destroy).toHaveBeenCalledTimes(1);
+      expect(window.close).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('setCallPopoutAlwaysOnTop', () => {
+  it.each([true, false])("applies flag %s to the sender's own pop-out", (flag) => {
+    const a = connectA();
+    const window = open(a);
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag })).toBe(true);
+    expect(window.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(flag);
+  });
+
+  it.each([
+    ['an extra key', { id: 'call', flag: true, extra: 1 }],
+    ['a missing flag', { id: 'call' }],
+    ['a missing id', { flag: true }],
+    ['a different second key', { id: 'call', other: true }],
+    ['an array', Object.assign(['call', true], { id: 'call', flag: true })],
+    ['an empty array with the named keys', Object.assign([], { id: 'call', flag: true })],
+    ['undefined', undefined],
+    ['an inherited flag', Object.assign(Object.create({ flag: true }), { id: 'call', other: 1 })],
+    ['an array id', { id: ['call'], flag: true }],
+    ['null', null],
+    ['a string', 'call'],
+    ['a non-boolean flag', { id: 'call', flag: 'true' }],
+    ['an invalid id', { id: 'a:b', flag: true }],
+    ['a non-string id', { id: 7, flag: true }],
+    ['an id the sender does not hold', { id: 'screen-user-a', flag: true }],
+  ])('refuses %s', (_case, payload) => {
+    const a = connectA();
+    const window = open(a);
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(true);
+    window.setAlwaysOnTop.mockClear();
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, payload)).toBe(false);
+    expect(window.setAlwaysOnTop).not.toHaveBeenCalled();
+  });
+
+  it("refuses another connection's pop-out with the same id", () => {
+    const [a, b] = [connectA(), connectB()];
+    const window = open(a);
+    const payload = { id: 'call', flag: false };
+    expect(popouts.setCallPopoutAlwaysOnTop(b.record, payload)).toBe(false);
+    expect(window.setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, payload)).toBe(true);
+  });
+
+  it('refuses a destroyed window', () => {
+    const a = connectA();
+    const window = open(a);
+    window.deferClosed = true;
+    window.destroy();
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(false);
+    expect(window.setAlwaysOnTop).not.toHaveBeenCalled();
+  });
+});
+
+describe('returnToCall', () => {
+  const CALL = { id: 'call' };
+
+  const input = (window: FakeWindow, type: string): void => {
+    window.webContents.emit('input-event', {}, { type });
+  };
+
+  const expectShellUntouched = (): void => {
+    expect(h.state.shell.show).not.toHaveBeenCalled();
+    expect(h.state.shell.focus).not.toHaveBeenCalled();
+    expect(h.state.shell.restore).not.toHaveBeenCalled();
+  };
+
+  /** A holds a call pop-out; `front` decides which connection is in the foreground. */
+  const setUp = (front: 'sender' | 'other') => {
+    const [a, b] = [connectA(), connectB()];
+    registry.setForeground((front === 'sender' ? a : b).record.connectionId);
+    const window = open(a);
+    h.state.calls.length = 0;
+    return { a, b, window };
+  };
+
+  it('shows and focuses the shell for the foreground connection', () => {
+    const { a } = setUp('sender');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.calls).toEqual(['shell.show', 'shell.focus']);
+    expect(h.state.activate).not.toHaveBeenCalled();
+  });
+
+  it('restores a minimized shell first', () => {
+    const { a } = setUp('sender');
+    h.state.shell.isMinimized.mockReturnValue(true);
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.calls).toEqual(['restore', 'shell.show', 'shell.focus']);
+  });
+
+  it.each([
+    ['a screen id', { id: 'screen-x' }],
+    ['an extra key', { id: 'call', extra: true }],
+    ['a missing id', {}],
+    ['another key', { name: 'call' }],
+    ['null', null],
+    ['an array', Object.assign(['call'], { id: 'call' })],
+    ['an empty array with the named key', Object.assign([], { id: 'call' })],
+    ['undefined', undefined],
+    ['an inherited id', Object.assign(Object.create({ id: 'call' }), { other: 1 })],
+    ['a bare string', 'call'],
+  ])('refuses %s', (_case, payload) => {
+    const { a } = setUp('sender');
+    open(a, 'screen-x');
+    h.state.calls.length = 0;
+    expect(popouts.returnToCall(a.record, payload)).toBe(false);
+    expectShellUntouched();
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+  });
+
+  it('is false with no call pop-out', () => {
+    const { a, window } = setUp('sender');
+    open(a, 'screen-user-a');
+    window.destroy();
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expectShellUntouched();
+  });
+
+  it('is false for a destroyed call pop-out', () => {
+    const { a, window } = setUp('sender');
+    window.deferClosed = true;
+    window.destroy();
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expectShellUntouched();
+  });
+
+  it('is false with no shell window', () => {
+    const { a } = setUp('sender');
+    h.state.shell = null;
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+  });
+
+  it('refuses a background connection with no input', () => {
+    const { a } = setUp('other');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).not.toHaveBeenCalled();
+    expectShellUntouched();
+  });
+
+  it.each(['mouseUp', 'keyDown', 'rawKeyDown', 'keyUp', 'touchEnd', 'gestureTap', 'pointerUp'])(
+    'activates a background connection, then shows the shell, after %s',
+    (type) => {
+      const { a, window } = setUp('other');
+      input(window, type);
+      expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+      expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
+      expect(h.state.calls).toEqual(['activate', 'shell.show', 'shell.focus']);
+    }
+  );
+
+  it.each(['mouseMove', 'mouseDown', 'mouseWheel', 'mouseEnter', 'pointerDown', 'touchStart'])(
+    'does not count %s as use',
+    (type) => {
+      const { a, window } = setUp('other');
+      input(window, type);
+      expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+      expect(h.state.activate).not.toHaveBeenCalled();
+      expectShellUntouched();
+    }
+  );
+
+  it.each([
+    [1_000, true],
+    [1_001, false],
+  ])('input %i ms old is accepted: %s', (age, accepted) => {
+    const { a, window } = setUp('other');
+    input(window, 'mouseUp');
+    vi.advanceTimersByTime(age);
+    expect(popouts.returnToCall(a.record, CALL)).toBe(accepted);
+    expect(h.state.activate).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
+  it('leaves the shell alone when the connection cannot be activated', () => {
+    const { a, window } = setUp('other');
+    h.state.activate.mockReturnValue(false);
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
+    expectShellUntouched();
+  });
+
+  /** Activation that really brings the sender to the front. */
+  const activateFor = (c: Connection): void => {
+    h.state.activate.mockImplementation(() => {
+      registry.setForeground(c.record.connectionId);
+      return true;
+    });
+  };
+
+  it('allows one switch per input, and another after fresh input', () => {
+    const { a, b, window } = setUp('other');
+    activateFor(a);
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+
+    registry.setForeground(b.record.connectionId);
+    vi.advanceTimersByTime(500);
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).toHaveBeenCalledTimes(1);
+
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.activate).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the input up even when the activation fails', () => {
+    const { a, window } = setUp('other');
+    h.state.activate.mockReturnValueOnce(false);
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+
+    // The next activation would succeed, but there is no new input.
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).toHaveBeenCalledTimes(1);
+    expectShellUntouched();
+  });
+
+  it('spends no input on a return from the foreground connection', () => {
+    const { a, b, window } = setUp('sender');
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.activate).not.toHaveBeenCalled();
+
+    registry.setForeground(b.record.connectionId);
+    vi.advanceTimersByTime(1_000);
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
+  });
+
+  it("does not count input on the sender's screen pop-out", () => {
+    const { a, window } = setUp('other');
+    const screenShare = open(a, 'screen-user-a');
+    h.state.calls.length = 0;
+    input(screenShare, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).not.toHaveBeenCalled();
+    expectShellUntouched();
+    input(window, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+  });
+
+  it("does not count input on another connection's call pop-out", () => {
+    const [a, b, c] = [connectA(), connectB(), connectC()];
+    registry.setForeground(c.record.connectionId);
+    const own = open(a);
+    const other = open(b);
+    input(other, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
+    expect(h.state.activate).not.toHaveBeenCalled();
+    input(own, 'mouseUp');
+    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
+  });
+});

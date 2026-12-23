@@ -172,6 +172,23 @@ describe('connection:whoAmI', () => {
     expect(whoAmI(ev(fakeWc(77)))).toBeNull();
   });
 
+  it('answers a bound background primary, and not an unbound child at the same URL', () => {
+    const saas = conn(SAAS_ORIGIN, 1);
+    const a = conn(A, 2);
+    setForeground(saas.record.connectionId);
+    expect(whoAmI(ev(a.wc))).toMatchObject({ connectionId: a.record.connectionId });
+    // The call pop-out's webContents: same document URL, no binding.
+    expect(whoAmI(ev(fakeWc(78)))).toBeNull();
+  });
+
+  it('returns null for a bound webContents that is not the connection primary', () => {
+    const saas = conn(SAAS_ORIGIN, 1);
+    const stray = fakeWc(79);
+    bindSender(stray, saas.record.connectionId, 'primary');
+    expect(whoAmI(ev(saas.wc))).not.toBeNull();
+    expect(whoAmI(ev(stray))).toBeNull();
+  });
+
   it('returns null for a null senderFrame', () => {
     const saas = conn(SAAS_ORIGIN, 1);
     expect(whoAmI(ev(saas.wc, null))).toBeNull();

@@ -62,8 +62,7 @@ import { currentRemoteSpaOrigin, registerIpc } from './registry';
  *   - `requireOwner` admits only a PRIMARY binding to the owner's connection whose
  *     current main frame sent the event (`senderMainFrame`: no parent, not detached,
  *     the webContents' own `frameTreeNodeId`), and only while the owner's captured
- *     generation is still the record's. A PiP shares the origin and is refused, as
- *     #3394 PR 1 refused it; a document change, renderer loss, credential change or
+ *     generation is still the record's; a document change, renderer loss, credential change or
  *     dispose advances the generation and revokes the binding;
  *   - `requireConnectionSender` re-runs the registry's whole admission (binding,
  *     membership, the frame URL permitted for the connection's kind), so the re-check
@@ -486,7 +485,7 @@ export async function handleAudiocapStart(
 export function handleAudiocapStop(_sender: ConnectionSender, event: IpcMainInvokeEvent): void {
   // FENCE 1, first statement, and the SAME helper as the start handler. This reaches a
   // process kill, so only the connection the share belongs to -- its current primary main
-  // frame -- may end it; another connection, a PiP or a subframe may not. With no owner
+  // frame -- may end it; another connection or a subframe may not. With no owner
   // there is no renderer's share to end, and the windowless probe is no renderer's.
   const owner = shareOwner;
   if (owner === null || !isOwnerPrimaryFrame(event, owner)) return;

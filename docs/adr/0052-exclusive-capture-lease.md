@@ -115,8 +115,9 @@ user to move capture there. There is no simultaneous publication and no cloned c
     stops the owner's share gracefully (`stopAudiocapHost`) on every advance; a kill here would
     race it (RC-4).
 - **Arbiter policy.** `desktop/src/main/capturePolicy.ts` replaces #86's default for `media` and
-  `display-capture`. Request handler: unbound, PiP, subframe or stale → deny; `isHolder(ref)` →
-  allow; legacy gate (`!leaseAware ∧ free ∧ foreground primary` → implicit acquire with
+  `display-capture`. Request handler: unbound, subframe or stale → deny (a call pop-out is an
+  unbound `webContents`, so its request is denied as unbound;
+  [ADR-0053](0053-call-popout-child-window.md)); `isHolder(ref)` → allow; legacy gate (`!leaseAware ∧ free ∧ foreground primary` → implicit acquire with
   `claims: {'voice-join'}`, `legacy: true`) → allow; otherwise deny (`NotAllowedError`). Check
   handler: `CAPTURE_CHECK_POLICY = 'bound-primary-main-frame'` (T0 row 1 passed), and
   `webContents === null` now answers false. `setDisplayMediaRequestHandler` stays uninstalled.

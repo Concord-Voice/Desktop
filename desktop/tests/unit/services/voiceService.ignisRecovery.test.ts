@@ -1167,14 +1167,14 @@ describe('IGNIS decoder recovery (#1540)', () => {
   // `source === 'screen' ? 2 : maxCameraSpatialLayerForParticipant(...)`, so the
   // SFU hands screen consumers the full range no matter what the viewer's camera
   // entitlement is. Applying the camera cap to a screen demand therefore asks for
-  // LESS than the server was offering — the free viewer's full-stage and PiP
-  // screen shares pinned one layer below what was on the wire. That regression
-  // was introduced by the fix above and caught by Codex on #3279.
+  // LESS than the server was offering — the free viewer's full-stage screen
+  // share pinned one layer below what was on the wire. That regression was
+  // introduced by the fix above and caught by Codex on #3279.
   //
   // The camera assertion at the end is not decoration: with the store failing
   // open this whole case passes for the wrong reason, since the cap would be 2
   // everywhere. It is what proves the store is genuinely hydrated-free.
-  it('keeps the camera cap off screen demand, on both the full-stage and PiP paths', () => {
+  it('keeps the camera cap off full-stage screen demand', () => {
     useSubscriptionStore.setState({
       entitlement: { ...FREE_ENTITLEMENT },
       hydrated: true,
@@ -1196,14 +1196,6 @@ describe('IGNIS decoder recovery (#1540)', () => {
       spatialLayer: 2,
       pressureStepDown: false,
     });
-
-    // PiP screen — the explicit-consumer path, which never sees a userId at all.
-    svc.emitPreferredLayersForConsumer('pip-consumer', largeTile);
-    const emits = mockSocket.emit.mock.calls.filter(
-      ([event]: [string]) => event === 'set-preferred-layers'
-    );
-    expect(emits).toHaveLength(1);
-    expect(emits[0][1]).toMatchObject({ consumerId: 'pip-consumer', spatialLayer: 2 });
 
     // Same store, same tile geometry, CAMERA source: still capped at 1.
     registerCameraPressureContext(svc, 'scr-user', 'scr-cam', {

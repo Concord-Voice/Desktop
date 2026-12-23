@@ -217,7 +217,7 @@
   right: 12px;
 }
 
-/* ─── PiP Button (focus mode, top-right) ──────────────────────── */
+/* ─── Pop-out button (focus mode, top-right) ──────────────────── */
 
 .voice-stage__pip-btn {
   position: absolute;

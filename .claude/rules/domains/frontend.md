@@ -518,6 +518,7 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **Frameless chrome over a child view.** The renderer now lives in a `WebContentsView` under a `BaseWindow`, so title-bar behavior depends on how the OS chrome composes with a child view: macOS `hiddenInset` traffic lights, `-webkit-app-region: drag` inside the child, `titleBarOverlay` hit-testing (Windows/X11), framed chrome on Wayland | The window options are accepted on every platform and nothing throws; whether a click reaches the overlay or the page is decided by the compositor | macOS arm64: traffic lights draw above the child view (verified, spike). Drag region inside a child view: NOT VERIFIED (needs a real OS drag). `titleBarOverlay` hit-testing on Windows/X11 and Wayland chrome: NOT MEASURED — no Windows/Linux host. Check each by hand on those platforms before a release |
 | **GPU `active` flag versus the encoding GPU.** Settings › Codec & Hardware marks the adapter whose `gpuDevice[].active` is `true` as "In use" (`src/main/gpuInfo.ts`). That is the adapter Chromium's GPU process uses, not proof of which GPU encodes video, so the list has no picker and its footnote says the operating system chooses | `active` is a boolean on every entry and always type-checks. Electron's `app.getGPUInfo` docs promise only an object "containing all the GPU Information as in chromium's GPUInfo object", with no stated meaning for `active` across platforms. VideoToolbox (macOS) and Media Foundation (Windows) pick the hardware encoder themselves, and a Linux report can mark no adapter | Measured 2026-11-28 on Electron 45.4.1 / macOS arm64, single GPU: one entry, `active: true`, shown as Apple M5 Pro In use. Dual-GPU macOS, Windows hybrid and Linux: NOT MEASURED. With hardware acceleration off the read rejects ("The promise is rejected if the GPU is completely disabled"), and Settings shows the hardware-acceleration-off line. Re-run the comparison against `chrome://gpu` on an Electron bump |
 | **`text-box` trims only block containers and inline boxes.** Settings › Codec & Hardware trims the GPU badge label and the "In use" chip label to the cap height with `text-box: trim-both cap alphabetic`. On an `inline-flex` element the property is a silent no-op, so both pills put it on a blockified flex child, `span.settings-gpu-badge-text` (`GpuHardwareList.tsx` / `.css`). The pills keep `display: inline-flex` and `align-items: center` | `CSS.supports('text-box', 'trim-both cap alphabetic')` returns `true`, the declaration parses, and nothing warns: the box keeps its full line height. MDN's property data (CSS Inline group, `appliesto: blockContainersAndInlineBoxes`) gives "Applies to" as "Block containers and inline boxes". An `inline-flex` box is a flex container, so it is neither; a flex item is blockified, so it qualifies. jsdom does no layout, so a unit test sees only the class name | **MEASURED 2026-11-28 on Electron 45.4.1 / Chromium 156.0.8078.100** by `desktop/scripts/text-box-trim-probe` (from `desktop`: `timeout 60 npx electron scripts/text-box-trim-probe`, read `PROBE PASS`/`PROBE FAIL`), which renders the production markup with `GpuHardwareList.css`: each label span measured 7.75px against 11px for a `text-box: normal` control, with 4px above and 4px below it in its pill; an inline-flex box carrying `text-box` measured 19px, identical to one without it (reported as information). Run against the CSS before this fix, the probe failed: both labels measured 11px, the same as the control. Re-run on any Electron bump |
+| **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; main owns the bounds | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. Re-run on any Electron bump |
 
 **Adding an entry.** When you find that some behavior you rely on is not guaranteed by a
 signature — a timing rule, an ordering rule, an engine-availability rule — add a row here
@@ -847,8 +848,8 @@ always-rendered, usually-empty
 `<span id="voice-controls-audio-interrupted">` is what `aria-describedby` points at, so the id
 target is never dangling whether or not the live region itself is mounted. The live region gets its
 text one frame later, via `requestAnimationFrame`, gated by a module-level `lastAnnouncedGeneration`
-so the SAME generation is never announced twice — across a VoiceView ↔ PersistentVoiceBar remount,
-or after a popped-out toolbar returns. The badge itself
+so the SAME generation is never announced twice across a VoiceView ↔ PersistentVoiceBar remount.
+The badge itself
 (`.voice-controls__badge`) is a plain 8px dot with no icon — there is no `AlertTriangle` on this
 control anywhere — honouring the reservation that pairs `AlertTriangle` +
 `--text-warning-strong` to the media-policy owner notice strip alone. While the dot shows, the
@@ -1214,13 +1215,15 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   limit, which the policer would pause within 10 s. Do NOT remove the cap to "restore
   quality": the server has no screen-audio exemption by design. `opusMaxAverageBitrate` alone is
   not a cap — it lands only in the local SDP answer and does not bind the encoder.
-- **All FOUR screen render surfaces handle a paused remote share** through a REQUIRED
-  `remotePaused` prop: `VoiceStage` (focus and equal), `StreamBar`, and the Tile view's
-  `StreamGridTile` in `ParticipantGrid.tsx`. Required, so the compiler names any new call site.
+- **All FIVE screen render surfaces handle a paused remote share** through a REQUIRED
+  `remotePaused` prop: `VoiceStage` (focus and equal), `StreamBar`, the Tile view's
+  `StreamGridTile` in `ParticipantGrid.tsx`, and the pop-out's `PopoutScreen`. Required, so the
+  compiler names any new call site.
   Each surface **withholds the stream while paused**, and that is load-bearing: the placeholder
   replaces the `<video>` inside the same component, so on resume a fresh `<video>` mounts while the
   `[stream]`-keyed `srcObject` effect does not re-run unless `stream` itself changes — a resumed
-  share would stay black. Every surface has a pause→resume re-attach test.
+  share would stay black. Every surface has a pause→resume re-attach test, `PopoutScreen` included:
+  pause, resume, and see the video re-attach.
 - Current video bandwidth enforcement closes video producers, so these paused-camera and
   paused-share render paths mainly cover older media-plane versions and other pause events.
 - **A paused peer camera renders exactly like camera-off, and that is the design.**
@@ -1229,12 +1232,11 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
 - **Reserved pairings.** `AlertTriangle` + `--text-warning-strong` belongs to the owner notice
   strip; a future QoS indicator must not reuse the pair. `--danger` is the eviction dialog's glyph
   only, never label text (it fails AA as text in 9 of the 30 scheme×theme combinations).
-- **Residuals (spec §7 items 7 and 8, renderer half).** On a paused-video path, the PiP window
-  can show a frozen frame for a screen share. A late joiner sees a paused peer camera or screen as a black tile: the consume
+- **Residuals (spec §7 items 7 and 8, renderer half).** A late joiner sees a paused peer camera or screen as a black tile: the consume
   response carries no `producerPaused`, and no plumbing is built for it. A join refused during a
   cooldown on the automatic reconnect path (`resumeAfterReconnect`) tears down through
-  `emergencyCleanup()` with no dialog; only `handleJoinFailure` opens it. The popped-out PiP controls
-  window shows no notice strip, but `toggleMute`'s guard still holds there.
+  `emergencyCleanup()` with no dialog; only `handleJoinFailure` opens it. The call pop-out has no
+  notice strip: its one status line carries the pause text, and `toggleMute`'s guard holds there.
 
 ## Capture lease — renderer side
 
@@ -1250,7 +1252,8 @@ Spec §3.8 (`docs/superpowers/specs/2026-11-09-87-capture-lease-and-resource-bud
 - **`declined` is silent.** The user chose Stay in main's dialog, so no join error is shown.
   The join calls `bumpCaptureDeclined()` and the announcer speaks once.
 - **Revocation sets the notice before cleanup and never rejoins.** `captureRevocation.ts` is
-  installed once by `App` (never in the PiP window). On `moved` it runs, in order:
+  installed once by `App`. A pop-out runs no app of its own, so it has no lease client; when the
+  call ends here, `PopoutHost` unmounts and closes every pop-out. On `moved` it runs, in order:
   `setCaptureMovedNotice(true)`, `advanceVoiceActionGeneration()`,
   `setPendingVoiceRejoin(null)`, `voiceService.emergencyCleanup()`, the `capture-revoked` event
   on `captureRevokedEvents`, a release of both claims, then `setCaptureLease('none')`. On
@@ -1290,8 +1293,7 @@ Spec §3.8 (`docs/superpowers/specs/2026-11-09-87-capture-lease-and-resource-bud
   after a join that resolves unjoined, or a declined prompt locks Join Voice. Server
   `voice_move` (`useWebSocketMessages`) and recovery rejoin are not controls and carry
   neither.
-- **`CaptureMovedBanner` sits in `.app` flow directly after `UpdateBanner`, as
-  `{!isPipWindow && <CaptureMovedBanner />}`.** It is inline, not a global overlay, so the
+- **`CaptureMovedBanner` sits in `.app` flow directly after `UpdateBanner`.** It is inline, not a global overlay, so the
   top-layer rules above do not apply. `role="status"`; text is set one frame after
   `document.visibilityState` is `visible`, because a backgrounded connection's
   document reports `hidden` and an announcement there is lost. Dismiss moves focus to the
@@ -1471,7 +1473,7 @@ Regression-locked by the `media-plane connect resilience (#2176)` suite in `voic
 Polling fallback alone does NOT cover a full media-plane restart (nginx 502s both transports); the
 `waitForConnect` ride-through is what survives it.
 
-## ICE-server threading (`voiceService.ts` / PiP)
+## ICE-server threading (`voiceService.ts`)
 
 The control plane mints STUN/TURN per voice join (`services/control-plane/pkg/config/turn.go`)
 and returns it on the join response as `ice_servers`. A client that drops the field has no working
@@ -1587,13 +1589,11 @@ consumed. No serializer the pipeline sees emits that shape.
 
 **Layer 2 (defence in depth) — one `no-restricted-syntax` selector in the broad
 `src/renderer/**/*.{ts,tsx}` block of `eslint.config.mjs`.** It is renderer-WIDE; do not scope it
-to `src/renderer/services/voice/**`: `voiceService.getIceServersForPip()` is public on the
-exported singleton, so any component, store, hook or error boundary can import it and log the
-credentialed list one directory over. The selector is a **descendant** match with the sanctioned reducer
-scoped selector was silent. The selector is a **descendant** match with the sanctioned reducer
-carved out BY ANCESTRY —
-`CallExpression[callee.object.name="console"] Identifier[name=/^(iceServers|pipIceServers|getIceServersForPip)$/]:not(CallExpression[callee.name="describeIceServers"] *)`
-— which permits `console.debug('[ice] servers', describeIceServers(list))` while still flagging
+to `src/renderer/services/voice/**`: a component, store, hook or error boundary that comes to hold
+the credentialed list could log it one directory over, where a scoped selector is silent. The
+selector is a **descendant** match: it flags an `iceServers` identifier anywhere inside a
+`console.*` call, with the sanctioned reducer `describeIceServers(…)` carved out BY ANCESTRY, which
+permits `console.debug('[ice] servers', describeIceServers(list))` while still flagging
 `console.debug(describeIceServers(a), rawList)`. An argument-position form (a `>` child
 combinator) leaves many bypasses open: a renamed local, an array index, a destructure, a template
 literal, a `JSON.stringify` wrapper, an array literal, a spread, a one-line forwarding helper. The descendant
@@ -1610,78 +1610,8 @@ selectors to the broad block instead.
 that the EFFECTIVE `no-restricted-syntax` for a nested renderer path is a superset of the broad
 block's (computed via `calculateConfigForFile`, so it catches the placement half of the trap too).
 
-**PiP.** The PiP window builds a third recv transport (`pipVoiceClient.ts`) with its own `Device`
-and `RTCPeerConnection` and never sees `joinData`. The list rides the `create-recv-transport` RPC
-result (`CreateRecvTransportResult.iceServers?`), not `VoiceStateResult`: the RPC already carries
-the other transport parameters and has exactly one consumer, while `VoiceStateResult` is already
-treated as sanitization-sensitive (`sanitizedParticipants`). `PipSignalingProxy` destructures
-`iceServers` out of the SFU's raw reply (`pipSignalingProxy.ts:247`, named `_sfuIceServers` and
-discarded — `Omit` alone erases only at the type level, not at runtime) and attaches the MAIN
-window's list instead, via `voiceService.getIceServersForPip()` (`:257`). `pipVoiceClient.ts` then
-re-normalizes the RPC result through `normalizeIceServers` into a local `pipIceServers` (`:233`)
-before spreading it into its own transport options. NC-1 binds inside the PiP window too — it
-loads the same SPA entry and runs `installLogBuffer()` — so never log `transportInfo` wholesale
-there either.
-
-### PiP channel authentication — the capability IS the channel name
-
-A broadcast channel reaches every same-origin document in the partition. A `concord-pip` channel
-that checks only the message *kind*, never the sender, and replies on the shared channel lets a
-passive listener harvest the credentials when a legitimate PiP opens, lets an unregistered document
-*demand* them, and lets that same document drive `action: leave`. The rules below close all three.
-Do not argue that the channel needs no trust boundary because the intended peer is trusted: the
-guarantee needed is about an arbitrary peer.
-
-- **The token comes from the main process, because no renderer-only path exists.** `localStorage`
-  is readable per-origin; `BroadcastChannel.postMessage` performs StructuredSerialize *without* a
-  transfer list, so a `MessagePort` throws `DataCloneError`; anything placed on a shared channel is
-  read by the listener the fix exists to defeat; and `pipId` is broadcast in `ownership-transferred`.
-  `pip:open` therefore mints `mintPipSessionToken()` (`src/main/pipSession.ts`, 32 random bytes,
-  base64url) onto the `pipWindows` entry.
-- **Two disclosure paths, both frame-proven.** `pip:opened { id, token }` pushes to the main
-  window at window creation (symmetric with `pip:closed`); `pip:session` returns the token to that
-  PiP's **own main frame only** — `resolvePipSender` in `main.ts` reuses the `getOwnedPipWindow`
-  checks and additionally requires `isPipMainFrame`, so the opener frame, another permitted frame,
-  a foreign origin and a frameless sender all get `null`. The opener is refused *because* it
-  already got the push; a second path for the same frame would widen the surface for nothing.
-- **BOTH directions moved to `concord-pip:<token>`, and the token is never placed IN a message.**
-  Putting the token in the RPC envelope, or moving only the *replies* to the private channel,
-  posts the capability on the shared channel and hands it to the very eavesdropper being defended
-  against. Possession of the channel is the proof.
-  `PIP_CHANNEL_PREFIX` survives only as the prefix — **nothing subscribes to or posts on the bare
-  name**, and re-adding a listener there "for compatibility" restores the exact ingress.
-- **The envelope's `pipId` is untrusted decoration.** `handlePipReady` / `handlePipClosing` key the
-  ownership-transfer map off `session.pipId` (the id main bound to the capability), so one PiP
-  cannot hand another PiP's paused consumers back to the main window.
-- **Revocation is structural.** `onPipClosed` calls `revokeSession` *before* resuming consumers;
-  the channel is closed, so a leaked token talks to nothing rather than being checked against a
-  flag at dispatch time. `dispose()` closes every session channel.
-- **The PiP fails closed and never downgrades.** `PipVoiceClient` opens no channel in its
-  constructor; `init()` calls `openSessionChannel()` first and throws
-  `PiP session capability unavailable` when the bridge is missing, the invoke rejects, or the
-  answer carries no string token. `sendRpc` rejects on a null channel. There is deliberately no
-  fallback to the shared name. The availability cost to a legitimate PiP is nil — the same
-  main-process code path that created the window minted the token — and the window stays
-  interactive and closable, so a refusal withholds media, never the close button.
-- **The main renderer subscribes SYNCHRONOUSLY.** `usePipSignalingProxy` registers `onPipOpened`
-  and buffers into `pendingSessions` *before* awaiting the `voiceService` dynamic import, draining
-  the buffer when the proxy is constructed. A push dropped while that import is in flight would
-  leave that PiP indistinguishable from an arbitrary document for its whole life.
-- **NC-1 extends to the token.** It names the channel, so logging it publishes the session. The
-  renderer-wide selector's alternation covers `getPipSession` and `pipSessionChannelName` — both
-  distinctive; the bare local `token` is deliberately not listed, because a renderer-wide selector
-  on that name would be noise. Note the residual: the capture-time `PATTERNS` scrub has no entry
-  matching a 43-character base64url token, so layer 1 does **not** cover this secret the way it
-  covers a TURN credential. Locked by `tests/unit/services/pipSessionAuth.test.ts` (the three
-  exploits, inverted), `tests/unit/main/main.test.ts` § `pip:session`, and
-  `tests/unit/main/pipSession.test.ts`.
-
-**What this still does not defend against.** A compromised MAIN renderer frame (it holds every
-token, and already holds `voiceService` itself); a compromised PiP main frame (its own capability
-is genuine, and `action: leave` remains available to it by design); and anything reachable from
-main-process compromise. `MockBroadcastChannel` cannot express these properties — it never
-delivers to a third document. Use
-`tests/helpers/fanoutBroadcastChannel.ts` for any future assertion about who can overhear what.
+**A pop-out has no ICE path.** It builds no transport, so the list never leaves the main document
+(§ "Call pop-out"). Do not hand it to a second document.
 
 Media-plane side: `iceSelectedUdp`, `iceSelectedTcp`, and `iceTerminalWithoutConnect` live on
 `MetricsSnapshot` only (`services/media-plane/src/lib/mediaMetrics.ts`), never
@@ -1692,6 +1622,86 @@ relayed source address before the SFU ever sees it — server-side "relayed sess
 not implementable. See the "TURN relay allocation proof"
 subsection in `docs/runbooks/deploys.md` for how to prove a
 relay actually allocates, independent of this client-side attribution.
+
+## Call pop-out
+
+The call pop-out only displays the call (ADR-0053). The main document keeps the connection, the
+decryption and all audio, and React portals render cards, camera video and screens into a child
+window. Spec: `docs/superpowers/specs/2026-12-23-pip-call-popout-design.md` §3.5, §3.6, §3.8. Main's
+half (admission, bounds, teardown): [`electron.md`](electron.md) § "Call pop-out window". Engine
+contract: the child-window row of the Platform-behavior register above. There is one `call`
+pop-out, and one `screen-<userId>` pop-out per remote sharer. The id uses the user, not the
+producer: a codec change replaces the producer, and a producer id would let a second click open a
+duplicate window.
+
+**Window and portal rules** (`services/voice/popoutWindows.ts`, `components/Voice/PopoutHost.tsx`):
+
+- **`PopoutHost` mounts in `AuthenticatedLayout` beside `<AudioOutputs />`**, under the same
+  `isInVoice` test and in its own `ErrorBoundary`, so a route change does not end the pop-out. It
+  closes every window when it unmounts. Portal events bubble through the React tree, so give no
+  ancestor a key or click handler.
+- **Open from the click handler, never from an effect**, and only with the empty URL. A refused
+  open returns `null`: show the refusal text through `setVideoSlotError`.
+- **Bring an open pop-out forward with `focus()`, then read `document.hasFocus()` 250 ms later.**
+  A window that did not take focus is closed and opened again, because a new window always comes up
+  in front. This one timer belongs to the main window: the click came from there, and a covered
+  child's timers run late.
+- **Attach one `pagehide` listener to the child in the same task as the open.** On `pagehide`,
+  unmount the portal and call `close()`. Ignore it from a window that is no longer the current one
+  for its id.
+- **Check `child.closed` before each use of a stored window.** Electron does not promise `pagehide`
+  after `destroy()`.
+- **Mirror every attribute of `<html>`** (theme, font, contrast, motion and the inline `style`)
+  **and every stylesheet in `<head>`**, and keep both live with `MutationObserver`. Without the
+  mirror a theme or font change leaves the open pop-out on the old one.
+- **Take `document`, observers and timers from the child's own window**, except the focus check
+  above. Never use
+  `requestAnimationFrame`, which belongs to the hidden opener, and never `instanceof HTMLElement` on
+  a child element.
+- **`PopoutScreen` is the fifth screen-share surface.** It takes the required `remotePaused` prop
+  and withholds the stream while paused (§ "All FIVE screen render surfaces" above).
+- **No menu, tooltip component, toast or second portal inside a pop-out.** They mount on the main
+  document. Use `title`.
+- **No new store.** Window state lives in the `popoutWindows` service, read through
+  `useSyncExternalStore`.
+- **UI text says "pop-out", never "PiP".** Entry points are hidden unless
+  `typeof electron?.pip?.setAlwaysOnTop === 'function'`. The call bar also hides them until the
+  call is `connected` or `reconnecting`: `App` mounts `PopoutHost` only then, and a window opened
+  earlier would be empty, with nothing to close it if the join fails.
+
+**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own
+`keydown` listener handles `toggle-mute` and `toggle-deafen` only, through
+`keyboardShortcutService.matchesCombo`, and calls the same guarded `voiceService` handlers as the
+buttons. Do not forward the event to the registered shortcut handlers
+(`hooks/ui/useKeyboardShortcuts.ts`): they set store flags only.
+
+**Visibility.** A surface SHOWS a source when its element intersects the viewport and its OWN
+document is visible. Pause for `visibility` only as follows, or video freezes in a pop-out while the
+main window is hidden:
+
+| Source | Pause for `visibility` when |
+|---|---|
+| Camera, at least one surface known | no known surface shows it |
+| Camera, no surface known | the main document is hidden |
+| Screen | the main document is hidden and no screen surface shows it |
+
+- `useRenderStateReporter` reads `visibilityState`, `visibilitychange`, `IntersectionObserver` and
+  `ResizeObserver` from `el.ownerDocument` and its `defaultView`, and falls back to the globals when
+  one is missing.
+- The screen rule runs on `visibilitychange`, on a screen render-state report and on a screen tile
+  removal. The `ignis` and `stream-mute` pause reasons are separate and do not change.
+- **Mount the video first, or it deadlocks.** The card mounts its laid-out `<video>` and its
+  reporter as soon as the stream exists, with the avatar on top until the first frame. If it waits
+  for a frame, a camera that starts while the main window is hidden is never reported as shown, so
+  it stays paused and the frame never arrives. `PopoutScreen` covers its `<video>` the same way.
+- Layer demand uses the main window's pixel ratio, so a pop-out on a sharper display may get a lower
+  layer. This affects quality only.
+
+**Audio never moves.** Remote audio plays from `AudioOutputs` in the main document. Every pop-out
+`<video>` is `muted` and takes only `videoStream` or `screenStream`. Pop-out code creates no
+`<audio>` element and no `AudioContext`, and opening or closing a pop-out adds or removes no pause
+reason on any audio consumer. Break any of these and a voice doubles, drops or changes volume when a
+window opens.
 
 ## Casting eligibility toggles (`supportSvc` / `supportSimulcast`)
 
@@ -1759,51 +1769,16 @@ the media-plane rules § "Screen layer-selection gate".
   (E2EE structural); disabling SVC leaves the selected codec intact and publishes it as single-stream.
 - **All screen render surfaces MUST report demand.** Simulcast screen consumers seed at spatial
   layer 0 and ramp UP only on reported render-size demand, so EVERY surface that renders a remote
-  screen `<video>` — `VoiceStage`, `StreamBar`, `ParticipantTile`, and the tile-view
-  `StreamGridTile` — reports via `useRenderStateReporter({ source: 'screen', … })`; an unwired
+  screen `<video>` — `VoiceStage`, `StreamBar`, `ParticipantTile`, the tile-view
+  `StreamGridTile`, and the pop-out's `PopoutScreen` — reports via `useRenderStateReporter({ source: 'screen', … })`; an unwired
   surface leaves the viewer stuck at the lowest layer (blurry). Tile-shaped surfaces
-  (`StreamBar` thumbnails, `StreamGridTile`) route through the shared `useScreenTileVideo`
+  (`StreamBar` thumbnails, `StreamGridTile`) and `PopoutScreen` route through the shared `useScreenTileVideo`
   hook, which bundles the reporter wiring with the `<video>` srcObject lifecycle so a new tile
   surface cannot forget the demand report — prefer it for any new screen tile. `removeRemoteVideoTile` emits a
   `visible:false` demand on **last-surface** unmount so a torn-down tile does not pin the gate/layer
-  (screen-only; camera routes hidden-ness through the pause coordinator). The **PiP window** is a
-  separate socket-less `BrowserWindow`, so its screen demand cannot use `useRenderStateReporter`
-  directly — `ScreenPipContent` reports render-size via a `set-preferred-layers` RPC over the
-  PiP→Main `BroadcastChannel` proxy, addressed to the **PiP's own** consumer id (never the main
-  window's paused consumer) via `emitPreferredLayersForConsumer`.
-- **PiP teardown owns remote resources.** `PipVoiceClient.dispose()` is single-flight:
-  the proxy normalizes the media plane's create-transport `id` into the PiP contract's `transportId`.
-  Disposal snapshots that receive-transport ID and the PiP-owned consumer IDs, issues acknowledged
-  `close-consumer` RPCs concurrently, awaits every outcome before `close-recv-transport`, and always
-  completes local consumer/transport teardown, consumer-map clearing, pending-RPC cancellation, and BroadcastChannel
-  close even when a remote close errors or times out. The in-flight `create-recv-transport` RPC is
-  the sole pending request preserved through disposal: a late acknowledgement is closed by ID without
-  constructing a local transport. A `voice-ended` broadcast is the exception to acknowledged remote
-  cleanup: mark the proxy unavailable and cancel in-flight signaling before notifying the component;
-  an existing or subsequent disposal then finalizes locally without RPC timeouts because the main
-  voice/socket teardown is already the server cleanup backstop. Native
-  `BrowserWindow` destruction is graceful: each PiP installs a `beforeunload` guard that calls
-  `preventDefault()` and uses `Reflect.set(event, 'returnValue', false)` for Electron's required legacy
-  veto signal, awaits the memoized disposal, and requests one retried close that the guard allows.
-  React effect cleanup must also synchronously observe the
-  disposal promise so a future rejection cannot become unhandled. A full app quit or update install
-  is the deliberate exception: after `isQuitting` is set, the main process force-destroys PiP children
-  so their renderer guards cannot veto shutdown; the closing main media socket remains the server
-  cleanup backstop.
-- **PiP consumers are E2EE fail-closed.** Because the PiP owns its consumers it owns their
-  decryption: `PipVoiceClient` creates a decrypt-only E2EE Worker and attaches the decrypt transform
-  inside `consume()` via `ConsumerOptions.onRtpReceiver` — never after `consume()` resolves, which on
-  Chromium >=149 leaves the transform empty while ciphertext reaches the decoder. `mic`, `camera` and
-  `screen` are all encrypted, so all three go through it. Frame keys come from the main window over
-  the existing proxy (`get-frame-key`); the initial key is provisioned before `resume-consumer` and a
-  typed Worker miss re-requests the exact `(keyVersion, keyId)`. A missing key is safe — the Worker
-  drops undecryptable frames and never enqueues them — but an unattached or bypassed transform is
-  not: `consume()` returns `null`, closes the local consumer and issues `close-consumer`, so the tile
-  stays silent/black rather than playing ciphertext. The bypass probe reuses the shared
-  `decideBypassProbeAction` — and the attach itself reuses `buildDecryptCreationAttach` — so PiP and
-  main-window policy cannot drift; its timers are cancelled
-  synchronously in `dispose()`, and the Worker is sent `destroy` and terminated so key material does
-  not outlive the window.
+  (screen-only; camera routes hidden-ness through the pause coordinator). A pop-out surface reports
+  the same way: it renders the main document's own consumer, so there is no second consumer to
+  address or tear down (§ "Call pop-out").
 - **Gate-triggered screen reproduce is serialized.** The `screen-layering-gate` handler and the
   `supportSimulcast`-flip both route through `scheduleScreenLayeringReproduce()` (in-flight/pending
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
@@ -2531,7 +2506,7 @@ UI Scale has **two engines, chosen by shell capability, never both**. Pure helpe
 - **With the zoom bridge** (`electron.window.setZoomFactor`, IPC contract v29 — see [`electron.md`](electron.md) § "IPC contract v29"): real Electron page zoom over 0.5–2.0. `--ui-scale` is **pinned to 1**, or text would be scaled by the zoom AND the variable. Zoom-in is capped by width — `computeAppliedZoom(chosen, innerWidth × currentZoom)` = `chosen <= 1 ? chosen : min(chosen, max(1, unzoomedWidth / 800))` — and re-evaluated on every `resize`. **Without it** (an older shell running this SPA): the CSS-variable engine, `--ui-scale` clamped to the legacy 0.85–1.3 and the slider at that range. `SPA_MIN_CONTRACT` stays 19 because this degrades rather than demands.
 - **The stored value is the CHOICE, not what is applied.** `appearance.uiScale` is 0.5–2.0 for every shell (clamped by `clampUiScale` on set AND on rehydration). Any JS that mirrors `--font-scale` must use `cssUiScaleFor(uiScale, hasZoomBridge())`, never the stored value — a mirror of the stored value doubles under 2× zoom. `var(--font-scale)` in CSS or inline styles is correct under both engines.
 - **The change guard is load-bearing, not an optimisation.** Zooming fires `resize`, which calls the applier again; only the `UI_ZOOM_EPSILON` guard stops a second bridge call. The epsilon is 4× the worst-case rounding noise of `innerWidth × applied`, which is why the loop cannot start. It must never swallow an **exact endpoint** (the chosen scale, or 1): a 1.59375 width cap that became an uncapped 1.6 is a 0.006 step, and with the epsilon alone the page would stay short of the choice for good while the hint reads "Limited to 159%" on a wide screen. Endpoints go through unless equal, which stays loop-free because a resize at an endpoint recomputes the same value or a cap within 0.0025 of it. The first call per document is unconditional (`appliedUiZoom === null`), so a zoom factor that survived a reload is brought back to a known value, and a zero-width (minimised) window keeps its last factor.
-- **PiP windows never zoom** (`isPipWindow()`, the `#/pip/` test `App.tsx` uses). They share this module and store, and page zoom does not propagate between windows, so skipping the applier keeps them at 1×.
+- **Page zoom does not reach a pop-out** (measured, `desktop/scripts/pip-child-window-probe`). It is a child window with no app or applier of its own, so it stays at 1× whatever the UI Scale is. Accepted; do not call the bridge for it. On macOS a zoom from the default menu affects pop-outs only.
 - **`appliedUiZoom` is runtime-only store state**, excluded by `partialize` — it describes this window at its current width. The slider reads it for the "Limited to N% at this window size" hint, compared in **whole percent** so rounding never produces "limited to 200%, widen to use 200%". The hint is an always-mounted `<output>` referenced by the slider's `aria-describedby`: it changes when the WINDOW is resized, not when the control is touched, so it has to be a live region that already exists.
 - **The slider commits on release, not per drag step.** A drag moves a local value (thumb and label only); the draft — and so the zoom — is written on the native `change` event, which fires on pointer release and on each keyboard step. Zooming on every `input` event re-lays out the slider under a stationary pointer: measured in Electron 44, a 200 px drag then ran the value backwards twice and stopped at 1.35 instead of 1.75. React's `onChange` cannot carry the commit (it is the `input` event, and on release the value is unchanged so React does not fire it), and the local value takes only `input` events so a React-reported `change` cannot pin the thumb against later store updates.
 - **Context menus must stay clampable under zoom.** `ContextMenu` flips, then clamps into `[8, viewport − size − 8]`, and caps a menu taller than the viewport with inline `max-height` + `overflow-y: auto` — **only when it cannot fit**. Do not move that overflow into `.ctx-menu` CSS: `.ctx-submenu` flyouts are absolutely positioned outside the menu box, and any non-visible overflow on `.ctx-menu` clips every submenu in the app.

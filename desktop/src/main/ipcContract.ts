@@ -413,8 +413,16 @@ import type {
  *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
  *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
+ * - v43: Call pop-out rebuilt as a display-only child window. The renderer opens it
+ *        with `window.open('', 'concord-pip:<id>')`, which main admits or denies, so
+ *        opening needs no channel. Adds `pip:return` (`connection-bound`) and moves
+ *        `pip:setAlwaysOnTop` to `connection-bound` with a boolean reply; both sit
+ *        under `electron.pip`. Removes `pip:open`, `pip:close`, `pip:session`, the
+ *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer
+ *        feature-detects `electron.pip.setAlwaysOnTop`, and an older renderer finds
+ *        no `openPipWindow` and hides its pop-out buttons. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 42;
+export const IPC_CONTRACT_VERSION = 43;
 
 export type {
   LinkPreviewAspectRatio,

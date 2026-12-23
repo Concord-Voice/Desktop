@@ -1032,12 +1032,6 @@ describe('VoiceService', () => {
         'emergencyCleanup',
         'pauseLocalProducer',
         'resumeLocalProducer',
-        'pauseConsumer',
-        'resumeConsumer',
-        'getConsumerIdsBySource',
-        'getRouterRtpCapabilities',
-        'getConsumerMeta',
-        'forwardToServer',
         'setQualityTier',
         'produceScreen',
         'tuneInToScreenShare',
@@ -3523,26 +3517,6 @@ describe('VoiceService', () => {
       expect(consumer.resume).toHaveBeenCalled();
     });
 
-    it('does not resume manually paused audio consumers when a test ends', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      const consumer = createMockConsumer('c1', 'audio', 'p1');
-      svc.consumers.set('c1', consumer);
-
-      voiceService.pauseConsumer('c1');
-      consumer.paused = true;
-      consumer.resume.mockClear();
-      mockSocket.emit.mockClear();
-
-      voiceService.beginTestSuspension();
-      voiceService.endTestSuspension();
-
-      expect(consumer.resume).not.toHaveBeenCalled();
-      expect(mockSocket.emit).not.toHaveBeenCalledWith('resume-consumer', {
-        consumerId: 'c1',
-      });
-    });
-
     it('does not resume server-side consumers when audio output should stay paused', async () => {
       await joinVoiceChannel();
       const svc = voiceService as any;
@@ -3615,63 +3589,6 @@ describe('VoiceService', () => {
       expect(mockSocket.emit).toHaveBeenCalledWith('pause-producer', {
         producerId: 'prod-mic-new',
       });
-    });
-  });
-
-  // ===== pauseConsumer / resumeConsumer =====
-
-  describe('pauseConsumer / resumeConsumer', () => {
-    it('noop for unknown', () => {
-      expect(() => voiceService.pauseConsumer('x')).not.toThrow();
-      expect(() => voiceService.resumeConsumer('x')).not.toThrow();
-    });
-  });
-
-  // ===== getConsumerIdsBySource =====
-
-  describe('getConsumerIdsBySource', () => {
-    it('empty without consumers', () => {
-      expect(voiceService.getConsumerIdsBySource()).toEqual([]);
-      expect(voiceService.getConsumerIdsBySource('audio')).toEqual([]);
-    });
-  });
-
-  // ===== getRouterRtpCapabilities =====
-
-  describe('getRouterRtpCapabilities', () => {
-    it('null before device load', () => {
-      voiceService.emergencyCleanup();
-      expect(voiceService.getRouterRtpCapabilities()).toBeNull();
-    });
-
-    it('returns caps after join', async () => {
-      await joinVoiceChannel();
-      expect(voiceService.getRouterRtpCapabilities()).toBeDefined();
-    });
-  });
-
-  // ===== getConsumerMeta =====
-
-  describe('getConsumerMeta', () => {
-    it('empty without consumers', () => {
-      expect(voiceService.getConsumerMeta().size).toBe(0);
-    });
-  });
-
-  // ===== forwardToServer =====
-
-  describe('forwardToServer', () => {
-    it('rejects without socket', async () => {
-      voiceService.emergencyCleanup();
-      await expect(voiceService.forwardToServer('ev')).rejects.toThrow('No socket');
-    });
-
-    it('rejects on server error', async () => {
-      await joinVoiceChannel();
-      mockSocket.emit.mockImplementation((_e: string, _d: unknown, cb?: (r: unknown) => void) => {
-        if (cb) cb({ error: 'nope' });
-      });
-      await expect(voiceService.forwardToServer('ev', {})).rejects.toThrow('nope');
     });
   });
 
@@ -9158,16 +9075,11 @@ describe('VoiceService', () => {
         );
         svc.e2eeWorker = { postMessage: workerPostSpy, terminate: vi.fn() };
 
-        const pipRevokeSpy = vi.fn();
-        voiceService.onPeerDecryptKeysRemoved = pipRevokeSpy;
-
         const leaveHandler = socketListeners['user-left']?.[0];
         await leaveHandler?.({ userId: 'user-2', e2eeEpoch: 7, disconnectKind });
-        voiceService.onPeerDecryptKeysRemoved = null;
 
         expect(removeSpy).toHaveBeenCalledWith('user-2');
         expect(workerPostSpy).toHaveBeenCalledWith({ type: 'removeDecryptKeys', userId: 'user-2' });
-        expect(pipRevokeSpy).toHaveBeenCalledWith('user-2');
         expect(catchUpSpy).toHaveBeenCalledWith(7);
         expect(workerPostSpy).toHaveBeenCalledWith({ type: 'catchUpToEpoch', targetEpoch: 7 });
         expect(callOrder.indexOf('main:remove:user-2')).toBeGreaterThanOrEqual(0);

@@ -46,6 +46,9 @@ export interface UseRenderStateReporterOptions {
  * render surfaces (#1924). Camera behavior is unchanged — the only generalization is
  * the `source` tag threaded to `setRemoteVideoRenderState` / `removeRemoteVideoTile`.
  *
+ * Visibility and observers come from the element's own window, because the element may be
+ * in a pop-out: the main document can be hidden while the pop-out is on screen.
+ *
  * The voice service is imported lazily; if it isn't ready (early teardown race) the
  * reporter degrades to a no-op — demand is an optimization, never load-bearing.
  */
@@ -61,6 +64,10 @@ export function useRenderStateReporter({
     if (!enabled) return;
     const el = elementRef.current;
     if (!el) return;
+    const doc = el.ownerDocument;
+    // jsdom has no observers, so tests install them on the global object.
+    const IntersectionObserverCtor = doc.defaultView?.IntersectionObserver ?? IntersectionObserver;
+    const ResizeObserverCtor = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
     let disposed = false;
     let svc: RenderStateReporterService | null = null;
     let lastIntersecting = false;
@@ -68,7 +75,7 @@ export function useRenderStateReporter({
     const report = () => {
       if (disposed || !svc) return;
       const rect = el.getBoundingClientRect();
-      const windowVisible = document.visibilityState !== 'hidden';
+      const windowVisible = doc.visibilityState !== 'hidden';
       svc.setRemoteVideoRenderState(
         userId,
         tileId,
@@ -88,7 +95,7 @@ export function useRenderStateReporter({
       );
     };
 
-    const observer = new IntersectionObserver(
+    const observer = new IntersectionObserverCtor(
       ([entry]) => {
         lastIntersecting = entry.isIntersecting;
         report();
@@ -101,17 +108,17 @@ export function useRenderStateReporter({
     // to update the demand on hide/restore. Without this the server keeps counting a
     // stale visible screen demand after the viewer minimizes Concord.
     const onVisibilityChange = () => report();
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    doc.addEventListener('visibilitychange', onVisibilityChange);
 
     // #1924: IntersectionObserver + visibilitychange both miss SIZE-only changes —
     // dragging a StreamBar / UserFrameBar / text-chat splitter or resizing the window
     // keeps the element visible and intersecting but changes its rendered box, which the
-    // SFU layer picker keys on. Mirror the PiP fix: a ResizeObserver re-reports through
-    // the same report() path on box changes. Skip a sub-1px (not-yet-laid-out) box.
+    // SFU layer picker keys on. A ResizeObserver re-reports through the same report() path
+    // on box changes. Skip a sub-1px (not-yet-laid-out) box.
     const resizeObserver =
-      typeof ResizeObserver === 'undefined'
+      typeof ResizeObserverCtor === 'undefined'
         ? null
-        : new ResizeObserver(() => {
+        : new ResizeObserverCtor(() => {
             const rect = el.getBoundingClientRect();
             if (rect.width < 1 || rect.height < 1) return;
             report();
@@ -141,9 +148,9 @@ export function useRenderStateReporter({
       disposed = true;
       observer.disconnect();
       resizeObserver?.disconnect();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
       // Deregister this tile (NOT "report hidden") so a closing surface doesn't freeze
-      // media still visible in another surface (grid / bar / stage / PiP).
+      // media still visible in another surface (grid / bar / stage / pop-out).
       svc?.removeRemoteVideoTile(userId, tileId, source);
     };
   }, [enabled, userId, tileId, source, role, elementRef]);

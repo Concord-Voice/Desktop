@@ -267,41 +267,14 @@ contextBridge.exposeInMainWorld('electron', {
   relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
-  // PiP (Picture-in-Picture) windows
-  openPipWindow: (opts: { id: string; width?: number; height?: number; title?: string }) =>
-    ipcRenderer.invoke('pip:open', opts),
-  closePipWindow: (id: string) => ipcRenderer.invoke('pip:close', { id }),
-  setPipAlwaysOnTop: (id: string, flag: boolean) =>
-    ipcRenderer.invoke('pip:setAlwaysOnTop', { id, flag }),
-  onPipClosed: (callback: (id: string) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { id: string }) => callback(data.id);
-    ipcRenderer.on('pip:closed', handler);
-    return () => {
-      ipcRenderer.removeListener('pip:closed', handler);
-    };
+  // Call pop-out windows (contract 43). The renderer opens one with `window.open`, and
+  // main decides; these two act on a pop-out the calling connection already holds.
+  // Both resolve `false` when main refuses.
+  pip: {
+    setAlwaysOnTop: (id: string, flag: boolean) =>
+      ipcRenderer.invoke('pip:setAlwaysOnTop', { id, flag }) as Promise<boolean>,
+    returnToCall: (id: string) => ipcRenderer.invoke('pip:return', { id }) as Promise<boolean>,
   },
-  /**
-   * #3104 D6 — the main window learns each PiP's session capability at window
-   * creation, symmetric with `onPipClosed`. Push rather than pull, because the
-   * signaling proxy must already hold the token when the PiP's own renderer
-   * finishes booting and issues its first RPC.
-   */
-  onPipOpened: (callback: (session: { id: string; token: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { id: string; token: string }) =>
-      callback(data);
-    ipcRenderer.on('pip:opened', handler);
-    return () => {
-      ipcRenderer.removeListener('pip:opened', handler);
-    };
-  },
-  /**
-   * #3104 D6 — a PiP window asks the main process for its OWN session
-   * capability. Main answers only the PiP's own main frame; every other caller
-   * gets `null`, which the renderer treats as "no PiP voice" and never as
-   * "proceed unauthenticated".
-   */
-  getPipSession: (id: string) =>
-    ipcRenderer.invoke('pip:session', { id }) as Promise<{ token: string } | null>,
 
   // Secure auth token management (safeStorage via main process)
   storeRefreshToken: (data: {
@@ -1027,19 +1000,15 @@ export interface ElectronAPI {
   setContentProtection: (enabled: boolean) => Promise<boolean>;
   relaunchApp: () => Promise<void>;
   quitApp: () => Promise<void>;
-  openPipWindow: (opts: {
-    id: string;
-    width?: number;
-    height?: number;
-    title?: string;
-  }) => Promise<void>;
-  closePipWindow: (id: string) => Promise<void>;
-  setPipAlwaysOnTop: (id: string, flag: boolean) => Promise<void>;
-  onPipClosed: (callback: (id: string) => void) => () => void;
-  /** #3104 D6: main -> main-window push of a newly opened PiP's session capability. */
-  onPipOpened: (callback: (session: { id: string; token: string }) => void) => () => void;
-  /** #3104 D6: a PiP window pulls its OWN session capability; `null` for anyone else. */
-  getPipSession: (id: string) => Promise<{ token: string } | null>;
+
+  // Call pop-out windows. Optional: absent on shells below IPC contract 43, so callers
+  // feature-detect it and hide the pop-out controls when it is missing.
+  pip?: {
+    /** Pin or unpin one of this connection's pop-outs; `false` when main refuses. */
+    setAlwaysOnTop: (id: string, flag: boolean) => Promise<boolean>;
+    /** Show the main window on this connection's call; `false` when main refuses. */
+    returnToCall: (id: string) => Promise<boolean>;
+  };
 
   // Secure auth token management
   storeRefreshToken: (data: {

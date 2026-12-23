@@ -1,0 +1,393 @@
+// Call pop-out windows (spec 2026-12-23-pip-call-popout-design §3.2, §3.3, §3.4, §3.7).
+//
+// The renderer opens a pop-out with `window.open('', 'concord-pip:<id>')` and draws into it
+// from its own document. The window displays a call and nothing else: it stays at
+// about:blank, has no sender binding, and so no IPC, navigation or permission of its own.
+// The page decides what is drawn. Main decides whether the window exists, where it is, how
+// it is protected and when it goes.
+//
+// INVARIANTS, and what breaks each one:
+//
+// 1. A POP-OUT IS NEVER BOUND. The global `web-contents-created` gate refuses an unbound
+//    webContents everything. Breaks if anything here calls `bindSender`.
+// 2. THE PAGE CHOOSES NO WINDOW OPTION. Its `features` string fills the options Electron
+//    passes to `createWindow`, so only the guest `webContents` and its `webPreferences` are
+//    taken from them, and the security preferences are set again here. Breaks if they are
+//    spread.
+// 3. A POP-OUT BELONGS TO ONE CONNECTION. Entries are keyed `<connectionId>:<id>` and every
+//    lookup uses the sender's own connection. Neither half can contain ':'.
+// 4. MAIN ENDS A POP-OUT ITSELF. The engine keeps one open when its opener's document is
+//    replaced. Teardown is `destroy()`, because a page can hold a `close()`; a close the
+//    user asked for is finished the same way after `CLOSE_GRACE_MS`. It must not key on the
+//    pop-out's own `did-start-navigation`: creating one emits the same event as reloading
+//    one.
+
+import {
+  app,
+  BrowserWindow,
+  screen,
+  type BrowserWindowConstructorOptions,
+  type InputEvent,
+  type Rectangle,
+  type WebContents,
+  type WindowOpenHandlerResponse,
+} from 'electron';
+import type { ConnectionRef, GenerationReason } from '../shared/connectionIdentity';
+import {
+  foreground,
+  onGenerationAdvanced,
+  refOf,
+  type ConnectionRecord,
+  type ServiceRecord,
+} from './connectionRegistry';
+import {
+  consumePipOpenToken,
+  isPipId,
+  MAX_PIP_WINDOWS,
+  MAX_PIP_WINDOWS_PER_CONNECTION,
+  releasePipOpenBudget,
+} from './pipOpenPolicy';
+import { activateConnection, shellWindow } from './shellWindow';
+
+export interface CallPopoutDeps {
+  /** Apply the stored content-protection preference to a window that is not shown yet. */
+  protectAtCreation(window: BrowserWindow): void;
+  readDeveloperModePref(): boolean;
+}
+
+type PopoutKind = 'call' | 'screen';
+
+interface Popout {
+  readonly window: BrowserWindow;
+  readonly ref: ConnectionRef;
+  /** `performance.now()` of the last real key, click or tap in this window. */
+  lastInputAt: number;
+}
+
+interface PopoutRequest {
+  readonly opener: WebContents;
+  readonly ref: ConnectionRef;
+  readonly service: ServiceRecord;
+  readonly key: string;
+  readonly kind: PopoutKind;
+}
+
+const NAME_PREFIX = 'concord-pip:';
+const CALL_ID = 'call';
+
+/** Titles are fixed and name nobody: the OS shows them outside the app. */
+const KINDS = {
+  call: { title: 'Concord Voice call', width: 400, height: 300, minWidth: 240, minHeight: 180 },
+  screen: {
+    title: 'Concord Voice screen share',
+    width: 480,
+    height: 294,
+    minWidth: 240,
+    minHeight: 160,
+  },
+} as const;
+
+const EDGE_MARGIN = 16;
+const OVERLAP_STEP = 24;
+const RECENT_INPUT_MS = 1_000;
+/** How long the page gets to finish a close before main ends the window. */
+const CLOSE_GRACE_MS = 1_000;
+
+const ACTIVATING_INPUT: ReadonlySet<InputEvent['type']> = new Set([
+  'mouseUp',
+  'keyDown',
+  'rawKeyDown',
+  'keyUp',
+  'touchEnd',
+  'gestureTap',
+  'pointerUp',
+]);
+
+/** The opener's document is gone. A credential change keeps the document, and the call. */
+const TEARDOWN_REASONS: ReadonlySet<GenerationReason> = new Set([
+  'document',
+  'renderer-gone',
+  'disposed',
+]);
+
+const popouts = new Map<string, Popout>();
+/** Last bounds per kind, for this app session. The page reads wrong geometry, so main keeps them. */
+const lastBounds = new Map<PopoutKind, Rectangle>();
+let deps: CallPopoutDeps | null = null;
+
+/** Call once at startup. Until then every pop-out is refused. */
+export function initCallPopouts(callPopoutDeps: CallPopoutDeps): void {
+  deps = callPopoutDeps;
+  onGenerationAdvanced((id, _from, _to, reason) => {
+    if (reason === 'disposed') releasePipOpenBudget(id);
+    if (!TEARDOWN_REASONS.has(reason)) return;
+    for (const popout of popouts.values()) {
+      if (popout.ref.connectionId === id) destroyWindow(popout.window);
+    }
+  });
+}
+
+function destroyWindow(window: BrowserWindow): void {
+  if (!window.isDestroyed()) window.destroy();
+}
+
+/** Both quit hooks: a pop-out's `beforeunload` must not hold the quit. */
+export function destroyAllCallPopouts(): void {
+  for (const { window } of popouts.values()) destroyWindow(window);
+}
+
+/** Every recorded pop-out, for the content-protection Apply path. */
+export function callPopoutWindows(): BrowserWindow[] {
+  return [...popouts.values()].map(({ window }) => window);
+}
+
+function parsePopoutName(frameName: string): { id: string; kind: PopoutKind } | null {
+  if (!frameName.startsWith(NAME_PREFIX)) return null;
+  const id = frameName.slice(NAME_PREFIX.length);
+  if (!isPipId(id)) return null;
+  if (id === CALL_ID) return { id, kind: 'call' };
+  return /^screen-./.test(id) ? { id, kind: 'screen' } : null;
+}
+
+/** A pop-out under the same key is replaced, not added, so it does not count. */
+function withinCaps(key: string, ref: ConnectionRef): boolean {
+  let total = 0;
+  let own = 0;
+  for (const [liveKey, popout] of popouts) {
+    if (liveKey === key) continue;
+    total += 1;
+    if (popout.ref.connectionId === ref.connectionId) own += 1;
+  }
+  return total < MAX_PIP_WINDOWS && own < MAX_PIP_WINDOWS_PER_CONNECTION;
+}
+
+/**
+ * The allow response for `frameName`, or null to refuse it. The caller has already proved
+ * the opener: about:blank, the foreground connection's live primary, a permitted document.
+ * Which frame asked is unknown until the window is built, so `createPopout` checks that.
+ */
+export function admitCallPopout(
+  opener: WebContents,
+  record: ConnectionRecord,
+  service: ServiceRecord,
+  frameName: string
+): WindowOpenHandlerResponse | null {
+  const d = deps;
+  const name = parsePopoutName(frameName);
+  if (!d || !name) return null;
+  const ref = refOf(record);
+  const key = `${ref.connectionId}:${name.id}`;
+  if (!withinCaps(key, ref) || !consumePipOpenToken(ref.connectionId)) return null;
+  const request: PopoutRequest = { opener, ref, service, key, kind: name.kind };
+  return { action: 'allow', createWindow: (options) => createPopout(request, options, d) };
+}
+
+/**
+ * Refuses a subframe and a `noopener` call, which reach the handler like any other open, and
+ * a connection that left the front or was disposed after the handler answered.
+ */
+function isOpenedByMainFrame(child: WebContents, { opener, ref, service }: PopoutRequest): boolean {
+  try {
+    return (
+      foreground()?.connectionId === ref.connectionId &&
+      child.opener !== null &&
+      child.opener.frameTreeNodeId === opener.mainFrame.frameTreeNodeId &&
+      child.session === service.session
+    );
+  } catch {
+    // A disposed frame throws on access.
+    return false;
+  }
+}
+
+function createPopout(
+  request: PopoutRequest,
+  guestOptions: BrowserWindowConstructorOptions,
+  d: CallPopoutDeps
+): WebContents {
+  const { key, kind, ref } = request;
+  const { title, minWidth, minHeight } = KINDS[kind];
+  // Electron passes the guest as `webContents`, which its typings leave out.
+  const { webContents, webPreferences } = guestOptions as BrowserWindowConstructorOptions & {
+    webContents?: WebContents;
+  };
+  const windowOptions: BrowserWindowConstructorOptions & { webContents?: WebContents } = {
+    webContents,
+    // Electron copies these four from the opener. Set here so that it need not.
+    webPreferences: {
+      ...webPreferences,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+    },
+    ...placeBounds(key, kind),
+    minWidth,
+    minHeight,
+    title,
+    frame: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    fullscreenable: false,
+    maximizable: false,
+    // A minimized window with no taskbar entry cannot be found again.
+    minimizable: false,
+    backgroundColor: '#000',
+    show: false,
+  };
+  const window = new BrowserWindow(windowOptions);
+  const contents = window.webContents;
+  d.protectAtCreation(window);
+
+  if (!isOpenedByMainFrame(contents, request)) {
+    // Electron requires the guest back from this call, so it is destroyed after it.
+    setImmediate(() => destroyWindow(window));
+    return contents;
+  }
+
+  // The page may not move, size or rename its window.
+  contents.on('content-bounds-updated', (event) => event.preventDefault());
+  window.on('page-title-updated', (event) => event.preventDefault());
+
+  const popout: Popout = { window, ref, lastInputAt: -Infinity };
+  contents.on('input-event', (_event, input) => {
+    if (ACTIVATING_INPUT.has(input.type)) popout.lastInputAt = performance.now();
+  });
+  // DevTools here is a console in the app's own process.
+  contents.on('devtools-opened', () => {
+    if (app.isPackaged && !d.readDeveloperModePref()) contents.closeDevTools();
+  });
+  if (app.isPackaged && process.platform !== 'darwin') replaceMenu(window);
+
+  // `moved` and `resized` do not exist on Linux.
+  const rememberBounds = (): void => {
+    lastBounds.set(kind, window.getBounds());
+  };
+  window.on('move', rememberBounds);
+  window.on('resize', rememberBounds);
+
+  // Ctrl+W, the menu and the OS ask the page, which can hold the close with `beforeunload`
+  // or be too busy to answer. The user asked, so the window goes either way.
+  window.on('close', () => {
+    setTimeout(() => destroyWindow(window), CLOSE_GRACE_MS);
+  });
+
+  // The page reopened a name whose window is still closing.
+  const replaced = popouts.get(key);
+  popouts.set(key, popout);
+  window.on('closed', () => {
+    if (popouts.get(key) === popout) popouts.delete(key);
+  });
+  if (replaced) destroyWindow(replaced.window);
+
+  window.show();
+  return contents;
+}
+
+/** Without the default menu there is no Reload or DevTools key, and no Ctrl+W either. */
+function replaceMenu(window: BrowserWindow): void {
+  window.removeMenu();
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.key.toLowerCase() !== 'w') return;
+    event.preventDefault();
+    window.close();
+  });
+}
+
+function clampTo(area: Rectangle, bounds: Rectangle): Rectangle {
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  return {
+    width,
+    height,
+    x: Math.min(Math.max(bounds.x, area.x), area.x + area.width - width),
+    y: Math.min(Math.max(bounds.y, area.y), area.y + area.height - height),
+  };
+}
+
+/**
+ * The remembered bounds, else the bottom right of the shell's display; always on a display,
+ * and not exactly over another pop-out. One under the same key is being replaced, so the new
+ * window may take its place.
+ */
+function placeBounds(key: string, kind: PopoutKind): Rectangle {
+  const remembered = lastBounds.get(kind);
+  const near = remembered ?? shellWindow()?.getBounds();
+  const area = (near ? screen.getDisplayMatching(near) : screen.getPrimaryDisplay()).workArea;
+  const { width, height } = KINDS[kind];
+  let bounds = clampTo(
+    area,
+    remembered ?? {
+      width,
+      height,
+      x: area.x + area.width - width - EDGE_MARGIN,
+      y: area.y + area.height - height - EDGE_MARGIN,
+    }
+  );
+  // Step away from the nearer edge, so the clamp cannot undo a step.
+  const stepX = bounds.x > area.x + (area.width - bounds.width) / 2 ? -OVERLAP_STEP : OVERLAP_STEP;
+  const stepY =
+    bounds.y > area.y + (area.height - bounds.height) / 2 ? -OVERLAP_STEP : OVERLAP_STEP;
+  const taken = [...popouts]
+    .filter(([liveKey, { window }]) => liveKey !== key && !window.isDestroyed())
+    .map(([, { window }]) => window.getBounds());
+  const isTaken = (): boolean => taken.some((t) => t.x === bounds.x && t.y === bounds.y);
+  for (let tries = taken.length; tries > 0 && isTaken(); tries -= 1) {
+    bounds = clampTo(area, { ...bounds, x: bounds.x + stepX, y: bounds.y + stepY });
+  }
+  return bounds;
+}
+
+function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return (
+    Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+/** Another connection's pop-out is the same as an absent one (invariant 3). */
+function ownPopout(record: ConnectionRecord, id: string): Popout | null {
+  const popout = popouts.get(`${record.connectionId}:${id}`);
+  return popout && !popout.window.isDestroyed() ? popout : null;
+}
+
+/** `pip:setAlwaysOnTop`. True when applied. */
+export function setCallPopoutAlwaysOnTop(sender: ConnectionRecord, payload: unknown): boolean {
+  if (!hasExactKeys(payload, ['id', 'flag'])) return false;
+  const { id, flag } = payload;
+  if (!isPipId(id) || typeof flag !== 'boolean') return false;
+  const popout = ownPopout(sender, id);
+  if (!popout) return false;
+  popout.window.setAlwaysOnTop(flag);
+  return true;
+}
+
+/**
+ * `pip:return`. Show the shell on the sender's call. Being in front grants the
+ * app-global-mutate channels, so a background connection must show that the user just used
+ * its pop-out, and each use allows one switch. `isFocused()` would not do: a window can be
+ * focused with no input, but a page cannot make an `input-event`.
+ */
+export function returnToCall(sender: ConnectionRecord, payload: unknown): boolean {
+  if (!hasExactKeys(payload, ['id']) || payload.id !== CALL_ID) return false;
+  const popout = ownPopout(sender, CALL_ID);
+  const shell = shellWindow();
+  if (!popout || !shell) return false;
+  if (foreground()?.connectionId !== sender.connectionId) {
+    if (performance.now() - popout.lastInputAt > RECENT_INPUT_MS) return false;
+    popout.lastInputAt = -Infinity;
+    if (!activateConnection(sender.serviceId)) return false;
+  }
+  if (shell.isMinimized()) shell.restore();
+  shell.show();
+  shell.focus();
+  return true;
+}
+
+export function _resetCallPopoutsForTesting(): void {
+  popouts.clear();
+  lastBounds.clear();
+  deps = null;
+}

@@ -39,12 +39,17 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 - **Attachments:** You can send and open files up to 4 GiB when a self-hosted server allows it. Plan limits have not changed. Sizes from 1 GiB up are now shown in GB.
 
+### Removed
+
+- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
+
 ### Fixed
 
 - **Settings:** Reverting changes, or leaving Settings without applying them, no longer switches to the Custom color scheme when you have a saved custom palette. It also no longer undoes a theme, color scheme or font size that you changed on another device.
 - **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
 - **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.
 - **Screen share:** On the Free plan, Native frame rate can no longer be selected on a display that is faster than the plan allows. Settings and the share window now show the rate you get: 30 FPS at 1080p or 60 FPS at 720p.
+- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
 
 ## [0.6.0] - 2026-12-22
 

@@ -1,0 +1,95 @@
+/* A display-only participant card. It shares no rule with ParticipantTile.css, whose aspect
+   ratio, margins and hover states are wrong at this size. */
+
+.popout-card {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-elevated);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  list-style: none;
+}
+
+/* The speaking border. The glyph in the name chip says the same without colour. */
+.popout-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent-primary);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-duration-fast) var(--motion-curve-base);
+}
+
+.popout-card[data-speaking]::after {
+  opacity: 1;
+}
+
+.popout-card__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Opaque, because it covers the <video> until the first frame. */
+.popout-card__avatar {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: calc(18px * var(--font-scale, 1));
+  background: var(--bg-tertiary);
+}
+
+/* The card has the avatar's own fill, so without this the circle cannot be seen. A person's
+   own colours are inline and win. */
+.popout-card .popout-card__initial {
+  background: var(--brand-fill);
+  color: var(--on-brand);
+}
+
+.popout-card__meta {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  left: 3px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.popout-card__badges {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+
+.popout-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-base);
+  background: var(--bg-primary);
+}
+
+.popout-card__badge--muted > svg {
+  color: var(--danger);
+}
+
+.popout-card__badge--locked > svg {
+  color: var(--text-warning-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popout-card::after {
+    transition: none;
+  }
+}

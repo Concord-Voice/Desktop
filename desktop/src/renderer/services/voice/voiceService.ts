@@ -330,11 +330,11 @@ interface RemoteVideoLayerPayload extends RemoteVideoTileRenderState, RemoteVide
  *
  * `deferred` exists because it is emphatically NOT a pressure failure, and
  * collapsing it into `fallback` is the bug it was added to fix: one user can
- * legitimately have several camera consumers (the PiP window consumes the same
- * producer on a second recv transport), `profileDecoders` classifies each in
- * turn, and the per-user step budget is shared. Two red consumers for one user
- * would spend two steps in a single pass, and a third would read "no step left"
- * and pause somebody who had just been stepped down twice (CodeRabbit, #3279).
+ * legitimately have several camera consumers (a camera replacement overlaps two
+ * briefly), `profileDecoders` classifies each in turn, and the per-user step
+ * budget is shared. Two red consumers for one user would spend two steps in a
+ * single pass, and a third would read "no step left" and pause somebody who had
+ * just been stepped down twice (CodeRabbit, #3279).
  */
 type CameraPressureLayerRequestResult = 'emitted' | 'fallback' | 'deferred';
 
@@ -1047,15 +1047,6 @@ class VoiceService {
 
   /** producerIds with a tune-in currently in flight — dedupe guard (#2088). */
   private readonly tuneInsInFlight = new Set<string>();
-
-  // Original router RTP capabilities from the SFU (stored for PiP Device.load())
-  private routerRtpCapabilities: mediasoupTypes.RtpCapabilities | null = null;
-
-  // PiP producer lifecycle callbacks — wired by MainView when proxy is active
-  onProducerAdded: ((producerId: string, userId: string, source: string) => void) | null = null;
-  onProducerClosed: ((producerId: string, userId: string) => void) | null = null;
-  onMediaKeyVersionChanged: ((keyVersion: number) => void) | null = null;
-  onPeerDecryptKeysRemoved: ((userId: string) => void) | null = null;
 
   // E2EE
   private mediaEncryption: MediaEncryption | null = null;
@@ -3776,7 +3767,7 @@ class VoiceService {
   private consecutiveGreenIntervals = 0;
 
   /**
-   * Single owner of per-consumer pause state across visibility / IGNIS / PiP reasons.
+   * Single owner of per-consumer pause state across visibility / IGNIS / stream-mute reasons.
    * Effects are bound to mediasoup-client pause/resume + the SFU pause/resume emits.
    * See internal-reference and the #1541 spec.
    */
@@ -3797,7 +3788,7 @@ class VoiceService {
 
   /**
    * Per-user, per-tile visibility (`userId → tileId → isVisible`). A participant can render
-   * in several tiles at once (grid + bar + PiP); a consumer is hidden only when EVERY known
+   * in several tiles at once (grid + bar + pop-out); a consumer is hidden only when EVERY known
    * tile is hidden. Survives consumer create/teardown.
    */
   private readonly tileVisibilityByUser = new Map<string, Map<string, boolean>>();
@@ -3845,7 +3836,7 @@ class VoiceService {
     string,
     { wasDominant: boolean; timer: ReturnType<typeof setTimeout> }
   >();
-  /** Whether the whole window is currently hidden (document.hidden). */
+  /** Whether the main window's document is currently hidden (document.hidden). */
   private documentHidden = false;
   /** Bound visibilitychange handler, retained for removeEventListener. */
   private boundDocVisibility: (() => void) | null = null;
@@ -4846,9 +4837,8 @@ class VoiceService {
     }
     this.socket = null;
 
-    // Reset device, router caps, and consume queues
+    // Reset device and consume queues
     this.device = null;
-    this.routerRtpCapabilities = null;
     this.consumeQueueAudio = Promise.resolve();
     this.consumeQueueVideo = Promise.resolve();
 
@@ -4939,7 +4929,6 @@ class VoiceService {
 
     // Load device with router capabilities
     this.device = new Device();
-    this.routerRtpCapabilities = roomJoined.rtpCapabilities;
     await this.device.load({ routerRtpCapabilities: roomJoined.rtpCapabilities });
     this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
 
@@ -6910,7 +6899,7 @@ class VoiceService {
   }
 
   private hasCoordinatedConsumerPause(consumerId: string): boolean {
-    return (['visibility', 'ignis', 'manual'] as const).some((reason) =>
+    return (['visibility', 'ignis'] as const).some((reason) =>
       this.pauseCoordinator.hasReason(consumerId, reason)
     );
   }
@@ -7133,7 +7122,7 @@ class VoiceService {
     }
     // #2153: a policed mic can only come back through a rejoin. resume-producer carries no
     // ack, so the server's refusal would be invisible — this is the second guard behind
-    // the locked MediaButton, and it also covers the PiP controls' toggle-mute action.
+    // the locked MediaButton, and it also covers mute from the call pop-out.
     if (this.isMediaPolicyLatched(producer.id)) return;
 
     const wasMuted = store.isMuted;
@@ -8345,16 +8334,6 @@ class VoiceService {
     return undefined;
   }
 
-  /** Pause a consumer (egress + local) for an explicit external reason (e.g. PiP ownership). */
-  pauseConsumer(consumerId: string): void {
-    this.pauseCoordinator.addReason(consumerId, 'manual');
-  }
-
-  /** Release an explicit external pause; the consumer resumes unless another reason holds. */
-  resumeConsumer(consumerId: string): void {
-    this.pauseCoordinator.removeReason(consumerId, 'manual');
-  }
-
   // ─── Per-stream screenshare audio mute (#2162) ─────────────────────
 
   /**
@@ -8543,9 +8522,7 @@ class VoiceService {
   // `cameraConsumerIdsForUser`. Do not reintroduce a singular camera lookup.
 
   /** First remote SCREEN consumer id for a producing user (#1924); feeds screen
-   *  set-preferred-layers demand. Deliberately SINGULAR where camera is plural
-   *  (#3279): the PiP screen path bypasses it via emitPreferredLayersForConsumer,
-   *  because this lookup resolves the main window's PAUSED screen consumer. */
+   *  set-preferred-layers demand. Singular where camera is plural (#3279). */
   private findScreenConsumerIdForUser(userId: string): string | null {
     for (const [id, meta] of this.consumerMeta) {
       if (meta.source === 'screen' && meta.producerUserId === userId) return id;
@@ -8563,25 +8540,47 @@ class VoiceService {
   }
 
   /**
-   * A user's camera tiles are "hidden" only when at least one tile is known AND none is
-   * visible. No tiles known yet → NOT hidden (default visible) — never pause a consumer
-   * before any tile has reported, which would cause a pause→resume + keyframe churn on
-   * every join.
+   * A user's camera is hidden when no known tile shows it. Each tile answers for its own
+   * document, so a pop-out keeps the camera running while the main window is hidden. With
+   * no tile known yet the main document decides: while it is visible, never pause a consumer
+   * before a tile has reported, which would cause a pause→resume + keyframe churn on every
+   * join.
    */
   private tileHidden(userId: string): boolean {
     const tiles = this.tileVisibilityByUser.get(userId);
-    if (!tiles || tiles.size === 0) return false;
+    if (!tiles || tiles.size === 0) return this.documentHidden;
     for (const visible of tiles.values()) {
       if (visible) return false;
     }
     return true;
   }
 
-  /** Set/clear the visibility reason for one consumer = (all tiles hidden) OR (window hidden). */
-  private updateVisibilityReason(consumerId: string, userId: string): void {
-    const hidden = this.tileHidden(userId) || this.documentHidden;
+  /**
+   * Set or clear the visibility reason for one consumer. A screen pauses only while the main
+   * document is hidden and no surface, such as a pop-out, shows it: scrolling a share out of
+   * view in a visible window does not pause it.
+   */
+  private updateVisibilityReason(
+    consumerId: string,
+    userId: string,
+    source: RemoteVideoSource
+  ): void {
+    const screens = this.remoteScreenRenderStateByUser.get(userId)?.values() ?? [];
+    const hidden =
+      source === 'screen'
+        ? this.documentHidden && !Array.from(screens).some((state) => state.visible)
+        : this.tileHidden(userId);
     if (hidden) this.pauseCoordinator.addReason(consumerId, 'visibility');
     else this.pauseCoordinator.removeReason(consumerId, 'visibility');
+  }
+
+  /** Re-check the visibility reason on each consumer of one user's camera or screen. */
+  private refreshVisibilityReasons(userId: string, source: RemoteVideoSource): void {
+    for (const [id, meta] of this.consumerMeta) {
+      if (meta.producerUserId === userId && meta.source === source) {
+        this.updateVisibilityReason(id, userId, source);
+      }
+    }
   }
 
   private remoteVideoDevicePixelRatio(): number {
@@ -8597,8 +8596,7 @@ class VoiceService {
     // (roomManager.ts:2804) reads `source === 'screen' ? 2 : maxCameraSpatialLayerForParticipant(...)`,
     // so the SFU deliberately gives screen consumers the full range regardless of
     // the viewer's camera entitlement. Applying the camera cap here pinned a free
-    // viewer's full-stage and PiP screen shares one layer below what was on offer
-    // — two of this helper's three callers are screen paths (Codex, #3279).
+    // viewer's full-stage screen share one layer below what was on offer (Codex, #3279).
     source: RemoteVideoSource = 'camera'
   ): RemoteVideoLayerPayload {
     const devicePixelRatio = this.remoteVideoDevicePixelRatio();
@@ -8701,21 +8699,15 @@ class VoiceService {
   }
 
   private emitPreferredLayersForUser(userId: string, source: RemoteVideoSource = 'camera'): void {
-    // CAMERA fans out; SCREEN stays singular, and the asymmetry is deliberate.
+    // CAMERA fans out; SCREEN stays singular.
     //
     // SFU layer demand is consumer-scoped, and one producing user legitimately has
-    // several camera consumers (a PiP window consumes the same producer on a second
-    // recv transport; a camera replacement overlaps two briefly). The pressure
+    // several camera consumers (a camera replacement overlaps two briefly). The pressure
     // step-down already addresses every one of them. This emit is the RESTORE side
     // of that same ledger -- `clearRemoteVideoPressureAndEmit` calls it after three
     // green cycles -- so addressing only the first left every sibling pinned at the
     // stepped-down layer for the rest of the session, with the ledger reading zero.
     // Stepping down as a group and restoring one is the bug (Codex, #3279).
-    //
-    // Screen keeps `findScreenConsumerIdForUser` because its single-consumer
-    // resolution is a documented design rather than an oversight: the PiP screen
-    // path deliberately bypasses this function via `emitPreferredLayersForConsumer`,
-    // since this lookup resolves the main window's PAUSED screen consumer.
     const consumerIds =
       source === 'screen'
         ? [this.findScreenConsumerIdForUser(userId)].filter((id): id is string => id !== null)
@@ -8759,25 +8751,6 @@ class VoiceService {
     // A connection edge or a late consumer registration must re-deliver the
     // current demand even if an earlier send was de-duped or arrived too early.
     this.lastPreferredLayerKeyByConsumer.delete(consumerId);
-    this.emitPreferredLayers(consumerId, payload);
-  }
-
-  /**
-   * Emit set-preferred-layers demand for an EXPLICIT consumer id (#1924, PiP screen).
-   * A PiP window runs a socket-less voiceService in a separate BrowserWindow, so it
-   * can't report render-state itself — it proxies an explicit RPC (via PipSignalingProxy)
-   * to THIS main window, which owns the socket the PiP's consumer was created on. Address
-   * the PiP's OWN consumer id passed in — deliberately NOT via emitPreferredLayersForUser /
-   * findScreenConsumerIdForUser, which resolve to the main window's now-PAUSED screen
-   * consumer (the wrong one, and paused, so its demand would never reach the SFU).
-   * Screen has no BWE pressure machinery in v1, so pressure is forced to ZERO steps
-   * and the userId arg to layerPayloadForTileState is inert.
-   */
-  emitPreferredLayersForConsumer(
-    consumerId: string,
-    renderState: RemoteVideoTileRenderState
-  ): void {
-    const payload = this.layerPayloadForTileState('', renderState, 0, 'screen');
     this.emitPreferredLayers(consumerId, payload);
   }
 
@@ -8856,7 +8829,7 @@ class VoiceService {
 
   /**
    * Renderer reports whether ONE camera tile (a stable per-instance `tileId`) is visible.
-   * The same participant can render in several tiles at once (grid + bar + PiP); the consumer
+   * The same participant can render in several tiles at once (grid + bar + pop-out); the consumer
    * is paused only when EVERY known tile is hidden, so an off-screen bar entry never freezes
    * video that's visible in the grid (#1541 Gitar review).
    */
@@ -8864,9 +8837,7 @@ class VoiceService {
     const tiles = this.tileVisibilityByUser.get(userId) ?? new Map<string, boolean>();
     tiles.set(tileId, visible);
     this.tileVisibilityByUser.set(userId, tiles);
-    for (const id of this.cameraConsumerIdsForUser(userId)) {
-      this.updateVisibilityReason(id, userId);
-    }
+    this.refreshVisibilityReasons(userId, 'camera');
   }
 
   setRemoteVideoRenderState(
@@ -8893,17 +8864,19 @@ class VoiceService {
     });
     stateMap.set(userId, tiles);
 
-    // Camera drives the per-consumer visibility-pause coordinator (#1541). Screen
-    // pause is window-hidden/tuned-out driven (handleDocumentVisibilityChange), so the
-    // screen reporter contributes ONLY layer demand — never a pause reason.
+    // Both sources drive the visibility pause (#1541). A camera reports `visible` from
+    // intersection alone, so its own document's visibility is added here. A screen's
+    // `visible` already includes it.
     if (source === 'camera') {
-      this.setRemoteVideoVisibility(userId, state.visible, tileId);
+      this.setRemoteVideoVisibility(userId, state.visible && state.focusedWindow, tileId);
+    } else {
+      this.refreshVisibilityReasons(userId, source);
     }
     this.emitPreferredLayersForUser(userId, source);
   }
 
   /**
-   * Deregister a camera tile on unmount — NOT a "report hidden", so a closing PiP frame
+   * Deregister a tile on unmount — NOT a "report hidden", so a closing pop-out card
    * doesn't freeze a still-visible grid tile. Prunes the user entry when empty so the map
    * never accumulates departed users (#1541 Gitar review).
    */
@@ -8912,15 +8885,13 @@ class VoiceService {
     tileId: string,
     source: RemoteVideoSource = 'camera'
   ): void {
-    // Camera-only: the visibility-pause coordinator (#1541) tracks camera tiles.
+    // Camera-only: tileVisibilityByUser (#1541) tracks camera tiles.
     if (source === 'camera') {
       const tiles = this.tileVisibilityByUser.get(userId);
       if (tiles) {
         tiles.delete(tileId);
         if (tiles.size === 0) this.tileVisibilityByUser.delete(userId);
-        for (const id of this.cameraConsumerIdsForUser(userId)) {
-          this.updateVisibilityReason(id, userId);
-        }
+        this.refreshVisibilityReasons(userId, source);
       }
     }
 
@@ -8934,6 +8905,7 @@ class VoiceService {
     // the last visible demand until the consumer itself closes.
     const removedState = renderStates.get(tileId);
     renderStates.delete(tileId);
+    if (source === 'screen') this.refreshVisibilityReasons(userId, source);
     if (renderStates.size === 0) {
       // Screen-only: the last visible screen surface for this sharer just unmounted —
       // release the layer/gate (extracted to keep this function under the S3776 limit).
@@ -8973,26 +8945,24 @@ class VoiceService {
 
   /** Apply the current visibility intent to a freshly-routed camera consumer. */
   private applyInitialVisibilityReason(consumerId: string, userId: string): void {
-    this.updateVisibilityReason(consumerId, userId);
+    this.updateVisibilityReason(consumerId, userId, 'camera');
     this.emitPreferredLayersForUser(userId);
   }
 
-  /** Window hidden/shown → fan the visibility reason across all remote video consumers. */
+  /** Main window hidden/shown → re-check the visibility reason on all remote video consumers. */
   private handleDocumentVisibilityChange(hidden: boolean): void {
     this.documentHidden = hidden;
     for (const [id, meta] of this.consumerMeta) {
-      if (meta.source === 'camera') {
-        this.updateVisibilityReason(id, meta.producerUserId);
-      } else if (meta.source === 'screen') {
-        // Tuned-in screen tiles have no per-tile observer; window-hidden alone drives them.
-        if (this.documentHidden) this.pauseCoordinator.addReason(id, 'visibility');
-        else this.pauseCoordinator.removeReason(id, 'visibility');
+      if (meta.source === 'camera' || meta.source === 'screen') {
+        this.updateVisibilityReason(id, meta.producerUserId, meta.source);
       }
     }
   }
 
   private registerDocumentVisibilityListener(): void {
     if (this.boundDocVisibility) return;
+    // Read the current state too: a call can be rebuilt while the main window is hidden.
+    this.documentHidden = document.hidden;
     this.boundDocVisibility = () => this.handleDocumentVisibilityChange(document.hidden);
     document.addEventListener('visibilitychange', this.boundDocVisibility);
   }
@@ -9005,133 +8975,6 @@ class VoiceService {
     this.documentHidden = false;
     this.tileVisibilityByUser.clear();
     this.resetRemoteVideoLayeringState();
-  }
-
-  /** Get consumer IDs filtered by source (e.g. 'audio', 'camera', 'screen'). No filter returns all. */
-  getConsumerIdsBySource(source?: string): string[] {
-    if (!source) return Array.from(this.consumers.keys());
-    const ids: string[] = [];
-    for (const [id, meta] of this.consumerMeta) {
-      if (meta.source === source) ids.push(id);
-    }
-    return ids;
-  }
-
-  /** Get the router's RTP capabilities (needed for PiP voice client Device.load()) */
-  getRouterRtpCapabilities(): mediasoupTypes.RtpCapabilities | null {
-    return this.routerRtpCapabilities;
-  }
-
-  /** Get all consumer metadata entries (used by PiP signaling proxy for ownership transfer) */
-  getConsumerMeta(): Map<string, { source: string; producerUserId: string; producerId: string }> {
-    return new Map(this.consumerMeta);
-  }
-
-  /**
-   * Derive a decrypt frame key for a PiP window's own E2EE Worker (2026-08-21 PiP E2EE gap).
-   *
-   * A PiP BrowserWindow consumes producers independently, so it needs its own
-   * decrypt transform and therefore its own frame keys — but it has no
-   * e2eeService, no IndexedDB private key and no CSK unwrap. The main window
-   * owns all of that already, so the PiP asks for the one derived artifact it
-   * needs. The returned `CryptoKey` travels the BroadcastChannel by structured
-   * clone, as a handle rather than raw bytes — but frame keys are EXTRACTABLE
-   * by construction (the ratchet must export them), so this is not a
-   * confidentiality boundary against same-origin script, only an avoidance of
-   * materializing key bytes. See pipSignalingTypes.GetFrameKeyRequest.
-   *
-   * `keyVersion`/`keyId` are optional: omitted for the PiP's initial
-   * pre-consume provision (answered with the channel's current pair), supplied
-   * verbatim when the PiP Worker reports a typed miss for an exact epoch.
-   *
-   * Throws when there is no active channel or E2EE is not initialized — the PiP
-   * treats that as fail-closed and does not play the stream.
-   */
-  async deriveFrameKeyForPip(
-    senderUserId: string,
-    keyVersion?: number,
-    keyId?: number
-  ): Promise<{ key: CryptoKey; keyVersion: number; keyId: number }> {
-    const mediaEncryption = this.mediaEncryption;
-    if (!mediaEncryption) throw new Error('E2EE: media encryption is not initialized');
-
-    const channelId = useVoiceStore.getState().activeChannelId;
-    if (!channelId) throw new Error('E2EE: no active voice channel');
-    const localUserId = useUserStore.getState().user?.id;
-    if (!localUserId) throw new Error('E2EE: no active user');
-    const e2eeWorker = this.e2eeWorker;
-    this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-    this.assertActiveConnectedPeer(senderUserId);
-
-    // PiP's optional pair comes from a frame miss, not authoritative signaling.
-    // Admit it through the same gate as the main Worker and legacy pipeline.
-    const frameTriggered = keyVersion !== undefined || keyId !== undefined;
-    if (frameTriggered && (keyVersion === undefined || keyId === undefined)) {
-      throw new Error('E2EE: incomplete frame-key request');
-    }
-    const requestedVersion = keyVersion ?? mediaEncryption.getKeyVersion();
-    const requestedId = keyId ?? mediaEncryption.getCurrentKeyId();
-    const provisionToken = frameTriggered
-      ? this.frameKeyProvisionGate.admit(
-          senderUserId,
-          requestedVersion,
-          requestedId,
-          mediaEncryption.getKeyVersion(),
-          mediaEncryption.getCurrentKeyId()
-        )
-      : null;
-    if (frameTriggered && !provisionToken) throw new Error('E2EE: frame-key request not admitted');
-
-    try {
-      const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
-      const material = await e2eeService.getChannelKeyMaterial(channelId);
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      const resolvedVersion = keyVersion ?? material.keyVersion;
-      const resolvedKeyId = keyId ?? requestedId;
-
-      // The frame stamp cannot authorize a version or epoch. Recheck after the
-      // await so a rotation cannot turn an admitted current pair into a stale one.
-      if (
-        resolvedVersion !== mediaEncryption.getKeyVersion() ||
-        resolvedKeyId !== mediaEncryption.getCurrentKeyId()
-      ) {
-        throw new Error('E2EE: frame-key request superseded by rotation');
-      }
-      const csk =
-        resolvedVersion === material.keyVersion
-          ? material.channelKey
-          : await e2eeService.getChannelKeyByVersion(channelId, resolvedVersion);
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      if (
-        resolvedVersion !== mediaEncryption.getKeyVersion() ||
-        resolvedKeyId !== mediaEncryption.getCurrentKeyId()
-      ) {
-        throw new Error('E2EE: frame-key request superseded by rotation');
-      }
-
-      const key = await mediaEncryption.addDecryptKeyAtVersion(
-        csk,
-        senderUserId,
-        resolvedVersion,
-        resolvedKeyId
-      );
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      return { key, keyVersion: resolvedVersion, keyId: resolvedKeyId };
-    } finally {
-      if (provisionToken) this.frameKeyProvisionGate.release(provisionToken);
-    }
-  }
-
-  /** Proxy a signaling event to the media plane (used by PiP signaling proxy) */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- T defaults to `any` to avoid forcing PiP-proxy callers to parameterize every signaling forward; callers that care about the response type set T explicitly
-  forwardToServer<T = any>(event: string, data?: unknown): Promise<T> {
-    return this.emitAsync<T>(event, data);
   }
 
   /**
@@ -9349,11 +9192,6 @@ class VoiceService {
   private iceConfigForTransport(): { iceServers?: RTCIceServer[]; iceTransportPolicy?: 'all' } {
     if (!this.iceServers || this.iceServers.length === 0) return {};
     return { iceServers: this.iceServers, iceTransportPolicy: 'all' };
-  }
-
-  /** Read access for PipSignalingProxy's create-recv-transport response (#3104). */
-  getIceServersForPip(): RTCIceServer[] | null {
-    return this.iceServers;
   }
 
   private async createSendTransport(): Promise<void> {
@@ -10233,7 +10071,6 @@ class VoiceService {
       if (this.attachedCameraProducerId(userId) !== producerId) return;
       store.updateParticipant(userId, { isVideoOn: true });
     }
-    this.onProducerAdded?.(producerId, userId, source);
   }
 
   private canConsumeCameraProducer(source: string, userId: string, producerId: string): boolean {
@@ -10270,7 +10107,6 @@ class VoiceService {
       store.updateParticipant(userId, { screenAudioStream: undefined });
       this.pendingScreenAudioProducers.delete(userId);
     }
-    this.onProducerClosed?.(producerId, userId);
   }
 
   private cleanupServerClosedLocalProducer(producerId: string, source: string): void {
@@ -11244,7 +11080,7 @@ class VoiceService {
         continue;
       }
       // Release IGNIS's hold. The consumer resumes locally unless another reason
-      // (visibility / manual) still holds — that is the #1541 anti-clobber fix.
+      // (visibility) still holds — that is the #1541 anti-clobber fix.
       this.pauseCoordinator.removeReason(id, 'ignis');
       console.warn(`IGNIS GREEN recovery: resuming consumer ${id}`);
       return; // one per green window — gradual step-up
@@ -11540,7 +11376,6 @@ class VoiceService {
         keyVersion: context.keyVersion,
       };
       context.e2eeWorker?.postMessage(workerMessage);
-      this.onMediaKeyVersionChanged?.(context.keyVersion);
       console.debug('E2EE: sender re-based encrypt key on CSK rotation', {
         channelId: context.channelId,
         keyVersion: context.keyVersion,
@@ -11873,7 +11708,6 @@ class VoiceService {
       const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
       this.e2eeWorker.postMessage(workerMessage);
     }
-    this.onPeerDecryptKeysRemoved?.(userId);
 
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
@@ -12619,8 +12453,7 @@ class VoiceService {
         if (!receiver || !worker) {
           // Bypass already CONFIRMED — returning here would leave a consumer
           // known to be feeding ciphertext to the decoder playing on with no
-          // further probe. Fail closed instead. (Gitar, PR #2870; the same
-          // shape it found in the PiP mirror of this code.)
+          // further probe. Fail closed instead. (Gitar, PR #2870.)
           this.closeConsumerAfterDecryptTransformFailure(
             consumer,
             'confirmed bypass could not be re-attached (receiver or worker unavailable)'
@@ -12956,9 +12789,8 @@ class VoiceService {
     this.socket?.disconnect();
     this.socket = null;
 
-    // Reset device and router capabilities
+    // Reset device
     this.device = null;
-    this.routerRtpCapabilities = null;
   }
 
   // ─── OS Permission Helper (#197) ────────────────────────────────────

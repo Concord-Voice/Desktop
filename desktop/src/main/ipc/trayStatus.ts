@@ -7,7 +7,7 @@
  * refusals included, is `true`:
  *   1. Admission (since IPC contract v35, #86): `registerIpc` as `connection-bound`
  *      admits a bound PRIMARY main frame whose URL is permitted for its connection's
- *      kind (a PiP shares the origin and is refused there).
+ *      kind.
  *   2. A 20/s token bucket per connection, so one connection cannot spend another's.
  *   3. `firstInvalidField` — the exact-key, closed-enum guard. A malformed payload is
  *      logged once per session with the field NAME only (a fixed-table token, never a

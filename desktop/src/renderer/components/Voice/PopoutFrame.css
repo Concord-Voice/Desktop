@@ -1,0 +1,237 @@
+/* The shell that both pop-out kinds share. It is drawn in a small child window, so sizes
+   follow [data-tier], which PopoutFrame sets from the measured window. */
+
+.popout {
+  --popout-header-height: 28px;
+  --popout-bar-height: 44px;
+  --popout-btn-size: 32px;
+  --popout-icon-size: 16px;
+  --popout-gap: calc(4px * var(--sp, 1));
+
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+/* The root takes focus when the window opens. It is a region, not a control, so no ring. */
+.popout:focus {
+  outline: none;
+}
+
+.popout[data-tier='mini'] {
+  --popout-header-height: 24px;
+  --popout-bar-height: 36px;
+  --popout-btn-size: 28px;
+  --popout-icon-size: 14px;
+}
+
+.popout[data-tier='large'] {
+  --popout-header-height: 32px;
+  --popout-bar-height: 52px;
+  --popout-btn-size: 36px;
+  --popout-icon-size: 18px;
+}
+
+.popout--screen[data-tier] {
+  --popout-header-height: 24px;
+}
+
+/* ─── Header ──────────────────────────────────────────────────── */
+
+.popout__header {
+  --popout-btn-size: 24px;
+  --popout-icon-size: 12px;
+
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--popout-header-height);
+  background: var(--bg-secondary);
+  /* A shadow, not a border: the header buttons need the full 24px in the small header. */
+  box-shadow: 0 1px 0 var(--border-color);
+  z-index: 1;
+}
+
+/* The drag handle. A drag region swallows clicks, so it never covers a control. */
+.popout__title {
+  flex: 1;
+  min-width: 0;
+  padding: 0 calc(8px * var(--sp, 1));
+  overflow: hidden;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: var(--popout-header-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  app-region: drag;
+}
+
+.popout__glyph {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-right: var(--popout-gap);
+  color: var(--danger);
+}
+
+/* ─── Stage ───────────────────────────────────────────────────── */
+
+.popout__stage {
+  flex: 1;
+  min-height: 0;
+}
+
+.popout--call .popout__stage {
+  padding: var(--popout-gap);
+}
+
+.popout__area,
+.popout__status {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.popout__screen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--bg-primary);
+}
+
+.popout__placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--popout-gap);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: calc(12px * var(--font-scale, 1));
+  text-align: center;
+}
+
+.popout__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 1px 5px;
+  border-radius: var(--radius-base);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: calc(11px * var(--font-scale, 1));
+}
+
+.popout__chip > svg {
+  flex: none;
+}
+
+.popout__chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popout__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── Buttons ─────────────────────────────────────────────────── */
+
+.popout-btn {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--popout-btn-size);
+  height: var(--popout-btn-size);
+  border: 1px solid transparent;
+  border-radius: var(--radius-base);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+  app-region: no-drag;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-curve-base),
+    border-color var(--motion-duration-fast) var(--motion-curve-base),
+    color var(--motion-duration-fast) var(--motion-curve-base);
+}
+
+.popout-btn > svg {
+  width: var(--popout-icon-size);
+  height: var(--popout-icon-size);
+}
+
+/* The border is what shows a hover: the dark default scheme's fills are almost equal. */
+.popout-btn:hover {
+  border-color: var(--text-secondary);
+}
+
+.popout-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.popout__header .popout-btn:focus-visible {
+  outline-offset: 0;
+}
+
+.popout-btn--on {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+}
+
+.popout-btn--danger {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.popout-btn--danger:hover {
+  background: var(--danger-hover);
+}
+
+.popout-btn--locked {
+  border: 1px dashed var(--text-warning-strong);
+  background: var(--bg-tertiary);
+  color: var(--text-warning-strong);
+  cursor: not-allowed;
+}
+
+.popout-btn[aria-busy='true'] {
+  cursor: progress;
+}
+
+.popout-btn > .popout-btn__lock {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 8px;
+  height: 8px;
+}
+
+[data-high-contrast='true'] .popout-btn {
+  border-color: var(--border-color);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popout-btn {
+    transition: none;
+  }
+}
