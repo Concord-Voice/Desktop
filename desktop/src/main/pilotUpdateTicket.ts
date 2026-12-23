@@ -27,6 +27,24 @@ export type PilotFetch = (
   }
 ) => Promise<PilotFetchResponse>;
 
+export interface PilotRedirectRequest {
+  setHeader(name: string, value: string): void;
+  on(
+    event: 'redirect',
+    listener: (statusCode: number, method: string, redirectUrl: string) => void
+  ): this;
+  on(event: 'response', listener: (response: { statusCode: number }) => void): this;
+  on(event: 'error', listener: (err: Error) => void): this;
+  abort(): void;
+  end(): void;
+}
+
+export type PilotRequestFactory = (options: {
+  url: string;
+  method: string;
+  redirect: 'manual';
+}) => PilotRedirectRequest;
+
 export interface PilotNetSession {
   readonly webRequest?: {
     onBeforeSendHeaders(
@@ -123,19 +141,52 @@ export function installPilotTicketInterceptor(
   });
 }
 
+export function resolvePilotSigRedirect(
+  sigUrl: string,
+  ticket: string,
+  requestFn: PilotRequestFactory
+): Promise<{ status: number; location: string | null }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const req = requestFn({ url: sigUrl, method: 'GET', redirect: 'manual' });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      req.abort();
+      resolve({ status: 504, location: null });
+    }, PILOT_FETCH_TIMEOUT_MS);
+
+    const finish = (result: { status: number; location: string | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    req.setHeader(PILOT_TICKET_HEADER, ticket);
+    req.setHeader('Cache-Control', 'no-store');
+    req.on('redirect', (statusCode, _method, redirectUrl) => {
+      req.abort();
+      finish({ status: statusCode, location: redirectUrl });
+    });
+    req.on('response', (res) => {
+      finish({ status: res.statusCode || 403, location: null });
+    });
+    req.on('error', () => {
+      finish({ status: 503, location: null });
+    });
+    req.end();
+  });
+}
+
 export async function fetchPilotSig(
   sigUrl: string,
   fetchFn: PilotFetch,
-  mintTicket: () => Promise<string>
+  mintTicket: () => Promise<string>,
+  requestFn: PilotRequestFactory
 ): Promise<SigFetchResponse> {
   const ticket = await mintTicket();
-  const hop1 = await fetchFn(sigUrl, {
-    method: 'GET',
-    headers: { [PILOT_TICKET_HEADER]: ticket },
-    cache: 'no-store',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(PILOT_FETCH_TIMEOUT_MS),
-  });
+  const hop1 = await resolvePilotSigRedirect(sigUrl, ticket, requestFn);
 
   if (hop1.status !== 302) {
     return {
@@ -145,7 +196,7 @@ export async function fetchPilotSig(
     };
   }
 
-  const location = hop1.headers.get('location');
+  const location = hop1.location;
   if (!location || !isAllowedR2PresignedUrl(location)) {
     return {
       ok: false,

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import {
   fetchPilotSig,
   installPilotTicketInterceptor,
@@ -7,6 +8,8 @@ import {
   mintPilotUpdateTicket,
   type PilotFetch,
   type PilotNetSession,
+  type PilotRedirectRequest,
+  type PilotRequestFactory,
 } from '../../../src/main/pilotUpdateTicket';
 import {
   PILOT_TICKET_ENDPOINT_URL,
@@ -197,72 +200,83 @@ describe('pilotUpdateTicket', () => {
   });
 
   describe('fetchPilotSig', () => {
-    it('performs two-hop fetch: 302 to *.r2.cloudflarestorage.com then zero-header GET', async () => {
+    function makeRedirectRequestFactory(
+      onEnd: (req: EventEmitter & { headers: Record<string, string>; aborted: boolean }) => void
+    ): { factory: PilotRequestFactory; headers: Record<string, string>; aborted: () => boolean } {
+      const state = { headers: {} as Record<string, string>, aborted: false };
+      const factory: PilotRequestFactory = () => {
+        const ee = new EventEmitter() as EventEmitter &
+          PilotRedirectRequest & { headers: Record<string, string>; aborted: boolean };
+        ee.headers = state.headers;
+        ee.aborted = false;
+        ee.setHeader = (name: string, value: string) => {
+          state.headers[name] = value;
+        };
+        ee.abort = () => {
+          state.aborted = true;
+          ee.aborted = true;
+        };
+        ee.end = () => {
+          queueMicrotask(() => onEnd(ee));
+        };
+        return ee;
+      };
+      return { factory, headers: state.headers, aborted: () => state.aborted };
+    }
+
+    it('captures 302 via net.request redirect event, aborts hop1, and fetches R2 with zero headers', async () => {
       const r2Url =
         'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/app.AppImage.sig?X-Amz-Expires=60';
       const sigBytes = new Uint8Array([1, 2, 3, 4]).buffer;
-      const fetchFn = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 302,
-          headers: { get: (n: string) => (n.toLowerCase() === 'location' ? r2Url : null) },
-          json: async () => ({}),
-          arrayBuffer: async () => new ArrayBuffer(0),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          headers: { get: () => null },
-          json: async () => ({}),
-          arrayBuffer: async () => sigBytes,
-        }) as unknown as PilotFetch;
+      const reqMock = makeRedirectRequestFactory((ee) => {
+        ee.emit('redirect', 302, 'GET', r2Url);
+      });
+      const fetchFn = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({}),
+        arrayBuffer: async () => sigBytes,
+      }) as unknown as PilotFetch;
 
       const res = await fetchPilotSig(
         `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
         fetchFn,
-        async () => 'sig-ticket'
+        async () => 'sig-ticket',
+        reqMock.factory
       );
       expect(res.ok).toBe(true);
       expect(await res.arrayBuffer()).toBe(sigBytes);
-      expect(fetchFn).toHaveBeenNthCalledWith(
-        1,
-        `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
-        expect.objectContaining({
-          method: 'GET',
-          headers: { [PILOT_TICKET_HEADER]: 'sig-ticket' },
-          redirect: 'manual',
-        })
-      );
-      expect(fetchFn).toHaveBeenNthCalledWith(
-        2,
+      expect(reqMock.aborted()).toBe(true);
+      expect(reqMock.headers[PILOT_TICKET_HEADER]).toBe('sig-ticket');
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(fetchFn).toHaveBeenCalledWith(
         r2Url,
         expect.objectContaining({
           method: 'GET',
           redirect: 'error',
         })
       );
-      const secondCallInit = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[1][1];
+      const secondCallInit = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1];
       expect(secondCallInit.headers).toBeUndefined();
     });
 
     it('rejects redirects to non-R2 hosts', async () => {
-      const fetchFn = vi.fn().mockResolvedValueOnce({
-        ok: false,
-        status: 302,
-        headers: { get: () => 'https://attacker.example.com/evil.sig' },
-        json: async () => ({}),
-        arrayBuffer: async () => new ArrayBuffer(0),
-      }) as unknown as PilotFetch;
+      const reqMock = makeRedirectRequestFactory((ee) => {
+        ee.emit('redirect', 302, 'GET', 'https://attacker.example.com/evil.sig');
+      });
+      const fetchFn = vi.fn() as unknown as PilotFetch;
 
       const res = await fetchPilotSig(
         `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
         fetchFn,
-        async () => 'sig-ticket'
+        async () => 'sig-ticket',
+        reqMock.factory
       );
       expect(res.ok).toBe(false);
       expect(res.status).toBe(403);
-      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(reqMock.aborted()).toBe(true);
+      expect(fetchFn).not.toHaveBeenCalled();
     });
   });
 });

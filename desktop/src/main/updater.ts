@@ -623,7 +623,7 @@ async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<Linu
   if (pendingUpdateChannel === 'pilot') {
     const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
     return verifyLinuxArtifact(file, sigUrl, (url) =>
-      fetchPilotSig(url, net.fetch, mintSaaSPilotTicket)
+      fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) => net.request(opts))
     );
   }
   const sigUrl = `${UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
