@@ -1567,7 +1567,8 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
   focus with no input from the user. If the probe ever shows that a script-made click emits
   `input-event`, serve the foreground connection only. Key events count so that a keyboard user
   can return. That is safe while a page script cannot move OS focus to its pop-out, which the
-  probe reports (Linux: it cannot). If a platform lets it, stop counting key events there.
+  probe reports (it cannot on Linux, Windows or macOS). If an Electron bump changes that row, stop
+  counting key events.
 - **DevTools gate and menu.** On `devtools-opened`, close it unless `!app.isPackaged ||
   readDeveloperModePref()`: the default menu applies to a focused pop-out, and DevTools there is a
   console in the app's own process. Packaged Windows and Linux call `removeMenu()` and add Ctrl+W

@@ -100,7 +100,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | Menu | Packaged Windows and Linux: `removeMenu()`, plus a main-side Ctrl+W close through `before-input-event` (precedent: `src/main/billing/billingWindow.ts:286`). macOS keeps the default menu. Its Reload and Close items reach the opener as `pagehide` (P14, P15). |
 | A close the page holds | Ctrl+W, the macOS Close item and the OS ask the page first, and the page can hold that with `beforeunload` or be too busy to answer (P16). The window has no frame, so this is the user's only way to close a pop-out that the page will not close. On the window's `close` event (P22) main waits 1000 ms and then calls `destroy()` if the window is still there. |
 | Zoom | The app's UI scale does not reach the pop-out (P6). On macOS a menu zoom affects pop-outs only. Accepted. |
-| Focus an open window | "Show Pop-Out" calls `child.focus()`. On Linux X11 that does not move OS focus, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23 with a window manager). Windows and macOS: the probe prints the row in CI. The service reads `child.document.hasFocus()` 250 ms later, on the main window's timer. If the window did not take focus, the service closes and reopens it at the remembered bounds, with no second click; close then open of the same name in one task gives a new live window (P21). Do not add a "show" channel. |
+| Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Do not add a "show" channel. |
 
 ### 3.4 Bridge and IPC contract
 
@@ -313,10 +313,10 @@ The real app origins are NOT MEASURED by the probe. The e2e test in T7 covers `a
 | P18 | A guest that main refuses inside `createWindow` is never visible and is destroyed. The page gets a window object that reports closed. |
 | P19 | Script-made click and key events on the child do not reach main as `input-event`. Input delivered to the child does. |
 | P20 | The opener's audio keeps playing when a child opens, when children close, and while the opener is out of sight. The child's video keeps playing while the shell window is hidden, while the opener's view is hidden with `setVisible(false)`, and while the shell window is minimized (the minimize row does not run under xvfb). |
-| P21 | `close()`, then `window.open('', sameName)` in the same task, gives a new live window (reported, not judged) |
+| P21 | `close()`, then `window.open('', sameName)` in the same task, gives a new live window. "Show Pop-Out" depends on it, so the row is judged |
 | P22 | Main hears the window's `close` event for a close that the page then holds with `beforeunload` |
 | P23 | Electron accepts `sandbox`, `contextIsolation`, `nodeIntegration` and `webviewTag` set again on a guest's `webPreferences`, and the child reports those values |
-| P24 | Whether the opener's script can move OS focus to its pop-out with `focus()`, with and without a user gesture and from a hidden view, against main's `BrowserWindow.focus()` as the control (reported, not judged). Linux X11 with a window manager, 2026-12-23: the control takes focus and the script never does. A headless runner has no window manager, so the control fails there too and the row says nothing. |
+| P24 | Whether the opener's script can move OS focus to its pop-out with `focus()`, with and without a user gesture and from a hidden view, against main's `BrowserWindow.focus()` as the control (reported, not judged). Linux X11 with a window manager (by hand), Windows x64 and macOS arm64 (CI), 2026-12-23: the control takes focus and the script never does. The Linux CI runner has no window manager, so the control fails there too and its row says nothing. |
 
 A separate React 19 portal harness also passed on Linux: clicks and key presses reach React handlers, updates work while the opener is hidden, and close and reopen are clean. It is not in the repository. The e2e test in T7 replaces it.
 
@@ -333,7 +333,7 @@ A separate React 19 portal harness also passed on Linux: clicks and key presses 
 | T0-5 | Opener audio keeps playing while a pop-out opens, closes, and the opener is hidden | Automated | Linux, Windows, macOS | **Blocks merge. Result: passed on the three (P20).** |
 | T0-6 | The child keeps playing when the opener's view is hidden with `setVisible(false)`, when the window is minimized, and for 6 minutes | Automated for the first two; hand for 6 minutes | Windows, macOS | **Blocks merge. Result: the two automated rows passed on Windows and macOS (P20). The 6-minute run is still owed.** |
 | T0-7 | Close, then `window.open('', sameName)` in the same task, gives a new window | Automated | Linux, Windows, macOS | The service waits for `closed` before it reopens. **Result: a new live window on the three (P21).** |
-| T0-8 | `child.focus()` raises a covered pop-out | Automated, reported (P24); hand if the CI control fails | Linux, Windows, macOS | Close and reopen in the same click. **Result on Linux: it does not, so the service closes and reopens.** |
+| T0-8 | `child.focus()` raises a covered pop-out | Automated, reported (P24) | Linux, Windows, macOS | Close and reopen in the same click. **Result: it does not on any of the three, so the service always closes and reopens.** |
 | T0-9 | Always on top of another app's normal window; drag by the header; resize by the edge | Hand | Windows, macOS, Linux X11 | **Blocks merge** |
 | T0-10 | Content protection hides the pop-out from a screenshot | Hand | Windows, macOS | Record in the residuals |
 | T0-11 | `removeMenu()` removes the Reload and DevTools keys; the DevTools gate closes it | Hand, packaged build | Windows, macOS | Block those keys in `before-input-event` |

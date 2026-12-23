@@ -23,8 +23,6 @@ const TITLES: Readonly<Record<PopoutKind, string>> = {
 };
 
 const PINNED_KEY = 'concord:popout-pinned';
-/** How long a pop-out gets to take focus before it is replaced. */
-const RAISE_WAIT_MS = 250;
 
 let entries: readonly PopoutEntry[] = [];
 const listeners = new Set<() => void>();
@@ -121,21 +119,10 @@ function close(id: string): void {
 }
 
 function open(id: string, kind: PopoutKind, onRefused: () => void, userId?: string): void {
-  const current = find(id);
-  if (current && !current.win.closed) {
-    const { win } = current;
-    win.focus();
-    // Focus arrives later, if the OS grants it at all. A window that did not take it is
-    // replaced: a new window always comes up in front, and main reopens it where the old
-    // one was. Our timer, not the child's: a covered window's timers run late.
-    setTimeout(() => {
-      if (find(id)?.win !== win || win.closed || win.document.hasFocus()) return;
-      close(id);
-      open(id, kind, onRefused, userId);
-    }, RAISE_WAIT_MS);
-    return;
-  }
-  // Main may have ended the window before its pagehide reached us.
+  // An open window is replaced, not raised: a page script cannot bring its own window
+  // forward (measured on Linux, Windows and macOS). A new window always comes up in front,
+  // and main opens it where the old one was. This also drops a window that main ended
+  // before its pagehide reached us.
   close(id);
 
   // The empty URL is required: 'about:blank' would erase a live window of this name.
@@ -177,11 +164,11 @@ export const popoutWindows = {
   isSupported(): boolean {
     return typeof globalThis.electron?.pip?.setAlwaysOnTop === 'function';
   },
-  /** Open the call pop-out, or bring it forward. Call from a click. */
+  /** Open the call pop-out. An open one is closed and opened again. Call from a click. */
   openCall(onRefused: () => void): void {
     open('call', 'call', onRefused);
   },
-  /** Open one sharer's screen, or bring it forward. `onRefused` runs when main refuses. */
+  /** Open one sharer's screen, the same way. `onRefused` runs when main refuses. */
   openScreen(userId: string, onRefused: () => void): void {
     open(`screen-${userId}`, 'screen', onRefused, userId);
   },

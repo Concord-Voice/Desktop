@@ -34,7 +34,6 @@ function fakeChild() {
     close: vi.fn(() => {
       win.closed = true;
     }),
-    focus: vi.fn(),
     addEventListener: events.addEventListener.bind(events),
     /** What the browser does when the user closes the window. */
     userCloses() {
@@ -202,16 +201,24 @@ describe('VoiceControls pop-out entry points', () => {
       }
     );
 
-    it('brings the open window forward instead of opening a second one', () => {
-      const child = fakeChild();
-      const open = mockOpen(child);
+    it('replaces the open window when the entry is clicked again', () => {
+      const first = fakeChild();
+      const second = fakeChild();
+      const open = vi
+        .spyOn(globalThis, 'open')
+        .mockReturnValueOnce(first as unknown as Window)
+        .mockReturnValueOnce(second as unknown as Window);
       render(<VoiceControls />);
       fireEvent.click(screen.getByRole('button', { name: 'Pop out call' }));
 
       fireEvent.click(screen.getByRole('button', { name: 'Show pop-out' }));
 
-      expect(child.focus).toHaveBeenCalledTimes(1);
-      expect(open).toHaveBeenCalledTimes(1);
+      expect(first.close).toHaveBeenCalledTimes(1);
+      expect(second.close).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(open).toHaveBeenLastCalledWith('', 'concord-pip:call', 'popup');
+      expect(popoutWindows.getSnapshot().map((entry) => entry.win)).toEqual([second]);
+      expect(screen.getByRole('button', { name: 'Show pop-out' })).toBeInTheDocument();
     });
 
     it('does not count an open screen pop-out as the call pop-out', () => {

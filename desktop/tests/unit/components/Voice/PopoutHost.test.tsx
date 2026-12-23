@@ -64,7 +64,6 @@ function createChild(): FakeChild {
   };
   Object.defineProperty(win, 'closed', { configurable: true, get: () => child.closed });
   Object.defineProperty(win, 'close', { configurable: true, value: child.close });
-  Object.defineProperty(win, 'focus', { configurable: true, value: vi.fn() });
   return child;
 }
 

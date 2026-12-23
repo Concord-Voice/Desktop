@@ -46,7 +46,6 @@ function fakeChild(): Window {
     close: vi.fn(() => {
       win.closed = true;
     }),
-    focus: vi.fn(),
     addEventListener: events.addEventListener.bind(events),
   };
   return win as unknown as Window;

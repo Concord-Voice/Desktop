@@ -90,12 +90,12 @@ function reportRefusal(): void {
   useVoiceStore.getState().setVideoSlotError("Couldn't open the pop-out. Close one or try again.");
 }
 
-/** Open the call pop-out, or bring it forward. Call from the click handler. */
+/** Open the call pop-out, replacing an open one. Call from the click handler. */
 export function openCallPopout(): void {
   popoutWindows.openCall(reportRefusal);
 }
 
-/** Open one sharer's screen in its own window, or bring it forward. */
+/** Open one sharer's screen in its own window, replacing an open one. */
 export function openScreenPopout(userId: string): void {
   popoutWindows.openScreen(userId, reportRefusal);
 }

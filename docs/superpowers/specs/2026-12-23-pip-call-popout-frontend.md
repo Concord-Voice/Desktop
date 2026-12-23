@@ -394,7 +394,7 @@ Use two or three clients unless a check says otherwise.
 
 1. **Return to call.** Will `electron.pip.returnToCall(id)` exist, and does it show the shell and activate the call's connection in one step? The renderer must call it before closing the pop-out, because the proposed main check needs the pop-out to be focused. If it is cut, remove the Return button; nothing else changes.
 2. **Bounds.** Does main remember the last size and position per kind for the app session? The renderer cannot measure them. If not, every open uses the defaults in section 3.
-3. **Focusing an existing window.** Does `child.focus()` from the opener raise the window on Windows, macOS and Linux? The probe shows that a second `window.open` returns the existing child, but not that it comes to the front. "Show Pop-Out" depends on this.
+3. **Focusing an existing window.** Does `child.focus()` from the opener raise the window on Windows, macOS and Linux? The probe shows that a second `window.open` returns the existing child, but not that it comes to the front. "Show Pop-Out" depends on this. **Answered (design spec, P24):** it does not on any of the three, so the service closes and reopens the window.
 4. **Window id.** Please confirm `screen-<userId>` in place of `screen-<producerId>`.
 
 **Outside this work.** The main-window handlers for the mute and deafen shortcuts (`hooks/ui/useKeyboardShortcuts.ts`) are not changed here. Pull request 518 fixed them separately. The pop-out does not call them; it calls the guarded `voiceService` handlers (section 6).

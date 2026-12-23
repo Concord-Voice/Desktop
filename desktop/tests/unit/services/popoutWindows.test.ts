@@ -1,5 +1,5 @@
 /**
- * The call pop-out window service: opening, raising, closing, the pin memory and the style
+ * The call pop-out window service: opening, replacing, closing, the pin memory and the style
  * mirror. Child windows are hand-built fakes with a real detached document.
  */
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -215,47 +215,92 @@ describe('pagehide', () => {
 });
 
 describe('opening an id that already has a window', () => {
-  beforeEach(() => {
+  it('closes the live window, then opens a new one of the same name with no timer', () => {
     vi.useFakeTimers();
+    popoutWindows.openCall(vi.fn());
+
+    popoutWindows.openCall(vi.fn());
+
+    expect(children[0].close).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls).toEqual([
+      ['', 'concord-pip:call', 'popup'],
+      ['', 'concord-pip:call', 'popup'],
+    ]);
+    expect(children[0].close.mock.invocationCallOrder[0]).toBeLessThan(
+      openSpy.mock.invocationCallOrder[1]
+    );
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('focuses the live window and does not open another at once', () => {
+  it('holds one entry for the new window and notifies subscribers', () => {
     popoutWindows.openCall(vi.fn());
     const before = popoutWindows.getSnapshot();
+    const listener = vi.fn();
+    unsubscribers.push(popoutWindows.subscribe(listener));
 
     popoutWindows.openCall(vi.fn());
 
-    expect(children[0].focus).toHaveBeenCalledTimes(1);
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(popoutWindows.getSnapshot()).toBe(before);
+    expect(listener).toHaveBeenCalled();
+    expect(popoutWindows.getSnapshot()).not.toBe(before);
+    expect(ids()).toEqual(['call']);
+    expect(entry('call')?.win).toBe(children[1]);
+    expect(children[1].close).not.toHaveBeenCalled();
   });
 
-  it('replaces a window that has not taken focus after 250 ms, and not before', () => {
+  it('replaces a live screen pop-out and leaves the call window alone', () => {
     const onRefused = vi.fn();
+    popoutWindows.openCall(vi.fn());
     popoutWindows.openScreen('u1', vi.fn());
+
     popoutWindows.openScreen('u1', onRefused);
 
-    vi.advanceTimersByTime(249);
-    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(children[1].close).toHaveBeenCalledTimes(1);
     expect(children[0].close).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(1);
-    expect(children[0].close).toHaveBeenCalledTimes(1);
-    expect(openSpy).toHaveBeenCalledTimes(2);
     expect(openSpy).toHaveBeenLastCalledWith('', 'concord-pip:screen-u1', 'popup');
-    expect(entry('screen-u1')).toMatchObject({ userId: 'u1', kind: 'screen', win: children[1] });
-    expect(popoutWindows.getSnapshot()).toHaveLength(1);
+    expect(ids()).toEqual(['call', 'screen-u1']);
+    expect(entry('screen-u1')).toMatchObject({ userId: 'u1', kind: 'screen', win: children[2] });
     expect(onRefused).not.toHaveBeenCalled();
   });
 
-  it('reports a refused reopen through the callback of the latest click', () => {
+  it('does not try to focus the old window or ask whether it has focus', () => {
+    vi.useFakeTimers();
+    popoutWindows.openCall(vi.fn());
+
+    popoutWindows.openCall(vi.fn());
+    vi.runAllTimers();
+
+    expect(children[0].focus).not.toHaveBeenCalled();
+    expect(children[0].hasFocus).not.toHaveBeenCalled();
+  });
+
+  it('stops mirroring into the live window it replaced', async () => {
+    popoutWindows.openCall(vi.fn());
+    popoutWindows.openCall(vi.fn());
+
+    document.documentElement.setAttribute('data-theme', 'late');
+    await flush();
+
+    expect(children[1].document.documentElement.getAttribute('data-theme')).toBe('late');
+    expect(children[0].document.documentElement.getAttribute('data-theme')).not.toBe('late');
+  });
+
+  it('keeps the new entry when the replaced window fires pagehide late', () => {
+    popoutWindows.openCall(vi.fn());
+    popoutWindows.openCall(vi.fn());
+
+    children[0].firePageHide();
+
+    expect(entry('call')?.win).toBe(children[1]);
+    expect(children[1].close).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused reopen to the latest caller and leaves no entry', () => {
     const first = vi.fn();
     const second = vi.fn();
     popoutWindows.openCall(first);
-    popoutWindows.openCall(second);
     refuseNextOpen();
 
-    vi.advanceTimersByTime(250);
+    popoutWindows.openCall(second);
 
     expect(second).toHaveBeenCalledTimes(1);
     expect(first).not.toHaveBeenCalled();
@@ -263,127 +308,29 @@ describe('opening an id that already has a window', () => {
     expect(popoutWindows.getSnapshot()).toHaveLength(0);
   });
 
-  it('keeps a window that took focus', () => {
+  it('replaces the window exactly once on each further open', () => {
+    vi.useFakeTimers();
     popoutWindows.openCall(vi.fn());
     popoutWindows.openCall(vi.fn());
-    children[0].hasFocus.mockReturnValue(true);
+    popoutWindows.openCall(vi.fn());
 
-    vi.advanceTimersByTime(250);
+    vi.runAllTimers();
 
-    expect(children[0].hasFocus).toHaveBeenCalled();
-    expect(children[0].close).not.toHaveBeenCalled();
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(entry('call')?.win).toBe(children[0]);
+    expect(openSpy).toHaveBeenCalledTimes(3);
+    expect(children.map((child) => child.close.mock.calls.length)).toEqual([1, 1, 0]);
+    expect(ids()).toEqual(['call']);
+    expect(entry('call')?.win).toBe(children[2]);
   });
 
-  it('does nothing when the window was closed through the service during the wait', () => {
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.close('call');
-
-    vi.advanceTimersByTime(250);
-
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(popoutWindows.getSnapshot()).toHaveLength(0);
-  });
-
-  it('does nothing when the window reports closed during the wait', () => {
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(vi.fn());
-    children[0].closed = true;
-
-    vi.advanceTimersByTime(250);
-
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(children[0].close).not.toHaveBeenCalled();
-  });
-
-  it('leaves a replacement alone when the window was replaced during the wait', () => {
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.close('call');
-    popoutWindows.openCall(vi.fn());
-
-    vi.advanceTimersByTime(250);
-
-    expect(openSpy).toHaveBeenCalledTimes(2);
-    expect(entry('call')?.win).toBe(children[1]);
-    expect(children[1].close).not.toHaveBeenCalled();
-  });
-
-  // This window's close() leaves `closed` false, as before the OS has torn it down. Only the
-  // registry check can then stop the timer from reopening.
-  function openSlowToClose(): Child {
-    const child = makeChild();
-    child.close = vi.fn();
-    openSpy.mockImplementationOnce(() => {
-      children.push(child);
-      return child as unknown as Window;
-    });
-    return child;
-  }
-
-  it.each([
-    ['close(id) removed it', () => popoutWindows.close('call')],
-    ['closeAll() removed it', () => popoutWindows.closeAll()],
-    ['its pagehide fired', () => children[0].firePageHide()],
-  ])('reopens nothing for a still-open window after %s', (_case, remove) => {
-    const child = openSlowToClose();
-    const onRefused = vi.fn();
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(onRefused);
-    remove();
-    refuseNextOpen();
-
-    vi.advanceTimersByTime(250);
-
-    expect(child.closed).toBe(false);
-    expect(child.hasFocus()).toBe(false);
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(onRefused).not.toHaveBeenCalled();
-    expect(popoutWindows.getSnapshot()).toHaveLength(0);
-  });
-
-  it('leaves a newer window alone while the older one still reports open', () => {
-    const older = openSlowToClose();
-    const onRefused = vi.fn();
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(onRefused);
-    popoutWindows.close('call');
-    popoutWindows.openCall(vi.fn());
-    refuseNextOpen();
-
-    vi.advanceTimersByTime(250);
-
-    expect(older.closed).toBe(false);
-    expect(openSpy).toHaveBeenCalledTimes(2);
-    expect(entry('call')?.win).toBe(children[1]);
-    expect(children[1].close).not.toHaveBeenCalled();
-    expect(onRefused).not.toHaveBeenCalled();
-  });
-
-  it('reopens only once after two raise clicks', () => {
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(vi.fn());
-    popoutWindows.openCall(vi.fn());
-
-    vi.advanceTimersByTime(250);
-
-    expect(openSpy).toHaveBeenCalledTimes(2);
-    expect(entry('call')?.win).toBe(children[1]);
-  });
-
-  it('replaces a stored window that reports closed without waiting or focusing it', () => {
+  it('drops a window that reports closed and opens a new one', () => {
     popoutWindows.openCall(vi.fn());
     children[0].closed = true;
 
     popoutWindows.openCall(vi.fn());
 
     expect(openSpy).toHaveBeenCalledTimes(2);
-    expect(children[0].focus).not.toHaveBeenCalled();
     expect(popoutWindows.getSnapshot()).toHaveLength(1);
     expect(entry('call')?.win).toBe(children[1]);
-    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('drops the stale entry when the replacement for a closed window is refused', () => {

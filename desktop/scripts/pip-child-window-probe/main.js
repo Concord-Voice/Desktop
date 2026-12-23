@@ -928,7 +928,8 @@ async function main() {
     { advancedBy: audioB.time - audioA.time }
   );
 
-  // info: closing a pop-out and opening the same name again in the same task.
+  // Closing a pop-out and opening the same name again in the same task gives a new window.
+  // "Show Pop-Out" does exactly this on every click.
   const callsBeforeReopen = handlerCalls;
   const reopen = await js(`(async () => {
     const a = window.open('', 'probe-pip-reopen', 'popup');
@@ -945,11 +946,12 @@ async function main() {
     };
   })()`);
   const reopened = children.get('probe-pip-reopen');
-  info('close(), then window.open of the same name in the same task', {
-    ...reopen,
-    askedMain: handlerCalls - callsBeforeReopen,
-    liveWindowInMain: Boolean(reopened) && !reopened.isDestroyed(),
-  });
+  const reopenedLive = Boolean(reopened) && !reopened.isDestroyed();
+  check(
+    'close(), then window.open of the same name in the same task, gives a new window',
+    reopen.opened && !reopen.sameObject && reopen.second === 'open' && reopenedLive,
+    { ...reopen, askedMain: handlerCalls - callsBeforeReopen, liveWindowInMain: reopenedLive }
+  );
   if (reopened && !reopened.isDestroyed()) reopened.destroy();
 
   // info (T0-8): can the opener's script bring its pop-out to the front and give it the

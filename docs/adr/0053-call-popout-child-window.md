@@ -2,7 +2,7 @@
 
 # ADR-0053: Call pop-out as a display-only child window
 
-**Status:** Proposed
+**Status:** Accepted (design approved by Mark, 2026-12-23)
 **Date:** 2026-12-23
 **Deciders:** Mark (project lead)
 **Pull request:** Desktop#517
@@ -135,7 +135,7 @@ passed and the checks done by hand are still owed.
 | T0-5 | Opener audio keeps playing while a pop-out opens and closes and the opener is hidden | Automated | Blocks merge. **Passed on the three** |
 | T0-6 | The child keeps playing with the opener's view hidden, the window minimized, and for 6 minutes | Automated; hand for 6 minutes | Blocks merge. **The two automated rows passed on Windows and macOS; the 6-minute run is owed** |
 | T0-7 | Close, then open the same name in the same task, gives a new window | Automated | The service waits for `closed` before it reopens. **A new window on the three** |
-| T0-8 | `child.focus()` raises a covered pop-out | Automated, reported; hand if the CI control fails | Close and reopen in the same click. **It does not on Linux** |
+| T0-8 | `child.focus()` raises a covered pop-out | Automated, reported | Close and reopen in the same click. **It does not on Linux, Windows or macOS** |
 | T0-9 | Always on top of another app's normal window; drag; resize | Hand | Blocks merge |
 | T0-10 | Content protection hides the pop-out from a screenshot | Hand | Recorded in the residuals |
 | T0-11 | `removeMenu()` removes the Reload and DevTools keys; the DevTools gate closes it | Hand, packaged build | Block those keys in `before-input-event` |
