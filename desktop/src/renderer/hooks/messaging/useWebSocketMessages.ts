@@ -809,7 +809,7 @@ function handleChannelAccessRevoked(
   // force-disconnects the live peer via voice.enforce.disconnect; this is the
   // client-side convergence so local state isn't stranded).
   if (useVoiceStore.getState().activeChannelId === channelId) {
-    voiceService.leaveChannel().catch((err: unknown) => {
+    voiceService.leaveRevokedChannel().catch((err: unknown) => {
       // Inline message — see voice_move handler note re no-restricted-syntax.
       console.error(
         '[WebSocket] channel_access_revoked leave failed:',

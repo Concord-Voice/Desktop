@@ -2410,7 +2410,8 @@ describe('VoiceService', () => {
         const closing = deferred<void>();
         const cleanup = vi.spyOn(voiceService as any, 'cleanup');
         cleanup.mockImplementationOnce(() => closing.promise);
-        const joining = joinVoiceChannel({ id: 'ch2' });
+        mockApiFetch.mockClear();
+        const joining = voiceService.joinChannel('ch2');
         joining.catch(() => undefined);
         await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
         mockGetUserMedia.mockClear();
@@ -2421,6 +2422,41 @@ describe('VoiceService', () => {
         cleanup.mockRestore();
 
         expectNoCall();
+        expect(mockApiFetch, 'a cancelled switch must not ask to join').not.toHaveBeenCalled();
+      });
+
+      it('goes on with the switch when access to the old channel is revoked meanwhile', async () => {
+        await joinVoiceChannel();
+        useVoiceStore.getState().setMuted(true);
+        const closing = deferred<void>();
+        const cleanup = vi.spyOn(voiceService as any, 'cleanup');
+        cleanup.mockImplementationOnce(() => closing.promise);
+        const joining = joinVoiceChannel({ id: 'ch2' });
+        joining.catch(() => undefined);
+        await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+
+        const leaving = voiceService.leaveRevokedChannel();
+        closing.resolve();
+        await Promise.all([leaving, joining.catch(() => undefined)]);
+        cleanup.mockRestore();
+
+        const { connectionState, activeChannelId, isMuted } = useVoiceStore.getState();
+        expect({ connectionState, activeChannelId, isMuted }).toEqual({
+          connectionState: 'connected',
+          activeChannelId: 'ch2',
+          isMuted: true,
+        });
+      });
+
+      it('ends a settled call when access to its channel is revoked', async () => {
+        await joinVoiceChannel();
+        useVoiceStore.getState().setMuted(true);
+        await voiceService.leaveRevokedChannel();
+        const { connectionState, isMuted } = useVoiceStore.getState();
+        expect({ connectionState, isMuted }).toEqual({
+          connectionState: 'disconnected',
+          isMuted: false,
+        });
       });
 
       it('CONTROL: a join after a cancelled one connects', async () => {
@@ -2434,6 +2470,7 @@ describe('VoiceService', () => {
           authorization.promise
         );
         joining.catch(() => undefined);
+        await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalled());
         await voiceService.leaveChannel();
         authorization.resolve(makeJoinResponse());
         await joining.catch(() => undefined);
