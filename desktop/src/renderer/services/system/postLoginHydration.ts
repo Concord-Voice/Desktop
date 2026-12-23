@@ -17,7 +17,7 @@ import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
 import { clientConfigService } from './clientConfigService';
 import { tryHydrateNotificationPrefs } from './notificationPrefsService';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
-import { useSettingsStore } from '../../stores/ui/settingsStore';
+import { adoptSyncedAppearance, savedAppearance } from '../../stores/ui/draftSettingsStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
 import {
   beginPostLoginHydrationGuard,
@@ -27,9 +27,8 @@ import {
 /** Build the dependency bag for preferencesSyncService — extracted to reduce nesting depth. */
 export function buildPreferencesSyncDeps(): PreferencesSyncDeps {
   return {
-    getAppearance: () => useSettingsStore.getState().appearance,
-    setAppearance: (patch) =>
-      useSettingsStore.setState((s) => ({ appearance: { ...s.appearance, ...patch } })),
+    getAppearance: savedAppearance,
+    setAppearance: adoptSyncedAppearance,
     getLayout: () => {
       const s = useLayoutStore.getState();
       return {

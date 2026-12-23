@@ -1,4 +1,7 @@
-import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
+import {
+  adoptSyncedAppearance,
+  useDraftSettingsStore,
+} from '@/renderer/stores/ui/draftSettingsStore';
 import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStore';
 import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
 import { useAudioSettingsStore } from '@/renderer/stores/audio/audioSettingsStore';
@@ -755,24 +758,21 @@ describe('draftSettingsStore', () => {
   // ── revert ────────────────────────────────────────────────────────────
 
   describe('apply after a sync from another device', () => {
-    it('keeps the scheme and palette the user applied', async () => {
-      const chosen = {
-        background: '#101010',
-        accentPrimary: '#202020',
-        accentSecondary: '#303030',
-      };
+    it('keeps the palette the user applied, and shows Custom as selected', async () => {
+      const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+      const edited = { ...saved, accentPrimary: '#ff0000' };
+      useSettingsStore.getState().setCustomColors(saved);
       useDraftSettingsStore.getState().initialize();
-      useDraftSettingsStore.getState().setAppearanceDraft('customColors', chosen);
-      useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
-      useSettingsStore.setState((s) => ({
-        appearance: { ...s.appearance, colorScheme: 'concord', theme: 'light' },
-      }));
+      // The colour inputs draft only the palette, never the scheme.
+      useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+      adoptSyncedAppearance({ colorScheme: 'hacker', theme: 'light' });
+      expect(useDraftSettingsStore.getState().drafts.appearance.colorScheme).toBe('custom');
 
       await useDraftSettingsStore.getState().apply();
 
       expect(useSettingsStore.getState().appearance).toMatchObject({
         colorScheme: 'custom',
-        customColors: chosen,
+        customColors: edited,
         theme: 'light',
       });
     });
@@ -852,9 +852,7 @@ describe('draftSettingsStore', () => {
       it('keeps a palette another device synced while Settings was open', () => {
         useDraftSettingsStore.getState().initialize();
         useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
-        useSettingsStore.setState((s) => ({
-          appearance: { ...s.appearance, customColors: saved },
-        }));
+        adoptSyncedAppearance({ customColors: saved });
         discard();
 
         expect(useSettingsStore.getState().appearance).toMatchObject({
@@ -866,9 +864,7 @@ describe('draftSettingsStore', () => {
 
       it('returns to a synced palette when it was edited afterwards', () => {
         useDraftSettingsStore.getState().initialize();
-        useSettingsStore.setState((s) => ({
-          appearance: { ...s.appearance, customColors: saved },
-        }));
+        adoptSyncedAppearance({ customColors: saved });
         useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
         useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
         discard();
@@ -883,7 +879,7 @@ describe('draftSettingsStore', () => {
         useDraftSettingsStore.getState().initialize();
         useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
         const synced = { theme: 'light', colorScheme: 'hacker', fontSize: 'large' } as const;
-        useSettingsStore.setState((s) => ({ appearance: { ...s.appearance, ...synced } }));
+        adoptSyncedAppearance(synced);
         discard();
 
         expect(useSettingsStore.getState().appearance).toMatchObject({
@@ -891,6 +887,29 @@ describe('draftSettingsStore', () => {
           compactMode: false,
         });
       });
+
+      it.each(['before', 'after'] as const)(
+        'returns to a theme and palette synced %s the user previewed them',
+        (when) => {
+          const preview = () => {
+            useDraftSettingsStore.getState().setAppearanceDraft('theme', 'system');
+            useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+          };
+          const synced = { theme: 'light', colorScheme: 'hacker', customColors: saved } as const;
+          useDraftSettingsStore.getState().initialize();
+          if (when === 'after') preview();
+          adoptSyncedAppearance(synced);
+          if (when === 'before') preview();
+          expect(useSettingsStore.getState().appearance).toMatchObject({
+            theme: 'system',
+            colorScheme: 'custom',
+            customColors: edited,
+          });
+          discard();
+
+          expect(useSettingsStore.getState().appearance).toMatchObject(synced);
+        }
+      );
 
       it('drops a first palette that was never applied', () => {
         useDraftSettingsStore.getState().initialize();

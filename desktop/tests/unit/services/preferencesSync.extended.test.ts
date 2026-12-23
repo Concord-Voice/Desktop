@@ -6,6 +6,8 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { preferencesSyncService } from '@/renderer/services/system/preferencesSync';
 import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
+import { buildPreferencesSyncDeps } from '@/renderer/services/system/postLoginHydration';
+import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
 import { useLayoutStore } from '@/renderer/stores/ui/layoutStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { server } from '../../mocks/server';
@@ -397,6 +399,43 @@ describe('preferencesSyncService — extended', () => {
       vi.useRealTimers();
     });
 
+    it('uploads an appearance preview on Apply, not before', async () => {
+      vi.useFakeTimers();
+      try {
+        resetSyncServiceDeps();
+        preferencesSyncService.init(buildPreferencesSyncDeps());
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        const draft = useDraftSettingsStore.getState();
+        draft.initialize();
+
+        draft.setAppearanceDraft('fontSize', 'large');
+        await vi.advanceTimersByTimeAsync(3500);
+        draft.revert();
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
+
+        draft.setAppearanceDraft('fontSize', 'large');
+        // A push for another reason carries the saved value, not the preview.
+        useLayoutStore.getState().setSidebarWidth('dm', 'left', 280);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'default' },
+        });
+
+        await draft.apply();
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'large' },
+        });
+      } finally {
+        useDraftSettingsStore.getState().teardown();
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+    });
+
     it('watches retained profiles and decouple state but ignores legacy mode-only changes', async () => {
       vi.useFakeTimers();
       try {
@@ -474,16 +513,17 @@ describe('preferencesSyncService — extended', () => {
 
     const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
     it.each([
-      ['takes a palette saved under a preset scheme', saved, saved],
-      ['ignores a palette with a value that is not #rrggbb', { ...saved, background: 'red' }, null],
-      ['ignores a palette with a value that is not text', { ...saved, background: 7 }, null],
-    ])('%s', async (_name, customColors, expected) => {
+      ['takes a palette saved under a preset scheme', 'concord', saved, saved],
+      ['ignores a palette that is not #rrggbb', 'concord', { ...saved, background: 'red' }, null],
+      ['ignores a palette that is not text', 'concord', { ...saved, background: 7 }, null],
+      ['ignores Custom with an unusable palette', 'custom', { ...saved, background: 7 }, null],
+    ])('%s', async (_name, colorScheme, customColors, expected) => {
       useSettingsStore.setState((s) => ({
         appearance: { ...s.appearance, colorScheme: 'concord', customColors: null },
       }));
       vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
         v: 1,
-        settings: { ...useSettingsStore.getState().appearance, customColors },
+        settings: { ...useSettingsStore.getState().appearance, colorScheme, customColors },
         layout: {},
       });
       server.use(

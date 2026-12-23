@@ -127,7 +127,11 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
     patched.customColors = remote.customColors;
     changed = true;
   }
-  if (remote.colorScheme !== current.colorScheme) {
+  // 'custom' without a usable palette would leave the app with no colours to apply.
+  if (
+    remote.colorScheme !== current.colorScheme &&
+    (remote.colorScheme !== 'custom' || isValidPalette(patched.customColors))
+  ) {
     patched.colorScheme = remote.colorScheme;
     changed = true;
   }
@@ -425,15 +429,26 @@ class PreferencesSyncService {
     // Capture the generation so stale callbacks (from a stop/restart race) are discarded.
     const gen = this.watchGeneration;
 
-    import('../../stores/ui/settingsStore')
-      .then(({ useSettingsStore }) => {
+    Promise.all([
+      import('../../stores/ui/settingsStore'),
+      import('../../stores/ui/draftSettingsStore'),
+    ])
+      .then(([{ useSettingsStore }, { useDraftSettingsStore }]) => {
         if (gen !== this.watchGeneration) return; // stale — service was stopped/restarted
-        const unsubSettings = useSettingsStore.subscribe(
-          (state) => state.appearance,
-          () => this.schedulePush(),
-          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+        // Push when the SAVED appearance changes. A preview changes only the live store,
+        // and Apply changes only the drafts, so both stores are watched.
+        const saved = () => JSON.stringify(this.requireDeps().getAppearance());
+        let last = saved();
+        const onChange = () => {
+          const next = saved();
+          if (next === last) return;
+          last = next;
+          this.schedulePush();
+        };
+        this.unsubscribers.push(
+          useSettingsStore.subscribe(onChange),
+          useDraftSettingsStore.subscribe(onChange)
         );
-        this.unsubscribers.push(unsubSettings);
       })
       .catch(() => {
         /* module already loaded — should not fail */
