@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { initialGzipBytes, webBuildProblems } from './web-build-checks';
 import { renderHostedHeaders } from './web-headers';
 
@@ -120,4 +121,26 @@ describe('verify-web-build.ts', () => {
     expect(result.stderr).toMatch(/index\.html is missing/);
     expect(result.status).toBe(1);
   }, 30_000);
+});
+
+describe('CI wiring', () => {
+  const workflow = path.resolve(__dirname, '../../.github/workflows/build.yml');
+  const { steps } = parseYaml(readFileSync(workflow, 'utf8')).jobs['desktop-checks'];
+
+  it('checks out full history, which the version needs', () => {
+    expect(steps[0].with['fetch-depth']).toBe(0);
+  });
+
+  // The whole step, so that a changed condition or `continue-on-error` fails here too.
+  it.each([
+    ['Typecheck', 'npm run typecheck'],
+    ['Build and verify web client', 'npm run build:web && npm run verify:web'],
+  ])('runs "%s" and lets it fail the job', (name, run) => {
+    expect(steps.find((step: { name?: string }) => step.name === name)).toEqual({
+      name,
+      if: "${{ !cancelled() && steps.setup-ok.outcome == 'success' }}",
+      'working-directory': 'desktop',
+      run,
+    });
+  });
 });
