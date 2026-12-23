@@ -312,10 +312,14 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
       );
     });
 
-    it.each(['joinInFlight', 'resumeInFlight'])(
+    it.each([
+      ['joinInFlight', true, false],
+      ['resumeInFlight', true, false],
+      ['legacyRebuildIntent', Symbol('rebuild'), null],
+    ])(
       'a mute pressed before the mic exists keeps the new mic paused (%s)',
-      async (flag) => {
-        svc[flag] = true;
+      async (flag, connecting, idle) => {
+        svc[flag] = connecting;
         try {
           useVoiceStore.setState({ activeChannelId: 'voice-1' });
           await svc.toggleMute();
@@ -329,7 +333,7 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
           expect(mic.pause, 'the adopted mic must be paused').toHaveBeenCalled();
           expect(mic.resume).not.toHaveBeenCalled();
         } finally {
-          svc[flag] = false;
+          svc[flag] = idle;
           svc.stopPacketLossMonitor?.();
         }
       }
