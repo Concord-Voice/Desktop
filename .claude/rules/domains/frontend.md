@@ -1195,7 +1195,8 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
-  and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. CONTROL/blocked rows
+  and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. It also cancels a
+  join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). CONTROL/blocked rows
   are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,
@@ -2240,7 +2241,8 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
 - Context isolation is ON — all IPC through preload bridge only
 - No `@electron/remote`, no `nodeIntegration: true`, no `eval()`
 - No `dangerouslySetInnerHTML` without sanitization
-- No `shell: true` in `child_process`
+- No `shell: true` in `child_process`, and no `exec()` or `execSync()` (Semgrep rule `concord-injection-shell`)
+- Use `child_process` only in the reviewed files that the Semgrep rule `concord-injection-child-process-module` lists. Add a file to that list in its own reviewed PR, before the code that needs it: PR checks read the rules from `main`, at the commit that `required-pr-build.yml` pins
 
 ## Styling
 

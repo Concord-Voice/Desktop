@@ -19,6 +19,7 @@ import { Device, types as mediasoupTypes } from 'mediasoup-client';
 import { io, Socket } from 'socket.io-client';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { advanceVoiceActionGeneration, getVoiceActionGeneration } from './voiceActionGeneration';
+import { VoiceJoinCancelledError } from './voiceJoinCancelledError';
 import {
   acquire,
   captureLeaseMessage,
@@ -891,7 +892,7 @@ class VoiceService {
 
   private requireJoinOwnership(owner: VoiceJoinOwner | undefined, cleanupGeneration: number): void {
     this.requireRecoveryOwnership(owner);
-    if (this.emergencyCleanupGeneration !== cleanupGeneration)
+    if (this.joinCancelled || this.emergencyCleanupGeneration !== cleanupGeneration)
       throw new E2EEInitializationSupersededError();
   }
 
@@ -994,6 +995,12 @@ class VoiceService {
   private localMicStream: MediaStream | null = null;
   /** Single-flight guard for initial channel/DM joins. */
   private joinInFlight = false;
+  /** The user left while a join was pending: that join must stop at its next check. */
+  private joinCancelled = false;
+  /** The channel or conversation id of the join in flight. */
+  private joinTargetId: string | null = null;
+  /** Ends the join's wait for a connection. A closed socket fires no event that would. */
+  private abortConnectWait: (() => void) | null = null;
   /** A forced teardown invalidates every asynchronous stage of an active join. */
   private emergencyCleanupGeneration = 0;
   /** Single-flight guard for #1790 network-change media-session resume. */
@@ -4207,6 +4214,8 @@ class VoiceService {
       dismissSupersededSoftDisconnectPrompt(channelId, joinType);
     }
     this.joinInFlight = true;
+    this.joinCancelled = false;
+    this.joinTargetId = channelId;
     let shouldRecoverJoinFailure = false;
     let connectingStarted = false;
     try {
@@ -4274,20 +4283,17 @@ class VoiceService {
       this.startDecoderBudgetProfiling();
       this.startAvSyncSampling();
     } catch (err) {
-      // A completed leave owns disconnected; a reconnecting initial join still
-      // owns its failure until resumeAfterReconnect claims the rebuild.
-      if (
-        this.shouldRecoverInitialJoinFailure(
-          shouldRecoverJoinFailure,
-          connectingStarted,
-          opts?.internalRebuild === true
-        )
-      ) {
-        await this.handleJoinFailure(err);
-      }
-      throw err;
+      await this.settleFailedJoin(
+        err,
+        shouldRecoverJoinFailure,
+        connectingStarted,
+        opts?.internalRebuild === true
+      );
+      throw this.joinCancelled ? new VoiceJoinCancelledError() : err;
     } finally {
       this.joinInFlight = false;
+      this.joinCancelled = false;
+      this.joinTargetId = null;
     }
   }
 
@@ -4307,6 +4313,8 @@ class VoiceService {
       store.setCaptureMovedNotice(false);
       return true;
     }
+    // The user already left, so the answer has nobody to tell.
+    if (this.joinCancelled) throw new VoiceJoinCancelledError();
     // The DM `joining` state is released whether this join claimed it or a ring did (the
     // ring's accept path sets it before calling in), so a Stay or a refusal cannot leave a
     // `joining` state that its caller would promote to `in-call` with no media session.
@@ -4631,6 +4639,55 @@ class VoiceService {
     );
   }
 
+  /**
+   * Decide what a join that threw leaves behind. A completed leave owns disconnected; a
+   * reconnecting initial join still owns its failure until resumeAfterReconnect claims the
+   * rebuild.
+   */
+  private async settleFailedJoin(
+    err: unknown,
+    leaseGranted: boolean,
+    connectingStarted: boolean,
+    internalRebuild: boolean
+  ): Promise<void> {
+    if (this.joinCancelled) {
+      // The user pressed Leave during this join: end with no call and no error.
+      if (!leaseGranted) return;
+      await this.tearDownPendingJoin();
+      // Leave has already returned the call state to idle, so a ring here is a newer call.
+      const { callState, reset } = useVoiceStore.getState();
+      if (callState.kind === 'incoming-ringing' || callState.kind === 'outgoing-ringing') return;
+      notificationSoundService.stopAllLoops();
+      reset();
+      return;
+    }
+    if (this.shouldRecoverInitialJoinFailure(leaseGranted, connectingStarted, internalRebuild)) {
+      await this.handleJoinFailure(err);
+    }
+  }
+
+  /** Close whatever a join had opened, and give its capture lease back. */
+  private async tearDownPendingJoin(): Promise<void> {
+    // Defense in depth: if cleanup() throws (mediasoup transport teardown,
+    // E2EE worker crash mid-destroy, etc.), the caller's store reset MUST still
+    // run, or a ghost call stays in the UI. Log the cleanup failure separately
+    // so it isn't silently lost.
+    let mediaTornDown = true;
+    try {
+      await this.cleanup();
+    } catch (cleanupErr) {
+      mediaTornDown = false;
+      console.error(
+        'Cleanup failed during join-error recovery:',
+        this.sanitizeErrForLog(cleanupErr)
+      );
+    }
+    // The failed join's media is gone, so its capture lease goes too (#87 §3.8). A cleanup
+    // that threw may have skipped the track teardown, so then the lease stays held until the
+    // document ends; releasing would let another connection capture beside live tracks.
+    if (mediaTornDown) releaseVoiceJoinWhenCapturesSettle();
+  }
+
   private async handleJoinFailure(err: unknown): Promise<void> {
     const store = useVoiceStore.getState();
     // Sanitized error for log sink — strips control chars + bounds length
@@ -4648,25 +4705,9 @@ class VoiceService {
         );
     }
     notificationSoundService.stopAllLoops();
-    // Defense in depth: if cleanup() throws (mediasoup transport teardown,
-    // E2EE worker crash mid-destroy, etc.), the store.reset() + 'error'
-    // transition below MUST still run — otherwise the ghost-state bug this
-    // catch block fixes regresses on a different failure mode. Log the
-    // cleanup failure separately so it isn't silently lost.
-    let mediaTornDown = true;
-    try {
-      await this.cleanup();
-    } catch (cleanupErr) {
-      mediaTornDown = false;
-      console.error(
-        'Cleanup failed during join-error recovery:',
-        this.sanitizeErrForLog(cleanupErr)
-      );
-    }
-    // The failed join's media is gone, so its capture lease goes too (#87 §3.8). A cleanup
-    // that threw may have skipped the track teardown, so then the lease stays held until the
-    // document ends; releasing would let another connection capture beside live tracks.
-    if (mediaTornDown) releaseVoiceJoinWhenCapturesSettle();
+    await this.tearDownPendingJoin();
+    // Leave was pressed during the teardown: it owns the final state, with no error.
+    if (this.joinCancelled) return;
     // store.setActiveChannel runs early in joinChannel (before mic / media-
     // plane handshake), so a late-stage failure leaves activeChannelId
     // pointing at the channel we never actually joined. Reset clears that
@@ -4771,6 +4812,10 @@ class VoiceService {
     if (!isInternalRebuild) {
       advanceVoiceActionGeneration();
       this.legacyRebuildIntent = null;
+      if (this.joinInFlight && !opts?.switchingCall) {
+        this.joinCancelled = true;
+        this.abortConnectWait?.();
+      }
     }
     const actionGeneration = getVoiceActionGeneration();
     const store = useVoiceStore.getState();
@@ -4814,6 +4859,16 @@ class VoiceService {
     }
 
     this.resetStoreAfterLeave(store, isInternalRebuild || opts?.switchingCall === true);
+  }
+
+  /**
+   * Leave the active channel because access to it was revoked. A switch already closing
+   * that call needs nothing more, and a plain leave would cancel the join to the next one.
+   */
+  async leaveRevokedChannel(): Promise<void> {
+    const switchingAway =
+      this.joinTargetId !== null && this.joinTargetId !== useVoiceStore.getState().activeChannelId;
+    if (!switchingAway) await this.leaveChannel();
   }
 
   /**
@@ -12674,6 +12729,7 @@ class VoiceService {
       const finish = (cb: () => void): void => {
         if (settled) return;
         settled = true;
+        this.abortConnectWait = null;
         clearTimeout(timeout);
         socket.off('connect', onConnect);
         socket.off('connect_error', onConnectError);
@@ -12694,6 +12750,7 @@ class VoiceService {
         VOICE_CONNECT_TIMEOUT_MS
       );
 
+      this.abortConnectWait = () => finish(() => reject(new VoiceJoinCancelledError()));
       socket.on('connect', onConnect);
       socket.on('connect_error', onConnectError);
       socket.io.on('reconnect_failed', onReconnectFailed);

@@ -109,3 +109,85 @@ rules:
     metadata:
       category: security
       cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+
+  # ── Confine child_process to reviewed files ───────────────────────────
+  # This rule and the next one match the code itself. They do not depend on
+  # data-flow analysis.
+  - id: concord-injection-child-process-module
+    pattern-regex: (['"`])(?:node:)?child_process\1
+    paths:
+      exclude:
+        - "**/*.test.*"
+        - "**/node_modules/**"
+        - "desktop/tests/**"
+        - "tools/concord-bridge/tests/**"
+        # Reviewed users, by exact file name. Add a file only after a review of
+        # every command that it starts.
+        - "desktop/src/main/squirrelCleanup.ts"
+        - "desktop/src/main/verifyWindowsSignature.ts"
+        - "desktop/scripts/audiocap-transport-probe/main.js"
+        - "desktop/scripts/build-native.mjs"
+        - "desktop/scripts/desktop-engine-probe/runner.mjs"
+        - "desktop/scripts/media-policer-probe/probe.mjs"
+        - "desktop/scripts/utility-process-probe/main.js"
+        - "desktop/scripts/verify-packaged-app.lib.mts"
+        - "desktop/spikes/capture-gate/main.mjs"
+        - "desktop/spikes/connection-footprint/main.mjs"
+        - "scripts/security/check-pin-exceptions.mjs"
+        - "tools/concord-bridge/src/runners/base.ts"
+        - "tools/concord-bridge/src/worktree/manager.ts"
+    message: >-
+      child_process may only be used in the reviewed files that this rule lists.
+      Move the call to one of them, or add this file to the list in
+      .semgrep/concord-injection.yml in its own reviewed PR.
+    languages: [typescript, javascript]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+
+  # ── No shell in the reviewed files either ─────────────────────────────
+  - id: concord-injection-shell
+    pattern-either:
+      - pattern: child_process.exec
+      - pattern: child_process.execSync
+      - pattern: $CP.execSync
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $CP = require("=~/^(node:)?child_process$/")
+                  ...
+              - pattern-inside: |
+                  import * as $CP from "=~/^(node:)?child_process$/"
+                  ...
+              - pattern-inside: |
+                  import $CP from "=~/^(node:)?child_process$/"
+                  ...
+          - pattern: $CP.exec
+      - pattern: |
+          import { exec } from "=~/^(node:)?child_process$/"
+      - pattern: |
+          import { execSync } from "=~/^(node:)?child_process$/"
+      - pattern: |
+          $D = {..., exec: $E, ...} = require("=~/^(node:)?child_process$/")
+      - pattern: require("=~/^(node:)?child_process$/").exec
+      - pattern: (await import("=~/^(node:)?child_process$/")).exec
+      - patterns:
+          - pattern: "{..., shell: $S, ...}"
+          - metavariable-regex:
+              metavariable: $S
+              regex: ^(?!false$)
+    paths:
+      exclude:
+        - "**/*.test.*"
+        - "**/node_modules/**"
+        - "desktop/tests/**"
+        - "tools/concord-bridge/tests/**"
+    message: >-
+      Do not start a command through a shell. Use spawn() or execFile() with
+      shell: false and pass the arguments as an array.
+    languages: [typescript, javascript]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"

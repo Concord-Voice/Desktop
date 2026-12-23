@@ -42,6 +42,7 @@ vi.mock('@/renderer/services/voice/voiceService', () => ({
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { notificationSoundService } from '@/renderer/services/system/notificationSoundService';
 import { voiceService } from '@/renderer/services/voice/voiceService';
+import { VoiceJoinCancelledError } from '@/renderer/services/voice/voiceJoinCancelledError';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
@@ -320,6 +321,19 @@ describe('initiateDMCall', () => {
     await initiation;
 
     expect(useVoiceStore.getState().callState).toEqual({ kind: 'idle' });
+  });
+
+  it('shows no error when the user leaves while joining the existing call', async () => {
+    seedConversation();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockApiFetch.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ existing_call_id: EXISTING_CALL_ID }))
+    );
+    mockJoinChannel.mockRejectedValueOnce(new VoiceJoinCancelledError());
+
+    await expect(initiateDMCall(CONVERSATION_ID)).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+
+    expect(useVoiceStore.getState().joinError).toBeNull();
   });
 
   it('returns to idle and rejects when joining the existing call fails', async () => {
