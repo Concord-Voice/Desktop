@@ -36,13 +36,41 @@ async function toggleInCall(action: 'toggleMute' | 'toggleDeafen'): Promise<void
 }
 
 /**
- * Registers all global keyboard shortcut handlers.
- * Should be called once at the app's top level (MainView).
+ * Starts the shortcut service and registers mute and deafen. AuthenticatedLayout calls
+ * it once, so both work on every signed-in page, not only in MainView.
+ */
+export function useVoiceShortcuts(): void {
+  useEffect(() => {
+    keyboardShortcutService.init();
+    keyboardShortcutService.registerHandler('toggle-mute', () => void toggleInCall('toggleMute'));
+    keyboardShortcutService.registerHandler(
+      'toggle-deafen',
+      () => void toggleInCall('toggleDeafen')
+    );
+    return () => keyboardShortcutService.destroy();
+  }, []);
+}
+
+/** The shortcuts that act on MainView, registered only while it is mounted. */
+const MAIN_VIEW_SHORTCUTS = [
+  'channel-switcher',
+  'nav-channel-up',
+  'nav-channel-down',
+  'nav-unread-up',
+  'nav-unread-down',
+  'close-modal',
+  'search',
+  'shortcut-overlay',
+  'open-settings',
+];
+
+/**
+ * Registers the MainView shortcut handlers. The cleanup removes only these, because
+ * useVoiceShortcuts owns the service and its handlers must outlive MainView.
  */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const service = keyboardShortcutService;
-    service.init();
 
     // Navigation
     service.registerHandler('channel-switcher', () => {
@@ -125,12 +153,6 @@ export function useKeyboardShortcuts(): void {
       useSettingsOverlayStore.getState().openSettings('app');
     });
 
-    // Voice
-    service.registerHandler('toggle-mute', () => void toggleInCall('toggleMute'));
-    service.registerHandler('toggle-deafen', () => void toggleInCall('toggleDeafen'));
-
-    return () => {
-      service.destroy();
-    };
+    return () => MAIN_VIEW_SHORTCUTS.forEach((id) => service.unregisterHandler(id));
   }, []);
 }

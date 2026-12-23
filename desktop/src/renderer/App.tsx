@@ -39,6 +39,7 @@ import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
 import { useVideoSettingsStore, type GpuReadOutcome } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
+import { useVoiceShortcuts } from './hooks/ui/useKeyboardShortcuts';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
 import { e2eeService } from './services/e2ee/e2eeService';
@@ -235,6 +236,7 @@ function AuthenticatedLayout() {
 
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
+  useVoiceShortcuts();
 
   // Handle notification click navigation (#175) — must live here (not MainView)
   // so it works regardless of which authenticated route is active.

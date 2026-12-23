@@ -4149,7 +4149,8 @@ class VoiceService {
   ): Promise<void> {
     if (!store.activeChannelId) return;
     // The join was granted the capture lease before this leave; keep it for the new call.
-    await this.leaveChannel({ keepCaptureLease: true });
+    // The user's mute and deafen carry over too, so the new microphone starts paused.
+    await this.leaveChannel({ switchingCall: true });
     if (!callStateToPreserve || useVoiceStore.getState().callState.kind !== 'idle') return;
     useVoiceStore.getState().setCallState(callStateToPreserve);
   }
@@ -4342,7 +4343,9 @@ class VoiceService {
     opts: { internalRebuild?: boolean; privacyIntent?: unknown } | undefined,
     directDMJoiningState: Extract<CallState, { kind: 'joining' }> | undefined
   ): void {
-    if (opts?.privacyIntent && this.socket) this.restorePostResumeMuteState(this.socket);
+    // A deafen carried over from the previous call must reach the new room.
+    const restorePrivacy = opts?.privacyIntent || useVoiceStore.getState().isDeafened;
+    if (restorePrivacy && this.socket) this.restorePostResumeMuteState(this.socket);
 
     store.setConnectionState('connected');
     notificationSoundService.stopAllLoops();
@@ -4750,13 +4753,13 @@ class VoiceService {
 
   private resetStoreAfterLeave(
     store: ReturnType<typeof useVoiceStore.getState>,
-    isInternalRebuild: boolean
+    keepPrivacy: boolean
   ): void {
-    if (!isInternalRebuild) {
+    if (!keepPrivacy) {
       store.reset();
       return;
     }
-    // Internal rebuilds can wait on producer close. Read privacy at the last
+    // The leave can wait on producer close. Read privacy at the last
     // possible moment so a mute/deafen during that await survives the reset.
     const { isMuted, isDeafened } = useVoiceStore.getState();
     store.reset();
@@ -4767,8 +4770,8 @@ class VoiceService {
   /** Leave the current voice channel */
   async leaveChannel(opts?: {
     internalRebuild?: boolean;
-    /** Only a join's leave-before-join: that join already holds the lease. */
-    keepCaptureLease?: boolean;
+    /** Only a leave with a join right behind it: keeps the capture lease, mute and deafen. */
+    switchingCall?: boolean;
   }): Promise<void> {
     const isInternalRebuild = opts?.internalRebuild === true;
     // Any user-initiated leave cancels a pending legacy-fallback rebuild —
@@ -4794,7 +4797,7 @@ class VoiceService {
     await this.cleanup(isInternalRebuild);
     // #87 §3.8: the tracks are stopped, so the lease can go. A rebuild re-joins at once
     // and keeps it. Fire-and-forget: release never rejects.
-    if (!isInternalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    if (!isInternalRebuild && !opts?.switchingCall) releaseVoiceJoinWhenCapturesSettle();
 
     notificationSoundService.stopAllLoops();
     const leaveSound = isDMCall ? 'call-ended' : 'voice-leave';
@@ -4809,7 +4812,7 @@ class VoiceService {
       store.removeChannelVoiceMember(channelId, localUserId);
     }
 
-    this.resetStoreAfterLeave(store, isInternalRebuild);
+    this.resetStoreAfterLeave(store, isInternalRebuild || opts?.switchingCall === true);
   }
 
   /**

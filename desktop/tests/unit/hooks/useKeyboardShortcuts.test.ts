@@ -3,10 +3,11 @@ import { renderHook } from '@testing-library/react';
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
-const { mockInit, mockDestroy, mockRegisterHandler } = vi.hoisted(() => ({
+const { mockInit, mockDestroy, mockRegisterHandler, mockUnregisterHandler } = vi.hoisted(() => ({
   mockInit: vi.fn(),
   mockDestroy: vi.fn(),
   mockRegisterHandler: vi.fn(),
+  mockUnregisterHandler: vi.fn(),
 }));
 
 vi.mock('../../../src/renderer/services/system/keyboardShortcutService', () => ({
@@ -14,7 +15,7 @@ vi.mock('../../../src/renderer/services/system/keyboardShortcutService', () => (
     init: mockInit,
     destroy: mockDestroy,
     registerHandler: mockRegisterHandler,
-    unregisterHandler: vi.fn(),
+    unregisterHandler: mockUnregisterHandler,
   },
 }));
 
@@ -52,7 +53,10 @@ vi.mock('../../../src/renderer/stores/chat/unreadStore', () => ({
   },
 }));
 
-import { useKeyboardShortcuts } from '../../../src/renderer/hooks/ui/useKeyboardShortcuts';
+import {
+  useKeyboardShortcuts,
+  useVoiceShortcuts,
+} from '../../../src/renderer/hooks/ui/useKeyboardShortcuts';
 // NOT mocked: unread navigation resolves mutes through the real prefs store,
 // so we drive it via setMute/clearAll to exercise the mute-aware skip.
 import { useNotificationPrefsStore } from '../../../src/renderer/stores/ui/notificationPrefsStore';
@@ -103,20 +107,24 @@ describe('useKeyboardShortcuts', () => {
 
   // ── Lifecycle ──────────────────────────────────────────────────────
 
-  it('calls init on mount', () => {
-    renderHook(() => useKeyboardShortcuts());
+  it('useVoiceShortcuts owns the service: init on mount, destroy on unmount', () => {
+    const { unmount } = renderHook(() => useVoiceShortcuts());
     expect(mockInit).toHaveBeenCalledOnce();
-  });
-
-  it('calls destroy on unmount', () => {
-    const { unmount } = renderHook(() => useKeyboardShortcuts());
+    expect(mockRegisterHandler.mock.calls.map(([id]) => id)).toEqual([
+      'toggle-mute',
+      'toggle-deafen',
+    ]);
     unmount();
     expect(mockDestroy).toHaveBeenCalledOnce();
   });
 
-  it('registers exactly 11 handlers', () => {
-    renderHook(() => useKeyboardShortcuts());
-    expect(mockRegisterHandler).toHaveBeenCalledTimes(11);
+  it('removes exactly the handlers it registered on unmount and keeps the service running', () => {
+    const { unmount } = renderHook(() => useKeyboardShortcuts());
+    const registered = mockRegisterHandler.mock.calls.map(([id]) => id);
+    expect(registered).toHaveLength(9);
+    unmount();
+    expect(mockUnregisterHandler.mock.calls.map(([id]) => id).sort()).toEqual(registered.sort());
+    expect(mockDestroy).not.toHaveBeenCalled();
   });
 
   // ── Handler: channel-switcher ──────────────────────────────────────
