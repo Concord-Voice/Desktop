@@ -26,10 +26,10 @@ function channelHasVisibleUnread(channel: Channel, unreadCounts: Map<string, num
  * moderator and media-policy locks.
  */
 async function toggleInCall(action: 'toggleMute' | 'toggleDeafen'): Promise<void> {
-  if (!useVoiceStore.getState().activeChannelId) return;
   try {
     const { voiceService } = await import('../../services/voice/voiceService');
-    await voiceService[action]();
+    // Checked after the import, so a call that ended meanwhile is not changed.
+    if (useVoiceStore.getState().activeChannelId) await voiceService[action]();
   } catch {
     console.error(`[shortcuts] ${action} failed`);
   }
