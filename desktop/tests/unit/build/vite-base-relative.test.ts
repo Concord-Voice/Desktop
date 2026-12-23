@@ -10,20 +10,21 @@ import { resolve } from 'path';
  * /spa/<sha>/ handler-path swap safe. Changing `base` to anything else
  * couples the bundle hash to the handler path and breaks the deploy contract.
  *
+ * The web client (vite.web.config.ts) needs the same base, so that one bundle also
+ * works under a path such as /app/.
+ *
  * If this test fails, read internal-reference before
  * "fixing" it.
  */
-describe('vite.config.ts — SPA deploy contract', () => {
+describe.each(['vite.config.ts', 'vite.web.config.ts'])('%s — relative base', (file) => {
+  const readConfig = () => readFileSync(resolve(__dirname, '../../..', file), 'utf8');
+
   it("keeps base: './' so chunks emit relative URLs (ADR-0001)", () => {
-    const configPath = resolve(__dirname, '../../../vite.config.ts');
-    const content = readFileSync(configPath, 'utf8');
     // Tolerate whitespace and either quote style; reject any other base value.
-    expect(content).toMatch(/base:\s*['"]\.\/['"]/);
+    expect(readConfig()).toMatch(/base:\s*['"]\.\/['"]/);
   });
 
   it('does not set an absolute base (no leading slash)', () => {
-    const configPath = resolve(__dirname, '../../../vite.config.ts');
-    const content = readFileSync(configPath, 'utf8');
-    expect(content).not.toMatch(/base:\s*['"]\/.+['"]/);
+    expect(readConfig()).not.toMatch(/base:\s*['"]\/.+['"]/);
   });
 });

@@ -1,0 +1,66 @@
+// Checks on a produced dist/web. verify-web-build.ts runs them.
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import type { WebBuildInfo } from './web-build-info';
+import { renderHostedHeaders } from './web-headers';
+
+/**
+ * The most gzipped JS and CSS that a first visit may download, in steps of 10,000 bytes.
+ * Lower it when the build shrinks past a step. To raise it, add a dated reason here.
+ *
+ * 2026-12-23: first web build, measured 920,733 bytes.
+ */
+export const INITIAL_GZIP_BUDGET_BYTES = 930_000;
+
+const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
+
+/** Gzipped size of the JS and CSS that index.html references. Lazy chunks do not count. */
+export function initialGzipBytes(distDir: string): number {
+  const html = readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  let total = 0;
+  for (const [, file] of html.matchAll(/(?:src|href)="\.\/([^"]+\.(?:js|css))"/g)) {
+    total += gzipSync(readFileSync(path.join(distDir, file)), { level: 9 }).length;
+  }
+  return total;
+}
+
+/** Every problem found in the build. An empty list means it passed. */
+export function webBuildProblems(
+  distDir: string,
+  info: WebBuildInfo,
+  budget = INITIAL_GZIP_BUDGET_BYTES
+): string[] {
+  const read = (name: string) => {
+    const file = path.join(distDir, name);
+    return existsSync(file) ? readFileSync(file, 'utf8') : '';
+  };
+  if (read('index.html') === '') {
+    return [`index.html is missing from ${distDir}: run \`npm run build:web\``];
+  }
+
+  const problems: string[] = [];
+  for (const file of readdirSync(distDir, { recursive: true, encoding: 'utf8' })) {
+    if (file.endsWith('.map')) {
+      problems.push(`source map: ${file}`);
+    } else if (/\.(?:js|css)$/.test(file) && SOURCE_MAP_COMMENT.test(read(file))) {
+      problems.push(`source map comment: ${file}`);
+    }
+  }
+  if (read('_headers') !== renderHostedHeaders()) {
+    problems.push('_headers differs from scripts/web-headers.ts');
+  }
+  if (read('version.json') !== JSON.stringify(info)) {
+    problems.push(`version.json is "${read('version.json')}", expected ${JSON.stringify(info)}`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(info.commit)) {
+    problems.push(`the tree has uncommitted changes (${info.commit}): commit them and build again`);
+  }
+  const size = initialGzipBytes(distDir);
+  if (size === 0) {
+    problems.push('index.html references no JS or CSS file');
+  } else if (size > budget) {
+    problems.push(`the initial download is ${size} bytes gzipped, budget ${budget}`);
+  }
+  return problems;
+}
