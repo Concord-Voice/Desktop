@@ -1914,9 +1914,8 @@ would accept.
   "harmonize" the two by adding a gate to this one.
 
 - **Server upload ceiling seam:** `resolveAttachmentLimit` accepts `serverMaxUploadBytes` and
-  branches on it, but no call site passes it yet, because `EffectiveAttachmentBytes` has no
-  production caller and `media/handlers.go` cannot resolve the server tier before `MaxBytesReader`
-  (`channel_id` is in the multipart body). A **negative** value is a real sentinel meaning
+  branches on it. `MessageInput` passes it for channels, with the selfhost sentinel already mapped to
+  `PREMIUM_ATTACHMENT_BYTES`. A **negative** value is a real sentinel meaning
   unlimited (selfhost) — `entitlements.go` and the header of `utils/policy/serverEntitlements.ts`
   both say so — but `resolveAttachmentLimit` deliberately treats it as *absent* and falls back to
   the user axis. A caller that supplies it must translate the sentinel to a real byte ceiling
@@ -1931,18 +1930,22 @@ would accept.
   single-shot uploads, and that path still has the whole-file transient. Deleting the ceiling would
   remove the bound exactly where it is load-bearing — on every server without chunked upload.
 
-  `AttachmentLimit.source` therefore stays a **union**, `'entitlement' | 'legacy-upload-path'`,
-  and does not collapse to a single value. The two branches say different things to the user: one
-  is "your plan allows this much", the other is "this server cannot carry more". A plan upgrade
-  moves the first and cannot move the second, so the copy must not conflate them.
+  `AttachmentLimit.source` therefore stays a **union** and does not collapse to a single value. The
+  branches say different things to the user: `'entitlement'` is "your plan allows this much",
+  `'server-setting'` is "the operator of this self-hosted server chose this", and
+  `'legacy-upload-path'` is "this server cannot carry more". A plan upgrade moves only the first, so
+  the copy must not conflate them.
+
+  A self-hosted operator's limit (`customizedSettings` in the server capabilities) **replaces** both
+  plan axes, up or down. It survives a failed capabilities poll and clears on a server switch.
 
   `AttachmentLimitInput.chunkedUploadSupported` is **required, not optional-defaulting**. An
   optional boolean defaulting to `true` would silently un-clamp every caller that forgot it;
   required means `tsc` names every seam that has to decide, and the fail-closed default lives at
   the one place that reads the capability.
 
-  `MAX_DECRYPTABLE_ATTACHMENT_BYTES` on the download side is sized to the **premium entitlement
-  plus chunked envelope overhead**, because that path faces bytes the server already holds and the
+  `MAX_DECRYPTABLE_ATTACHMENT_BYTES` on the download side is sized to the **largest limit a
+  self-hosted operator can set (4 GiB) plus chunked envelope overhead**, because that path faces bytes the server already holds and the
   chunked format produces files above the upload ceiling. Invariant: **upload ceiling ≤ download
   capability** — never size the download guard to the upload ceiling.
 

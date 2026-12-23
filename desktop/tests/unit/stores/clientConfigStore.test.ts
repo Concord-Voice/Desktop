@@ -348,3 +348,46 @@ describe('phone MFA capability (#390)', () => {
     ).toBe(false);
   });
 });
+
+describe('customizedSettings', () => {
+  const parse = (customizedSettings: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: ['google'] },
+      features: {},
+      customizedSettings,
+    });
+
+  it('keeps well-formed settings, including names this build does not know', () => {
+    const settings = [{ setting: 'somethingNewer', value: 1, default: 2 }];
+    expect(parse(settings).customizedSettings).toEqual(settings);
+  });
+
+  it('drops only the entries it cannot read', () => {
+    const upload = { setting: 'attachmentMaxBytes', value: 5, default: 9 };
+    const parsed = parse([{ setting: 'x', value: true, default: false }, { value: 1 }, upload]);
+    expect(parsed.customizedSettings).toEqual([null, null, upload]);
+  });
+
+  it.each([null, 'x', { setting: 'x' }])('drops a list that is not a list: %j', (bad) => {
+    const parsed = parse(bad);
+    expect(parsed.customizedSettings).toBeUndefined();
+    expect(parsed.auth.oauthProviders).toEqual(['google']);
+  });
+
+  it('survives a failed poll, and clears on a server switch or a newer answer', () => {
+    const store = useClientConfigStore.getState();
+    const settings = [{ setting: 'attachmentMaxBytes', value: 5, default: 9 }];
+    const current = () => useClientConfigStore.getState().customizedSettings;
+
+    store.setServerCapabilities(parse(settings));
+    store.setServerCapabilities(null);
+    expect(current()).toEqual(settings);
+
+    store.setServerCapabilities(parse(undefined));
+    expect(current()).toBeUndefined();
+
+    store.setServerCapabilities(parse(settings));
+    store.resetForRuntimeServer();
+    expect(current()).toBeUndefined();
+  });
+});

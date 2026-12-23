@@ -6,6 +6,10 @@ import {
   FREE_ENTITLEMENT,
   type Entitlement,
 } from '@/renderer/stores/auth/subscriptionStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import FeatureGrid from '@/renderer/components/Settings/subscription/FeatureGrid';
 
 // A premium entitlement fixture (mirrors entitlements.go premiumEntitlement for
@@ -51,6 +55,24 @@ describe('FeatureGrid', () => {
       expect(within(row).getByText('Included')).toBeInTheDocument();
       expect(row.querySelector('svg.lucide-check')).toBeInTheDocument();
     }
+  });
+
+  it('leaves out the plan upload limit when the server operator replaced it', () => {
+    const { unmount } = render(<FeatureGrid />);
+    expect(screen.getByText('File upload limit, everywhere')).toBeInTheDocument();
+    unmount();
+    useClientConfigStore.getState().setServerCapabilities(
+      ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features: {},
+        customizedSettings: [
+          { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
+        ],
+      })
+    );
+    render(<FeatureGrid />);
+    expect(screen.queryByText('File upload limit, everywhere')).not.toBeInTheDocument();
+    useClientConfigStore.getState().resetForRuntimeServer();
   });
 
   it('grants only the rows the entitlement satisfies (mixed state)', () => {

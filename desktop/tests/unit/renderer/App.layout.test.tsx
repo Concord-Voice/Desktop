@@ -82,6 +82,11 @@ describe('App layout — capture-moved banner placement (#87)', () => {
     expect(src.match(/<CaptureMovedBanner \/>/g)).toHaveLength(1);
   });
 
+  it('mounts ServerSettingsNotice once, outside the PiP window', () => {
+    expect(src.match(/<ServerSettingsNotice \/>/g)).toHaveLength(1);
+    expect(src).toContain('{!isPipWindow && <ServerSettingsNotice />}');
+  });
+
   it('mounts CaptureLeaseAnnouncer beside the banner', () => {
     expect(src).toMatch(/\{!isPipWindow && <CaptureMovedBanner \/>\}\s*<CaptureLeaseAnnouncer \/>/);
   });

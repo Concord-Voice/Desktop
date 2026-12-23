@@ -33,7 +33,7 @@ import { useChatStore } from '../../stores/chat/chatStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { serverEntitlementsFor, serverTierById } from '../../utils/policy/serverEntitlements';
-import { MAX_STREAMED_ATTACHMENT_BYTES } from '../../utils/policy/entitlementLimits';
+import { PREMIUM_ATTACHMENT_BYTES } from '../../utils/policy/entitlementLimits';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import { useChannelManagement } from '../../hooks/messaging/useChannelManagement';
 import { buildInviteUrl } from '../../utils/messaging/inviteUrl';
@@ -290,7 +290,7 @@ const MessageInput: React.FC<MessageInputProps> = ({
     : undefined;
   const serverMaxUploadBytes =
     rawServerMaxUploadBytes !== undefined && rawServerMaxUploadBytes < 0
-      ? MAX_STREAMED_ATTACHMENT_BYTES
+      ? PREMIUM_ATTACHMENT_BYTES
       : rawServerMaxUploadBytes;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {

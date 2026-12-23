@@ -79,7 +79,8 @@ const BLOB_CACHE_MAX_BYTES = 268_435_456;
  *  everything else exactly once.
  *
  *  Chunked uploads make this reachable: before them the upload ceiling held
- *  attachments to 128 MiB, and files up to 1 GiB are now normal uploads.
+ *  attachments to 128 MiB, and files up to 1 GiB (4 GiB on some self-hosted servers) are
+ *  now normal uploads.
  *
  *  A QUARTER was tried first and rejected on evidence. At 64 MiB the existing
  *  100 MiB eviction fixtures stopped being cached at all, which broke one test
@@ -1284,7 +1285,7 @@ function FileAttachment({ attachment, channelId }: AttachmentItemProps) {
   // eviction can interleave because there is no `await` between the load
   // resolving and `a.click()`. That covers the interval BEFORE the click and
   // not the one after it: `a.click()` starts an asynchronous browser download
-  // that reads the blob over time, and for an attachment near the 1 GiB guard
+  // that reads the blob over time, and for an attachment near the 4 GiB guard
   // that read is long-lived. Another attachment loading during it would evict
   // and revoke the url mid-read (#2837 review, row 1).
   const [downloadedUrl, setDownloadedUrl] = useState<string | null>(null);

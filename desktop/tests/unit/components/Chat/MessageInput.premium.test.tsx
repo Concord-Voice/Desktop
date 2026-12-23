@@ -200,7 +200,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
     expect(notice.textContent).toContain('huge.png is');
     expect(notice.textContent).toContain('over the 32 MB free limit');
-    expect(notice.textContent).toContain('Supersonic raises it to 1024 MB');
+    expect(notice.textContent).toContain('Supersonic raises it to 1 GB');
   });
 
   // The file no longer "flows through" a permissive banner — enforcement and
@@ -262,7 +262,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await act(async () => {});
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
-    expect(notice.textContent).toContain('over your 1024 MB limit');
+    expect(notice.textContent).toContain('over your 1 GB limit');
     expect(notice.textContent).not.toContain('Supersonic raises it to');
     expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
@@ -279,7 +279,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await act(async () => {});
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
-    expect(notice.textContent).toContain('Your plan allows 1024 MB');
+    expect(notice.textContent).toContain('Your limit is 1 GB');
     expect(notice.textContent).toContain('this server accepts files up to 128 MB');
     expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });

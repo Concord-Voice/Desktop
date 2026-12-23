@@ -1,12 +1,15 @@
 import React from 'react';
 import { Check, Lock } from 'lucide-react';
 import { useEntitlement } from '../../../hooks/ui/useEntitlement';
+import { useAttachmentLimitSetting } from '../../../stores/ui/clientConfigStore';
 import type { Entitlement } from '../../../stores/auth/subscriptionStore';
 
 // Live entitlement-backed feature comparison for Settings > Account > Subscription.
 // Each row reads the same entitlement fields the server enforces so the list
 // always reflects the account's current access. Free-for-everyone capabilities
 // (custom color schemes, message search, server creation) are intentionally omitted.
+
+const UPLOAD_LIMIT_LABEL = 'File upload limit, everywhere';
 
 interface FeatureRow {
   label: string;
@@ -23,7 +26,7 @@ const ACCOUNT_FEATURES: readonly FeatureRow[] = [
     granted: (e) => e.allowedAudioTiers.includes('studio'),
   },
   {
-    label: 'File upload limit, everywhere',
+    label: UPLOAD_LIMIT_LABEL,
     sonicValue: '32 MiB',
     supersonicValue: '1 GiB',
     granted: (e) => e.maxAttachmentBytes > 33_554_432,
@@ -70,6 +73,11 @@ const BOOST_COMPARISON: readonly BoostComparisonRow[] = [
 
 const FeatureGrid: React.FC = () => {
   const entitlement = useEntitlement((e) => e);
+  // A self-hosted operator's own limit replaces the plan one, and PlanCard names it.
+  const uploadLimitReplaced = useAttachmentLimitSetting() !== undefined;
+  const accountFeatures = ACCOUNT_FEATURES.filter(
+    (f) => !(uploadLimitReplaced && f.label === UPLOAD_LIMIT_LABEL)
+  );
 
   return (
     <div className="subscription-comparison">
@@ -79,7 +87,7 @@ const FeatureGrid: React.FC = () => {
           <span>Sonic (Free) → Supersonic</span>
         </div>
         <ul className="subscription-feature-grid" aria-label="Supersonic features">
-          {ACCOUNT_FEATURES.map((f) => {
+          {accountFeatures.map((f) => {
             const granted = f.granted(entitlement);
             return (
               <li
