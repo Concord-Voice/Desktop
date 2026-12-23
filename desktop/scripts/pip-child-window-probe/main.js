@@ -1,0 +1,727 @@
+// THE CALL POP-OUT WINDOW CONTRACT (frontend.md § Platform-behavior register).
+//
+// The call pop-out is a `window.open('about:blank')` child of the connection's
+// own document. Nothing about a call is rebuilt in it: the opener keeps every
+// consumer, the E2EE receive transforms and all audio, and only renders
+// `<video>` elements into the child's document. That rests on engine behaviour
+// no signature expresses, and a jsdom test cannot see any of it:
+//
+//   1. A child opened from a sandboxed, context-isolated WebContentsView shares
+//      the opener's renderer process and is scriptable synchronously.
+//   2. A MediaStream owned by the opener plays in a <video> of the child's
+//      document, including a track received over an RTCPeerConnection whose
+//      receiver carries an RTCRtpScriptTransform (the E2EE decrypt shape).
+//   3. The child keeps playing while the opener's own window is hidden, which is
+//      what a pop-out is for.
+//   4. The opener's frame zoom does not reach the child.
+//   5. The child inherits the opener's origin and CSP, so the opener's own
+//      stylesheets (a <link> to its origin, an inline <style>) apply there.
+//   6. Observers built from the CHILD's own constructors see the child's layout,
+//      and opener script still updates the child's DOM while the opener is hidden.
+//   7. A `will-navigate` veto on the child keeps it on about:blank whoever starts
+//      a navigation to a real URL (opener script, a link in the child,
+//      window.open by name), and does not stop the child from opening.
+//   8. Main decides at creation. `window.open('')` reaches the opener's window-open
+//      handler as `about:blank`; inside `createWindow` main can read the opening
+//      frame and the session, so it can refuse a child a subframe asked for; a
+//      refused open returns null to the page.
+//   9. `window.open('', liveName)` returns the live pop-out, asks main nothing and
+//      leaves its document alone. `window.open('about:blank', liveName)` REPLACES
+//      the live document and `will-navigate` never sees it, so the product opens
+//      and finds a pop-out with `''` only.
+//  10. A `content-bounds-updated` veto stops the page moving or sizing its window.
+//      The page cannot read the window's real bounds either: main owns them.
+//  11. The opener hears `pagehide` on the child window whenever the child's
+//      document goes away (a reload, the user closing it), and can then close it.
+//      Main cannot use `did-start-navigation` for this: creating the child is
+//      itself reported as a main-frame navigation with no initiator, exactly
+//      like a reload.
+//  12. `destroy()` ends a child whatever its `beforeunload` says.
+//
+// Rows marked `info` are reported, not judged: they record facts the design
+// reads but does not rest on (which webContents a bridge call from the child
+// arrives on, what the opener reads as the child's geometry).
+//
+// RUN IT on any Electron/Chromium bump (/weekly-deps § 4.C walks the register):
+//
+//     cd desktop
+//     timeout 120 npx electron scripts/pip-child-window-probe; # read PROBE PASS/FAIL
+//
+// On a headless Linux host: `xvfb-run -a timeout 120 npx electron scripts/pip-child-window-probe`.
+'use strict';
+
+const path = require('node:path');
+const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, protocol } = require('electron');
+
+const probeProfile = process.argv.find((arg) => arg.startsWith('--probe-profile='));
+if (probeProfile) app.setPath('userData', probeProfile.slice('--probe-profile='.length));
+
+// A standard, secure custom scheme: the shape of the packaged `app://concord` origin.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'probe', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+// The renderer's own CSP (desktop/index.html), plus `worker-src blob:` for this probe's
+// inline workers only. The product loads its workers from bundled files.
+const CSP =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+  "media-src 'self' blob:; worker-src 'self' blob:; base-uri 'self'; form-action 'self';";
+const PAGE =
+  '<!doctype html><html data-theme="dark"><head><meta charset="utf-8">' +
+  `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
+  '<title>opener</title><link rel="stylesheet" href="/probe.css">' +
+  '<style>.inline-marker { height: 31px; }</style></head><body>opener</body></html>';
+const SHEET = '.link-marker { width: 123px; } [data-theme="dark"] .link-marker { height: 45px; }';
+
+const results = [];
+function check(name, ok, detail) {
+  results.push(ok);
+  process.stdout.write(`${ok ? 'ok  ' : 'FAIL'} ${name} :: ${JSON.stringify(detail)}\n`);
+}
+function info(name, detail) {
+  process.stdout.write(`info ${name} :: ${JSON.stringify(detail)}\n`);
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Runs in the opener. Builds a frame source that does not depend on the page being
+// painted (a worker tick drives a MediaStreamTrackGenerator), sends it over a loopback
+// RTCPeerConnection, and attaches a pass-through RTCRtpScriptTransform to the receiver
+// AT RECEIVER CREATION (after setRemoteDescription, before createAnswer).
+const SETUP = `(async () => {
+  const blobWorker = (src) => new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  const gen = new MediaStreamTrackGenerator({ kind: 'video' });
+  const writer = gen.writable.getWriter();
+  const canvas = new OffscreenCanvas(320, 180);
+  const ctx = canvas.getContext('2d');
+  let n = 0;
+  const tick = blobWorker('setInterval(() => postMessage(0), 33)');
+  tick.onmessage = () => {
+    ctx.fillStyle = 'hsl(' + (n * 7) % 360 + ' 80% 50%)';
+    ctx.fillRect(0, 0, 320, 180);
+    const frame = new VideoFrame(canvas, { timestamp: n++ * 33333 });
+    writer.write(frame).catch(() => {}).finally(() => { try { frame.close(); } catch {} });
+  };
+  const local = new MediaStream([gen]);
+
+  const transformWorker = blobWorker(
+    'let entered = 0;' +
+    'onrtctransform = (e) => { const t = e.transformer;' +
+    ' t.readable.pipeThrough(new TransformStream({ transform(f, c) { entered++; c.enqueue(f); } })).pipeTo(t.writable); };' +
+    'onmessage = () => postMessage(entered);'
+  );
+  const pc1 = new RTCPeerConnection();
+  const pc2 = new RTCPeerConnection();
+  pc1.onicecandidate = (e) => { if (e.candidate) pc2.addIceCandidate(e.candidate).catch(() => {}); };
+  pc2.onicecandidate = (e) => { if (e.candidate) pc1.addIceCandidate(e.candidate).catch(() => {}); };
+  pc1.addTrack(gen, local);
+  const offer = await pc1.createOffer();
+  await pc1.setLocalDescription(offer);
+  await pc2.setRemoteDescription(offer);
+  const receiver = pc2.getTransceivers()[0].receiver;
+  receiver.transform = new RTCRtpScriptTransform(transformWorker, {});
+  const answer = await pc2.createAnswer();
+  await pc2.setLocalDescription(answer);
+  await pc1.setRemoteDescription(answer);
+  const remote = new MediaStream([receiver.track]);
+
+  window.__probe = {
+    local, remote, pc2,
+    entered: () => new Promise((resolve) => {
+      transformWorker.onmessage = (e) => resolve(e.data);
+      transformWorker.postMessage(0);
+    }),
+  };
+  return true;
+})()`;
+
+// Opens the child and renders both streams into ITS document, from the opener's realm.
+const OPEN = (name) => `(() => {
+  const child = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240,left=40,top=50');
+  if (!child) return { opened: false };
+  let scriptable = false;
+  let href = null;
+  try { href = child.location.href; scriptable = child.document !== document; } catch {}
+  if (!scriptable) return { opened: true, scriptable: false };
+  const mount = (id, stream) => {
+    const v = child.document.createElement('video');
+    v.id = id; v.muted = true; v.autoplay = true; v.playsInline = true;
+    v.srcObject = stream;
+    child.document.body.append(v);
+    v.play().catch(() => {});
+  };
+  mount('direct', window.__probe.local);
+  mount('received', window.__probe.remote);
+  window.__probe.child = child;
+  return {
+    opened: true, scriptable, href,
+    foreignRealm: child.document.createElement('div') instanceof HTMLElement === false,
+    bridgeInChild: typeof child.probeBridge,
+  };
+})()`;
+
+const SAMPLE = `(async () => {
+  const child = window.__probe.child;
+  const frames = (id) => {
+    const v = child.document.getElementById(id);
+    return { width: v.videoWidth, frames: v.getVideoPlaybackQuality().totalVideoFrames };
+  };
+  return {
+    direct: frames('direct'),
+    received: frames('received'),
+    entered: await window.__probe.entered(),
+    openerVisibility: document.visibilityState,
+    childVisibility: child.document.visibilityState,
+    openerDpr: devicePixelRatio,
+    childDpr: child.devicePixelRatio,
+  };
+})()`;
+
+async function main() {
+  await app.whenReady();
+  protocol.handle('probe', (request) =>
+    new URL(request.url).pathname === '/probe.css'
+      ? new Response(SHEET, { headers: { 'content-type': 'text/css' } })
+      : new Response(PAGE, { headers: { 'content-type': 'text/html' } })
+  );
+
+  let pingSenderId = null;
+  ipcMain.handle('probe:ping', (event) => {
+    pingSenderId = event.sender.id;
+    return true;
+  });
+
+  // The production host shape: a BaseWindow with the document in a child WebContentsView.
+  const win = new BaseWindow({ width: 640, height: 480, show: true });
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.contentView.addChildView(view);
+  view.setBounds({ x: 0, y: 0, width: 640, height: 480 });
+  const opener = view.webContents;
+
+  const children = new Map();
+  const created = new Map(); // frameName -> what main saw inside createWindow
+  const navigations = new Map(); // frameName -> did-start-navigation records
+  const vetoed = [];
+  let handlerCalls = 0;
+  opener.setWindowOpenHandler(({ url, frameName, features }) => {
+    handlerCalls += 1;
+    if (url !== 'about:blank') return { action: 'deny' };
+    return {
+      action: 'allow',
+      createWindow: (options) => {
+        const child = new BrowserWindow({
+          ...options,
+          width: 320,
+          height: 240,
+          frame: false,
+          alwaysOnTop: true,
+          skipTaskbar: true,
+        });
+        children.set(frameName, child);
+        let protectionThrew = false;
+        try {
+          child.setContentProtection(true);
+        } catch {
+          protectionThrew = true;
+        }
+        created.set(frameName, {
+          url,
+          features,
+          fromFeatures: {
+            width: options.width,
+            height: options.height,
+            x: options.x,
+            y: options.y,
+          },
+          openerNode: child.webContents.opener ? child.webContents.opener.frameTreeNodeId : null,
+          protectionThrew,
+        });
+        // The product's navigation gate: an unbound webContents may go nowhere.
+        child.webContents.on('will-navigate', (event, url) => {
+          vetoed.push(url);
+          event.preventDefault();
+        });
+        child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        // The page may not move or size its own window: main owns the bounds.
+        if (!frameName.endsWith('-free')) {
+          child.webContents.on('content-bounds-updated', (event) => event.preventDefault());
+        }
+        // What main is told about navigations of the child (reported as info below).
+        const seen = [];
+        navigations.set(frameName, seen);
+        child.webContents.on('did-start-navigation', (details) => {
+          if (!details.isMainFrame || details.isSameDocument) return;
+          seen.push({ url: details.url, initiator: Boolean(details.initiator) });
+        });
+        return child.webContents;
+      },
+    };
+  });
+
+  await opener.loadURL('probe://app/index.html');
+  const js = (code, gesture = false) => opener.executeJavaScript(code, gesture);
+
+  check('the opener builds its media pipeline', (await js(SETUP)) === true, {});
+
+  // 1. Open WITHOUT user activation: the renderer awaits an IPC grant first, so the
+  //    click's activation may be spent by the time it calls window.open().
+  const opened = await js(OPEN('probe-pip'));
+  check("window.open('') returns a window with no user activation", opened.opened, opened);
+  check('the child document is scriptable from the opener', opened.scriptable === true, opened);
+  const childWin = children.get('probe-pip');
+  if (!opened.scriptable || !childWin) {
+    process.stdout.write('PROBE FAIL (no scriptable child; nothing else can be measured)\n');
+    app.exit(1);
+    return;
+  }
+  const child = childWin.webContents;
+  check(
+    'the child shares the opener renderer process',
+    child.getOSProcessId() === opener.getOSProcessId(),
+    { child: child.getOSProcessId(), opener: opener.getOSProcessId() }
+  );
+  check(
+    'main can identify the opening frame as the opener main frame',
+    child.opener !== null && child.opener.frameTreeNodeId === opener.mainFrame.frameTreeNodeId,
+    { opener: child.opener?.frameTreeNodeId, mainFrame: opener.mainFrame.frameTreeNodeId }
+  );
+  const made = created.get('probe-pip');
+  check(
+    'main can identify the opening frame inside createWindow, before the window is used',
+    made.openerNode === opener.mainFrame.frameTreeNodeId,
+    { opener: made.openerNode, mainFrame: opener.mainFrame.frameTreeNodeId }
+  );
+  check(
+    "main's window-open handler sees window.open('') as about:blank",
+    made.url === 'about:blank',
+    {
+      url: made.url,
+    }
+  );
+  check('the child runs in the opener session', child.session === opener.session, {});
+  check('content protection can be applied inside createWindow', made.protectionThrew === false, {
+    protected: childWin.isContentProtected(),
+  });
+  info('window.open features as main receives them', {
+    features: made.features,
+    options: made.fromFeatures,
+    bounds: childWin.getBounds(),
+  });
+  info(
+    'child window geometry as the opener reads it',
+    await js(
+      `(({ screenX, screenY, outerWidth, outerHeight }) => ({ screenX, screenY, outerWidth, outerHeight }))(window.__probe.child)`
+    )
+  );
+  check(
+    'an open main refuses returns null to the page',
+    (await js(`window.open('probe://app/refused.html', 'probe-refused') === null`)) === true,
+    {}
+  );
+  info('the child window is a different realm (instanceof HTMLElement is false)', {
+    foreignRealm: opened.foreignRealm,
+  });
+  info('preload bridge in the child main world by default', { typeof: opened.bridgeInChild });
+  info('always-on-top as reported by the window', { alwaysOnTop: childWin.isAlwaysOnTop() });
+
+  // 2. Both streams play in the child document.
+  let first = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    first = await js(SAMPLE);
+    if (first.direct.frames > 5 && first.received.frames > 5) break;
+  }
+  check(
+    'control: a locally generated MediaStream plays in the child <video>',
+    first.direct.width > 0 && first.direct.frames > 5,
+    first.direct
+  );
+  check(
+    'a received track with a creation-time RTCRtpScriptTransform plays in the child <video>',
+    first.received.width > 0 && first.received.frames > 5 && first.entered > 5,
+    { ...first.received, enteredTransform: first.entered }
+  );
+
+  // 5. The opener's stylesheets, copied node by node, apply in the child under the
+  //    inherited CSP, and a theme attribute copied to its root selects the same rules.
+  const styled = await js(`(async () => {
+    const child = window.__probe.child;
+    const pending = [];
+    for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
+      const copy = child.document.createElement(node.tagName);
+      if (node.tagName === 'LINK') {
+        copy.rel = 'stylesheet';
+        copy.href = node.href;
+        pending.push(new Promise((resolve) => { copy.onload = () => resolve(true); copy.onerror = () => resolve(false); }));
+      } else {
+        copy.textContent = node.textContent;
+      }
+      child.document.head.append(copy);
+    }
+    const loaded = await Promise.all(pending);
+    child.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
+    const mark = (cls) => {
+      const el = child.document.createElement('div');
+      el.className = cls;
+      child.document.body.append(el);
+      const cs = child.getComputedStyle(el);
+      return { width: cs.width, height: cs.height };
+    };
+    return {
+      loaded,
+      link: mark('link-marker'),
+      inline: mark('inline-marker'),
+      childOrigin: child.origin,
+      documentPip: 'documentPictureInPicture' in window,
+    };
+  })()`);
+  check(
+    'a stylesheet <link> from the opener origin applies in the child',
+    styled.loaded.every(Boolean) && styled.link.width === '123px',
+    styled
+  );
+  check(
+    'a theme attribute copied to the child root selects the same rules',
+    styled.link.height === '45px',
+    styled.link
+  );
+  check(
+    'an inline <style> copied to the child applies',
+    styled.inline.height === '31px',
+    styled.inline
+  );
+  info('the built-in document picture-in-picture API in this shell', {
+    present: styled.documentPip,
+  });
+
+  // 6. Size and visibility reporting has to come from the child's own window.
+  const observed = await js(`(async () => {
+    const child = window.__probe.child;
+    const el = child.document.getElementById('received');
+    const seen = (Ctor) => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      const o = new Ctor((entries) => {
+        clearTimeout(timer);
+        o.disconnect();
+        const e = entries[0];
+        resolve('isIntersecting' in e ? e.isIntersecting : e.contentRect.width > 0);
+      });
+      o.observe(el);
+    });
+    window.__probe.ticks = 0;
+    window.__probe.messages = 0;
+    setInterval(() => { window.__probe.ticks++; }, 100);
+    const counter = child.document.createElement('output');
+    counter.id = 'counter';
+    child.document.body.append(counter);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      counter.textContent = String(++window.__probe.messages);
+      setTimeout(() => channel.port2.postMessage(0), 0);
+    };
+    channel.port2.postMessage(0);
+    return {
+      childIntersection: await seen(child.IntersectionObserver),
+      childResize: await seen(child.ResizeObserver),
+      openerIntersection: await seen(IntersectionObserver),
+    };
+  })()`);
+  check(
+    "an IntersectionObserver from the child's own window reports the child's video",
+    observed.childIntersection === true,
+    observed
+  );
+  check(
+    "a ResizeObserver from the child's own window reports the child's video",
+    observed.childResize === true,
+    observed
+  );
+  info("an IntersectionObserver from the OPENER's window, observing the child's video", {
+    intersecting: observed.openerIntersection,
+  });
+
+  // 3. Hide the opener's window. The child must keep playing.
+  const before = await js(
+    `({ ticks: window.__probe.ticks, messages: window.__probe.messages, t: performance.now() })`
+  );
+  win.hide();
+  await sleep(1500);
+  const hiddenA = await js(SAMPLE);
+  await sleep(3000);
+  const hiddenB = await js(SAMPLE);
+  check(
+    'control: hiding the shell window makes the opener document hidden',
+    hiddenA.openerVisibility === 'hidden',
+    { opener: hiddenA.openerVisibility }
+  );
+  check(
+    'the child document stays visible while the opener is hidden',
+    hiddenA.childVisibility === 'visible',
+    { child: hiddenA.childVisibility }
+  );
+  check(
+    'the received stream keeps rendering in the child while the opener is hidden',
+    hiddenB.received.frames - hiddenA.received.frames > 30 &&
+      hiddenB.entered - hiddenA.entered > 30,
+    {
+      framesIn3s: hiddenB.received.frames - hiddenA.received.frames,
+      transformFramesIn3s: hiddenB.entered - hiddenA.entered,
+    }
+  );
+  const after = await js(`({
+    ticks: window.__probe.ticks,
+    messages: window.__probe.messages,
+    t: performance.now(),
+    shown: Number(window.__probe.child.document.getElementById('counter').textContent),
+  })`);
+  check(
+    'opener script keeps updating the child DOM while the opener is hidden',
+    after.messages > before.messages && after.shown === after.messages,
+    { tasks: after.messages - before.messages }
+  );
+  info('opener setInterval(100 ms) ticks while the opener is hidden', {
+    ticks: after.ticks - before.ticks,
+    overMs: Math.round(after.t - before.t),
+  });
+  win.show();
+
+  // 4. Zoom on the opener's frame does not reach the child.
+  await js('window.probeBridge.setZoom(1.5)');
+  await sleep(300);
+  const zoomed = await js(SAMPLE);
+  check('control: the opener frame zoom took effect', zoomed.openerDpr > hiddenB.openerDpr, {
+    before: hiddenB.openerDpr,
+    after: zoomed.openerDpr,
+  });
+  check('the opener frame zoom does not reach the child', zoomed.childDpr === first.childDpr, {
+    before: first.childDpr,
+    after: zoomed.childDpr,
+  });
+
+  // info: which webContents a bridge call made from the child's main world arrives on.
+  if (opened.bridgeInChild === 'object') {
+    await js('window.__probe.child.probeBridge.ping()').catch(() => {});
+    info('a bridge call from the child main world arrives on', {
+      sender: pingSenderId === child.id ? 'child' : pingSenderId === opener.id ? 'opener' : 'none',
+    });
+  }
+  // 7. The child goes nowhere. Three ways to start a navigation, one veto.
+  const locked = await js(`(async () => {
+    const child = window.__probe.child;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const href = () => {
+      try { return child.location.href; } catch (err) { return 'unreadable:' + err.name; }
+    };
+    child.location.assign('probe://app/by-opener.html');
+    await settle();
+    const afterOpener = href();
+    const link = child.document.createElement('a');
+    link.href = 'probe://app/by-link.html';
+    child.document.body.append(link);
+    link.click();
+    await settle();
+    const afterLink = href();
+    const named = window.open('probe://app/by-name.html', 'probe-pip');
+    await settle();
+    return {
+      afterOpener,
+      afterLink,
+      afterNamed: href(),
+      namedReturned: named === null ? 'null' : named === child ? 'child' : 'other',
+      grandchild: child.open('about:blank') === null ? 'denied' : 'opened',
+    };
+  })()`);
+  check(
+    'a will-navigate veto keeps the child on about:blank against the opener, a link and a named open',
+    locked.afterOpener === 'about:blank' &&
+      locked.afterLink === 'about:blank' &&
+      locked.afterNamed === 'about:blank' &&
+      child.getURL() === 'about:blank',
+    { ...locked, url: child.getURL() }
+  );
+  check('the child cannot open a window of its own', locked.grandchild === 'denied', {
+    grandchild: locked.grandchild,
+  });
+  info('navigations the veto saw', { vetoed, namedOpenReturned: locked.namedReturned });
+  // Creating the child is itself reported as a navigation to about:blank with no initiator,
+  // exactly like a reload from the menu. Main therefore cannot tell a reload from creation by
+  // this event alone, which is why the OPENER watches for the child's document going away.
+  info('main-frame navigations main is told about on the child', {
+    navigations: navigations.get('probe-pip'),
+  });
+
+  // 7b. Finding a live pop-out by name: '' returns it untouched, 'about:blank' replaces its
+  //     document. The veto above never sees that second navigation.
+  const callsBefore = handlerCalls;
+  const vetoedBefore = vetoed.length;
+  const byName = await js(`(async () => {
+    const child = window.__probe.child;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    const has = () => child.document.getElementById('direct') !== null;
+    const sameEmpty = window.open('', 'probe-pip') === child;
+    await settle();
+    const keptAfterEmpty = has();
+    let pagehide = 0;
+    child.addEventListener('pagehide', () => { pagehide++; });
+    const sameBlank = window.open('about:blank', 'probe-pip') === child;
+    await settle();
+    return { sameEmpty, keptAfterEmpty, sameBlank, keptAfterBlank: has(), pagehide };
+  })()`);
+  check(
+    "window.open('', liveName) returns the live pop-out, asks main nothing and leaves its document alone",
+    byName.sameEmpty && byName.keptAfterEmpty && handlerCalls === callsBefore,
+    { ...byName, handlerCalls: handlerCalls - callsBefore }
+  );
+  info("window.open('about:blank', liveName) on a live pop-out", {
+    returnedTheChild: byName.sameBlank,
+    documentKept: byName.keptAfterBlank,
+    openerHeardPagehide: byName.pagehide,
+    vetoSawIt: vetoed.length > vetoedBefore,
+    askedMain: handlerCalls > callsBefore,
+  });
+
+  // 8. Main owns the window. The page cannot move or size it.
+  const moveAndSize = (name) =>
+    js(`(async () => {
+      const w = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240');
+      if (${JSON.stringify(name)} !== 'probe-pip') window.__probe[${JSON.stringify(name)}] = w;
+      w.resizeTo(500, 400);
+      w.moveTo(90, 110);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return true;
+    })()`);
+  const boundsBefore = childWin.getBounds();
+  await moveAndSize('probe-pip');
+  const boundsAfter = childWin.getBounds();
+  check(
+    'a content-bounds-updated veto stops the page moving or sizing the pop-out',
+    JSON.stringify(boundsBefore) === JSON.stringify(boundsAfter),
+    { before: boundsBefore, after: boundsAfter }
+  );
+  await moveAndSize('probe-pip-free');
+  const freeBounds = children.get('probe-pip-free').getBounds();
+  check(
+    'control: without the veto the same calls move and size the window',
+    freeBounds.width === 500 && freeBounds.height === 400,
+    { bounds: freeBounds }
+  );
+  children.get('probe-pip-free').destroy();
+
+  // 9. A frame of the opener that is not its main frame can ask too. Main tells them apart.
+  await js(`new Promise((resolve) => {
+    const frame = document.createElement('iframe');
+    frame.src = 'probe://app/frame.html';
+    frame.onload = () => resolve(true);
+    document.body.append(frame);
+  })`);
+  const subframe = opener.mainFrame.frames[0];
+  await subframe.executeJavaScript(`window.open('', 'probe-sub') !== null`);
+  const sub = created.get('probe-sub');
+  check(
+    'a child opened by a subframe is distinguishable from one opened by the main frame',
+    Boolean(sub) &&
+      sub.openerNode !== null &&
+      sub.openerNode !== opener.mainFrame.frameTreeNodeId &&
+      sub.openerNode === subframe.frameTreeNodeId,
+    { opener: sub && sub.openerNode, mainFrame: opener.mainFrame.frameTreeNodeId }
+  );
+  if (children.get('probe-sub')) children.get('probe-sub').destroy();
+
+  // 10. The opener learns that the child's document is gone, however that happened.
+  const openWatched = (name) =>
+    js(`(() => {
+      const w = window.open('', ${JSON.stringify(name)}, 'popup,width=320,height=240');
+      if (!w) return false;
+      window.__probe.watched = window.__probe.watched || {};
+      window.__probe.watched[${JSON.stringify(name)}] = { w, pagehide: 0 };
+      w.addEventListener('pagehide', () => { window.__probe.watched[${JSON.stringify(name)}].pagehide++; });
+      return true;
+    })()`);
+  const watched = (name) =>
+    js(
+      `(({ w, pagehide }) => ({ pagehide, closed: w.closed }))(window.__probe.watched[${JSON.stringify(name)}])`
+    );
+
+  await openWatched('probe-pip-reload');
+  const reloadWin = children.get('probe-pip-reload');
+  await sleep(300);
+  reloadWin.webContents.reload(); // what the default menu's Reload accelerator does
+  await sleep(700);
+  const afterReload = await watched('probe-pip-reload');
+  check(
+    'the opener hears pagehide when the child is reloaded',
+    afterReload.pagehide >= 1 && !reloadWin.isDestroyed(),
+    afterReload
+  );
+  await js(`window.__probe.watched['probe-pip-reload'].w.close()`);
+  await sleep(500);
+  check('the opener can still close a child that was reloaded', reloadWin.isDestroyed(), {});
+
+  await openWatched('probe-pip-closed');
+  const closedWin = children.get('probe-pip-closed');
+  await sleep(300);
+  closedWin.close(); // what the OS close gesture and the Close accelerator do
+  await sleep(500);
+  const afterClose = await watched('probe-pip-closed');
+  check(
+    'the opener hears pagehide when the user closes the child',
+    afterClose.pagehide >= 1 && afterClose.closed === true && closedWin.isDestroyed(),
+    afterClose
+  );
+
+  // 11. destroy() ends a child whose document vetoes close(), and tells the page nothing.
+  await openWatched('probe-pip-veto');
+  const vetoWin = children.get('probe-pip-veto');
+  await vetoWin.webContents.executeJavaScript(
+    'window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = false; }; true',
+    true
+  );
+  vetoWin.close();
+  await sleep(500);
+  info('control: a beforeunload veto in the child holds against close()', {
+    stillOpen: !vetoWin.isDestroyed(),
+  });
+  if (!vetoWin.isDestroyed()) vetoWin.destroy();
+  await sleep(300);
+  const afterDestroy = await watched('probe-pip-veto');
+  check(
+    'destroy() ends a child whatever its beforeunload says, and the opener sees it closed',
+    vetoWin.isDestroyed() && afterDestroy.closed === true,
+    afterDestroy
+  );
+  info('pagehide events the opener heard for a destroyed child', {
+    pagehide: afterDestroy.pagehide,
+  });
+
+  await js(OPEN('probe-pip-second'));
+  await js('window.__probe.child.close()');
+  await sleep(500);
+  check(
+    'the opener can close a child with window.close()',
+    children.get('probe-pip-second').isDestroyed(),
+    {}
+  );
+
+  // info: does a reload of the opener take the child with it?
+  opener.reload();
+  await sleep(2000);
+  info('the first child after an opener reload', { destroyed: childWin.isDestroyed() });
+
+  const pass = results.every(Boolean);
+  process.stdout.write(
+    `${pass ? 'PROBE PASS' : 'PROBE FAIL'} (Electron ${process.versions.electron}, Chromium ${process.versions.chrome})\n`
+  );
+  if (pass) process.stdout.write('PROBE PASS pip-child-window\n');
+  app.exit(pass ? 0 : 1);
+}
+
+main().catch((err) => {
+  process.stdout.write(`PROBE FAIL (threw) :: ${err && err.message}\n`);
+  app.exit(1);
+});
