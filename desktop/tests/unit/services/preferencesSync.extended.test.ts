@@ -711,6 +711,33 @@ describe('preferencesSyncService — extended', () => {
         });
       });
 
+      it('is uploaded before a relaunch while a retry read is still running', async () => {
+        const answers = [503, 200];
+        serve(() => answers.shift() ?? 200);
+        const body = { preferences: { encrypted_data: 'encrypted', version: 1 } };
+        const waiting: (() => void)[] = [];
+        server.use(
+          http.get(PREFS_URL, async () => {
+            await new Promise<void>((resolve) => waiting.push(resolve));
+            return HttpResponse.json(body);
+          })
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(waiting).toHaveLength(1);
+        const flush = preferencesSyncService.flushPendingPush();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(waiting).toHaveLength(2);
+        waiting[0]();
+        await vi.advanceTimersByTimeAsync(100);
+        waiting[1]();
+        await vi.advanceTimersByTimeAsync(100);
+        await flush;
+        expect(puts).toBe(2);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(puts).toBe(2);
+      });
+
       it('is tried again when the read before its first upload fails', async () => {
         serve(() => 200);
         let gets = 0;

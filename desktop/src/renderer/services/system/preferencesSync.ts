@@ -801,8 +801,12 @@ class PreferencesSyncService {
     const result = await this.fetchAndApply();
     if (!this.isOperationCurrent(generation)) return;
     this.retryReadActive = false;
-    if (result.readFailed) this.retryPush();
-    else if (!this.debounceTimer && this.hasPending()) {
+    if (result.readFailed) {
+      this.retryPush();
+    } else if (this.hasPending()) {
+      // An older read that this one replaced can have set a timer. This upload covers it.
+      if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
       await this.pushPreferences(undefined, generation);
     }
   }
