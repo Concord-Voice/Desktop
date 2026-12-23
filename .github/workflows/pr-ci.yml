@@ -219,7 +219,6 @@ jobs:
     needs: [ioc, detect-changes]
     if: >-
       !cancelled() && needs.ioc.result == 'success' &&
-      (inputs.enforcement-only || needs.detect-changes.outputs.protected-owner != 'true') &&
       (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).selected.eslint)
     permissions:
       contents: read
