@@ -825,6 +825,21 @@ describe('draftSettingsStore', () => {
         });
       });
 
+      it('keeps a palette another device synced while Settings was open', () => {
+        useDraftSettingsStore.getState().initialize();
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, customColors: saved },
+        }));
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+          compactMode: false,
+        });
+      });
+
       it('drops a first palette that was never applied', () => {
         useDraftSettingsStore.getState().initialize();
 
@@ -873,8 +888,8 @@ describe('draftSettingsStore', () => {
     // when those were added in #489, so toggling either then clicking Revert
     // would reset the slider/toggle UI position but leave the DOM in the
     // modified state (because the draft preview's write-through to the real
-    // store was never undone). The fix iterates over snapshot keys and
-    // dispatches each via callSetter, so future additions can't regress this.
+    // store was never undone). Revert now replaces the whole appearance
+    // object from the snapshot, so future additions can't regress this.
     it('restores highContrast and uiScale on revert (regression)', () => {
       useSettingsStore.getState().setHighContrast(false);
       useSettingsStore.getState().setUiScale(1);

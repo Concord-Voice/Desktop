@@ -173,9 +173,16 @@ function applyTierDefaultsToDrafts(
  * Replaces the whole object instead of replaying the `set<Key>` setters. A setter
  * can carry a side effect that belongs to a user's edit, not to an undo:
  * `setCustomColors` also selects the 'custom' scheme, so replaying a saved palette
- * switched every Revert to it. A key added later is restored without extra work. */
-function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot): void {
-  useSettingsStore.setState({ appearance: structuredClone(snapshot.appearance) });
+ * switched every Revert to it. A key added later is restored without extra work.
+ *
+ * A palette the user did not draft is left alone: preferences sync can deliver one from
+ * another device while Settings is open, and undoing it would push the loss to the server. */
+function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot, drafts: DraftOverlays): void {
+  const appearance = structuredClone(snapshot.appearance);
+  if (!('customColors' in drafts.appearance)) {
+    appearance.customColors = useSettingsStore.getState().appearance.customColors;
+  }
+  useSettingsStore.setState({ appearance });
 }
 
 /** Push draft entries to a real store via setter functions. */
@@ -355,7 +362,7 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
     // Restore appearance from snapshot if there are pending appearance drafts
     const { snapshot, drafts } = get();
     if (snapshot && Object.keys(drafts.appearance).length > 0) {
-      restoreAppearanceFromSnapshot(snapshot);
+      restoreAppearanceFromSnapshot(snapshot, drafts);
     }
     setSyncSuppressed(false);
     set({
@@ -642,11 +649,11 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
   // ── Revert ──────────────────────────────────────────────────────────────
 
   revert: () => {
-    const { snapshot } = get();
+    const { snapshot, drafts } = get();
 
     // Restore appearance from snapshot (undo live preview)
     if (snapshot) {
-      restoreAppearanceFromSnapshot(snapshot);
+      restoreAppearanceFromSnapshot(snapshot, drafts);
     }
 
     // Clear all drafts and stashes

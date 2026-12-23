@@ -29,7 +29,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Reverting Settings changes no longer switches your color scheme to Custom, and the Native screen share frame rate now respects your plan's limit.
+Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native.
 
 ### Fixed
 

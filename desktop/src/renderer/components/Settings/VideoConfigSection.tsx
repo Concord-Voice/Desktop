@@ -527,7 +527,8 @@ function buildResolutionOptions(args: {
 
 /** Build the screen-share Frame Rate select options, clamped to the free fps
  *  ceiling (`clampedFps`) per L6. Pure — the high-refresh `&&` ladder lives here.
- *  The persisted explicit fps (`selectedFps`, >0) is always represented: a value
+ *  The effective fps (`selectedFps`: persisted, or the ceiling when Native is
+ *  over the cap) is always represented: a value
  *  above the tiered ceiling (e.g. a downgraded free user's `screenResolution:
  *  'source'` + 60fps, which the launch-reset clamp leaves for the produce
  *  boundary, #2163) is injected as a 🔒 Premium option. Otherwise the <select>'s
@@ -542,9 +543,9 @@ function buildFrameRateOptions(args: {
 }): SelectOption[] {
   const { maxRefreshRate, clampedFps, selectedFps } = args;
   const offer = (hz: number): boolean => maxRefreshRate >= hz && clampedFps >= hz;
-  // Native (0) resolves to the display refresh rate at produce time, then the
-  // boundary clamps it to the tiered ceiling (#2163). When the display exceeds
-  // that ceiling (e.g. free 1080p on a 60Hz+ display captures at 30), Native is marked
+  // Native (0) is requested at 60 at produce time, then the boundary clamps it to
+  // the tiered ceiling (#2163); the label shows the display's own rate. When the
+  // display exceeds that ceiling (e.g. free 1080p on a 60Hz display), Native is marked
   // and disabled, like the Native resolution; the select shows the ceiling instead.
   const nativeExceedsCap = maxRefreshRate > clampedFps;
   const nativeLabel = nativeExceedsCap
@@ -573,12 +574,17 @@ function buildFrameRateOptions(args: {
   // ceiling — an in-tier value the clamp just selected (e.g. an ultrawide 22fps
   // ceiling) is allowed and must not carry a paywall marker (#2172 Codex). Keeps a
   // genuine over-cap persisted value intact for a later upgrade.
-  if (selectedFps > 0 && !options.some((o) => o.value === String(selectedFps))) {
-    options.push({
-      value: String(selectedFps),
-      label: selectedFps > clampedFps ? `${selectedFps} FPS · Supersonic` : `${selectedFps} FPS`,
-      group: 'Common',
-    });
+  // While Native is disabled the ceiling is offered too: an odd one (22fps on a
+  // 2560x1080 ultrawide) is on no fixed step, and Native was the only way to pick it.
+  const required = nativeExceedsCap ? [clampedFps, selectedFps] : [selectedFps];
+  for (const fps of required) {
+    if (fps > 0 && !options.some((o) => o.value === String(fps))) {
+      options.push({
+        value: String(fps),
+        label: fps > clampedFps ? `${fps} FPS · Supersonic` : `${fps} FPS`,
+        group: 'Common',
+      });
+    }
   }
   return options;
 }
@@ -859,9 +865,13 @@ const VideoConfigSection: React.FC = () => {
       clampScreenCapture(dims.w, dims.h, effectiveStream.fps, effectiveStream).fps,
     [effectiveStream]
   );
+  // 'source' has no real dims while display info is pending, so it fails open like the picker.
   const streamFpsCeiling = useMemo(
-    () => streamFpsCeilingFor(resolveScreenResolution(effectiveScreenResolution, bestDisplay)),
-    [streamFpsCeilingFor, effectiveScreenResolution, bestDisplay]
+    () =>
+      effectiveScreenResolution === 'source' && displayInfo === null
+        ? Infinity
+        : streamFpsCeilingFor(resolveScreenResolution(effectiveScreenResolution, bestDisplay)),
+    [streamFpsCeilingFor, effectiveScreenResolution, bestDisplay, displayInfo]
   );
 
   // The frame rate counterpart of effectiveScreenResolution: Native (0) on a display

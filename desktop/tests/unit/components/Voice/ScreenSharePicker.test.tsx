@@ -720,25 +720,29 @@ describe('ScreenSharePicker', () => {
       );
     });
 
-    it('premium (native stream caps) leaves 1080p60 unmarked and unclamped', async () => {
-      const ent = useSubscriptionStore.getState().entitlement;
-      useSubscriptionStore.setState({
-        entitlement: { ...ent, streamMaxHeight: -1, streamMaxFps: -1, streamMaxPixelRate: -1 },
-      });
-      useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: 60 });
-      render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
-      await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+    // A saved Native (0) confirms 60 too, the rate the capture requests for it.
+    it.each([60, 0])(
+      'premium (native stream caps) leaves 1080p60 unmarked and unclamped (saved %i)',
+      async (saved) => {
+        const ent = useSubscriptionStore.getState().entitlement;
+        useSubscriptionStore.setState({
+          entitlement: { ...ent, streamMaxHeight: -1, streamMaxFps: -1, streamMaxPixelRate: -1 },
+        });
+        useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: saved });
+        render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+        await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
 
-      expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
-        'Supersonic'
-      );
-      fireEvent.click(screen.getByText('Entire Screen'));
-      fireEvent.click(screen.getByText('Share'));
-      expect(mockOnSelect).toHaveBeenCalledWith(
-        'screen:0',
-        expect.objectContaining({ resolution: '1080p', frameRate: 60 })
-      );
-    });
+        expect(screen.getByRole('option', { name: '60 FPS' }).textContent).not.toContain(
+          'Supersonic'
+        );
+        fireEvent.click(screen.getByText('Entire Screen'));
+        fireEvent.click(screen.getByText('Share'));
+        expect(mockOnSelect).toHaveBeenCalledWith(
+          'screen:0',
+          expect.objectContaining({ resolution: '1080p', frameRate: 60 })
+        );
+      }
+    );
 
     it('pre-hydrate: fails open, does NOT clamp a premium fps against the free floor (#2172)', async () => {
       // Before the entitlement hydrates, the store holds the free floor. The picker must
