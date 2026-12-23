@@ -52,7 +52,8 @@ export function isAllowedR2PresignedUrl(rawUrl: string): boolean {
 
 export async function mintPilotUpdateTicket(
   fetchFn: PilotFetch,
-  getAccessToken: () => string | null
+  getAccessToken: () => string | null,
+  getExtraHeaders?: () => Record<string, string>
 ): Promise<string> {
   const token = getAccessToken();
   if (!token) {
@@ -62,6 +63,7 @@ export async function mintPilotUpdateTicket(
   const res = await fetchFn(PILOT_TICKET_ENDPOINT_URL, {
     method: 'POST',
     headers: {
+      ...(getExtraHeaders?.() ?? {}),
       Authorization: `Bearer ${token}`,
     },
     cache: 'no-store',

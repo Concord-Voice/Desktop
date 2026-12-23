@@ -60,6 +60,40 @@ describe('pilotUpdateTicket', () => {
       );
     });
 
+    it('forwards extra attestation headers while preserving Authorization', async () => {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ ticket: 'b'.repeat(64), expires_in: 60 }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+
+      const ticket = await mintPilotUpdateTicket(
+        fetchFn,
+        () => 'jwt-token-123',
+        () => ({
+          'X-Attestation-Token': 'att-tok',
+          'X-Session-ID': 'sess-1',
+          'X-Machine-Id': 'mach-1',
+          Authorization: 'Bearer attacker-override',
+        })
+      );
+      expect(ticket).toBe('b'.repeat(64));
+      expect(fetchFn).toHaveBeenCalledWith(
+        PILOT_TICKET_ENDPOINT_URL,
+        expect.objectContaining({
+          method: 'POST',
+          headers: {
+            'X-Attestation-Token': 'att-tok',
+            'X-Session-ID': 'sess-1',
+            'X-Machine-Id': 'mach-1',
+            Authorization: 'Bearer jwt-token-123',
+          },
+        })
+      );
+    });
+
     it('throws on non-200 or missing ticket', async () => {
       const fetch403 = vi.fn().mockResolvedValue({
         ok: false,

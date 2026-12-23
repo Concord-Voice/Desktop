@@ -12,6 +12,8 @@ import { isPilotDesktopVersion } from '../shared/stableDesktopVersion';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
 import { getApiBaseUrl } from './apiBaseUrl';
+import { getAttestationSession } from './attestationService';
+import { getMachineId } from './machineId';
 import { custodyFor } from './tokenManager';
 import {
   fetchPilotSig,
@@ -201,8 +203,22 @@ function logPublisherVerificationPosture(): void {
 }
 
 function mintSaaSPilotTicket(): Promise<string> {
-  return mintPilotUpdateTicket(net.fetch, () =>
-    custodyFor(SAAS_SERVICE_ID, getApiBaseUrl()).getCachedAccessToken()
+  return mintPilotUpdateTicket(
+    net.fetch,
+    () => custodyFor(SAAS_SERVICE_ID, getApiBaseUrl()).getCachedAccessToken(),
+    () => {
+      const att = getAttestationSession();
+      if (!att) return {};
+      const headers: Record<string, string> = {
+        'X-Attestation-Token': att.token,
+        'X-Session-ID': att.sessionId,
+      };
+      const machineId = getMachineId();
+      if (machineId) {
+        headers['X-Machine-Id'] = machineId;
+      }
+      return headers;
+    }
   );
 }
 
