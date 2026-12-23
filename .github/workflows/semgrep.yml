@@ -84,6 +84,19 @@ jobs:
           # full-scan, voiding the speedup.
           fetch-depth: 0
 
+      - name: Match the checkout to the commit
+        # Semgrep must read the bytes that the commit holds, so Git attributes in the
+        # checked-out tree must not convert them. The baseline must compare each path
+        # with itself, so Git must not pair it with another path as a rename.
+        # This rewrites the tree: keep it before the trusted rules are copied in.
+        run: |
+          set -euo pipefail
+          git config diff.renames false
+          mkdir -p .git/info
+          echo '* !text !eol !ident !filter !working-tree-encoding' > .git/info/attributes
+          git rm -r -q --cached .
+          git reset -q --hard
+
       - name: Install Semgrep
         if: inputs.run-custom || inputs.run-community || inputs.run-canary
         env:
@@ -151,7 +164,9 @@ jobs:
         if: inputs.run-custom
         run: |
           set +e
-          semgrep scan --config=.semgrep/ \
+          # --max-target-bytes=0: scan every file, whatever its size (the default skips
+          # files over 1 MB without an error).
+          semgrep scan --config=.semgrep/ --max-target-bytes=0 \
             --x-semgrepignore-filename="$SEMGREP_TRUSTED_IGNORE_NAME" \
             --baseline-commit="${BASELINE_COMMIT}" \
             --json-output="$SEMGREP_REPORTS/semgrep-custom.json" --sarif-output="$SEMGREP_REPORTS/semgrep-custom.sarif"
@@ -211,7 +226,7 @@ jobs:
           # (review-tooling audit, 2026-09-23). The fixture patterns are anchored
           # (gitignore syntax) so a production directory that happens to be named
           # fixtures stays in scope.
-          semgrep scan --timeout=45 --config=p/security-audit --config=p/owasp-top-ten \
+          semgrep scan --timeout=45 --max-target-bytes=0 --config=p/security-audit --config=p/owasp-top-ten \
             --x-semgrepignore-filename="$SEMGREP_TRUSTED_IGNORE_NAME" \
             --exclude='*_test.go' --exclude='**/tests/fixtures' --exclude='/scripts/fixtures' \
             --baseline-commit="${BASELINE_COMMIT}" \
