@@ -171,11 +171,7 @@ import {
   resolveSessionCameraCap,
 } from '../../utils/policy/videoLimits';
 import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
-import {
-  SCREEN_RES_DIMS,
-  resolveScreenDims,
-  largestDisplayDims,
-} from '../../utils/ui/screenResolution';
+import { resolveScreenDims, largestDisplayDims } from '../../utils/ui/screenResolution';
 import {
   canCarryScreenAudio,
   verdictOffersAudio,
@@ -1721,25 +1717,14 @@ class VoiceService {
       codecMime = activeCodec ?? preferredCodec ?? null;
     }
     const vs = useVideoSettingsStore.getState();
-    const resMap: Record<string, { w: number; h: number }> = {
-      ...SCREEN_RES_DIMS,
-      source: { w: 3840, h: 2160 },
-    };
-    const parsed = vs.screenResolution.match(/^(\d+)x(\d+)$/);
-    let res = parsed
-      ? { w: Number(parsed[1]), h: Number(parsed[2]) }
-      : resMap[vs.screenResolution] || resMap['1080p'];
-
     // For 'source' resolution, use actual capture dimensions if available
-    if (vs.screenResolution === 'source') {
-      const screenTrack = this.localScreenStream?.getVideoTracks()[0];
-      if (screenTrack?.readyState === 'live') {
-        const settings = screenTrack.getSettings();
-        if (settings.width && settings.height) {
-          res = { w: settings.width, h: settings.height };
-        }
-      }
+    let source = { w: 3840, h: 2160 };
+    const screenTrack = this.localScreenStream?.getVideoTracks()[0];
+    if (screenTrack?.readyState === 'live') {
+      const settings = screenTrack.getSettings();
+      if (settings.width && settings.height) source = { w: settings.width, h: settings.height };
     }
+    const res = resolveScreenDims(vs.screenResolution, source);
 
     const effectiveFps = vs.screenFrameRate > 0 ? vs.screenFrameRate : 60;
     // #2163: clamp the estimate inputs to the free stream entitlement so the

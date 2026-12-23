@@ -2017,6 +2017,15 @@ describe('VoiceService Extended', () => {
       const bitrate = svc.calculateScreenBitrate('video/VP8');
       expect(bitrate).toBeGreaterThan(0);
     });
+
+    it.each(['0x0', 'constructor'])('treats the damaged resolution %s as Native', async (res) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useVideoSettingsStore.setState({ screenResolution: 'source' });
+      const native = svc.calculateScreenBitrate('video/VP8');
+      useVideoSettingsStore.setState({ screenResolution: res });
+      expect(svc.calculateScreenBitrate('video/VP8')).toBe(native);
+    });
   });
 
   // ===== #2163 screenshare res/fps entitlement clamp (produce boundary) =====

@@ -558,7 +558,7 @@ describe('preferencesSyncService — extended', () => {
         vi.useRealTimers();
       });
 
-      it.each([500, 429, 0])('is sent again after status %i', async (code) => {
+      it.each([500, 429, 401, 0])('is sent again after status %i', async (code) => {
         const answers = [code, 200];
         serve(() => answers.shift() ?? 200);
         useSettingsStore.getState().setFontSize('large');
@@ -601,6 +601,97 @@ describe('preferencesSyncService — extended', () => {
           settings: merged,
         });
         expect(puts).toBe(8);
+      });
+
+      it('takes over a save that this device missed before it retries', async () => {
+        const answers = [503, 200];
+        serve(() => answers.shift() ?? 200, { theme: 'light' });
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(puts).toBe(2);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'large', theme: 'light' },
+        });
+      });
+
+      it('keeps an unsent layout change through the read before a retry', async () => {
+        const answers = [503, 200];
+        serve(() => answers.shift() ?? 200);
+        useLayoutStore.setState({ serverOrder: ['b', 'a'] });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(puts).toBe(2);
+        expect(useLayoutStore.getState().serverOrder).toEqual(['b', 'a']);
+      });
+
+      it('stays in place when a reconnect starts the sync again', async () => {
+        serve(() => 503);
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        serve(() => 200, { fontSize: 'default', theme: 'light' });
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply();
+        const merged = { fontSize: 'large', theme: 'light' };
+        expect(useSettingsStore.getState().appearance).toMatchObject(merged);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(puts).toBe(1);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: merged,
+        });
+      });
+
+      it('stops when reads fail after a reconnect', async () => {
+        serve(() => 503);
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        let gets = 0;
+        server.use(
+          http.get(PREFS_URL, () => {
+            gets++;
+            return new HttpResponse(null, { status: 503 });
+          })
+        );
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply();
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(gets).toBe(8); // the first read, the upload's read and six retries
+        expect(puts).toBe(1);
+        expect(useSettingsStore.getState().appearance.fontSize).toBe('large');
+      });
+
+      it('does not carry over to the next sign-in', async () => {
+        serve(() => 503);
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        preferencesSyncService.stopWatching(); // sign-out
+        serve(() => 200, { fontSize: 'small' });
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe('small');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(puts).toBe(0);
+      });
+
+      it('is not sent again when the server already has the change', async () => {
+        serve(() => 504, { fontSize: 'large' });
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(puts).toBe(1);
+      });
+
+      it('counts as sent when the answer cannot be read', async () => {
+        serve(() => 200);
+        server.use(
+          http.put(PREFS_URL, () => {
+            puts++;
+            return new HttpResponse('not json');
+          })
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(puts).toBe(1);
       });
     });
 

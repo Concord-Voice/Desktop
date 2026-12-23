@@ -7,7 +7,7 @@ import {
   maxFpsForResolution,
   type VideoAxisLimit,
 } from './videoLimits';
-import { SCREEN_RES_DIMS, highestFreeScreenResolution } from '../ui/screenResolution';
+import { resolveScreenDims, highestFreeScreenResolution } from '../ui/screenResolution';
 
 /**
  * A pure snapshot of the client settings that the launch-reset clamp touches —
@@ -75,11 +75,9 @@ function cameraPresetExceedsCaps(cameraPreset: string, camera: VideoAxisLimit): 
  * boundary (#2163).
  */
 function fixedOrCustomScreenDims(res: string): { w: number; h: number } | undefined {
-  const fixed = SCREEN_RES_DIMS[res];
-  if (fixed) return fixed;
-  const custom = /^(\d+)x(\d+)$/.exec(res);
-  if (custom) return { w: Number(custom[1]), h: Number(custom[2]) };
-  return undefined;
+  const native = { w: 0, h: 0 };
+  const dims = resolveScreenDims(res, native);
+  return dims === native ? undefined : dims;
 }
 
 /**
