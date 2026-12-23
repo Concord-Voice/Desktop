@@ -2368,6 +2368,81 @@ describe('VoiceService', () => {
       expect(micProducer.resume).not.toHaveBeenCalled();
     });
 
+    describe('Leave pressed while a join is still pending', () => {
+      const expectNoCall = () => {
+        const { connectionState, activeChannelId, joinError } = useVoiceStore.getState();
+        expect({ connectionState, activeChannelId, joinError }, 'Leave must win').toEqual({
+          connectionState: 'disconnected',
+          activeChannelId: null,
+          joinError: null,
+        });
+        expect(mockGetUserMedia, 'the microphone must not open').not.toHaveBeenCalled();
+      };
+
+      it.each(['a first join', 'a switch'])(
+        'cancels %s that waits for permission',
+        async (kind) => {
+          if (kind === 'a switch') await joinVoiceChannel();
+          const authorization = deferred<ReturnType<typeof makeJoinResponse>>();
+          mockApiFetch.mockClear();
+          const joining = joinVoiceChannel(
+            { id: 'ch2' },
+            'channel',
+            undefined,
+            undefined,
+            undefined,
+            authorization.promise
+          );
+          joining.catch(() => undefined);
+          await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalled());
+          mockGetUserMedia.mockClear();
+
+          await voiceService.leaveChannel();
+          authorization.resolve(makeJoinResponse({ id: 'ch2' }));
+          await joining.catch(() => undefined);
+
+          expectNoCall();
+        }
+      );
+
+      it('cancels a switch that is still closing the old call', async () => {
+        await joinVoiceChannel();
+        const closing = deferred<void>();
+        const cleanup = vi.spyOn(voiceService as any, 'cleanup');
+        cleanup.mockImplementationOnce(() => closing.promise);
+        const joining = joinVoiceChannel({ id: 'ch2' });
+        joining.catch(() => undefined);
+        await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+        mockGetUserMedia.mockClear();
+
+        const leaving = voiceService.leaveChannel();
+        closing.resolve();
+        await Promise.all([leaving, joining.catch(() => undefined)]);
+        cleanup.mockRestore();
+
+        expectNoCall();
+      });
+
+      it('CONTROL: a join after a cancelled one connects', async () => {
+        const authorization = deferred<ReturnType<typeof makeJoinResponse>>();
+        const joining = joinVoiceChannel(
+          undefined,
+          'channel',
+          undefined,
+          undefined,
+          undefined,
+          authorization.promise
+        );
+        joining.catch(() => undefined);
+        await voiceService.leaveChannel();
+        authorization.resolve(makeJoinResponse());
+        await joining.catch(() => undefined);
+
+        await joinVoiceChannel({ id: 'ch2' });
+        expect(useVoiceStore.getState().connectionState).toBe('connected');
+      });
+    });
+
     it('CONTROL: an unmuted user stays unmuted when switching channels', async () => {
       await joinVoiceChannel();
       await joinVoiceChannel({ id: 'ch2' });
