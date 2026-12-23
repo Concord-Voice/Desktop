@@ -112,6 +112,72 @@ class SemgrepLockTests(unittest.TestCase):
                 self.assertIn(trusted_ignore, step("semgrep.yml", "semgrep", name)["run"])
 
 
+class SemgrepReportPathTests(unittest.TestCase):
+    """Every report a later step reads must come from this job's own scan."""
+
+    SCANS = {"custom": "Run Semgrep (custom rules)", "community": "Run Semgrep (community rulesets)"}
+    CLEAN = '{"results": [], "errors": [], "runs": []}'
+    # Writes one finding to each requested report, like a healthy scan.
+    WRITES_FINDING = """for a in "$@"; do case "$a" in
+      --json-output=*|--sarif-output=*)
+        echo '{"results": [{"check_id": "r", "extra": {"severity": "ERROR"}}], "errors": []}' > "${a#*=}";;
+    esac; done; exit 1"""
+
+    def run_scan(self, name, scanner):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for sub in ("checkout", "bin", "reports"):
+                (root / sub).mkdir()
+            for report in ("json", "sarif"):
+                (root / f"checkout/semgrep-{name}.{report}").write_text(self.CLEAN)
+            stub = root / "bin/semgrep"
+            stub.write_text(f"#!/bin/bash\n{scanner}\n")
+            stub.chmod(0o755)
+            env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "BASELINE_COMMIT": "a" * 40,
+                   "SEMGREP_TRUSTED_IGNORE_NAME": ".ignore", "EXTERNAL_VERDICT": "true", "PYTHONSAFEPATH": "1",
+                   "SEMGREP_REPORTS": str(root / "reports"), "GITHUB_OUTPUT": str(root / "output")}
+            result = subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", self.SCANS[name])["run"]],
+                                    cwd=root / "checkout", env=env, capture_output=True, text=True)
+            output = (root / "output").read_text() if (root / "output").exists() else ""
+            checkout = {f.name: f.read_text() for f in (root / "checkout").iterdir()}
+            return result.returncode, output, checkout
+
+    def test_scan_without_a_report_fails(self):
+        for name in self.SCANS:
+            with self.subTest(scan=name):
+                self.assertNotEqual(self.run_scan(name, "exit 1")[0], 0)
+
+    def test_scan_results_are_read_from_the_report_directory(self):
+        for name, count in (("custom", "error_count=1"), ("community", "finding_count=1")):
+            with self.subTest(scan=name):
+                code, output, checkout = self.run_scan(name, self.WRITES_FINDING)
+                self.assertEqual(code, 0)
+                self.assertIn(count, output)
+                self.assertEqual(checkout, {f"semgrep-{name}.{r}": self.CLEAN for r in ("json", "sarif")})
+
+    def test_report_directory_is_new_and_outside_the_checkout(self):
+        install = step("semgrep.yml", "semgrep", "Install Semgrep")["run"]
+        self.assertIn('mkdir -- "$RUNNER_TEMP/semgrep-reports"', install)
+        self.assertIn('echo "SEMGREP_REPORTS=$RUNNER_TEMP/semgrep-reports" >> "$GITHUB_ENV"', install)
+
+    def test_uploads_and_canary_use_the_report_directory(self):
+        for name, title in (("custom", "Upload custom-rules SARIF to Code Scanning"),
+                            ("community", "Upload community SARIF to Code Scanning")):
+            self.assertEqual(step("semgrep.yml", "semgrep", title)["with"]["sarif_file"],
+                             f"${{{{ env.SEMGREP_REPORTS }}}}/semgrep-{name}.sarif")
+        canary = step("semgrep.yml", "semgrep", "Canary — mutable-action-ref detector is still live")["run"]
+        self.assertIn('--json-output="$SEMGREP_REPORTS/semgrep-canary.json"', canary)
+        self.assertNotRegex(canary, r"open\('semgrep-")
+        comment = next(s["with"]["script"] for s in steps("semgrep.yml", "semgrep")[0]
+                       if "readFileSync" in s.get("with", {}).get("script", ""))
+        self.assertNotRegex(comment, r"""read\w*\(['"]semgrep-""")
+
+    def test_scans_start_from_a_clean_tool_state(self):
+        # ~/.semgrep holds only a log and settings, so restoring it saves nothing.
+        self.assertFalse([s for s in steps("semgrep.yml", "semgrep")[0]
+                          if s.get("uses", "").startswith("actions/cache")])
+
+
 class SemgrepCompatibilityWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.steps, self.job = steps("pr-ci.yml", "semgrep-lock-compatibility")
