@@ -465,7 +465,7 @@ describe('preferencesSyncService — extended', () => {
         const older = useSettingsStore.getState().appearance;
         vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
           v: 1,
-          settings: older,
+          settings: { ...older, theme: 'light' }, // another device chose a theme
           layout: {},
         });
         server.use(
@@ -475,12 +475,15 @@ describe('preferencesSyncService — extended', () => {
         );
         useSettingsStore.getState().setFontSize('large');
         await preferencesSyncService.fetchAndApply();
-        expect(useSettingsStore.getState().appearance.fontSize).toBe('large');
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          fontSize: 'large',
+          theme: 'light',
+        });
 
         vi.mocked(e2eeService.encryptPreferences).mockClear();
         await preferencesSyncService.flushPendingPush();
         expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
-          settings: { fontSize: 'large' },
+          settings: { fontSize: 'large', theme: 'light' },
         });
 
         // Once uploaded, the server copy counts again.
