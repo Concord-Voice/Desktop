@@ -4,7 +4,7 @@
  * Covers the two directed voice WS handlers:
  *   - voice_move → voiceService.leaveChannel() then joinChannel(to_channel_id)
  *   - channel_access_revoked → removeChannel + clearMessages + invalidateChannelKey
- *     (+ leaveChannel only when currently in that voice channel)
+ *     (+ leaveRevokedChannel only when currently in that voice channel)
  *
  * Per internal-reference: resetAllStores() in beforeEach; behavior-not-
  * implementation. We do NOT test schema-rejection in-handler bails — those are
@@ -23,10 +23,12 @@ import { mockChannel } from '../../mocks/fixtures';
 // ── Mocks ────────────────────────────────────────────────────────────────
 
 const mockLeaveChannel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+const mockLeaveRevokedChannel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const mockJoinChannel = vi.fn<(channelId: string) => Promise<void>>().mockResolvedValue(undefined);
 vi.mock('@/renderer/services/voice/voiceService', () => ({
   voiceService: {
     leaveChannel: (...args: unknown[]) => mockLeaveChannel(...(args as [])),
+    leaveRevokedChannel: () => mockLeaveRevokedChannel(),
     joinChannel: (channelId: string) => mockJoinChannel(channelId),
   },
 }));
@@ -81,6 +83,7 @@ const REVOKE_CHANNEL = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 beforeEach(() => {
   resetAllStores();
   mockLeaveChannel.mockClear().mockResolvedValue(undefined);
+  mockLeaveRevokedChannel.mockClear();
   mockJoinChannel.mockClear().mockResolvedValue(undefined);
   mockInvalidateChannelKey.mockClear();
   mockRevokeChannelAccess.mockClear();
@@ -233,7 +236,7 @@ describe('useWebSocketMessages — channel_access_revoked handler (#487 P4)', ()
       });
     });
 
-    expect(mockLeaveChannel).toHaveBeenCalledTimes(1);
+    expect(mockLeaveRevokedChannel).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT leave voice when in a different channel', () => {
@@ -250,6 +253,6 @@ describe('useWebSocketMessages — channel_access_revoked handler (#487 P4)', ()
       });
     });
 
-    expect(mockLeaveChannel).not.toHaveBeenCalled();
+    expect(mockLeaveRevokedChannel).not.toHaveBeenCalled();
   });
 });
