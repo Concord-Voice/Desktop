@@ -2335,6 +2335,43 @@ describe('VoiceService', () => {
       await voiceService.joinChannel('ch2');
       expect(useVoiceStore.getState().connectionState).toBe('connected');
     });
+
+    it('keeps mute and deafen when switching straight to another channel', async () => {
+      await joinVoiceChannel();
+      useVoiceStore.getState().setMuted(true);
+      useVoiceStore.getState().setDeafened(true);
+      mockSocket.emit.mockClear();
+
+      const { micProducer } = await joinVoiceChannel({ id: 'ch2' });
+
+      const { activeChannelId, isMuted, isDeafened } = useVoiceStore.getState();
+      expect({ activeChannelId, isMuted, isDeafened }).toEqual({
+        activeChannelId: 'ch2',
+        isMuted: true,
+        isDeafened: true,
+      });
+      expect(micProducer.pause, 'the new microphone must start paused').toHaveBeenCalled();
+      expect(micProducer.resume).not.toHaveBeenCalled();
+      expect(
+        mockSocket.emit.mock.calls.filter(([event]: unknown[]) => event === 'set-deafen'),
+        'the new room must learn about the deafen'
+      ).toEqual([['set-deafen', { isDeafened: true }]]);
+    });
+
+    it('CONTROL: an unmuted user stays unmuted when switching channels', async () => {
+      await joinVoiceChannel();
+      await joinVoiceChannel({ id: 'ch2' });
+      const { isMuted, isDeafened } = useVoiceStore.getState();
+      expect({ isMuted, isDeafened }).toEqual({ isMuted: false, isDeafened: false });
+      expect(mockSocket.emit).not.toHaveBeenCalledWith('set-deafen', expect.anything());
+    });
+
+    it('a mute ends with the call when the user leaves', async () => {
+      await joinVoiceChannel();
+      useVoiceStore.getState().setMuted(true);
+      await voiceService.leaveChannel();
+      expect(useVoiceStore.getState().isMuted).toBe(false);
+    });
   });
 
   // ===== Network-change recovery (#1790) =====

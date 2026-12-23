@@ -2,7 +2,7 @@
  * useWebSocketMessages.voiceMove.test.ts — #487 Scope B/P4 handler coverage.
  *
  * Covers the two directed voice WS handlers:
- *   - voice_move → voiceService.leaveChannel() then joinChannel(to_channel_id)
+ *   - voice_move → voiceService.joinChannel(to_channel_id), which leaves the old channel itself
  *   - channel_access_revoked → removeChannel + clearMessages + invalidateChannelKey
  *     (+ leaveChannel only when currently in that voice channel)
  *
@@ -96,46 +96,11 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
     expect(ws.handlers.get('voice_move')).toBeDefined();
   });
 
-  it('leaves the current channel then joins the target on voice_move', async () => {
+  const move = async () => {
     const ws = createMockWsService();
     renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('voice_move');
-    expect(handler).toBeDefined();
-
     await act(async () => {
-      handler?.({
-        type: 'voice_move',
-        data: {
-          user_id: UUID_USER,
-          from_channel_id: UUID_FROM,
-          to_channel_id: UUID_TO,
-          server_id: UUID_SERVER,
-        },
-      });
-      // Allow the leave→join promise chain to settle.
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(mockLeaveChannel).toHaveBeenCalledTimes(1);
-    expect(mockJoinChannel).toHaveBeenCalledTimes(1);
-    expect(mockJoinChannel).toHaveBeenCalledWith(UUID_TO);
-  });
-
-  it('joins only after the leave resolves (sequence order)', async () => {
-    const order: string[] = [];
-    mockLeaveChannel.mockImplementation(async () => {
-      order.push('leave');
-    });
-    mockJoinChannel.mockImplementation(async () => {
-      order.push('join');
-    });
-    const ws = createMockWsService();
-    renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('voice_move');
-
-    await act(async () => {
-      handler?.({
+      ws.handlers.get('voice_move')?.({
         type: 'voice_move',
         data: {
           user_id: UUID_USER,
@@ -147,33 +112,19 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+  };
 
-    expect(order).toEqual(['leave', 'join']);
+  it('moves with one joinChannel call, so its own leave keeps the mute', async () => {
+    await move();
+    expect(mockJoinChannel).toHaveBeenCalledExactlyOnceWith(UUID_TO);
+    expect(mockLeaveChannel, 'a separate leave would clear mute and deafen').not.toHaveBeenCalled();
   });
 
-  it('does not throw when leaveChannel rejects (error is swallowed + logged)', async () => {
-    mockLeaveChannel.mockRejectedValueOnce(new Error('boom'));
+  it('does not throw when the join rejects (error is swallowed + logged)', async () => {
+    mockJoinChannel.mockRejectedValueOnce(new Error('boom'));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const ws = createMockWsService();
-    renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('voice_move');
-
-    await act(async () => {
-      handler?.({
-        type: 'voice_move',
-        data: {
-          user_id: UUID_USER,
-          from_channel_id: UUID_FROM,
-          to_channel_id: UUID_TO,
-          server_id: UUID_SERVER,
-        },
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(mockJoinChannel).not.toHaveBeenCalled();
-    expect(errSpy).toHaveBeenCalled();
+    await move();
+    expect(errSpy).toHaveBeenCalledWith('[WebSocket] voice_move handling failed:', 'boom');
     errSpy.mockRestore();
   });
 });
