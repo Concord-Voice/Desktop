@@ -227,7 +227,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/eslint-sarif.yml
     with:
-      external-verdict: ${{ inputs.enforcement-only == true }}
+      external-verdict: true
 
   # D: server, deployment and admin code is not used in this repository. Removed govulncheck.
   secret-scanning:
