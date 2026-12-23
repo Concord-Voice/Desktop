@@ -52,8 +52,6 @@ vi.mock('../../../src/renderer/stores/chat/unreadStore', () => ({
   },
 }));
 
-vi.mock('../../../src/renderer/services/voice/voiceService', () => ({ voiceService: {} }));
-
 import { useKeyboardShortcuts } from '../../../src/renderer/hooks/ui/useKeyboardShortcuts';
 // NOT mocked: unread navigation resolves mutes through the real prefs store,
 // so we drive it via setMute/clearAll to exercise the mute-aware skip.

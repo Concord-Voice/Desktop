@@ -50,6 +50,8 @@ describe('voice shortcuts change the call audio, not only the store', () => {
   let svc: any;
   let mic: ReturnType<typeof mediaStub>;
   let incoming: ReturnType<typeof mediaStub>;
+  let toggleMute: ReturnType<typeof vi.spyOn>;
+  let toggleDeafen: ReturnType<typeof vi.spyOn>;
   const emit = vi.fn();
 
   beforeEach(() => {
@@ -59,6 +61,8 @@ describe('voice shortcuts change the call audio, not only the store', () => {
     useVoiceStore.setState({ activeChannelId: 'voice-1' });
     useVoiceStore.getState().setParticipants([localParticipant()]);
     svc = voiceService as any;
+    toggleMute = vi.spyOn(voiceService, 'toggleMute');
+    toggleDeafen = vi.spyOn(voiceService, 'toggleDeafen');
     mic = mediaStub('mic-1');
     incoming = mediaStub('peer-audio');
     svc.producers.clear();
@@ -76,6 +80,7 @@ describe('voice shortcuts change the call audio, not only the store', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     svc.producers.clear();
     svc.consumers = new Map();
     svc.micGraph = null;
@@ -113,16 +118,18 @@ describe('voice shortcuts change the call audio, not only the store', () => {
     useVoiceStore.getState().setMuted(true);
     useVoiceStore.getState().setParticipants([localParticipant({ serverMuted: true })]);
     press('m');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => expect(toggleMute).toHaveBeenCalledTimes(1));
+    await toggleMute.mock.results[0].value;
     expect(useVoiceStore.getState().isMuted, 'a server-muted user must stay muted').toBe(true);
     expect(mic.resume).not.toHaveBeenCalled();
   });
 
-  it('deafen shortcut cannot lift a server deafen', () => {
+  it('deafen shortcut cannot lift a server deafen', async () => {
     incoming.paused = true;
     useVoiceStore.getState().setDeafened(true);
     useVoiceStore.getState().setParticipants([localParticipant({ serverDeafened: true })]);
     press('d');
+    await waitFor(() => expect(toggleDeafen).toHaveBeenCalledTimes(1));
     expect(useVoiceStore.getState().isDeafened, 'a server-deafened user must stay so').toBe(true);
     expect(incoming.resume).not.toHaveBeenCalled();
   });
@@ -131,7 +138,10 @@ describe('voice shortcuts change the call audio, not only the store', () => {
     press('m');
     await waitFor(() => expect(useVoiceStore.getState().isMuted).toBe(true));
     press('m', true);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The deafen press is handled after the repeat, so it shows the repeat is done.
+    press('d');
+    await waitFor(() => expect(useVoiceStore.getState().isDeafened).toBe(true));
+    expect(toggleMute, 'key repeat must not toggle again').toHaveBeenCalledTimes(1);
     expect(useVoiceStore.getState().isMuted, 'key repeat must not unmute').toBe(true);
     expect(mic.resume).not.toHaveBeenCalled();
   });
@@ -140,7 +150,10 @@ describe('voice shortcuts change the call audio, not only the store', () => {
     useVoiceStore.setState({ activeChannelId: null });
     press('m');
     press('d');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await import('@/renderer/services/voice/voiceService');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(toggleMute).not.toHaveBeenCalled();
+    expect(toggleDeafen).not.toHaveBeenCalled();
     const { isMuted, isDeafened } = useVoiceStore.getState();
     expect({ isMuted, isDeafened }).toEqual({ isMuted: false, isDeafened: false });
     expect(emit).not.toHaveBeenCalled();
