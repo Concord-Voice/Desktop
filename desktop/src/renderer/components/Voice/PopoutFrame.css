@@ -91,6 +91,8 @@
 
 .popout__area,
 .popout__status {
+  /* An <output>, which is inline by default. */
+  display: block;
   position: relative;
   width: 100%;
   height: 100%;

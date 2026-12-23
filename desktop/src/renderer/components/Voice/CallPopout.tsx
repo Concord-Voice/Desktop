@@ -107,7 +107,7 @@ const CallControls: React.FC = () => {
   const isServerDeafened = useVoiceStore(
     (s) => !!localUserId && s.participants[localUserId]?.serverDeafened === true
   );
-  const groupRef = useRef<HTMLDivElement>(null);
+  const groupRef = useRef<HTMLFieldSetElement>(null);
 
   // When Stop Sharing goes away while it has focus, keep the keyboard user in the controls.
   // Not on another button: a repeated key press must not toggle a device.
@@ -123,10 +123,9 @@ const CallControls: React.FC = () => {
   const cameraLabel = isVideoOn ? 'Stop Video' : 'Start Video';
 
   return (
-    <div
+    <fieldset
       ref={groupRef}
       className="call-popout__controls"
-      role="group"
       aria-label="Call controls"
       tabIndex={-1}
     >
@@ -169,7 +168,7 @@ const CallControls: React.FC = () => {
         danger
         onClick={leaveVoice}
       />
-    </div>
+    </fieldset>
   );
 };
 
@@ -179,25 +178,32 @@ interface CallStageProps {
   share: ActiveScreenShare | undefined;
 }
 
+/** How many cards the stage shows, and in how many columns. */
+function stageSlots(
+  { tier, width, height }: PopoutLayout,
+  count: number,
+  sharing: boolean
+): { columns: number; slots: number } {
+  if (tier === 'mini') {
+    // One featured card, or both people of a two-person call. Never a "+N" cell.
+    const both = count === 2 ? 2 : 1;
+    return { columns: both, slots: both };
+  }
+  const grid = gridFor(count, width, height);
+  const cells = sharing ? stripCells(count, width, tier) : grid.cells;
+  // The last cell becomes "+N" when people do not fit.
+  return { columns: grid.columns, slots: count > cells ? Math.max(1, cells - 1) : cells };
+}
+
 /** The featured share with a strip of cards, or the cards alone. */
 const CallStage: React.FC<CallStageProps> = ({ layout, people, share }) => {
-  const { tier, width, height } = layout;
+  const { tier } = layout;
   const activeSpeakerId = useVoiceStore((s) => s.activeSpeakerId);
   const activeScreenShares = useVoiceStore((s) => s.activeScreenShares);
   const localUserId = useUserStore((s) => s.user?.id);
   const [held, setHeld] = useState<HeldSpeaker | null>(null);
 
-  const grid = gridFor(people.length, width, height);
-  let columns = grid.columns;
-  let slots: number;
-  if (tier === 'mini') {
-    // One featured card, or both people of a two-person call. Never a "+N" cell.
-    columns = slots = people.length === 2 ? 2 : 1;
-  } else {
-    const cells = share ? stripCells(people.length, width, tier) : grid.cells;
-    // The last cell becomes "+N" when people do not fit.
-    slots = people.length > cells ? Math.max(1, cells - 1) : cells;
-  }
+  const { columns, slots } = stageSlots(layout, people.length, share !== undefined);
   // eslint-disable-next-line @eslint-react/purity -- intentional: a speaker's 3 s hold is checked against the clock whenever the store changes, so no timer is needed; a second render with the returned `held` picks the same people
   const picked = pickVisible(people, slots, activeSpeakerId, held, Date.now());
   if (picked.held !== held) setHeld(picked.held);
@@ -294,9 +300,9 @@ export const CallPopout: React.FC<{ id: string }> = ({ id }) => {
       onReturn={canReturn ? () => returnToCall(id) : undefined}
       footer={
         <footer className="call-popout__footer">
-          <div className="call-popout__status" role="status" title={status || undefined}>
+          <output className="call-popout__status" title={status || undefined}>
             {status}
-          </div>
+          </output>
           <CallControls />
         </footer>
       }

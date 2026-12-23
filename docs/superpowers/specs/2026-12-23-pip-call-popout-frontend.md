@@ -28,7 +28,7 @@ This is the single frontend design for the pop-out. The frontend-designer wrote 
 | 7 | Active-toggle colour. UI: inverse fill. Main bar: accent fill. | Inverse fill, in the pop-out only. | `--on-accent` on `--accent-primary` is about 2.7:1. Icons need 3:1. | UI | The pop-out and main bar look different until the main bar is fixed (deferred). |
 | 8 | Keyboard. Focus after Stop disappears: UI says Camera, UX says Mic. | Focus moves to the controls group container. | A repeated key press must not toggle a device. | Neither | Both named targets. |
 | 9 | Status. UI: separate notices and chips in the flow. UX: one overlaid line. | One line, in the flow above the controls. | One line keeps the order clear. In the flow, it never covers a face or shared text. | UX on "one", UI on "in flow" | UI's `AlertTriangle` pair, `role="alert"` line and share chip. UX's overlay. |
-| 10 | Announcements. UX: speak only while the pop-out has focus. UI: alert for errors. | One polite `role="status"` region, always mounted, not gated on focus. | The user may be in another app when the call drops. The main window already has an alert for errors. | UX's single region | UX's focus gate. UI's alert. Duplicate speech is a Phase 4 check. |
+| 10 | Announcements. UX: speak only while the pop-out has focus. UI: alert for errors. | One polite status region (an `<output>` element), always mounted, not gated on focus. | The user may be in another app when the call drops. The main window already has an alert for errors. | UX's single region | UX's focus gate. UI's alert. Duplicate speech is a Phase 4 check. |
 | 11 | Remembered size, position, pin. | Main remembers bounds, because the opener reads wrong bounds (Mode 3 input, row e). The renderer remembers only the pin choice. | The renderer cannot measure the window. | UX's intent | Memory across app restarts, unless the architect allows it. |
 | 12 | Motion. UI: rotating pending and reconnect glyphs. | Only button colour and speaking-border opacity animate, 150 ms. Nothing rotates. | The text already says "Reconnecting…". | UI on the rest | UI's `Loader2` and `RefreshCw` rotation, and `translateY` on press. |
 
@@ -269,7 +269,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 **Focus**
 - On open, focus the child window and then the root (`tabIndex={-1}`), not a button. A repeated Enter must not toggle the mic.
 - Tab order: Pin, Return, Close, Mute, Deafen, Camera, Stop Sharing, Leave. Stream pop-out: Pin, Close.
-- If Stop Sharing disappears while focused, focus the controls container (`role="group"`, `aria-label="Call controls"`, `tabIndex={-1}`).
+- If Stop Sharing disappears while focused, focus the controls container (a `<fieldset>`, which has the group role, with `aria-label="Call controls"` and `tabIndex={-1}`).
 - Escape does nothing.
 - Add no Ctrl/Cmd+W handler. The default menu's Close accelerator ends the window, and the `pagehide` listener cleans up (Mode 3 input, row l).
 
@@ -297,8 +297,8 @@ Card states in text: speaking, muted, deafened, muted by a moderator, deafened b
 Mute, Deafen and Camera change their name and have no `aria-pressed`, so nobody hears "Unmute, pressed". Pin has a fixed name with `aria-pressed`.
 
 **Announcements**
-- The status line element is the only live region in the call pop-out: `role="status"`, always mounted.
-- In the stream pop-out, one `role="status"` element holds the placeholder text.
+- The status line element is the only live region in the call pop-out: an `<output>` element (it has the status role), always mounted.
+- In the stream pop-out, one `<output>` element holds the placeholder text. Its children are `<span>` elements, because `<output>` takes phrasing content only.
 - Do not announce speaking, joins, leaves or your own toggles.
 
 **Accessibility pass on the merged design**

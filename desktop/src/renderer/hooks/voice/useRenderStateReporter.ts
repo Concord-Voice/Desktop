@@ -116,7 +116,7 @@ export function useRenderStateReporter({
     // SFU layer picker keys on. A ResizeObserver re-reports through the same report() path
     // on box changes. Skip a sub-1px (not-yet-laid-out) box.
     const resizeObserver =
-      typeof ResizeObserverCtor === 'undefined'
+      ResizeObserverCtor === undefined
         ? null
         : new ResizeObserverCtor(() => {
             const rect = el.getBoundingClientRect();

@@ -83,6 +83,11 @@
 
 /* The empty part of the bar moves the window. */
 .call-popout__controls {
+  /* A <fieldset>, so the browser's own border, margin, padding and minimum width go. */
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   display: flex;
   align-items: center;
   justify-content: center;

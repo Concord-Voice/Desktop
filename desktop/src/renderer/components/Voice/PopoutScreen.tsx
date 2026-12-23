@@ -28,7 +28,7 @@ export const PopoutScreen: React.FC<PopoutScreenProps> = ({
   const [loaded, setLoaded] = useState<MediaStream>();
   if (loaded && loaded !== liveStream) setLoaded(undefined);
 
-  if (remotePaused) return <div className="popout__placeholder">Screen share paused</div>;
+  if (remotePaused) return <span className="popout__placeholder">Screen share paused</span>;
   return (
     <>
       <video
@@ -40,7 +40,7 @@ export const PopoutScreen: React.FC<PopoutScreenProps> = ({
         muted
         onLoadedData={() => setLoaded(liveStream)}
       />
-      {!loaded && <div className="popout__placeholder">{`Loading ${sharerName}'s screen`}</div>}
+      {!loaded && <span className="popout__placeholder">{`Loading ${sharerName}'s screen`}</span>}
     </>
   );
 };

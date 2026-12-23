@@ -25,7 +25,7 @@ export const StreamPopout: React.FC<StreamPopoutProps> = ({ id, sharerUserId }) 
   const reconnecting = useVoiceStore((s) => s.connectionState === 'reconnecting');
   const isMuted = useVoiceStore((s) => s.isMuted);
   const isDeafened = useVoiceStore((s) => s.isDeafened);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLOutputElement>(null);
 
   const sharerLeft = !sharer && !reconnecting;
   useEffect(() => {
@@ -45,7 +45,7 @@ export const StreamPopout: React.FC<StreamPopoutProps> = ({ id, sharerUserId }) 
 
   let stage: React.ReactNode;
   if (reconnecting) {
-    stage = <div className="popout__placeholder">Reconnecting…</div>;
+    stage = <span className="popout__placeholder">Reconnecting…</span>;
   } else if (share) {
     stage = (
       <PopoutScreen
@@ -56,7 +56,7 @@ export const StreamPopout: React.FC<StreamPopoutProps> = ({ id, sharerUserId }) 
       />
     );
   } else {
-    stage = <div className="popout__placeholder">{`Waiting for ${name}'s screen`}</div>;
+    stage = <span className="popout__placeholder">{`Waiting for ${name}'s screen`}</span>;
   }
 
   return (
@@ -76,9 +76,10 @@ export const StreamPopout: React.FC<StreamPopoutProps> = ({ id, sharerUserId }) 
       }
     >
       {() => (
-        <div ref={statusRef} className="popout__status" role="status">
+        // An <output> is a polite status region. It takes spans and the video, not blocks.
+        <output ref={statusRef} className="popout__status">
           {stage}
-        </div>
+        </output>
       )}
     </PopoutFrame>
   );

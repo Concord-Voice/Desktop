@@ -24,6 +24,7 @@ import { ShareSegmentedControl } from './ShareSegmentedControl';
 import {
   useVoiceStore,
   type ActiveScreenShare,
+  type VoiceConnectionState,
   MAX_TUNED_SCREEN_SHARES,
 } from '../../stores/voice/voiceStore';
 import {
@@ -55,6 +56,17 @@ import {
 
 const isCallPoppedOut = () =>
   popoutWindows.getSnapshot().some((entry) => entry.kind === 'call' && !entry.win.closed);
+
+/**
+ * PopoutHost draws a pop-out, and App mounts it only for a live call. A window opened
+ * while the call is still connecting would have nothing in it.
+ */
+function canPopOutCall(connectionState: VoiceConnectionState): boolean {
+  return (
+    popoutWindows.isSupported() &&
+    (connectionState === 'connected' || connectionState === 'reconnecting')
+  );
+}
 
 function micActiveLabel(policed: boolean, serverMuted: boolean): string {
   if (policed) return 'Paused';
@@ -271,6 +283,24 @@ interface UtilityMenuProps {
   /** Only meaningful while sharing, so the item is hidden otherwise. */
   showKeepActive: boolean;
 }
+
+/** Opens the call pop-out. While one is open, it opens a new one in front. */
+const PopOutCallButton: React.FC = () => {
+  const isPoppedOut = useSyncExternalStore(popoutWindows.subscribe, isCallPoppedOut);
+  const name = isPoppedOut ? 'Show pop-out' : 'Pop out call';
+  return (
+    <button
+      type="button"
+      className="voice-controls__btn"
+      onClick={openCallPopout}
+      aria-label={name}
+      title={name}
+    >
+      <PictureInPicture2 size={18} aria-hidden="true" />
+      <span className="voice-controls__btn-label">{isPoppedOut ? 'Show Pop-Out' : 'Pop Out'}</span>
+    </button>
+  );
+};
 
 /** Portaled More menu — screen shares to pop out, and the keep-active preference. */
 const UtilityMenu: React.FC<UtilityMenuProps> = ({
@@ -500,12 +530,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView' }) 
   const utilityWrapRef = useRef<HTMLDivElement>(null);
   const utilityMenuRef = useRef<HTMLDivElement>(null);
 
-  // PopoutHost draws a pop-out, and App mounts it only for a live call. A window opened
-  // while the call is still connecting would have nothing in it.
-  const canPopOut =
-    popoutWindows.isSupported() &&
-    (connectionState === 'connected' || connectionState === 'reconnecting');
-  const isPoppedOut = useSyncExternalStore(popoutWindows.subscribe, isCallPoppedOut);
+  const canPopOut = canPopOutCall(connectionState);
   const popoutShares = canPopOut ? watchedShares(activeScreenShares, tunedInScreenShares) : [];
   const showMoreMenu = isScreenSharing || popoutShares.length > 0;
   // The More button can go while its menu is open. The menu must not be open when it returns.
@@ -749,20 +774,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView' }) 
                 </div>
               )}
 
-              {canPopOut && (
-                <button
-                  type="button"
-                  className="voice-controls__btn"
-                  onClick={openCallPopout}
-                  aria-label={isPoppedOut ? 'Show pop-out' : 'Pop out call'}
-                  title={isPoppedOut ? 'Show pop-out' : 'Pop out call'}
-                >
-                  <PictureInPicture2 size={18} aria-hidden="true" />
-                  <span className="voice-controls__btn-label">
-                    {isPoppedOut ? 'Show Pop-Out' : 'Pop Out'}
-                  </span>
-                </button>
-              )}
+              {canPopOut && <PopOutCallButton />}
             </div>
 
             {/* Alone, so the one irreversible action in the bar is never adjacent to

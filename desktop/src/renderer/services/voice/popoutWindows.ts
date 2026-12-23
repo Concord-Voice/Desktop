@@ -60,6 +60,14 @@ function writePinned(kind: PopoutKind, pinned: boolean): void {
   }
 }
 
+/** Make `to` carry exactly the attributes of `from`. */
+function copyAttributes(from: Element, to: Element): void {
+  for (const name of to.getAttributeNames()) {
+    if (!from.hasAttribute(name)) to.removeAttribute(name);
+  }
+  for (const name of from.getAttributeNames()) to.setAttribute(name, from.getAttribute(name) ?? '');
+}
+
 /**
  * Copy our <html> attributes (theme, font, contrast, motion, inline tokens) and stylesheets
  * into the child, and keep both current: settings change while a pop-out is open, and lazy
@@ -69,13 +77,7 @@ function mirrorStyles(child: Document): () => void {
   const copies = new Map<HTMLElement, HTMLElement>();
 
   const sync = () => {
-    const from = document.documentElement;
-    const to = child.documentElement;
-    for (const name of to.getAttributeNames()) {
-      if (!from.hasAttribute(name)) to.removeAttribute(name);
-    }
-    for (const name of from.getAttributeNames())
-      to.setAttribute(name, from.getAttribute(name) ?? '');
+    copyAttributes(document.documentElement, child.documentElement);
 
     const sources = [
       ...document.head.querySelectorAll<HTMLElement>('style, link[rel="stylesheet"]'),
