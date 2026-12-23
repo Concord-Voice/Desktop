@@ -8,6 +8,7 @@ import { app, net, type WebContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+import { isPilotDesktopVersion } from '../shared/stableDesktopVersion';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
 import { getApiBaseUrl } from './apiBaseUrl';
@@ -261,6 +262,10 @@ function sendToRenderer(channel: string, data: unknown): void {
 function ensureUpdaterReady(): void {
   if (handlersRegistered) return;
   handlersRegistered = true;
+
+  if (isPilotDesktopVersion(app.getVersion())) {
+    activeUpdateChannel = 'pilot';
+  }
 
   // Initialize structured file logger (#383)
   logger = createUpdateLogger();

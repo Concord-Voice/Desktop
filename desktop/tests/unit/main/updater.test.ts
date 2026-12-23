@@ -1375,5 +1375,20 @@ describe('updater', () => {
       mockIsVersionLocallyBlocked.mockReturnValueOnce(true);
       await expect(hook({ version: '0.7.0-pilot.1' })).resolves.toBe(false);
     });
+
+    it('auto-selects pilot channel on initAutoUpdater when app.getVersion() is a pilot build', async () => {
+      const { app } = await import('electron');
+      (app.getVersion as ReturnType<typeof vi.fn>).mockReturnValueOnce('0.7.0-pilot.1');
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => null);
+      expect(updater.getUpdateChannel()).toBe('pilot');
+      expect(mockAutoUpdater.allowDowngrade).toBe(false);
+      expect(mockAutoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+        provider: 'generic',
+        url: 'https://api.concordvoice.chat/api/v1/updates/pilot',
+        channel: 'pilot',
+        publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+      });
+    });
   });
 });
