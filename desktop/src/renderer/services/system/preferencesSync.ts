@@ -327,8 +327,8 @@ class PreferencesSyncService {
     try {
       // The echo of an earlier upload must not undo a newer local change. The first read
       // after sign-in always applies.
-      const pending = this.initialReadPending ? {} : this.pendingAppearance;
-      applyRemoteAppearance({ ...blob.settings, ...pending }, deps);
+      if (this.initialReadPending) this.pendingAppearance = {};
+      applyRemoteAppearance({ ...blob.settings, ...this.pendingAppearance }, deps);
       applyRemoteLayout(blob.layout, deps);
     } finally {
       setTimeout(() => {

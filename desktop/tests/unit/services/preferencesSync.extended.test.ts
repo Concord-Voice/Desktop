@@ -494,6 +494,33 @@ describe('preferencesSyncService — extended', () => {
       }
     });
 
+    it('does not bring back a change that the first read replaced', async () => {
+      try {
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        const older = useSettingsStore.getState().appearance;
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: older,
+          layout: {},
+        });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+            HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+          )
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await Promise.resolve(); // the watcher records the change
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+      } finally {
+        preferencesSyncService.stopWatching();
+      }
+    });
+
     it('watches retained profiles and decouple state but ignores legacy mode-only changes', async () => {
       vi.useFakeTimers();
       try {
