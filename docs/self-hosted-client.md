@@ -16,9 +16,9 @@ Existing phone factors remain visible when the authenticated status permits them
 A self-hosted operator can change defaults that people notice. The server lists those in
 `customizedSettings` on `/api/v1/server/capabilities`. Desktop knows one so far:
 
-- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down.
+- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down. Images still stop at 128 MiB, because Desktop needs the whole image in memory to remove its location and camera data.
 
-Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** always shows the current value. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
+Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** shows it after that too. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
 
 ## Requirements
 

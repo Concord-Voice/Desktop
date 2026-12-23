@@ -148,15 +148,15 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     });
 
     it('keeps an operator-changed file size limit visible on a self-hosted server', () => {
-      useClientConfigStore.setState({
-        serverCapabilities: ServerCapabilitiesSchema.parse({
+      useClientConfigStore.getState().setServerCapabilities(
+        ServerCapabilitiesSchema.parse({
           auth: { oauthProviders: [] },
           features: {},
           customizedSettings: [
             { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
           ],
-        }),
-      });
+        })
+      );
       render(
         <PlanCard info={info({ billing: 'self_hosted', tier: 'premium', status: 'active' })} />
       );

@@ -2192,15 +2192,15 @@ describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () 
   });
 
   it("follows the self-hosted operator's own limit over both plan axes", () => {
-    useClientConfigStore.setState({
-      serverCapabilities: ServerCapabilitiesSchema.parse({
+    useClientConfigStore.getState().setServerCapabilities(
+      ServerCapabilitiesSchema.parse({
         auth: { oauthProviders: [] },
         features: {},
         customizedSettings: [
           { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
         ],
-      }),
-    });
+      })
+    );
     const { result } = renderHook(() =>
       useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('selfhost') })
     );

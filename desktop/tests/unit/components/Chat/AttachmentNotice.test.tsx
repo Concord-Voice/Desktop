@@ -157,7 +157,7 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(
-      screen.getByText(/Your plan allows 1 GB, but this server accepts files up to 128 MB/)
+      screen.getByText(/Your limit is 1 GB, but this server accepts files up to 128 MB/)
     ).toBeInTheDocument();
     // The attribution matters: this branch fires when the CLIENT is the newer
     // side, so blaming "this version of Concord" points at the wrong end, and

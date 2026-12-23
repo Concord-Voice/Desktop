@@ -11,13 +11,13 @@ const GIB = 1_073_741_824;
 
 function connect(...customizedSettings: { setting: string; value: number; default: number }[]) {
   act(() =>
-    useClientConfigStore.setState({
-      serverCapabilities: ServerCapabilitiesSchema.parse({
+    useClientConfigStore.getState().setServerCapabilities(
+      ServerCapabilitiesSchema.parse({
         auth: { oauthProviders: [] },
         features: {},
         ...(customizedSettings.length > 0 ? { customizedSettings } : {}),
-      }),
-    })
+      })
+    )
   );
 }
 const upload = (value: number) => ({ setting: 'attachmentMaxBytes', value, default: GIB });
@@ -50,7 +50,25 @@ describe('ServerSettingsNotice', () => {
     render(<ServerSettingsNotice />);
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
 
+    // One byte more reads the same, but it is a new value.
+    connect(upload(52_428_801));
+    expect(screen.getByRole('status')).toHaveTextContent(lowered);
     connect(upload(2 * GIB));
     expect(screen.getByRole('status')).toHaveTextContent('2 GB per file. The default is 1 GB.');
+
+    act(() => useClientConfigStore.getState().resetForRuntimeServer());
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('moves focus past the notice when it is dismissed', async () => {
+    connect(upload(52_428_800));
+    render(
+      <>
+        <ServerSettingsNotice />
+        <button type="button">Next</button>
+      </>
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus();
   });
 });

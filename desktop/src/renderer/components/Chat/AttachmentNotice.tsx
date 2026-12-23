@@ -90,7 +90,7 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
       text:
         `${r.fileName} is ${size}. Concord can't reach the server right now, so ` +
         `attachments are limited to ${formatLimitBytes(r.limit.limitBytes)} until it ` +
-        `responds. Your plan allows ${formatLimitBytes(r.limit.entitlementBytes)} — ` +
+        `responds. Your limit is ${formatLimitBytes(r.limit.entitlementBytes)} — ` +
         `try again in a moment.`,
       severity: 'limitation',
     };
@@ -114,7 +114,7 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
   if (r.limit.source === 'legacy-upload-path') {
     return {
       text:
-        `${r.fileName} is ${size}. Your plan allows ` +
+        `${r.fileName} is ${size}. Your limit is ` +
         `${formatLimitBytes(r.limit.entitlementBytes)}, but this server accepts files up to ` +
         `${formatLimitBytes(r.limit.limitBytes)}. Larger files need a server running a newer ` +
         `Concord release.`,

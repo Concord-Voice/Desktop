@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useDeferredValue, useRef, useState } from 'react';
 import { Info, X } from 'lucide-react';
+import { getApiBase } from '../../services/system/runtimeServerBase';
 import { useAttachmentLimitSetting } from '../../stores/ui/clientConfigStore';
 import { formatLimitBytes } from '../../utils/policy/entitlementLimits';
+import { focusTargetAfter } from '../../utils/ui/focusTargetAfter';
 import './UpdateBanner.css';
 
 const DISMISSED_KEY = 'concord:server-settings-notice-dismissed';
@@ -20,19 +22,27 @@ export function useServerSettingsCopy(): string | undefined {
 /**
  * Tells everyone on a self-hosted server that its operator changed a default they
  * would notice. Shown from the sign-in screen on, until dismissed. The dismissal
- * stores the sentence itself, so a new value brings the notice back. Each server
- * view has its own localStorage, so one server never silences another.
+ * stores the server and the exact values, so a change on either brings it back.
  *
- * The <output> stays mounted while empty so a sentence that arrives later is
- * announced (the AttachmentNotice live-region pattern).
+ * The <output> is always mounted, and its first render is empty, so the sentence
+ * is announced even when it is already known (the AttachmentNotice live region).
  */
 const ServerSettingsNotice: React.FC = () => {
-  const copy = useServerSettingsCopy();
+  const upload = useAttachmentLimitSetting();
+  const copy = useDeferredValue(useServerSettingsCopy(), undefined);
+  const key = `${getApiBase()} ${upload?.value}/${upload?.default}`;
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY));
+  const rootRef = useRef<HTMLOutputElement>(null);
+
+  const handleDismiss = () => {
+    if (rootRef.current) focusTargetAfter(rootRef.current)?.focus();
+    localStorage.setItem(DISMISSED_KEY, key);
+    setDismissed(key);
+  };
 
   return (
-    <output className="server-settings-notice">
-      {copy !== undefined && copy !== dismissed && (
+    <output ref={rootRef} className="server-settings-notice">
+      {copy !== undefined && key !== dismissed && (
         <span className="update-banner">
           <span className="update-banner__icon">
             <Info size={16} aria-hidden="true" />
@@ -42,10 +52,7 @@ const ServerSettingsNotice: React.FC = () => {
             type="button"
             className="update-banner__btn dismiss"
             aria-label="Dismiss"
-            onClick={() => {
-              localStorage.setItem(DISMISSED_KEY, copy);
-              setDismissed(copy);
-            }}
+            onClick={handleDismiss}
           >
             <X size={14} aria-hidden="true" />
           </button>

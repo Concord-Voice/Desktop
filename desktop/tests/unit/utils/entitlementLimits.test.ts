@@ -259,7 +259,9 @@ describe('formatLimitBytes', () => {
   });
 
   it('leaves a fractional size alone', () => {
-    expect(formatLimitBytes(189_267_148)).toBe('180.5 MB');
+    expect(formatLimitBytes(189_267_148)).toBe('180.49 MB');
+    // 1.863 GiB: "1.9 GB" would promise more than the server takes.
+    expect(formatLimitBytes(2_000_000_000)).toBe('1.86 GB');
   });
 
   it('does not mangle sub-megabyte units', () => {

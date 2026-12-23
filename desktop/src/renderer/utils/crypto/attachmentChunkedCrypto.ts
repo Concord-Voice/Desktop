@@ -641,7 +641,7 @@ export async function decryptAttachmentBlob(
   /** Stop decrypting once the accumulated plaintext exceeds this. For callers
    *  whose render ceiling sits far below the download ceiling -- the markdown
    *  overflow path renders at most a few hundred KiB of a file that may be
-   *  1 GiB. The returned Blob is then a PREFIX, and the caller must treat a
+   *  4 GiB. The returned Blob is then a PREFIX, and the caller must treat a
    *  .size above its limit as "too large" rather than as content. */
   maxPlaintextBytes?: number
 ): Promise<Blob> {

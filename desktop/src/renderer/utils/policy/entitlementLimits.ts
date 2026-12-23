@@ -105,19 +105,16 @@ export interface AttachmentLimitInput {
    *  ESCALATE above the store's current value — which is exactly what the
    *  monetization invariant forbids. */
   userMaxAttachmentBytes: number;
-  /** #1556 SEAM — not supplied by any caller in PR 1.
+  /** The server axis. `MessageInput` supplies it for channels.
    *
    *  A NEGATIVE value is a real sentinel meaning "unlimited (selfhost)" — see
    *  `entitlements.go:211-215` (`if server.MaxServerUploadBytes < 0 { return
    *  ServerLimitUnlimited }`) and the header of `utils/policy/serverEntitlements.ts`.
-   *  PR 1 deliberately does NOT honour it: `isUsable` treats anything
+   *  This function deliberately does NOT honour it: `isUsable` treats anything
    *  non-finite or `<= 0` as ABSENT, so a selfhost server falls back to the
-   *  user axis rather than to unlimited. That is fail-closed and costs nothing
-   *  today, because the server enforces the user axis alone
-   *  (`media/handlers.go:218-222`) — honouring "unlimited" here would let the
-   *  client accept a file the server answers with 413.
+   *  user axis rather than to unlimited, which is fail-closed.
    *
-   *  #1556 MUST translate the sentinel to a real byte ceiling before passing it
+   *  The caller MUST translate the sentinel to a real byte ceiling before passing it
    *  in; the Go caller contract says the same thing in the same words. */
   serverMaxUploadBytes?: number;
   /** The per-file limit a self-hosted operator set for everyone, from the
@@ -142,7 +139,6 @@ export interface AttachmentLimitInput {
 export interface AttachmentLimit {
   /** The number enforced AND named in copy. */
   limitBytes: number;
-  /** Which input won — selects the copy branch. */
   /** Which input won — selects the copy branch.
    *
    *  Does NOT collapse to a single value: the legacy fallback survives, so both
@@ -153,9 +149,9 @@ export interface AttachmentLimit {
     | 'server-setting'
     | 'legacy-upload-path'
     | 'capability-unknown'
-    /** Clamped to what this build can DECRYPT. Reachable when a server-wide
-     *  Mach grant lifts the composed limit above the renderer's measured memory
-     *  ceiling -- the file would upload and then open for nobody. */
+    /** Clamped to what this build can DECRYPT. Reachable when a limit is
+     *  above MAX_STREAMED_ATTACHMENT_BYTES -- the file would upload and then
+     *  open for nobody. */
     | 'decryptable-ceiling';
   /** The composed entitlement before the ceiling clamp, so the interim-ceiling
    *  copy can honestly name both numbers ("your plan allows X, this version
@@ -241,11 +237,12 @@ export function resolveAttachmentLimit(input: AttachmentLimitInput): AttachmentL
 }
 
 /**
- * `formatFileSize` with a trailing `.0` trimmed, so a LIMIT renders the way the
- * pricing page writes it ("32 MB", "256 MB") while a MEASURED file size keeps
- * its precision ("180.5 MB"). Copy must not lie about precision in either
- * direction, so the two formatters stay distinct.
+ * A LIMIT, written the way the pricing page writes it ("32 MB", "1 GB"). Rounded
+ * down, to two decimals: an operator may set any byte count, and rounding up would
+ * promise a size the server refuses. A MEASURED file size uses `formatFileSize`.
  */
 export function formatLimitBytes(bytes: number): string {
-  return formatFileSize(bytes).replace(/\.0(?= )/, '');
+  if (bytes < 1024 ** 2) return formatFileSize(bytes).replace(/\.0(?= )/, '');
+  const [size, unit] = bytes < 1024 ** 3 ? [1024 ** 2, 'MB'] : [1024 ** 3, 'GB'];
+  return `${Math.floor((bytes / size) * 100) / 100} ${unit}`;
 }

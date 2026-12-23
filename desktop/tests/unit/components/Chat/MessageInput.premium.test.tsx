@@ -279,7 +279,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await act(async () => {});
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
-    expect(notice.textContent).toContain('Your plan allows 1 GB');
+    expect(notice.textContent).toContain('Your limit is 1 GB');
     expect(notice.textContent).toContain('this server accepts files up to 128 MB');
     expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
