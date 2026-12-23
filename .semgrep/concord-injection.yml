@@ -131,6 +131,7 @@ rules:
         - "desktop/scripts/media-policer-probe/probe.mjs"
         - "desktop/scripts/utility-process-probe/main.js"
         - "desktop/scripts/verify-packaged-app.lib.mts"
+        - "desktop/scripts/web-build-info.ts"
         - "desktop/spikes/capture-gate/main.mjs"
         - "desktop/spikes/connection-footprint/main.mjs"
         - "scripts/security/check-pin-exceptions.mjs"
