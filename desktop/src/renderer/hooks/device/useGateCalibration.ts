@@ -5,7 +5,10 @@ import {
   useAudioSettingsStore,
   type AudioSettings,
 } from '../../stores/audio/audioSettingsStore';
-import { useDraftSettingsStore } from '../../stores/ui/draftSettingsStore';
+import {
+  useDraftSettingsStore,
+  type DraftableAudioSettings,
+} from '../../stores/ui/draftSettingsStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { setDraftAudioSetting } from '../ui/useDraftSettings';
 import {
@@ -37,7 +40,9 @@ export type GateCalibrationController = {
   useThreshold(): void;
 };
 type Fingerprint = {
-  snapshot: ReturnType<typeof useDraftSettingsStore.getState>['snapshot'];
+  /** Only the audio part: preferences sync replaces the snapshot when another device
+   * changes a theme, and that must not cancel a calibration. */
+  snapshot: DraftableAudioSettings | null;
   configuration: string;
   activity: number;
   revision: number;
@@ -81,7 +86,7 @@ function configuration() {
     JSON.stringify(processing(applied)) === JSON.stringify(processing(candidate));
   return {
     eligible,
-    snapshot: draft.snapshot,
+    snapshot: draft.snapshot?.audio ?? null,
     configuration: JSON.stringify([
       processing(applied),
       processing(candidate),

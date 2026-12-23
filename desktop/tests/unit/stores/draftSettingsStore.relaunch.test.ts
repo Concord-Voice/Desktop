@@ -33,8 +33,38 @@ describe('draftSettingsStore apply: hardware acceleration', () => {
     await useDraftSettingsStore.getState().apply();
     expect(relaunchApp).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(150);
+    await vi.advanceTimersByTimeAsync(150);
+    await vi.dynamicImportSettled();
     expect(setHardwareAcceleration).toHaveBeenCalledWith(next);
     expect(relaunchApp).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['waits for the settings upload', true],
+    ['relaunches after 2 seconds when the upload hangs', false],
+  ])('%s', async (_name, completes) => {
+    const relaunchApp = vi.fn().mockResolvedValue(undefined);
+    Object.assign(globalThis.electron, { setHardwareAcceleration: vi.fn(), relaunchApp });
+    const { preferencesSyncService } = await import('@/renderer/services/system/preferencesSync');
+    let finishUpload = (): void => undefined;
+    const flush = vi
+      .spyOn(preferencesSyncService, 'flushPendingPush')
+      .mockReturnValue(new Promise<void>((resolve) => (finishUpload = resolve)));
+
+    useDraftSettingsStore.getState().initialize();
+    const next = !useDraftSettingsStore.getState().snapshot!.video.hardwareAcceleration;
+    useDraftSettingsStore.getState().setAppearanceDraft('theme', 'light');
+    useDraftSettingsStore.getState().setVideoDraft('hardwareAcceleration', next);
+    await useDraftSettingsStore.getState().apply();
+    await vi.advanceTimersByTimeAsync(150);
+    await vi.dynamicImportSettled();
+    expect(flush).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(relaunchApp).not.toHaveBeenCalled();
+
+    if (completes) finishUpload();
+    await vi.advanceTimersByTimeAsync(completes ? 0 : 200);
+    expect(relaunchApp).toHaveBeenCalledTimes(1);
+    flush.mockRestore();
   });
 });

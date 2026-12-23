@@ -984,6 +984,7 @@ describe('preferencesSyncService', () => {
         useSettingsStore.setState({
           appearance: { ...useSettingsStore.getState().appearance, theme: 'light' },
         });
+        await Promise.resolve(); // the watcher compares in a microtask
         const debounceCallback = setTimeoutSpy.mock.calls
           .filter(([, delay]) => delay === 3000)
           .at(-1)?.[0];

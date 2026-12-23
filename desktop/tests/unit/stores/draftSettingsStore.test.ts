@@ -758,6 +758,17 @@ describe('draftSettingsStore', () => {
   // ── revert ────────────────────────────────────────────────────────────
 
   describe('apply after a sync from another device', () => {
+    it('drops a draft that the other device saved too, and keeps the audio baseline', () => {
+      useDraftSettingsStore.getState().initialize();
+      const audio = useDraftSettingsStore.getState().snapshot?.audio;
+      useDraftSettingsStore.getState().setAppearanceDraft('theme', 'light');
+      adoptSyncedAppearance({ theme: 'light' });
+
+      expect(useDraftSettingsStore.getState().drafts.appearance).toEqual({});
+      // Noise gate calibration compares this reference and stops when it changes.
+      expect(useDraftSettingsStore.getState().snapshot?.audio).toBe(audio);
+    });
+
     it('keeps the palette the user applied, and shows Custom as selected', async () => {
       const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
       const edited = { ...saved, accentPrimary: '#ff0000' };

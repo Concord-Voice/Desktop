@@ -141,10 +141,6 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 }
 
-function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
-  applyRemoteAppearance(blob.settings, deps);
-  applyRemoteLayout(blob.layout, deps);
-}
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
   const patch: Record<string, unknown> = {};
@@ -191,6 +187,8 @@ class PreferencesSyncService {
   private unsubscribers: (() => void)[] = [];
   private isApplyingRemote = false;
   private deps: PreferencesSyncDeps | null = null;
+  /** A saved appearance change waits for its upload, so the server copy is older. */
+  private appearancePending = false;
   private watchGeneration = 0;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
@@ -327,7 +325,11 @@ class PreferencesSyncService {
 
     this.isApplyingRemote = true;
     try {
-      applyRemoteBlob(blob, deps);
+      // The echo of an earlier upload must not undo a newer local change. The first read
+      // after sign-in always applies.
+      if (!this.appearancePending || this.initialReadPending)
+        applyRemoteAppearance(blob.settings, deps);
+      applyRemoteLayout(blob.layout, deps);
     } finally {
       setTimeout(() => {
         this.isApplyingRemote = false;
@@ -439,11 +441,25 @@ class PreferencesSyncService {
         // and Apply changes only the drafts, so both stores are watched.
         const saved = () => JSON.stringify(this.requireDeps().getAppearance());
         let last = saved();
+        let queued = false;
+        // One action can write both stores, and the state between the writes was never
+        // saved, so compare once per task.
         const onChange = () => {
-          const next = saved();
-          if (next === last) return;
-          last = next;
-          this.schedulePush();
+          if (queued) return;
+          if (this.isApplyingRemote) {
+            last = saved();
+            return;
+          }
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (gen !== this.watchGeneration) return;
+            const next = saved();
+            if (next === last) return;
+            last = next;
+            this.appearancePending = true;
+            this.schedulePush(true);
+          });
         };
         this.unsubscribers.push(
           useSettingsStore.subscribe(onChange),
@@ -486,6 +502,7 @@ class PreferencesSyncService {
     this.retrySourceRead = false;
     this.initialReadPending = false;
     this.blockedPush = false;
+    this.appearancePending = false;
     this.legacySource = NO_LEGACY_POLICY;
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -584,6 +601,7 @@ class PreferencesSyncService {
 
     try {
       const settings = deps.getAppearance();
+      this.appearancePending = false;
       const layout = deps.getLayout();
       const sidebarProfiles = normalizeSidebarProfiles(
         layout.sidebarProfiles ?? migrateLegacySidebarState(layout)
@@ -666,6 +684,14 @@ class PreferencesSyncService {
       guard?.signal.removeEventListener('abort', abortPush);
       this.activePushControllers.delete(controller);
     }
+  }
+
+  /** Upload a waiting change now instead of when its delay ends. */
+  async flushPendingPush(): Promise<void> {
+    if (!this.debounceTimer) return;
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = null;
+    await this.pushPreferences();
   }
 
   private schedulePush(deferred = false): void {

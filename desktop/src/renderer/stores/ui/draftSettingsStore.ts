@@ -210,13 +210,29 @@ export function adoptSyncedAppearance(patch: Partial<AppearanceSettings>): void 
     return;
   }
   const preview = pickKeys(appearance, previewedKeys(drafts));
+  const saved = { ...snapshot.appearance, ...patch };
+  // Settings renders snapshot + drafts, so the scheme a palette preview selected must be a
+  // draft too, or the controls would show the synced scheme over the preview. A draft the
+  // other device has saved as well is no longer a change.
+  const changed = (Object.keys(preview) as (keyof AppearanceSettings)[]).filter(
+    (key) => !deepEqual(preview[key], saved[key])
+  );
   useDraftSettingsStore.setState({
-    snapshot: { ...snapshot, appearance: { ...snapshot.appearance, ...patch } },
-    // Settings renders snapshot + drafts, so the scheme a palette preview selected must be
-    // a draft too, or the controls would show the synced scheme over the preview.
-    drafts: { ...drafts, appearance: { ...drafts.appearance, ...preview } },
+    snapshot: { ...snapshot, appearance: saved },
+    drafts: { ...drafts, appearance: pickKeys(preview, changed) },
   });
   useSettingsStore.setState({ appearance: { ...appearance, ...patch, ...preview } });
+}
+
+/** Preferences sync waits 3 s before it uploads, and a relaunch would drop that upload: the
+ * next start would then restore the old server copy over what was just applied. The time
+ * limit keeps an offline client able to relaunch. */
+async function uploadBeforeRelaunch(): Promise<void> {
+  const upload = import('../../services/system/preferencesSync').then((m) =>
+    m.preferencesSyncService.flushPendingPush()
+  );
+  const limit = new Promise<void>((resolve) => setTimeout(resolve, 2000));
+  await Promise.race([upload, limit]).catch(() => undefined);
 }
 
 /** Push draft entries to a real store via setter functions. */
@@ -675,7 +691,7 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
       setTimeout(() => {
         const hwValue = drafts.video.hardwareAcceleration;
         if (hwValue !== undefined) void globalThis.electron?.setHardwareAcceleration?.(hwValue);
-        void globalThis.electron?.relaunchApp?.();
+        void uploadBeforeRelaunch().finally(() => globalThis.electron?.relaunchApp?.());
       }, 150);
     }
   },

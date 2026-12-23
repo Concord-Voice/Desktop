@@ -436,6 +436,61 @@ describe('preferencesSyncService — extended', () => {
       }
     });
 
+    it('does not upload a preview that is clicked back to the saved value', async () => {
+      vi.useFakeTimers();
+      try {
+        resetSyncServiceDeps();
+        preferencesSyncService.init(buildPreferencesSyncDeps());
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        const draft = useDraftSettingsStore.getState();
+        draft.initialize();
+        draft.setAppearanceDraft('fontSize', 'large');
+        await vi.advanceTimersByTimeAsync(0);
+        draft.setAppearanceDraft('fontSize', 'default');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
+      } finally {
+        useDraftSettingsStore.getState().teardown();
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a just-saved change when an older server copy arrives, and can upload it at once', async () => {
+      try {
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        const older = useSettingsStore.getState().appearance;
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: older,
+          layout: {},
+        });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+            HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+          )
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe('large');
+
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        await preferencesSyncService.flushPendingPush();
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'large' },
+        });
+
+        // Once uploaded, the server copy counts again.
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+      } finally {
+        preferencesSyncService.stopWatching();
+      }
+    });
+
     it('watches retained profiles and decouple state but ignores legacy mode-only changes', async () => {
       vi.useFakeTimers();
       try {
