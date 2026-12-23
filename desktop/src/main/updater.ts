@@ -107,6 +107,7 @@ let pendingDownloadedFile: string | null = null;
 let pendingGeneration = 0;
 let activeUpdateChannel: UpdateChannel = 'stable';
 let pendingUpdateChannel: UpdateChannel = 'stable';
+let downloadStartChannel: UpdateChannel | null = null;
 let installInFlight = false;
 let downloadsInFlight = 0;
 let lastRolloutDecision: { version: string; decision: RolloutDecision } | null = null;
@@ -221,7 +222,7 @@ function applyFeedConfig(channel: UpdateChannel): void {
     return;
   }
 
-  autoUpdater.channel = null;
+  autoUpdater.channel = 'latest';
   autoUpdater.allowDowngrade = false;
   autoUpdater.disableDifferentialDownload = false;
   autoUpdater.setFeedURL({
@@ -448,7 +449,8 @@ function ensureUpdaterReady(): void {
     pendingGeneration += 1;
     pendingUpdateVersion = event.version;
     pendingDownloadedFile = event.downloadedFile;
-    pendingUpdateChannel = activeUpdateChannel;
+    pendingUpdateChannel = downloadStartChannel ?? activeUpdateChannel;
+    downloadStartChannel = null;
     requireLogger().info(`Downloaded v${event.version} — ready to install`);
     showSplashProgress(100);
     updateSplashStatus('Ready for liftoff');
@@ -574,10 +576,14 @@ export async function downloadUpdate(): Promise<string[]> {
   }
   // Upstream changes its installer selection before emitting update-downloaded.
   downloadsInFlight += 1;
+  downloadStartChannel = activeUpdateChannel;
   try {
     return await autoUpdater.downloadUpdate();
   } finally {
     downloadsInFlight -= 1;
+    if (downloadsInFlight === 0) {
+      downloadStartChannel = null;
+    }
   }
 }
 

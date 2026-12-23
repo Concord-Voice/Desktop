@@ -56,8 +56,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('./desktop/package.json', 'utf8')).version")
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-pilot\.[1-9][0-9]*$ ]]; then
-            echo "::error::desktop/package.json version ${VERSION} is not a valid pilot version (X.Y.Z-pilot.N)"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.0-pilot\.[1-9][0-9]*$ ]]; then
+            echo "::error::desktop/package.json version ${VERSION} is not a valid pilot version (X.Y.0-pilot.N)"
             exit 1
           fi
           if [[ "$GITHUB_REF_NAME" != "v${VERSION}" ]]; then

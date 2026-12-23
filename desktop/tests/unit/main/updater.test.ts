@@ -1275,21 +1275,30 @@ describe('updater', () => {
   });
 
   describe('Pilot update channel (#17)', () => {
-    it('configures pilot feed, re-asserts allowDowngrade = false, and disables differential download', async () => {
+    it('configures pilot feed, re-asserts allowDowngrade = false, disables differential download, and switches back to latest', async () => {
       const { updater } = await loadModule();
       updater.initAutoUpdater(() => mockWindow);
 
-      // Simulate electron-updater flipping allowDowngrade=true when channel is set
+      // Simulate electron-updater@6.8.11 channel setter: throws ERR_UPDATER_INVALID_CHANNEL
+      // on non-string values once _channel is non-null, and flips allowDowngrade = true.
+      let currentChannel: string | null = null;
       Object.defineProperty(mockAutoUpdater, 'channel', {
         configurable: true,
-        get: () => null,
-        set: () => {
+        get: () => currentChannel,
+        set: (value: unknown) => {
+          if (currentChannel !== null && typeof value !== 'string') {
+            const err = new Error('Channel must be a string') as Error & { code?: string };
+            err.code = 'ERR_UPDATER_INVALID_CHANNEL';
+            throw err;
+          }
+          currentChannel = typeof value === 'string' ? value : null;
           mockAutoUpdater.allowDowngrade = true;
         },
       });
 
       updater.configureUpdateChannel('pilot');
       expect(updater.getUpdateChannel()).toBe('pilot');
+      expect(currentChannel).toBe('pilot');
       expect(mockAutoUpdater.allowDowngrade).toBe(false);
       expect(
         (mockAutoUpdater as unknown as { disableDifferentialDownload?: boolean })
@@ -1304,6 +1313,7 @@ describe('updater', () => {
 
       updater.configureUpdateChannel('stable');
       expect(updater.getUpdateChannel()).toBe('stable');
+      expect(currentChannel).toBe('latest');
       expect(mockAutoUpdater.allowDowngrade).toBe(false);
       expect(
         (mockAutoUpdater as unknown as { disableDifferentialDownload?: boolean })
@@ -1314,6 +1324,43 @@ describe('updater', () => {
         url: PUBLIC_RECOVERY_FEED_URL,
         publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
       });
+    });
+
+    it('preserves the channel active at download start if channel switches before update-downloaded', async () => {
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      try {
+        mockVerifyLinuxArtifact.mockResolvedValue({ verified: true });
+        const { updater } = await loadModule();
+        const win = { isDestroyed: () => false, webContents: { send: vi.fn() } };
+        updater.initAutoUpdater(() => win);
+
+        let resolveDownload!: (files: string[]) => void;
+        mockAutoUpdater.downloadUpdate.mockImplementationOnce(
+          () =>
+            new Promise<string[]>((resolve) => {
+              resolveDownload = resolve;
+            })
+        );
+
+        const dlPromise = updater.downloadUpdate();
+        updater.configureUpdateChannel('pilot');
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/ConcordVoice-2.0.0-linux-x64.AppImage',
+        });
+        resolveDownload(['/tmp/ConcordVoice-2.0.0-linux-x64.AppImage']);
+        await dlPromise;
+
+        await updater.safeQuitAndInstall();
+        expect(mockVerifyLinuxArtifact).toHaveBeenCalledWith(
+          '/tmp/ConcordVoice-2.0.0-linux-x64.AppImage',
+          `${PUBLIC_RECOVERY_FEED_URL}/ConcordVoice-2.0.0-linux-x64.AppImage.sig`,
+          mockNetFetch
+        );
+      } finally {
+        Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      }
     });
 
     it('skips rollout-policy.json fetch on pilot channel while honoring local blocklist', async () => {
