@@ -29,7 +29,15 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native.
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native.
+
+### Added
+
+- **Self-hosted:** A notice, from the sign-in screen on, names the file size limit when a server's operator changed it from the default. Settings > Subscription keeps showing it after you dismiss the notice, and a refused file names the operator's limit instead of your plan.
+
+### Changed
+
+- **Attachments:** You can send and open files up to 4 GiB when a self-hosted server allows it. Plan limits have not changed. Sizes from 1 GiB up are now shown in GB.
 
 ### Fixed
 

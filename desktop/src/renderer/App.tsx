@@ -14,6 +14,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 const PipWindow = lazy(() => import('./components/Voice/PipWindow'));
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
 import UpdateBanner from './components/ui/UpdateBanner';
+import ServerSettingsNotice from './components/ui/ServerSettingsNotice';
 import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
@@ -709,6 +710,7 @@ function App() {
           {/* #2153: outlives the voice UI teardown an eviction causes. */}
           <MediaPolicyDialog />
           {!isPipWindow && <VoiceJoinErrorNotice />}
+          {!isPipWindow && <ServerSettingsNotice />}
           <UpdateBanner />
           {!isPipWindow && <CaptureMovedBanner />}
           <CaptureLeaseAnnouncer />

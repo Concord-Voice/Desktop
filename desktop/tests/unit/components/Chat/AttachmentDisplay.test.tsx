@@ -1071,7 +1071,7 @@ describe('AttachmentDisplay download size guard (#2157)', () => {
     );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'This file is 1024.0 MB and is too large to open in this version of Concord.'
+      'This file is 4.0 GB and is too large to open in this version of Concord.'
     );
     // The whole point of gating on the summary: no bytes are ever requested.
     expect(mockApiFetch).not.toHaveBeenCalled();
@@ -1945,7 +1945,7 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
   // stated its partial byte count as the file's real size.
   //
   // The component's contract is PROPAGATING the flag, not producing it — a
-  // genuine refusal needs a body over the 1 GiB guard, which is not something
+  // genuine refusal needs a body over the 4 GiB guard, which is not something
   // to stream inside jsdom. Here the error is thrown directly so the copy
   // branch is what is under test.
   it('says "over N" when the refusal was truncated mid-stream', async () => {
@@ -1972,7 +1972,7 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
     );
     const alert = await screen.findByRole('alert');
     // Refused on file_size before any fetch, so the count is the real size.
-    expect(alert.textContent).toMatch(/^This file is 1024\.0 MB/);
+    expect(alert.textContent).toMatch(/^This file is 4\.0 GB/);
     expect(alert.textContent).not.toMatch(/is over /);
     expect(mockApiFetch).not.toHaveBeenCalled();
   });
