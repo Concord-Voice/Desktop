@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { keyboardShortcutService } from '../../services/system/keyboardShortcutService';
+import { voiceService } from '../../services/voice/voiceService';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useKeyboardShortcutStore } from '../../stores/ui/keyboardShortcutStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -110,15 +111,15 @@ export function useKeyboardShortcuts(): void {
       useSettingsOverlayStore.getState().openSettings('app');
     });
 
-    // Voice
+    // Voice. Use the same calls as the toolbar buttons: the store setters change
+    // only the UI flags, while voiceService also pauses the call audio and keeps
+    // moderator and media-policy locks.
     service.registerHandler('toggle-mute', () => {
-      const vs = useVoiceStore.getState();
-      if (vs.activeChannelId) vs.setMuted(!vs.isMuted);
+      if (useVoiceStore.getState().activeChannelId) void voiceService.toggleMute();
     });
 
     service.registerHandler('toggle-deafen', () => {
-      const vs = useVoiceStore.getState();
-      if (vs.activeChannelId) vs.setDeafened(!vs.isDeafened);
+      if (useVoiceStore.getState().activeChannelId) voiceService.toggleDeafen();
     });
 
     return () => {
