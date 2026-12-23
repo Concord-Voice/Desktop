@@ -12,6 +12,7 @@
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
+import { isValidPalette } from '../../utils/ui/colorUtils';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
   deriveLegacySidebarProfiles,
@@ -118,17 +119,15 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
     changed = true;
   }
 
-  // Color scheme: handle 'custom' with customColors specially
-  if (remote.colorScheme === 'custom' && remote.customColors) {
-    if (JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)) {
-      patched.customColors = remote.customColors;
-      patched.colorScheme = 'custom';
-      changed = true;
-    } else if (remote.colorScheme !== current.colorScheme) {
-      patched.colorScheme = remote.colorScheme;
-      changed = true;
-    }
-  } else if (remote.colorScheme !== current.colorScheme) {
+  // A saved palette also exists under a preset scheme, so it is compared on its own.
+  if (
+    isValidPalette(remote.customColors) &&
+    JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)
+  ) {
+    patched.customColors = remote.customColors;
+    changed = true;
+  }
+  if (remote.colorScheme !== current.colorScheme) {
     patched.colorScheme = remote.colorScheme;
     changed = true;
   }

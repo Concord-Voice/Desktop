@@ -170,19 +170,20 @@ function applyTierDefaultsToDrafts(
 
 /** Restore appearance settings from a snapshot back to the real store.
  *
- * Replaces the whole object instead of replaying the `set<Key>` setters. A setter
+ * Writes the values directly instead of replaying the `set<Key>` setters. A setter
  * can carry a side effect that belongs to a user's edit, not to an undo:
  * `setCustomColors` also selects the 'custom' scheme, so replaying a saved palette
  * switched every Revert to it. A key added later is restored without extra work.
  *
- * A palette the user did not draft is left alone: preferences sync can deliver one from
- * another device while Settings is open, and undoing it would push the loss to the server. */
+ * Only previewed keys are restored: preferences sync can deliver the others from another
+ * device while Settings is open, and undoing them would push the loss to the server. */
 function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot, drafts: DraftOverlays): void {
-  const appearance = structuredClone(snapshot.appearance);
-  if (!('customColors' in drafts.appearance)) {
-    appearance.customColors = useSettingsStore.getState().appearance.customColors;
-  }
-  useSettingsStore.setState({ appearance });
+  const keys = new Set(Object.keys(drafts.appearance) as (keyof AppearanceSettings)[]);
+  if (keys.size === 0) return;
+  // Previewing a palette also selects the 'custom' scheme, so undo both.
+  if (keys.has('customColors')) keys.add('colorScheme');
+  const saved = pickKeys(structuredClone(snapshot.appearance), [...keys]);
+  useSettingsStore.setState((state) => ({ appearance: { ...state.appearance, ...saved } }));
 }
 
 /** Push draft entries to a real store via setter functions. */
@@ -589,7 +590,11 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
 
     const willRestart = 'hardwareAcceleration' in drafts.video;
 
-    // Appearance — already written through to real store during draft preview.
+    // Appearance — already written through to real store during draft preview, unless
+    // preferences sync replaced a preview since. What the user applies wins.
+    useSettingsStore.setState((state) => ({
+      appearance: { ...state.appearance, ...drafts.appearance },
+    }));
     // Sync color scheme to server + memberStore now (subscriber was suppressed).
     if (
       'colorScheme' in drafts.appearance ||

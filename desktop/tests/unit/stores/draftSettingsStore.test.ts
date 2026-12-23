@@ -754,6 +754,30 @@ describe('draftSettingsStore', () => {
 
   // ── revert ────────────────────────────────────────────────────────────
 
+  describe('apply after a sync from another device', () => {
+    it('keeps the scheme and palette the user applied', async () => {
+      const chosen = {
+        background: '#101010',
+        accentPrimary: '#202020',
+        accentSecondary: '#303030',
+      };
+      useDraftSettingsStore.getState().initialize();
+      useDraftSettingsStore.getState().setAppearanceDraft('customColors', chosen);
+      useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
+      useSettingsStore.setState((s) => ({
+        appearance: { ...s.appearance, colorScheme: 'concord', theme: 'light' },
+      }));
+
+      await useDraftSettingsStore.getState().apply();
+
+      expect(useSettingsStore.getState().appearance).toMatchObject({
+        colorScheme: 'custom',
+        customColors: chosen,
+        theme: 'light',
+      });
+    });
+  });
+
   describe('revert', () => {
     it('clears all drafts', () => {
       useDraftSettingsStore.getState().initialize();
@@ -855,6 +879,19 @@ describe('draftSettingsStore', () => {
         });
       });
 
+      it('keeps a theme, scheme and font size another device chose', () => {
+        useDraftSettingsStore.getState().initialize();
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        const synced = { theme: 'light', colorScheme: 'hacker', fontSize: 'large' } as const;
+        useSettingsStore.setState((s) => ({ appearance: { ...s.appearance, ...synced } }));
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          ...synced,
+          compactMode: false,
+        });
+      });
+
       it('drops a first palette that was never applied', () => {
         useDraftSettingsStore.getState().initialize();
 
@@ -903,8 +940,8 @@ describe('draftSettingsStore', () => {
     // when those were added in #489, so toggling either then clicking Revert
     // would reset the slider/toggle UI position but leave the DOM in the
     // modified state (because the draft preview's write-through to the real
-    // store was never undone). Revert now replaces the whole appearance
-    // object from the snapshot, so future additions can't regress this.
+    // store was never undone). Revert now restores every previewed key from
+    // the snapshot, so future additions can't regress this.
     it('restores highContrast and uiScale on revert (regression)', () => {
       useSettingsStore.getState().setHighContrast(false);
       useSettingsStore.getState().setUiScale(1);

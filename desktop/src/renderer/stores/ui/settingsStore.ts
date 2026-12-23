@@ -6,7 +6,7 @@ import {
   deriveThemeVariables,
   applyCustomThemeVariables,
   clearCustomThemeVariables,
-  isValidHex,
+  isValidPalette,
 } from '../../utils/ui/colorUtils';
 import { DEFAULT_CLIENT_BEHAVIOR, type ClientBehavior } from '../../../shared/clientBehavior';
 import { deriveOverlayColors } from '../../utils/ui/overlayColors';
@@ -209,14 +209,7 @@ const defaultAppearance: AppearanceSettings = {
 function sanitizeCustomColors(appearance: AppearanceSettings): AppearanceSettings {
   const c: unknown = appearance.customColors;
   if (c === null || c === undefined) return appearance;
-  const valid =
-    typeof c === 'object' &&
-    [
-      (c as Partial<CustomColors>).background,
-      (c as Partial<CustomColors>).accentPrimary,
-      (c as Partial<CustomColors>).accentSecondary,
-    ].every((v) => typeof v === 'string' && isValidHex(v));
-  if (valid) return appearance;
+  if (isValidPalette(c)) return appearance;
   return {
     ...appearance,
     customColors: null,

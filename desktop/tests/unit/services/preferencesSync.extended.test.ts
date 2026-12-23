@@ -147,7 +147,11 @@ describe('preferencesSyncService — extended', () => {
 
   describe('fetchAndApply — custom color scheme', () => {
     it('applies custom color scheme with customColors', async () => {
-      const customColors = { primary: '#ff0000', bg: '#000000' };
+      const customColors = {
+        background: '#000000',
+        accentPrimary: '#ff0000',
+        accentSecondary: '#00ff00',
+      };
       vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
         v: 1,
         settings: {
@@ -466,6 +470,34 @@ describe('preferencesSyncService — extended', () => {
       await preferencesSyncService.fetchAndApply();
 
       expect(useSettingsStore.getState().appearance.colorScheme).toBe('midnight');
+    });
+
+    const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+    it.each([
+      ['takes a palette saved under a preset scheme', saved, saved],
+      ['ignores a palette with a value that is not #rrggbb', { ...saved, background: 'red' }, null],
+      ['ignores a palette with a value that is not text', { ...saved, background: 7 }, null],
+    ])('%s', async (_name, customColors, expected) => {
+      useSettingsStore.setState((s) => ({
+        appearance: { ...s.appearance, colorScheme: 'concord', customColors: null },
+      }));
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: { ...useSettingsStore.getState().appearance, customColors },
+        layout: {},
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useSettingsStore.getState().appearance).toMatchObject({
+        colorScheme: 'concord',
+        customColors: expected,
+      });
     });
   });
 });
