@@ -55,7 +55,8 @@ jobs:
           BASH_ENV: /dev/null
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_NAME" == *-pilot.* ]]; then
+          TAG_LOWER=$(printf '%s' "$GITHUB_REF_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+          if [[ "$TAG_LOWER" == *-pilot.* ]]; then
             echo "::error::pilot tag ${GITHUB_REF_NAME} must use pilot-release.yml"
             exit 1
           fi

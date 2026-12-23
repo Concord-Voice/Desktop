@@ -22,10 +22,16 @@ describe('pilotUpdateTicket', () => {
     it('accepts https *.r2.cloudflarestorage.com URLs and rejects others', () => {
       expect(
         isAllowedR2PresignedUrl(
-          'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/pilot-mac.yml?X-Amz-Expires=60'
+          'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/bucket/pilot-mac.yml?X-Amz-Expires=60'
         )
       ).toBe(true);
       expect(isAllowedR2PresignedUrl('http://acct.r2.cloudflarestorage.com/bucket/a')).toBe(false);
+      expect(
+        isAllowedR2PresignedUrl('https://user:pass@acct.r2.cloudflarestorage.com/bucket/a')
+      ).toBe(false);
+      expect(isAllowedR2PresignedUrl('https://acct.r2.cloudflarestorage.com:8443/bucket/a')).toBe(
+        false
+      );
       expect(isAllowedR2PresignedUrl('https://r2.cloudflarestorage.com/bucket/a')).toBe(false);
       expect(isAllowedR2PresignedUrl('https://evil.example.com/bucket/a')).toBe(false);
       expect(isAllowedR2PresignedUrl('not-a-url')).toBe(false);
@@ -166,7 +172,7 @@ describe('pilotUpdateTicket', () => {
         (resolve) => {
           registeredListener(
             {
-              url: 'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/pilot-mac.yml',
+              url: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/bucket/pilot-mac.yml',
               requestHeaders: {
                 Accept: '*/*',
                 'x-pilot-update-ticket': 'ticket-1',
@@ -178,6 +184,21 @@ describe('pilotUpdateTicket', () => {
       );
       expect(hop2.requestHeaders?.[PILOT_TICKET_HEADER]).toBeUndefined();
       expect(hop2.requestHeaders?.['x-pilot-update-ticket']).toBeUndefined();
+
+      // Ticket endpoint with query string must NOT trigger ticket injection
+      const ticketWithQuery = await new Promise<{
+        cancel?: boolean;
+        requestHeaders?: Record<string, string>;
+      }>((resolve) => {
+        registeredListener(
+          {
+            url: `${PILOT_TICKET_ENDPOINT_URL}?retry=1`,
+            requestHeaders: { Accept: '*/*' },
+          },
+          resolve
+        );
+      });
+      expect(ticketWithQuery.requestHeaders?.[PILOT_TICKET_HEADER]).toBeUndefined();
       expect(mint).toHaveBeenCalledTimes(1);
     });
 
@@ -226,7 +247,7 @@ describe('pilotUpdateTicket', () => {
 
     it('captures 302 via net.request redirect event, aborts hop1, and fetches R2 with zero headers', async () => {
       const r2Url =
-        'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/app.AppImage.sig?X-Amz-Expires=60';
+        'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/bucket/app.AppImage.sig?X-Amz-Expires=60';
       const sigBytes = new Uint8Array([1, 2, 3, 4]).buffer;
       const reqMock = makeRedirectRequestFactory((ee) => {
         ee.emit('redirect', 302, 'GET', r2Url);
@@ -254,6 +275,7 @@ describe('pilotUpdateTicket', () => {
         r2Url,
         expect.objectContaining({
           method: 'GET',
+          credentials: 'omit',
           redirect: 'error',
         })
       );

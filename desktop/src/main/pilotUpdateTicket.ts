@@ -22,6 +22,7 @@ export type PilotFetch = (
     method?: string;
     headers?: Record<string, string>;
     cache?: 'no-store';
+    credentials?: 'omit';
     redirect?: 'manual' | 'error';
     signal?: AbortSignal;
   }
@@ -61,6 +62,7 @@ export function isAllowedR2PresignedUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return false;
     const host = parsed.hostname.toLowerCase();
     return host.endsWith(R2_HOST_SUFFIX) && host.length > R2_HOST_SUFFIX.length;
   } catch {
@@ -111,9 +113,21 @@ function stripTicketHeaders(headers: Record<string, string>): Record<string, str
   return cleaned;
 }
 
+const PILOT_UPDATE_ENDPOINT_ORIGIN = new URL(PILOT_UPDATE_ENDPOINT_URL).origin;
+const PILOT_UPDATE_PREFIX = '/api/v1/updates/pilot/';
+const PILOT_TICKET_PATH = '/api/v1/updates/pilot/ticket';
+
 function isPilotAssetUrl(rawUrl: string): boolean {
-  if (rawUrl === PILOT_TICKET_ENDPOINT_URL) return false;
-  return rawUrl.startsWith(`${PILOT_UPDATE_ENDPOINT_URL}/`);
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.origin !== PILOT_UPDATE_ENDPOINT_ORIGIN) return false;
+    if (!parsed.pathname.startsWith(PILOT_UPDATE_PREFIX)) return false;
+    if (parsed.pathname === PILOT_TICKET_PATH) return false;
+    const rest = parsed.pathname.slice(PILOT_UPDATE_PREFIX.length);
+    return rest.length > 0 && !rest.includes('/');
+  } catch {
+    return false;
+  }
 }
 
 export function installPilotTicketInterceptor(
@@ -208,6 +222,7 @@ export async function fetchPilotSig(
   return fetchFn(location, {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'omit',
     redirect: 'error',
     signal: AbortSignal.timeout(PILOT_FETCH_TIMEOUT_MS),
   });

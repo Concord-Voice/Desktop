@@ -1,12 +1,9 @@
-# Desktop release build (runbook D2, spec §2.4). A protected `v*` tag push
-# builds the six unsigned release artifacts, attests their build
-# provenance and adds an attested CycloneDX SBOM to each (#218). It holds no
-# credential and never creates or writes a release:
-# the Release Trigger App reports this run to Release-Ops, whose verify.yml
-# checks the attestations and makes the draft; the bridge then dispatches
-# Sign Desktop there automatically. Release-Ops lists this file in release-sources.json, and
-# verify-release.sh pins attestations to it at the tag, so renaming it breaks
-# the lane.
+# Private Pilot Desktop release build. A `v*-pilot.*` tag push on an
+# allowlisted `pilot/*` or `release/*` branch builds the six unsigned release
+# artifacts, attests their build provenance, and adds an attested CycloneDX
+# SBOM to each. It holds no credential and never creates or writes a GitHub
+# Release; an operator dispatches verification, signing, and private R2
+# publication manually after the build succeeds.
 #
 # The packaging steps are a copy of build-desktop.yml's release-build job.
 # ponytail: copied, not shared — a composite action would hide the steps that
@@ -48,7 +45,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Tag matches the version and sits on main
+      - name: Tag matches the version and sits on pilot/* or release/*
         id: check
         shell: bash
         env:
@@ -185,7 +182,7 @@ jobs:
             echo "VITE_ENABLE_VIDEO=true"
             echo "CONCORD_BUILD_TAG=${GITHUB_REF_NAME}-${GITHUB_SHA:0:8}"
           } > .env
-          echo "::notice::Release build (unsigned until Release-Ops) → api.concordvoice.chat (TLS)"
+          echo "::notice::Pilot build (unsigned until operator signing) → api.concordvoice.chat (TLS)"
           # Forensic build tag — baked into the packaged app for
           # incident-response identification (#920 §5.13, #939). Always
           # uses the exact trusted commit prefix and remains main-process-only.
@@ -750,7 +747,7 @@ jobs:
             desktop/out/make/rpm/**/*.rpm
             desktop/out/make/**/*.AppImage
 
-  # SBOMs (#218). Release-Ops verify.yml refuses a release artifact without
+  # SBOMs (#218). Pilot verification refuses a release artifact without
   # <artifact>/<artifact>.cdx.json, attested by this workflow like every other
   # file. The jobs split that the same way as the build: `sbom` runs the
   # third-party scanner and holds no id-token; `attach-sbom` holds id-token,
@@ -837,8 +834,8 @@ jobs:
             bash .github/scripts/generate-desktop-sbom.sh "$RUNNER_TEMP/legs/$name" "$RUNNER_TEMP/sbom/$name.cdx.json"
           done
 
-      # Not a release artifact (its name does not end in the tag), so Release-Ops
-      # wants no SBOM for it. Its files are byte-identical to the attested copies
+      # Not a release artifact (its name does not end in the tag), so no SBOM
+      # is required for it. Its files are byte-identical to the attested copies
       # attach-sbom adds to each leg, so they verify by digest.
       - name: Upload the SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -897,7 +894,7 @@ jobs:
           sbom="$RUNNER_TEMP/leg/$LEG.cdx.json"
           [[ ! -e "$sbom" ]] || { echo "::error::$LEG already holds $LEG.cdx.json"; exit 1; }
           cp "$RUNNER_TEMP/sboms/$LEG.cdx.json" "$sbom"
-          # Same check as Release-Ops verify-release.sh.
+          # Enforce CycloneDX JSON SBOM structure before attestation.
           jq -se 'length == 1 and (.[0] | type == "object" and .bomFormat == "CycloneDX" and (.specVersion | type == "string"))' \
             "$sbom" >/dev/null || { echo "::error::$LEG.cdx.json is not a CycloneDX JSON SBOM"; exit 1; }
 
