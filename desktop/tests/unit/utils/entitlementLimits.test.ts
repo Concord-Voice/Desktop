@@ -17,7 +17,7 @@ describe('attachment limit constants', () => {
 
   it('premium mirrors the Go premium user axis (1 GiB Supersonic)', () => {
     expect(PREMIUM_ATTACHMENT_BYTES).toBe(1_073_741_824);
-    expect(PREMIUM_ATTACHMENT_BYTES).toBe(MAX_STREAMED_ATTACHMENT_BYTES);
+    expect(PREMIUM_ATTACHMENT_BYTES).toBeLessThan(MAX_STREAMED_ATTACHMENT_BYTES);
     expect(PREMIUM_ATTACHMENT_BYTES).not.toBe(268_435_456);
   });
 
@@ -25,9 +25,9 @@ describe('attachment limit constants', () => {
     // Was PREMIUM + 4096, with a comment claiming the 4096 mirrored the server's
     // multipart-header allowance. That derivation is wrong for this format: the
     // guard must admit a maximum-size v3 blob, whose overhead is the 28-byte
-    // header plus 28 bytes for each of its 129 chunks (1 GiB streaming ceiling).
-    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(1_073_741_824 + 28 + 28 * 129);
-    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(1_073_745_464);
+    // header plus 28 bytes for each of its 513 chunks (4 GiB streaming ceiling).
+    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(4_294_967_296 + 28 + 28 * 513);
+    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(4_294_981_688);
   });
 
   it('still admits a maximum-size LEGACY blob', () => {
@@ -253,6 +253,11 @@ describe('formatLimitBytes', () => {
     expect(formatLimitBytes(134_217_728)).toBe('128 MB');
   });
 
+  it('writes a whole gigabyte as GB', () => {
+    expect(formatLimitBytes(1_073_741_824)).toBe('1 GB');
+    expect(formatLimitBytes(4_294_967_296)).toBe('4 GB');
+  });
+
   it('leaves a fractional size alone', () => {
     expect(formatLimitBytes(189_267_148)).toBe('180.5 MB');
   });
@@ -304,13 +309,12 @@ describe('resolveAttachmentLimit — three capability states, not two', () => {
 });
 
 describe('the desktop never offers an upload it cannot open', () => {
-  // Mach 3 and Supersonic both reach 1 GiB, matching MAX_STREAMED_ATTACHMENT_BYTES.
-  // MAX_DECRYPTABLE_ATTACHMENT_BYTES is derived from that 1 GiB streaming ceiling
-  // plus v3 envelope overhead so every 1 GiB upload can be opened by recipients.
+  // MAX_DECRYPTABLE_ATTACHMENT_BYTES is the 4 GiB streaming ceiling plus v3 envelope
+  // overhead: the most a self-hosted operator can set. Every plan stops at 1 GiB.
   const MACH3_SERVER_BYTES = 1_073_741_824; // 1 GiB
-  const OVERSIZE_GRANT_BYTES = 2_147_483_648; // 2 GiB, above the streaming ceiling
+  const OVERSIZE_GRANT_BYTES = 8_589_934_592; // 8 GiB, above the streaming ceiling
 
-  it('clamps a server grant above 1 GiB to what this build can decrypt', () => {
+  it('clamps a server grant above 4 GiB to what this build can decrypt', () => {
     const limit = resolveAttachmentLimit({
       userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
       serverMaxUploadBytes: OVERSIZE_GRANT_BYTES,
@@ -325,6 +329,29 @@ describe('the desktop never offers an upload it cannot open', () => {
     // The entitlement is still reported honestly — the clamp does not rewrite
     // what the user is entitled to, only what this client will attempt.
     expect(limit.entitlementBytes).toBe(OVERSIZE_GRANT_BYTES);
+  });
+
+  it.each([
+    ['below the plan limit', 52_428_800],
+    ['above the plan limit', 4_294_967_296],
+  ])("uses the self-hosted operator's own limit %s, whatever the plan axes say", (_, limit) => {
+    expect(
+      resolveAttachmentLimit({
+        userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
+        serverMaxUploadBytes: PREMIUM_ATTACHMENT_BYTES,
+        instanceMaxBytes: limit,
+        chunkedUploadSupported: true,
+      })
+    ).toEqual({ limitBytes: limit, source: 'server-setting', entitlementBytes: limit });
+  });
+
+  it('ignores an unusable or inherited operator limit', () => {
+    const base = { userMaxAttachmentBytes: FREE_ATTACHMENT_BYTES, chunkedUploadSupported: true };
+    for (const instanceMaxBytes of [0, -1, Number.NaN]) {
+      expect(resolveAttachmentLimit({ ...base, instanceMaxBytes }).source).toBe('entitlement');
+    }
+    const polluted = Object.assign(Object.create({ instanceMaxBytes: 4_294_967_296 }), base);
+    expect(resolveAttachmentLimit(polluted).limitBytes).toBe(FREE_ATTACHMENT_BYTES);
   });
 
   it('a 1 GiB Mach 3 grant is no longer clamped now that downloads stream', () => {

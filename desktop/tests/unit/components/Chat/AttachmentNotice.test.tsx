@@ -65,7 +65,7 @@ describe('AttachmentNotice', () => {
     render(<AttachmentNotice rejections={[rejection()]} tier="free" onDismiss={vi.fn()} />);
     expect(screen.getByText(/over the 32 MB free limit/)).toBeInTheDocument();
     // Regression: this read "512 MB" before #2157 corrected the constant.
-    expect(screen.getByText(/Supersonic raises it to 1024 MB/)).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic raises it to 1 GB/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Supersonic/ })).toBeInTheDocument();
   });
 
@@ -88,11 +88,26 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(screen.getByText(/over this server's 256 MB limit/)).toBeInTheDocument();
-    expect(screen.getByText(/Supersonic raises it to 1024 MB/)).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic raises it to 1 GB/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Supersonic/ })).toBeInTheDocument();
   });
 
-  it('omits the Supersonic upsell when a Mach 3 or self-hosted server already grants 1024 MB', () => {
+  it("names the operator's own limit and offers no upgrade", () => {
+    const limit = resolveAttachmentLimit({
+      userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
+      instanceMaxBytes: 20_971_520,
+      chunkedUploadSupported: true,
+    });
+    render(
+      <AttachmentNotice rejections={[rejection({ limit })]} tier="free" onDismiss={vi.fn()} />
+    );
+    expect(
+      screen.getByText('big.png is 38.1 MB. The operator of this server limits files to 20 MB.')
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('omits the Supersonic upsell when a Mach 3 or self-hosted server already grants 1 GB', () => {
     render(
       <AttachmentNotice
         rejections={[
@@ -106,7 +121,7 @@ describe('AttachmentNotice', () => {
         onDismiss={vi.fn()}
       />
     );
-    expect(screen.getByText(/over this server's 1024 MB limit/)).toBeInTheDocument();
+    expect(screen.getByText(/over this server's 1 GB limit/)).toBeInTheDocument();
     expect(screen.queryByText(/Supersonic raises it/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
@@ -125,7 +140,7 @@ describe('AttachmentNotice', () => {
         onDismiss={vi.fn()}
       />
     );
-    expect(screen.getByText(/over your 1024 MB limit/)).toBeInTheDocument();
+    expect(screen.getByText(/over your 1 GB limit/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
@@ -142,7 +157,7 @@ describe('AttachmentNotice', () => {
       />
     );
     expect(
-      screen.getByText(/Your plan allows 1024 MB, but this server accepts files up to 128 MB/)
+      screen.getByText(/Your plan allows 1 GB, but this server accepts files up to 128 MB/)
     ).toBeInTheDocument();
     // The attribution matters: this branch fires when the CLIENT is the newer
     // side, so blaming "this version of Concord" points at the wrong end, and

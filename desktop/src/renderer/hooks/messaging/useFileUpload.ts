@@ -15,7 +15,7 @@ import {
   IMAGE_STRIP_MAX_BYTES,
 } from '../../utils/policy/entitlementLimits';
 import { useEntitlement } from '../ui/useEntitlement';
-import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
+import { useAttachmentLimitSetting, useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import {
   uploadAttachmentChunked,
   abandonSessionOnUnload,
@@ -701,6 +701,7 @@ export function useFileUpload(options?: UseFileUploadOptions) {
   // above the store's current value. See `resolveAttachmentLimit`.
   const userMaxAttachmentBytes = useEntitlement((e) => e.maxAttachmentBytes);
   const serverMaxUploadBytes = options?.serverMaxUploadBytes;
+  const instanceMaxBytes = useAttachmentLimitSetting()?.value;
   // Fail-closed: a null capability set, a missing `features`, or an absent flag
   // all read as false, which keeps the legacy ceiling. Only an explicit `true`
   // from a server that advertises the session routes lifts it — the direction
@@ -731,10 +732,17 @@ export function useFileUpload(options?: UseFileUploadOptions) {
         ...(chunkedUploadSupported && serverMaxUploadBytes !== undefined
           ? { serverMaxUploadBytes }
           : {}),
+        ...(instanceMaxBytes !== undefined ? { instanceMaxBytes } : {}),
         chunkedUploadSupported,
         capabilityUnknown,
       }),
-    [userMaxAttachmentBytes, serverMaxUploadBytes, chunkedUploadSupported, capabilityUnknown]
+    [
+      userMaxAttachmentBytes,
+      serverMaxUploadBytes,
+      instanceMaxBytes,
+      chunkedUploadSupported,
+      capabilityUnknown,
+    ]
   );
 
   // `addFiles` is a useCallback with an EMPTY dep array whose body runs inside a

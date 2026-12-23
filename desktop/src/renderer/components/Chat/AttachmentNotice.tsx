@@ -122,6 +122,17 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
     };
   }
 
+  // The self-hosted operator's own limit. Before the tier branches, which would
+  // blame the user's plan or offer an upgrade that changes nothing here.
+  if (r.limit.source === 'server-setting') {
+    return {
+      text:
+        `${r.fileName} is ${size}. The operator of this server limits files to ` +
+        `${formatLimitBytes(r.limit.limitBytes)}.`,
+      severity: 'limitation',
+    };
+  }
+
   if (tier === 'premium') {
     return {
       text: `${r.fileName} is ${size} — over your ${formatLimitBytes(r.limit.limitBytes)} limit.`,

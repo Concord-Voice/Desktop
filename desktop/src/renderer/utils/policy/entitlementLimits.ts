@@ -48,14 +48,16 @@ export const LEGACY_UPLOAD_PATH_CEILING_BYTES = 134_217_728;
  *  This is the rollback lever if the §7 harness finds the bound optimistic. */
 export const IMAGE_STRIP_MAX_BYTES = 134_217_728;
 
-/** 1 GiB — the largest plaintext this build opens: the top per-file cap on
- *  every axis (Supersonic and Mach 3, decided 2026-11-06).
+/** 4 GiB — the largest plaintext this build opens. No plan reaches it (the top
+ *  per-file cap is 1 GiB); it is the most a self-hosted operator can set with
+ *  UPLOAD_MAX_SIZE. `MaxUploadMaxSize` in the Self-Hosted repository's
+ *  pkg/config/config.go mirrors it: raise the two together, this one first.
  *
- *  Was the 256 MiB premium entitlement, where measurement put the renderer's
- *  memory ceiling while the whole ciphertext was buffered. Downloads now decrypt
- *  straight off the stream (`decryptAttachmentStream`), holding one chunk at a
- *  time, so the ceiling is the product cap rather than renderer memory. */
-export const MAX_STREAMED_ATTACHMENT_BYTES = 1_073_741_824;
+ *  Not a renderer-memory bound. Downloads decrypt straight off the stream
+ *  (`decryptAttachmentStream`), one chunk at a time, into Blob parts that the
+ *  browser spills to disk. Assembling 4 GiB of decrypted 8 MiB parts in Chromium
+ *  peaked near 700 MB of renderer memory, against 560 MB for 1 GiB. */
+export const MAX_STREAMED_ATTACHMENT_BYTES = 4_294_967_296;
 
 /** Download-side guard.
  *
@@ -66,7 +68,7 @@ export const MAX_STREAMED_ATTACHMENT_BYTES = 1_073_741_824;
  *  DERIVED FROM v3, AND THE VERSION IS LOAD-BEARING. v3 gives 28 bytes of chunk
  *  0's plaintext to the header, and the ceiling is an exact multiple of the
  *  chunk size -- so those 28 bytes spill into a whole extra chunk: 129 chunks
- *  at 1 GiB where v2 needs 128. Sized to v2 this guard is 28
+ *  at 1 GiB where v2 needs 128, 513 against 512 at 4 GiB. Sized to v2 this guard is 28
  *  bytes short, and the download path refuses any declared length above it, so
  *  a maximum-size attachment becomes undownloadable. Both
  *  counts at 256 MiB (33 vs 32) are pinned server-side by
@@ -81,8 +83,8 @@ export const MAX_STREAMED_ATTACHMENT_BYTES = 1_073_741_824;
  *  Sized to MAX_STREAMED_ATTACHMENT_BYTES rather than the legacy upload ceiling
  *  on purpose: the download path faces bytes the server already holds, and the
  *  chunked upload path produces files above that ceiling which this build must
- *  still open. Invariant: upload ceiling <= download capability, so a 1 GiB
- *  grant never uploads a file its author cannot open. */
+ *  still open. Invariant: upload ceiling <= download capability, so no limit a
+ *  server sets uploads a file its author cannot open. */
 export const MAX_DECRYPTABLE_ATTACHMENT_BYTES =
   MAX_STREAMED_ATTACHMENT_BYTES +
   ENVELOPE_HEADER_BYTES +
@@ -118,6 +120,10 @@ export interface AttachmentLimitInput {
    *  #1556 MUST translate the sentinel to a real byte ceiling before passing it
    *  in; the Go caller contract says the same thing in the same words. */
   serverMaxUploadBytes?: number;
+  /** The per-file limit a self-hosted operator set for everyone, from the
+   *  server's `customizedSettings`. It REPLACES both axes above, up or down, as
+   *  the server does. Absent or unusable means the operator set none. */
+  instanceMaxBytes?: number;
   /** Whether the connected control plane exposes the chunked upload session.
    *
    *  REQUIRED, not optional-defaulting-to-false. A default would let a caller
@@ -143,6 +149,8 @@ export interface AttachmentLimit {
    *  branches remain reachable. */
   source:
     | 'entitlement'
+    /** The self-hosted operator's own limit. No plan or upgrade changes it. */
+    | 'server-setting'
     | 'legacy-upload-path'
     | 'capability-unknown'
     /** Clamped to what this build can DECRYPT. Reachable when a server-wide
@@ -188,7 +196,11 @@ export function resolveAttachmentLimit(input: AttachmentLimitInput): AttachmentL
   const serverAxis = Object.hasOwn(input, 'serverMaxUploadBytes')
     ? input.serverMaxUploadBytes
     : undefined;
-  const composed = isUsable(serverAxis) ? Math.max(user, serverAxis) : user;
+  const planLimit = isUsable(serverAxis) ? Math.max(user, serverAxis) : user;
+  const instanceLimit = Object.hasOwn(input, 'instanceMaxBytes')
+    ? input.instanceMaxBytes
+    : undefined;
+  const composed = isUsable(instanceLimit) ? instanceLimit : planLimit;
 
   // 3. Clamp DOWN to what this build can actually encrypt, but ONLY on the
   //    legacy single-shot path. With the chunked session available the
@@ -203,7 +215,7 @@ export function resolveAttachmentLimit(input: AttachmentLimitInput): AttachmentL
 
   // 4. Clamp DOWN to what this build can DECRYPT, on every path.
   //
-  //    A grant above MAX_DECRYPTABLE_ATTACHMENT_BYTES (1 GiB plus envelope
+  //    A grant above MAX_DECRYPTABLE_ATTACHMENT_BYTES (4 GiB plus envelope
   //    overhead, the streaming-decrypt ceiling) would let a file be uploaded
   //    and then opened by nobody, including its own author. This keeps the
   //    invariant the constant claims: upload ceiling <= download capability.
@@ -212,11 +224,13 @@ export function resolveAttachmentLimit(input: AttachmentLimitInput): AttachmentL
   //    reports its own capability rather than redefining the product.
   const limitBytes = Math.min(pathCeiling, MAX_DECRYPTABLE_ATTACHMENT_BYTES);
 
-  // Four-way, and none of the clamped cases are interchangeable: the caller
+  // Five-way, and none of the clamped cases are interchangeable: the caller
   // words each differently, so the REASON has to survive to here, not just the
   // number. A server that answered "no", a server we could not ask, and a build
   // that cannot open the file are three different things to tell a user.
-  let source: AttachmentLimit['source'] = 'entitlement';
+  let source: AttachmentLimit['source'] = isUsable(instanceLimit)
+    ? 'server-setting'
+    : 'entitlement';
   if (limitBytes < pathCeiling) {
     source = 'decryptable-ceiling';
   } else if (limitBytes < composed) {

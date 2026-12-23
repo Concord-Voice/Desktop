@@ -11,6 +11,15 @@ Desktop reads the public phone-MFA capability before it displays phone controls.
 
 Existing phone factors remain visible when the authenticated status permits them, and authorized removal stays available independently of new enrollment. **Retry phone status** only refreshes this status. It does not send a verification message. Compatible older servers that omit both policy fields keep the established phone setup behavior.
 
+## Settings the operator changed
+
+A self-hosted operator can change defaults that people notice. The server lists those in
+`customizedSettings` on `/api/v1/server/capabilities`. Desktop knows one so far:
+
+- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down.
+
+Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** always shows the current value. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).

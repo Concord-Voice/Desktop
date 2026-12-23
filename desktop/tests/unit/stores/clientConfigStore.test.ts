@@ -348,3 +348,26 @@ describe('phone MFA capability (#390)', () => {
     ).toBe(false);
   });
 });
+
+describe('customizedSettings', () => {
+  const parse = (customizedSettings: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: ['google'] },
+      features: {},
+      customizedSettings,
+    });
+
+  it('keeps well-formed settings, including names this build does not know', () => {
+    const settings = [{ setting: 'somethingNewer', value: 1, default: 2 }];
+    expect(parse(settings).customizedSettings).toEqual(settings);
+  });
+
+  it.each([null, 'x', [{ setting: 'attachmentMaxBytes', value: -1, default: 1 }], [{ value: 1 }]])(
+    'drops a malformed list without losing the other capabilities: %j',
+    (bad) => {
+      const parsed = parse(bad);
+      expect(parsed.customizedSettings).toBeUndefined();
+      expect(parsed.auth.oauthProviders).toEqual(['google']);
+    }
+  );
+});

@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { deferred } from '../../helpers/deferred';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { renderHook, act } from '@testing-library/react';
@@ -12,7 +15,6 @@ import {
   FREE_ATTACHMENT_BYTES,
   PREMIUM_ATTACHMENT_BYTES,
   LEGACY_UPLOAD_PATH_CEILING_BYTES,
-  MAX_STREAMED_ATTACHMENT_BYTES,
   IMAGE_STRIP_MAX_BYTES,
   resolveAttachmentLimit,
 } from '@/renderer/utils/policy/entitlementLimits';
@@ -2106,7 +2108,7 @@ describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () 
 
   function mapServerMaxUploadBytes(tier: string): number {
     const raw = serverEntitlementsFor(tier).maxUploadBytes;
-    return raw < 0 ? MAX_STREAMED_ATTACHMENT_BYTES : raw;
+    return raw < 0 ? PREMIUM_ATTACHMENT_BYTES : raw;
   }
 
   it.each([
@@ -2115,8 +2117,8 @@ describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () 
     { tier: 'mach3', label: 'Mach 3 (1 GiB)', expectedBytes: 1_073_741_824 },
     {
       tier: 'selfhost',
-      label: 'Self-Hosted (mapped MAX_STREAMED_ATTACHMENT_BYTES = 1 GiB)',
-      expectedBytes: MAX_STREAMED_ATTACHMENT_BYTES,
+      label: 'Self-Hosted (unset, 1 GiB)',
+      expectedBytes: PREMIUM_ATTACHMENT_BYTES,
     },
   ])(
     'lifts a free (32 MiB) user to $label when chunkedUploadSupported is true',
@@ -2186,6 +2188,25 @@ describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () 
       limitBytes: FREE_ATTACHMENT_BYTES,
       source: 'entitlement',
       entitlementBytes: FREE_ATTACHMENT_BYTES,
+    });
+  });
+
+  it("follows the self-hosted operator's own limit over both plan axes", () => {
+    useClientConfigStore.setState({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features: {},
+        customizedSettings: [
+          { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
+        ],
+      }),
+    });
+    const { result } = renderHook(() =>
+      useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('selfhost') })
+    );
+    expect(result.current.limit).toMatchObject({
+      limitBytes: 52_428_800,
+      source: 'server-setting',
     });
   });
 

@@ -98,3 +98,9 @@
     opacity: 1;
   }
 }
+
+/* ServerSettingsNotice: the live region stays mounted and collapses when empty. */
+.server-settings-notice {
+  display: block;
+  flex-shrink: 0;
+}

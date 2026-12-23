@@ -1071,7 +1071,7 @@ describe('AttachmentDisplay download size guard (#2157)', () => {
     );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'This file is 1024.0 MB and is too large to open in this version of Concord.'
+      'This file is 4.0 GB and is too large to open in this version of Concord.'
     );
     // The whole point of gating on the summary: no bytes are ever requested.
     expect(mockApiFetch).not.toHaveBeenCalled();
@@ -1972,7 +1972,7 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
     );
     const alert = await screen.findByRole('alert');
     // Refused on file_size before any fetch, so the count is the real size.
-    expect(alert.textContent).toMatch(/^This file is 1024\.0 MB/);
+    expect(alert.textContent).toMatch(/^This file is 4\.0 GB/);
     expect(alert.textContent).not.toMatch(/is over /);
     expect(mockApiFetch).not.toHaveBeenCalled();
   });

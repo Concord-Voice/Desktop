@@ -123,6 +123,19 @@ export const ServerCapabilitiesSchema = z.object({
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
   }),
+  /** User-visible settings a self-hosted operator changed from their defaults.
+   *  Absent when there are none. A malformed list is dropped on its own: the
+   *  server enforces every setting, so this only drives limits and copy. */
+  customizedSettings: z
+    .array(
+      z.object({
+        setting: z.string(),
+        value: z.number().int().positive(),
+        default: z.number().int().positive(),
+      })
+    )
+    .optional()
+    .catch(undefined),
 });
 
 export type ServerCapabilities = z.infer<typeof ServerCapabilitiesSchema>;
@@ -309,4 +322,12 @@ export function useAirspaceUnsupported(): boolean {
 
 export function usePhoneMfa(): PhoneMfaCapability | undefined {
   return useClientConfigStore((s) => s.serverCapabilities?.auth.phoneMfa);
+}
+
+/** The per-file attachment limit a self-hosted operator set for everyone, or
+ *  undefined when the server uses the default. */
+export function useAttachmentLimitSetting(): { value: number; default: number } | undefined {
+  return useClientConfigStore((s) =>
+    s.serverCapabilities?.customizedSettings?.find((c) => c.setting === 'attachmentMaxBytes')
+  );
 }

@@ -7,6 +7,10 @@ import {
   formatPrice,
 } from '@/renderer/components/Settings/subscription/subscriptionCopy';
 import { useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { useBillingStore, type StripeRow } from '@/renderer/stores/auth/billingStore';
 import type { SubscriptionInfo } from '@/renderer/hooks/ui/useSubscription';
 
@@ -141,6 +145,27 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       );
       expect(screen.getByText('Your server provides premium features.')).toBeInTheDocument();
       expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    });
+
+    it('keeps an operator-changed file size limit visible on a self-hosted server', () => {
+      useClientConfigStore.setState({
+        serverCapabilities: ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features: {},
+          customizedSettings: [
+            { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
+          ],
+        }),
+      });
+      render(
+        <PlanCard info={info({ billing: 'self_hosted', tier: 'premium', status: 'active' })} />
+      );
+      expect(
+        screen.getByText(
+          'This server sets its own file size limit: 50 MB per file. The default is 1 GB.'
+        )
+      ).toBeInTheDocument();
+      useClientConfigStore.getState().resetForRuntimeServer();
     });
 
     it('hides every paid control when billing is not configured', () => {
