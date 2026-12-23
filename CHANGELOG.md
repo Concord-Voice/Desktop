@@ -29,10 +29,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native.
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens.
 
 ### Added
 
+- **Updates:** Added private Pilot update channel transport with single-use `X-Pilot-Update-Ticket` minting, cross-origin redirect header stripping, two-hop Linux signature verification, and `pilot-release.yml` tag-build isolation.
 - **Self-hosted:** A notice, from the sign-in screen on, names the file size limit when a server's operator changed it from the default. Settings > Subscription keeps showing it after you dismiss the notice, and a refused file names the operator's limit instead of your plan.
 
 ### Changed
@@ -49,6 +50,8 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 - **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
 - **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.
 - **Screen share:** On the Free plan, Native frame rate can no longer be selected on a display that is faster than the plan allows. Settings and the share window now show the rate you get: 30 FPS at 1080p or 60 FPS at 720p.
+- **Screen share:** Your plan's limit now applies from the start of a call, before your plan details finish loading, and a damaged saved resolution or frame rate is treated as Native when you share.
+- **Settings:** If your settings can't sync because the server is unreachable, Concord now tries again for a few minutes, keeps your change when the connection returns, and first takes over what your other devices saved. A setting you change right after a password change is no longer undone.
 - **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
 
 ## [0.6.0] - 2026-12-22

@@ -43,6 +43,7 @@ import {
 import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
 import {
   SCREEN_RES_DIMS,
+  resolveScreenDims,
   highestFreeScreenResolution,
   largestDisplayDims,
 } from '../../utils/ui/screenResolution';
@@ -65,21 +66,6 @@ const EFFICIENT_CODEC_TOKENS = ['AV1', 'H265', 'HEVC', 'VP9'] as const;
 /** Whether a single codec id/mime string names an efficient codec. */
 function isEfficientCodec(codec: string): boolean {
   return EFFICIENT_CODEC_TOKENS.some((token) => codec.includes(token));
-}
-
-/** Resolve the pixel dimensions for a screen-share resolution selection. Accepts
- *  either a literal `WIDTHxHEIGHT` string or a named preset key. */
-function resolveScreenResolution(
-  screenResolution: string,
-  bestDisplay: { width: number; height: number }
-): { w: number; h: number } {
-  const resMap: Record<string, { w: number; h: number }> = {
-    ...SCREEN_RES_DIMS,
-    source: { w: bestDisplay.width, h: bestDisplay.height },
-  };
-  const parsed = /^(\d+)x(\d+)$/.exec(screenResolution);
-  if (parsed) return { w: Number(parsed[1]), h: Number(parsed[2]) };
-  return resMap[screenResolution] || resMap['1080p'];
 }
 
 /** Pure recommended-bitrate estimate (bytes-per-pixel heuristic). Efficient
@@ -712,7 +698,8 @@ const VideoConfigSection: React.FC = () => {
   // The stream axis the DISPLAY seams enforce (resolution/fps tiering + native-exceeds
   // note). Composes the personal stream entitlement with the contextual server's Mach
   // video floor (Desktop #54) and fails OPEN through effectiveStreamAxis exactly when
-  // the picker and produce boundary do (pre-hydrate, or a degraded premium).
+  // the picker does (pre-hydrate, or a degraded premium). Pre-hydrate the capture is
+  // narrower: it clamps a session admitted as `free`.
   const effectiveStream = useMemo(
     () => effectiveStreamAxis({ hydrated, degraded, entitlement }, serverVideoFloor),
     [hydrated, degraded, entitlement, serverVideoFloor]
@@ -815,11 +802,10 @@ const VideoConfigSection: React.FC = () => {
   );
   const bestDisplay = useMemo(() => {
     // Pending: a 1080 display never exceeds the cap, so the Native gate fails open.
-    if (displayInfo === null) return { width: 1920, height: 1080 };
+    if (displayInfo === null) return { w: 1920, h: 1080 };
     // Unavailable or malformed: the capture path (resolveCaptureDims) and the picker
     // assume 4K, so describe what a share will actually do -- for a free user, 1080p.
-    const dims = detectedDisplay ?? SCREEN_RES_DIMS['4K'];
-    return { width: dims.w, height: dims.h };
+    return detectedDisplay ?? SCREEN_RES_DIMS['4K'];
   }, [displayInfo, detectedDisplay]);
 
   // The resolution a share will actually run at -- the same derivation as the picker's
@@ -830,7 +816,7 @@ const VideoConfigSection: React.FC = () => {
   // Fails open with effectiveStream (pre-hydrate, degraded premium) and while displays
   // load (bestDisplay is 1080 while pending, which never exceeds the cap).
   const effectiveScreenResolution =
-    screenResolution === 'source' && bestDisplay.height > effectiveStream.height
+    screenResolution === 'source' && bestDisplay.h > effectiveStream.height
       ? highestFreeScreenResolution(effectiveStream.height)
       : screenResolution;
 
@@ -860,7 +846,7 @@ const VideoConfigSection: React.FC = () => {
   // captures at 1080p, so 30fps, not the raw display). It tiers against effectiveStream
   // (the shared fail-open gate), NOT the raw entitlement axis, so pre-hydrate (or for a
   // degraded premium) the full fps ladder is offered instead of the FREE default, keeping
-  // the offered fps in lockstep with both the picker and the produce capture (#2172).
+  // the offered fps in lockstep with the picker, and with the capture once hydrated (#2172).
   const streamFpsCeilingFor = useCallback(
     (dims: { w: number; h: number }): number =>
       clampScreenCapture(dims.w, dims.h, effectiveStream.fps, effectiveStream).fps,
@@ -871,7 +857,7 @@ const VideoConfigSection: React.FC = () => {
     () =>
       effectiveScreenResolution === 'source' && displayInfo === null
         ? Infinity
-        : streamFpsCeilingFor(resolveScreenResolution(effectiveScreenResolution, bestDisplay)),
+        : streamFpsCeilingFor(resolveScreenDims(effectiveScreenResolution, bestDisplay)),
     [streamFpsCeilingFor, effectiveScreenResolution, bestDisplay, displayInfo]
   );
 
@@ -886,7 +872,7 @@ const VideoConfigSection: React.FC = () => {
   // The estimation logic lives in pure module helpers; this memo only wires the
   // current draft state into them (keeps the component's cognitive complexity low).
   const recommendedBitrate = useMemo(() => {
-    const res = resolveScreenResolution(effectiveScreenResolution, bestDisplay);
+    const res = resolveScreenDims(effectiveScreenResolution, bestDisplay);
     const effectiveFps = effectiveScreenFrameRate === 0 ? maxRefreshRate : effectiveScreenFrameRate;
     return computeRecommendedBitrate({
       res,
@@ -945,7 +931,7 @@ const VideoConfigSection: React.FC = () => {
   // dropdown. Because effectiveStream fails open pre-hydrate (or for a degraded
   // premium), a premium user never sees a spurious upsell before hydration (#2163/#2172).
   const nativeGuard = nativeExceedsFree(
-    { nativeHeight: bestDisplay.height, nativeFps: maxRefreshRate },
+    { nativeHeight: bestDisplay.h, nativeFps: maxRefreshRate },
     { ...effectiveStream, fps: streamFpsCeiling }
   );
 
@@ -961,7 +947,7 @@ const VideoConfigSection: React.FC = () => {
         setScreenFpsLockHinted(false);
         return;
       }
-      const ceiling = streamFpsCeilingFor(resolveScreenResolution(v, bestDisplay));
+      const ceiling = streamFpsCeilingFor(resolveScreenDims(v, bestDisplay));
       if (screenFrameRate > 0 && screenFrameRate > ceiling) {
         setDraftVideoSetting('screenFrameRate', ceiling);
         setScreenFpsLockHinted(true);
@@ -1184,7 +1170,7 @@ const VideoConfigSection: React.FC = () => {
           // device-vs-cap option ladder lives in the pure buildResolutionOptions
           // helper (keeps the component body's cognitive complexity \u2264 15).
           options={buildResolutionOptions({
-            bestDisplayHeight: bestDisplay.height,
+            bestDisplayHeight: bestDisplay.h,
             clampedHeight: nativeGuard.clampedHeight,
             uniqueDisplayResolutions,
           })}

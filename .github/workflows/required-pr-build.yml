@@ -16,7 +16,7 @@ jobs:
   pr-ci:
     name: Protected scan enforcement
     # Reviewed main commit keeps the reusable graph immutable in ruleset runs.
-    uses: Concord-Voice/Desktop/.github/workflows/pr-ci.yml@709fad96f57b02cb3aec070f71c64025bba90752
+    uses: Concord-Voice/Desktop/.github/workflows/pr-ci.yml@ccef2531334824fe5bcce08d103b61afa01f7b1c
     with:
       trusted-source: true
       enforcement-only: true

@@ -13,7 +13,8 @@ export const SCREEN_RES_DIMS: Record<string, { w: number; h: number }> = {
 /**
  * Resolve a screen-share resolution selection to pixel dimensions. Handles the
  * fixed presets, a literal `WxH` custom string, and 'source' (via the caller's
- * detected/actual source dims). Unknown → the provided source dims.
+ * detected/actual source dims). Unknown, or a zero or overflowing area → the
+ * provided source dims.
  */
 export function resolveScreenDims(
   res: string,
@@ -21,8 +22,12 @@ export function resolveScreenDims(
 ): { w: number; h: number } {
   if (res === 'source') return sourceDims;
   const custom = /^(\d+)x(\d+)$/.exec(res);
-  if (custom) return { w: Number(custom[1]), h: Number(custom[2]) };
-  return SCREEN_RES_DIMS[res] ?? sourceDims;
+  if (custom) {
+    const [w, h] = [Number(custom[1]), Number(custom[2])];
+    // A zero or overflowing area admits any frame rate in maxFpsForResolution.
+    return w * h > 0 && Number.isFinite(w * h) ? { w, h } : sourceDims;
+  }
+  return Object.hasOwn(SCREEN_RES_DIMS, res) ? SCREEN_RES_DIMS[res] : sourceDims;
 }
 
 /**

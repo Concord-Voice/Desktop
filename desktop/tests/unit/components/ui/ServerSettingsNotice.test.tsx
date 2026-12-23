@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, userEvent } from '../../../test-utils';
@@ -58,6 +59,26 @@ describe('ServerSettingsNotice', () => {
 
     act(() => useClientConfigStore.getState().resetForRuntimeServer());
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('mounts empty and then fills when the setting is already known', () => {
+    connect(upload(52_428_800));
+    const firstCommit: (string | null)[] = [];
+    // A layout effect runs before the deferred render fills the live region.
+    const FirstCommitProbe = () => {
+      useLayoutEffect(() => {
+        firstCommit.push(screen.getByRole('status').textContent);
+      }, []);
+      return null;
+    };
+    render(
+      <>
+        <ServerSettingsNotice />
+        <FirstCommitProbe />
+      </>
+    );
+    expect(firstCommit).toEqual(['']);
+    expect(screen.getByRole('status')).toHaveTextContent(lowered);
   });
 
   it('moves focus past the notice when it is dismissed', async () => {

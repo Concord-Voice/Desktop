@@ -29,7 +29,7 @@ export function useServerSettingsCopy(): string | undefined {
  */
 const ServerSettingsNotice: React.FC = () => {
   const upload = useAttachmentLimitSetting();
-  const copy = useDeferredValue(useServerSettingsCopy(), undefined);
+  const copy = useDeferredValue(useServerSettingsCopy(), null);
   const key = `${getApiBase()} ${upload?.value}/${upload?.default}`;
   const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY));
   const rootRef = useRef<HTMLOutputElement>(null);
@@ -42,7 +42,7 @@ const ServerSettingsNotice: React.FC = () => {
 
   return (
     <output ref={rootRef} className="server-settings-notice">
-      {copy !== undefined && key !== dismissed && (
+      {copy && key !== dismissed && (
         <span className="update-banner">
           <span className="update-banner__icon">
             <Info size={16} aria-hidden="true" />

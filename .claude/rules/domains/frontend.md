@@ -1858,6 +1858,10 @@ ceiling (free `62_208_000` px/s = 1080p30) on `VideoAxisLimit`, composed with th
   about). The two destructive `VideoConfigSection` snap-backs additionally gate on `hydrated` directly so
   they never persist a downgrade pre-hydrate. A **degraded FREE** user IS still clamped (the free floor is
   preserved through a degraded reconnect), closing the monetization escape; premium/native is a no-op.
+  **The capture has one narrower rule.** Pre-hydrate, `voiceService.clampScreenToEntitlement` reads the tier
+  that admitted the voice session (`media_entitlements.tier` in the join response). A session admitted as
+  `free` gets the free floor at once. Any other tier, or none, keeps the fail-open. The picker and Settings
+  do not read it, so in that short window a free user can see a higher value than the capture uses.
 - **Degraded reconnect preserves the last-known tier:** `subscriptionStore.hydrate()` fails
   CLOSED to FREE only on a FIRST-LOAD failure (`!hydrated`, no authoritative prior value); on a RECONNECT
   failure (`hydrated`) it PRESERVES the last-known-good entitlement and only flips `degraded`, so a

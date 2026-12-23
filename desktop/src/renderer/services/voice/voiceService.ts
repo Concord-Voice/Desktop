@@ -171,11 +171,7 @@ import {
   resolveSessionCameraCap,
 } from '../../utils/policy/videoLimits';
 import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
-import {
-  SCREEN_RES_DIMS,
-  resolveScreenDims,
-  largestDisplayDims,
-} from '../../utils/ui/screenResolution';
+import { resolveScreenDims, largestDisplayDims } from '../../utils/ui/screenResolution';
 import {
   canCarryScreenAudio,
   verdictOffersAudio,
@@ -970,6 +966,7 @@ class VoiceService {
    */
   private cameraSpatialCapForSession: 0 | 1 | 2 | null = null;
   private videoBitrateCapsForSession: VideoBitrateCaps | null = null;
+  private admittedTierForSession: unknown = null;
   private audioCapsForSession: SessionAudioCaps | null = null;
 
   // Local producers: source → Producer
@@ -1701,7 +1698,7 @@ class VoiceService {
 
   /**
    * Calculate recommended screen share bitrate using current screen settings.
-   * Resolves 'source' resolution to actual capture dimensions when available.
+   * Resolves 'source' (or a damaged value) to actual capture dimensions when available.
    * If codecMime is not provided, infers from active screen codec or preferred codec.
    */
   private calculateScreenBitrate(codecMime?: string | null): number {
@@ -1711,27 +1708,16 @@ class VoiceService {
       codecMime = activeCodec ?? preferredCodec ?? null;
     }
     const vs = useVideoSettingsStore.getState();
-    const resMap: Record<string, { w: number; h: number }> = {
-      ...SCREEN_RES_DIMS,
-      source: { w: 3840, h: 2160 },
-    };
-    const parsed = vs.screenResolution.match(/^(\d+)x(\d+)$/);
-    let res = parsed
-      ? { w: Number(parsed[1]), h: Number(parsed[2]) }
-      : resMap[vs.screenResolution] || resMap['1080p'];
-
-    // For 'source' resolution, use actual capture dimensions if available
-    if (vs.screenResolution === 'source') {
-      const screenTrack = this.localScreenStream?.getVideoTracks()[0];
-      if (screenTrack?.readyState === 'live') {
-        const settings = screenTrack.getSettings();
-        if (settings.width && settings.height) {
-          res = { w: settings.width, h: settings.height };
-        }
-      }
+    // For 'source' (or a damaged value), use actual capture dimensions if available
+    let source = { w: 3840, h: 2160 };
+    const screenTrack = this.localScreenStream?.getVideoTracks()[0];
+    if (screenTrack?.readyState === 'live') {
+      const settings = screenTrack.getSettings();
+      if (settings.width && settings.height) source = { w: settings.width, h: settings.height };
     }
+    const res = resolveScreenDims(vs.screenResolution, source);
 
-    const effectiveFps = vs.screenFrameRate === 0 ? 60 : vs.screenFrameRate;
+    const effectiveFps = vs.screenFrameRate > 0 ? vs.screenFrameRate : 60;
     // #2163: clamp the estimate inputs to the free stream entitlement so the
     // recommended bitrate matches the (clamped) capture. No-op for premium/native.
     const clamped = this.clampScreenToEntitlement(res.w, res.h, effectiveFps);
@@ -1743,7 +1729,8 @@ class VoiceService {
    * active voice server's Mach video floor (#2163, Desktop #54). Reads the live
    * subscription and active voice server snapshots; DM calls (activeServerId ===
    * null), Groundspeed, and unknown/absent tiers receive no floor. Premium/native
-   * and the pre-hydrate window are no-ops (fail-open premium safety).
+   * is a no-op, and so is the pre-hydrate window (fail-open premium safety) unless
+   * the join response admitted this session as `free`.
    */
   private clampScreenToEntitlement(
     w: number,
@@ -1752,11 +1739,16 @@ class VoiceService {
   ): { width: number; height: number; fps: number } {
     const voiceServerId = useVoiceStore.getState().activeServerId;
     const serverTier = serverTierById(useServerStore.getState().servers, voiceServerId);
+    const sub = useSubscriptionStore.getState();
+    // Until the store hydrates, the join response is the only word on the tier. A session
+    // admitted as free gets the degraded free floor, which is enforced; anything else keeps
+    // the #2172 fail-open.
+    const admittedFree = !sub.hydrated && !sub.degraded && this.admittedTierForSession === 'free';
     return clampScreenForSubscription(
       w,
       h,
       fps,
-      useSubscriptionStore.getState(),
+      admittedFree ? { ...sub, degraded: true } : sub,
       serverVideoFloorForTier(serverTier)
     );
   }
@@ -5007,6 +4999,8 @@ class VoiceService {
       roomJoined,
       joinData.media_entitlements
     );
+    this.admittedTierForSession =
+      (joinData.media_entitlements as { tier?: unknown } | null | undefined)?.tier ?? null;
     this.audioCapsForSession = resolveSessionAudioCaps(
       roomJoined,
       joinData.media_entitlements,
@@ -5286,6 +5280,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
   }
 
@@ -5976,6 +5971,7 @@ class VoiceService {
    * to 1080p30 (Codex review #2172). Mirrors the Settings UI, which resolves 'source'
    * via getDisplayInfo. Fixed presets and WxH parse via the shared resolveScreenDims;
    * falls back to 4K when getDisplayInfo is unavailable (dev/web) — a safe over-clamp.
+   * A damaged saved value gets the same 4K fallback, without a display lookup.
    *
    * Uses the largest-area display, NOT the specific shared `sourceId` (Gitar review
    * #2172): on a multi-monitor setup, sharing a smaller secondary is conservatively
@@ -6497,11 +6493,11 @@ class VoiceService {
     const resolution = options?.resolution ?? screenSettings.screenResolution;
     const frameRate = options?.frameRate ?? screenSettings.screenFrameRate;
     const contentType = options?.contentType ?? screenSettings.screenContentType;
-    const screenFps = frameRate === 0 ? 60 : frameRate;
+    const screenFps = frameRate > 0 ? frameRate : 60;
     // #2163: resolve 'source'/native to the REAL display dims (not a 4K fallback),
     // then clamp res/fps to the free stream entitlement (tiered pixel-rate) so a
-    // sub-1080p Native share keeps its correct fps tier. Premium/native + pre-hydrate
-    // are structural no-ops.
+    // sub-1080p Native share keeps its correct fps tier. Premium/native is a
+    // structural no-op; for pre-hydrate see clampScreenToEntitlement.
     const rawRes = await this.resolveCaptureDims(resolution);
     if (!isCurrent()) {
       stopStreamTracks(preAcquired?.stream);
@@ -7414,7 +7410,7 @@ class VoiceService {
     const clamped = this.clampScreenToEntitlement(
       rawRes.w,
       rawRes.h,
-      frameRate === 0 ? 60 : frameRate
+      frameRate > 0 ? frameRate : 60
     );
     return {
       dims: { w: clamped.width, h: clamped.height },
@@ -12745,6 +12741,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
 
     // Stop local VAD and live subscriptions; cleanupMicState retired the graph.
