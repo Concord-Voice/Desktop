@@ -2358,6 +2358,16 @@ describe('VoiceService', () => {
       ).toEqual([['set-deafen', { isDeafened: true }]]);
     });
 
+    it('keeps mute through the leave and join of a moderator move', async () => {
+      await joinVoiceChannel();
+      useVoiceStore.getState().setMuted(true);
+      await voiceService.leaveChannel({ switchingCall: true });
+      const { micProducer } = await joinVoiceChannel({ id: 'ch2' });
+      expect(useVoiceStore.getState().isMuted).toBe(true);
+      expect(micProducer.pause).toHaveBeenCalled();
+      expect(micProducer.resume).not.toHaveBeenCalled();
+    });
+
     it('CONTROL: an unmuted user stays unmuted when switching channels', async () => {
       await joinVoiceChannel();
       await joinVoiceChannel({ id: 'ch2' });

@@ -4770,7 +4770,7 @@ class VoiceService {
   /** Leave the current voice channel */
   async leaveChannel(opts?: {
     internalRebuild?: boolean;
-    /** Only a join's leave-before-join: keeps the capture lease, mute and deafen. */
+    /** Only a leave with a join right behind it: keeps the capture lease, mute and deafen. */
     switchingCall?: boolean;
   }): Promise<void> {
     const isInternalRebuild = opts?.internalRebuild === true;
