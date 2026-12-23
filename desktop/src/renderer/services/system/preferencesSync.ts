@@ -29,6 +29,8 @@ import {
 } from './postLoginHydrationLifecycle';
 
 const DEBOUNCE_MS = 3000;
+// Each retry waits twice as long as the one before, about six minutes in total.
+const MAX_PUSH_RETRIES = 6;
 
 type LegacyPanelMode = 'expanded' | 'collapsed' | 'hidden';
 
@@ -192,6 +194,9 @@ class PreferencesSyncService {
   private watchGeneration = 0;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
+  // The read after sign-in replaces local changes. The read after a password change does not.
+  private firstReadReplacesLocal = false;
+  private pushRetries = 0;
   private blockedPush = false;
   private retrySourceRead = false;
   private legacySource: PreferencesHydrationResult = NO_LEGACY_POLICY;
@@ -327,7 +332,7 @@ class PreferencesSyncService {
     try {
       // The echo of an earlier upload must not undo a newer local change. The first read
       // after sign-in always applies.
-      if (this.initialReadPending) this.pendingAppearance = {};
+      if (this.initialReadPending && this.firstReadReplacesLocal) this.pendingAppearance = {};
       applyRemoteAppearance({ ...blob.settings, ...this.pendingAppearance }, deps);
       applyRemoteLayout(blob.layout, deps);
     } finally {
@@ -343,6 +348,13 @@ class PreferencesSyncService {
     };
     if (this.blockedPush) {
       this.blockedPush = false;
+      this.schedulePush(true);
+    } else if (
+      Object.keys(this.pendingAppearance).length > 0 &&
+      !this.debounceTimer &&
+      this.activePushControllers.size === 0
+    ) {
+      // An upload that ran out of retries left this change here. The server is reachable again.
       this.schedulePush(true);
     }
     console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
@@ -413,6 +425,7 @@ class PreferencesSyncService {
     // A temporary password-change pause cancels the old read. Recheck the
     // current source before the next write without replaying layout or theme.
     this.initialReadPending = initialReadPending !== false;
+    this.firstReadReplacesLocal = initialReadPending === true;
     this.retrySourceRead = initialReadPending === 'refresh-before-save';
 
     this.requireDeps(); // throws if init() was not called
@@ -507,6 +520,7 @@ class PreferencesSyncService {
     this.initialReadPending = false;
     this.blockedPush = false;
     this.pendingAppearance = {};
+    this.pushRetries = 0;
     this.legacySource = NO_LEGACY_POLICY;
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -603,9 +617,10 @@ class PreferencesSyncService {
       !controller.signal.aborted &&
       this.isOperationCurrent(generation, guard);
 
+    const sent = this.pendingAppearance;
+    this.pendingAppearance = {};
     try {
       const settings = deps.getAppearance();
-      this.pendingAppearance = {};
       const layout = deps.getLayout();
       const sidebarProfiles = normalizeSidebarProfiles(
         layout.sidebarProfiles ?? migrateLegacySidebarState(layout)
@@ -680,10 +695,14 @@ class PreferencesSyncService {
         console.debug('[PrefsSync] Pushed preferences v' + data.version);
       } else {
         console.warn('[PrefsSync] Push failed:', res.status);
+        // The server refused this upload, so the same upload would fail again.
+        const refused = res.status >= 400 && res.status < 500;
+        if (!refused || res.status === 408 || res.status === 429) this.retryPush(sent);
       }
     } catch (err) {
       if (!isCurrent()) return;
       console.warn('[PrefsSync] Push error:', errorMessage(err));
+      this.retryPush(sent);
     } finally {
       guard?.signal.removeEventListener('abort', abortPush);
       this.activePushControllers.delete(controller);
@@ -698,18 +717,35 @@ class PreferencesSyncService {
     await this.pushPreferences();
   }
 
-  private schedulePush(deferred = false): void {
+  /** Keep the changes of a failed upload, and upload again later. */
+  private retryPush(sent: Partial<AppearanceSettings>): void {
+    // A value that changed during the upload is no longer this change.
+    const saved = this.requireDeps().getAppearance();
+    const unsent = Object.entries(sent).filter(
+      ([key, value]) =>
+        JSON.stringify(value) === JSON.stringify(saved[key as keyof AppearanceSettings])
+    );
+    this.pendingAppearance = { ...Object.fromEntries(unsent), ...this.pendingAppearance };
+    if (this.debounceTimer || this.pushRetries >= MAX_PUSH_RETRIES) return;
+    this.schedulePush(true, this.pushRetries + 1);
+  }
+
+  private schedulePush(deferred = false, retry = 0): void {
     if (this.isApplyingRemote && !deferred) return;
+    this.pushRetries = retry;
 
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
     const generation = this.watchGeneration;
-    const timer = setTimeout(() => {
-      if (this.debounceTimer !== timer) return;
-      this.debounceTimer = null;
-      void this.pushPreferences(undefined, generation);
-    }, DEBOUNCE_MS);
+    const timer = setTimeout(
+      () => {
+        if (this.debounceTimer !== timer) return;
+        this.debounceTimer = null;
+        void this.pushPreferences(undefined, generation);
+      },
+      DEBOUNCE_MS * 2 ** retry
+    );
     this.debounceTimer = timer;
   }
 

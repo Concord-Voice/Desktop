@@ -2227,6 +2227,29 @@ describe('VoiceService Extended', () => {
       captureSpy.mockRestore();
     });
 
+    it.each([
+      ['free', { width: 1920, height: 1080, fps: 30 }],
+      ['premium', { width: 3840, height: 2160, fps: 60 }],
+      [undefined, { width: 3840, height: 2160, fps: 60 }],
+    ])(
+      'before entitlements load, follows the tier %s from the join response',
+      async (tier, out) => {
+        useSubscriptionStore.getState().reset();
+        await joinVoiceChannel(undefined, tier ? { media_entitlements: { tier } } : undefined);
+        expect((voiceService as any).clampScreenToEntitlement(3840, 2160, 60)).toEqual(out);
+      }
+    );
+
+    it.each([-1, Number.NaN, 'abc'])('treats the saved frame rate %s as native', async (fps) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
+      const captureSpy = vi.spyOn(svc, 'captureScreen').mockRejectedValue(new Error('stop here'));
+      await svc.produceScreen('screen:1', { resolution: '720p', frameRate: fps }).catch(() => {});
+      expect(captureSpy.mock.calls[0].slice(1, 3)).toEqual([{ w: 1280, h: 720 }, 60]);
+      captureSpy.mockRestore();
+    });
+
     it("produceScreen resolves Native/'source' to the real display so a free 720p share keeps 60fps", async () => {
       // Codex review regression: 'source' must NOT be treated as the 4K fallback,
       // else a free user on a 720p display sharing Native is over-clamped to 720p30

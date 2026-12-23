@@ -970,6 +970,7 @@ class VoiceService {
    */
   private cameraSpatialCapForSession: 0 | 1 | 2 | null = null;
   private videoBitrateCapsForSession: VideoBitrateCaps | null = null;
+  private admittedTierForSession: unknown = null;
   private audioCapsForSession: SessionAudioCaps | null = null;
 
   // Local producers: source → Producer
@@ -1740,7 +1741,7 @@ class VoiceService {
       }
     }
 
-    const effectiveFps = vs.screenFrameRate === 0 ? 60 : vs.screenFrameRate;
+    const effectiveFps = vs.screenFrameRate > 0 ? vs.screenFrameRate : 60;
     // #2163: clamp the estimate inputs to the free stream entitlement so the
     // recommended bitrate matches the (clamped) capture. No-op for premium/native.
     const clamped = this.clampScreenToEntitlement(res.w, res.h, effectiveFps);
@@ -1761,11 +1762,16 @@ class VoiceService {
   ): { width: number; height: number; fps: number } {
     const voiceServerId = useVoiceStore.getState().activeServerId;
     const serverTier = serverTierById(useServerStore.getState().servers, voiceServerId);
+    const sub = useSubscriptionStore.getState();
+    // Until the store hydrates, the join response is the only word on the tier. A session
+    // admitted as free gets the degraded free floor, which is enforced; anything else keeps
+    // the #2172 fail-open.
+    const admittedFree = !sub.hydrated && !sub.degraded && this.admittedTierForSession === 'free';
     return clampScreenForSubscription(
       w,
       h,
       fps,
-      useSubscriptionStore.getState(),
+      admittedFree ? { ...sub, degraded: true } : sub,
       serverVideoFloorForTier(serverTier)
     );
   }
@@ -5018,6 +5024,8 @@ class VoiceService {
       roomJoined,
       joinData.media_entitlements
     );
+    this.admittedTierForSession =
+      (joinData.media_entitlements as { tier?: unknown } | null | undefined)?.tier ?? null;
     this.audioCapsForSession = resolveSessionAudioCaps(
       roomJoined,
       joinData.media_entitlements,
@@ -5297,6 +5305,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
   }
 
@@ -6508,7 +6517,7 @@ class VoiceService {
     const resolution = options?.resolution ?? screenSettings.screenResolution;
     const frameRate = options?.frameRate ?? screenSettings.screenFrameRate;
     const contentType = options?.contentType ?? screenSettings.screenContentType;
-    const screenFps = frameRate === 0 ? 60 : frameRate;
+    const screenFps = frameRate > 0 ? frameRate : 60;
     // #2163: resolve 'source'/native to the REAL display dims (not a 4K fallback),
     // then clamp res/fps to the free stream entitlement (tiered pixel-rate) so a
     // sub-1080p Native share keeps its correct fps tier. Premium/native + pre-hydrate
@@ -7425,7 +7434,7 @@ class VoiceService {
     const clamped = this.clampScreenToEntitlement(
       rawRes.w,
       rawRes.h,
-      frameRate === 0 ? 60 : frameRate
+      frameRate > 0 ? frameRate : 60
     );
     return {
       dims: { w: clamped.width, h: clamped.height },
@@ -12912,6 +12921,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
 
     // Stop local VAD and live subscriptions; cleanupMicState retired the graph.

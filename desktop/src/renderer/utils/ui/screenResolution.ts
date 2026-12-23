@@ -21,8 +21,12 @@ export function resolveScreenDims(
 ): { w: number; h: number } {
   if (res === 'source') return sourceDims;
   const custom = /^(\d+)x(\d+)$/.exec(res);
-  if (custom) return { w: Number(custom[1]), h: Number(custom[2]) };
-  return SCREEN_RES_DIMS[res] ?? sourceDims;
+  if (custom) {
+    const [w, h] = [Number(custom[1]), Number(custom[2])];
+    // A zero or overflowing area admits any frame rate in maxFpsForResolution.
+    return w * h > 0 && Number.isFinite(w * h) ? { w, h } : sourceDims;
+  }
+  return Object.hasOwn(SCREEN_RES_DIMS, res) ? SCREEN_RES_DIMS[res] : sourceDims;
 }
 
 /**
