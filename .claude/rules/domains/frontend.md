@@ -2243,7 +2243,8 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
 - Context isolation is ON — all IPC through preload bridge only
 - No `@electron/remote`, no `nodeIntegration: true`, no `eval()`
 - No `dangerouslySetInnerHTML` without sanitization
-- No `shell: true` in `child_process`
+- No `shell: true` in `child_process`, and no `exec()` or `execSync()` (Semgrep rule `concord-injection-shell`)
+- Use `child_process` only in the reviewed files that the Semgrep rule `concord-injection-child-process-module` lists. Add a file to that list in its own reviewed PR, before the code that needs it: PR checks read the rules from `main`, at the commit that `required-pr-build.yml` pins
 
 ## Styling
 
