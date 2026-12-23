@@ -507,8 +507,8 @@ class LinkPreviewPolicySyncService {
       // retry the stale candidate unconditionally.
       const { preferencesSyncService } = await import('./preferencesSync');
       if (!isCurrent()) return;
-      // Only refresh the migration input. Applying the full document here
-      // would replace appearance and layout edits awaiting this import.
+      // Only refresh the migration input. This step needs nothing else
+      // from the document, so it does not apply appearance or layout.
       const refreshed = await preferencesSyncService.fetchAndApply(options.guard, 0, true);
       if (!isCurrent()) return;
       await this.hydrate({

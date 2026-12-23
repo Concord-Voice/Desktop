@@ -2017,6 +2017,15 @@ describe('VoiceService Extended', () => {
       const bitrate = svc.calculateScreenBitrate('video/VP8');
       expect(bitrate).toBeGreaterThan(0);
     });
+
+    it.each(['0x0', 'constructor'])('treats the damaged resolution %s as Native', async (res) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useVideoSettingsStore.setState({ screenResolution: 'source' });
+      const native = svc.calculateScreenBitrate('video/VP8');
+      useVideoSettingsStore.setState({ screenResolution: res });
+      expect(svc.calculateScreenBitrate('video/VP8')).toBe(native);
+    });
   });
 
   // ===== #2163 screenshare res/fps entitlement clamp (produce boundary) =====
@@ -2224,6 +2233,29 @@ describe('VoiceService Extended', () => {
       );
       // Restore the spy on the singleton — vi.clearAllMocks() (beforeEach) clears
       // call history but not the mocked implementation, so it would otherwise leak.
+      captureSpy.mockRestore();
+    });
+
+    it.each([
+      ['free', { width: 1920, height: 1080, fps: 30 }],
+      ['premium', { width: 3840, height: 2160, fps: 60 }],
+      [undefined, { width: 3840, height: 2160, fps: 60 }],
+    ])(
+      'before entitlements load, follows the tier %s from the join response',
+      async (tier, out) => {
+        useSubscriptionStore.getState().reset();
+        await joinVoiceChannel(undefined, tier ? { media_entitlements: { tier } } : undefined);
+        expect((voiceService as any).clampScreenToEntitlement(3840, 2160, 60)).toEqual(out);
+      }
+    );
+
+    it.each([-1, Number.NaN, 'abc'])('treats the saved frame rate %s as native', async (fps) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
+      const captureSpy = vi.spyOn(svc, 'captureScreen').mockRejectedValue(new Error('stop here'));
+      await svc.produceScreen('screen:1', { resolution: '720p', frameRate: fps }).catch(() => {});
+      expect(captureSpy.mock.calls[0].slice(1, 3)).toEqual([{ w: 1280, h: 720 }, 60]);
       captureSpy.mockRestore();
     });
 
