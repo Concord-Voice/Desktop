@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import certifi
+from ruamel.yaml import YAML
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -96,6 +97,39 @@ class SemgrepDependencyCompatibilityTests(unittest.TestCase):
             self.scan(ROOT / ".semgrep/concord-electron.yml", ("**/scripts/**",)),
             ["targets/.hidden/window.ts", "targets/src/window.ts"],
         )
+
+    def test_every_form_of_a_shell_command_is_found(self):
+        module = "node:child_process"
+        commands = (
+            f"import * as cp from '{module}';\ncp.exec(a);\n",
+            f"import {{ spawn, exec as run }} from '{module}';\nrun(a);\n",
+            f"const cp = require('{module}');\ncp.exec(a);\n",
+            f"const {{ exec: run }} = require('{module}');\nrun(a);\n",
+            f"require('{module}').exec(a);\n",
+            f"const run = (await import('{module}')).exec;\n",
+            f"import {{ spawn }} from '{module}';\nspawn(a, [], {{ shell: true }});\n",
+        )
+        allowed = "/a/.exec(b);\nconst options = { shell: false };\n"
+        for index, code in enumerate((*commands, allowed)):
+            (self.root / f"targets/{index}.ts").write_text(code)
+        rules = {rule: self.scan_rule(rule) for rule in ("child-process-module", "shell")}
+        expected = {f"targets/{index}.ts" for index in range(len(commands))}
+        self.assertEqual(rules, {"child-process-module": expected, "shell": expected})
+
+    def scan_rule(self, name):
+        rules = YAML(typ="safe").load((ROOT / ".semgrep/concord-injection.yml").read_text())["rules"]
+        config = self.root / f"{name}.yml"
+        config.write_text(json.dumps({"rules": [r for r in rules if r["id"] == f"concord-injection-{name}"]}))
+        return set(self.scan(config))
+
+    def test_reviewed_child_process_files_still_use_it(self):
+        rules = YAML(typ="safe").load((ROOT / ".semgrep/concord-injection.yml").read_text())["rules"]
+        rule = next(r for r in rules if r["id"] == "concord-injection-child-process-module")
+        reviewed = [path for path in rule["paths"]["exclude"] if "*" not in path]
+        self.assertTrue(reviewed)
+        for path in reviewed:
+            with self.subTest(path=path):
+                self.assertIn("child_process", (ROOT / path).read_text())
 
     def test_runtime_ignore_boundary_with_baseline_scan(self):
         trusted = self.root / ".semgrepignore-trusted.test"
