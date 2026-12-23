@@ -163,13 +163,31 @@ jobs:
         id: custom
         if: inputs.run-custom
         run: |
+          set -euo pipefail
+          # Every code file that the PR adds or changes, except test fixtures,
+          # prototypes and the test files that the rules themselves exclude.
+          git diff --no-renames --name-only -z --diff-filter=d "$BASELINE_COMMIT" HEAD -- \
+            ':(icase)*.ts' ':(icase)*.tsx' ':(icase)*.mts' ':(icase)*.cts' ':(icase)*.js' \
+            ':(icase)*.jsx' ':(icase)*.mjs' ':(icase)*.cjs' '*.go' \
+            ':!.semgrep/tests/' ':!prototypes/' ':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*_test.go' \
+            > "$SEMGREP_REPORTS/changed-code"
+          # Semgrep does not know .mts, .cts or upper-case extensions, so it scans
+          # such a file only when the command names it.
+          targets=(.)
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.go) ;;
+              *) targets+=("./$file") ;;
+            esac
+          done < "$SEMGREP_REPORTS/changed-code"
           set +e
           # --max-target-bytes=0: scan every file, whatever its size (the default skips
           # files over 1 MB without an error).
-          semgrep scan --config=.semgrep/ --max-target-bytes=0 \
+          semgrep scan --config=.semgrep/ --max-target-bytes=0 --scan-unknown-extensions \
             --x-semgrepignore-filename="$SEMGREP_TRUSTED_IGNORE_NAME" \
             --baseline-commit="${BASELINE_COMMIT}" \
-            --json-output="$SEMGREP_REPORTS/semgrep-custom.json" --sarif-output="$SEMGREP_REPORTS/semgrep-custom.sarif"
+            --json-output="$SEMGREP_REPORTS/semgrep-custom.json" --sarif-output="$SEMGREP_REPORTS/semgrep-custom.sarif" \
+            "${targets[@]}"
           SCAN_EXIT=$?
           set -e
           # Exit code 0 = no findings, 1 = findings found, other = scan error
@@ -183,6 +201,10 @@ jobs:
           data = json.load(open(f'{reports}/semgrep-custom.json'))
           if data.get('errors'):
               raise SystemExit(f"Semgrep custom scan reported {len(data['errors'])} scanner error(s)")
+          changed = {os.fsdecode(p) for p in open(f'{reports}/changed-code', 'rb').read().split(b'\0') if p}
+          missed = sorted(changed - set(data['paths']['scanned']))
+          if missed:
+              raise SystemExit(f'Semgrep did not scan {len(missed)} changed code file(s): {missed[:20]}')
           results = data.get('results', [])
           if not isinstance(results, list):
               raise SystemExit('Semgrep custom report has an invalid results field')
