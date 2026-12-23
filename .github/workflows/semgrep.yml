@@ -84,19 +84,6 @@ jobs:
           # full-scan, voiding the speedup.
           fetch-depth: 0
 
-      - name: Cache semgrep registry rules
-        if: inputs.run-custom || inputs.run-community || inputs.run-canary
-        # Caches the community-ruleset download (p/security-audit +
-        # p/owasp-top-ten) under ~/.semgrep/. Custom rules live in-repo
-        # at .semgrep/ and aren't cached, but their hash invalidates
-        # the key when rule files change — useful as a versioning signal.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.semgrep
-          key: semgrep-${{ runner.os }}-${{ env.SEMGREP_VERSION }}-${{ hashFiles('.semgrep/**') }}
-          restore-keys: |
-            semgrep-${{ runner.os }}-${{ env.SEMGREP_VERSION }}-
-
       - name: Install Semgrep
         if: inputs.run-custom || inputs.run-community || inputs.run-canary
         env:

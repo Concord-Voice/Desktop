@@ -168,6 +168,14 @@ class SemgrepReportPathTests(unittest.TestCase):
         canary = step("semgrep.yml", "semgrep", "Canary — mutable-action-ref detector is still live")["run"]
         self.assertIn('--json-output="$SEMGREP_REPORTS/semgrep-canary.json"', canary)
         self.assertNotRegex(canary, r"open\('semgrep-")
+        comment = next(s["with"]["script"] for s in steps("semgrep.yml", "semgrep")[0]
+                       if "readFileSync" in s.get("with", {}).get("script", ""))
+        self.assertNotRegex(comment, r"""read\w*\(['"]semgrep-""")
+
+    def test_scans_start_from_a_clean_tool_state(self):
+        # ~/.semgrep holds only a log and settings, so restoring it saves nothing.
+        self.assertFalse([s for s in steps("semgrep.yml", "semgrep")[0]
+                          if s.get("uses", "").startswith("actions/cache")])
 
 
 class SemgrepCompatibilityWorkflowTests(unittest.TestCase):
