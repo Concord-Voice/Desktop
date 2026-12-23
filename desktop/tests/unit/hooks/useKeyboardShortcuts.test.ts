@@ -29,13 +29,10 @@ const mockCloseOverlay = vi.fn();
 const mockCloseChannelSwitcher = vi.fn();
 const mockToggleOverlay = vi.fn();
 const mockSetActiveChannel = vi.fn();
-const mockSetMuted = vi.fn();
-const mockSetDeafened = vi.fn();
 
 let mockShortcutStoreState: Record<string, unknown> = {};
 let mockChannelStoreState: Record<string, unknown> = {};
 let mockUnreadStoreState: Record<string, unknown> = {};
-let mockVoiceStoreState: Record<string, unknown> = {};
 
 vi.mock('../../../src/renderer/stores/ui/keyboardShortcutStore', () => ({
   useKeyboardShortcutStore: {
@@ -52,12 +49,6 @@ vi.mock('../../../src/renderer/stores/chat/channelStore', () => ({
 vi.mock('../../../src/renderer/stores/chat/unreadStore', () => ({
   useUnreadStore: {
     getState: () => mockUnreadStoreState,
-  },
-}));
-
-vi.mock('../../../src/renderer/stores/voice/voiceStore', () => ({
-  useVoiceStore: {
-    getState: () => mockVoiceStoreState,
   },
 }));
 
@@ -107,14 +98,6 @@ describe('useKeyboardShortcuts', () => {
         ['ch-1', 3],
         ['ch-3', 1],
       ]),
-    };
-
-    mockVoiceStoreState = {
-      activeChannelId: 'voice-1',
-      isMuted: false,
-      isDeafened: false,
-      setMuted: mockSetMuted,
-      setDeafened: mockSetDeafened,
     };
   });
 
@@ -279,33 +262,6 @@ describe('useKeyboardShortcuts', () => {
     expect(useSettingsOverlayStore.getState().open).toBe('app');
   });
 
-  // ── Handler: toggle-mute ───────────────────────────────────────────
-
-  it('toggle-mute calls setMuted when in voice channel', () => {
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-mute')();
-    expect(mockSetMuted).toHaveBeenCalledWith(true); // isMuted=false → true
-  });
-
-  it('toggle-mute does nothing when not in voice', () => {
-    mockVoiceStoreState.activeChannelId = null;
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-mute')();
-    expect(mockSetMuted).not.toHaveBeenCalled();
-  });
-
-  // ── Handler: toggle-deafen ─────────────────────────────────────────
-
-  it('toggle-deafen calls setDeafened when in voice channel', () => {
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-deafen')();
-    expect(mockSetDeafened).toHaveBeenCalledWith(true); // isDeafened=false → true
-  });
-
-  it('toggle-deafen does nothing when not in voice', () => {
-    mockVoiceStoreState.activeChannelId = null;
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-deafen')();
-    expect(mockSetDeafened).not.toHaveBeenCalled();
-  });
+  // toggle-mute and toggle-deafen are covered against the real voice service in
+  // voiceShortcutsReachAudio.test.ts.
 });

@@ -168,7 +168,7 @@ The handoff owns the detail: files and props (§2), layout and tokens (§3), con
 9. No new store. Remove the four pop-out fields from `voiceStore`.
 10. UI text never says "PiP".
 
-**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own `keydown` listener handles `toggle-mute` and `toggle-deafen` only, through `keyboardShortcutService.matchesCombo`. It calls the same guarded `voiceService` handlers as the buttons. Do not forward to the registered shortcut handlers (`R/hooks/ui/useKeyboardShortcuts.ts:114-122`): they set store flags only (section 10).
+**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own `keydown` listener handles `toggle-mute` and `toggle-deafen` only, through `keyboardShortcutService.matchesCombo`. It calls the same guarded `voiceService` handlers as the buttons. Do not forward to the registered shortcut handlers (`R/hooks/ui/useKeyboardShortcuts.ts`): `MainView` registers them, and a pop-out also runs while `MainView` is not mounted (section 10).
 
 ### 3.7 Lifecycle and teardown
 
@@ -420,7 +420,7 @@ Leave history alone: ADR-0043, dated specs and plans, and old changelog entries.
 ## 10. Out of scope and deferred
 
 - **Chat media player picture-in-picture** is a different feature and is not touched: `Chat/AttachmentDisplay.tsx`, `MediaControlsBar.tsx`, `ThemedMediaPlayer.tsx`, `useMediaPlayer.ts`.
-- **Mute and deafen shortcuts in the main window.** Their handlers (`useKeyboardShortcuts.ts:114-122`) are not changed here. A separate task reviews them.
+- **Mute and deafen shortcuts in the main window.** Their handlers (`useKeyboardShortcuts.ts`) are not changed here. Pull request 518 fixed them separately: they now make the same `voiceService` calls as the buttons.
 - Starting a screen share from the pop-out. The picker opens in the main window, which may be hidden.
 - Bounds that survive an app restart.
 - Matching layer demand to the pop-out's own display density.

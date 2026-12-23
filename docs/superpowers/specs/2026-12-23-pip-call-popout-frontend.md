@@ -276,7 +276,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 **Mute and deafen shortcuts** work in both window kinds.
 - `PopoutFrame` adds one `keydown` listener to the child document. It ignores `event.repeat`.
 - If `keyboardShortcutService.isEnabled()` and `matchesCombo(event, combo)` is true for `toggle-mute` or `toggle-deafen` in `useKeyboardShortcutStore`, it calls `preventDefault()` and runs the same guarded handler as the button. Rebound keys therefore work.
-- **Do not forward the event to the registered app handlers.** `hooks/ui/useKeyboardShortcuts.ts:114-122` only sets store flags. See section 10.
+- **Do not forward the event to the registered app handlers.** `MainView` registers them (`hooks/ui/useKeyboardShortcuts.ts`), and a pop-out also runs while `MainView` is not mounted. See section 10.
 - No other app shortcut runs in the pop-out.
 - The stream pop-out has no mic button, so its header shows a static `MicOff` and/or `HeadphoneOff` glyph while you are muted or deafened, with the accessible text "You're muted" and "You're deafened". This fills a gap in both specs: otherwise the shortcut would have no visible result.
 
@@ -397,4 +397,4 @@ Use two or three clients unless a check says otherwise.
 3. **Focusing an existing window.** Does `child.focus()` from the opener raise the window on Windows, macOS and Linux? The probe shows that a second `window.open` returns the existing child, but not that it comes to the front. "Show Pop-Out" depends on this.
 4. **Window id.** Please confirm `screen-<userId>` in place of `screen-<producerId>`.
 
-**Outside this work.** The main-window handlers for the mute and deafen shortcuts (`hooks/ui/useKeyboardShortcuts.ts:114-122`) are not changed here. A separate task reviews them. The pop-out does not call them; it calls the guarded `voiceService` handlers (section 6).
+**Outside this work.** The main-window handlers for the mute and deafen shortcuts (`hooks/ui/useKeyboardShortcuts.ts`) are not changed here. Pull request 518 fixed them separately. The pop-out does not call them; it calls the guarded `voiceService` handlers (section 6).

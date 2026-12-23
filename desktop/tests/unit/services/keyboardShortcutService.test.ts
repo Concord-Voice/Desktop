@@ -30,7 +30,7 @@ function makeShortcut(overrides: Partial<ShortcutDefinition> = {}): ShortcutDefi
 /** Helper to create a KeyboardEvent with specified properties */
 function createKeyEvent(
   key: string,
-  modifiers: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean } = {},
+  modifiers: Pick<KeyboardEventInit, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'repeat'> = {},
   target?: HTMLElement
 ): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
@@ -39,6 +39,7 @@ function createKeyEvent(
     metaKey: modifiers.metaKey ?? false,
     shiftKey: modifiers.shiftKey ?? false,
     altKey: modifiers.altKey ?? false,
+    repeat: modifiers.repeat ?? false,
     bubbles: true,
     cancelable: true,
   });
@@ -325,6 +326,24 @@ describe('KeyboardShortcutService', () => {
       expect(handler).toHaveBeenCalledOnce();
       expect(event.defaultPrevented).toBe(true);
     });
+  });
+
+  // A held mute or deafen key must not switch the call audio on and off.
+  it.each([
+    ['toggle-mute', 1],
+    ['toggle-deafen', 1],
+    ['nav-channel-down', 2],
+  ])('runs %s %i time(s) for a press and one key repeat', (id, runs) => {
+    const handler = vi.fn();
+    mockGetState.mockReturnValue({ shortcuts: [makeShortcut({ id })] });
+    keyboardShortcutService.init();
+    keyboardShortcutService.registerHandler(id, handler);
+
+    document.dispatchEvent(createKeyEvent('k', { ctrlKey: true }));
+    const repeat = createKeyEvent('k', { ctrlKey: true, repeat: true });
+    document.dispatchEvent(repeat);
+    expect(handler).toHaveBeenCalledTimes(runs);
+    expect(repeat.defaultPrevented).toBe(true);
   });
 
   // A global overlay's dialog can be closed but still mounted: between a

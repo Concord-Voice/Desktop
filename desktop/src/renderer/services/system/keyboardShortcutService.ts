@@ -13,6 +13,9 @@ export const GLOBAL_OVERLAY_ATTRIBUTE = 'data-global-overlay';
  */
 const RUNS_BEHIND_OVERLAY: ReadonlySet<string> = new Set(['toggle-mute', 'toggle-deafen']);
 
+/** Shortcuts that act once per key press: a held key must not switch the mic on and off. */
+const IGNORES_KEY_REPEAT: ReadonlySet<string> = new Set(['toggle-mute', 'toggle-deafen']);
+
 class KeyboardShortcutService {
   private readonly handlers = new Map<string, () => void>();
   private enabled = true;
@@ -86,12 +89,13 @@ class KeyboardShortcutService {
       if (overlayOwnsKeys && !RUNS_BEHIND_OVERLAY.has(shortcut.id)) continue;
 
       const handler = this.handlers.get(shortcut.id);
-      if (handler) {
-        event.preventDefault();
-        event.stopPropagation();
-        handler();
-        return;
-      }
+      if (!handler) continue;
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat && IGNORES_KEY_REPEAT.has(shortcut.id)) return;
+      handler();
+      return;
     }
   }
 
