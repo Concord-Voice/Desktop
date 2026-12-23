@@ -312,6 +312,33 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
       );
     });
 
+    it.each([
+      ['joinInFlight', true, false],
+      ['resumeInFlight', true, false],
+      ['legacyRebuildIntent', Symbol('rebuild'), null],
+    ])(
+      'a mute pressed before the mic exists keeps the new mic paused (%s)',
+      async (flag, connecting, idle) => {
+        svc[flag] = connecting;
+        try {
+          useVoiceStore.setState({ activeChannelId: 'voice-1' });
+          await svc.toggleMute();
+          // An unmute waits for the mic: a server mute may not be known yet.
+          await svc.toggleMute();
+          expect(useVoiceStore.getState().isMuted, 'the mute must be recorded').toBe(true);
+
+          const mic = producerStub('mic-1', false);
+          svc.micGraph = liveGraph();
+          svc.adoptMicProducer(mic, {} as MediaStream);
+          expect(mic.pause, 'the adopted mic must be paused').toHaveBeenCalled();
+          expect(mic.resume).not.toHaveBeenCalled();
+        } finally {
+          svc[flag] = idle;
+          svc.stopPacketLossMonitor?.();
+        }
+      }
+    );
+
     it('deafen then undeafen before the mute settles does not force-mute', async () => {
       svc.toggleDeafen();
       svc.toggleDeafen();

@@ -1190,7 +1190,9 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   agree; a server-deafened user's unmute is refused. A deafen pauses the mic through
   `enforceDeafenedMicOff` even when `toggleMute` could not act or failed, and a server-deafen
   pauses it even without a server-mute. A client-paused producer sends silence (mediasoup-client
-  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. CONTROL/blocked rows
+  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. A mute pressed before
+  the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
+  `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. CONTROL/blocked rows
   are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,

@@ -7097,6 +7097,18 @@ class VoiceService {
 
   /** Mute toggle while no mic producer is mapped (codec replacement pending or failed). */
   private toggleMuteWithoutProducer(store: ReturnType<typeof useVoiceStore.getState>): void {
+    // While the call connects or rebuilds, keep a mute: mic adoption reads isMuted, so
+    // dropping it would start the mic after the user muted. An unmute waits for the mic,
+    // because a server mute may not be known yet.
+    const micPending =
+      this.joinInFlight || this.resumeInFlight || this.legacyRebuildIntent !== null;
+    if (micPending && store.activeChannelId && !store.isMuted) {
+      store.setMuted(true);
+      this.applyOptimisticMute(store, true);
+      notificationSoundService.play('mute');
+      return;
+    }
+
     const transport = this.sendTransport;
     if (
       !this.micReproduceArmed ||

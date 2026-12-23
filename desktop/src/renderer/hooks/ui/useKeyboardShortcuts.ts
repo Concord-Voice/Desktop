@@ -21,6 +21,21 @@ function channelHasVisibleUnread(channel: Channel, unreadCounts: Map<string, num
 }
 
 /**
+ * Mute or deafen with the same call as the toolbar button. The store setters change
+ * only the UI flags, while voiceService also pauses the call audio and keeps
+ * moderator and media-policy locks.
+ */
+async function toggleInCall(action: 'toggleMute' | 'toggleDeafen'): Promise<void> {
+  try {
+    const { voiceService } = await import('../../services/voice/voiceService');
+    // Checked after the import, so a call that ended meanwhile is not changed.
+    if (useVoiceStore.getState().activeChannelId) await voiceService[action]();
+  } catch {
+    console.error(`[shortcuts] ${action} failed`);
+  }
+}
+
+/**
  * Registers all global keyboard shortcut handlers.
  * Should be called once at the app's top level (MainView).
  */
@@ -111,15 +126,8 @@ export function useKeyboardShortcuts(): void {
     });
 
     // Voice
-    service.registerHandler('toggle-mute', () => {
-      const vs = useVoiceStore.getState();
-      if (vs.activeChannelId) vs.setMuted(!vs.isMuted);
-    });
-
-    service.registerHandler('toggle-deafen', () => {
-      const vs = useVoiceStore.getState();
-      if (vs.activeChannelId) vs.setDeafened(!vs.isDeafened);
-    });
+    service.registerHandler('toggle-mute', () => void toggleInCall('toggleMute'));
+    service.registerHandler('toggle-deafen', () => void toggleInCall('toggleDeafen'));
 
     return () => {
       service.destroy();
