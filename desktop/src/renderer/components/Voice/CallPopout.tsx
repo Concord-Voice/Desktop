@@ -41,13 +41,20 @@ import {
 } from './voiceControlActions';
 import './CallPopout.css';
 
+/** As long as the voice bar shows the same error. */
+const SLOT_ERROR_MS = 5_000;
+
 type VoiceSnapshot = ReturnType<typeof useVoiceStore.getState>;
+
+/** A refused Return to call. */
+const RETURN_REFUSED = "Couldn't switch to the call. Open Concord Voice and select it there.";
 
 /** The one status line. The first row that applies wins; '' means there is nothing to say. */
 function statusText(s: VoiceSnapshot): string {
+  // First: this one goes after 5 s, and the lines below can last much longer.
+  if (s.videoSlotError) return s.videoSlotError;
   if (s.connectionState === 'reconnecting') return 'Reconnecting…';
   if (s.mediaPolicyPaused.mic !== undefined) return MIC_PAUSED_TITLE;
-  if (s.videoSlotError) return s.videoSlotError;
   if (s.mediaPolicyPaused.camera !== undefined) {
     return 'Your camera was paused. Turn it off and on to try again.';
   }
@@ -75,14 +82,23 @@ async function stopSharing(): Promise<void> {
 
 /** Show the call in the main window, then close the pop-out. */
 async function returnToCall(id: string): Promise<void> {
-  const { isDMCall, dmConversationId, activeChannelId, activeServerId, setVideoSlotError } =
-    useVoiceStore.getState();
+  const {
+    isDMCall,
+    dmConversationId,
+    activeChannelId,
+    activeServerId,
+    videoSlotError,
+    setVideoSlotError,
+  } = useVoiceStore.getState();
   const { setPendingNavigation } = useNotificationNavigationStore.getState();
   if (isDMCall && dmConversationId) {
     setPendingNavigation({ type: 'dm', targetId: dmConversationId });
   } else if (activeChannelId && activeServerId) {
     setPendingNavigation({ type: 'channel', targetId: activeChannelId, serverId: activeServerId });
   }
+  // An earlier refusal is cleared first, so that a second one is a change: it is announced
+  // and timed again. Any other error stays for the main window to show.
+  if (videoSlotError === RETURN_REFUSED) setVideoSlotError(null);
   let shown = false;
   try {
     shown = (await globalThis.electron?.pip?.returnToCall(id)) === true;
@@ -90,7 +106,7 @@ async function returnToCall(id: string): Promise<void> {
     /* reported below */
   }
   if (shown) popoutWindows.close(id);
-  else setVideoSlotError("Couldn't switch to the call. Open Concord Voice and select it there.");
+  else setVideoSlotError(RETURN_REFUSED);
 }
 
 const CallControls: React.FC = () => {
@@ -241,14 +257,14 @@ const CallStage: React.FC<CallStageProps> = ({ layout, people, share }) => {
       )}
     </ul>
   );
-  if (!share) return cards;
 
-  const sharer = people.find((person) => person.userId === share.userId);
-  const sharerName = share.displayName || share.username;
-  const speaker = people.find((person) => person.userId === activeSpeakerId);
-  const speakerName = speaker?.displayName || speaker?.username;
-  return (
-    <div className="call-popout__with-share">
+  let screen: React.ReactNode = null;
+  if (share) {
+    const sharer = people.find((person) => person.userId === share.userId);
+    const sharerName = share.displayName || share.username;
+    const speaker = people.find((person) => person.userId === activeSpeakerId);
+    const speakerName = speaker?.displayName || speaker?.username;
+    screen = (
       <div className="call-popout__share">
         <PopoutScreen
           sharerUserId={share.userId}
@@ -269,7 +285,13 @@ const CallStage: React.FC<CallStageProps> = ({ layout, people, share }) => {
           )}
         </div>
       </div>
-      {tier !== 'mini' && cards}
+    );
+  }
+  // The same tree with and without a share, so a card keeps its <video> when one starts or ends.
+  return (
+    <div className="call-popout__stage">
+      {screen}
+      {(!share || tier !== 'mini') && cards}
     </div>
   );
 };
@@ -283,13 +305,25 @@ export const CallPopout: React.FC<{ id: string }> = ({ id }) => {
   const reconnecting = useVoiceStore((s) => s.connectionState === 'reconnecting');
   const name = useVoiceStore(callName);
   const status = useVoiceStore(statusText);
+  const slotError = useVoiceStore((s) => s.videoSlotError);
   const localUserId = useUserStore((s) => s.user?.id);
+  const statusRef = useRef<HTMLOutputElement>(null);
+
+  // The voice bar clears the error too, but it is not mounted all the time.
+  useEffect(() => {
+    const view = statusRef.current?.ownerDocument.defaultView;
+    if (!slotError || !view) return undefined;
+    const timer = view.setTimeout(
+      () => useVoiceStore.getState().setVideoSlotError(null),
+      SLOT_ERROR_MS
+    );
+    return () => view.clearTimeout(timer);
+  }, [slotError]);
 
   // While reconnecting the streams are dead, so everyone shows an avatar.
   const people = orderPeople(participants, localUserId).map((person) =>
     reconnecting ? { ...person, videoStream: undefined } : person
   );
-  const canReturn = typeof globalThis.electron?.pip?.returnToCall === 'function';
 
   return (
     <PopoutFrame
@@ -297,10 +331,10 @@ export const CallPopout: React.FC<{ id: string }> = ({ id }) => {
       kind="call"
       title={name}
       rootLabel={`Call pop-out, ${name}`}
-      onReturn={canReturn ? () => returnToCall(id) : undefined}
+      onReturn={() => returnToCall(id)}
       footer={
         <footer className="call-popout__footer">
-          <output className="call-popout__status" title={status || undefined}>
+          <output ref={statusRef} className="call-popout__status" title={status || undefined}>
             {status}
           </output>
           <CallControls />

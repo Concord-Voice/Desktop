@@ -22,8 +22,16 @@ const BANNED_TEXT: ReadonlyArray<readonly [string, RegExp]> = [
   ['createMediaStreamSource', /createMediaStreamSource/],
   ['createMediaElementSource', /createMediaElementSource/],
   ['requestAnimationFrame', /requestAnimationFrame/],
-  ['instanceof HTMLElement', /instanceof\s+HTMLElement\b/],
 ];
+
+/** DOM classes. Each window has its own, so a child's node is not an instance of ours. */
+const DOM_CLASS =
+  /^(?:(?:HTML|SVG)\w*|\w*Element|\w*Event|Node|EventTarget|Document|DocumentFragment|ShadowRoot|Window|Text|Comment|CharacterData|Attr)$/;
+
+/** The one test that is right: it reads an element of the opener's own `<head>`. */
+const OPENER_INSTANCEOF: Readonly<Record<string, string>> = {
+  'services/voice/popoutWindows.ts': 'source instanceof HTMLLinkElement',
+};
 
 const parse = (source: string): ts.SourceFile =>
   ts.createSourceFile('source.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -49,13 +57,34 @@ function elements(source: string, tag: 'audio' | 'video'): JsxTag[] {
   return found;
 }
 
-function bannedUses(source: string): string[] {
+/** Every `x instanceof <DOM class>`, also as `window.X` or `globalThis.X`. */
+function domInstanceofs(source: string): ts.BinaryExpression[] {
+  const found: ts.BinaryExpression[] = [];
+  walk(parse(source), (node) => {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+      DOM_CLASS.test(node.right.getText().replace(/^(?:window|globalThis)\./, ''))
+    ) {
+      found.push(node);
+    }
+  });
+  return found;
+}
+
+/** `allowed` excuses one occurrence of that exact expression; a second one is reported. */
+function bannedUses(source: string, allowed?: string): string[] {
+  const instanceofs = domInstanceofs(source);
+  const excused = instanceofs.findIndex((node) => node.getText() === allowed);
   const audio =
     elements(source, 'audio').length > 0 ||
     /createElement\(\s*['"`]audio['"`]|new Audio\(/.test(source);
   return [
     ...(audio ? ['<audio element'] : []),
     ...BANNED_TEXT.filter(([, pattern]) => pattern.test(source)).map(([name]) => name),
+    ...instanceofs
+      .filter((_node, index) => index !== excused)
+      .map((node) => `instanceof ${node.right.getText()}`),
   ];
 }
 
@@ -112,8 +141,15 @@ describe('call pop-out sources are display only', () => {
     const source = read(file);
 
     expect(source).toContain('export');
-    expect(bannedUses(source)).toEqual([]);
+    expect(bannedUses(source, OPENER_INSTANCEOF[file])).toEqual([]);
   });
+
+  it.each(Object.entries(OPENER_INSTANCEOF))(
+    '%s still holds the instanceof it is excused for',
+    (file, expression) => {
+      expect(domInstanceofs(read(file)).map((node) => node.getText())).toContain(expression);
+    }
+  );
 
   it.each(FILES)('%s mutes every video element', (file) => {
     expect(unmutedVideos(read(file))).toEqual([]);
@@ -141,8 +177,30 @@ describe('the checkers report a bad sample', () => {
     ['createMediaElementSource', 'context.createMediaElementSource(element);'],
     ['requestAnimationFrame', 'requestAnimationFrame(measure);'],
     ['instanceof HTMLElement', 'if (node instanceof HTMLElement) node.focus();'],
+    ['instanceof HTMLVideoElement', 'if (node instanceof HTMLVideoElement) node.play();'],
+    ['instanceof Element', 'const ok = target instanceof Element;'],
+    ['instanceof SVGElement', 'const ok = target instanceof SVGElement;'],
+    ['instanceof Node', 'const ok = target instanceof Node;'],
+    ['instanceof KeyboardEvent', 'const ok = event instanceof KeyboardEvent;'],
+    ['instanceof Document', 'const ok = node instanceof Document;'],
+    ['instanceof window.HTMLElement', 'const ok = node instanceof window.HTMLElement;'],
   ])('reports %s', (name, sample) => {
     expect(bannedUses(sample)).toEqual([name]);
+  });
+
+  it('accepts instanceof against a class that is not from the DOM', () => {
+    expect(bannedUses('const m = err instanceof Error ? err.message : String(err);')).toEqual([]);
+  });
+
+  it('excuses one occurrence of the allowed expression and no other', () => {
+    const allowed = 'source instanceof HTMLLinkElement';
+    const sample = `const a = ${allowed}; const b = ${allowed}; const c = node instanceof Element;`;
+
+    expect(bannedUses(`const a = ${allowed};`, allowed)).toEqual([]);
+    expect(bannedUses(sample, allowed)).toEqual([
+      'instanceof HTMLLinkElement',
+      'instanceof Element',
+    ]);
   });
 
   it('does not take a component named audio for an <audio> element', () => {

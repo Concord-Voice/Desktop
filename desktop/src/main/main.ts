@@ -3885,7 +3885,7 @@ registerIpc(
 
 registerIpc(
   'pip:return',
-  'connection-bound',
+  'app-global-mutate',
   (sender, _event, payload: unknown) => returnToCall(sender.record, payload),
   { refusal: () => false }
 );

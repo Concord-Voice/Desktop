@@ -478,8 +478,8 @@ involved, so a background view could do it. Fix:
 **Residual (RT3):** a failed load in a saas PiP no longer triggers self-heal of the main saas
 view; the PiP's own document is not recovered by it either way.
 **The PiP parts of RT3 are superseded by [ADR-0053](0053-call-popout-child-window.md)
-(2026-12-23).** A pop-out stays at `about:blank` and loads nothing that can fail, so the residual no
-longer applies. The three fixes above stand.
+(2026-12-23).** A pop-out keeps its initial empty document and loads nothing that can fail, so the
+residual no longer applies. The three fixes above stand.
 
 **RT4 — One PiP id namespace for all connections: a squat and an existence oracle (LOW/MED,
 Phase-4 red-team).** `pipWindows` in `main.ts` was one process-wide `Map` keyed by the id the
@@ -503,8 +503,8 @@ the view could tell when CVNet's controls were popped out. Fix, in `main.ts`:
 **The mechanism of RT4 is superseded by [ADR-0053](0053-call-popout-child-window.md)
 (2026-12-23); its rule stands.** `pipWindows`, `pip:open`, `pip:close` and `pip:session` are removed.
 Pop-outs are recorded under `<connectionId>:<id>` in `callPopoutWindows.ts`, and
-`pip:setAlwaysOnTop` and `pip:return` build the key from the sender's own connection. `isPipId` still
-bounds the id.
+`pip:setAlwaysOnTop` and `pip:return` build the key from the sender's own connection. `pip:return` is
+`app-global-mutate`, so a background connection is refused. `isPipId` still bounds the id.
 
 **RT5 — One PiP open budget for all connections (LOW, Phase-4 red-team).** The 12-window cap
 and the 8-per-3 s token bucket were shared, so one connection's opens could leave another with
@@ -689,8 +689,10 @@ authenticated, a stale push after reload, the PiP session, and an outage on A th
 generation. Four are `test.fixme` (§ Known gaps, item 2). The spec was written and run on
 macOS arm64 only. Full CVNet + A + B against real control planes is #93's harness.
 **The PiP session test is superseded by [ADR-0053](0053-call-popout-child-window.md)
-(2026-12-23).** Its replacement opens a call pop-out and checks that it shares the opener's session
-and process, and that the call survives closing it.
+(2026-12-23).** Its replacement checks that a call pop-out is on the opener's session and that a
+background connection is refused, on the dev origin. The probe covers the shared process (P1). That
+the call survives closing the pop-out is a hand check (item 18 in section 8 of the frontend
+handoff).
 
 Not automated: the visual check of the `BaseWindow` composition in every shipped theme, and
 the per-platform chrome rows in § Footprint.

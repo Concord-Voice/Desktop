@@ -92,10 +92,11 @@ describe('IPC channel classification audit', () => {
     ]);
   });
 
-  it('classifies the call pop-out channels connection-bound (contract v43)', () => {
-    // A call goes on in the background, so its connection must still reach its pop-out.
+  it('classifies the call pop-out channels by what each one can do (contract v43)', () => {
+    // A call goes on in the background, so its connection must still pin its pop-out.
     expect(CHANNEL_CLASSES['pip:setAlwaysOnTop']).toBe('connection-bound');
-    expect(CHANNEL_CLASSES['pip:return']).toBe('connection-bound');
+    // Return to call takes the shell window, so only the connection in front may ask.
+    expect(CHANNEL_CLASSES['pip:return']).toBe('app-global-mutate');
   });
 
   it.each(['pip:open', 'pip:close', 'pip:session'])('no longer classifies %s', (channel) => {

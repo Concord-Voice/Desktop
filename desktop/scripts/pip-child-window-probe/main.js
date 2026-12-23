@@ -15,7 +15,8 @@
 //      what a pop-out is for.
 //   4. The opener's frame zoom does not reach the child.
 //   5. The child inherits the opener's origin and CSP, so the opener's own
-//      stylesheets (a <link> to its origin, an inline <style>) apply there.
+//      stylesheets (a <link> to its origin, an inline <style>) apply there and an
+//      inline <script> does not run.
 //   6. Observers built from the CHILD's own constructors see the child's layout,
 //      and opener script still updates the child's DOM while the opener is hidden.
 //   7. A `will-navigate` veto on the child keeps it on about:blank whoever starts
@@ -42,13 +43,15 @@
 //      the page's `features` string fills the rest. A hostile `features` string
 //      changes neither the bounds nor the child's sandbox, and a guest main refuses
 //      inside `createWindow` is never shown.
-//  14. Input the user really makes on the child reaches main as `input-event`.
-//      A click or key event that script makes does not, so main can tell them apart.
-//  15. Audio the opener plays keeps playing while a child opens and closes and while
+//  14. Audio the opener plays keeps playing while a child opens and closes and while
 //      the opener's window is hidden.
-//  16. The child also keeps playing while the opener's view is hidden
+//  15. The child also keeps playing while the opener's view is hidden
 //      (`setVisible(false)`, the background-connection state) and while the shell
 //      window is minimized.
+//  16. On macOS a window built with `maximizable: false` can still be maximized.
+//      `setMaximizable(false)` after creation takes effect and survives a change of
+//      always-on-top, so the product makes that call. Judged on macOS only: Linux
+//      always reports a window as maximizable.
 //
 // Rows marked `info` are reported, not judged: they record facts the design
 // reads but does not rest on (which webContents a bridge call from the child
@@ -476,7 +479,7 @@ async function main() {
     { ...first.received, enteredTransform: first.entered }
   );
 
-  // 15. Opening the child did not stop the opener's audio.
+  // 14. Opening the child did not stop the opener's audio.
   const audioAtOpen = await js(AUDIO);
   await sleep(1000);
   const audioAfterOpen = await js(AUDIO);
@@ -484,53 +487,6 @@ async function main() {
     "the opener's audio keeps playing after a child opens",
     audioAfterOpen.paused === false && audioAfterOpen.time - audioAtOpen.time > 0.5,
     { advancedBy: audioAfterOpen.time - audioAtOpen.time, ...audioAfterOpen }
-  );
-
-  // 14. Main can tell input the user makes from events script makes. Main injects the
-  //     first kind with sendInputEvent, which enters where OS input does.
-  const COUNTED = new Set([
-    'mouseUp',
-    'keyDown',
-    'rawKeyDown',
-    'keyUp',
-    'touchEnd',
-    'gestureTap',
-    'pointerUp',
-  ]);
-  const inputSeen = [];
-  child.on('input-event', (_event, input) => inputSeen.push(input.type));
-  await js(`(async () => {
-    const d = window.__probe.child.document;
-    window.__probe.trusted = [];
-    for (const type of ['mouseup', 'keydown']) {
-      d.addEventListener(type, (e) => window.__probe.trusted.push(type + ':' + e.isTrusted));
-    }
-    d.body.click();
-    d.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    d.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-    d.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    window.__probe.child.focus();
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    return true;
-  })()`);
-  const scripted = inputSeen.filter((type) => COUNTED.has(type));
-  check(
-    'click and key events that script makes on the child do not reach main as input-event',
-    scripted.length === 0,
-    { seen: scripted }
-  );
-  inputSeen.length = 0;
-  child.sendInputEvent({ type: 'mouseDown', x: 20, y: 20, button: 'left', clickCount: 1 });
-  child.sendInputEvent({ type: 'mouseUp', x: 20, y: 20, button: 'left', clickCount: 1 });
-  child.sendInputEvent({ type: 'keyDown', keyCode: 'A' });
-  child.sendInputEvent({ type: 'keyUp', keyCode: 'A' });
-  await sleep(400);
-  const delivered = [...new Set(inputSeen.filter((type) => COUNTED.has(type)))];
-  check(
-    'input delivered to the child reaches main as input-event',
-    delivered.includes('mouseUp') &&
-      delivered.some((type) => type.endsWith('KeyDown') || type === 'keyDown'),
-    { seen: delivered, page: await js('window.__probe.trusted') }
   );
 
   // 5. The opener's stylesheets, copied node by node, apply in the child under the
@@ -580,6 +536,25 @@ async function main() {
     'an inline <style> copied to the child applies',
     styled.inline.height === '31px',
     styled.inline
+  );
+  // The violation event is the control: it shows that the policy stopped the script.
+  const inlineScript = await js(`(async () => {
+    const child = window.__probe.child;
+    const violated = [];
+    const onViolation = (e) => violated.push(e.violatedDirective);
+    child.document.addEventListener('securitypolicyviolation', onViolation);
+    const script = child.document.createElement('script');
+    script.textContent = 'window.__inlineScriptRan = true;';
+    child.document.head.append(script);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    child.document.removeEventListener('securitypolicyviolation', onViolation);
+    return { ran: child.__inlineScriptRan === true, violated };
+  })()`);
+  check(
+    'the inherited CSP stops an inline <script> in the child',
+    inlineScript.ran === false &&
+      inlineScript.violated.some((directive) => directive.startsWith('script-src')),
+    inlineScript
   );
   info('the built-in document picture-in-picture API in this shell', {
     present: styled.documentPip,
@@ -682,7 +657,7 @@ async function main() {
   );
   win.show();
 
-  // 16. The two other ways the opener's document goes out of sight in the product:
+  // 15. The two other ways the opener's document goes out of sight in the product:
   //     its view hidden while another connection is in front, and the shell minimized.
   const playsWhile = async (label) => {
     await sleep(1000);
@@ -781,7 +756,7 @@ async function main() {
     navigations: navigations.get('probe-pip'),
   });
 
-  // 7b. Finding a live pop-out by name: '' returns it untouched, 'about:blank' replaces its
+  // 9. Finding a live pop-out by name: '' returns it untouched, 'about:blank' replaces its
   //     document. The veto above never sees that second navigation.
   const callsBefore = handlerCalls;
   const vetoedBefore = vetoed.length;
@@ -811,7 +786,7 @@ async function main() {
     askedMain: handlerCalls > callsBefore,
   });
 
-  // 8. Main owns the window. The page cannot move or size it.
+  // 10. Main owns the window. The page cannot move or size it.
   const boundsBefore = childWin.getBounds();
   await js(`window.__probe.moveAndSize('probe-pip')`);
   const boundsAfter = childWin.getBounds();
@@ -830,7 +805,7 @@ async function main() {
   );
   children.get('probe-pip-free').destroy();
 
-  // 9. A frame of the opener that is not its main frame can ask too. Main tells them apart.
+  // 8. A frame of the opener that is not its main frame can ask too. Main tells them apart.
   await js(`new Promise((resolve) => {
     const frame = document.createElement('iframe');
     frame.src = 'probe://app/frame.html';
@@ -850,7 +825,7 @@ async function main() {
   );
   if (children.get('probe-sub')) children.get('probe-sub').destroy();
 
-  // 10. The opener learns that the child's document is gone, however that happened.
+  // 11. The opener learns that the child's document is gone, however that happened.
   await js(`window.__probe.openWatched('probe-pip-reload')`);
   const reloadWin = children.get('probe-pip-reload');
   await sleep(300);
@@ -878,7 +853,7 @@ async function main() {
     afterClose
   );
 
-  // 11. destroy() ends a child whose document vetoes close(), and tells the page nothing.
+  // 12. destroy() ends a child whose document vetoes close(), and tells the page nothing.
   await js(`window.__probe.openWatched('probe-pip-veto')`);
   const vetoWin = children.get('probe-pip-veto');
   await vetoWin.webContents.executeJavaScript(
@@ -982,6 +957,33 @@ async function main() {
   view.setVisible(true);
   info("can the opener's script focus its pop-out", focusRows);
   focusWin.destroy();
+
+  // 16. The pop-out's own window options, then the product's call, then a pin change.
+  const sized = new BrowserWindow({
+    show: false,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: true,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+  });
+  const maximizable = { asBuilt: sized.isMaximizable() };
+  sized.setMaximizable(false);
+  maximizable.afterCall = sized.isMaximizable();
+  sized.setAlwaysOnTop(false);
+  sized.setAlwaysOnTop(true);
+  maximizable.afterPinChange = sized.isMaximizable();
+  sized.destroy();
+  if (process.platform === 'darwin') {
+    check(
+      'setMaximizable(false) after creation holds, also across a pin change',
+      maximizable.afterCall === false && maximizable.afterPinChange === false,
+      maximizable
+    );
+  } else {
+    info('maximizable as built, after setMaximizable(false), after a pin change', maximizable);
+  }
 
   // info: does a reload of the opener take the child with it?
   opener.reload();

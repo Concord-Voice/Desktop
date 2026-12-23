@@ -17,6 +17,7 @@ const mockSwitchScreenSource = vi.fn().mockResolvedValue(undefined);
 const mockGetCurrentScreenSourceId = vi.fn(() => 'screen:live');
 const mockSetScreenAudioEnabled = vi.fn().mockResolvedValue(undefined);
 const mockLeaveChannel = vi.fn().mockResolvedValue(undefined);
+const mockEmergencyCleanup = vi.fn();
 const mockTuneInAll = vi.fn().mockResolvedValue(undefined);
 const mockTuneOutAll = vi.fn().mockResolvedValue(undefined);
 
@@ -30,6 +31,7 @@ vi.mock('@/renderer/services/voice/voiceService', () => ({
     getCurrentScreenSourceId: mockGetCurrentScreenSourceId,
     setScreenAudioEnabled: mockSetScreenAudioEnabled,
     leaveChannel: mockLeaveChannel,
+    emergencyCleanup: mockEmergencyCleanup,
     tuneInAllScreenShares: (...args: unknown[]) => mockTuneInAll(...args),
     tuneOutAllScreenShares: (...args: unknown[]) => mockTuneOutAll(...args),
   },
@@ -255,6 +257,31 @@ describe('VoiceControls', () => {
       fireEvent.click(screen.getByTitle('Leave Voice'));
     });
     expect(mockLeaveChannel).toHaveBeenCalled();
+    expect(mockEmergencyCleanup).not.toHaveBeenCalled();
+  });
+
+  it('logs a rejected leave once and leaves no unhandled rejection', async () => {
+    mockLeaveChannel.mockRejectedValueOnce(new Error('transport gone'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      setVoiceState();
+      render(<VoiceControls />);
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Leave Voice'));
+      });
+      await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+      // Node reports an unhandled rejection after the microtask queue drains.
+      await new Promise((done) => setTimeout(done, 0));
+      expect(errorSpy).toHaveBeenCalledExactlyOnceWith('Failed to leave voice:', 'transport gone');
+      // The voice service ends the call locally; the UI layer only reports.
+      expect(mockEmergencyCleanup).not.toHaveBeenCalled();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      errorSpy.mockRestore();
+    }
   });
 
   // ── Text chat toggle ─────────────────────────────────────────────────────

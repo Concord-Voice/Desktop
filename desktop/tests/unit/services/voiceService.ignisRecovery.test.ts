@@ -1206,11 +1206,12 @@ describe('IGNIS decoder recovery (#1540)', () => {
     expect(svc.computePreferredLayerPayloadForUser('scr-user', 0).spatialLayer).toBe(1);
   });
 
-  // One user, TWO camera consumers. This is not contrived: a PiP window consumes
-  // the same producer on a second recv transport (media-plane.md — `consume` is
-  // idempotent per (participant, producerId, recvTransportId), three parts
-  // precisely so this case is legal), and profileDecoders classifies every video
-  // consumer in turn. The pressure LEDGER is keyed by producing user, so without
+  // One user, TWO camera consumers. The media plane's contract keeps this legal:
+  // `consume` is idempotent per (participant, producerId, recvTransportId), three
+  // parts, so one producer may be consumed on a second recv transport. No client
+  // window creates a second one now (the call pop-out consumes nothing), but
+  // profileDecoders classifies every video consumer in turn. The pressure LEDGER
+  // is keyed by producing user, so without
   // a per-pass budget two red consumers spend two steps in a single pass and a
   // third reads "no step left" and pauses someone who was just stepped twice
   // (CodeRabbit, #3279).

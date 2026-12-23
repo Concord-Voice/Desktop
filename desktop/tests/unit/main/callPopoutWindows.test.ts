@@ -47,6 +47,9 @@ const h = vi.hoisted(() => {
     });
     removeMenu = vi.fn();
     setAlwaysOnTop = vi.fn();
+    setMaximizable = vi.fn((flag: boolean) => {
+      state.calls.push(`setMaximizable(${flag})`);
+    });
     constructor(options: Record<string, any>) {
       super();
       this.options = options;
@@ -58,6 +61,7 @@ const h = vi.hoisted(() => {
         height: options.height,
       };
       state.windows.push(this);
+      state.calls.push('construct');
     }
     isDestroyed(): boolean {
       return this.destroyed;
@@ -424,9 +428,24 @@ describe('window creation', () => {
   it('protects the window before showing it, and records it', () => {
     const window = open(connectA());
     expect(protectAtCreation).toHaveBeenCalledWith(window);
-    expect(h.state.calls).toEqual(['protect', 'show']);
+    expect(h.state.calls.filter((c) => c === 'protect' || c === 'show')).toEqual([
+      'protect',
+      'show',
+    ]);
     expect(popouts.callPopoutWindows()).toEqual([window]);
   });
+
+  it.each(['call', 'screen-user-a'])(
+    'turns maximizing off once for the %s window, after building it and before showing it',
+    (id) => {
+      const window = open(connectA(), id);
+
+      expect(window.setMaximizable).toHaveBeenCalledExactlyOnceWith(false);
+      const { calls } = h.state;
+      expect(calls.indexOf('construct')).toBeLessThan(calls.indexOf('setMaximizable(false)'));
+      expect(calls.indexOf('setMaximizable(false)')).toBeLessThan(calls.indexOf('show'));
+    }
+  );
 
   it('never binds the pop-out as a sender', () => {
     const window = open(connectA());
@@ -690,14 +709,108 @@ describe('bounds', () => {
     expect(open(a, 'screen-user-a').options).toMatchObject({ x: 700, y: 400, width: 600 });
   });
 
-  it('never opens exactly over a live pop-out, stepping in from the bottom right', () => {
+  const overlaps = (a: FakeWindow, b: FakeWindow): boolean =>
+    a.bounds.x < b.bounds.x + b.bounds.width &&
+    b.bounds.x < a.bounds.x + a.bounds.width &&
+    a.bounds.y < b.bounds.y + b.bounds.height &&
+    b.bounds.y < a.bounds.y + a.bounds.height;
+
+  // Default spots in AREA: call 1284,634 (400x300), screen 1204,640 (480x294).
+  it.each([
+    ['a screen pop-out', 'call', 'screen-user-a', { x: 1284 - 480 - 16, y: 640 }],
+    ['a call pop-out', 'screen-user-a', 'call', { x: 1204 - 400 - 16, y: 634 }],
+  ])(
+    'opens %s to the left of a live one at the default corner',
+    (_case, liveId, openedId, expected) => {
+      const a = connectA();
+      const live = open(a, liveId);
+      const opened = open(a, openedId);
+
+      expect(position(opened)).toEqual(expected);
+      expect(overlaps(opened, live)).toBe(false);
+    }
+  );
+
+  it("moves a default spot left of another connection's pop-out too", () => {
     const [a, b] = [connectA(), connectB()];
-    const windows = [open(a, 'screen-user-a'), open(a, 'screen-user-b'), open(b, 'screen-user-a')];
-    expect(windows.map(position)).toEqual([
-      { x: 1204, y: 640 },
-      { x: 1180, y: 616 },
-      { x: 1156, y: 592 },
-    ]);
+    const live = open(a, 'screen-user-a');
+    const opened = open(b, 'screen-user-a');
+
+    expect(position(opened)).toEqual({ x: 1204 - 480 - 16, y: 640 });
+    expect(overlaps(opened, live)).toBe(false);
+  });
+
+  it.each([
+    ['left', { x: 1204 - 400, y: 640, width: 400, height: 300 }],
+    ['top', { x: 1204, y: 640 - 300, width: 400, height: 300 }],
+  ])('keeps the default spot when a pop-out only touches its %s edge', (_edge, bounds) => {
+    const a = connectA();
+    moveTo(open(a, 'call'), bounds);
+
+    expect(position(open(a, 'screen-user-a'))).toEqual({ x: 1204, y: 640 });
+  });
+
+  it('leaves a remembered spot where it was, though it overlaps another pop-out', () => {
+    const a = connectA();
+    const earlier = open(a, 'screen-user-a');
+    moveTo(earlier, { x: 1200, y: 600, width: 480, height: 294 });
+    earlier.destroy();
+    const call = open(a, 'call');
+
+    const opened = open(a, 'screen-user-a');
+
+    expect(position(opened)).toEqual({ x: 1200, y: 600 });
+    expect(overlaps(opened, call)).toBe(true);
+  });
+
+  it("steps a remembered spot off another pop-out's identical top left", () => {
+    const a = connectA();
+    const earlier = open(a, 'screen-user-a');
+    moveTo(earlier, { x: 600, y: 300, width: 480, height: 294 });
+    earlier.destroy();
+    const call = open(a, 'call');
+    moveTo(call, { x: 600, y: 300, width: 400, height: 300 });
+
+    expect(position(open(a, 'screen-user-a'))).toEqual({ x: 624, y: 324 });
+  });
+
+  it('clamps inside the work area when there is no room on the left', () => {
+    h.state.shellArea = { x: 100, y: 50, width: 800, height: 900 };
+    const a = connectA();
+    const call = open(a, 'call');
+    expect(position(call)).toEqual({ x: 484, y: 634 });
+
+    const opened = open(a, 'screen-user-a');
+
+    // 484 - 480 - 16 is left of the area, which starts at 100.
+    expect(opened.options).toMatchObject({ x: 100, y: 640, width: 480, height: 294 });
+  });
+
+  it.each([
+    ['a call and a screen', 'call', { x: 788, y: 640 }, { x: 764, y: 616 }],
+    ['two screens', 'screen-user-c', { x: 708, y: 640 }, { x: 684, y: 616 }],
+  ])(
+    'steps a third default pop-out 24 px off the second, with %s already open',
+    (_case, firstId, secondSpot, thirdSpot) => {
+      const a = connectA();
+      open(a, firstId);
+      const second = open(a, 'screen-user-a');
+      const third = open(a, 'screen-user-b');
+
+      expect(position(second)).toEqual(secondSpot);
+      expect(position(third)).toEqual(thirdSpot);
+    }
+  );
+
+  it('does not let a window being replaced push its own replacement away', () => {
+    const a = connectA();
+    open(a, 'call');
+    const first = open(a, 'screen-user-a');
+
+    const second = open(a, 'screen-user-a');
+
+    expect(position(second)).toEqual(position(first));
+    expect(first.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('steps down and right from a remembered top left position', () => {
@@ -862,34 +975,28 @@ describe('setCallPopoutAlwaysOnTop', () => {
 describe('returnToCall', () => {
   const CALL = { id: 'call' };
 
-  const input = (window: FakeWindow, type: string): void => {
-    window.webContents.emit('input-event', {}, { type });
-  };
-
   const expectShellUntouched = (): void => {
     expect(h.state.shell.show).not.toHaveBeenCalled();
     expect(h.state.shell.focus).not.toHaveBeenCalled();
     expect(h.state.shell.restore).not.toHaveBeenCalled();
   };
 
-  /** A holds a call pop-out; `front` decides which connection is in the foreground. */
-  const setUp = (front: 'sender' | 'other') => {
-    const [a, b] = [connectA(), connectB()];
-    registry.setForeground((front === 'sender' ? a : b).record.connectionId);
+  /** A holds a call pop-out. */
+  const setUp = () => {
+    const a = connectA();
     const window = open(a);
     h.state.calls.length = 0;
-    return { a, b, window };
+    return { a, window };
   };
 
-  it('shows and focuses the shell for the foreground connection', () => {
-    const { a } = setUp('sender');
+  it('shows and focuses the shell', () => {
+    const { a } = setUp();
     expect(popouts.returnToCall(a.record, CALL)).toBe(true);
     expect(h.state.calls).toEqual(['shell.show', 'shell.focus']);
-    expect(h.state.activate).not.toHaveBeenCalled();
   });
 
   it('restores a minimized shell first', () => {
-    const { a } = setUp('sender');
+    const { a } = setUp();
     h.state.shell.isMinimized.mockReturnValue(true);
     expect(popouts.returnToCall(a.record, CALL)).toBe(true);
     expect(h.state.calls).toEqual(['restore', 'shell.show', 'shell.focus']);
@@ -907,7 +1014,7 @@ describe('returnToCall', () => {
     ['an inherited id', Object.assign(Object.create({ id: 'call' }), { other: 1 })],
     ['a bare string', 'call'],
   ])('refuses %s', (_case, payload) => {
-    const { a } = setUp('sender');
+    const { a } = setUp();
     open(a, 'screen-x');
     h.state.calls.length = 0;
     expect(popouts.returnToCall(a.record, payload)).toBe(false);
@@ -916,7 +1023,7 @@ describe('returnToCall', () => {
   });
 
   it('is false with no call pop-out', () => {
-    const { a, window } = setUp('sender');
+    const { a, window } = setUp();
     open(a, 'screen-user-a');
     window.destroy();
     expect(popouts.returnToCall(a.record, CALL)).toBe(false);
@@ -924,7 +1031,7 @@ describe('returnToCall', () => {
   });
 
   it('is false for a destroyed call pop-out', () => {
-    const { a, window } = setUp('sender');
+    const { a, window } = setUp();
     window.deferClosed = true;
     window.destroy();
     expect(popouts.returnToCall(a.record, CALL)).toBe(false);
@@ -932,130 +1039,28 @@ describe('returnToCall', () => {
   });
 
   it('is false with no shell window', () => {
-    const { a } = setUp('sender');
+    const { a } = setUp();
     h.state.shell = null;
     expect(popouts.returnToCall(a.record, CALL)).toBe(false);
   });
 
-  it('refuses a background connection with no input', () => {
-    const { a } = setUp('other');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).not.toHaveBeenCalled();
-    expectShellUntouched();
-  });
-
-  it.each(['mouseUp', 'keyDown', 'rawKeyDown', 'keyUp', 'touchEnd', 'gestureTap', 'pointerUp'])(
-    'activates a background connection, then shows the shell, after %s',
-    (type) => {
-      const { a, window } = setUp('other');
-      input(window, type);
-      expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-      expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
-      expect(h.state.calls).toEqual(['activate', 'shell.show', 'shell.focus']);
-    }
-  );
-
-  it.each(['mouseMove', 'mouseDown', 'mouseWheel', 'mouseEnter', 'pointerDown', 'touchStart'])(
-    'does not count %s as use',
-    (type) => {
-      const { a, window } = setUp('other');
-      input(window, type);
-      expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-      expect(h.state.activate).not.toHaveBeenCalled();
-      expectShellUntouched();
-    }
-  );
-
-  it.each([
-    [1_000, true],
-    [1_001, false],
-  ])('input %i ms old is accepted: %s', (age, accepted) => {
-    const { a, window } = setUp('other');
-    input(window, 'mouseUp');
-    vi.advanceTimersByTime(age);
-    expect(popouts.returnToCall(a.record, CALL)).toBe(accepted);
-    expect(h.state.activate).toHaveBeenCalledTimes(accepted ? 1 : 0);
-  });
-
-  it('leaves the shell alone when the connection cannot be activated', () => {
-    const { a, window } = setUp('other');
-    h.state.activate.mockReturnValue(false);
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
-    expectShellUntouched();
-  });
-
-  /** Activation that really brings the sender to the front. */
-  const activateFor = (c: Connection): void => {
-    h.state.activate.mockImplementation(() => {
-      registry.setForeground(c.record.connectionId);
-      return true;
-    });
-  };
-
-  it('allows one switch per input, and another after fresh input', () => {
-    const { a, b, window } = setUp('other');
-    activateFor(a);
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-
+  // Admission is the registry's job (main.test.ts). Here: whoever asks, nothing switches.
+  it('never switches connections, even for a connection that is not in front', () => {
+    const [a, b] = [connectA(), connectB()];
+    open(a);
     registry.setForeground(b.record.connectionId);
-    vi.advanceTimersByTime(500);
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).toHaveBeenCalledTimes(1);
 
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-    expect(h.state.activate).toHaveBeenCalledTimes(2);
-  });
+    popouts.returnToCall(a.record, CALL);
 
-  it('uses the input up even when the activation fails', () => {
-    const { a, window } = setUp('other');
-    h.state.activate.mockReturnValueOnce(false);
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-
-    // The next activation would succeed, but there is no new input.
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).toHaveBeenCalledTimes(1);
-    expectShellUntouched();
-  });
-
-  it('spends no input on a return from the foreground connection', () => {
-    const { a, b, window } = setUp('sender');
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
+    expect(registry.foreground()?.connectionId).toBe(b.record.connectionId);
     expect(h.state.activate).not.toHaveBeenCalled();
-
-    registry.setForeground(b.record.connectionId);
-    vi.advanceTimersByTime(1_000);
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
   });
 
-  it("does not count input on the sender's screen pop-out", () => {
-    const { a, window } = setUp('other');
-    const screenShare = open(a, 'screen-user-a');
-    h.state.calls.length = 0;
-    input(screenShare, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).not.toHaveBeenCalled();
-    expectShellUntouched();
-    input(window, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-  });
+  it('a created pop-out has no listener for its input events', () => {
+    const { window } = setUp();
 
-  it("does not count input on another connection's call pop-out", () => {
-    const [a, b, c] = [connectA(), connectB(), connectC()];
-    registry.setForeground(c.record.connectionId);
-    const own = open(a);
-    const other = open(b);
-    input(other, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(false);
-    expect(h.state.activate).not.toHaveBeenCalled();
-    input(own, 'mouseUp');
-    expect(popouts.returnToCall(a.record, CALL)).toBe(true);
-    expect(h.state.activate).toHaveBeenCalledExactlyOnceWith(a.record.serviceId);
+    // Control: the listeners main does add are visible here.
+    expect(window.webContents.handlers.has('content-bounds-updated')).toBe(true);
+    expect(window.webContents.handlers.has('input-event')).toBe(false);
   });
 });

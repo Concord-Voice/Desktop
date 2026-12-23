@@ -1,5 +1,3 @@
-> ADR number provisional — re-grep docs/adr across all org checkouts before merge.
-
 # ADR-0053: Call pop-out as a display-only child window
 
 **Status:** Accepted (design approved by Mark, 2026-12-23)
@@ -40,8 +38,12 @@ document.
 the connection, the decryption and all audio.**
 
 - **D1 — Process and window model.** The page calls `window.open('', 'concord-pip:<id>')` from a
-  click. Main allows it and builds a frameless, always-on-top window. The child stays at
-  `about:blank` and shares the opener's process, session and origin. React renders into it with
+  click. Main allows it and builds a frameless, always-on-top window. The child
+  never loads a document from the network or from disk and never navigates to another URL. It keeps
+  its initial empty document, which the opener fills (its URL reads `about:blank`; in the adversarial
+  test run on Linux (2026-12-23) it read empty after a page opened the pop-out with a `javascript:`
+  URL, which main sees as `about:blank`, and which runs in the opener's own origin, unbound and with
+  no bridge). It shares the opener's process, session and origin. React renders into it with
   `createPortal`, and each `<video>` uses a `MediaStream` the opener already holds. The child has no
   app, store, transport, key or IPC authority. There are two kinds: `call`, one per connection, and
   `screen-<userId>`, one per remote sharer. OS titles are fixed and carry no names.
@@ -61,12 +63,13 @@ the connection, the decryption and all audio.**
 - **D5 — Main owns bounds, menu and DevTools.** The page cannot move or size the window. Main
   remembers the last bounds per kind for the app session and clamps each open to a display work
   area. DevTools closes on a pop-out unless the build is unpackaged or developer mode is on.
-- **D6 — Two bridge methods.** `electron.pip.setAlwaysOnTop(id, flag)` uses `pip:setAlwaysOnTop`, and
-  `electron.pip.returnToCall(id)` uses `pip:return`. Both are `connection-bound` with exact-key
-  payloads. A background connection's `pip:return` also needs a real input event on its own pop-out
-  in the last 1000 ms, because becoming the foreground grants the `app-global-mutate` channels. Each
-  input allows one switch. An `isFocused()` check is not enough: a window can have focus with no
-  input from the user.
+- **D6 — Two bridge methods.** `electron.pip.setAlwaysOnTop(id, flag)` uses `pip:setAlwaysOnTop`,
+  which is `connection-bound`, so a connection in the background can still pin its own pop-out
+  (accepted risk 6). `electron.pip.returnToCall(id)` uses `pip:return`, which is
+  `app-global-mutate`. Both take exact-key payloads. `pip:return` shows and focuses the shell for the
+  connection in front and never switches connections; a background connection is refused. Being in
+  front grants the `app-global-mutate` channels, and main cannot tell a click on Return from any
+  other input to the pop-out, because the page draws everything in that window.
   `IPC_CONTRACT_VERSION` is 43 and `SPA_MIN_CONTRACT` stays 19.
 - **D7 — Visibility rule.** A surface shows a source when its element intersects the viewport and its
   own document is visible. A camera pauses for visibility when no known surface shows it, or, with no
@@ -110,7 +113,7 @@ a per-connection budget under a process-wide ceiling.
 Electron 45.7.0, Chromium 156.0.8078.129. The probe uses a test scheme, so the real app origins are
 NOT MEASURED by it.
 
-| OS | Result of rows P1 to P21 |
+| OS | Result of the judged probe rows (spec section 6.1) |
 |---|---|
 | Linux x64 | Every judged row passed |
 | Windows x64 | Every judged row passed. One control row first expected an exact inner size; it now accepts the outer size that a framed Windows window reports |
@@ -119,41 +122,65 @@ NOT MEASURED by it.
 The rows are listed in the spec's section 6.1. They cover the shared process and session, playback of
 received streams that pass a script transform, playback while the opener is hidden, the navigation
 and bounds vetoes, the empty-URL rule, `pagehide`, `destroy()` against `beforeunload`, creation from
-main's own options, a refused guest, real against script-made input, and the opener's audio.
+main's own options, a refused guest, and the opener's audio.
 
 ### T0 checks
 
-The spec's section 6.2 is the record of results. At the time of this ADR the automated checks have
-passed and the checks done by hand are still owed.
+[Section 6.2 of the spec](../superpowers/specs/2026-12-23-pip-call-popout-design.md#62-t0-checks) is
+the record of checks and results. The automated T0 checks have passed.
 
-| # | Check | How | If it fails |
-|---|---|---|---|
-| T0-1 | P1 to P16 on Windows x64 and macOS arm64 | Automated | Blocks merge. **Passed on both** |
-| T0-2 | Open, play and style from `app://concord`, `spa-cache://concord` and the remote renderer origin | e2e for `app://`; hand for the others | Blocks merge |
-| T0-3 | Creation from main's own options; a refused guest never shows and is destroyed; a hostile `features` string gives no Node access | Automated | Blocks merge. **Passed on the three** |
-| T0-4 | Real input emits `input-event`; script-made input does not | Automated | `pip:return` serves the foreground connection only. **Passed on the three** |
-| T0-5 | Opener audio keeps playing while a pop-out opens and closes and the opener is hidden | Automated | Blocks merge. **Passed on the three** |
-| T0-6 | The child keeps playing with the opener's view hidden, the window minimized, and for 6 minutes | Automated; hand for 6 minutes | Blocks merge. **The two automated rows passed on Windows and macOS; the 6-minute run is owed** |
-| T0-7 | Close, then open the same name in the same task, gives a new window | Automated | The service waits for `closed` before it reopens. **A new window on the three** |
-| T0-8 | `child.focus()` raises a covered pop-out | Automated, reported | Close and reopen in the same click. **It does not on Linux, Windows or macOS** |
-| T0-9 | Always on top of another app's normal window; drag; resize | Hand | Blocks merge |
-| T0-10 | Content protection hides the pop-out from a screenshot | Hand | Recorded in the residuals |
-| T0-11 | `removeMenu()` removes the Reload and DevTools keys; the DevTools gate closes it | Hand, packaged build | Block those keys in `before-input-event` |
-| T0-12 | Hardware-decoded camera and screen video show in the pop-out | Hand, two clients | Blocks merge |
-| T0-13 | Behaviour over another app's full-screen Space on macOS | Hand | Input to the open question below |
+A [hands-on check on macOS](../superpowers/specs/2026-12-23-pip-call-popout-design.md#64-hands-on-check-on-macos-2026-12-23)
+ran on 2026-12-23, with an unpackaged dev build and synthetic camera video. The pinned pop-out stayed
+above another app's normal window, and the call's audio did not change when the pop-out opened, moved
+or closed. Video and audio stayed steady for 6 minutes with the main window minimized.
+
+The check also found that macOS leaves a window built with `maximizable: false` maximizable. Main now
+also calls `setMaximizable(false)` after creation. Probe row P26 covers this; no CI result is recorded
+yet.
+
+These hand checks block merge, and each still has a part that is owed:
+
+- **T0-2:** open, play and style a pop-out from `app://concord`, `spa-cache://concord` and the remote
+  renderer origin, in a packaged build. Not run.
+- **T0-6:** the 6-minute run with the main window hidden. Passed on macOS with the
+  window minimized; the page did not report itself hidden in that run. Windows is owed.
+- **T0-9:** always on top of another app's normal window; drag; resize. Always on top passed on
+  macOS. Drag and resize on macOS, and all of it on Windows and Linux X11, are owed.
+- **T0-12:** hardware-decoded camera and screen video show in the pop-out. Both showed on macOS with
+  hardware acceleration on, but the decoder was not read and no real camera was used. Windows is
+  owed.
+
+These hand checks do not block merge and were not run: T0-10 (a screenshot with content protection
+on), T0-11 (menu keys and the DevTools gate) and T0-13 (another app's full-screen Space on macOS).
 
 ## Accepted risks
 
 1. **A compromised page can draw anything in its own pop-out**, which stays on top after that
    connection goes to the background. The old pop-out allowed the same. Size, position and count are
    bounded.
-2. **A user can be tricked into clicking in such a window**, which can then bring its own connection
-   to the front. The connection becomes visible when that happens.
+2. **A user can be tricked into clicking in such a window.** The click cannot bring a background
+   connection to the front (D6).
 3. **With content protection off, a pinned pop-out appears in your own whole-screen share**, and can
    appear in the share picker. The existing setting covers it.
 4. **Content protection is best effort.** The probe shows that the flag is on for a pop-out on macOS
    and Windows. Whether a screenshot then hides the pop-out is NOT MEASURED (T0-10).
 5. **A crash of the call's renderer also ends its pop-outs.** They share a process.
+6. **A connection in the background can raise its own pop-out again.** `pip:setAlwaysOnTop` is
+   `connection-bound`, so that connection can set `flag` to `true` on its own existing pop-out, which
+   raises it above other windows. It cannot open a new pop-out, touch another connection's window, or
+   change the size or position, and the user can always close the window. The stricter alternative is
+   to accept `flag: true` only from the connection in front. It was not taken, because the pin button
+   in a pop-out could then not pin again while another connection is in front. This is a recorded
+   decision for the maintainer to confirm.
+7. **A subframe can spend the open-rate budget.** A subframe of the opener's page can use up the
+   opener's 8 opens per 3 seconds, although it can never get a window. The app creates no frames, so
+   this needs a page that is already compromised. The only effect is that the user's own Pop Out
+   click is refused for up to 3 seconds at a time.
+8. **A file dragged onto a pop-out.** The navigation gate should refuse it. This was reasoned from the
+   code and is NOT MEASURED with a real drag.
+
+Items 7 and 8 come from the adversarial test run on Linux at head `19b97e1`, which proved no
+exploitable flaw.
 
 ## Open questions
 
@@ -187,9 +214,11 @@ passed and the checks done by hand are still owed.
 - **Engine:** `desktop/scripts/pip-child-window-probe`, on Linux x64, Windows x64 and macOS arm64 in
   CI.
 - **Unit** (Vitest, from `desktop/`): each handler check refused on its own, the creation guard, every
-  teardown reason, both quit hooks, the `pip:return` rule, the visibility table crossed with a visible
-  or hidden main window, and the `PopoutScreen` pause-then-resume re-attach.
-- **End to end:** open the pop-out in a real build, check that it shares the opener's session and
-  process, and that the call survives closing it (`npm run test:e2e:electron`).
-- **By hand:** T0-8 to T0-13, the parts of T0-2 and T0-6 marked for hand, and the acceptance list in
-  the frontend handoff.
+  teardown reason, both quit hooks, `pip:return` refused for a background connection, the visibility
+  table crossed with a visible or hidden main window, and the `PopoutScreen` pause-then-resume
+  re-attach.
+- **End to end** (`npm run test:e2e:electron`): checks that the pop-out is on the opener's session and
+  that a background connection is refused, on the dev origin. The probe covers the shared process
+  (P1). That the call survives closing is a hand check (handoff section 8, item 18).
+- **By hand:** T0-2, T0-9 to T0-13, the 6-minute run of T0-6, and the acceptance list in the frontend
+  handoff.

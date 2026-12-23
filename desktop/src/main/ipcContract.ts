@@ -415,7 +415,8 @@ import type {
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
  * - v43: Call pop-out rebuilt as a display-only child window. The renderer opens it
  *        with `window.open('', 'concord-pip:<id>')`, which main admits or denies, so
- *        opening needs no channel. Adds `pip:return` (`connection-bound`) and moves
+ *        opening needs no channel. Adds `pip:return` (`app-global-mutate`: only the
+ *        connection in front, and it never switches connections) and moves
  *        `pip:setAlwaysOnTop` to `connection-bound` with a boolean reply; both sit
  *        under `electron.pip`. Removes `pip:open`, `pip:close`, `pip:session`, the
  *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer

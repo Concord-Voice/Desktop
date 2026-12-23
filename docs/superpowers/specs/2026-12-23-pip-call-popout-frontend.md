@@ -22,7 +22,7 @@ This is the single frontend design for the pop-out. The frontend-designer wrote 
 | 1 | Stage layout. UI: share plus speaker chip below 480x360. UX: cards always beside the share. | Three tiers. Mini shows share plus speaker chip. Standard and Large show share plus a card strip. | The maintainer asked for cards and streams together. At Mini a strip would leave no usable share. | UX from Standard up, UI in Mini | UI's "Roomy" tier. The default size gives up about a quarter of the stage height to the strip. |
 | 2 | Share switching. UX: prev/next, "1 / 2", Tune In. UI: a count, no switcher. | None of the three in v1. The pop-out shows the featured share. Every other sharer has a `Monitor` badge on their card. | The architect's control list has none of them, and the main window already does all three. | UI, further reduced | UX prev/next, arrow keys, Tune In and share invite. UI "1 of 3". |
 | 3 | Header. UI: Pin, Close. UX: Pin, Return, Close. | Pin, Return, Close. If the architect cuts Return, the header is Pin, Close and nothing else changes. | Return is in the architect's control list. A user with the main window in the tray needs a way back. | UX | UI's participant count in the header, cut for width. |
-| 4 | Main entry while open. UX: segmented Show/Close. UI: "Pop in". | One button in both bar contexts. Closed: "Pop Out". Open: "Show Pop-Out", which focuses the window. | Someone clicking again is usually looking for the window. Closing is one click away in the pop-out. | UX's own smaller alternative | UX's segmented Close half. UI's "Pop in". |
+| 4 | Main entry while open. UX: segmented Show/Close. UI: "Pop in". | One button in both bar contexts. Closed: "Pop Out". Open: "Show Pop-Out", which closes the window and opens it again in front. | Someone clicking again is usually looking for the window. Closing is one click away in the pop-out. | UX's own smaller alternative | UX's segmented Close half. UI's "Pop in". |
 | 5 | Stream pop-out when the share ends. UI: close at once. UX: wait 3 s, say "stopped", then close. | Follow the sharer. Wait 5 s, then close with no second message. | A codec change closes and recreates the producer. `voiceService.ts:633` allows a 3 s re-tune window, so 3 s would race it. | UX, longer wait | UI's instant close. UX's "Alex stopped sharing" message. |
 | 6 | Card. UI: a `popout` variant of `ParticipantTile`. UX: a passive variant. | New `PopoutParticipantCard`. | `ParticipantTile` calls its menu, profile and volume hooks unconditionally. A variant would have to bypass each one. | Neither literally; UX's "passive" holds | UI's variant, and each speaker's own colour scheme on their card. |
 | 7 | Active-toggle colour. UI: inverse fill. Main bar: accent fill. | Inverse fill, in the pop-out only. | `--on-accent` on `--accent-primary` is about 2.7:1. Icons need 3:1. | UI | The pop-out and main bar look different until the main bar is fixed (deferred). |
@@ -74,15 +74,15 @@ No new Zustand store. All subscriptions are selective.
 
 | Path | What it is | Props | Store fields read | Reuses |
 |---|---|---|---|---|
-| `services/voice/popoutWindows.ts` | Opens, focuses and closes child windows; mirrors styles and `<html>` attributes; attaches one `pagehide` listener per child. Exposes `isSupported`, `openCall()`, `openScreen(userId)`, `close(id)`, `setPinned(id, flag)`, `subscribe`, `getSnapshot`. | none | none | `useSyncExternalStore` pattern from `captureLeaseClient.isAcquirePending` |
+| `services/voice/popoutWindows.ts` | Opens, replaces and closes child windows; mirrors styles and `<html>` attributes; attaches one `pagehide` listener per child. Exposes `isSupported`, `openCall(onRefused)`, `openScreen(userId, onRefused)`, `close(id)`, `closeAll()`, `setPinned(id, flag)`, `subscribe`, `getSnapshot`. | none | none | `useSyncExternalStore` pattern from `captureLeaseClient.isAcquirePending` |
 | `components/Voice/PopoutHost.tsx` | Renders one portal per open window. Mounted in `App.tsx` `AuthenticatedLayout` beside `<AudioOutputs />`, in its own ErrorBoundary, when `isInVoice`. Closes all windows when it unmounts. | none | none | `popoutWindows` snapshot |
 | `components/Voice/PopoutFrame.tsx` / `.css` | Root, header, stage slot, footer slot. Measures the root, sets `data-tier`, owns the `keydown` listener. | `id`, `kind: 'call' \| 'screen'`, `title`, `rootLabel`, `onReturn?`, `footer?`, `children` | none | `keyboardShortcutService.matchesCombo` (99), `.isEnabled` (64) |
 | `components/Voice/CallPopout.tsx` / `.css` | Stage, status line and controls for the call. | `id` | `participants`, `activeSpeakerId`, `activeScreenShares`, `tunedInScreenShares`, `dominantScreenShareId`, `connectionState`, `activeChannelName`, `isDMCall`, `isGroupDM`, `isMuted`, `isDeafened`, `isVideoOn`, `isScreenSharing`, `mediaPolicyPaused`, `screenAudio`, `videoSlotError` | shared handlers below |
-| `components/Voice/StreamPopout.tsx` | One sharer's screen, plus the 5 s wait. Styles live in `PopoutFrame.css`. | `id`, `sharerUserId`, `sharerName` | `participants[sharerUserId]`, `activeScreenShares`, `tunedInScreenShares`, `connectionState`, `isMuted`, `isDeafened` | `PopoutScreen` |
+| `components/Voice/StreamPopout.tsx` | One sharer's screen, plus the 5 s wait. Styles live in `PopoutFrame.css`. | `id`, `sharerUserId` | `participants[sharerUserId]`, `activeScreenShares`, `tunedInScreenShares`, `connectionState`, `isMuted`, `isDeafened` | `PopoutScreen` |
 | `components/Voice/PopoutScreen.tsx` | The fifth screen-share surface. | `sharerUserId`, `sharerName`, `stream`, **`remotePaused` (required)** | none | `useScreenTileVideo` with `role: 'focus'` |
 | `components/Voice/PopoutParticipantCard.tsx` / `.css` | A passive card. | `participant`, `isLocal`, `isSharing`, `size: 'cell' \| 'strip' \| 'featured'` | `useAudioSettingsStore` `perParticipantVolume[userId]` | `VoiceDisconnectAvatar`, `VoiceDisconnectNameChip`, `VoiceDisconnectBadge.css`, `resolveUserAccentColors` (`utils/ui/schemeColors.ts:124`), `useRenderStateReporter` |
 | `utils/ui/popoutLayout.ts` | Pure functions: `tierFor(w, h)`, `gridFor(count, w, h)`, `pickVisible(...)`, `featuredShare(...)`. Needs one unit test file. | n/a | none | none |
-| `components/Voice/voiceControlActions.ts` | Moved out of `VoiceControls.tsx`: `muteTitle`, `deafenTitle`, `checkPermissionOrWarn`, `getVoiceService`, and the mute, deafen, camera, leave handlers. | n/a | none | existing code, unchanged |
+| `components/Voice/voiceControlActions.ts` | Moved out of `VoiceControls.tsx`: `muteTitle`, `deafenTitle`, `checkPermissionOrWarn`, `getVoiceService`, and the mute, deafen, camera, leave handlers. | n/a | none | existing code; `voiceService.leaveChannel()` ends the call locally when leaving fails (section 4) |
 
 **`PopoutParticipantCard` uses no `ParticipantTile.css` rules.** Those carry an aspect ratio, margins, hover states and `rgba`/`#fff` literals that are wrong here. It has no `useUserThemeScope`, menu, profile card, local mute toggle or click handler.
 
@@ -183,13 +183,13 @@ All are native `<button type="button">` with a 1 px transparent border, an `aria
 | Control | Icon | Accessible name | Title | States | Action |
 |---|---|---|---|---|---|
 | Pin | `Pin`; filled when on | "Keep on top" (fixed) | "Keep on top. Some systems and full-screen apps can override this." | `aria-pressed` | `popoutWindows.setPinned(id, next)` → `electron.pip.setAlwaysOnTop(id, next)`. If it returns `false`, keep the old state. |
-| Return (call only) | `Maximize2` | "Return to call" | "Return to call" | pending | 1. `notificationNavigationStore.setPendingNavigation(...)`. 2. `electron.pip.returnToCall(id)` (proposed name). 3. On `true`, close the pop-out. On `false`, leave it open. |
+| Return (call only) | `Maximize2` | "Return to call" | "Return to call" | pending | 1. `notificationNavigationStore.setPendingNavigation(...)`. 2. Clear `videoSlotError` only if it holds an earlier refusal of Return to call, then call `electron.pip.returnToCall(id)`. Any other error stays for the main window to show. 3. On `true`, close the pop-out. On `false`, leave it open and show the refusal text in the status line (design spec, section 3.9). The refusal replaces any other error. The answer is `false` when another connection is in front. |
 | Close | `X` | "Close pop-out" | Call: "Close pop-out. You stay in the call." Stream: "Close pop-out" | neutral hover, not red | `popoutWindows.close(id)` |
 | Mute | off `Mic`, on `MicOff` | `muteTitle(micPoliced, isServerMuted, isMuted)` | same | on when muted; locked when `mediaPolicyPaused.mic` is set or server-muted | `voiceService.toggleMute()` |
 | Deafen | off `Headphones`, on `HeadphoneOff` | `deafenTitle(isServerDeafened, isDeafened)` | same | on when deafened; locked when server-deafened | `voiceService.toggleDeafen()` |
 | Camera | off `Video`, on `VideoOff` | "Start Video" / "Stop Video" | same; while reconnecting, "Reconnecting…" | on, pending, locked while reconnecting | `checkPermissionOrWarn('camera', …)` when turning on, then `voiceService.toggleVideo()` |
 | Stop sharing | `MonitorOff` | "Stop Sharing" | same | rendered only while `isScreenSharing`; pending | `voiceService.toggleScreenShare()` with no arguments. Guard: do nothing if `isScreenSharing` is already false, because the same call starts a share. |
-| Leave | `PhoneOff` | "Leave Voice" | same | `--danger` fill, `--on-danger` icon, hover `--danger-hover`; pending after click | `voiceService.leaveChannel()`. No confirmation. |
+| Leave | `PhoneOff` | "Leave Voice" | same | `--danger` fill, `--on-danger` icon, hover `--danger-hover`; pending after click | `leaveVoice()`, the same function as the main window's Leave button. No confirmation. It calls `voiceService.leaveChannel()`, which holds the fallback. When a plain leave fails, the service ends the call locally (`emergencyCleanup`), so the camera, microphone and screen capture stop. It does not do this if a newer join or leave has started in the meantime. The button's handler logs the error. |
 
 Layout: Mute, Deafen, Camera and Stop are centred with 4 px gaps, then a 12 px gap, then Leave. Five 28 px buttons need about 170 px, so they fit at 240.
 
@@ -202,7 +202,7 @@ Each is hidden unless `typeof electron?.pip?.setAlwaysOnTop === 'function'`.
 | Entry | Icon | Label | `aria-label` and title | Action |
 |---|---|---|---|---|
 | Voice bar, both contexts, closed | `PictureInPicture2` | "Pop Out" | "Pop out call" | `popoutWindows.openCall()` |
-| Voice bar, both contexts, open | `PictureInPicture2` | "Show Pop-Out" | "Show pop-out" | same call; focuses the existing window |
+| Voice bar, both contexts, open | `PictureInPicture2` | "Show Pop-Out" | "Show pop-out" | same call; closes the open window and opens it again |
 | More menu, one per remote tuned share | none | "Pop Out {name}'s Screen" | none | `openScreen(userId)` |
 | Stage corner button | `PictureInPicture2` | none | label "Pop out {name}'s screen only", title "Pop out this screen only" | `openScreen(userId)` |
 
@@ -220,9 +220,9 @@ One line above the controls. The highest matching row wins. When no row matches,
 
 | Priority | Condition | Text | Source |
 |---|---|---|---|
-| 1 | `connectionState === 'reconnecting'` | "Reconnecting…" | new |
-| 2 | `mediaPolicyPaused.mic` set | "Microphone paused — leave and rejoin to use it" | existing, `VoiceControls.tsx:67` |
-| 3 | `videoSlotError` set | the string as is | existing. `VoiceControls` clears it after 5 s. |
+| 1 | `videoSlotError` set | the string as is | existing. The pop-out clears it itself after 5 s, on the pop-out window's own timer. The timer runs whenever an error is set, also while the call reconnects. The line then goes back to "Reconnecting…" if the call is still reconnecting. The main window's voice bar clears it too when it is mounted. |
+| 2 | `connectionState === 'reconnecting'` | "Reconnecting…" | new |
+| 3 | `mediaPolicyPaused.mic` set | "Microphone paused — leave and rejoin to use it" | existing, `VoiceControls.tsx:67` |
 | 4a | `mediaPolicyPaused.camera` set | "Your camera was paused. Turn it off and on to try again." | new |
 | 4b | `mediaPolicyPaused.screen` set | "Your screen share was paused. Stop it, then share again from the main window." | new |
 | 5 | `screenAudio.mode === 'interrupted'` or `mediaPolicyPaused['screen-audio']` set | "Shared sound stopped. Check the main window." | new. The full text is in `utils/policy/screenAudioInterruptCopy.ts:7`, which names a control the pop-out lacks. |
@@ -256,9 +256,9 @@ One line above the controls. The highest matching row wins. When no row matches,
 | Call stage | avatars, or "Loading {name}'s screen" | alone: your own card, no extra text | none; the status line reports it | reconnecting: avatars replace all video | swaps are already instant |
 | Participant card | avatar until the first frame | n/a | avatar if `srcObject` fails to play | disconnected: the existing `WifiOff` avatar and chip | speaking border appears with no fade |
 | `PopoutScreen` | "Loading…" overlay | "Waiting for…" (stream only) | stays on "Loading…"; no timeout in v1 | "Screen share paused" | no motion |
-| Status line | n/a | zero height, still mounted | row 3 | n/a | no motion |
+| Status line | n/a | zero height, still mounted | row 1 | n/a | no motion |
 | Controls | pending state | Stop is not rendered | handler logs, status line shows `videoSlotError` | locked state | no colour transition |
-| Header | n/a | name falls back (section 6) | a failed pin keeps its old state | Return is absent if unsupported | no colour transition |
+| Header | n/a | name falls back (section 6) | A failed pin keeps its old state. When main refuses Return to call, or the request fails, the pop-out stays open and the status line shows "Couldn't switch to the call. Open Concord Voice and select it there." A second refused press shows and times the message again, because Return clears its own earlier refusal first. It leaves any other error for the main window to show, and a refusal replaces that error. | none; Return to call is always offered on the call pop-out | no colour transition |
 | Main entry button | n/a | hidden when unsupported | the refusal string | hidden while disconnected | existing rules |
 | `PopoutHost` | n/a | renders nothing | its ErrorBoundary closes the windows; the call and audio continue | n/a | n/a |
 
@@ -276,7 +276,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 **Mute and deafen shortcuts** work in both window kinds.
 - `PopoutFrame` adds one `keydown` listener to the child document. It ignores `event.repeat`.
 - If `keyboardShortcutService.isEnabled()` and `matchesCombo(event, combo)` is true for `toggle-mute` or `toggle-deafen` in `useKeyboardShortcutStore`, it calls `preventDefault()` and runs the same guarded handler as the button. Rebound keys therefore work.
-- **Do not forward the event to the registered app handlers.** `MainView` registers them (`hooks/ui/useKeyboardShortcuts.ts`), and a pop-out also runs while `MainView` is not mounted. See section 10.
+- **Do not forward the event to the registered app handlers.** `useVoiceShortcuts` (`hooks/ui/useKeyboardShortcuts.ts`), mounted from `AuthenticatedLayout`, registers them for the main document. The pop-out has already handled the key, so forwarding it would toggle twice. See section 10.
 - No other app shortcut runs in the pop-out.
 - The stream pop-out has no mic button, so its header shows a static `MicOff` and/or `HeadphoneOff` glyph while you are muted or deafened, with the accessible text "You're muted" and "You're deafened". This fills a gap in both specs: otherwise the shortcut would have no visible result.
 
@@ -357,9 +357,9 @@ Use two or three clients unless a check says otherwise.
 12. Drop the network for 10 seconds. The pop-out stays open and shows "Reconnecting…" with avatars. Video returns after reconnecting without reopening the window.
 13. Press the mute shortcut in each pop-out kind. Another client confirms that your audio stops and starts. Rebind the shortcut and repeat.
 14. Have a moderator server-mute you. The mic button shows the lock and its reason, and neither the click nor the shortcut unmutes you.
-15. Click Pop Out while the pop-out is open and covered. The same window comes to the front; no second one opens.
+15. Click Pop Out while the pop-out is open and covered. A new window opens in front at the same place; only one is open.
 16. Unpin, close and reopen. It opens unpinned. Resize, close and reopen; it opens at the last size (if main keeps bounds).
-17. Click Return to call with the main window in the tray, and again with another connection in front. The main window shows the call, and the pop-out closes.
+17. Click Return to call with the main window in the tray. The main window shows the call, and the pop-out closes. Click it again with another connection in front. The main window does not switch, the pop-out stays open, and its status line shows "Couldn't switch to the call. Open Concord Voice and select it there."
 18. Click Close. The window goes and you stay in the call. Click Leave Voice in a new pop-out. The call ends and all pop-outs close.
 19. Resize the call window to 240x180 with four people and a share. All controls are visible and usable, and nothing overlaps.
 20. With ten people, the "+N" cell appears. When a hidden person speaks, they become visible for at least 3 seconds.
@@ -392,9 +392,9 @@ Use two or three clients unless a check says otherwise.
 
 ## 10. Questions for the architect
 
-1. **Return to call.** Will `electron.pip.returnToCall(id)` exist, and does it show the shell and activate the call's connection in one step? The renderer must call it before closing the pop-out, because the proposed main check needs the pop-out to be focused. If it is cut, remove the Return button; nothing else changes.
-2. **Bounds.** Does main remember the last size and position per kind for the app session? The renderer cannot measure them. If not, every open uses the defaults in section 3.
-3. **Focusing an existing window.** Does `child.focus()` from the opener raise the window on Windows, macOS and Linux? The probe shows that a second `window.open` returns the existing child, but not that it comes to the front. "Show Pop-Out" depends on this. **Answered (design spec, P24):** it does not on any of the three, so the service closes and reopens the window.
-4. **Window id.** Please confirm `screen-<userId>` in place of `screen-<producerId>`.
+1. **Return to call.** Will `electron.pip.returnToCall(id)` exist, and does it show the shell and activate the call's connection in one step? **Answered (design spec, section 3.4):** it exists and shows the shell, but it never switches connections. With another connection in front it returns `false`. The renderer calls it before closing the pop-out, because main checks that the pop-out exists.
+2. **Bounds.** Does main remember the last size and position per kind for the app session? The renderer cannot measure them. **Answered (design spec, section 3.3):** yes.
+3. **Focusing an existing window.** Does `child.focus()` from the opener raise the window on Windows, macOS and Linux? The probe shows that a second `window.open` returns the existing child, but not that it comes to the front. **Answered (design spec, P24):** it does not on any of the three, so the service closes and reopens the window.
+4. **Window id.** Please confirm `screen-<userId>` in place of `screen-<producerId>`. **Answered (design spec, section 3.1):** confirmed.
 
 **Outside this work.** The main-window handlers for the mute and deafen shortcuts (`hooks/ui/useKeyboardShortcuts.ts`) are not changed here. Pull request 518 fixed them separately. The pop-out does not call them; it calls the guarded `voiceService` handlers (section 6).

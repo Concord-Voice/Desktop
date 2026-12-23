@@ -145,13 +145,14 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:focusWindow': 'app-global-mutate',
   'spa:requestSelfHeal': 'connection-bound',
 
-  // A connection's own call pop-outs (contract v43). Connection-bound because a call goes on
-  // in the background: main looks the window up under the sender's connection, so another
-  // connection's pop-out is an absent one. pip:return can bring its sender to the front, which
-  // grants the app-global-mutate rows, so callPopoutWindows.ts asks a background sender for
-  // real input to its pop-out in the last second.
+  // A connection's own call pop-outs (contract v43). pip:setAlwaysOnTop is connection-bound
+  // because a call goes on in the background: main looks the window up under the sender's
+  // connection, so another connection's pop-out is an absent one. pip:return shows and focuses
+  // the shell, so only the connection in front may call it, as with app:focusWindow. Unlike
+  // that channel it also shows a shell hidden to the tray, which Return to call needs. It never
+  // switches connections: being in front grants the other app-global-mutate rows.
   'pip:setAlwaysOnTop': 'connection-bound',
-  'pip:return': 'connection-bound',
+  'pip:return': 'app-global-mutate',
 
   // saas only: deep links, the remote-SPA cache and billing.
   'deeplink:forget': 'saas-only',

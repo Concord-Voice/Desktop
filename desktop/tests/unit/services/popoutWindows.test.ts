@@ -438,6 +438,13 @@ describe('pin memory', () => {
 });
 
 describe('popoutWindows.setPinned', () => {
+  const NOT_APPLIED = 'Pop-out pin change was not applied';
+  let consoleWarn: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
   it('updates the entry and storage when the bridge resolves true, both ways', async () => {
     popoutWindows.openCall(vi.fn());
 
@@ -450,6 +457,7 @@ describe('popoutWindows.setPinned', () => {
     expect(setAlwaysOnTop).toHaveBeenLastCalledWith('call', true);
     expect(entry('call')?.pinned).toBe(true);
     expect(JSON.parse(localStorage.getItem(PINNED_KEY)!)).toEqual({ call: true, screen: true });
+    expect(consoleWarn).not.toHaveBeenCalled();
   });
 
   it('keeps the other kind when storing a choice', async () => {
@@ -480,6 +488,7 @@ describe('popoutWindows.setPinned', () => {
     expect(entry('call')?.pinned).toBe(true);
     expect(localStorage.getItem(PINNED_KEY)).toBeNull();
     expect(listener).not.toHaveBeenCalled();
+    expect(consoleWarn.mock.calls).toEqual([[NOT_APPLIED]]);
   });
 
   it('resolves false for an unknown id without calling the bridge', async () => {
@@ -487,6 +496,7 @@ describe('popoutWindows.setPinned', () => {
 
     expect(setAlwaysOnTop).not.toHaveBeenCalled();
     expect(localStorage.getItem(PINNED_KEY)).toBeNull();
+    expect(consoleWarn).not.toHaveBeenCalled();
   });
 
   it('resolves false for a closed window without calling the bridge', async () => {
@@ -498,6 +508,7 @@ describe('popoutWindows.setPinned', () => {
     expect(setAlwaysOnTop).not.toHaveBeenCalled();
     expect(entry('call')?.pinned).toBe(true);
     expect(localStorage.getItem(PINNED_KEY)).toBeNull();
+    expect(consoleWarn).not.toHaveBeenCalled();
   });
 
   it('still applies the choice to the open window when storage cannot be written', async () => {

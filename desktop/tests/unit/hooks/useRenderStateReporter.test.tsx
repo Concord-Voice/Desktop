@@ -9,8 +9,10 @@ vi.mock('../../../src/renderer/services/voice/voiceService', () => ({
 
 // Capture the IntersectionObserver callback so the test can drive intersection.
 let ioCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null;
+let ioBuilt = 0;
 class CaptureIO {
   constructor(cb: (e: Array<{ isIntersecting: boolean }>) => void) {
+    ioBuilt += 1;
     ioCallback = cb;
   }
   observe = vi.fn();
@@ -407,5 +409,155 @@ describe('useRenderStateReporter on an element in another document (pop-out)', (
     expect(popout.io[0].disconnect).toHaveBeenCalled();
     expect(popout.ro[0].disconnect).toHaveBeenCalled();
     expect(removeRemoteVideoTile).toHaveBeenCalledWith('user-a', 'tile-a', 'camera');
+  });
+});
+
+describe('useRenderStateReporter option changes', () => {
+  const initialProps = {
+    userId: 'u',
+    tileId: 't',
+    source: 'camera' as 'camera' | 'screen',
+    role: 'grid' as 'grid' | 'thumbnail' | 'focus',
+    enabled: true,
+  };
+
+  beforeEach(() => {
+    setRemoteVideoRenderState.mockClear();
+    removeRemoteVideoTile.mockClear();
+    ioCallback = null;
+    ioBuilt = 0;
+    Object.assign(window, { IntersectionObserver: CaptureIO, ResizeObserver: CaptureRO });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function mount() {
+    const elementRef = { current: document.createElement('div') as HTMLElement | null };
+    const view = renderHook((props) => useRenderStateReporter({ ...props, elementRef }), {
+      initialProps,
+    });
+    await waitFor(() => {
+      ioCallback?.([{ isIntersecting: true }]);
+      expect(setRemoteVideoRenderState).toHaveBeenCalled();
+    });
+    setRemoteVideoRenderState.mockClear();
+    return view;
+  }
+
+  it('reports a new role in place, without deregistering or observing again', async () => {
+    const { rerender } = await mount();
+
+    rerender({ ...initialProps, role: 'thumbnail' });
+
+    expect(setRemoteVideoRenderState).toHaveBeenCalledExactlyOnceWith(
+      'u',
+      't',
+      expect.objectContaining({ visible: true, role: 'thumbnail' }),
+      'camera'
+    );
+    expect(removeRemoteVideoTile).not.toHaveBeenCalled();
+    expect(ioBuilt).toBe(1);
+  });
+
+  it.each<[string, Partial<typeof initialProps>]>([
+    ['userId', { userId: 'u2' }],
+    ['tileId', { tileId: 't2' }],
+    ['source', { source: 'screen' }],
+    ['enabled', { enabled: false }],
+  ])('deregisters the old tile when %s changes', async (_name, patch) => {
+    const { rerender } = await mount();
+
+    rerender({ ...initialProps, ...patch });
+
+    expect(removeRemoteVideoTile).toHaveBeenCalledExactlyOnceWith('u', 't', 'camera');
+  });
+
+  it('reports nothing for a role change after the tile was disposed', async () => {
+    const { rerender } = await mount();
+    rerender({ ...initialProps, enabled: false });
+
+    rerender({ ...initialProps, enabled: false, role: 'thumbnail' });
+
+    expect(setRemoteVideoRenderState).not.toHaveBeenCalled();
+  });
+
+  // React runs no effect after unmount, so the disposed case above is the role-triggered one.
+  it('reports nothing for late observer or visibility callbacks after unmount', async () => {
+    const { unmount } = await mount();
+    unmount();
+
+    ioCallback?.([{ isIntersecting: true }]);
+    roCallback?.();
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    expect(setRemoteVideoRenderState).not.toHaveBeenCalled();
+  });
+});
+
+// Last in the file: these replace the voice service module.
+describe('useRenderStateReporter when the voice service cannot be imported', () => {
+  const servicePath = '../../../src/renderer/services/voice/voiceService';
+  const warning = 'Voice render-state reporter unavailable:';
+
+  beforeEach(() => {
+    vi.resetModules();
+    Object.assign(window, { IntersectionObserver: CaptureIO, ResizeObserver: CaptureRO });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.doMock(servicePath, () => ({
+      voiceService: { setRemoteVideoRenderState, removeRemoteVideoTile },
+    }));
+    vi.resetModules();
+  });
+
+  async function mountWithFailingImport(gate: Promise<void>) {
+    vi.doMock(servicePath, async () => {
+      await gate;
+      throw new Error('chunk load failed');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const elementRef = { current: document.createElement('div') as HTMLElement | null };
+    const view = renderHook(() =>
+      useRenderStateReporter({
+        userId: 'u',
+        tileId: 't',
+        source: 'camera',
+        elementRef,
+        role: 'grid',
+        enabled: true,
+      })
+    );
+    return { warn, ...view };
+  }
+
+  it('warns once while the tile is mounted', async () => {
+    const { warn } = await mountWithFailingImport(Promise.resolve());
+
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    await vi.dynamicImportSettled();
+
+    // The test runner wraps the factory's error, so only the message type is fixed.
+    expect(warn).toHaveBeenCalledExactlyOnceWith(warning, expect.any(String));
+  });
+
+  it('logs nothing when the tile unmounted before the import settled', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    const { warn, unmount } = await mountWithFailingImport(gate);
+    unmount();
+
+    release();
+    // Queued after the hook's own import, so the hook's handler has run by the time this rejects.
+    await expect(import('../../../src/renderer/services/voice/voiceService')).rejects.toThrow();
+    await vi.dynamicImportSettled();
+
+    expect(warn).not.toHaveBeenCalled();
   });
 });

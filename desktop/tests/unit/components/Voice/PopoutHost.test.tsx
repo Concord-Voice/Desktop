@@ -4,7 +4,7 @@
  * globalThis.open is faked.
  */
 import { act, render, within } from '@testing-library/react';
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PopoutHost from '@/renderer/components/Voice/PopoutHost';
 import { popoutWindows } from '@/renderer/services/voice/popoutWindows';
@@ -239,6 +239,25 @@ describe('PopoutHost', () => {
       expect(childFor(broken).document.body).not.toBeEmptyDOMElement();
     }
   );
+
+  // The host is mounted for the whole call, so a pop-out is opened after the replay is set up.
+  it('keeps one open pop-out, and opens no second one, under StrictMode', () => {
+    render(
+      <StrictMode>
+        <PopoutHost />
+      </StrictMode>
+    );
+
+    openCall();
+
+    // Control: StrictMode really replayed effects here (mount, unmount, mount).
+    expect(standIns.onMount.mock.calls).toEqual([['call'], ['call']]);
+    expect(standIns.onUnmount.mock.calls).toEqual([['call']]);
+    expect(globalThis.open).toHaveBeenCalledTimes(1);
+    expect(openIds()).toEqual(['call']);
+    expect(childFor('call').close).not.toHaveBeenCalled();
+    expect(inChild('call').getAllByTestId('call-standin')).toHaveLength(1);
+  });
 
   it('closes every pop-out when it unmounts', () => {
     const { unmount } = render(<PopoutHost />);

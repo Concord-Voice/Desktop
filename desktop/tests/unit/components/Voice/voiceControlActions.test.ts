@@ -7,6 +7,7 @@ const mockToggleMute = vi.fn();
 const mockToggleDeafen = vi.fn();
 const mockToggleVideo = vi.fn();
 const mockLeaveChannel = vi.fn();
+const mockEmergencyCleanup = vi.fn();
 
 vi.mock('@/renderer/services/voice/voiceService', () => ({
   voiceService: {
@@ -14,6 +15,7 @@ vi.mock('@/renderer/services/voice/voiceService', () => ({
     toggleDeafen: mockToggleDeafen,
     toggleVideo: mockToggleVideo,
     leaveChannel: mockLeaveChannel,
+    emergencyCleanup: mockEmergencyCleanup,
   },
 }));
 
@@ -260,6 +262,21 @@ describe('voiceControlActions', () => {
       finish();
       await pending;
       expect(done).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not run the emergency cleanup when the channel is left', async () => {
+      await expect(leaveVoice()).resolves.toBeUndefined();
+
+      expect(mockEmergencyCleanup).not.toHaveBeenCalled();
+    });
+
+    it('rejects with the same error and leaves the cleanup to the service', async () => {
+      const failure = new Error('transport gone');
+      mockLeaveChannel.mockRejectedValue(failure);
+
+      await expect(leaveVoice()).rejects.toBe(failure);
+
+      expect(mockEmergencyCleanup).not.toHaveBeenCalled();
     });
   });
 });

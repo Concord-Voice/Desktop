@@ -3311,8 +3311,8 @@ describe('main.ts', () => {
 
   describe('call pop-out wiring', () => {
     const PAYLOAD_CHANNELS = [
-      ['pip:setAlwaysOnTop', 'setCallPopoutAlwaysOnTop'],
-      ['pip:return', 'returnToCall'],
+      ['pip:setAlwaysOnTop', 'setCallPopoutAlwaysOnTop', 'connection-bound'],
+      ['pip:return', 'returnToCall', 'app-global-mutate'],
     ] as const;
 
     let warn: ReturnType<typeof vi.spyOn>;
@@ -3328,40 +3328,20 @@ describe('main.ts', () => {
       return connectionRegistry.recordFor(binding!.connectionId)!;
     };
 
-    describe.each(PAYLOAD_CHANNELS)('%s', (channel, mockName) => {
-      it('is connection-bound and hands the sender record and the raw payload on', async () => {
+    describe.each(PAYLOAD_CHANNELS)('%s', (channel, mockName, admissionClass) => {
+      it('has its admission class and hands the sender record and the raw payload on', async () => {
         const target = callPopoutMocks[mockName];
         target.mockClear();
         const payload = { id: 'call', flag: true, extra: 'passed-through' };
 
         const result = await handlers.get(channel)!(trustedIpcEvent, payload);
 
-        expect(registeredClasses.get(channel)).toBe('connection-bound');
+        expect(registeredClasses.get(channel)).toBe(admissionClass);
         expect(result).toBe(true);
         expect(target).toHaveBeenCalledTimes(1);
         const [record, passed] = target.mock.calls[0] as unknown[];
         expect(record).toBe(saasRecordNow());
         expect(passed).toBe(payload);
-      });
-
-      it('admits a background connection with its own record', async () => {
-        const target = callPopoutMocks[mockName];
-        const other = bindSelfHostedPrimary(`https://popout-${mockName.toLowerCase()}.lan`);
-        try {
-          target.mockClear();
-          expect(connectionRegistry.foreground()).toBe(saasRecordNow());
-
-          expect(await handlers.get(channel)!(other.event, { id: 'call' })).toBe(true);
-
-          const [record] = target.mock.calls[0] as unknown[];
-          expect(record).toBe(
-            connectionRegistry.recordFor(
-              connectionRegistry.bindingFor(other.event.sender as never)!.connectionId
-            )
-          );
-        } finally {
-          other.dispose();
-        }
       });
 
       it('passes a malformed payload through untouched and returns the refusal of the callee', async () => {
@@ -3396,6 +3376,51 @@ describe('main.ts', () => {
         expect(result).toBe(false);
         expect(target).not.toHaveBeenCalled();
       });
+    });
+
+    it('pip:setAlwaysOnTop admits a background connection with its own record', async () => {
+      const target = callPopoutMocks.setCallPopoutAlwaysOnTop;
+      const other = bindSelfHostedPrimary('https://popout-pin.lan');
+      try {
+        target.mockClear();
+        expect(connectionRegistry.foreground()).toBe(saasRecordNow());
+
+        expect(await handlers.get('pip:setAlwaysOnTop')!(other.event, { id: 'call' })).toBe(true);
+
+        const [record] = target.mock.calls[0] as unknown[];
+        expect(record).toBe(
+          connectionRegistry.recordFor(
+            connectionRegistry.bindingFor(other.event.sender as never)!.connectionId
+          )
+        );
+      } finally {
+        other.dispose();
+      }
+    });
+
+    it('pip:return refuses a background primary and admits it once it is in front', async () => {
+      const target = callPopoutMocks.returnToCall;
+      const other = bindSelfHostedPrimary('https://popout-return.lan');
+      const invoke = () => handlers.get('pip:return')!(other.event, { id: 'call' });
+      try {
+        target.mockClear();
+        const front = saasRecordNow();
+        expect(connectionRegistry.foreground()).toBe(front);
+
+        expect(await invoke()).toBe(false);
+        expect(target).not.toHaveBeenCalled();
+        expect(connectionRegistry.foreground()).toBe(front);
+
+        other.makeForeground();
+        expect(await invoke()).toBe(true);
+        const binding = connectionRegistry.bindingFor(other.event.sender as never)!;
+        expect(target).toHaveBeenCalledExactlyOnceWith(
+          connectionRegistry.recordFor(binding.connectionId),
+          { id: 'call' }
+        );
+      } finally {
+        other.dispose();
+      }
     });
 
     it.each(['pip:open', 'pip:close', 'pip:session'])('no longer registers %s', (channel) => {

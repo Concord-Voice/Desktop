@@ -174,8 +174,7 @@ function getClampedPortalStyle(
  * Announce-once-per-generation gate for the interrupted live region (#3394 PR 2
  * §4.6). Module-level so a VoiceView <-> PersistentVoiceBar remount (two live
  * `VoiceControls` instances, briefly, during the swap) does not re-announce the
- * same interruption, and so an entry made while popped out is still announced
- * once on remount (C16).
+ * same interruption (C16).
  */
 let lastAnnouncedGeneration = -1;
 
@@ -544,6 +543,14 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView' }) 
     }
   };
 
+  const handleLeave = async () => {
+    try {
+      await leaveVoice();
+    } catch (err) {
+      console.error('Failed to leave voice:', errorMessage(err));
+    }
+  };
+
   /** Open the picker while a share is live, to change target without stopping (R6). */
   const handleSwitchScreen = () => {
     // RESOLVE FIRST, THEN MOUNT. `ScreenSharePicker` reads `currentSourceId` in a
@@ -782,7 +789,7 @@ const VoiceControls: React.FC<VoiceControlsProps> = ({ context = 'voiceView' }) 
             <div className="voice-controls__cluster">
               <button
                 className="voice-controls__btn voice-controls__btn--danger"
-                onClick={() => void leaveVoice()}
+                onClick={() => void handleLeave()}
                 title="Leave Voice"
               >
                 <PhoneOff size={18} />

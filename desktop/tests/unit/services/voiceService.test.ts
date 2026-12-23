@@ -3084,6 +3084,78 @@ describe('VoiceService', () => {
       await voiceService.leaveChannel();
       expect(useVoiceStore.getState().connectionState).toBe('disconnected');
     });
+
+    describe('when cleanup rejects', () => {
+      const failure = new Error('cleanup failed');
+
+      async function failingLeave(opts?: { internalRebuild?: boolean; switchingCall?: boolean }) {
+        await joinVoiceChannel();
+        const cleanup = vi
+          .spyOn(voiceService as any, 'cleanup')
+          .mockImplementationOnce(() => Promise.reject(failure));
+        const emergency = vi.spyOn(voiceService, 'emergencyCleanup');
+        try {
+          await expect(voiceService.leaveChannel(opts)).rejects.toBe(failure);
+          return emergency.mock.calls.length;
+        } finally {
+          cleanup.mockRestore();
+          emergency.mockRestore();
+        }
+      }
+
+      it('ends the call locally on a plain leave and rethrows the same error', async () => {
+        expect(await failingLeave()).toBe(1);
+        expect(useVoiceStore.getState().activeChannelId).toBeNull();
+        expect(useVoiceStore.getState().connectionState).toBe('disconnected');
+      });
+
+      it.each([
+        ['switching call', { switchingCall: true }],
+        ['internal rebuild', { internalRebuild: true }],
+      ])('does not end the call locally on a %s leave', async (_name, opts) => {
+        expect(await failingLeave(opts)).toBe(0);
+        expect(useVoiceStore.getState().activeChannelId).toBe('channel-1');
+      });
+
+      it.each([
+        ['a second leave', () => voiceService.leaveChannel()],
+        ['a new join', () => joinVoiceChannel()],
+      ])('leaves the call to %s started while cleanup was pending', async (name, newerAction) => {
+        await joinVoiceChannel();
+        const gate = deferred();
+        const cleanup = vi
+          .spyOn(voiceService as any, 'cleanup')
+          .mockImplementationOnce(() => gate.promise);
+        const emergency = vi.spyOn(voiceService, 'emergencyCleanup');
+        try {
+          const olderLeave = voiceService.leaveChannel();
+          const rejected = expect(olderLeave).rejects.toBe(failure);
+          await newerAction();
+          gate.reject(failure);
+          await rejected;
+
+          expect(emergency).not.toHaveBeenCalled();
+          if (name === 'a new join') {
+            expect(useVoiceStore.getState().activeChannelId).toBe('channel-1');
+            expect(useVoiceStore.getState().connectionState).toBe('connected');
+          }
+        } finally {
+          cleanup.mockRestore();
+          emergency.mockRestore();
+        }
+      });
+
+      it('does not run emergencyCleanup when cleanup resolves', async () => {
+        await joinVoiceChannel();
+        const emergency = vi.spyOn(voiceService, 'emergencyCleanup');
+        try {
+          await voiceService.leaveChannel();
+          expect(emergency).not.toHaveBeenCalled();
+        } finally {
+          emergency.mockRestore();
+        }
+      });
+    });
   });
 
   // ===== ADR-0042 owner decision 23: internalRebuild leave/join mediaEncryption teardown =====
@@ -9732,9 +9804,13 @@ describe('tune-in hardening (#2088 review fixes)', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const consume = vi.spyOn(svc, 'consumeProducer').mockImplementation(async () => {
-      await gate;
-    });
+    const consume = vi
+      .spyOn(svc, 'consumeProducer')
+      .mockImplementation(async (producerId: string) => {
+        await gate;
+        const consumer = createMockConsumer(`cons-${producerId}`, 'video', producerId);
+        svc.consumers.set(consumer.id, consumer);
+      });
     consume.mockClear();
 
     const store = useVoiceStore.getState();
@@ -9769,6 +9845,8 @@ describe('tune-in hardening (#2088 review fixes)', () => {
         await new Promise<void>((resolve) => {
           releases.set(producerId, resolve);
         });
+        const consumer = createMockConsumer(`cons-${producerId}`, 'video', producerId);
+        svc.consumers.set(consumer.id, consumer);
       });
     consume.mockClear();
 
@@ -9811,6 +9889,206 @@ describe('tune-in hardening (#2088 review fixes)', () => {
     expect(consumer.close).toHaveBeenCalled();
     expect(mockSocket.emit).toHaveBeenCalledWith('close-consumer', { consumerId: 'cons-late' });
     expect(svc.consumers.has('cons-late')).toBe(false);
+  });
+
+  describe('a tune-in that ends with no consumer', () => {
+    const addSharer = () =>
+      useVoiceStore.getState().addParticipant({
+        userId: 'user-2',
+        username: 'screener',
+        isMuted: false,
+        isDeafened: false,
+        isSpeaking: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+      });
+    // The entry's userId differs from the call's argument, to show which one is offered.
+    const activeShare = {
+      producerId: 'p-none',
+      userId: 'entry-user',
+      username: 'entry-name',
+      displayName: 'Entry Name',
+      isLocal: false,
+    };
+
+    it('records nothing, offers the share again and does not block a retry', async () => {
+      const svc = voiceService as any;
+      const keySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const consume = vi.spyOn(svc, 'consumeProducer').mockResolvedValue(undefined);
+      consume.mockClear();
+      try {
+        addSharer();
+        useVoiceStore.getState().registerActiveScreenShare(activeShare);
+        useVoiceStore
+          .getState()
+          .addAvailableScreenShare({ producerId: 'p-none', userId: 'user-2', username: 'stale' });
+        svc.pendingScreenAudioProducers.set('user-2', 'sa-none');
+
+        await voiceService.tuneInToScreenShare('p-none', 'user-2');
+
+        const state = useVoiceStore.getState();
+        expect(state.tunedInScreenShares).not.toHaveProperty('p-none');
+        expect(state.dominantScreenShareId).toBeNull();
+        expect(state.participants['user-2'].isScreenSharing).toBe(false);
+        expect(consume).toHaveBeenCalledTimes(1);
+        expect(consume).toHaveBeenCalledWith('p-none', 'user-2', 'video');
+        expect(state.availableScreenShares).toEqual([
+          {
+            producerId: 'p-none',
+            userId: 'user-2',
+            username: 'entry-name',
+            displayName: 'Entry Name',
+          },
+        ]);
+
+        await voiceService.tuneInToScreenShare('p-none', 'user-2');
+        expect(consume).toHaveBeenCalledTimes(2);
+      } finally {
+        svc.pendingScreenAudioProducers.delete('user-2');
+        consume.mockRestore();
+        keySpy.mockRestore();
+      }
+    });
+
+    it('does not offer a share whose producer has gone', async () => {
+      const svc = voiceService as any;
+      const keySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const consume = vi.spyOn(svc, 'consumeProducer').mockImplementation(async () => {
+        useVoiceStore.getState().unregisterActiveScreenShare('p-none');
+      });
+      try {
+        useVoiceStore.getState().registerActiveScreenShare(activeShare);
+
+        await voiceService.tuneInToScreenShare('p-none', 'user-2');
+
+        expect(useVoiceStore.getState().availableScreenShares).toEqual([]);
+        expect(useVoiceStore.getState().tunedInScreenShares).not.toHaveProperty('p-none');
+      } finally {
+        consume.mockRestore();
+        keySpy.mockRestore();
+      }
+    });
+
+    it('still records the tune-in with its consumer id when a consumer exists', async () => {
+      const svc = voiceService as any;
+      const keySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const consume = vi.spyOn(svc, 'consumeProducer').mockImplementation(async () => {
+        svc.consumers.set('cons-ok', createMockConsumer('cons-ok', 'video', 'p-none'));
+      });
+      try {
+        addSharer();
+        useVoiceStore.getState().registerActiveScreenShare(activeShare);
+
+        await voiceService.tuneInToScreenShare('p-none', 'user-2');
+
+        const state = useVoiceStore.getState();
+        expect(state.tunedInScreenShares['p-none']).toBe('cons-ok');
+        expect(state.dominantScreenShareId).toBe('p-none');
+        expect(state.participants['user-2'].isScreenSharing).toBe(true);
+        expect(state.availableScreenShares).toEqual([]);
+      } finally {
+        consume.mockRestore();
+        keySpy.mockRestore();
+      }
+    });
+  });
+
+  describe('paired sound that resolves late', () => {
+    // Tunes in with the sound consume held open; `during` runs while it is pending.
+    async function tuneInWithHeldSound(during: () => Promise<void> | void) {
+      const svc = voiceService as any;
+      const video = createMockConsumer('cons-video', 'video', 'p-snd');
+      const sound = createMockConsumer('cons-sound', 'audio', 'sa-1');
+      const stream = createMockMediaStream([{ kind: 'audio', id: 'screen-sound' }]);
+      const gate = deferred();
+      const keySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(undefined);
+      const consume = vi
+        .spyOn(svc, 'consumeProducer')
+        .mockImplementation(async (producerId: string) => {
+          if (producerId === 'p-snd') {
+            svc.consumers.set(video.id, video);
+            return;
+          }
+          await gate.promise;
+          svc.consumers.set(sound.id, sound);
+          svc.consumerMeta.set(sound.id, {
+            source: 'screen-audio',
+            producerUserId: 'user-2',
+            producerId: 'sa-1',
+          });
+          useVoiceStore.getState().updateParticipant('user-2', { screenAudioStream: stream });
+        });
+      consume.mockClear();
+      try {
+        useVoiceStore.getState().addParticipant({
+          userId: 'user-2',
+          username: 'screener',
+          isMuted: false,
+          isDeafened: false,
+          isSpeaking: false,
+          isVideoOn: false,
+          isScreenSharing: false,
+        });
+        useVoiceStore.getState().registerActiveScreenShare({
+          producerId: 'p-snd',
+          userId: 'user-2',
+          username: 'screener',
+          isLocal: false,
+        });
+        svc.pendingScreenAudioProducers.set('user-2', 'sa-1');
+
+        const tune = voiceService.tuneInToScreenShare('p-snd', 'user-2');
+        await vi.waitFor(() => expect(consume).toHaveBeenCalledWith('sa-1', 'user-2', 'audio'));
+        await during();
+        mockSocket.emit.mockClear();
+        gate.resolve();
+        await tune;
+      } finally {
+        svc.pendingScreenAudioProducers.delete('user-2');
+        consume.mockRestore();
+        keySpy.mockRestore();
+      }
+      return { svc, sound, stream };
+    }
+
+    const soundCloses = () =>
+      mockSocket.emit.mock.calls.filter(
+        ([event, data]: unknown[]) =>
+          event === 'close-consumer' && (data as { consumerId: string }).consumerId === 'cons-sound'
+      );
+
+    it('closes the sound of a share that was tuned out while it was consuming', async () => {
+      const { svc, sound } = await tuneInWithHeldSound(() =>
+        voiceService.tuneOutOfScreenShare('p-snd')
+      );
+
+      expect(sound.close).toHaveBeenCalledTimes(1);
+      expect(svc.consumers.has('cons-sound')).toBe(false);
+      expect(soundCloses()).toHaveLength(1);
+      expect(useVoiceStore.getState().participants['user-2'].screenAudioStream).toBeUndefined();
+    });
+
+    it('keeps the sound of a share that is still tuned in', async () => {
+      const { svc, sound, stream } = await tuneInWithHeldSound(() => {});
+
+      expect(sound.close).not.toHaveBeenCalled();
+      expect(svc.consumers.get('cons-sound')).toBe(sound);
+      expect(soundCloses()).toHaveLength(0);
+      expect(useVoiceStore.getState().participants['user-2'].screenAudioStream).toBe(stream);
+    });
+
+    it('closes nothing when the media session changed while the sound was consuming', async () => {
+      const { svc, sound, stream } = await tuneInWithHeldSound(() => {
+        (voiceService as any).invalidateVideoReproduces();
+        // Without the session check this empty tuned-in list would close the successor's sound.
+        useVoiceStore.getState().resetScreenShareConsumption();
+      });
+
+      expect(sound.close).not.toHaveBeenCalled();
+      expect(svc.consumers.get('cons-sound')).toBe(sound);
+      expect(soundCloses()).toHaveLength(0);
+      expect(useVoiceStore.getState().participants['user-2'].screenAudioStream).toBe(stream);
+    });
   });
 });
 
@@ -10323,5 +10601,259 @@ describe('receive-transform bypass probe', () => {
 
     expect(consumer.close).not.toHaveBeenCalled();
     expect(svc.bypassProbes.has('c7')).toBe(false);
+  });
+
+  // The stream is in the store only after consume setup, so the probe's fail-closed
+  // close is the failure route that has something to drop.
+  describe('closed consumer stream', () => {
+    const FIELDS = ['audioStream', 'videoStream', 'screenStream', 'screenAudioStream'] as const;
+    const WARNING = 'E2EE: could not drop a closed consumer stream:';
+    let consoleWarn: ReturnType<typeof vi.spyOn>;
+    let previousSocket: unknown;
+    let fallback: ReturnType<typeof vi.spyOn>;
+
+    function seedConsumer(track?: unknown) {
+      const consumer = fakeConsumer('stream-consumer', 800);
+      consumer.track =
+        track ?? createMockMediaStream([{ kind: 'video', id: 'unheld' }]).getTracks()[0];
+      svc.consumers.set(consumer.id, consumer);
+      svc.consumerMeta.set(consumer.id, { producerUserId: 'user-2' });
+      svc.bypassProbes.set(consumer.id, {
+        senderUserId: 'user-2',
+        phase: 'reattached',
+        attempt: 1,
+      });
+      return consumer;
+    }
+
+    function seedParticipant() {
+      const participant = {
+        userId: 'user-2',
+        username: 'remote',
+        isVideoOn: true,
+        isScreenSharing: true,
+        audioStream: createMockMediaStream([{ kind: 'audio', id: 'mic' }]),
+        videoStream: createMockMediaStream([{ kind: 'video', id: 'cam' }]),
+        screenStream: createMockMediaStream([{ kind: 'video', id: 'screen' }]),
+        screenAudioStream: createMockMediaStream([{ kind: 'audio', id: 'screen-audio' }]),
+      };
+      useVoiceStore.setState({ participants: { 'user-2': participant } as any });
+      return participant;
+    }
+
+    const storedParticipant = () => useVoiceStore.getState().participants['user-2'] as any;
+
+    function expectClosedAndNotified(consumer: { id: string; close: unknown }) {
+      expect(consumer.close).toHaveBeenCalledTimes(1);
+      expect(svc.consumers.has(consumer.id)).toBe(false);
+      expect(mockSocket.emit).toHaveBeenCalledWith('close-consumer', { consumerId: consumer.id });
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // The close also rebuilds the session, which would reset the store under test.
+      fallback = vi.spyOn(svc, 'engageLegacyFallback').mockImplementation(() => {});
+      previousSocket = svc.socket;
+      svc.socket = mockSocket;
+      mockSocket.emit.mockClear();
+    });
+
+    afterEach(() => {
+      svc.socket = previousSocket;
+      svc.consumerMeta.clear();
+      useVoiceStore.setState({ participants: {} });
+      vi.restoreAllMocks();
+    });
+
+    it.each(FIELDS)('clears only %s when it holds the closed track', async (field) => {
+      const before = seedParticipant();
+      const consumer = seedConsumer(before[field].getTracks()[0]);
+
+      await svc.evaluateBypassProbe(consumer.id, 0);
+
+      const after = storedParticipant();
+      expect(after[field]).toBeUndefined();
+      for (const other of FIELDS.filter((key) => key !== field)) {
+        expect(after[other]).toBe(before[other]);
+      }
+      expect(after.isVideoOn).toBe(true);
+      expect(after.isScreenSharing).toBe(true);
+      expectClosedAndNotified(consumer);
+    });
+
+    it('changes nothing when no stream of the participant holds the track', async () => {
+      const before = seedParticipant();
+      const consumer = seedConsumer();
+
+      await svc.evaluateBypassProbe(consumer.id, 0);
+
+      expect(storedParticipant()).toBe(before);
+      expectClosedAndNotified(consumer);
+      expect(consoleWarn).not.toHaveBeenCalledWith(WARNING, expect.anything());
+    });
+
+    it('still closes and notifies, and logs the message only, when the store write throws', async () => {
+      const before = seedParticipant();
+      const consumer = seedConsumer(before.videoStream.getTracks()[0]);
+      const { updateParticipant } = useVoiceStore.getState();
+      const failingWrite = vi.fn(() => {
+        throw new Error('store write failed');
+      });
+      useVoiceStore.setState({ updateParticipant: failingWrite });
+      try {
+        await svc.evaluateBypassProbe(consumer.id, 0);
+      } finally {
+        useVoiceStore.setState({ updateParticipant });
+      }
+
+      expect(failingWrite).toHaveBeenCalledTimes(1);
+      expectClosedAndNotified(consumer);
+      expect(fallback).toHaveBeenCalledTimes(1);
+      expect(consoleWarn.mock.calls.filter(([first]) => first === WARNING)).toEqual([
+        [WARNING, 'store write failed'],
+      ]);
+    });
+
+    describe('tune-out of a closed screen share', () => {
+      const TUNE_OUT_WARNING = 'E2EE: could not tune out a closed screen share:';
+      const PRODUCER = 'screen-producer';
+      const OTHER = { producerId: 'other-producer', consumerId: 'other-consumer' };
+
+      /** Tune in the closed consumer's producer under `consumerId`, next to an unrelated share. */
+      function seedTunedInShare(consumerId: string) {
+        const store = useVoiceStore.getState();
+        useVoiceStore.setState({
+          activeScreenShares: {
+            [PRODUCER]: { userId: 'user-2', username: 'remote', isLocal: false },
+          } as any,
+        });
+        store.tuneIn(PRODUCER, consumerId);
+        store.tuneIn(OTHER.producerId, OTHER.consumerId);
+        useVoiceStore.setState({ dominantScreenShareId: PRODUCER });
+      }
+
+      function seedScreenVideoConsumer(before: ReturnType<typeof seedParticipant>) {
+        const consumer = seedConsumer(before.screenStream.getTracks()[0]);
+        consumer.producerId = PRODUCER;
+        return consumer;
+      }
+
+      function seedScreenAudioConsumer() {
+        const audio = fakeConsumer('screen-audio-consumer', 800);
+        svc.consumers.set(audio.id, audio);
+        svc.consumerMeta.set(audio.id, { producerUserId: 'user-2', source: 'screen-audio' });
+        return audio;
+      }
+
+      const closeRequestsFor = (consumerId: string) =>
+        mockSocket.emit.mock.calls.filter(
+          ([event, payload]) => event === 'close-consumer' && payload.consumerId === consumerId
+        );
+
+      const resetShares = () =>
+        useVoiceStore.setState({
+          tunedInScreenShares: {},
+          activeScreenShares: {},
+          availableScreenShares: [],
+          dominantScreenShareId: null,
+          maxVideoSlots: 50,
+        });
+
+      beforeEach(resetShares);
+      afterEach(resetShares);
+
+      it('tunes out a closed screen video consumer and closes its paired screen audio', async () => {
+        const before = seedParticipant();
+        const consumer = seedScreenVideoConsumer(before);
+        const audio = seedScreenAudioConsumer();
+        seedTunedInShare(consumer.id);
+
+        await svc.evaluateBypassProbe(consumer.id, 0);
+
+        const state = useVoiceStore.getState();
+        expect(state.tunedInScreenShares).toEqual({ [OTHER.producerId]: OTHER.consumerId });
+        expect(state.availableScreenShares).toEqual([
+          { producerId: PRODUCER, userId: 'user-2', username: 'remote' },
+        ]);
+        expect(state.dominantScreenShareId).toBe(OTHER.producerId);
+        expect(audio.close).toHaveBeenCalledTimes(1);
+        expect(svc.consumers.has(audio.id)).toBe(false);
+        expect(svc.consumerMeta.has(audio.id)).toBe(false);
+        expect(closeRequestsFor(audio.id)).toHaveLength(1);
+        expect(storedParticipant().screenStream).toBeUndefined();
+        expect(storedParticipant().screenAudioStream).toBeUndefined();
+        expect(fallback).toHaveBeenCalledTimes(1);
+      });
+
+      it('sends one close-consumer for the closed screen video consumer', async () => {
+        const consumer = seedScreenVideoConsumer(seedParticipant());
+        seedTunedInShare(consumer.id);
+
+        await svc.evaluateBypassProbe(consumer.id, 0);
+
+        expect(useVoiceStore.getState().tunedInScreenShares).not.toHaveProperty(PRODUCER);
+        expect(consumer.close).toHaveBeenCalledTimes(1);
+        expect(closeRequestsFor(consumer.id)).toHaveLength(1);
+      });
+
+      it.each([
+        ['camera', 'videoStream'],
+        ['microphone', 'audioStream'],
+        ['screen-audio', 'screenAudioStream'],
+      ] as const)('does not tune out when a %s consumer fails closed', async (source, field) => {
+        const tuneOut = vi.spyOn(svc, 'tuneOutOfScreenShare');
+        const before = seedParticipant();
+        const consumer = seedConsumer(before[field].getTracks()[0]);
+        consumer.producerId = `${source}-producer`;
+        svc.consumerMeta.set(consumer.id, { producerUserId: 'user-2', source });
+        seedTunedInShare('screen-consumer');
+        const tunedBefore = useVoiceStore.getState().tunedInScreenShares;
+
+        await svc.evaluateBypassProbe(consumer.id, 0);
+
+        expect(storedParticipant()[field]).toBeUndefined();
+        expect(useVoiceStore.getState().tunedInScreenShares).toEqual(tunedBefore);
+        expect(useVoiceStore.getState().availableScreenShares).toEqual([]);
+        expect(tuneOut).not.toHaveBeenCalled();
+        expectClosedAndNotified(consumer);
+      });
+
+      it('keeps the tune-in when a successor consumer holds the producer', async () => {
+        const consumer = seedScreenVideoConsumer(seedParticipant());
+        const audio = seedScreenAudioConsumer();
+        seedTunedInShare('successor-consumer');
+
+        await svc.evaluateBypassProbe(consumer.id, 0);
+
+        const state = useVoiceStore.getState();
+        expect(state.tunedInScreenShares).toEqual({
+          [PRODUCER]: 'successor-consumer',
+          [OTHER.producerId]: OTHER.consumerId,
+        });
+        expect(state.availableScreenShares).toEqual([]);
+        expect(audio.close).not.toHaveBeenCalled();
+        expectClosedAndNotified(consumer);
+      });
+
+      it('logs the message only, and still runs the fallback, when the tune-out rejects', async () => {
+        const consumer = seedScreenVideoConsumer(seedParticipant());
+        seedTunedInShare(consumer.id);
+        const tuneOut = vi
+          .spyOn(svc, 'tuneOutOfScreenShare')
+          .mockRejectedValue(new Error('tune-out failed'));
+
+        await expect(svc.evaluateBypassProbe(consumer.id, 0)).resolves.toBeUndefined();
+
+        expect(tuneOut).toHaveBeenCalledWith(PRODUCER);
+        await vi.waitFor(() => {
+          expect(consoleWarn).toHaveBeenCalledWith(TUNE_OUT_WARNING, 'tune-out failed');
+        });
+        expect(consoleWarn).not.toHaveBeenCalledWith(WARNING, expect.anything());
+        expect(storedParticipant().screenStream).toBeUndefined();
+        expect(fallback).toHaveBeenCalledTimes(1);
+        expectClosedAndNotified(consumer);
+      });
+    });
   });
 });

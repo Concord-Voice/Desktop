@@ -14,13 +14,14 @@ vi.mock('@/renderer/hooks/voice/useRenderStateReporter', async () => {
   const { useEffect } = await import('react');
   return {
     // Like the real hook, read the element once in an effect keyed on these values:
-    // an element that mounts later is never picked up.
+    // an element that mounts later is never picked up. The role is not one of them: the
+    // real hook reports a new role in place, without attaching again.
     useRenderStateReporter: (options: UseRenderStateReporterOptions) => {
       reporter.calls(options);
-      const { enabled, userId, tileId, source, role, elementRef } = options;
+      const { enabled, userId, tileId, source, elementRef } = options;
       useEffect(() => {
         if (enabled) reporter.attached(elementRef.current);
-      }, [enabled, userId, tileId, source, role, elementRef]);
+      }, [enabled, userId, tileId, source, elementRef]);
     },
   };
 });

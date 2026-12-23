@@ -121,6 +121,49 @@ describe('voiceService visibility-pause (#1541)', () => {
     expect(audio.pause).not.toHaveBeenCalled();
   });
 
+  it('hiding, removing and document changes never pause mic or screen-share audio', () => {
+    const seedAudio = (consumerId: string, source: 'mic' | 'screen-audio') => {
+      const audio = { id: consumerId, kind: 'audio' as const, pause: vi.fn(), resume: vi.fn() };
+      svc.consumers.set(consumerId, audio);
+      svc.consumerMeta.set(consumerId, {
+        source,
+        producerUserId: 'user-A',
+        producerId: 'p-' + consumerId,
+      });
+      return audio;
+    };
+    const audios = [seedAudio('aud-1', 'mic'), seedAudio('share-aud-1', 'screen-audio')];
+    const camera = seedCameraConsumer(svc, 'cam-1', 'user-A');
+    const shown = {
+      visible: true,
+      cssWidth: 400,
+      cssHeight: 300,
+      role: 'focus' as const,
+      focusedWindow: true,
+    };
+    const hidden = { ...shown, visible: false };
+
+    // A pop-out opens: its card and share report, then scroll away and close.
+    for (const source of ['camera', 'screen'] as const) {
+      svc.setRemoteVideoRenderState('user-A', 'popout', shown, source);
+      svc.setRemoteVideoRenderState('user-A', 'popout', hidden, source);
+    }
+    // Control: the hidden report did reach the pause machinery.
+    expect(camera.pause).toHaveBeenCalledTimes(1);
+    for (const source of ['camera', 'screen'] as const) {
+      svc.removeRemoteVideoTile('user-A', 'popout', source);
+    }
+    svc.handleDocumentVisibilityChange(true);
+    svc.setRemoteVideoVisibility('user-A', false, 'grid');
+    svc.removeRemoteVideoTile('user-A', 'grid');
+    svc.handleDocumentVisibilityChange(false);
+
+    for (const audio of audios) {
+      expect(audio.pause).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalledWith('pause-consumer', { consumerId: audio.id });
+    }
+  });
+
   it('render state emits set-preferred-layers for the owned camera consumer', () => {
     seedCameraConsumer(svc, 'cam-1', 'user-A');
     svc.setRemoteVideoRenderState('user-A', 'tile-1', {

@@ -154,7 +154,10 @@ async function setPinned(id: string, flag: boolean): Promise<boolean> {
   } catch {
     /* main refused: keep the old state */
   }
-  if (!applied) return false;
+  if (!applied) {
+    console.warn('Pop-out pin change was not applied');
+    return false;
+  }
   writePinned(entry.kind, flag);
   // By window, not by id: the pop-out may have been reopened during the await.
   update(entries.map((other) => (other.win === entry.win ? { ...other, pinned: flag } : other)));

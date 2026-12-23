@@ -47,7 +47,9 @@ vi.mock('@/renderer/components/Voice/PopoutParticipantCard', () => ({
       data-local={String(props.isLocal)}
       data-sharing={String(props.isSharing)}
       data-size={props.size}
-    />
+    >
+      {props.participant.videoStream && <video />}
+    </li>
   ),
 }));
 
@@ -272,9 +274,10 @@ describe('CallPopout status line', () => {
   });
 
   it.each<[Condition, Condition]>([
+    ['error', 'reconnecting'],
     ['reconnecting', 'mic'],
-    ['mic', 'error'],
-    ['error', 'camera'],
+    ['error', 'mic'],
+    ['mic', 'camera'],
     ['camera', 'screen'],
     ['screen', 'sound'],
     ['screen', 'soundPolicy'],
@@ -292,6 +295,143 @@ describe('CallPopout status line', () => {
     expect(status().textContent).toBe(SHARING);
     set({ isScreenSharing: false });
     expect(status().textContent).toBe('');
+  });
+});
+
+// ── Slot error ───────────────────────────────────────────────────────────────
+
+describe('CallPopout slot error', () => {
+  /** A clock that only the pop-out window's own timer functions feed. */
+  function childClock(view: Window) {
+    let now = 0;
+    let nextId = 0;
+    const timers = new Map<number, { run: () => void; due: number }>();
+    const setTimeoutSpy = vi.spyOn(view, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms = 0
+    ) => {
+      timers.set(++nextId, { run, due: now + ms });
+      return nextId;
+    }) as never);
+    vi.spyOn(view, 'clearTimeout').mockImplementation(((id: number) => {
+      timers.delete(id);
+    }) as never);
+    const advance = (ms: number) => {
+      now += ms;
+      act(() => {
+        for (const [id, timer] of [...timers]) {
+          if (timer.due > now) continue;
+          timers.delete(id);
+          timer.run();
+        }
+      });
+    };
+    return { advance, setTimeoutSpy };
+  }
+
+  function openWithClock() {
+    const setError = vi.fn(originalSetError);
+    useVoiceStore.setState({ setVideoSlotError: setError });
+    const view = renderPopout();
+    const clock = childClock(view.doc.defaultView as Window);
+    return { ...view, ...clock, setError };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('clears the error after 5 s on the pop-out window timer, not the opener timer', () => {
+    vi.useFakeTimers();
+    const view = openWithClock();
+    set({ videoSlotError: 'No camera slot' });
+    expect(view.setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
+
+    // The opener's clock running past the delay changes nothing.
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(view.setError).not.toHaveBeenCalled();
+
+    view.advance(4999);
+    expect(view.setError).not.toHaveBeenCalled();
+    expect(view.status().textContent).toBe('No camera slot');
+    view.advance(1);
+    expect(view.setError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(view.status().textContent).toBe('');
+  });
+
+  it('cancels the pending clear when the pop-out unmounts', () => {
+    const view = openWithClock();
+    set({ videoSlotError: 'No camera slot' });
+    view.advance(4999);
+    cleanup();
+    view.advance(1);
+    expect(view.setError).not.toHaveBeenCalled();
+  });
+
+  it('cancels the pending clear when the error is removed', () => {
+    const view = openWithClock();
+    set({ videoSlotError: 'No camera slot' });
+    view.advance(4999);
+    set({ videoSlotError: null });
+    view.advance(1);
+    expect(view.setError).not.toHaveBeenCalled();
+  });
+
+  it('gives a replacing error its own 5 s', () => {
+    const view = openWithClock();
+    set({ videoSlotError: 'First error' });
+    view.advance(3000);
+    set({ videoSlotError: 'Second error' });
+    view.advance(4999);
+    expect(view.setError).not.toHaveBeenCalled();
+    expect(view.status().textContent).toBe('Second error');
+    view.advance(1);
+    expect(view.setError).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('still shows an error raised while reconnecting just under 5 s later', () => {
+    useVoiceStore.setState({ connectionState: 'reconnecting' });
+    const view = openWithClock();
+    set({ videoSlotError: 'No camera slot' });
+    expect(view.status().textContent).toBe('No camera slot');
+
+    view.advance(4999);
+
+    expect(view.setError).not.toHaveBeenCalled();
+    expect(view.status().textContent).toBe('No camera slot');
+  });
+
+  it('clears an error raised while reconnecting after 5 s and says "Reconnecting…" again', () => {
+    useVoiceStore.setState({ connectionState: 'reconnecting' });
+    const view = openWithClock();
+    set({ videoSlotError: 'No camera slot' });
+    expect(view.status().textContent).toBe('No camera slot');
+
+    view.advance(5000);
+
+    expect(view.setError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(useVoiceStore.getState().videoSlotError).toBeNull();
+    expect(useVoiceStore.getState().connectionState).toBe('reconnecting');
+    expect(view.status().textContent).toBe('Reconnecting…');
+  });
+
+  it('shows a second refused Return to call again and runs the 5 s from it', async () => {
+    returnBridge.mockResolvedValue(false);
+    const view = openWithClock();
+    const press = () => act(async () => fireEvent.click(view.button('Return to call')));
+
+    await press();
+    expect(view.status().textContent).toBe(RETURN_FAILED);
+    view.advance(3000);
+    view.setError.mockClear();
+
+    await press();
+    expect(view.setError.mock.calls).toEqual([[null], [RETURN_FAILED]]);
+    expect(view.status().textContent).toBe(RETURN_FAILED);
+    view.advance(4999);
+    expect(view.status().textContent).toBe(RETURN_FAILED);
+    view.advance(1);
+    expect(view.status().textContent).toBe('');
   });
 });
 
@@ -505,13 +645,6 @@ describe('CallPopout Return to call', () => {
     return view;
   }
 
-  it('is absent when the shell has no return bridge', () => {
-    globalThis.electron = { ...originalElectron, pip: {} } as unknown as typeof globalThis.electron;
-    const { ui } = renderPopout();
-    expect(ui.queryByRole('button', { name: 'Return to call' })).not.toBeInTheDocument();
-    expect(ui.getByRole('button', { name: 'Leave Voice' })).toBeInTheDocument();
-  });
-
   it.each<[string, VoicePatch, unknown]>([
     [
       'the direct conversation',
@@ -541,14 +674,53 @@ describe('CallPopout Return to call', () => {
     expect(pending()).toEqual(target);
   });
 
+  /** Press Return with a spied setter, noting what was set before the shell answered. */
+  async function refusedReturn(patch: VoicePatch = {}) {
+    const setError = vi.fn(originalSetError);
+    const answer = returnBridge.getMockImplementation() as () => Promise<unknown>;
+    let setBeforeAnswer: unknown[][] = [];
+    returnBridge.mockImplementation(() => {
+      setBeforeAnswer = [...setError.mock.calls];
+      return answer();
+    });
+    const view = await clickReturn({ ...patch, setVideoSlotError: setError });
+    return { view, setError, setBeforeAnswer };
+  }
+
   it('closes this pop-out when the shell shows the call', async () => {
     const close = vi.spyOn(popoutWindows, 'close');
-    await clickReturn({}, 'call');
+    const setError = vi.fn(originalSetError);
+    await clickReturn({ setVideoSlotError: setError }, 'call');
+    expect(setError).not.toHaveBeenCalled();
     expect(returnBridge).toHaveBeenCalledTimes(1);
     expect(returnBridge).toHaveBeenCalledWith('call');
     expect(close).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledWith('call');
     expect(useVoiceStore.getState().videoSlotError).toBeNull();
+  });
+
+  it('leaves a different error for the main window when the shell shows the call', async () => {
+    const close = vi.spyOn(popoutWindows, 'close');
+    const setError = vi.fn(originalSetError);
+    await clickReturn({ videoSlotError: 'No camera slot', setVideoSlotError: setError });
+    expect(close).toHaveBeenCalledExactlyOnceWith('call');
+    expect(setError).not.toHaveBeenCalled();
+    expect(useVoiceStore.getState().videoSlotError).toBe('No camera slot');
+  });
+
+  it.each([
+    ['answers false', () => returnBridge.mockResolvedValue(false)],
+    ['rejects', () => returnBridge.mockRejectedValue(new Error('ipc'))],
+  ])('replaces a different error in one write when the shell %s', async (_case, arrange) => {
+    arrange();
+    const close = vi.spyOn(popoutWindows, 'close');
+    const { view, setError, setBeforeAnswer } = await refusedReturn({
+      videoSlotError: 'No camera slot',
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(setBeforeAnswer).toEqual([]);
+    expect(setError.mock.calls).toEqual([[RETURN_FAILED]]);
+    expect(view.status().textContent).toBe(RETURN_FAILED);
   });
 
   it.each([
@@ -557,12 +729,11 @@ describe('CallPopout Return to call', () => {
   ])('stays open and reports it when the shell %s', async (_case, arrange) => {
     arrange();
     const close = vi.spyOn(popoutWindows, 'close');
-    const setError = vi.fn(originalSetError);
-    const view = await clickReturn({ setVideoSlotError: setError });
+    const { view, setError, setBeforeAnswer } = await refusedReturn();
     expect(returnBridge).toHaveBeenCalledWith('call');
     expect(close).not.toHaveBeenCalled();
-    expect(setError).toHaveBeenCalledTimes(1);
-    expect(setError).toHaveBeenCalledWith(RETURN_FAILED);
+    expect(setBeforeAnswer).toEqual([]);
+    expect(setError.mock.calls).toEqual([[RETURN_FAILED]]);
     expect(view.status().textContent).toBe(RETURN_FAILED);
   });
 
@@ -576,11 +747,11 @@ describe('CallPopout Return to call', () => {
   ])('stays open and reports it when the shell answers %s', async (_case, answer) => {
     returnBridge.mockResolvedValue(answer);
     const close = vi.spyOn(popoutWindows, 'close');
-    const setError = vi.fn(originalSetError);
-    const view = await clickReturn({ setVideoSlotError: setError });
+    const { view, setError, setBeforeAnswer } = await refusedReturn();
     expect(returnBridge).toHaveBeenCalledWith('call');
     expect(close).not.toHaveBeenCalled();
-    expect(setError).toHaveBeenCalledExactlyOnceWith(RETURN_FAILED);
+    expect(setBeforeAnswer).toEqual([]);
+    expect(setError.mock.calls).toEqual([[RETURN_FAILED]]);
     expect(view.status().textContent).toBe(RETURN_FAILED);
   });
 });
@@ -666,6 +837,45 @@ describe('CallPopout stage with a watched share', () => {
     useVoiceStore.setState({ activeSpeakerId: 'ana' });
     const { ui } = renderPopout();
     expect(ui.queryByText(', speaking')).not.toBeInTheDocument();
+  });
+});
+
+describe('CallPopout cards across a watched share', () => {
+  it('keeps each card and its video when a share starts and ends', () => {
+    size = { root: [800, 600], stage: [760, 400] };
+    setPeople(
+      person('ana', { isVideoOn: true, videoStream: stream('v-ana') }),
+      person('bo', { isVideoOn: true, videoStream: stream('v-bo') })
+    );
+    const { ui, doc } = renderPopout();
+    const nodes = () =>
+      ['ana', 'bo'].flatMap((userId) => {
+        const card = doc.querySelector(`li[data-user="${userId}"]`);
+        return [card, card?.querySelector('video')];
+      });
+    const list = () => ui.getByRole('list', { name: 'People in this call' });
+    const before = nodes();
+    for (const node of before) expect(node).toBeTruthy();
+    expect(list()).toHaveClass('call-popout__grid');
+
+    const expectSameNodes = () => {
+      nodes().forEach((node, i) => {
+        expect(node).toBe(before[i]);
+        expect(node?.isConnected).toBe(true);
+      });
+    };
+
+    act(() => setShares([share('s1', 'ana')]));
+    expect(ui.getByTestId('screen')).toBeInTheDocument();
+    expect(list()).toHaveClass('call-popout__strip');
+    expect(list()).not.toHaveClass('call-popout__grid');
+    expectSameNodes();
+
+    act(() => setShares([]));
+    expect(ui.queryByTestId('screen')).not.toBeInTheDocument();
+    expect(list()).toHaveClass('call-popout__grid');
+    expect(list()).not.toHaveClass('call-popout__strip');
+    expectSameNodes();
   });
 });
 

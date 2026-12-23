@@ -1,6 +1,6 @@
 # Call pop-out rebuild: final spec
 
-**Status:** final design, awaiting maintainer approval. **Decision record:** ADR 0053 (to be written in T7).
+**Status:** approved 2026-12-23. See ADR 0053.
 **Evidence versions:** Electron 45.7.0, Chromium 156.0.8078.129.
 
 ## 1. Summary
@@ -14,8 +14,9 @@ The old pop-out was a second copy of the app with its own media connection. This
 **How to read this spec**
 
 - Paths starting with `src/`, `scripts/` or `tests/` are under `desktop/`. `R/` means `desktop/src/renderer/`.
+- Line numbers refer to the merge base `42b01cb7`.
 - "Handoff" is the frontend handoff for this work: `2026-12-23-pip-call-popout-frontend.md`, beside this file. Where the two differ, this spec wins; section 3.9 lists the differences.
-- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P24 are listed in section 6.
+- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P26 are listed in section 6.
 - NOT MEASURED marks engine or OS behaviour that nobody has run. Section 6 says which of those block merge.
 - The architect wrote this spec from code reading and the Linux probe run. The orchestrator then added the Windows and macOS probe results in section 6.
 
@@ -38,7 +39,7 @@ Causes 1 to 4 follow from running a second app. They go away with it. Cause 5 wo
 
 - The renderer calls `window.open('', 'concord-pip:<id>')` from a click.
 - Main allows it and builds a frameless, always-on-top `BrowserWindow`.
-- The child document stays at `about:blank`. It shares the opener's process, session and origin (P1, P3).
+- The child never loads a document from the network or from disk and never navigates to another URL. It keeps its initial empty document, which the opener fills (its URL reads `about:blank`; in the adversarial test run on Linux (2026-12-23) it read empty after a page opened the pop-out with a `javascript:` URL, which main sees as `about:blank`, and which runs in the opener's own origin, unbound and with no bridge). It shares the opener's process, session and origin (P1, P3).
 - React renders into the child with `createPortal`. Each `<video>` there uses a `MediaStream` the opener already holds.
 - The child has no app, store, media transport, key or IPC authority of its own.
 
@@ -73,7 +74,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 
 **`createWindow` steps, in order:**
 
-1. Build the `BrowserWindow` with `show: false`, from main-chosen options plus the guest `webContents` and `webPreferences` that Electron passes in. Do not spread the rest of `options`, because the page's `features` string fills it (P9).
+1. Build the `BrowserWindow` with `show: false`, from main-chosen options plus the guest `webContents` and `webPreferences` that Electron passes in. Do not spread the rest of `options`, because the page's `features` string fills it (P9). Then call `setMaximizable(false)` on the window (see "Window options" below).
 2. Apply content protection with the existing helper, `applyContentProtectionAtCreation`.
 3. Guard: `child.webContents.opener` is non-null and has the same `frameTreeNodeId` as the opener's `mainFrame`, and `child.webContents.session` is the service's session (P2, P3). This refuses a subframe (P11) and a `noopener` call. The guard also requires that the opener's connection is still the foreground one. The handler checked that a moment earlier, and a connection that was disposed or left the front in between would get a window that nothing ends.
 4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. Measured: the window is never visible and the page sees it closed (P18).
@@ -82,6 +83,8 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 7. Show the window.
 
 **Window options:** `frame: false`, `hasShadow: false`, `alwaysOnTop: true`, `skipTaskbar: true`, `resizable: true`, `fullscreenable: false`, `maximizable: false`, `minimizable: false`, `backgroundColor: '#000'`, and the fixed title. `minimizable: false` matters: a minimized window with no taskbar entry cannot be found again.
+
+**`maximizable: false` is not enough on macOS.** Measured by hand on macOS 27.2.1 with Electron 45.7.0: a window built with that option still reported `isMaximizable()` as `true`. After `setMaximizable(false)` it reported `false`. So main also calls `setMaximizable(false)` right after it creates the window, on every OS (P26).
 
 **The child stays unbound.** There is no `bindSender` call and no registry entry. The global `web-contents-created` hook (`src/main/main.ts:4360-4386`) already gives an unbound `webContents` a gate that refuses navigation (P7), denies `window.open`, and denies permissions. Every bridge call that arrives from it is refused, whether or not a preload bridge exists there. The design does not rely on the bridge being absent.
 
@@ -93,14 +96,17 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 |---|---|
 | Sizes | Call: 400x300, minimum 240x180. Screen: 480x294, minimum 240x160. |
 | Bounds memory | Main keeps the last bounds per kind, in memory, for the app session. The page reads wrong geometry (P9), so it cannot do this. |
-| Position | First open: bottom right of the shell's display, with a small margin. Every open is clamped to a display work area. If another pop-out is already at that position, offset the new one. |
+| Position | Start from the bounds remembered for the kind. With none remembered, start at the default spot: the bottom right of the shell display's work area, with a 16 px margin. Clamp to the work area. |
+| Position, default spot only | If the default spot overlaps another live pop-out, move once to the left of the first one it overlaps, with a 16 px gap and the same `y`, and clamp again. A remembered spot does not move this way, because the user chose it. Reason: in the hands-on check on macOS a screen pop-out opened exactly over the call pop-out (section 6.4). |
+| Position, any spot | While the top-left corner is exactly the same as another live pop-out's, step 24 px in `x` and `y`, away from the nearer edges. Take at most one step per other live pop-out. |
+| Position, windows ignored | The window being replaced under the same key, and any destroyed window, do not count in the two rules above. |
 | Events | Listen to `move` and `resize`. `moved` and `resized` are macOS and Windows only (`electron.d.ts:2710`, `2810`). |
 | Pin | Every window opens pinned. The renderer stores the choice per kind in `localStorage` under `concord:popout-pinned` and unpins after opening. |
 | DevTools | On `devtools-opened`, close it unless `!app.isPackaged \|\| readDeveloperModePref()`. In production the default application menu applies to a focused pop-out, and DevTools there is a console in the app's own process. |
 | Menu | Packaged Windows and Linux: `removeMenu()`, plus a main-side Ctrl+W close through `before-input-event` (precedent: `src/main/billing/billingWindow.ts:286`). macOS keeps the default menu. Its Reload and Close items reach the opener as `pagehide` (P14, P15). |
 | A close the page holds | Ctrl+W, the macOS Close item and the OS ask the page first, and the page can hold that with `beforeunload` or be too busy to answer (P16). The window has no frame, so this is the user's only way to close a pop-out that the page will not close. On the window's `close` event (P22) main waits 1000 ms and then calls `destroy()` if the window is still there. |
 | Zoom | The app's UI scale does not reach the pop-out (P6). On macOS a menu zoom affects pop-outs only. Accepted. |
-| Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Do not add a "show" channel. |
+| Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Known limit: the old window is closed before the new one is requested, so if main refuses the new open at the open-rate limit (`src/main/pipOpenPolicy.ts`), the user has no pop-out and sees the refusal text. Do not add a "show" channel. |
 
 ### 3.4 Bridge and IPC contract
 
@@ -109,20 +115,15 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | Method | Channel | Class | Payload | Reply | Refused |
 |---|---|---|---|---|---|
 | `setAlwaysOnTop(id, flag)` | `pip:setAlwaysOnTop` | `connection-bound` | exactly `{ id, flag }`; `isPipId(id)`; `typeof flag === 'boolean'` | `true` when applied | `false` |
-| `returnToCall(id)` | `pip:return` | `connection-bound` | exactly `{ id }`; `id === 'call'` | `true` when the shell shows that connection | `false` |
+| `returnToCall(id)` | `pip:return` | `app-global-mutate` | exactly `{ id }`; `id === 'call'` | `true` when the shell is shown and focused | `false` |
 
 Both look up `<sender connectionId>:<id>`. Another connection's window is the same as an absent one.
 
-**`pip:return` rule.** The sender's call pop-out must exist. Then:
+**`pip:return` rule.** The channel is `app-global-mutate`, like `app:focusWindow`. The IPC registry admits only the primary of the connection in front, so a background connection is refused before the handler runs. The handler checks the exact-key payload, that the sender owns a live call pop-out and that the shell window exists. Then it restores, shows and focuses the shell. It never switches connections. Unlike `app:focusWindow`, which only restores and focuses, `pip:return` also shows a shell window that is hidden to the tray, because Return to call must work when the main window was closed to the tray; being in front is still required, and it still never switches connections.
 
-- If the sender is the foreground connection, main shows, restores and focuses the shell.
-- If the sender is in the background, main also requires a real input event delivered to that pop-out in the last 1000 ms. Main then activates the connection with `activateConnection`.
+Being in front grants the `app-global-mutate` channels, such as opening the OS browser. Main cannot tell a click on Return from any other input to the pop-out, because the page draws everything in that window. So input to the pop-out proves nothing about what the user asked for, and main keeps no record of it.
 
-The input check stops a hidden connection promoting itself. Becoming the foreground grants the `app-global-mutate` channels, such as opening the OS browser. Each input allows one switch: main clears the recorded time when it uses it, so a connection cannot switch again on the same click after the user goes elsewhere. An `isFocused()` check is not enough, because a window can have focus with no input from the user.
-
-Main records the time of `input-event` events of type `mouseUp`, `keyDown`, `rawKeyDown`, `keyUp`, `touchEnd`, `gestureTap` or `pointerUp` on the child. Electron documents `input-event` as "Emitted when an input event is sent to the WebContents". Measured on the three OSes (P19): a click, `mouseup`, `pointerup` or `keydown` that script makes emits none of these, and input delivered to the child emits `mouseUp`, `rawKeyDown` and `keyUp`.
-
-A screen reader may press the button without an input event. In that case Return still works for the foreground connection, and a background connection gets the refusal text in section 3.9.
+With another connection in front, the pop-out stays open and shows the refusal text in section 3.9. The user selects the call's connection in the main window.
 
 **Contract numbers.** `IPC_CONTRACT_VERSION` goes from 42 to 43. `SPA_MIN_CONTRACT` stays 19.
 
@@ -168,7 +169,7 @@ The handoff owns the detail: files and props (§2), layout and tokens (§3), con
 9. No new store. Remove the four pop-out fields from `voiceStore`.
 10. UI text never says "PiP".
 
-**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own `keydown` listener handles `toggle-mute` and `toggle-deafen` only, through `keyboardShortcutService.matchesCombo`. It calls the same guarded `voiceService` handlers as the buttons. Do not forward to the registered shortcut handlers (`R/hooks/ui/useKeyboardShortcuts.ts`): `MainView` registers them, and a pop-out also runs while `MainView` is not mounted (section 10).
+**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own `keydown` listener handles `toggle-mute` and `toggle-deafen` only, through `keyboardShortcutService.matchesCombo`. It calls the same guarded `voiceService` handlers as the buttons. Do not forward to the main document's handlers, which `useVoiceShortcuts` (`R/hooks/ui/useKeyboardShortcuts.ts`, mounted from `AuthenticatedLayout`) registers: the pop-out has already handled the key, so forwarding it would toggle twice (section 10).
 
 ### 3.7 Lifecycle and teardown
 
@@ -179,6 +180,7 @@ The handoff owns the detail: files and props (§2), layout and tokens (§3), con
 | Pop-out reloads from the macOS menu | `pagehide` (P14). The opener closes the window. |
 | Call ends, logout, or capture moves elsewhere | `PopoutHost` unmounts and closes every window |
 | Reconnecting | Windows stay open, as `AudioOutputs` does |
+| Internal rebuild: `retryResumeAfterOwnershipRefusal` (a reconnect refused for room ownership, or out of attempts) or `engageLegacyFallback` (E2EE legacy pipeline) | The client leaves and rejoins the call, so `PopoutHost` unmounts and every window closes. The user opens the pop-out again. |
 | Main window hidden, minimized or in the tray | Windows stay open and keep playing |
 | Another connection comes to the front | Windows stay open. The call and the capture lease stay with their connection. |
 | Opener document replaced, crashed or disposed | Main destroys its windows on generation reasons `document`, `renderer-gone` and `disposed`. Credential reasons do not. `disposed` also clears the open-rate history. |
@@ -196,16 +198,17 @@ Main sends no "opened" or "closed" message. Main also must not destroy a pop-out
 - Opening or closing a pop-out adds or removes no pause reason on any audio consumer.
 - The three old paths that touched audio are deleted: the pop-out's microphone consumers, the ready signal, and the `manual` pause.
 
-**E2EE.** This change removes a key path and adds none. Consumers, receivers and decrypt transforms stay where they are, attached at receiver creation. No key, ICE credential or session token leaves the main document, so the frame-key RPC and its `BroadcastChannel` are deleted. Decrypted video is drawn by the process that already decrypts it. The fail-closed rules in `e2ee.md` do not change. T6 checks `R/workers/e2eeProtocol.ts` for a decrypt-only path that only the old pop-out used.
+**E2EE.** This change removes a key path and adds none. Consumers, receivers and decrypt transforms stay where they are, attached at receiver creation. No key, ICE credential or session token leaves the main document, so the frame-key RPC and its `BroadcastChannel` are deleted. Decrypted video is drawn by the process that already decrypts it. The fail-closed rules in `e2ee.md` do not change. When a receive consumer fails closed because its decrypt transform cannot be verified, its stream is removed from the participant. If it was a watched screen share, the share is also tuned out: the main window shows it as available again, and neither the pop-out nor the main window stays on "Loading {name}'s screen". A tune-in that ends with no consumer records no tune-in, and the share is offered again if it is still live. Paired shared sound that arrives after a tune-out is closed. T6 checks `R/workers/e2eeProtocol.ts` for a decrypt-only path that only the old pop-out used.
 
 ### 3.9 Changes to the frontend handoff
 
 | Handoff | Ruling |
 |---|---|
-| §4 Return: on `false`, leave the pop-out open | Also call `setVideoSlotError("Couldn't switch to the call. Open Concord Voice and select it there.")`. Otherwise the button does nothing visible. |
+| §4 Return: on `false`, leave the pop-out open | Also call `setVideoSlotError("Couldn't switch to the call. Open Concord Voice and select it there.")`. Otherwise the button does nothing visible. This is always the result when another connection is in front (section 3.4). |
+| §1a row 4 and §4 "Show Pop-Out", first written as focusing the open window | It closes the open window and opens a new one in the same click (section 3.3). |
 | §6: add no Ctrl/Cmd+W handler | Still true for the renderer. On packaged Windows and Linux main adds Ctrl+W, because `removeMenu()` removes the accelerator. |
 | §5 card and screen placeholders | Mount the `<video>` first and cover it (section 3.5). |
-| §10 questions | 1: yes, with the rule in section 3.4. 2: yes, for the app session. 3: NOT MEASURED, with the fallback in section 3.3. 4: `screen-<userId>` confirmed. |
+| §10 questions | 1: it exists and shows the shell, but never switches connections (section 3.4). 2: yes, for the app session. 3: Measured (P24): it does not. The service closes and reopens the window. 4: `screen-<userId>` confirmed. |
 
 ## 4. Security
 
@@ -227,17 +230,19 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 | | | It opens windows, or asks for the camera | Denied for an unbound sender |
 | | | It calls the bridge | Refused; no binding |
 | `pip:setAlwaysOnTop` (changed) | `connection-bound` | Pinning another connection's window | Key built from the sender's own connection |
-| `pip:return` (new) | `connection-bound` plus the rule in 3.4 | A background connection promotes itself | Real input to its own pop-out required, and each input allows one switch |
+| | | A connection in the background pins its own open pop-out, and so raises it above other windows again | No control closes this. Accepted residual 6 (section 4.3), for the maintainer to confirm |
+| `pip:return` (new) | `app-global-mutate` | A background connection promotes itself | The registry refuses it, and the handler never switches connections (section 3.4) |
 | DevTools on a pop-out | menu accelerator | Console in the app process | Closed unless development or developer mode |
 | Private `BroadcastChannel`, session token, frame-key RPC (removed) | n/a | Same-origin script reads key material | The surface no longer exists |
 
 ### 4.3 Accepted residuals
 
 1. A compromised page can draw anything in its own pop-out, which stays on top after that connection goes to the background. The old pop-out allowed the same. Size, position and count are bounded, and the user can always close one: Ctrl+W, the macOS Close item or the OS close ends the window within a second, whatever the page does (section 3.3).
-2. A user can be tricked into clicking in such a window, which can then bring its own connection to the front. The connection becomes visible when that happens.
+2. A user can be tricked into clicking in such a window. The click cannot bring a background connection to the front (section 3.4).
 3. With content protection off, a pinned pop-out appears in your own whole-screen share, and can appear in the share picker. The existing setting covers it.
 4. Content protection is best effort. The probe shows that the flag is on for a pop-out on macOS and Windows. Whether a screenshot then hides the pop-out is NOT MEASURED (T0-10).
 5. A crash of the call's renderer also ends its pop-outs. They share a process.
+6. `pip:setAlwaysOnTop` is `connection-bound`, so a connection in the background can set `flag` to `true` on its own existing pop-out and so raise it above other windows again. It cannot open a new pop-out, touch another connection's window, or change the size or position, and the user can always close the window. The stricter alternative is to accept `flag: true` only from the connection in front. It was not taken, because the pin button in a pop-out could then not pin again while another connection is in front. This is a recorded decision for the maintainer to confirm.
 
 ### 4.4 What reviewers must check
 
@@ -289,7 +294,7 @@ Rows that are reported, not judged, and differ by OS:
 - With the opener hidden, the received stream rendered 91 frames in 3 seconds on Linux and Windows and 40 to 49 on the macOS runner. The rows are judged on frames advancing, not on a rate.
 - The opener's `setInterval(100)` fires about once a second while its window is hidden and it plays no audio, and at the full rate while it plays audio. Pop-out code must not depend on either.
 
-The real app origins are NOT MEASURED by the probe. The e2e test in T7 covers `app://concord`.
+The real app origins are NOT MEASURED by the probe. The e2e test runs on the dev origin, so `app://concord` is a hand check (T0-2).
 
 | Row | Behaviour |
 |---|---|
@@ -311,14 +316,16 @@ The real app origins are NOT MEASURED by the probe. The e2e test in T7 covers `a
 | P16 | `beforeunload` can hold `close()` but not `destroy()` |
 | P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. A `features` string that asks for Node access, no isolation, no sandbox and a `<webview>` tag changes nothing. |
 | P18 | A guest that main refuses inside `createWindow` is never visible and is destroyed. The page gets a window object that reports closed. |
-| P19 | Script-made click and key events on the child do not reach main as `input-event`. Input delivered to the child does. |
+| P19 | Retired. The product no longer reads `input-event`. |
 | P20 | The opener's audio keeps playing when a child opens, when children close, and while the opener is out of sight. The child's video keeps playing while the shell window is hidden, while the opener's view is hidden with `setVisible(false)`, and while the shell window is minimized (the minimize row does not run under xvfb). |
 | P21 | `close()`, then `window.open('', sameName)` in the same task, gives a new live window. "Show Pop-Out" depends on it, so the row is judged |
 | P22 | Main hears the window's `close` event for a close that the page then holds with `beforeunload` |
 | P23 | Electron accepts `sandbox`, `contextIsolation`, `nodeIntegration` and `webviewTag` set again on a guest's `webPreferences`, and the child reports those values |
 | P24 | Whether the opener's script can move OS focus to its pop-out with `focus()`, with and without a user gesture and from a hidden view, against main's `BrowserWindow.focus()` as the control (reported, not judged). Linux X11 with a window manager (by hand), Windows x64 and macOS arm64 (CI), 2026-12-23: the control takes focus and the script never does. The Linux CI runner has no window manager, so the control fails there too and its row says nothing. |
+| P25 | An inline `<script>` appended to the child document does not run, and the child reports a `script-src` violation. So the child inherits the opener's content security policy. Added after the results above; no result is recorded yet. |
+| P26 | `setMaximizable(false)` after creation makes a window built with `maximizable: false` report that it cannot be maximized, and it still does after always-on-top is turned off and on. Judged on macOS only. Other systems report the values without judging them, because Linux always reports a window as maximizable. The macOS and Windows results come from CI. Added after the results above; neither is recorded yet. |
 
-A separate React 19 portal harness also passed on Linux: clicks and key presses reach React handlers, updates work while the opener is hidden, and close and reopen are clean. It is not in the repository. The e2e test in T7 replaces it.
+A separate React 19 portal harness also passed on Linux: clicks and key presses reach React handlers, updates work while the opener is hidden, and close and reopen are clean. It is not in the repository.
 
 ### 6.2 T0 checks
 
@@ -327,18 +334,18 @@ A separate React 19 portal harness also passed on Linux: clicks and key presses 
 | # | Check | How | Where | If it fails |
 |---|---|---|---|---|
 | T0-1 | P1 to P16 | Automated | Windows x64, macOS arm64 | **Blocks merge.** If P1 to P5 fail, stop and return to the architect. **Result: passed on both (section 6.1).** |
-| T0-2 | Open, play and style a pop-out from `app://concord`, `spa-cache://concord` and the remote renderer origin | The T7 e2e test for `app://`; hand for the others | One OS each | **Blocks merge** |
+| T0-2 | Open, play and style a pop-out from `app://concord`, `spa-cache://concord` and the remote renderer origin | Hand, packaged build | One OS each | **Blocks merge** |
 | T0-3 | Creation with only the guest contents and main's own options; a refused guest never shows, is destroyed and does not crash; a hostile `features` string gives the child no Node access | Automated | Linux, Windows, macOS | **Blocks merge. Result: passed on the three (P17, P18).** |
-| T0-4 | Real input emits `input-event`; `element.click()` and a dispatched event do not | Automated; "real" input is injected with `sendInputEvent` | Linux, Windows, macOS | `pip:return` serves the foreground connection only. **Result: passed on the three (P19).** |
+| T0-4 | Retired. The product no longer reads `input-event` (P19). | n/a | n/a | n/a |
 | T0-5 | Opener audio keeps playing while a pop-out opens, closes, and the opener is hidden | Automated | Linux, Windows, macOS | **Blocks merge. Result: passed on the three (P20).** |
-| T0-6 | The child keeps playing when the opener's view is hidden with `setVisible(false)`, when the window is minimized, and for 6 minutes | Automated for the first two; hand for 6 minutes | Windows, macOS | **Blocks merge. Result: the two automated rows passed on Windows and macOS (P20). The 6-minute run is still owed.** |
+| T0-6 | The child keeps playing when the opener's view is hidden with `setVisible(false)`, when the window is minimized, and for 6 minutes | Automated for the first two; hand for 6 minutes | Windows, macOS | **Blocks merge. Result: the two automated rows passed on Windows and macOS (P20). The 6-minute run passed on macOS on 2026-12-23, with the main window minimized; the page did not report itself hidden in that run (section 6.4). The 6-minute run on Windows: not run, still owed.** |
 | T0-7 | Close, then `window.open('', sameName)` in the same task, gives a new window | Automated | Linux, Windows, macOS | The service waits for `closed` before it reopens. **Result: a new live window on the three (P21).** |
 | T0-8 | `child.focus()` raises a covered pop-out | Automated, reported (P24) | Linux, Windows, macOS | Close and reopen in the same click. **Result: it does not on any of the three, so the service always closes and reopens.** |
-| T0-9 | Always on top of another app's normal window; drag by the header; resize by the edge | Hand | Windows, macOS, Linux X11 | **Blocks merge** |
+| T0-9 | Always on top of another app's normal window; drag by the header; resize by the edge | Hand | Windows, macOS, Linux X11 | **Blocks merge. Result: always on top passed on macOS on 2026-12-23 (section 6.4). Drag and resize by hand on macOS: not done, still owed. Windows and Linux X11: not run, still owed.** |
 | T0-10 | Content protection hides the pop-out from a screenshot | Hand | Windows, macOS | Record in the residuals |
 | T0-11 | `removeMenu()` removes the Reload and DevTools keys; the DevTools gate closes it | Hand, packaged build | Windows, macOS | Block those keys in `before-input-event` |
-| T0-12 | Hardware-decoded camera and screen video show in the pop-out | Hand, two clients | Windows, macOS | **Blocks merge** |
-| T0-13 | Behaviour over another app's full-screen Space, with and without `setVisibleOnAllWorkspaces` | Hand | macOS | Input to the question in section 11 |
+| T0-12 | Hardware-decoded camera and screen video show in the pop-out | Hand, two clients | Windows, macOS | **Blocks merge. Result: macOS showed camera and screen video with hardware acceleration on, on 2026-12-23, with synthetic camera video (section 6.4). The decoder was not read and no real camera was used. Windows: not run, still owed.** |
+| T0-13 | Behaviour over another app's full-screen Space, with and without `setVisibleOnAllWorkspaces` | Hand | macOS | Input to the question in section 11. **Result: not run.** |
 
 The probe workflow has Ubuntu and Windows legs. The macOS arm64 build leg of `build-desktop.yml` runs the same probe runner on each pull request, so the automated rows have a macOS run with no workflow change.
 
@@ -348,6 +355,44 @@ The probe workflow has Ubuntu and Windows legs. The macOS arm64 build leg of `bu
 - **Windows exclusive full screen:** such apps, mostly games, cover the pop-out.
 - **macOS full-screen Spaces:** v1 does not call `setVisibleOnAllWorkspaces`. Electron documents that the call changes the app's process type and "will hide the window and dock for a short time every time it is called". See section 11.
 
+Two notes from the adversarial test run on Linux at head `19b97e1`, which proved no exploitable flaw:
+
+- **Open rate and subframes:** a subframe of the opener's page can spend the opener's open-rate budget (8 opens per 3 seconds), although it can never get a window. The app creates no frames, so this needs a page that is already compromised. The only effect is that the user's own Pop Out click is refused for up to 3 seconds at a time.
+- **A file dragged onto a pop-out:** the navigation gate should refuse it. This was reasoned from the code and is NOT MEASURED with a real drag.
+
+### 6.4 Hands-on check on macOS (2026-12-23)
+
+Build under test: pull request 517 at `19b97e1`, an unpackaged dev build, on macOS 27.2.1 with Electron 45.7.0. Two test clients ran with synthetic camera video and a mock keychain. The build is older than the two fixes named in the table.
+
+| Row | Result |
+|---|---|
+| Open | The pop-out opened on `about:blank` in the opener's session and process, always on top, not minimizable, not full-screen capable. `isMaximizable()` was `true` although the window was built with `maximizable: false`; `setMaximizable(false)` after creation made it `false`. Fixed in this change (section 3.2). |
+| Cards and camera | Remote camera 640x480, 60 new frames in 3 s. Every pop-out `<video>` was muted with no audio track. No audio element in the pop-out. |
+| Call audio untouched | Same 3 peer connections, same transports and consumers, 50 audio packets per second, no added concealment, and the same level before opening, while open, after moving and after closing. |
+| Main window hidden | Video steady at 20 frames per second and audio at 50 packets per second for 60 s minimized, 60 s hidden and 6 minutes minimized. With the test launch flags the page never reported itself hidden, so the hidden state was forced separately: the camera paused with no pop-out, played with one open, and paused again when it closed. |
+| Pin | On and off both applied. |
+| Above other apps | Above another app's normal window while pinned (window level 3); level 0 unpinned. Not on all workspaces. |
+| Show pop-out again | The open pop-out was replaced in 158 ms at the same bounds. |
+| Close and leave | Closing the pop-out kept the call. Leave ended the call and closed the pop-out. Return to call closed the pop-out and kept the call. |
+| Controls | Mute and deafen worked from the pop-out (checked by sound level). |
+| Themes | A theme change reached the pop-out in under 10 ms. |
+| Screen share | A watched share showed at 1078x718 in the call pop-out and in its own pop-out, muted. The screen pop-out closed 5.1 s after the share stopped; the call pop-out stayed. The screen pop-out opened exactly over the call pop-out. Fixed in this change (section 3.3). |
+| Other views | The pop-out kept working with Direct Messages and Settings open in the main window. |
+| Hardware acceleration on | About 20 frames per second, no crash. Which decoder ran was not read. |
+| Shortcuts | The mute and deafen shortcuts each toggled once with the pop-out focused. |
+
+NOT MEASURED on macOS:
+
+- a screen reader speaking the status line
+- dragging by the header and resizing by the edge, by hand (T0-9)
+- behaviour over another app's full-screen Space (T0-13)
+- real cameras, and the real keychain
+- a packaged build, and the `app://concord`, `spa-cache://concord` and remote origins (T0-2)
+- a screenshot with content protection on (T0-10)
+- the menu keys and the DevTools gate (T0-11)
+
+Windows and Linux: no hand row was run.
+
 ## 7. Tasks
 
 All tasks ship in one pull request, because a half-removed mechanism would leave two pop-outs.
@@ -355,13 +400,13 @@ All tasks ship in one pull request, because a half-removed mechanism would leave
 | Task | Owner | Depends on | Tests owed | Acceptance evidence |
 |---|---|---|---|---|
 | **T0** New probe rows (T0-3 to T0-7), CI runs on the three OSes, register row | Main-process implementer; a person for hand rows | none; T0-9 to T0-13 need T5 | the probe itself | Section 6.2 results recorded. Gates merge. |
-| **T1** Main, preload, IPC, contract 43 | Main-process implementer | none | Each handler check refused on its own; guard refusal; duplicate key; caps; every teardown reason; both quit hooks; bounds clamp; `pip:return` foreground, background with input, background without; exact-key payloads; `channelClassification`; preload bridge | Unit tests pass; `npm run typecheck` |
+| **T1** Main, preload, IPC, contract 43 | Main-process implementer | none | Each handler check refused on its own; guard refusal; duplicate key; caps; every teardown reason; both quit hooks; bounds clamp; `pip:return` foreground, and background refused; exact-key payloads; `channelClassification`; preload bridge | Unit tests pass; `npm run typecheck` |
 | **T2** Visibility rule and reporter | Frontend implementer | none | Every row of the 3.5 table crossed with main visible or hidden; surface removal; the reporter using a second document; the deadlock case | `voiceService.visibility.test.ts` passes, with its existing cases unchanged where all surfaces are in the main window |
 | **T3** Host, window service, style mirror | Frontend implementer | T1 types | Open, find, close, stale `pagehide`, `closed` check, null open, late stylesheet, attribute change, StrictMode, unmount closes all | Unit tests pass |
 | **T4** Content, controls, accessibility | Frontend implementer | handoff props | `popoutLayout` pure functions; control states; status priority; pause and resume re-attach; only muted videos; no pause calls on audio consumers; shortcut path | Unit tests pass; handoff §7 checks rendered |
 | **T5** Entry points | Frontend implementer | T3, T4 | Shown and hidden by feature detection; open, show, refused | Unit tests pass |
 | **T6** Delete the old mechanism | Main-process and frontend implementers | T1, T3, T5 | Suites for deleted files go; surviving suites lose only their pop-out cases | The search in section 8.2, row 10; lint and typecheck |
-| **T7** e2e and docs | Test and docs writers | T1 to T6 | e2e: open the pop-out in a real build; it shares the opener's session and process; the call survives closing it. Rewrite `connectionIsolation.spec.ts:288-302`. | `npm run test:e2e:electron`; docs in section 9 |
+| **T7** e2e and docs | Test and docs writers | T1 to T6 | e2e, on the dev origin: the pop-out is on the opener's session, and a background connection is refused. The probe covers the shared process (P1). That the call survives closing it is a hand check (H18). Rewrite `connectionIsolation.spec.ts:288-302`. | `npm run test:e2e:electron`; docs in section 9 |
 
 - T1, T2 and the unblocked part of T4 can run in parallel.
 - Run the automated T0 rows first. A failure in P1 to P5 on Windows or macOS changes the design.
@@ -392,7 +437,7 @@ Handoff §8 has the full hand-check list. "H" numbers refer to it.
 | 5 | Remote audio does not drop, double or change volume when a pop-out opens, moves, resizes or closes. | T4 unit tests; T0-5; H3 |
 | 6 | Video and audio continue with the main window minimized or in the tray for 5 minutes. | T2 unit tests; T0-6; H4 |
 | 7 | The pop-out keeps working in direct messages, settings, another server, and with another connection in front. | T3 unit tests; H5, H17 |
-| 8 | Closing a pop-out never ends the call. Leaving the call closes every pop-out. | T7 e2e; H18 |
+| 8 | Closing a pop-out never ends the call. Leaving the call closes every pop-out. | H18 |
 | 9 | Mute and deafen from the pop-out, by button or shortcut, stop and restore audio, and respect a moderator's lock. | T4 unit tests; H13, H14 |
 | 10 | No old mechanism remains: a search of `desktop/src` for `BroadcastChannel`, `pip-scoped`, `#/pip`, `openPipWindow` and `getPipSession` finds nothing except history notes in `ipcContract.ts`. | T6 |
 | 11 | A subframe, a background connection, an unknown name and an over-limit open are each refused. | T1 unit tests; T0-3 |
@@ -432,6 +477,6 @@ Leave history alone: ADR-0043, dated specs and plans, and old changelog entries.
 
 - **Default in this spec: no.** The pop-out stays on top in its own Space. You will not see it while another app is full screen.
 - **If yes:** main calls `setVisibleOnAllWorkspaces` with `visibleOnFullScreen`. Electron says this briefly hides the window and the Dock icon each time it is called. T0-13 shows how that looks in practice.
-- **Plan:** run T0-13 on a Mac during the hands-on check. If the pop-out can float over a full-screen app with no visible hide-and-show of the window or the Dock icon, turn it on in this change. If not, keep the default and record the limit.
+- **Plan:** run T0-13 on a Mac. The hands-on check on 2026-12-23 did not run it, so the question is still open. If the pop-out can float over a full-screen app with no visible hide-and-show of the window or the Dock icon, turn it on in this change. If not, keep the default and record the limit.
 
 The rest of the design does not depend on the answer.

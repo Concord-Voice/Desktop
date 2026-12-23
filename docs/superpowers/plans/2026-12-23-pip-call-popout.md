@@ -9,14 +9,14 @@ The paths below are relative to `desktop/` unless they start with `docs/` or `.g
 
 0. **T0 — Platform proof (rows P1 to P16 pass on Linux, Windows and macOS in CI; gates merge)**
    - `scripts/pip-child-window-probe/` runs in the `Desktop engine` workflow on `ubuntu-24.04` and `windows-latest`, and in the macOS arm64 build leg.
-   - Add the automated rows T0-3 to T0-7 of the spec (section 6.2) to the probe: window creation without the page's options, a refused guest, real and script-made input, opener audio, a hidden view and a minimized window, close then reopen.
-   - Run the hand rows T0-8 to T0-13 on Windows and macOS when T5 is done. Record all results in the spec's platform matrix and in the `frontend.md` platform-behavior register.
+   - Add the automated rows T0-3 to T0-7 of the spec (section 6.2) to the probe: window creation without the page's options, a refused guest, real and script-made input (T0-4, since retired), opener audio, a hidden view and a minimized window, close then reopen.
+   - Run the hand rows T0-9 to T0-13 on Windows and macOS when T5 is done. Record all results in the spec's platform matrix and in the `frontend.md` platform-behavior register.
    - Owner: orchestrator. Evidence: the check runs on PR 517 and the hand-run notes.
 1. **T1 — Main process, preload and IPC contract (`frontend-developer`)**
    - `src/main/connectionSession.ts`: the window-open handler admits a pop-out open (`about:blank`, name `concord-pip:<id>`, caps and rate limit) and builds the window in `createWindow`. All other opens keep the current behavior.
    - New `src/main/callPopoutWindows.ts`: the window map, window options, creation guard (opener frame and session), bounds veto, bounds memory and clamp, content protection at creation, DevTools gate, menu removal and Ctrl+W on packaged Windows and Linux, teardown. `src/main/pipOpenPolicy.ts` keeps the caps, the rate limit and `isPipId`.
    - `src/main/main.ts`, `src/main/shellWindow.ts`: remove the old PiP block and `createPipWindow`. Close the pop-outs on generation advance and destroy them in `before-quit` and `before-quit-for-update`. `getContentProtectionWindows()` lists the pop-outs.
-   - `src/preload/preload.ts`, `src/main/ipcContract.ts`, `src/main/ipc/*`: add `electron.pip.setAlwaysOnTop` and `electron.pip.returnToCall` (both `connection-bound`, exact-key payloads, `false` when refused; the `pip:return` rule of spec section 3.4), remove the old bridge methods and channels, remove the `'pip'` binding role and the `pip-scoped` class, set `IPC_CONTRACT_VERSION` to 43. `SPA_MIN_CONTRACT` does not change.
+   - `src/preload/preload.ts`, `src/main/ipcContract.ts`, `src/main/ipc/*`: add `electron.pip.setAlwaysOnTop` and `electron.pip.returnToCall` (`connection-bound` and `app-global-mutate`, exact-key payloads, `false` when refused; the `pip:return` rule of spec section 3.4), remove the old bridge methods and channels, remove the `'pip'` binding role and the `pip-scoped` class, set `IPC_CONTRACT_VERSION` to 43. `SPA_MIN_CONTRACT` does not change.
    - Depends on: nothing. Tests: T6.
 2. **T2 — Visibility rule (`frontend-developer`)**
    - `src/renderer/hooks/voice/useRenderStateReporter.ts`: use the element's own document and window for the observers and the `visibilitychange` listener.
@@ -42,20 +42,20 @@ The paths below are relative to `desktop/` unless they start with `docs/` or `.g
    - Coverage on new code: 80% or more.
    - Depends on: T1 to T5.
 7. **T7 — e2e and docs (`test-writer` for the e2e; `docs-writer` for docs; the orchestrator reviews the paths)**
-   - e2e in a real build: open the pop-out, check that it shares the opener's session and process, check that the call survives closing it. Rewrite `tests/e2e/connectionIsolation.spec.ts:288-302`.
+   - e2e on the dev origin: open the pop-out, check that it is on the opener's session and that a background connection is refused. The probe covers the shared process (P1). That the call survives closing it is a hand check (handoff section 8, item 18). Rewrite `tests/e2e/connectionIsolation.spec.ts:288-302`.
    - `.claude/rules/domains/electron.md`, `.claude/rules/domains/frontend.md` (with the platform-behavior register row), `.claude/rules/domains/e2ee.md`.
    - New `docs/adr/0053-*.md`. Amend `docs/adr/0051-*.md` and `docs/adr/0052-*.md`. Update `docs/threat-model.md`, `desktop/tests/README.md` and the root `CHANGELOG.md`. The full list is spec section 9.
    - Depends on: T1 to T6.
 8. **Validation and review**
    - From `desktop/`: `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:e2e:electron`.
    - Phase 4: `security-reviewer` on T1 before T5 starts, then on the whole diff. Then a hands-on check of the pop-out in the running app in the dark and the light theme (handoff sections 7 and 8).
-   - Phase 8: `/enhanced-pr-review` with `code-reviewer`, `frontend-reviewer`, `docs-reviewer` and `scope-reviewer`.
+   - Phase 8: `/enhanced-pr-review` with the reviewers in spec section 7.
 
 ## Acceptance evidence
 
 | Claim | Evidence |
 | --- | --- |
-| The approach works on each platform | `Desktop engine` check runs (Linux, Windows) and the macOS arm64 build leg; hand rows T0-8 to T0-13 |
+| The approach works on each platform | `Desktop engine` check runs (Linux, Windows) and the macOS arm64 build leg; hand rows T0-9 to T0-13 |
 | Cameras, cards and shared screens show in the pop-out | Component tests, and the hands-on check with two clients |
 | Audio does not change when a pop-out opens or closes | Unit test that no consumer, producer or audio element changes; hands-on check |
 | The pop-out stays on top | Hands-on check on macOS; `alwaysOnTop` row of the probe |

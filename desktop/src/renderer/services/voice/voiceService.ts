@@ -4772,6 +4772,7 @@ class VoiceService {
       advanceVoiceActionGeneration();
       this.legacyRebuildIntent = null;
     }
+    const actionGeneration = getVoiceActionGeneration();
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     const isDMCall = store.isDMCall;
@@ -4785,7 +4786,16 @@ class VoiceService {
     if (this.socket?.connected) {
       this.socket.emit('leave-room');
     }
-    await this.cleanup(isInternalRebuild);
+    try {
+      await this.cleanup(isInternalRebuild);
+    } catch (err) {
+      // A plain leave that fails still ends the call here: the server was already told. A
+      // rebuild or a switch has a join right behind it, and a newer join or leave owns the
+      // call by now, so neither is torn down.
+      const plainLeave = !isInternalRebuild && !opts?.switchingCall;
+      if (plainLeave && getVoiceActionGeneration() === actionGeneration) this.emergencyCleanup();
+      throw err;
+    }
     // #87 §3.8: the tracks are stopped, so the lease can go. A rebuild re-joins at once
     // and keeps it. Fire-and-forget: release never rejects.
     if (!isInternalRebuild && !opts?.switchingCall) releaseVoiceJoinWhenCapturesSettle();
@@ -8161,6 +8171,21 @@ class VoiceService {
         return;
       }
 
+      // No consumer: the server refused it, or it failed closed. A tune-in recorded now would
+      // show the share as loading and block every retry, so offer the share again instead.
+      if (!consumerId) {
+        const share = useVoiceStore.getState().activeScreenShares[producerId];
+        if (share) {
+          store.addAvailableScreenShare({
+            producerId,
+            userId,
+            username: share.username,
+            displayName: share.displayName,
+          });
+        }
+        return;
+      }
+
       // Track in store
       store.tuneIn(producerId, consumerId);
 
@@ -8175,6 +8200,12 @@ class VoiceService {
       const audioProducerId = this.pendingScreenAudioProducers.get(userId);
       if (audioProducerId) {
         await this.consumeProducer(audioProducerId, userId, 'audio');
+        if (sessionGeneration !== this.videoReproduceGeneration) return;
+        // A tune-out during that await found no sound to close, so close it now.
+        const now = useVoiceStore.getState();
+        if (!(producerId in now.tunedInScreenShares)) {
+          this.closeScreenAudioConsumerForUser(userId, now);
+        }
       }
     } finally {
       if (sessionGeneration === this.videoReproduceGeneration) {
@@ -12585,6 +12616,7 @@ class VoiceService {
       producerId: consumer.producerId,
       reason,
     });
+    const producerUserId = this.consumerMeta.get(consumer.id)?.producerUserId;
     if (!consumer.closed) consumer.close();
     this.consumers.delete(consumer.id);
     this.decoderBudgetSampler.deleteConsumer(consumer.id);
@@ -12596,6 +12628,30 @@ class VoiceService {
     this.testServerPausedConsumerIds.delete(consumer.id);
     this.serverResumeOnUndeafenConsumerIds.delete(consumer.id);
     this.socket?.emit('close-consumer', { consumerId: consumer.id });
+    if (producerUserId) this.dropClosedConsumerStream(consumer, producerUserId);
+  }
+
+  /**
+   * Take a closed consumer's stream out of the store, so that no tile keeps its last frame.
+   * The producer is still live, so the camera and share flags stay. A closed screen consumer
+   * is also tuned out: left tuned in, the share shows as loading and cannot be tuned in again.
+   * Never throws: the caller's legacy fallback must still run.
+   */
+  private dropClosedConsumerStream(consumer: mediasoupTypes.Consumer, userId: string): void {
+    const fields = ['audioStream', 'videoStream', 'screenStream', 'screenAudioStream'] as const;
+    try {
+      const store = useVoiceStore.getState();
+      const participant = store.participants[userId];
+      const field = fields.find((key) => participant?.[key]?.getTracks().includes(consumer.track));
+      if (field) store.updateParticipant(userId, { [field]: undefined });
+      if (store.tunedInScreenShares[consumer.producerId] === consumer.id) {
+        this.tuneOutOfScreenShare(consumer.producerId).catch((err: unknown) => {
+          console.warn('E2EE: could not tune out a closed screen share:', errorMessage(err));
+        });
+      }
+    } catch (err) {
+      console.warn('E2EE: could not drop a closed consumer stream:', errorMessage(err));
+    }
   }
 
   // ─── Helpers ───────────────────────────────────────────────────────

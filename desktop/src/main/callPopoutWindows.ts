@@ -1,8 +1,8 @@
 // Call pop-out windows (spec 2026-12-23-pip-call-popout-design §3.2, §3.3, §3.4, §3.7).
 //
 // The renderer opens a pop-out with `window.open('', 'concord-pip:<id>')` and draws into it
-// from its own document. The window displays a call and nothing else: it stays at
-// about:blank, has no sender binding, and so no IPC, navigation or permission of its own.
+// from its own document. The window displays a call and nothing else: it keeps its initial
+// empty document, has no sender binding, and so no IPC, navigation or permission of its own.
 // The page decides what is drawn. Main decides whether the window exists, where it is, how
 // it is protected and when it goes.
 //
@@ -27,7 +27,6 @@ import {
   BrowserWindow,
   screen,
   type BrowserWindowConstructorOptions,
-  type InputEvent,
   type Rectangle,
   type WebContents,
   type WindowOpenHandlerResponse,
@@ -47,7 +46,7 @@ import {
   MAX_PIP_WINDOWS_PER_CONNECTION,
   releasePipOpenBudget,
 } from './pipOpenPolicy';
-import { activateConnection, shellWindow } from './shellWindow';
+import { shellWindow } from './shellWindow';
 
 export interface CallPopoutDeps {
   /** Apply the stored content-protection preference to a window that is not shown yet. */
@@ -60,8 +59,6 @@ type PopoutKind = 'call' | 'screen';
 interface Popout {
   readonly window: BrowserWindow;
   readonly ref: ConnectionRef;
-  /** `performance.now()` of the last real key, click or tap in this window. */
-  lastInputAt: number;
 }
 
 interface PopoutRequest {
@@ -89,19 +86,8 @@ const KINDS = {
 
 const EDGE_MARGIN = 16;
 const OVERLAP_STEP = 24;
-const RECENT_INPUT_MS = 1_000;
 /** How long the page gets to finish a close before main ends the window. */
 const CLOSE_GRACE_MS = 1_000;
-
-const ACTIVATING_INPUT: ReadonlySet<InputEvent['type']> = new Set([
-  'mouseUp',
-  'keyDown',
-  'rawKeyDown',
-  'keyUp',
-  'touchEnd',
-  'gestureTap',
-  'pointerUp',
-]);
 
 /** The opener's document is gone. A credential change keeps the document, and the call. */
 const TEARDOWN_REASONS: ReadonlySet<GenerationReason> = new Set([
@@ -238,6 +224,8 @@ function createPopout(
     show: false,
   };
   const window = new BrowserWindow(windowOptions);
+  // macOS leaves a window built with `maximizable: false` maximizable; this call takes effect.
+  window.setMaximizable(false);
   const contents = window.webContents;
   d.protectAtCreation(window);
 
@@ -251,10 +239,7 @@ function createPopout(
   contents.on('content-bounds-updated', (event) => event.preventDefault());
   window.on('page-title-updated', (event) => event.preventDefault());
 
-  const popout: Popout = { window, ref, lastInputAt: -Infinity };
-  contents.on('input-event', (_event, input) => {
-    if (ACTIVATING_INPUT.has(input.type)) popout.lastInputAt = performance.now();
-  });
+  const popout: Popout = { window, ref };
   // DevTools here is a console in the app's own process.
   contents.on('devtools-opened', () => {
     if (app.isPackaged && !d.readDeveloperModePref()) contents.closeDevTools();
@@ -307,16 +292,23 @@ function clampTo(area: Rectangle, bounds: Rectangle): Rectangle {
   };
 }
 
+function overlaps(a: Rectangle, b: Rectangle): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 /**
  * The remembered bounds, else the bottom right of the shell's display; always on a display,
- * and not exactly over another pop-out. One under the same key is being replaced, so the new
- * window may take its place.
+ * and not exactly over another pop-out. A default spot that would cover another pop-out moves
+ * to its left. One under the same key is being replaced, so the new window may take its place.
  */
 function placeBounds(key: string, kind: PopoutKind): Rectangle {
   const remembered = lastBounds.get(kind);
   const near = remembered ?? shellWindow()?.getBounds();
   const area = (near ? screen.getDisplayMatching(near) : screen.getPrimaryDisplay()).workArea;
   const { width, height } = KINDS[kind];
+  const taken = [...popouts]
+    .filter(([liveKey, { window }]) => liveKey !== key && !window.isDestroyed())
+    .map(([, { window }]) => window.getBounds());
   let bounds = clampTo(
     area,
     remembered ?? {
@@ -326,13 +318,15 @@ function placeBounds(key: string, kind: PopoutKind): Rectangle {
       y: area.y + area.height - height - EDGE_MARGIN,
     }
   );
+  // The user chose a remembered spot, so only a default one gives way.
+  const covered = remembered ? undefined : taken.find((other) => overlaps(other, bounds));
+  if (covered) {
+    bounds = clampTo(area, { ...bounds, x: covered.x - bounds.width - EDGE_MARGIN });
+  }
   // Step away from the nearer edge, so the clamp cannot undo a step.
   const stepX = bounds.x > area.x + (area.width - bounds.width) / 2 ? -OVERLAP_STEP : OVERLAP_STEP;
   const stepY =
     bounds.y > area.y + (area.height - bounds.height) / 2 ? -OVERLAP_STEP : OVERLAP_STEP;
-  const taken = [...popouts]
-    .filter(([liveKey, { window }]) => liveKey !== key && !window.isDestroyed())
-    .map(([, { window }]) => window.getBounds());
   const isTaken = (): boolean => taken.some((t) => t.x === bounds.x && t.y === bounds.y);
   for (let tries = taken.length; tries > 0 && isTaken(); tries -= 1) {
     bounds = clampTo(area, { ...bounds, x: bounds.x + stepX, y: bounds.y + stepY });
@@ -365,21 +359,16 @@ export function setCallPopoutAlwaysOnTop(sender: ConnectionRecord, payload: unkn
 }
 
 /**
- * `pip:return`. Show the shell on the sender's call. Being in front grants the
- * app-global-mutate channels, so a background connection must show that the user just used
- * its pop-out, and each use allows one switch. `isFocused()` would not do: a window can be
- * focused with no input, but a page cannot make an `input-event`.
+ * `pip:return`. Show the shell on the sender's call. The channel is `app-global-mutate`, so
+ * the registry admits only the connection in front: this never switches connections. Being
+ * in front grants the app-global-mutate channels, and main cannot tell a click on Return from
+ * any other input to a window whose content the page draws, so a background connection is
+ * refused and the user selects it in the shell.
  */
 export function returnToCall(sender: ConnectionRecord, payload: unknown): boolean {
   if (!hasExactKeys(payload, ['id']) || payload.id !== CALL_ID) return false;
-  const popout = ownPopout(sender, CALL_ID);
   const shell = shellWindow();
-  if (!popout || !shell) return false;
-  if (foreground()?.connectionId !== sender.connectionId) {
-    if (performance.now() - popout.lastInputAt > RECENT_INPUT_MS) return false;
-    popout.lastInputAt = -Infinity;
-    if (!activateConnection(sender.serviceId)) return false;
-  }
+  if (!ownPopout(sender, CALL_ID) || !shell) return false;
   if (shell.isMinimized()) shell.restore();
   shell.show();
   shell.focus();

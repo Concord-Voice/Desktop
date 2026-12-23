@@ -518,7 +518,7 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **Frameless chrome over a child view.** The renderer now lives in a `WebContentsView` under a `BaseWindow`, so title-bar behavior depends on how the OS chrome composes with a child view: macOS `hiddenInset` traffic lights, `-webkit-app-region: drag` inside the child, `titleBarOverlay` hit-testing (Windows/X11), framed chrome on Wayland | The window options are accepted on every platform and nothing throws; whether a click reaches the overlay or the page is decided by the compositor | macOS arm64: traffic lights draw above the child view (verified, spike). Drag region inside a child view: NOT VERIFIED (needs a real OS drag). `titleBarOverlay` hit-testing on Windows/X11 and Wayland chrome: NOT MEASURED — no Windows/Linux host. Check each by hand on those platforms before a release |
 | **GPU `active` flag versus the encoding GPU.** Settings › Codec & Hardware marks the adapter whose `gpuDevice[].active` is `true` as "In use" (`src/main/gpuInfo.ts`). That is the adapter Chromium's GPU process uses, not proof of which GPU encodes video, so the list has no picker and its footnote says the operating system chooses | `active` is a boolean on every entry and always type-checks. Electron's `app.getGPUInfo` docs promise only an object "containing all the GPU Information as in chromium's GPUInfo object", with no stated meaning for `active` across platforms. VideoToolbox (macOS) and Media Foundation (Windows) pick the hardware encoder themselves, and a Linux report can mark no adapter | Measured 2026-11-28 on Electron 45.4.1 / macOS arm64, single GPU: one entry, `active: true`, shown as Apple M5 Pro In use. Dual-GPU macOS, Windows hybrid and Linux: NOT MEASURED. With hardware acceleration off the read rejects ("The promise is rejected if the GPU is completely disabled"), and Settings shows the hardware-acceleration-off line. Re-run the comparison against `chrome://gpu` on an Electron bump |
 | **`text-box` trims only block containers and inline boxes.** Settings › Codec & Hardware trims the GPU badge label and the "In use" chip label to the cap height with `text-box: trim-both cap alphabetic`. On an `inline-flex` element the property is a silent no-op, so both pills put it on a blockified flex child, `span.settings-gpu-badge-text` (`GpuHardwareList.tsx` / `.css`). The pills keep `display: inline-flex` and `align-items: center` | `CSS.supports('text-box', 'trim-both cap alphabetic')` returns `true`, the declaration parses, and nothing warns: the box keeps its full line height. MDN's property data (CSS Inline group, `appliesto: blockContainersAndInlineBoxes`) gives "Applies to" as "Block containers and inline boxes". An `inline-flex` box is a flex container, so it is neither; a flex item is blockified, so it qualifies. jsdom does no layout, so a unit test sees only the class name | **MEASURED 2026-11-28 on Electron 45.4.1 / Chromium 156.0.8078.100** by `desktop/scripts/text-box-trim-probe` (from `desktop`: `timeout 60 npx electron scripts/text-box-trim-probe`, read `PROBE PASS`/`PROBE FAIL`), which renders the production markup with `GpuHardwareList.css`: each label span measured 7.75px against 11px for a `text-box: normal` control, with 4px above and 4px below it in its pill; an inline-flex box carrying `text-box` measured 19px, identical to one without it (reported as information). Run against the CSS before this fix, the probe failed: both labels measured 11px, the same as the control. Re-run on any Electron bump |
-| **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; replace an open pop-out instead of calling `focus()` on it; main owns the bounds | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. `child.focus()` returns and moves no OS focus. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. Re-run on any Electron bump |
+| **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; replace an open pop-out instead of calling `focus()` on it; main owns the bounds | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. `child.focus()` returns and moves no OS focus. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. A hands-on check on macOS (2026-12-23, unpackaged dev build, synthetic cameras; spec section 6.4) passed for always on top, unchanged call audio, and 6 minutes of steady video with the main window minimized. Hand rows NOT MEASURED: all of them on Windows and Linux; on macOS the packaged origins (T0-2), drag and resize (T0-9), a screenshot with content protection on (T0-10), the menu keys and DevTools gate (T0-11), real cameras and which decoder ran (T0-12), and another app's full-screen Space (T0-13). Re-run on any Electron bump |
 
 **Adding an entry.** When you find that some behavior you rely on is not guaranteed by a
 signature — a timing rule, an ordering rule, an engine-availability rule — add a row here
@@ -1642,8 +1642,10 @@ duplicate window.
 
 - **`PopoutHost` mounts in `AuthenticatedLayout` beside `<AudioOutputs />`**, under the same
   `isInVoice` test and in its own `ErrorBoundary`, so a route change does not end the pop-out. It
-  closes every window when it unmounts. Portal events bubble through the React tree, so give no
-  ancestor a key or click handler.
+  closes every window when it unmounts. An ordinary reconnect keeps the windows open. An internal
+  rebuild (`retryResumeAfterOwnershipRefusal` or `engageLegacyFallback` in `voiceService.ts`) leaves
+  and rejoins the call, so every pop-out closes and the user opens it again. Portal events bubble
+  through the React tree, so give no ancestor a key or click handler.
 - **Open from the click handler, never from an effect**, and only with the empty URL. A refused
   open returns `null`: show the refusal text through `setVideoSlotError`.
 - **"Show Pop-Out" replaces the window: close it, then open it again in the same task.** A page
@@ -1658,12 +1660,18 @@ duplicate window.
 - **Mirror every attribute of `<html>`** (theme, font, contrast, motion and the inline `style`)
   **and every stylesheet in `<head>`**, and keep both live with `MutationObserver`. Without the
   mirror a theme or font change leaves the open pop-out on the old one.
-- **Take `document`, observers and timers from the child's own window**, except the focus check
-  above. Never use
+- **Take `document`, observers and timers from the child's own window.** Never use
   `requestAnimationFrame`, which belongs to the hidden opener, and never `instanceof HTMLElement` on
   a child element.
 - **`PopoutScreen` is the fifth screen-share surface.** It takes the required `remotePaused` prop
-  and withholds the stream while paused (§ "All FIVE screen render surfaces" above).
+  and withholds the stream while paused (§ "All FIVE screen render surfaces" above). When a receive
+  consumer fails closed because its decrypt transform cannot be verified, `dropClosedConsumerStream`
+  (`voiceService.ts`) removes its stream from the participant. If it was a watched screen share, the
+  share is also tuned out: the main window shows it as available again, and neither the pop-out nor
+  the main window stays on "Loading {name}'s screen". A tune-in that ends with no consumer (the
+  server refused it, or it failed closed during setup) records no tune-in. `tuneInToScreenShare`
+  offers the share again if it is still live. Paired shared sound that arrives after a tune-out is
+  closed.
 - **No menu, tooltip component, toast or second portal inside a pop-out.** They mount on the main
   document. Use `title`.
 - **No new store.** Window state lives in the `popoutWindows` service, read through
@@ -1676,9 +1684,18 @@ duplicate window.
 **Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own
 `keydown` listener handles `toggle-mute` and `toggle-deafen` only, through
 `keyboardShortcutService.matchesCombo`, and calls the same guarded `voiceService` handlers as the
-buttons. Do not forward the event to the registered shortcut handlers
-(`hooks/ui/useKeyboardShortcuts.ts`): `MainView` registers them, and a pop-out also runs while
-`MainView` is not mounted.
+buttons. Do not forward the event to the main document's handlers, which `useVoiceShortcuts`
+(`hooks/ui/useKeyboardShortcuts.ts`, mounted from `AuthenticatedLayout`) registers: the pop-out has
+already handled the key, so forwarding it would toggle twice.
+
+**Leave.** Both Leave buttons, in the main window and in the pop-out, use `leaveVoice()`
+(`components/Voice/voiceControlActions.ts`), which only calls `voiceService.leaveChannel()` and adds
+nothing of its own. The fallback is in `leaveChannel()`: when a plain leave fails (not
+`internalRebuild`, not `switchingCall`), it ends the call locally with `emergencyCleanup()`, so the
+camera, microphone and screen capture stop. It then rethrows the error, and the button's handler logs
+it. The fallback is skipped when the voice-action generation has moved on, because a newer join or
+leave then owns the call. It also covers the tray's Leave, the leave after channel access is revoked
+and the leave after an age restriction. Do not add a second fallback in a caller.
 
 **Visibility.** A surface SHOWS a source when its element intersects the viewport and its OWN
 document is visible. Pause for `visibility` only as follows, or video freezes in a pop-out while the
@@ -1693,6 +1710,11 @@ main window is hidden:
 - `useRenderStateReporter` reads `visibilityState`, `visibilitychange`, `IntersectionObserver` and
   `ResizeObserver` from `el.ownerDocument` and its `defaultView`, and falls back to the globals when
   one is missing.
+- **A `role` change re-reports in place and does not deregister the tile.** The reporter keeps `role`
+  in a ref and calls `setRemoteVideoRenderState` again; it does not call `removeRemoteVideoTile`. Do
+  not add `role` to the registering effect's dependencies. A share that starts changes a camera
+  card's role from `grid` to `thumbnail`. With the main window hidden that card can be the camera's
+  only surface, so deregistering it for a moment pauses and resumes the camera.
 - The screen rule runs on `visibilitychange`, on a screen render-state report and on a screen tile
   removal. The `ignis` and `stream-mute` pause reasons are separate and do not change.
 - **Mount the video first, or it deadlocks.** The card mounts its laid-out `<video>` and its

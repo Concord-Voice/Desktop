@@ -1536,7 +1536,9 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
   `webPreferences` from what Electron passes. Set `sandbox: true`, `contextIsolation: true`,
   `nodeIntegration: false` and `webviewTag: false` over those preferences: Electron already copies
   them from the opener, and the window must not depend on that. Keep `fullscreenable`, `maximizable` and `minimizable` false: a
-  minimized window with no taskbar entry cannot be found again.
+  minimized window with no taskbar entry cannot be found again. Also call `setMaximizable(false)`
+  right after creation, and keep that call: macOS ignores the constructor option (measured by hand on
+  macOS 27.2.1 with Electron 45.7.0; probe header item 16, spec row P26).
 - **The child stays unbound. Never pass it to `bindSender`**, and give it no registry entry. The
   global `web-contents-created` gate then refuses its navigation, its `window.open` and its
   permission requests, and the registry refuses every bridge call that arrives from it. Do not
@@ -1544,31 +1546,33 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
 - **Main owns the bounds.** Veto `content-bounds-updated`, so the page cannot move or size its
   window. Remember the last bounds per kind in memory for the app session, because the page reads
   wrong geometry, and clamp every open to a display work area. Listen to `move` and `resize`:
-  `moved` and `resized` do not fire on Linux.
+  `moved` and `resized` do not fire on Linux. With no remembered bounds a pop-out opens at the bottom
+  right of the shell's display, and moves once to the left of a live pop-out it would overlap; a
+  remembered spot does not, because the user chose it. From either start, a top-left corner identical
+  to another live pop-out's steps 24 px away (`placeBounds`, spec §3.3).
 - **Windows are keyed `<connectionId>:<id>`**, and every lookup builds the key from the SENDER's own
   connection, so another connection's window is exactly an absent one. The key is unambiguous
   because neither half can contain `:` (connection ids are base64url; ids pass `isPipId`). A
   `closed` handler removes the entry only if it still points at its own window.
-- **Two bridge methods, on `electron.pip`.** Both channels are `connection-bound`, take an
-  exact-key payload and answer `false` when refused.
+- **Two bridge methods, on `electron.pip`.** Both channels take an exact-key payload and answer
+  `false` when refused.
 
-  | Method | Channel | Payload | `true` when |
-  |---|---|---|---|
-  | `setAlwaysOnTop(id, flag)` | `pip:setAlwaysOnTop` | `{ id, flag }`, `isPipId(id)`, boolean `flag` | applied |
-  | `returnToCall(id)` | `pip:return` | `{ id }`, `id === 'call'` | the shell shows that connection |
+  | Method | Channel | Class | Payload | `true` when |
+  |---|---|---|---|---|
+  | `setAlwaysOnTop(id, flag)` | `pip:setAlwaysOnTop` | `connection-bound` | `{ id, flag }`, `isPipId(id)`, boolean `flag` | applied |
+  | `returnToCall(id)` | `pip:return` | `app-global-mutate` | `{ id }`, `id === 'call'` | the shell is shown and focused |
 
-- **`pip:return` from a background connection needs real input.** The sender's call pop-out must
-  exist. For the foreground connection main shows, restores and focuses the shell. For a background
-  one main also requires a real `input-event` on that pop-out in the last 1000 ms (`mouseUp`,
-  `keyDown`, `rawKeyDown`, `keyUp`, `touchEnd`, `gestureTap` or `pointerUp`), then calls
-  `activateConnection`. Becoming the foreground grants the `app-global-mutate` channels, so a
-  hidden connection must not promote itself. Each input allows one switch: main clears the
-  recorded time when it uses it. Do not replace the check with `isFocused()`: a window can have
-  focus with no input from the user. If the probe ever shows that a script-made click emits
-  `input-event`, serve the foreground connection only. Key events count so that a keyboard user
-  can return. That is safe while a page script cannot move OS focus to its pop-out, which the
-  probe reports (it cannot on Linux, Windows or macOS). If an Electron bump changes that row, stop
-  counting key events.
+- **`pip:return` never switches connections.** It is `app-global-mutate`, like `app:focusWindow`, so
+  the registry refuses a background connection before the handler runs. The handler checks the
+  payload, that the sender owns a live call pop-out and that the shell window exists, then restores,
+  shows and focuses the shell. Unlike `app:focusWindow`, which only restores and focuses,
+  `pip:return` also shows a shell window that is hidden to the tray, because Return to call must work
+  when the main window was closed to the tray; being in front is still required, and it still never
+  switches connections. Being in front grants the `app-global-mutate` channels, and main
+  cannot tell a click on Return from any other input to the pop-out, because the page draws
+  everything in that window. So do not admit a background connection on the strength of input to its
+  pop-out or of `isFocused()`. With another connection in front the pop-out stays open and shows the
+  refusal text, and the user selects the connection in the main window.
 - **DevTools gate and menu.** On `devtools-opened`, close it unless `!app.isPackaged ||
   readDeveloperModePref()`: the default menu applies to a focused pop-out, and DevTools there is a
   console in the app's own process. Packaged Windows and Linux call `removeMenu()` and add Ctrl+W
@@ -1933,7 +1937,7 @@ The desktop client has four external-link surfaces, with different scheme polici
 
 | Surface | File | Allowed schemes | Why |
 |---------|------|-----------------|-----|
-| `setWindowOpenHandler` | `src/main/connectionSession.ts` (`installNavigationGate`, installed on every webContents in `web-contents-created`) | `https:` | Passive nav — fires for `<a target="_blank">` and `window.open()`. Every open is denied except the one call pop-out shape, which stays at `about:blank` and loads no URL (§ "Call pop-out window"). Of the denied opens, only the foreground connection's bound primary has its `https:` target externalized. |
+| `setWindowOpenHandler` | `src/main/connectionSession.ts` (`installNavigationGate`, installed on every webContents in `web-contents-created`) | `https:` | Passive nav — fires for `<a target="_blank">` and `window.open()`. Every open is denied except the one call pop-out shape, which keeps its initial empty document and loads no URL (§ "Call pop-out window"). Of the denied opens, only the foreground connection's bound primary has its `https:` target externalized. |
 | `will-navigate` (with externalization safety net) | `src/main/connectionSession.ts` (`installNavigationGate`'s `will-navigate` listener) | `https:` | Passive nav — fires for redirects, programmatic nav, bare `<a>`. Externalized for the foreground connection's bound primary only; a background primary or an unbound call pop-out is prevented and nothing opens. |
 | `open-external` IPC | `src/main/ipc/openExternal.ts` | `http:`, `https:`, `mailto:` | User-initiated — fires only on explicit click of a Markdown-rendered link. The click is consent. Admitted from the foreground connection's bound primary only (`app-global-mutate`); a background connection or a call pop-out gets `untrusted-sender`. |
 | Billing launcher | `src/main/billing/billingWindow.ts` | `https:` (`window.open` and downloads go to the OS browser; main-frame navigation allowlisted to the Stripe custom domain and 3DS host) | Stripe-hosted pages only; the return URL is intercepted. |

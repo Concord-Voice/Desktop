@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { RemoteVideoRole } from '../../services/voice/remoteVideoLayerPolicy';
+import { errorMessage } from '../../utils/runtime/redactError';
 
 /** The source-tagged render surface a report targets. Camera and screen keep
  *  independent receiver-demand maps + server gates (#1924). */
@@ -49,8 +50,9 @@ export interface UseRenderStateReporterOptions {
  * Visibility and observers come from the element's own window, because the element may be
  * in a pop-out: the main document can be hidden while the pop-out is on screen.
  *
- * The voice service is imported lazily; if it isn't ready (early teardown race) the
- * reporter degrades to a no-op — demand is an optimization, never load-bearing.
+ * The voice service is imported lazily. If that import fails, the tile is never reported.
+ * In the visible main window this costs only layer demand. A pop-out needs the report: while
+ * the main window is hidden, video that no tile reports as shown stays paused.
  */
 export function useRenderStateReporter({
   userId,
@@ -60,6 +62,16 @@ export function useRenderStateReporter({
   role,
   enabled,
 }: UseRenderStateReporterOptions): void {
+  const roleRef = useRef(role);
+  const reportRef = useRef<(() => void) | null>(null);
+
+  // A role change is reported in place. Registering the tile again would leave no surface for
+  // a moment, and that pauses a camera only a pop-out shows while the main window is hidden.
+  useEffect(() => {
+    roleRef.current = role;
+    reportRef.current?.();
+  }, [role]);
+
   useEffect(() => {
     if (!enabled) return;
     const el = elementRef.current;
@@ -88,12 +100,13 @@ export function useRenderStateReporter({
           visible: source === 'screen' ? lastIntersecting && windowVisible : lastIntersecting,
           cssWidth: rect.width,
           cssHeight: rect.height,
-          role,
+          role: roleRef.current,
           focusedWindow: windowVisible,
         },
         source
       );
     };
+    reportRef.current = report;
 
     const observer = new IntersectionObserverCtor(
       ([entry]) => {
@@ -141,8 +154,11 @@ export function useRenderStateReporter({
         observer.observe(el);
       })
       .catch((err: unknown) => {
-        // Render-state demand is an optimization; ignore late import teardown races.
-        if (!disposed) console.debug('Voice render-state reporter unavailable', err);
+        // An unmounted tile has nothing to report. For a live one in a pop-out, this is why
+        // its video stays paused.
+        if (!disposed) {
+          console.warn('Voice render-state reporter unavailable:', errorMessage(err));
+        }
       });
     return () => {
       disposed = true;
@@ -153,5 +169,5 @@ export function useRenderStateReporter({
       // media still visible in another surface (grid / bar / stage / pop-out).
       svc?.removeRemoteVideoTile(userId, tileId, source);
     };
-  }, [enabled, userId, tileId, source, role, elementRef]);
+  }, [enabled, userId, tileId, source, elementRef]);
 }
