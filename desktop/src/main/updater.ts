@@ -7,8 +7,20 @@ import {
 import { app, net, type WebContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+import { isPilotDesktopVersion } from '../shared/stableDesktopVersion';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
+import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
+import { getApiBaseUrl } from './apiBaseUrl';
+import { getAttestationSession } from './attestationService';
+import { getMachineId } from './machineId';
+import { custodyFor } from './tokenManager';
+import {
+  fetchPilotSig,
+  installPilotTicketInterceptor,
+  mintPilotUpdateTicket,
+  type PilotNetSession,
+} from './pilotUpdateTicket';
 import { createUpdateLogger, type UpdateLogger } from './updateLogger';
 import { prepareForUpdate, discardPreparedUpdate, isVersionLocallyBlocked } from './updateSafety';
 import {
@@ -89,11 +101,16 @@ let getWindow: (() => RendererPushTarget | null) | null = null;
 let releaseQuitVetoForUpdate: (() => void) | null = null;
 let handlersRegistered = false;
 let logger: UpdateLogger | null = null;
+export type UpdateChannel = 'stable' | 'pilot';
+
 let pendingUpdateVersion: string | null = null;
 // Captured artifact selection for the Windows and Linux install gates.
 // Every downloaded event advances its identity, including same-path reuse.
 let pendingDownloadedFile: string | null = null;
 let pendingGeneration = 0;
+let activeUpdateChannel: UpdateChannel = 'stable';
+let pendingUpdateChannel: UpdateChannel = 'stable';
+let downloadStartChannel: UpdateChannel | null = null;
 let installInFlight = false;
 let downloadsInFlight = 0;
 let lastRolloutDecision: { version: string; decision: RolloutDecision } | null = null;
@@ -185,7 +202,46 @@ function logPublisherVerificationPosture(): void {
   }
 }
 
-function configureUpdateFeed(): void {
+function mintSaaSPilotTicket(): Promise<string> {
+  return mintPilotUpdateTicket(
+    net.fetch,
+    () => custodyFor(SAAS_SERVICE_ID, getApiBaseUrl()).getCachedAccessToken(),
+    () => {
+      const att = getAttestationSession();
+      if (!att) return {};
+      const headers: Record<string, string> = {
+        'X-Attestation-Token': att.token,
+        'X-Session-ID': att.sessionId,
+      };
+      const machineId = getMachineId();
+      if (machineId) {
+        headers['X-Machine-Id'] = machineId;
+      }
+      return headers;
+    }
+  );
+}
+
+function applyFeedConfig(channel: UpdateChannel): void {
+  if (channel === 'pilot') {
+    autoUpdater.channel = 'pilot';
+    // Setting channel in electron-updater flips allowDowngrade = true; re-assert immediately.
+    autoUpdater.allowDowngrade = false;
+    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.setFeedURL({
+      provider: 'generic',
+      url: PILOT_UPDATE_ENDPOINT_URL,
+      channel: 'pilot',
+      publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+    });
+    logPublisherVerificationPosture();
+    requireLogger().info(`Feed URL set to ${PILOT_UPDATE_ENDPOINT_URL} (channel=pilot)`);
+    return;
+  }
+
+  autoUpdater.channel = 'latest';
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.disableDifferentialDownload = false;
   autoUpdater.setFeedURL({
     provider: 'generic',
     url: UPDATE_ENDPOINT_URL,
@@ -193,6 +249,21 @@ function configureUpdateFeed(): void {
   });
   logPublisherVerificationPosture();
   requireLogger().info(`Feed URL set to ${UPDATE_ENDPOINT_URL}`);
+}
+
+function configureUpdateFeed(): void {
+  applyFeedConfig(activeUpdateChannel);
+}
+
+export function configureUpdateChannel(channel: UpdateChannel): void {
+  activeUpdateChannel = channel;
+  if (handlersRegistered) {
+    applyFeedConfig(channel);
+  }
+}
+
+export function getUpdateChannel(): UpdateChannel {
+  return activeUpdateChannel;
 }
 
 /** Send an IPC event to the renderer (if the window exists). */
@@ -208,6 +279,10 @@ function ensureUpdaterReady(): void {
   if (handlersRegistered) return;
   handlersRegistered = true;
 
+  if (isPilotDesktopVersion(app.getVersion())) {
+    activeUpdateChannel = 'pilot';
+  }
+
   // Initialize structured file logger (#383)
   logger = createUpdateLogger();
   autoUpdater.logger = logger;
@@ -222,9 +297,26 @@ function ensureUpdaterReady(): void {
   // Read persisted preference (defaults to true for 0.x pre-release cycle)
   autoUpdater.allowPrerelease = readUpdatePrefs().allowPrerelease;
 
+  installPilotTicketInterceptor(
+    (autoUpdater as typeof autoUpdater & { netSession?: PilotNetSession }).netSession,
+    () => activeUpdateChannel,
+    mintSaaSPilotTicket
+  );
+
   // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
   // isUpdateAvailable() before update-available is emitted.
   autoUpdater.isUserWithinRollout = async (info: UpdateInfo): Promise<boolean> => {
+    if (activeUpdateChannel === 'pilot') {
+      const blocked = isVersionLocallyBlocked(info.version);
+      lastRolloutDecision = {
+        version: info.version,
+        decision: { admit: !blocked, reason: blocked ? 'local-blocklist' : 'unrestricted' },
+      };
+      if (blocked) {
+        clearRevokedPendingUpdate(info.version);
+      }
+      return !blocked;
+    }
     const policyFetch = await fetchRolloutPolicy(net.fetch);
     const salt = getOrCreateRolloutSalt(app.getPath('userData'), logger);
     const manifestStagingPercentage = (info as UpdateInfo & { stagingPercentage?: unknown })
@@ -378,6 +470,8 @@ function ensureUpdaterReady(): void {
     pendingGeneration += 1;
     pendingUpdateVersion = event.version;
     pendingDownloadedFile = event.downloadedFile;
+    pendingUpdateChannel = downloadStartChannel ?? activeUpdateChannel;
+    downloadStartChannel = null;
     requireLogger().info(`Downloaded v${event.version} — ready to install`);
     showSplashProgress(100);
     updateSplashStatus('Ready for liftoff');
@@ -503,10 +597,14 @@ export async function downloadUpdate(): Promise<string[]> {
   }
   // Upstream changes its installer selection before emitting update-downloaded.
   downloadsInFlight += 1;
+  downloadStartChannel = activeUpdateChannel;
   try {
     return await autoUpdater.downloadUpdate();
   } finally {
     downloadsInFlight -= 1;
+    if (downloadsInFlight === 0) {
+      downloadStartChannel = null;
+    }
   }
 }
 
@@ -521,6 +619,12 @@ export async function downloadUpdate(): Promise<string[]> {
 async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<LinuxVerifyResult> {
   if (!file) {
     return { verified: false, reason: 'no downloaded artifact path captured', kind: 'unavailable' };
+  }
+  if (pendingUpdateChannel === 'pilot') {
+    const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
+    return verifyLinuxArtifact(file, sigUrl, (url) =>
+      fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) => net.request(opts))
+    );
   }
   const sigUrl = `${UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
   return verifyLinuxArtifact(file, sigUrl, net.fetch);

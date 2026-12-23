@@ -33,6 +33,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Added
 
+- **Updates:** Added private Pilot update channel transport with single-use `X-Pilot-Update-Ticket` minting, cross-origin redirect header stripping, two-hop Linux signature verification, and `pilot-release.yml` tag-build isolation.
 - **Self-hosted:** A notice, from the sign-in screen on, names the file size limit when a server's operator changed it from the default. Settings > Subscription keeps showing it after you dismiss the notice, and a refused file names the operator's limit instead of your plan.
 
 ### Changed

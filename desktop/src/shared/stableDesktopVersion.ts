@@ -12,12 +12,17 @@ export function isStableDesktopVersion(version: string): boolean {
   return version.split('.').every((component) => BigInt(component) <= MAX_UINT64);
 }
 
-/** Accepts stable releases and the bounded X.Y.0-pilot.N admission declaration. */
-export function isSupportedDesktopClientVersion(version: string): boolean {
-  if (isStableDesktopVersion(version)) return true;
+/** Matches Pilot builds (X.Y.0-pilot.N). */
+export function isPilotDesktopVersion(version: string): boolean {
   if (version.length > MAX_STABLE_DESKTOP_VERSION_BYTES) return false;
   const match = PILOT_DESKTOP_VERSION_RE.exec(version);
   return (
     match?.[0] === version && isStableDesktopVersion(match[1]) && BigInt(match[2]) <= MAX_UINT64
   );
+}
+
+/** Accepts stable releases and the bounded X.Y.0-pilot.N admission declaration. */
+export function isSupportedDesktopClientVersion(version: string): boolean {
+  if (isStableDesktopVersion(version)) return true;
+  return isPilotDesktopVersion(version);
 }
