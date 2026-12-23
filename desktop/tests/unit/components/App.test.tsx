@@ -33,6 +33,9 @@ vi.mock('@/renderer/components/DirectMessages/DirectMessagesView', () => ({
     return <div data-testid="dm-view">DirectMessagesView</div>;
   },
 }));
+vi.mock('@/renderer/components/Airspace/AirspacePage', () => ({
+  default: () => <div data-testid="airspace-page">AirspacePage</div>,
+}));
 vi.mock('@/renderer/components/Settings/SettingsPage', () => ({
   default: () => <div data-testid="settings-page">SettingsPage</div>,
 }));
@@ -749,6 +752,35 @@ describe('App', () => {
 
     expect(screen.getByTestId('dm-view')).toBeInTheDocument();
     expect(screen.getByTestId('audio-outputs')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['/app', 'main-view'],
+    ['/app/dms', 'dm-view'],
+    ['/app/airspace', 'airspace-page'],
+  ])('mute and deafen shortcuts work in a call on %s', async (path, testId) => {
+    const { voiceService } = await import('@/renderer/services/voice/voiceService');
+    const toggleMute = vi.spyOn(voiceService, 'toggleMute').mockResolvedValue(undefined);
+    const toggleDeafen = vi.spyOn(voiceService, 'toggleDeafen').mockResolvedValue(undefined);
+    const originalPath = window.location.pathname;
+    window.history.pushState({}, '', path);
+    const press = (key: string) =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true }));
+    try {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+      render(<App />);
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+
+      press('m');
+      await waitFor(() => expect(toggleMute).toHaveBeenCalledTimes(1));
+      press('d');
+      await waitFor(() => expect(toggleDeafen).toHaveBeenCalledTimes(1));
+    } finally {
+      window.history.pushState({}, '', originalPath);
+      toggleMute.mockRestore();
+      toggleDeafen.mockRestore();
+    }
   });
 
   it('keeps voice audio outputs mounted if the active route crashes', () => {

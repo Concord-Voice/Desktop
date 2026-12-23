@@ -117,7 +117,8 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
       await Promise.resolve();
     });
 
-    expect(mockLeaveChannel).toHaveBeenCalledTimes(1);
+    // A plain leave would clear the user's mute and deafen before the new call.
+    expect(mockLeaveChannel).toHaveBeenCalledExactlyOnceWith({ switchingCall: true });
     expect(mockJoinChannel).toHaveBeenCalledTimes(1);
     expect(mockJoinChannel).toHaveBeenCalledWith(UUID_TO);
   });

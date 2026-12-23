@@ -759,7 +759,9 @@ function handleVoiceStateUpdate(
  * consume flow handle the actual media transition.
  *
  * `joinChannel` already leaves the active channel internally, but we leave
- * explicitly first so the sidebar updates promptly and the intent is clear.
+ * explicitly first so the sidebar updates promptly and a join still in progress
+ * is torn down. `switchingCall` keeps the user's mute and deafen; a plain leave
+ * would clear them and the moved user would arrive with a live microphone.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
   const { to_channel_id: toChannelId } = msg.data;
@@ -768,7 +770,7 @@ function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): 
   // only after the leave's cleanup settles. Errors are logged, not thrown —
   // a failed move must not crash the WS dispatch loop.
   voiceService
-    .leaveChannel()
+    .leaveChannel({ switchingCall: true })
     .then(() => voiceService.joinChannel(toChannelId))
     .catch((err: unknown) => {
       // Inline the message so the last console.error arg is not a bare
