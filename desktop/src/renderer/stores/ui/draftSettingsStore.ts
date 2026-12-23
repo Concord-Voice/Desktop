@@ -170,23 +170,69 @@ function applyTierDefaultsToDrafts(
 
 /** Restore appearance settings from a snapshot back to the real store.
  *
- * Iterates over snapshot.appearance keys and dispatches each to the matching
- * `set<Key>` setter via callSetter, rather than hand-listing each setter
- * — that previous shape silently regressed every time a new appearance
- * setting was added (originally missed `highContrast` and `uiScale`,
- * causing Revert to wipe the draft state without undoing the live-preview
- * write-through, leaving the DOM in the modified state).
+ * Writes the values directly instead of replaying the `set<Key>` setters. A setter
+ * can carry a side effect that belongs to a user's edit, not to an undo:
+ * `setCustomColors` also selects the 'custom' scheme, so replaying a saved palette
+ * switched every Revert to it. A key added later is restored without extra work.
  *
- * Guard: customColors=null means "no custom theme defined." Calling
- * setCustomColors(null) would push the colorScheme to 'custom' as a side
- * effect (see useSettingsStore.setCustomColors), which is wrong — skip the
- * null case explicitly to match the original snapshot semantics. */
-function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot): void {
-  const store = useSettingsStore.getState() as unknown as Record<string, unknown>;
-  for (const [key, value] of Object.entries(snapshot.appearance)) {
-    if (key === 'customColors' && value === null) continue;
-    callSetter(store, key, value);
+ * Only previewed keys are restored: preferences sync can deliver the others from another
+ * device while Settings is open, and undoing them would push the loss to the server. */
+function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot, drafts: DraftOverlays): void {
+  const keys = previewedKeys(drafts);
+  if (keys.length === 0) return;
+  const saved = pickKeys(structuredClone(snapshot.appearance), keys);
+  useSettingsStore.setState((state) => ({ appearance: { ...state.appearance, ...saved } }));
+}
+
+/** Keys an open preview has written to the live store. Previewing a palette also selects
+ * the 'custom' scheme, so it covers both. */
+function previewedKeys(drafts: DraftOverlays): (keyof AppearanceSettings)[] {
+  const keys = new Set(Object.keys(drafts.appearance) as (keyof AppearanceSettings)[]);
+  if (keys.has('customColors')) keys.add('colorScheme');
+  return [...keys];
+}
+
+/** The appearance the user has saved: the live store without an open preview. */
+export function savedAppearance(): AppearanceSettings {
+  const { appearance } = useSettingsStore.getState();
+  const { snapshot, drafts } = useDraftSettingsStore.getState();
+  if (!snapshot) return appearance;
+  return { ...appearance, ...pickKeys(snapshot.appearance, previewedKeys(drafts)) };
+}
+
+/** Take settings another device saved. An open preview stays on screen, and Revert
+ * returns to the new values. */
+export function adoptSyncedAppearance(patch: Partial<AppearanceSettings>): void {
+  const { appearance } = useSettingsStore.getState();
+  const { snapshot, drafts } = useDraftSettingsStore.getState();
+  if (!snapshot) {
+    useSettingsStore.setState({ appearance: { ...appearance, ...patch } });
+    return;
   }
+  const preview = pickKeys(appearance, previewedKeys(drafts));
+  const saved = { ...snapshot.appearance, ...patch };
+  // Settings renders snapshot + drafts, so the scheme a palette preview selected must be a
+  // draft too, or the controls would show the synced scheme over the preview. A draft the
+  // other device has saved as well is no longer a change.
+  const changed = (Object.keys(preview) as (keyof AppearanceSettings)[]).filter(
+    (key) => !deepEqual(preview[key], saved[key])
+  );
+  useDraftSettingsStore.setState({
+    snapshot: { ...snapshot, appearance: saved },
+    drafts: { ...drafts, appearance: pickKeys(preview, changed) },
+  });
+  useSettingsStore.setState({ appearance: { ...appearance, ...patch, ...preview } });
+}
+
+/** Preferences sync waits 3 s before it uploads, and a relaunch would drop that upload: the
+ * next start would then restore the old server copy over what was just applied. The time
+ * limit keeps an offline client able to relaunch. */
+async function uploadBeforeRelaunch(): Promise<void> {
+  const upload = import('../../services/system/preferencesSync').then((m) =>
+    m.preferencesSyncService.flushPendingPush()
+  );
+  const limit = new Promise<void>((resolve) => setTimeout(resolve, 2000));
+  await Promise.race([upload, limit]).catch(() => undefined);
 }
 
 /** Push draft entries to a real store via setter functions. */
@@ -366,7 +412,7 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
     // Restore appearance from snapshot if there are pending appearance drafts
     const { snapshot, drafts } = get();
     if (snapshot && Object.keys(drafts.appearance).length > 0) {
-      restoreAppearanceFromSnapshot(snapshot);
+      restoreAppearanceFromSnapshot(snapshot, drafts);
     }
     setSyncSuppressed(false);
     set({
@@ -645,7 +691,7 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
       setTimeout(() => {
         const hwValue = drafts.video.hardwareAcceleration;
         if (hwValue !== undefined) void globalThis.electron?.setHardwareAcceleration?.(hwValue);
-        void globalThis.electron?.relaunchApp?.();
+        void uploadBeforeRelaunch().finally(() => globalThis.electron?.relaunchApp?.());
       }, 150);
     }
   },
@@ -653,11 +699,11 @@ export const useDraftSettingsStore = createStore<DraftSettingsState>()((set, get
   // ── Revert ──────────────────────────────────────────────────────────────
 
   revert: () => {
-    const { snapshot } = get();
+    const { snapshot, drafts } = get();
 
     // Restore appearance from snapshot (undo live preview)
     if (snapshot) {
-      restoreAppearanceFromSnapshot(snapshot);
+      restoreAppearanceFromSnapshot(snapshot, drafts);
     }
 
     // Clear all drafts and stashes

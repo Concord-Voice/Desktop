@@ -346,10 +346,10 @@ describe('VideoConfigSection — L6 native-exceeds guard', () => {
   it('locked (free): source/native on a 4K display is tiered to 30fps (no 60/90/120)', async () => {
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => {
-      expect(screen.queryByRole('option', { name: '120 FPS' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('option', { name: '90 FPS' })).not.toBeInTheDocument();
-    });
+    // Pending display info fails open, so wait for the reported display.
+    await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+    expect(screen.queryByRole('option', { name: '120 FPS' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '90 FPS' })).not.toBeInTheDocument();
     // #2163: source resolves to the 4K display, clamped to 1080p for free → 30fps
     // max, so 60 FPS is NOT offered; 30 FPS is.
     expect(screen.queryByRole('option', { name: '60 FPS' })).not.toBeInTheDocument();
@@ -509,24 +509,56 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     mockDraft({ screenResolution: 'source', screenFrameRate: 30 });
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument());
+    // Pending display info fails open, so wait for the reported display.
+    await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+    expect(screen.getByRole('option', { name: '30 FPS' })).toBeInTheDocument();
     // No over-cap fps option is injected (30 is already offered). '60 FPS' here is
     // the frame-rate axis only — camera presets use lowercase "60fps".
     expect(screen.queryByRole('option', { name: /60 FPS/ })).not.toBeInTheDocument();
   });
 
-  it('free source on a 144Hz display marks the Native fps option Supersonic', async () => {
-    // Native resolves to the display refresh rate (144) at produce time, then the
-    // boundary clamps it to the tiered ceiling (source → 1080p → 30). The Native
-    // option label must say Supersonic so it matches what is actually captured.
-    mockDraft({ screenResolution: 'source', screenFrameRate: 0 });
+  // regression: a Free user could select the display's native frame rate (reported 2026-12-23)
+  it.each([
+    { resolution: 'source', ceiling: '30' },
+    { resolution: '1080p', ceiling: '30' },
+    { resolution: '720p', ceiling: '60' },
+  ])(
+    'free $resolution on a 144Hz display disables Native fps and shows $ceiling FPS',
+    async ({ resolution, ceiling }) => {
+      mockDraft({ screenResolution: resolution, screenFrameRate: 0 });
+      render(<VideoConfigSection />);
+      openDetails();
+      await waitFor(() => {
+        const opt = screen.getByRole('option', { name: /Native \(144 Hz\)/ }) as HTMLOptionElement;
+        expect(opt.textContent).toContain('· Supersonic');
+        expect(opt.disabled).toBe(true);
+      });
+      expect(screenFrameRateSelect().value).toBe(ceiling);
+      expect(screen.getByText(new RegExp(`Currently ${ceiling} FPS`))).toBeInTheDocument();
+      // Derived for display only, so an upgrade restores Native by itself.
+      expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith(
+        'screenFrameRate',
+        expect.anything()
+      );
+    }
+  );
+
+  it('control: free 720p on a 60Hz display keeps Native fps available', async () => {
+    globalThis.electron = {
+      getDisplayInfo: vi
+        .fn()
+        .mockResolvedValue([
+          { width: 1920, height: 1080, refreshRate: 60, scaleFactor: 1, isPrimary: true },
+        ]),
+    } as unknown as typeof globalThis.electron;
+    mockDraft({ screenResolution: '720p', screenFrameRate: 0 });
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => {
-      const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
-      expect(opt.value).toBe('0');
-      expect(opt.textContent).toContain('· Supersonic');
-    });
+    // Pending display info also reads as 60 Hz, so wait for the reported display.
+    await screen.findByRole('option', { name: '1920×1080 (Primary)' });
+    const opt = screen.getByRole('option', { name: 'Native (60 Hz)' }) as HTMLOptionElement;
+    expect(opt.disabled).toBe(false);
+    expect(screenFrameRateSelect().value).toBe('0');
   });
 
   it('premium leaves the Native fps option unmarked (no tiered ceiling)', async () => {
@@ -535,9 +567,113 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     render(<VideoConfigSection />);
     openDetails();
     await waitFor(() => {
-      const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
-      expect(opt.textContent).not.toContain('Supersonic');
+      const opt = screen.getByRole('option', { name: 'Native (144 Hz)' }) as HTMLOptionElement;
+      expect(opt.disabled).toBe(false);
     });
+    expect(screenFrameRateSelect().value).toBe('0');
+  });
+
+  const mockDisplay = (width: number, height: number, refreshRate: number): void => {
+    globalThis.electron = {
+      getDisplayInfo: vi
+        .fn()
+        .mockResolvedValue([{ width, height, refreshRate, scaleFactor: 1, isPrimary: true }]),
+    } as unknown as typeof globalThis.electron;
+  };
+
+  it.each([15, 30])(
+    'free ultrawide always offers its 22fps ceiling, also with %i saved',
+    async (saved) => {
+      mockDisplay(2560, 1080, 144);
+      mockDraft({ screenResolution: 'source', screenFrameRate: saved });
+      render(<VideoConfigSection />);
+      openDetails();
+      await screen.findByRole('option', { name: '2560×1080 (Primary)' });
+      const opt = screen.getByRole('option', { name: '22 FPS' }) as HTMLOptionElement;
+      expect(opt.value).toBe('22');
+      expect(opt.disabled).toBe(false);
+      expect(screenFrameRateSelect().value).toBe(String(saved));
+    }
+  );
+
+  it('free ultrawide with saved Native shows its 22fps ceiling once', async () => {
+    mockDisplay(2560, 1080, 144);
+    mockDraft({ screenResolution: 'source', screenFrameRate: 0 });
+    render(<VideoConfigSection />);
+    openDetails();
+    await screen.findByRole('option', { name: '2560×1080 (Primary)' });
+    expect(screen.getAllByRole('option', { name: /22 FPS/ })).toHaveLength(1);
+    expect(screenFrameRateSelect().value).toBe('22');
+  });
+
+  it('control: free 1080p on a 30Hz display keeps Native fps available', async () => {
+    mockDisplay(1920, 1080, 30);
+    mockDraft({ screenResolution: '1080p', screenFrameRate: 0 });
+    render(<VideoConfigSection />);
+    openDetails();
+    const opt = (await screen.findByRole('option', {
+      name: 'Native (30 Hz)',
+    })) as HTMLOptionElement;
+    expect(opt.disabled).toBe(false);
+    expect(screenFrameRateSelect().value).toBe('0');
+  });
+
+  it("fails open for 'source' while display info is pending", () => {
+    globalThis.electron = {
+      getDisplayInfo: vi.fn().mockReturnValue(new Promise(() => {})),
+    } as unknown as typeof globalThis.electron;
+    mockDraft({ screenResolution: 'source', screenFrameRate: 0 });
+    render(<VideoConfigSection />);
+    openDetails();
+    const opt = screen.getByRole('option', { name: 'Native (60 Hz)' }) as HTMLOptionElement;
+    expect(opt.disabled).toBe(false);
+    expect(screenFrameRateSelect().value).toBe('0');
+  });
+
+  it.each([
+    { state: 'pre-hydrate', tier: 'free', hydrated: false, degraded: false },
+    { state: 'degraded premium', tier: 'premium', hydrated: true, degraded: true },
+  ])('$state keeps Native fps available', async ({ tier, hydrated, degraded }) => {
+    setEntitlement({ tier });
+    useSubscriptionStore.setState({ hydrated, degraded });
+    mockDraft({ screenResolution: '1080p', screenFrameRate: 0 });
+    render(<VideoConfigSection />);
+    openDetails();
+    const opt = (await screen.findByRole('option', {
+      name: 'Native (144 Hz)',
+    })) as HTMLOptionElement;
+    expect(opt.disabled).toBe(false);
+    expect(screenFrameRateSelect().value).toBe('0');
+  });
+
+  it('free -> premium after mount restores Native fps with nothing persisted', async () => {
+    mockDraft({ screenResolution: '1080p', screenFrameRate: 0 });
+    const { rerender } = render(<VideoConfigSection />);
+    openDetails();
+    await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+    expect(screenFrameRateSelect().value).toBe('30');
+
+    setEntitlement({ streamMaxHeight: -1, streamMaxFps: -1, streamMaxPixelRate: -1 });
+    rerender(<VideoConfigSection />);
+
+    await waitFor(() => expect(screenFrameRateSelect().value).toBe('0'));
+    expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith('screenFrameRate', expect.anything());
+  });
+
+  it('recommends the same bitrate for a capped Native as for the ceiling it captures at', async () => {
+    const estimate = async (screenFrameRate: number): Promise<string | null> => {
+      mockDraft({ screenResolution: '1080p', screenFrameRate, screenShareBitrate: 0 });
+      const { unmount } = render(<VideoConfigSection />);
+      openDetails();
+      await screen.findByRole('option', { name: /Native \(144 Hz\)/ });
+      const text = screen.getByText(/Estimated Bitrate/).textContent;
+      unmount();
+      return text;
+    };
+    videoAdvancedMode = true;
+    const capped = await estimate(0);
+    expect(capped).toMatch(/\d/);
+    expect(capped).toBe(await estimate(30));
   });
 });
 

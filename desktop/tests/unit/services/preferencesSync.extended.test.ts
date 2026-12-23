@@ -6,6 +6,8 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { preferencesSyncService } from '@/renderer/services/system/preferencesSync';
 import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
+import { buildPreferencesSyncDeps } from '@/renderer/services/system/postLoginHydration';
+import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
 import { useLayoutStore } from '@/renderer/stores/ui/layoutStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { server } from '../../mocks/server';
@@ -147,7 +149,11 @@ describe('preferencesSyncService — extended', () => {
 
   describe('fetchAndApply — custom color scheme', () => {
     it('applies custom color scheme with customColors', async () => {
-      const customColors = { primary: '#ff0000', bg: '#000000' };
+      const customColors = {
+        background: '#000000',
+        accentPrimary: '#ff0000',
+        accentSecondary: '#00ff00',
+      };
       vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
         v: 1,
         settings: {
@@ -393,6 +399,128 @@ describe('preferencesSyncService — extended', () => {
       vi.useRealTimers();
     });
 
+    it('uploads an appearance preview on Apply, not before', async () => {
+      vi.useFakeTimers();
+      try {
+        resetSyncServiceDeps();
+        preferencesSyncService.init(buildPreferencesSyncDeps());
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        const draft = useDraftSettingsStore.getState();
+        draft.initialize();
+
+        draft.setAppearanceDraft('fontSize', 'large');
+        await vi.advanceTimersByTimeAsync(3500);
+        draft.revert();
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
+
+        draft.setAppearanceDraft('fontSize', 'large');
+        // A push for another reason carries the saved value, not the preview.
+        useLayoutStore.getState().setSidebarWidth('dm', 'left', 280);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'default' },
+        });
+
+        await draft.apply();
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'large' },
+        });
+      } finally {
+        useDraftSettingsStore.getState().teardown();
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not upload a preview that is clicked back to the saved value', async () => {
+      vi.useFakeTimers();
+      try {
+        resetSyncServiceDeps();
+        preferencesSyncService.init(buildPreferencesSyncDeps());
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        const draft = useDraftSettingsStore.getState();
+        draft.initialize();
+        draft.setAppearanceDraft('fontSize', 'large');
+        await vi.advanceTimersByTimeAsync(0);
+        draft.setAppearanceDraft('fontSize', 'default');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
+      } finally {
+        useDraftSettingsStore.getState().teardown();
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps a just-saved change when an older server copy arrives, and can upload it at once', async () => {
+      try {
+        preferencesSyncService.startWatching();
+        await vi.dynamicImportSettled();
+        const older = useSettingsStore.getState().appearance;
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...older, theme: 'light' }, // another device chose a theme
+          layout: {},
+        });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+            HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+          )
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          fontSize: 'large',
+          theme: 'light',
+        });
+
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        await preferencesSyncService.flushPendingPush();
+        expect(vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0]).toMatchObject({
+          settings: { fontSize: 'large', theme: 'light' },
+        });
+
+        // Once uploaded, the server copy counts again.
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+      } finally {
+        preferencesSyncService.stopWatching();
+      }
+    });
+
+    it('does not bring back a change that the first read replaced', async () => {
+      try {
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        const older = useSettingsStore.getState().appearance;
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: older,
+          layout: {},
+        });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+            HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+          )
+        );
+        useSettingsStore.getState().setFontSize('large');
+        await Promise.resolve(); // the watcher records the change
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+
+        await preferencesSyncService.fetchAndApply();
+        expect(useSettingsStore.getState().appearance.fontSize).toBe(older.fontSize);
+      } finally {
+        preferencesSyncService.stopWatching();
+      }
+    });
+
     it('watches retained profiles and decouple state but ignores legacy mode-only changes', async () => {
       vi.useFakeTimers();
       try {
@@ -466,6 +594,35 @@ describe('preferencesSyncService — extended', () => {
       await preferencesSyncService.fetchAndApply();
 
       expect(useSettingsStore.getState().appearance.colorScheme).toBe('midnight');
+    });
+
+    const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+    it.each([
+      ['takes a palette saved under a preset scheme', 'concord', saved, saved],
+      ['ignores a palette that is not #rrggbb', 'concord', { ...saved, background: 'red' }, null],
+      ['ignores a palette that is not text', 'concord', { ...saved, background: 7 }, null],
+      ['ignores Custom with an unusable palette', 'custom', { ...saved, background: 7 }, null],
+    ])('%s', async (_name, colorScheme, customColors, expected) => {
+      useSettingsStore.setState((s) => ({
+        appearance: { ...s.appearance, colorScheme: 'concord', customColors: null },
+      }));
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: { ...useSettingsStore.getState().appearance, colorScheme, customColors },
+        layout: {},
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useSettingsStore.getState().appearance).toMatchObject({
+        colorScheme: 'concord',
+        customColors: expected,
+      });
     });
   });
 });

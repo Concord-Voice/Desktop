@@ -6,7 +6,7 @@ import {
   deriveThemeVariables,
   applyCustomThemeVariables,
   clearCustomThemeVariables,
-  isValidHex,
+  isValidPalette,
 } from '../../utils/ui/colorUtils';
 import { DEFAULT_CLIENT_BEHAVIOR, type ClientBehavior } from '../../../shared/clientBehavior';
 import { deriveOverlayColors } from '../../utils/ui/overlayColors';
@@ -209,14 +209,7 @@ const defaultAppearance: AppearanceSettings = {
 function sanitizeCustomColors(appearance: AppearanceSettings): AppearanceSettings {
   const c: unknown = appearance.customColors;
   if (c === null || c === undefined) return appearance;
-  const valid =
-    typeof c === 'object' &&
-    [
-      (c as Partial<CustomColors>).background,
-      (c as Partial<CustomColors>).accentPrimary,
-      (c as Partial<CustomColors>).accentSecondary,
-    ].every((v) => typeof v === 'string' && isValidHex(v));
-  if (valid) return appearance;
+  if (isValidPalette(c)) return appearance;
   return {
     ...appearance,
     customColors: null,
@@ -443,16 +436,14 @@ export const useSettingsStore = wrapStore(
           })),
 
         // LOAD-BEARING setter names: the draft layer write-throughs via
-        // callSetter → set<Key> (draftSettingsStore.ts) and Revert restores by
-        // iterating appearance keys → set<Key>. Renaming breaks live-preview/revert
-        // (the regression documented at draftSettingsStore.ts restoreAppearanceFromSnapshot).
+        // callSetter → set<Key> (draftSettingsStore.ts). Renaming breaks live preview.
         setAppFont: (appFont) => set((state) => ({ appearance: { ...state.appearance, appFont } })),
 
         setDyslexicSupport: (dyslexicSupport) =>
           set((state) => ({ appearance: { ...state.appearance, dyslexicSupport } })),
 
         // Name is load-bearing: draftSettingsStore derives `set${Key}` at runtime,
-        // so a mismatch fails live-preview/revert SILENTLY. See the note above setAppFont.
+        // so a mismatch fails live preview SILENTLY. See the note above setAppFont.
         setGifPlayback: (gifPlayback) =>
           set((state) => ({ appearance: { ...state.appearance, gifPlayback } })),
 

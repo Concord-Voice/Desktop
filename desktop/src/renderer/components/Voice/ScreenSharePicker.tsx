@@ -681,7 +681,9 @@ const ScreenSharePicker: React.FC<ScreenSharePickerProps> = ({
   // would silently halve a premium user's persisted 120/90/75fps share to 60 (#2172).
   // The <select> shows this exact value — injected as its own option below when it is
   // not one of the discrete choices — so the display and the capture never disagree.
-  const effectiveFrameRate = frameRate > 0 ? Math.min(frameRate, fpsCeiling) : frameRate;
+  // Native (0) is captured at 60 (voiceService), so it is clamped as 60 here: passing 0
+  // through matched no option and left the <select> without a real value.
+  const effectiveFrameRate = Math.min(frameRate || 60, fpsCeiling);
   // Base fps choices, premium-marking any above the tiered ceiling; then inject the
   // effective (ceiling-clamped) value when it is not already listed — a wide 'source'
   // clamps to e.g. 22fps and a premium 120/90/75 must stay selectable without a blank

@@ -7,7 +7,10 @@ import type {
 } from '@/renderer/hooks/device/useMicTest';
 import type { CalibrationEvent, CalibrationPhase } from '@/renderer/services/voice/micProcessor';
 import { useAudioSettingsStore } from '@/renderer/stores/audio/audioSettingsStore';
-import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
+import {
+  adoptSyncedAppearance,
+  useDraftSettingsStore,
+} from '@/renderer/stores/ui/draftSettingsStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import * as draftSettings from '@/renderer/hooks/ui/useDraftSettings';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -563,6 +566,12 @@ describe('useGateCalibration eligibility and proposal identity', () => {
       await useDraftSettingsStore.getState().apply();
     });
     expect(useAudioSettingsStore.getState().noiseGateLevel).toBe(-57);
+  });
+
+  it('keeps a finished calibration when another device changes the theme', async () => {
+    const { result } = await setupReview();
+    act(() => adoptSyncedAppearance({ theme: 'light' }));
+    expect(result.current.state.result?.kind).toBe('recommended');
   });
 
   it.each([

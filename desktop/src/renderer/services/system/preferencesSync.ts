@@ -12,6 +12,7 @@
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
+import { isValidPalette } from '../../utils/ui/colorUtils';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
   deriveLegacySidebarProfiles,
@@ -118,17 +119,19 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
     changed = true;
   }
 
-  // Color scheme: handle 'custom' with customColors specially
-  if (remote.colorScheme === 'custom' && remote.customColors) {
-    if (JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)) {
-      patched.customColors = remote.customColors;
-      patched.colorScheme = 'custom';
-      changed = true;
-    } else if (remote.colorScheme !== current.colorScheme) {
-      patched.colorScheme = remote.colorScheme;
-      changed = true;
-    }
-  } else if (remote.colorScheme !== current.colorScheme) {
+  // A saved palette also exists under a preset scheme, so it is compared on its own.
+  if (
+    isValidPalette(remote.customColors) &&
+    JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)
+  ) {
+    patched.customColors = remote.customColors;
+    changed = true;
+  }
+  // 'custom' without a usable palette would leave the app with no colours to apply.
+  if (
+    remote.colorScheme !== current.colorScheme &&
+    (remote.colorScheme !== 'custom' || isValidPalette(patched.customColors))
+  ) {
     patched.colorScheme = remote.colorScheme;
     changed = true;
   }
@@ -138,10 +141,6 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 }
 
-function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
-  applyRemoteAppearance(blob.settings, deps);
-  applyRemoteLayout(blob.layout, deps);
-}
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
   const patch: Record<string, unknown> = {};
@@ -188,6 +187,8 @@ class PreferencesSyncService {
   private unsubscribers: (() => void)[] = [];
   private isApplyingRemote = false;
   private deps: PreferencesSyncDeps | null = null;
+  /** Saved appearance values that wait for their upload, so the server copy is older. */
+  private pendingAppearance: Partial<AppearanceSettings> = {};
   private watchGeneration = 0;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
@@ -324,7 +325,11 @@ class PreferencesSyncService {
 
     this.isApplyingRemote = true;
     try {
-      applyRemoteBlob(blob, deps);
+      // The echo of an earlier upload must not undo a newer local change. The first read
+      // after sign-in always applies.
+      if (this.initialReadPending) this.pendingAppearance = {};
+      applyRemoteAppearance({ ...blob.settings, ...this.pendingAppearance }, deps);
+      applyRemoteLayout(blob.layout, deps);
     } finally {
       setTimeout(() => {
         this.isApplyingRemote = false;
@@ -426,15 +431,44 @@ class PreferencesSyncService {
     // Capture the generation so stale callbacks (from a stop/restart race) are discarded.
     const gen = this.watchGeneration;
 
-    import('../../stores/ui/settingsStore')
-      .then(({ useSettingsStore }) => {
+    Promise.all([
+      import('../../stores/ui/settingsStore'),
+      import('../../stores/ui/draftSettingsStore'),
+    ])
+      .then(([{ useSettingsStore }, { useDraftSettingsStore }]) => {
         if (gen !== this.watchGeneration) return; // stale — service was stopped/restarted
-        const unsubSettings = useSettingsStore.subscribe(
-          (state) => state.appearance,
-          () => this.schedulePush(),
-          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+        // Push when the SAVED appearance changes. A preview changes only the live store,
+        // and Apply changes only the drafts, so both stores are watched.
+        const saved = () => this.requireDeps().getAppearance();
+        let last = saved();
+        let queued = false;
+        // One action can write both stores, and the state between the writes was never
+        // saved, so compare once per task.
+        const onChange = () => {
+          if (queued) return;
+          if (this.isApplyingRemote) {
+            last = saved();
+            return;
+          }
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (gen !== this.watchGeneration) return;
+            const next = saved();
+            const changed = Object.entries(next).filter(
+              ([key, value]) =>
+                JSON.stringify(value) !== JSON.stringify(last[key as keyof AppearanceSettings])
+            );
+            last = next;
+            if (changed.length === 0) return;
+            Object.assign(this.pendingAppearance, Object.fromEntries(changed));
+            this.schedulePush(true);
+          });
+        };
+        this.unsubscribers.push(
+          useSettingsStore.subscribe(onChange),
+          useDraftSettingsStore.subscribe(onChange)
         );
-        this.unsubscribers.push(unsubSettings);
       })
       .catch(() => {
         /* module already loaded — should not fail */
@@ -472,6 +506,7 @@ class PreferencesSyncService {
     this.retrySourceRead = false;
     this.initialReadPending = false;
     this.blockedPush = false;
+    this.pendingAppearance = {};
     this.legacySource = NO_LEGACY_POLICY;
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -570,6 +605,7 @@ class PreferencesSyncService {
 
     try {
       const settings = deps.getAppearance();
+      this.pendingAppearance = {};
       const layout = deps.getLayout();
       const sidebarProfiles = normalizeSidebarProfiles(
         layout.sidebarProfiles ?? migrateLegacySidebarState(layout)
@@ -652,6 +688,14 @@ class PreferencesSyncService {
       guard?.signal.removeEventListener('abort', abortPush);
       this.activePushControllers.delete(controller);
     }
+  }
+
+  /** Upload a waiting change now instead of when its delay ends. */
+  async flushPendingPush(): Promise<void> {
+    if (!this.debounceTimer) return;
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = null;
+    await this.pushPreferences();
   }
 
   private schedulePush(deferred = false): void {
