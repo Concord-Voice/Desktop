@@ -89,13 +89,13 @@ class KeyboardShortcutService {
       if (overlayOwnsKeys && !RUNS_BEHIND_OVERLAY.has(shortcut.id)) continue;
 
       const handler = this.handlers.get(shortcut.id);
-      if (handler) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.repeat && IGNORES_KEY_REPEAT.has(shortcut.id)) return;
-        handler();
-        return;
-      }
+      if (!handler) continue;
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat && IGNORES_KEY_REPEAT.has(shortcut.id)) return;
+      handler();
+      return;
     }
   }
 
