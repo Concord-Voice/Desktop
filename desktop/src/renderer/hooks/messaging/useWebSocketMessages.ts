@@ -759,8 +759,8 @@ function handleVoiceStateUpdate(
  * consume flow handle the actual media transition.
  *
  * `joinChannel` already leaves the active channel internally, but we leave
- * explicitly first so the sidebar updates promptly and a join still in progress
- * is torn down. `switchingCall` keeps the user's mute and deafen; a plain leave
+ * explicitly first so the sidebar updates promptly. A move that arrives while a
+ * join is still pending is refused by `joinChannel` and logged. `switchingCall` keeps the user's mute and deafen; a plain leave
  * would clear them and the moved user would arrive with a live microphone.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {

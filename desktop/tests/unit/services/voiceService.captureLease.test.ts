@@ -23,6 +23,7 @@ import {
   CaptureLeaseError,
   type CaptureFailureReason,
 } from '@/renderer/services/voice/captureLeaseClient';
+import { VoiceJoinCancelledError } from '@/renderer/services/voice/voiceJoinCancelledError';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 vi.mock('@/renderer/services/voice/captureLeaseClient', async (importOriginal) => ({
@@ -236,5 +237,92 @@ describe('joinChannel acquires the capture lease first (#87 §3.8)', () => {
 
     expect(useVoiceStore.getState().connectionState).toBe('error');
     expect(mockRelease).not.toHaveBeenCalled();
+  });
+});
+
+describe('Leave during a pending join', () => {
+  const ring = {
+    kind: 'incoming-ringing',
+    conversationId: 'dm-2',
+    ringId: 'ring-2',
+    caller: { userId: 'u2', username: 'bo', displayName: 'Bo', avatarUrl: undefined },
+    expiresAt: Date.now() + 30_000,
+    isGroup: false,
+  } as const;
+
+  /** Start a join that waits in its connect stage; the returned function fails that stage. */
+  async function joinWaitingToConnect() {
+    answer({ status: 'granted' });
+    let fail!: (err: Error) => void;
+    vi.spyOn(internals, 'connectAuthorizedJoinSession').mockImplementation(async () => {
+      calls.push('connect');
+      await new Promise((_, reject) => (fail = reject));
+    });
+    const joining = voiceService.joinChannel('ch-1');
+    joining.catch(() => undefined);
+    await vi.waitFor(() => expect(calls).toContain('connect'));
+    return { joining, fail };
+  }
+
+  it('rejects as cancelled and keeps a ring that arrived after the leave', async () => {
+    const { joining, fail } = await joinWaitingToConnect();
+    await voiceService.leaveChannel();
+    useVoiceStore.getState().setCallState(ring);
+
+    fail(new Error('Socket connection timeout'));
+
+    await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+    expect(useVoiceStore.getState().callState).toEqual(ring);
+    expect(useVoiceStore.getState().connectionState).toBe('disconnected');
+  });
+
+  it('shows no error when the join was already failing', async () => {
+    const { joining, fail } = await joinWaitingToConnect();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let finishCleanup!: () => void;
+    const cleanup = vi
+      .spyOn(voiceService as unknown as { cleanup: () => Promise<void> }, 'cleanup')
+      .mockImplementationOnce(() => new Promise((resolve) => (finishCleanup = resolve)));
+    fail(new Error('Failed to join room'));
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalled());
+
+    await voiceService.leaveChannel();
+    finishCleanup();
+
+    await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+    const { connectionState, joinError } = useVoiceStore.getState();
+    expect({ connectionState, joinError }).toEqual({
+      connectionState: 'disconnected',
+      joinError: null,
+    });
+  });
+
+  it('shows no error when the capture lease is refused after the leave', async () => {
+    let refuse!: (result: Awaited<ReturnType<typeof acquire>>) => void;
+    mockAcquire.mockImplementation(() => new Promise((resolve) => (refuse = resolve)));
+    const joining = voiceService.joinChannel('ch-1');
+    joining.catch(() => undefined);
+    await vi.waitFor(() => expect(mockAcquire).toHaveBeenCalled());
+
+    await voiceService.leaveChannel();
+    refuse({ status: 'rejected', reason: 'superseded' });
+
+    await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+    expect(useVoiceStore.getState().joinError).toBeNull();
+  });
+
+  it('leaves a revoked channel whose first join is reconnecting', async () => {
+    const { joining, fail } = await joinWaitingToConnect();
+    useVoiceStore.setState({ activeChannelId: 'ch-1', connectionState: 'reconnecting' });
+
+    await voiceService.leaveRevokedChannel();
+    fail(new Error('Socket connection timeout'));
+
+    await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+    const { connectionState, activeChannelId } = useVoiceStore.getState();
+    expect({ connectionState, activeChannelId }).toEqual({
+      connectionState: 'disconnected',
+      activeChannelId: null,
+    });
   });
 });

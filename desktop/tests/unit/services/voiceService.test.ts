@@ -535,7 +535,7 @@ async function joinVoiceChannel(
     sendTransport.produce.mockResolvedValue(micProducer);
   }
 
-  await voiceService.joinChannel('channel-1', joinType, opts);
+  await voiceService.joinChannel(typeof co?.id === 'string' ? co.id : 'channel-1', joinType, opts);
   return { sendTransport, recvTransport, micProducer };
 }
 
@@ -1232,7 +1232,7 @@ describe('VoiceService', () => {
         ok: true,
         json: async () => makeJoinResponse(),
       });
-      await expect(joining).rejects.toThrow('E2EE initialization superseded');
+      await expect(joining).rejects.toThrow('Voice join cancelled');
 
       const { io } = await import('socket.io-client');
       expect(io).toHaveBeenCalledOnce();
@@ -2457,6 +2457,20 @@ describe('VoiceService', () => {
           connectionState: 'disconnected',
           isMuted: false,
         });
+      });
+
+      it('stops waiting for a connection at once', async () => {
+        const internals = voiceService as any;
+        internals.socket = mockSocket;
+        internals.joinInFlight = true;
+        const waiting = internals.waitForConnect();
+        waiting.catch(() => undefined);
+
+        await voiceService.leaveChannel();
+        internals.joinInFlight = false;
+        internals.joinCancelled = false;
+
+        await expect(waiting).rejects.toThrow('Voice join cancelled');
       });
 
       it('CONTROL: a join after a cancelled one connects', async () => {
