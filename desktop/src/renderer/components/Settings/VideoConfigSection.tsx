@@ -526,7 +526,7 @@ function buildResolutionOptions(args: {
 }
 
 /** Build the screen-share Frame Rate select options, clamped to the free fps
- *  ceiling (`clampedFps`) per L6. Pure — the high-refresh `&&` ladder lives here.
+ *  ceiling (`clampedFps`) per L6. Pure.
  *  The effective fps (`selectedFps`: persisted, or the ceiling when Native is
  *  over the cap) is always represented: a value
  *  above the tiered ceiling (e.g. a downgraded free user's `screenResolution:
@@ -551,23 +551,24 @@ function buildFrameRateOptions(args: {
   const nativeLabel = nativeExceedsCap
     ? `Native (${maxRefreshRate} Hz) · Supersonic`
     : `Native (${maxRefreshRate} Hz)`;
+  // Every fixed fps is gated by the tiered ceiling (#2163), not just the high-refresh
+  // ones: free 1080p offers no 60 while free 720p does, and on an ultrawide (e.g. free
+  // 2560x1080 → pixel-rate admits 22fps) even 24 exceeds the budget, so it must be
+  // omitted rather than silently clamped at the produce boundary.
+  const fixedSteps: SelectOption[] = [
+    { value: '60', label: '60 FPS', group: 'Common' },
+    { value: '30', label: '30 FPS', group: 'Common' },
+    { value: '120', label: '120 FPS', group: 'Additional' },
+    { value: '100', label: '100 FPS', group: 'Additional' },
+    { value: '90', label: '90 FPS', group: 'Additional' },
+    { value: '75', label: '75 FPS', group: 'Additional' },
+    { value: '24', label: '24 FPS (Cinematic)', group: 'Additional' },
+    { value: '15', label: '15 FPS', group: 'Additional' },
+    { value: '5', label: '5 FPS (Slideshow)', group: 'Additional' },
+  ];
   const options: SelectOption[] = [
     { value: '0', label: nativeLabel, group: 'Common', disabled: nativeExceedsCap },
-    // 60/30 are gated by the tiered stream fps ceiling (#2163): free 1080p offers
-    // no 60, free 720p offers 60. Premium (Infinity ceiling) always offers both.
-    ...(offer(60) ? [{ value: '60', label: '60 FPS', group: 'Common' }] : []),
-    ...(offer(30) ? [{ value: '30', label: '30 FPS', group: 'Common' }] : []),
-    ...(offer(120) ? [{ value: '120', label: '120 FPS', group: 'Additional' }] : []),
-    ...(offer(100) ? [{ value: '100', label: '100 FPS', group: 'Additional' }] : []),
-    ...(offer(90) ? [{ value: '90', label: '90 FPS', group: 'Additional' }] : []),
-    ...(offer(75) ? [{ value: '75', label: '75 FPS', group: 'Additional' }] : []),
-    // Every fixed fps is gated by the tiered ceiling, not just the high-refresh
-    // ones: on an ultrawide (e.g. free 2560x1080 → pixel-rate admits 22fps) even
-    // 24 exceeds the budget, so it must be omitted rather than silently clamped
-    // at the produce boundary (#2163).
-    ...(offer(24) ? [{ value: '24', label: '24 FPS (Cinematic)', group: 'Additional' }] : []),
-    ...(offer(15) ? [{ value: '15', label: '15 FPS', group: 'Additional' }] : []),
-    ...(offer(5) ? [{ value: '5', label: '5 FPS (Slideshow)', group: 'Additional' }] : []),
+    ...fixedSteps.filter((o) => offer(Number(o.value))),
   ];
   // Native (0) is always present; only a positive value absent from the list needs
   // injecting to avoid a blank select. Mark it Premium ONLY when it exceeds the tier
