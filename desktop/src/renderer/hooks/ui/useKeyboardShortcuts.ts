@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 import { keyboardShortcutService } from '../../services/system/keyboardShortcutService';
-import { voiceService } from '../../services/voice/voiceService';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useKeyboardShortcutStore } from '../../stores/ui/keyboardShortcutStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
@@ -19,6 +18,21 @@ import type { Channel } from '../../types/chat';
  */
 function channelHasVisibleUnread(channel: Channel, unreadCounts: Map<string, number>): boolean {
   return (unreadCounts.get(channel.id) || 0) > 0 && !isChannelMuted(channel.id, channel.server_id);
+}
+
+/**
+ * Mute or deafen with the same call as the toolbar button. The store setters change
+ * only the UI flags, while voiceService also pauses the call audio and keeps
+ * moderator and media-policy locks.
+ */
+async function toggleInCall(action: 'toggleMute' | 'toggleDeafen'): Promise<void> {
+  if (!useVoiceStore.getState().activeChannelId) return;
+  try {
+    const { voiceService } = await import('../../services/voice/voiceService');
+    await voiceService[action]();
+  } catch {
+    console.error(`[shortcuts] ${action} failed`);
+  }
 }
 
 /**
@@ -111,16 +125,9 @@ export function useKeyboardShortcuts(): void {
       useSettingsOverlayStore.getState().openSettings('app');
     });
 
-    // Voice. Use the same calls as the toolbar buttons: the store setters change
-    // only the UI flags, while voiceService also pauses the call audio and keeps
-    // moderator and media-policy locks.
-    service.registerHandler('toggle-mute', () => {
-      if (useVoiceStore.getState().activeChannelId) void voiceService.toggleMute();
-    });
-
-    service.registerHandler('toggle-deafen', () => {
-      if (useVoiceStore.getState().activeChannelId) voiceService.toggleDeafen();
-    });
+    // Voice
+    service.registerHandler('toggle-mute', () => void toggleInCall('toggleMute'));
+    service.registerHandler('toggle-deafen', () => void toggleInCall('toggleDeafen'));
 
     return () => {
       service.destroy();
