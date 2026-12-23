@@ -55,6 +55,10 @@ jobs:
           BASH_ENV: /dev/null
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" == *-pilot.* ]]; then
+            echo "::error::pilot tag ${GITHUB_REF_NAME} must use pilot-release.yml"
+            exit 1
+          fi
           VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('./desktop/package.json', 'utf8')).version")
           if [[ "$GITHUB_REF_NAME" != "v${VERSION}" ]]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match desktop/package.json version ${VERSION}"

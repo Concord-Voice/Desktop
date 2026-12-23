@@ -1273,4 +1273,60 @@ describe('updater', () => {
       );
     });
   });
+
+  describe('Pilot update channel (#17)', () => {
+    it('configures pilot feed, re-asserts allowDowngrade = false, and disables differential download', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+
+      // Simulate electron-updater flipping allowDowngrade=true when channel is set
+      Object.defineProperty(mockAutoUpdater, 'channel', {
+        configurable: true,
+        get: () => null,
+        set: () => {
+          mockAutoUpdater.allowDowngrade = true;
+        },
+      });
+
+      updater.configureUpdateChannel('pilot');
+      expect(updater.getUpdateChannel()).toBe('pilot');
+      expect(mockAutoUpdater.allowDowngrade).toBe(false);
+      expect(
+        (mockAutoUpdater as unknown as { disableDifferentialDownload?: boolean })
+          .disableDifferentialDownload
+      ).toBe(true);
+      expect(mockAutoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+        provider: 'generic',
+        url: 'https://api.concordvoice.chat/api/v1/updates/pilot',
+        channel: 'pilot',
+        publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+      });
+
+      updater.configureUpdateChannel('stable');
+      expect(updater.getUpdateChannel()).toBe('stable');
+      expect(mockAutoUpdater.allowDowngrade).toBe(false);
+      expect(
+        (mockAutoUpdater as unknown as { disableDifferentialDownload?: boolean })
+          .disableDifferentialDownload
+      ).toBe(false);
+      expect(mockAutoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+        provider: 'generic',
+        url: PUBLIC_RECOVERY_FEED_URL,
+        publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+      });
+    });
+
+    it('skips rollout-policy.json fetch on pilot channel while honoring local blocklist', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => mockWindow);
+      updater.configureUpdateChannel('pilot');
+
+      const hook = mockAutoUpdater.isUserWithinRollout as (info: unknown) => Promise<boolean>;
+      await expect(hook({ version: '0.7.0-pilot.1' })).resolves.toBe(true);
+      expect(mockNetFetch).not.toHaveBeenCalled();
+
+      mockIsVersionLocallyBlocked.mockReturnValueOnce(true);
+      await expect(hook({ version: '0.7.0-pilot.1' })).resolves.toBe(false);
+    });
+  });
 });

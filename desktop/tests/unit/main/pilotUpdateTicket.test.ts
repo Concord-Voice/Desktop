@@ -1,0 +1,234 @@
+// @vitest-environment node
+import { describe, it, expect, vi } from 'vitest';
+import {
+  fetchPilotSig,
+  installPilotTicketInterceptor,
+  isAllowedR2PresignedUrl,
+  mintPilotUpdateTicket,
+  type PilotFetch,
+  type PilotNetSession,
+} from '../../../src/main/pilotUpdateTicket';
+import {
+  PILOT_TICKET_ENDPOINT_URL,
+  PILOT_TICKET_HEADER,
+  PILOT_UPDATE_ENDPOINT_URL,
+} from '../../../src/shared/updateEndpoint';
+
+describe('pilotUpdateTicket', () => {
+  describe('isAllowedR2PresignedUrl', () => {
+    it('accepts https *.r2.cloudflarestorage.com URLs and rejects others', () => {
+      expect(
+        isAllowedR2PresignedUrl(
+          'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/pilot-mac.yml?X-Amz-Expires=60'
+        )
+      ).toBe(true);
+      expect(isAllowedR2PresignedUrl('http://acct.r2.cloudflarestorage.com/bucket/a')).toBe(false);
+      expect(isAllowedR2PresignedUrl('https://r2.cloudflarestorage.com/bucket/a')).toBe(false);
+      expect(isAllowedR2PresignedUrl('https://evil.example.com/bucket/a')).toBe(false);
+      expect(isAllowedR2PresignedUrl('not-a-url')).toBe(false);
+    });
+  });
+
+  describe('mintPilotUpdateTicket', () => {
+    it('fails closed when no SaaS access token is available', async () => {
+      const fetchFn = vi.fn() as unknown as PilotFetch;
+      await expect(mintPilotUpdateTicket(fetchFn, () => null)).rejects.toThrow(
+        /active SaaS session/
+      );
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('POSTs to the ticket endpoint with Bearer auth and returns the ticket', async () => {
+      const fetchFn = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ ticket: 'a'.repeat(64), expires_in: 60 }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+
+      const ticket = await mintPilotUpdateTicket(fetchFn, () => 'jwt-token-123');
+      expect(ticket).toBe('a'.repeat(64));
+      expect(fetchFn).toHaveBeenCalledWith(
+        PILOT_TICKET_ENDPOINT_URL,
+        expect.objectContaining({
+          method: 'POST',
+          headers: { Authorization: 'Bearer jwt-token-123' },
+          cache: 'no-store',
+          redirect: 'error',
+        })
+      );
+    });
+
+    it('throws on non-200 or missing ticket', async () => {
+      const fetch403 = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        headers: { get: () => null },
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+      await expect(mintPilotUpdateTicket(fetch403, () => 'tok')).rejects.toThrow(/HTTP 403/);
+
+      const fetchEmpty = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+      await expect(mintPilotUpdateTicket(fetchEmpty, () => 'tok')).rejects.toThrow(
+        /missing ticket/
+      );
+    });
+  });
+
+  describe('installPilotTicketInterceptor', () => {
+    function setup(channel: 'stable' | 'pilot', mintTicket: () => Promise<string>) {
+      let registeredFilter: { urls: string[] } | undefined;
+      let registeredListener:
+        | ((
+            details: { url: string; requestHeaders: Record<string, string> },
+            cb: (res: { cancel?: boolean; requestHeaders?: Record<string, string> }) => void
+          ) => void)
+        | undefined;
+      const netSession: PilotNetSession = {
+        webRequest: {
+          onBeforeSendHeaders(filter, listener) {
+            registeredFilter = filter;
+            registeredListener = listener;
+          },
+        },
+      };
+      installPilotTicketInterceptor(netSession, () => channel, mintTicket);
+      return { registeredFilter, registeredListener: registeredListener! };
+    }
+
+    it('injects X-Pilot-Update-Ticket on pilot asset URLs and strips it on R2 redirects', async () => {
+      const mint = vi.fn().mockResolvedValue('ticket-1');
+      const { registeredFilter, registeredListener } = setup('pilot', mint);
+      expect(registeredFilter).toEqual({ urls: ['*://*/*'] });
+
+      // Hop 1: pilot asset request gets a fresh ticket
+      const hop1 = await new Promise<{ cancel?: boolean; requestHeaders?: Record<string, string> }>(
+        (resolve) => {
+          registeredListener(
+            {
+              url: `${PILOT_UPDATE_ENDPOINT_URL}/pilot-mac.yml`,
+              requestHeaders: { Accept: '*/*' },
+            },
+            resolve
+          );
+        }
+      );
+      expect(hop1.cancel).toBeUndefined();
+      expect(hop1.requestHeaders?.[PILOT_TICKET_HEADER]).toBe('ticket-1');
+
+      // Hop 2: 302 redirect to R2 strips any X-Pilot-Update-Ticket header
+      const hop2 = await new Promise<{ cancel?: boolean; requestHeaders?: Record<string, string> }>(
+        (resolve) => {
+          registeredListener(
+            {
+              url: 'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/pilot-mac.yml',
+              requestHeaders: {
+                Accept: '*/*',
+                'x-pilot-update-ticket': 'ticket-1',
+              },
+            },
+            resolve
+          );
+        }
+      );
+      expect(hop2.requestHeaders?.[PILOT_TICKET_HEADER]).toBeUndefined();
+      expect(hop2.requestHeaders?.['x-pilot-update-ticket']).toBeUndefined();
+      expect(mint).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels the request fail-closed if ticket minting fails', async () => {
+      const mint = vi.fn().mockRejectedValue(new Error('403'));
+      const { registeredListener } = setup('pilot', mint);
+      const res = await new Promise<{ cancel?: boolean; requestHeaders?: Record<string, string> }>(
+        (resolve) => {
+          registeredListener(
+            {
+              url: `${PILOT_UPDATE_ENDPOINT_URL}/pilot-mac.yml`,
+              requestHeaders: {},
+            },
+            resolve
+          );
+        }
+      );
+      expect(res.cancel).toBe(true);
+    });
+  });
+
+  describe('fetchPilotSig', () => {
+    it('performs two-hop fetch: 302 to *.r2.cloudflarestorage.com then zero-header GET', async () => {
+      const r2Url =
+        'https://e489155a831a9f9f30c8c581e7f4b207.r2.cloudflarestorage.com/bucket/app.AppImage.sig?X-Amz-Expires=60';
+      const sigBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+      const fetchFn = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 302,
+          headers: { get: (n: string) => (n.toLowerCase() === 'location' ? r2Url : null) },
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+          arrayBuffer: async () => sigBytes,
+        }) as unknown as PilotFetch;
+
+      const res = await fetchPilotSig(
+        `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
+        fetchFn,
+        async () => 'sig-ticket'
+      );
+      expect(res.ok).toBe(true);
+      expect(await res.arrayBuffer()).toBe(sigBytes);
+      expect(fetchFn).toHaveBeenNthCalledWith(
+        1,
+        `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
+        expect.objectContaining({
+          method: 'GET',
+          headers: { [PILOT_TICKET_HEADER]: 'sig-ticket' },
+          redirect: 'manual',
+        })
+      );
+      expect(fetchFn).toHaveBeenNthCalledWith(
+        2,
+        r2Url,
+        expect.objectContaining({
+          method: 'GET',
+          redirect: 'error',
+        })
+      );
+      const secondCallInit = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[1][1];
+      expect(secondCallInit.headers).toBeUndefined();
+    });
+
+    it('rejects redirects to non-R2 hosts', async () => {
+      const fetchFn = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 302,
+        headers: { get: () => 'https://attacker.example.com/evil.sig' },
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+
+      const res = await fetchPilotSig(
+        `${PILOT_UPDATE_ENDPOINT_URL}/app.AppImage.sig`,
+        fetchFn,
+        async () => 'sig-ticket'
+      );
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(403);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+  });
+});
