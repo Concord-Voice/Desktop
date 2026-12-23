@@ -22,6 +22,7 @@ const GOOD: Record<string, string> = {
   _headers: renderHostedHeaders(),
   'version.json': JSON.stringify(INFO),
 };
+const BUDGET = 200; // the good build is a little over 100 bytes
 
 let dist: string;
 beforeEach(() => {
@@ -44,7 +45,7 @@ function writeDist(changes: Record<string, string | null> = {}): void {
 describe('webBuildProblems', () => {
   it('accepts a good build', () => {
     writeDist();
-    expect(webBuildProblems(dist, INFO, 1_000_000)).toEqual([]);
+    expect(webBuildProblems(dist, INFO, BUDGET)).toEqual([]);
   });
 
   it.each<[string, Record<string, string | null>, RegExp]>([
@@ -62,16 +63,21 @@ describe('webBuildProblems', () => {
       { 'version.json': JSON.stringify({ ...INFO, commit: 'b'.repeat(40) }) },
       /version\.json/,
     ],
-    ['a page that loads nothing', { 'index.html': '<div></div>' }, /references no JS or CSS/],
+    ['a page that loads nothing', { 'index.html': '<div></div>' }, /only 0 bytes gzipped/],
+    [
+      'a page whose entry loads the rest with import()',
+      { 'index.html': '<script type="module" src="./assets/main.js"></script>' },
+      /only \d+ bytes gzipped, under half the budget/,
+    ],
   ])('reports %s, and nothing else', (_case, changes, message) => {
     writeDist(changes);
-    expect(webBuildProblems(dist, INFO, 1_000_000)).toEqual([expect.stringMatching(message)]);
+    expect(webBuildProblems(dist, INFO, BUDGET)).toEqual([expect.stringMatching(message)]);
   });
 
   it('rejects a build from uncommitted changes', () => {
     const info = { ...INFO, commit: `${INFO.commit}-dirty` };
     writeDist({ 'version.json': JSON.stringify(info) });
-    expect(webBuildProblems(dist, info, 1_000_000)).toEqual([
+    expect(webBuildProblems(dist, info, BUDGET)).toEqual([
       expect.stringMatching(/uncommitted changes/),
     ]);
   });

@@ -31,6 +31,7 @@ export function renderHostedHeaders(): string {
   return `# Generated from desktop/scripts/web-headers.ts. Do not edit.
 /*
   Content-Security-Policy: ${CSP}
+  Cross-Origin-Opener-Policy: same-origin
   Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=63072000; includeSubDomains; preload

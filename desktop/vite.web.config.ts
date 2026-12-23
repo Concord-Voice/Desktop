@@ -18,9 +18,10 @@ const webStaticFilesPlugin: Plugin = {
   },
 };
 
-// Vite builds a development bundle when the shell exports NODE_ENV=development, and that bundle
-// opens the app instead of the desktop-app notice. Vite reads this after it loads the config.
+// Vite builds a development bundle when the shell exports either variable as "development", and that
+// bundle opens the app instead of the desktop-app notice. Vite reads both after it loads this file.
 process.env.NODE_ENV = 'production';
+delete process.env.VITE_USER_NODE_ENV;
 
 export default defineConfig({
   root: path.resolve(__dirname, 'web'),
@@ -28,6 +29,7 @@ export default defineConfig({
   envDir: false, // read no .env file
   envPrefix: 'CONCORD_WEB_', // no VITE_* value from the build machine reaches the public bundle
   base: './',
+  css: { postcss: {} }, // do not search the folders above the repository for a PostCSS config
   plugins: [...sharedPlugins(), webStaticFilesPlugin],
   resolve: { alias: resolveAlias },
   build: {

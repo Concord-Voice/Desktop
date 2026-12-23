@@ -86,14 +86,15 @@ High-risk releases use a two-layer staged-rollout gate: optional `stagingPercent
 
 `npm run build:web` builds the same renderer for a browser and writes it to `desktop/dist/web`. Its page still shows the notice that Concord needs the desktop app, and nothing deploys it yet. The desktop build in `dist/renderer` is separate and never contains web files. Both builds share their plugins, aliases and chunk rules. See [the web config](../desktop/vite.web.config.ts) and [the shared pieces](../desktop/scripts/vite-shared.ts).
 
-The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the commits on `main` for the third, so the build needs full Git history. `npm run verify:web` checks the output for header changes, a wrong version, source maps and [the size budget](../desktop/scripts/web-build-checks.ts).
+The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the first-parent commits of the commit it builds for the third, so the build needs full Git history. That number means something only for a commit on `main`. `npm run verify:web` checks the output for header changes, a version that does not match the checkout, files that the commit does not hold, source maps and [the size budget](../desktop/scripts/web-build-checks.ts). It does not check that the commit is on `main`.
 
 Whoever serves `dist/web` must keep these rules:
 
-- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. The functions in `desktop/functions/assets/` are a working example. After each deployment, request a missing asset and check the answer.
-- The host applies `_headers` or sends the same headers itself. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. Check the live header after each deployment. Cloudflare does not apply `_headers` to responses that Worker code makes.
+- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. The functions in `desktop/functions/assets/` show this rule only. After each deployment, request a missing asset and check the answer.
+- The host applies `_headers` or sends the same headers itself, on the page and on every file under `assets/`. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. The media-encryption worker takes its policy from its own response. Cloudflare does not apply `_headers` to responses that Worker code makes, so a function that answers `assets/` must add the full set itself, which the desktop functions do not do. After each deployment, check the live policy on the page and on the `e2eeWorker` file.
+- `dist/web` sits at the root of its host. The cache rules name root paths, so a host that uses a path prefix adds it to them.
 - A new media host goes into `web-headers.ts` before a server hands it out. Otherwise the browser blocks voice.
-- A deployment builds a commit on `main` from a clean checkout.
+- A deployment builds a commit on `main` from a clean checkout, and fails unless `git merge-base --is-ancestor HEAD origin/main` succeeds.
 
 ## Related guides
 

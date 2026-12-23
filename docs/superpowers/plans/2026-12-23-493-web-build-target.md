@@ -231,6 +231,7 @@ describe('hosted _headers for the web client', () => {
     (url) => {
       expect(headersFor(url)).toMatchObject({
         'Content-Security-Policy': expect.stringContaining("frame-ancestors 'none'"),
+        'Cross-Origin-Opener-Policy': 'same-origin',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',
       });
@@ -315,6 +316,7 @@ export function renderHostedHeaders(): string {
   return `# Generated from desktop/scripts/web-headers.ts. Do not edit.
 /*
   Content-Security-Policy: ${CSP}
+  Cross-Origin-Opener-Policy: same-origin
   Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
@@ -357,7 +359,7 @@ git commit -m "feat: define the web client's CSP and cache headers"
 ```ts
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -415,6 +417,16 @@ describe('webBuildInfo', () => {
     expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
   });
 
+  // public/ ships as it is, and an ignored src/x.js would replace src/x.ts in the bundle.
+  it.each(['public', 'src', 'web'])('marks a build with an ignored file in %s/', (folder) => {
+    writeFileSync(path.join(repo, '.git/info/exclude'), 'stray.js\n');
+    writeFileSync(path.join(repo, 'stray.js'), '');
+    expect(webBuildInfo(repo).commit).toBe(git('rev-parse', 'HEAD'));
+    mkdirSync(path.join(repo, folder));
+    writeFileSync(path.join(repo, folder, 'stray.js'), '');
+    expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
+  });
+
   it('marks a build from a changed tracked file', () => {
     writeFileSync(path.join(repo, 'package.json'), '{"version":"0.7.0"}');
     expect(webBuildInfo(repo)).toEqual({
@@ -455,8 +467,9 @@ export interface WebBuildInfo {
 }
 
 /**
- * The web client's version and commit. Major and minor come from package.json, and the third number
- * is how many commits main has. `-dirty` marks a build from uncommitted or untracked files.
+ * The web client's version and commit. Major and minor come from package.json. The third number is
+ * how many first-parent commits the built commit has: main's count, if that commit is on main.
+ * Nothing here checks that it is. `-dirty` marks a build that holds files the commit does not.
  */
 export function webBuildInfo(desktopDir: string): WebBuildInfo {
   const git = (...args: string[]) =>
@@ -474,8 +487,11 @@ export function webBuildInfo(desktopDir: string): WebBuildInfo {
   };
   const [major, minor] = version.split('.');
   const count = git('rev-list', '--first-parent', '--count', 'HEAD');
-  // Explicit, because a developer's Git config can hide untracked files.
-  const dirty = git('status', '--porcelain', '--untracked-files=normal') !== '';
+  // --untracked-files, because a developer's Git config can hide them. ls-files also lists ignored
+  // files: public/ ships as it is, and an ignored src/x.js would replace src/x.ts in the bundle.
+  const dirty =
+    git('status', '--porcelain', '--untracked-files=normal') !== '' ||
+    git('ls-files', '--others', '--', 'public', 'src', 'web') !== '';
   return {
     version: `${major}.${minor}.${count}`,
     commit: git('rev-parse', 'HEAD') + (dirty ? '-dirty' : ''),
@@ -530,7 +546,7 @@ describe.each(['vite.config.ts', 'vite.web.config.ts'])('%s — relative base', 
 Run: `npx vitest run tests/unit/build/vite-base-relative.test.ts`
 Expected: 2 pass, 2 fail with ENOENT for `vite.web.config.ts`.
 
-Create `desktop/tests/unit/build/vite-web-env.test.ts`. It asks Vite for the config it would build with, while the environment holds a `VITE_*` value and `NODE_ENV=development`:
+Create `desktop/tests/unit/build/vite-web-env.test.ts`. It asks Vite for the config it would build with, while the environment holds a `VITE_*` value and asks for a development build in each of the two ways that Vite accepts:
 
 ```ts
 // @vitest-environment node
@@ -542,8 +558,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it('keeps the build machine environment out of the web client', async () => {
-  vi.stubEnv('NODE_ENV', 'development');
+it.each([
+  { NODE_ENV: 'development', VITE_USER_NODE_ENV: undefined },
+  { NODE_ENV: undefined, VITE_USER_NODE_ENV: 'development' }, // Vite reads it when NODE_ENV is unset
+])('keeps the build machine environment out of the web client: %o', async (env) => {
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
   vi.stubEnv('VITE_SERVER_HOST', 'leak.example.org');
 
   // The arguments that `vite build` passes.
@@ -557,6 +576,7 @@ it('keeps the build machine environment out of the web client', async () => {
   // Exact, so any variable that reaches import.meta.env fails here.
   expect(config.env).toEqual({ BASE_URL: './', MODE: 'production', DEV: false, PROD: true });
   expect(config.envDir).toBe(false);
+  expect(config.css.postcss).toEqual({}); // else Vite searches the folders above the repository
 });
 ```
 
@@ -609,9 +629,10 @@ const webStaticFilesPlugin: Plugin = {
   },
 };
 
-// Vite builds a development bundle when the shell exports NODE_ENV=development, and that bundle
-// opens the app instead of the desktop-app notice. Vite reads this after it loads the config.
+// Vite builds a development bundle when the shell exports either variable as "development", and that
+// bundle opens the app instead of the desktop-app notice. Vite reads both after it loads this file.
 process.env.NODE_ENV = 'production';
+delete process.env.VITE_USER_NODE_ENV;
 
 export default defineConfig({
   root: path.resolve(__dirname, 'web'),
@@ -619,6 +640,7 @@ export default defineConfig({
   envDir: false, // read no .env file
   envPrefix: 'CONCORD_WEB_', // no VITE_* value from the build machine reaches the public bundle
   base: './',
+  css: { postcss: {} }, // do not search the folders above the repository for a PostCSS config
   plugins: [...sharedPlugins(), webStaticFilesPlugin],
   resolve: { alias: resolveAlias },
   build: {
@@ -712,6 +734,7 @@ const GOOD: Record<string, string> = {
   _headers: renderHostedHeaders(),
   'version.json': JSON.stringify(INFO),
 };
+const BUDGET = 200; // the good build is a little over 100 bytes
 
 let dist: string;
 beforeEach(() => {
@@ -734,7 +757,7 @@ function writeDist(changes: Record<string, string | null> = {}): void {
 describe('webBuildProblems', () => {
   it('accepts a good build', () => {
     writeDist();
-    expect(webBuildProblems(dist, INFO, 1_000_000)).toEqual([]);
+    expect(webBuildProblems(dist, INFO, BUDGET)).toEqual([]);
   });
 
   it.each<[string, Record<string, string | null>, RegExp]>([
@@ -752,16 +775,21 @@ describe('webBuildProblems', () => {
       { 'version.json': JSON.stringify({ ...INFO, commit: 'b'.repeat(40) }) },
       /version\.json/,
     ],
-    ['a page that loads nothing', { 'index.html': '<div></div>' }, /references no JS or CSS/],
+    ['a page that loads nothing', { 'index.html': '<div></div>' }, /only 0 bytes gzipped/],
+    [
+      'a page whose entry loads the rest with import()',
+      { 'index.html': '<script type="module" src="./assets/main.js"></script>' },
+      /only \d+ bytes gzipped, under half the budget/,
+    ],
   ])('reports %s, and nothing else', (_case, changes, message) => {
     writeDist(changes);
-    expect(webBuildProblems(dist, INFO, 1_000_000)).toEqual([expect.stringMatching(message)]);
+    expect(webBuildProblems(dist, INFO, BUDGET)).toEqual([expect.stringMatching(message)]);
   });
 
   it('rejects a build from uncommitted changes', () => {
     const info = { ...INFO, commit: `${INFO.commit}-dirty` };
     writeDist({ 'version.json': JSON.stringify(info) });
-    expect(webBuildProblems(dist, info, 1_000_000)).toEqual([
+    expect(webBuildProblems(dist, info, BUDGET)).toEqual([
       expect.stringMatching(/uncommitted changes/),
     ]);
   });
@@ -874,13 +902,20 @@ export function webBuildProblems(
     problems.push(`version.json is "${read('version.json')}", expected ${JSON.stringify(info)}`);
   }
   if (!/^[0-9a-f]{40}$/.test(info.commit)) {
-    problems.push(`the tree has uncommitted changes (${info.commit}): commit them and build again`);
+    problems.push(
+      `the tree has uncommitted changes, or an ignored file in public/, src/ or web/ (${info.commit}): ` +
+        'commit or remove them and build again'
+    );
   }
   const size = initialGzipBytes(distDir);
-  if (size === 0) {
-    problems.push('index.html references no JS or CSS file');
-  } else if (size > budget) {
+  if (size > budget) {
     problems.push(`the initial download is ${size} bytes gzipped, budget ${budget}`);
+  } else if (size < budget / 2) {
+    // An entry that loads the app with import() leaves almost nothing to measure.
+    problems.push(
+      `index.html references only ${size} bytes gzipped, under half the budget of ${budget}: ` +
+        'count what the page really loads, or lower the budget'
+    );
   }
   return problems;
 }
@@ -966,14 +1001,15 @@ There is no test. The check is that each command and path in the text exists.
 
 `npm run build:web` builds the same renderer for a browser and writes it to `desktop/dist/web`. Its page still shows the notice that Concord needs the desktop app, and nothing deploys it yet. The desktop build in `dist/renderer` is separate and never contains web files. Both builds share their plugins, aliases and chunk rules. See [the web config](../desktop/vite.web.config.ts) and [the shared pieces](../desktop/scripts/vite-shared.ts).
 
-The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the commits on `main` for the third, so the build needs full Git history. `npm run verify:web` checks the output for header changes, a wrong version, source maps and [the size budget](../desktop/scripts/web-build-checks.ts).
+The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the first-parent commits of the commit it builds for the third, so the build needs full Git history. That number means something only for a commit on `main`. `npm run verify:web` checks the output for header changes, a version that does not match the checkout, files that the commit does not hold, source maps and [the size budget](../desktop/scripts/web-build-checks.ts). It does not check that the commit is on `main`.
 
 Whoever serves `dist/web` must keep these rules:
 
-- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. The functions in `desktop/functions/assets/` are a working example. After each deployment, request a missing asset and check the answer.
-- The host applies `_headers` or sends the same headers itself. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. Check the live header after each deployment. Cloudflare does not apply `_headers` to responses that Worker code makes.
+- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. The functions in `desktop/functions/assets/` show this rule only. After each deployment, request a missing asset and check the answer.
+- The host applies `_headers` or sends the same headers itself, on the page and on every file under `assets/`. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. The media-encryption worker takes its policy from its own response. Cloudflare does not apply `_headers` to responses that Worker code makes, so a function that answers `assets/` must add the full set itself, which the desktop functions do not do. After each deployment, check the live policy on the page and on the `e2eeWorker` file.
+- `dist/web` sits at the root of its host. The cache rules name root paths, so a host that uses a path prefix adds it to them.
 - A new media host goes into `web-headers.ts` before a server hands it out. Otherwise the browser blocks voice.
-- A deployment builds a commit on `main` from a clean checkout.
+- A deployment builds a commit on `main` from a clean checkout, and fails unless `git merge-base --is-ancestor HEAD origin/main` succeeds.
 ```
 
 - [ ] **Step 2: `docs/threat-model.md`**, four edits
@@ -1109,6 +1145,9 @@ In `CODEOWNERS`, after the `csp-prod-strip*` line:
 
 ```
 desktop/scripts/web-headers*                         @Concord-Voice/security
+desktop/scripts/web-build-*                          @Concord-Voice/security
+desktop/scripts/verify-web-build.ts                  @Concord-Voice/security
+desktop/vite.web.config.ts                           @Concord-Voice/security
 ```
 
 - [ ] **Step 6: Check** (from the repository root)
@@ -1187,7 +1226,7 @@ createServer(async (req, res) => {
 }).listen(4173, '127.0.0.1');
 ```
 
-Expected: the "Get the Concord desktop app" page with its styles, the CSP on the document response, and no CSP violation or uncaught error in the console. Attach a screenshot.
+Expected: the "Get the Concord desktop app" page with its styles, the CSP on the document response, and no uncaught error in the console. One CSP violation is known and harmless: zod tests whether it may call `Function`. Attach a screenshot.
 
 - [ ] **5. Clean up:** delete `$BEFORE`, `$S` and `serve.mjs`.
 

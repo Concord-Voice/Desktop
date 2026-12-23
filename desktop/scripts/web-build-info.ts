@@ -8,8 +8,9 @@ export interface WebBuildInfo {
 }
 
 /**
- * The web client's version and commit. Major and minor come from package.json, and the third number
- * is how many commits main has. `-dirty` marks a build from uncommitted or untracked files.
+ * The web client's version and commit. Major and minor come from package.json. The third number is
+ * how many first-parent commits the built commit has: main's count, if that commit is on main.
+ * Nothing here checks that it is. `-dirty` marks a build that holds files the commit does not.
  */
 export function webBuildInfo(desktopDir: string): WebBuildInfo {
   const git = (...args: string[]) =>
@@ -27,8 +28,11 @@ export function webBuildInfo(desktopDir: string): WebBuildInfo {
   };
   const [major, minor] = version.split('.');
   const count = git('rev-list', '--first-parent', '--count', 'HEAD');
-  // Explicit, because a developer's Git config can hide untracked files.
-  const dirty = git('status', '--porcelain', '--untracked-files=normal') !== '';
+  // --untracked-files, because a developer's Git config can hide them. ls-files also lists ignored
+  // files: public/ ships as it is, and an ignored src/x.js would replace src/x.ts in the bundle.
+  const dirty =
+    git('status', '--porcelain', '--untracked-files=normal') !== '' ||
+    git('ls-files', '--others', '--', 'public', 'src', 'web') !== '';
   return {
     version: `${major}.${minor}.${count}`,
     commit: git('rev-parse', 'HEAD') + (dirty ? '-dirty' : ''),

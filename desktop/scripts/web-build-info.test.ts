@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,16 @@ describe('webBuildInfo', () => {
   it('marks a build with an untracked file, even when Git is set to hide those', () => {
     git('config', 'status.showUntrackedFiles', 'no');
     writeFileSync(path.join(repo, 'stray.png'), '');
+    expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
+  });
+
+  // public/ ships as it is, and an ignored src/x.js would replace src/x.ts in the bundle.
+  it.each(['public', 'src', 'web'])('marks a build with an ignored file in %s/', (folder) => {
+    writeFileSync(path.join(repo, '.git/info/exclude'), 'stray.js\n');
+    writeFileSync(path.join(repo, 'stray.js'), '');
+    expect(webBuildInfo(repo).commit).toBe(git('rev-parse', 'HEAD'));
+    mkdirSync(path.join(repo, folder));
+    writeFileSync(path.join(repo, folder, 'stray.js'), '');
     expect(webBuildInfo(repo).commit).toBe(`${git('rev-parse', 'HEAD')}-dirty`);
   });
 

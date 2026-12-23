@@ -58,6 +58,7 @@ describe('hosted _headers for the web client', () => {
     (url) => {
       expect(headersFor(url)).toMatchObject({
         'Content-Security-Policy': expect.stringContaining("frame-ancestors 'none'"),
+        'Cross-Origin-Opener-Policy': 'same-origin',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',
       });

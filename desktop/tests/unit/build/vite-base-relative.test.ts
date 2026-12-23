@@ -11,7 +11,8 @@ import { resolve } from 'path';
  * couples the bundle hash to the handler path and breaks the deploy contract.
  *
  * The web client (vite.web.config.ts) needs the same base, so that one bundle also
- * works under a path such as /app/.
+ * works under a path such as /app/. Its cache rules (web-headers.ts) name root paths,
+ * so such a host adds the prefix to them.
  *
  * If this test fails, read internal-reference before
  * "fixing" it.

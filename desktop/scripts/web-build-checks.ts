@@ -54,13 +54,20 @@ export function webBuildProblems(
     problems.push(`version.json is "${read('version.json')}", expected ${JSON.stringify(info)}`);
   }
   if (!/^[0-9a-f]{40}$/.test(info.commit)) {
-    problems.push(`the tree has uncommitted changes (${info.commit}): commit them and build again`);
+    problems.push(
+      `the tree has uncommitted changes, or an ignored file in public/, src/ or web/ (${info.commit}): ` +
+        'commit or remove them and build again'
+    );
   }
   const size = initialGzipBytes(distDir);
-  if (size === 0) {
-    problems.push('index.html references no JS or CSS file');
-  } else if (size > budget) {
+  if (size > budget) {
     problems.push(`the initial download is ${size} bytes gzipped, budget ${budget}`);
+  } else if (size < budget / 2) {
+    // An entry that loads the app with import() leaves almost nothing to measure.
+    problems.push(
+      `index.html references only ${size} bytes gzipped, under half the budget of ${budget}: ` +
+        'count what the page really loads, or lower the budget'
+    );
   }
   return problems;
 }
