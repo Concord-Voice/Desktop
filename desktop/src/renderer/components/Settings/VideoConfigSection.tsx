@@ -544,15 +544,14 @@ function buildFrameRateOptions(args: {
   const offer = (hz: number): boolean => maxRefreshRate >= hz && clampedFps >= hz;
   // Native (0) resolves to the display refresh rate at produce time, then the
   // boundary clamps it to the tiered ceiling (#2163). When the display exceeds
-  // that ceiling (e.g. free 1080p on a 60Hz+ display captures at 30), mark Native
-  // premium so its label matches what is actually captured, mirroring the discrete
-  // over-cap fps options and the "your device supports more" resolution note.
-  const nativeLabel =
-    maxRefreshRate > clampedFps
-      ? `Native (${maxRefreshRate} Hz) · Supersonic`
-      : `Native (${maxRefreshRate} Hz)`;
+  // that ceiling (e.g. free 1080p on a 60Hz+ display captures at 30), Native is marked
+  // and disabled, like the Native resolution; the select shows the ceiling instead.
+  const nativeExceedsCap = maxRefreshRate > clampedFps;
+  const nativeLabel = nativeExceedsCap
+    ? `Native (${maxRefreshRate} Hz) · Supersonic`
+    : `Native (${maxRefreshRate} Hz)`;
   const options: SelectOption[] = [
-    { value: '0', label: nativeLabel, group: 'Common' },
+    { value: '0', label: nativeLabel, group: 'Common', disabled: nativeExceedsCap },
     // 60/30 are gated by the tiered stream fps ceiling (#2163): free 1080p offers
     // no 60, free 720p offers 60. Premium (Infinity ceiling) always offers both.
     ...(offer(60) ? [{ value: '60', label: '60 FPS', group: 'Common' }] : []),
@@ -848,12 +847,36 @@ const VideoConfigSection: React.FC = () => {
       .sort((a, b) => b.width * b.height - a.width * a.height);
   }, [displayInfo]);
 
+  // #2163: the screen-share fps ceiling is resolution-dependent (tiered pixel-rate).
+  // It is derived from the resolution that will ACTUALLY be captured, i.e. the
+  // selected dims after the produce-boundary height clamp (a free 'source'/4K pick
+  // captures at 1080p, so 30fps, not the raw display). It tiers against effectiveStream
+  // (the shared fail-open gate), NOT the raw entitlement axis, so pre-hydrate (or for a
+  // degraded premium) the full fps ladder is offered instead of the FREE default, keeping
+  // the offered fps in lockstep with both the picker and the produce capture (#2172).
+  const streamFpsCeilingFor = useCallback(
+    (dims: { w: number; h: number }): number =>
+      clampScreenCapture(dims.w, dims.h, effectiveStream.fps, effectiveStream).fps,
+    [effectiveStream]
+  );
+  const streamFpsCeiling = useMemo(
+    () => streamFpsCeilingFor(resolveScreenResolution(effectiveScreenResolution, bestDisplay)),
+    [streamFpsCeilingFor, effectiveScreenResolution, bestDisplay]
+  );
+
+  // The frame rate counterpart of effectiveScreenResolution: Native (0) on a display
+  // faster than the tier ceiling captures at the ceiling, so the select, hint and bitrate
+  // recommendation show that number. Derived, never written to the draft: an upgrade
+  // restores Native. Fails open with effectiveStream, whose premium ceiling is Infinity.
+  const effectiveScreenFrameRate =
+    screenFrameRate === 0 && maxRefreshRate > streamFpsCeiling ? streamFpsCeiling : screenFrameRate;
+
   // Dynamic bitrate recommendation based on resolution, FPS, and codec.
   // The estimation logic lives in pure module helpers; this memo only wires the
   // current draft state into them (keeps the component's cognitive complexity low).
   const recommendedBitrate = useMemo(() => {
     const res = resolveScreenResolution(effectiveScreenResolution, bestDisplay);
-    const effectiveFps = screenFrameRate === 0 ? maxRefreshRate : screenFrameRate;
+    const effectiveFps = effectiveScreenFrameRate === 0 ? maxRefreshRate : effectiveScreenFrameRate;
     return computeRecommendedBitrate({
       res,
       effectiveFps,
@@ -862,7 +885,7 @@ const VideoConfigSection: React.FC = () => {
     });
   }, [
     effectiveScreenResolution,
-    screenFrameRate,
+    effectiveScreenFrameRate,
     activeScreenCodec,
     targetCodecKey,
     bestDisplay,
@@ -898,23 +921,6 @@ const VideoConfigSection: React.FC = () => {
       setDraftVideoSetting('cameraPreset', key);
     },
     [cameraLimit, enforceCameraCaps]
-  );
-
-  // #2163: the screen-share fps ceiling is resolution-dependent (tiered pixel-rate).
-  // It is derived from the resolution that will ACTUALLY be captured, i.e. the
-  // selected dims after the produce-boundary height clamp (a free 'source'/4K pick
-  // captures at 1080p, so 30fps, not the raw display). It tiers against effectiveStream
-  // (the shared fail-open gate), NOT the raw entitlement axis, so pre-hydrate (or for a
-  // degraded premium) the full fps ladder is offered instead of the FREE default, keeping
-  // the offered fps in lockstep with both the picker and the produce capture (#2172).
-  const streamFpsCeilingFor = useCallback(
-    (dims: { w: number; h: number }): number =>
-      clampScreenCapture(dims.w, dims.h, effectiveStream.fps, effectiveStream).fps,
-    [effectiveStream]
-  );
-  const streamFpsCeiling = useMemo(
-    () => streamFpsCeilingFor(resolveScreenResolution(effectiveScreenResolution, bestDisplay)),
-    [streamFpsCeilingFor, effectiveScreenResolution, bestDisplay]
   );
 
   // ── L6: device-derived resolution / frame-rate native-exceeds guard ─────
@@ -1180,9 +1186,9 @@ const VideoConfigSection: React.FC = () => {
         <div className="settings-row-info">
           <span className="settings-row-label">Frame Rate</span>
           <span className="settings-row-hint">
-            {screenFrameRate === 0
+            {effectiveScreenFrameRate === 0
               ? `Default capture frame rate for screen sharing. Currently Native (${maxRefreshRate} Hz).`
-              : `Default capture frame rate for screen sharing. Currently ${screenFrameRate} FPS.`}
+              : `Default capture frame rate for screen sharing. Currently ${effectiveScreenFrameRate} FPS.`}
           </span>
           {screenFpsLockHinted && (
             <span className="settings-row-premium-note">
@@ -1203,9 +1209,9 @@ const VideoConfigSection: React.FC = () => {
           options={buildFrameRateOptions({
             maxRefreshRate,
             clampedFps: Math.min(nativeGuard.clampedFps, streamFpsCeiling),
-            selectedFps: screenFrameRate,
+            selectedFps: effectiveScreenFrameRate,
           })}
-          value={String(screenFrameRate)}
+          value={String(effectiveScreenFrameRate)}
           onChange={(v) => setDraftVideoSetting('screenFrameRate', Number(v))}
         />
       </div>

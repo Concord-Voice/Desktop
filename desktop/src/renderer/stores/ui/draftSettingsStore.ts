@@ -170,23 +170,12 @@ function applyTierDefaultsToDrafts(
 
 /** Restore appearance settings from a snapshot back to the real store.
  *
- * Iterates over snapshot.appearance keys and dispatches each to the matching
- * `set<Key>` setter via callSetter, rather than hand-listing each setter
- * — that previous shape silently regressed every time a new appearance
- * setting was added (originally missed `highContrast` and `uiScale`,
- * causing Revert to wipe the draft state without undoing the live-preview
- * write-through, leaving the DOM in the modified state).
- *
- * Guard: customColors=null means "no custom theme defined." Calling
- * setCustomColors(null) would push the colorScheme to 'custom' as a side
- * effect (see useSettingsStore.setCustomColors), which is wrong — skip the
- * null case explicitly to match the original snapshot semantics. */
+ * Replaces the whole object instead of replaying the `set<Key>` setters. A setter
+ * can carry a side effect that belongs to a user's edit, not to an undo:
+ * `setCustomColors` also selects the 'custom' scheme, so replaying a saved palette
+ * switched every Revert to it. A key added later is restored without extra work. */
 function restoreAppearanceFromSnapshot(snapshot: SettingsSnapshot): void {
-  const store = useSettingsStore.getState() as unknown as Record<string, unknown>;
-  for (const [key, value] of Object.entries(snapshot.appearance)) {
-    if (key === 'customColors' && value === null) continue;
-    callSetter(store, key, value);
-  }
+  useSettingsStore.setState({ appearance: structuredClone(snapshot.appearance) });
 }
 
 /** Push draft entries to a real store via setter functions. */

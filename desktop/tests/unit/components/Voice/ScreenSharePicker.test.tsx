@@ -559,6 +559,28 @@ describe('ScreenSharePicker', () => {
       );
     });
 
+    // regression: a saved Native (0) matched no option, so the select had no real value
+    // and the uncapped 0 was sent on (reported 2026-12-23)
+    it.each([
+      { resolution: '1080p', expected: 30 },
+      { resolution: '720p', expected: 60 },
+    ])(
+      'free $resolution + saved Native fps shows and confirms $expected',
+      async ({ resolution, expected }) => {
+        useVideoSettingsStore.setState({ screenResolution: resolution, screenFrameRate: 0 });
+        render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);
+        await waitFor(() => expect(screen.getByText('Entire Screen')).toBeInTheDocument());
+
+        expect(screen.getByTestId('screen-framerate')).toHaveValue(String(expected));
+        fireEvent.click(screen.getByText('Entire Screen'));
+        fireEvent.click(screen.getByText('Share'));
+        expect(mockOnSelect).toHaveBeenCalledWith(
+          'screen:0',
+          expect.objectContaining({ resolution, frameRate: expected })
+        );
+      }
+    );
+
     it('free 1080p snaps back a selected over-cap 60fps to the tier ceiling', async () => {
       useVideoSettingsStore.setState({ screenResolution: '1080p', screenFrameRate: 30 });
       render(<ScreenSharePicker onSelect={mockOnSelect} onCancel={mockOnCancel} />);

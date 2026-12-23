@@ -789,6 +789,56 @@ describe('draftSettingsStore', () => {
       expect(useSettingsStore.getState().appearance.theme).toBe('dark');
     });
 
+    // Regression (reported 2026-12-23): the restore replayed setCustomColors, which also
+    // selects the 'custom' scheme, so a saved palette hijacked every Revert.
+    describe.each(['revert', 'teardown'] as const)('%s with a custom palette', (action) => {
+      const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+      const edited = { ...saved, accentPrimary: '#ff0000' };
+      const discard = () => useDraftSettingsStore.getState()[action]();
+
+      it('keeps the preset scheme and the saved palette', () => {
+        useSettingsStore.getState().setCustomColors(saved);
+        useSettingsStore.getState().setColorScheme('concord');
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+          compactMode: false,
+        });
+      });
+
+      it('restores the custom scheme and palette when custom was applied', () => {
+        useSettingsStore.getState().setCustomColors(saved);
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'concord');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'custom',
+          customColors: saved,
+        });
+      });
+
+      it('drops a first palette that was never applied', () => {
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: null,
+        });
+      });
+    });
+
     it('preserves snapshot after revert (page still open)', () => {
       useDraftSettingsStore.getState().initialize();
       useDraftSettingsStore.getState().revert();

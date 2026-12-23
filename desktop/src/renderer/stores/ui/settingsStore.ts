@@ -443,16 +443,14 @@ export const useSettingsStore = wrapStore(
           })),
 
         // LOAD-BEARING setter names: the draft layer write-throughs via
-        // callSetter → set<Key> (draftSettingsStore.ts) and Revert restores by
-        // iterating appearance keys → set<Key>. Renaming breaks live-preview/revert
-        // (the regression documented at draftSettingsStore.ts restoreAppearanceFromSnapshot).
+        // callSetter → set<Key> (draftSettingsStore.ts). Renaming breaks live preview.
         setAppFont: (appFont) => set((state) => ({ appearance: { ...state.appearance, appFont } })),
 
         setDyslexicSupport: (dyslexicSupport) =>
           set((state) => ({ appearance: { ...state.appearance, dyslexicSupport } })),
 
         // Name is load-bearing: draftSettingsStore derives `set${Key}` at runtime,
-        // so a mismatch fails live-preview/revert SILENTLY. See the note above setAppFont.
+        // so a mismatch fails live preview SILENTLY. See the note above setAppFont.
         setGifPlayback: (gifPlayback) =>
           set((state) => ({ appearance: { ...state.appearance, gifPlayback } })),
 

@@ -515,18 +515,48 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     expect(screen.queryByRole('option', { name: /60 FPS/ })).not.toBeInTheDocument();
   });
 
-  it('free source on a 144Hz display marks the Native fps option Supersonic', async () => {
-    // Native resolves to the display refresh rate (144) at produce time, then the
-    // boundary clamps it to the tiered ceiling (source → 1080p → 30). The Native
-    // option label must say Supersonic so it matches what is actually captured.
-    mockDraft({ screenResolution: 'source', screenFrameRate: 0 });
+  // regression: a Free user could select the display's native frame rate (reported 2026-12-23)
+  it.each([
+    { resolution: 'source', ceiling: '30' },
+    { resolution: '1080p', ceiling: '30' },
+    { resolution: '720p', ceiling: '60' },
+  ])(
+    'free $resolution on a 144Hz display disables Native fps and shows $ceiling FPS',
+    async ({ resolution, ceiling }) => {
+      mockDraft({ screenResolution: resolution, screenFrameRate: 0 });
+      render(<VideoConfigSection />);
+      openDetails();
+      await waitFor(() => {
+        const opt = screen.getByRole('option', { name: /Native \(144 Hz\)/ }) as HTMLOptionElement;
+        expect(opt.textContent).toContain('· Supersonic');
+        expect(opt.disabled).toBe(true);
+      });
+      expect(screenFrameRateSelect().value).toBe(ceiling);
+      expect(screen.getByText(new RegExp(`Currently ${ceiling} FPS`))).toBeInTheDocument();
+      // Derived for display only, so an upgrade restores Native by itself.
+      expect(mockSetDraftVideoSetting).not.toHaveBeenCalledWith(
+        'screenFrameRate',
+        expect.anything()
+      );
+    }
+  );
+
+  it('control: free 720p on a 60Hz display keeps Native fps available', async () => {
+    globalThis.electron = {
+      getDisplayInfo: vi
+        .fn()
+        .mockResolvedValue([
+          { width: 1920, height: 1080, refreshRate: 60, scaleFactor: 1, isPrimary: true },
+        ]),
+    } as unknown as typeof globalThis.electron;
+    mockDraft({ screenResolution: '720p', screenFrameRate: 0 });
     render(<VideoConfigSection />);
     openDetails();
-    await waitFor(() => {
-      const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
-      expect(opt.value).toBe('0');
-      expect(opt.textContent).toContain('· Supersonic');
-    });
+    const opt = (await screen.findByRole('option', {
+      name: 'Native (60 Hz)',
+    })) as HTMLOptionElement;
+    expect(opt.disabled).toBe(false);
+    expect(screenFrameRateSelect().value).toBe('0');
   });
 
   it('premium leaves the Native fps option unmarked (no tiered ceiling)', async () => {
@@ -537,7 +567,9 @@ describe('VideoConfigSection — #2163 resolution-tiered screenshare fps', () =>
     await waitFor(() => {
       const opt = screen.getByRole('option', { name: /Native \(\d+ Hz\)/ }) as HTMLOptionElement;
       expect(opt.textContent).not.toContain('Supersonic');
+      expect(opt.disabled).toBe(false);
     });
+    expect(screenFrameRateSelect().value).toBe('0');
   });
 });
 
