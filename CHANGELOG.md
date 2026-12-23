@@ -53,6 +53,9 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 - **Voice:** Mute and deafen now stay on when you switch straight from one call to another, or when a moderator moves you to another channel. Before, you arrived with your microphone on.
 - **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now also work on the Direct Messages and Airspace pages.
 - **Voice:** Leaving while a call is still connecting, or while you switch calls, now cancels the join. Before, you could end up in the new call with your microphone on.
+- **GIFs:** A KLIPY GIF in the pinned messages panel now scales down to fit the panel, in servers and in DMs. It kept its full chat size and ran past the panel's edge ([#14](https://github.com/Concord-Voice/Desktop/issues/14)).
+- **GIFs:** The "paused" notice on a narrow GIF no longer prints its wrapped lines on top of each other.
+- **GIFs:** A GIF whose size data is missing or not a usable number now shows at the placeholder size. Bad size data from the GIF service could make one GIF many screens tall.
 
 ## [0.6.0] - 2026-12-22
 
