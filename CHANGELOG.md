@@ -29,7 +29,22 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
+The call pop-out was rebuilt and now shows camera video, participant cards and shared screens.
+
+### Removed
+
+- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
+
+### Fixed
+
+- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
+- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
+- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
+- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
+
+## [0.6.1] - 2026-12-23
+
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
 
 ### Added
 
@@ -38,11 +53,8 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Changed
 
+- **Recovery:** Setting up or changing a Recovery Circle is now paused, as Recovery Circle recovery already was. A saved one is kept and still shown in Settings.
 - **Attachments:** You can send and open files up to 4 GiB when a self-hosted server allows it. Plan limits have not changed. Sizes from 1 GiB up are now shown in GB.
-
-### Removed
-
-- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
 
 ### Fixed
 
@@ -55,16 +67,16 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 - **Settings:** If your settings can't sync because the server is unreachable, Concord now tries again for a few minutes, keeps your change when the connection returns, and first takes over what your other devices saved. A setting you change right after a password change is no longer undone.
 - **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now do the same as the buttons. Before, they changed what the app showed, but your microphone kept sending and incoming audio kept playing. They also no longer show you as unmuted or undeafened while a moderator has muted or deafened you, and holding the keys down toggles only once.
 - **Voice:** A mute you press while a call is still connecting or reconnecting now holds when your microphone starts. Before, the mute button ignored it.
-- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
-- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
 - **Voice:** Mute and deafen now stay on when you switch straight from one call to another, or when a moderator moves you to another channel. Before, you arrived with your microphone on.
 - **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now also work on the Direct Messages and Airspace pages.
 - **Voice:** Leaving while a call is still connecting, or while you switch calls, now cancels the join. Before, you could end up in the new call with your microphone on.
-- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
-- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
 - **GIFs:** A KLIPY GIF in the pinned messages panel now scales down to fit the panel, in servers and in DMs. It kept its full chat size and ran past the panel's edge ([#14](https://github.com/Concord-Voice/Desktop/issues/14)).
 - **GIFs:** The "paused" notice on a narrow GIF no longer prints its wrapped lines on top of each other, and a GIF too narrow for the notice shows only the pause icon.
 - **GIFs:** A GIF whose size data is not a usable number now shows at the placeholder size. Bad size data from the GIF service could make one GIF many screens tall.
+
+### Security
+
+- **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
 
 ## [0.6.0] - 2026-12-22
 

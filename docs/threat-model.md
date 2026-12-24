@@ -77,7 +77,7 @@ Ranked by value to an attacker.
 6. **Connection isolation.** One server must not read or act for another: separate
    sessions, custody and capture ownership per connection.
 7. **Trust anchors in the binary.** The Linux update public key
-   (`desktop/src/main/linuxUpdatePublicKey.ts`), the renderer-cache manifest keys
+   (`desktop/src/main/linuxUpdatePublicKey.ts`), the renderer-cache manifest key
    (`desktop/src/main/spaCache/spaManifestPublicKey.ts`), the Windows publisher list
    (`desktop/src/shared/allowedWindowsPublishers.ts`).
 8. **Personal data on the device.** Server list (`connections.json`), approvals, window
