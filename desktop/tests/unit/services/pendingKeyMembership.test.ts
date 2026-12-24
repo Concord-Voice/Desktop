@@ -10,7 +10,6 @@ import {
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
-import { useMemberStore, type ServerMember } from '@/renderer/stores/chat/memberStore';
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: vi.fn(),
@@ -94,7 +93,6 @@ describe('pending key request membership', () => {
     });
     useChannelStore.setState({ channels: [], channelIdsByServer: {} });
     useDMStore.setState({ conversations: [] });
-    useMemberStore.setState({ members: [], membersServerId: null });
   });
 
   afterEach(() => {
@@ -105,11 +103,6 @@ describe('pending key request membership', () => {
 
   const knowChannel = () =>
     useChannelStore.setState({ channelIdsByServer: { 'server-1': ['conv-1'] } });
-  const loadMembers = (serverId: string, ...ids: string[]) =>
-    useMemberStore.setState({
-      membersServerId: serverId,
-      members: ids.map((user_id) => ({ user_id })) as ServerMember[],
-    });
   const knowDM = (...ids: string[]) =>
     useDMStore.setState({
       conversations: [
@@ -117,33 +110,32 @@ describe('pending key request membership', () => {
       ] as unknown as DMConversation[],
     });
 
-  it('serves a known channel member or DM participant without a lookup', async () => {
+  it('serves a channel member and a DM participant', async () => {
     knowChannel();
-    loadMembers('server-1', 'recipient');
+    lookups[MEMBERS] = () => reply(members('recipient'));
     await e2eeService.processPendingKeyRequests();
     expect(uploadedTo()).toEqual(['recipient']);
-    expect(count(MEMBERS)).toBe(0);
 
     useChannelStore.setState({ channelIdsByServer: {} });
     knowDM('recipient');
+    lookups[DM] = () => reply(dm('recipient'));
     await e2eeService.processPendingKeyRequests();
     expect(uploadedTo()).toEqual(['recipient', 'recipient']);
-    expect(count(DM)).toBe(0);
+    expect(count(CHANNEL)).toBe(0);
   });
 
   it.each([
     [
-      'a channel whose members are loaded',
+      'a known channel',
       () => {
         knowChannel();
-        loadMembers('server-1', 'someone-else');
         lookups[MEMBERS] = () => reply(members('someone-else'));
       },
     ],
     [
-      'a known DM',
+      'a DM they have left, though the loaded list still names them',
       () => {
-        knowDM('someone-else');
+        knowDM('someone-else', 'recipient');
         lookups[DM] = () => reply(dm('someone-else'));
       },
     ],
@@ -166,19 +158,10 @@ describe('pending key request membership', () => {
 
   it.each([
     [
-      'joined the open server after its member list loaded',
+      'joined a known DM after it loaded',
       () => {
-        knowChannel();
-        loadMembers('server-1', 'someone-else');
-        lookups[MEMBERS] = () => reply(members('someone-else', 'recipient'));
-      },
-    ],
-    [
-      'is in a server that is not open',
-      () => {
-        knowChannel();
-        loadMembers('server-2', 'someone-else');
-        lookups[MEMBERS] = () => reply(members('recipient'));
+        knowDM('someone-else');
+        lookups[DM] = () => reply(dm('someone-else', 'recipient'));
       },
     ],
     [
@@ -191,14 +174,6 @@ describe('pending key request membership', () => {
     arrange();
     await e2eeService.processPendingKeyRequests();
     expect(uploadedTo()).toEqual(['recipient']);
-  });
-
-  it('does not count a member of another server', async () => {
-    knowChannel();
-    loadMembers('server-2', 'recipient');
-    lookups[MEMBERS] = () => reply(members('someone-else'));
-    await e2eeService.processPendingKeyRequests();
-    servedNobody();
   });
 
   it('fetches a member list once per sweep, and serves the rest after a refusal', async () => {
@@ -218,6 +193,7 @@ describe('pending key request membership', () => {
 
   it.each([
     ['a server error', () => reply({}, 500)],
+    ['an expired session', () => reply({}, 401)],
     ['a rate limit', () => reply({}, 429)],
     ['a malformed member list', () => reply({ members: 'x' })],
     [
@@ -248,6 +224,43 @@ describe('pending key request membership', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(count(PENDING)).toBe(2);
+  });
+
+  it('stops the sweep and backs off when a member lookup is rate limited', async () => {
+    useChannelStore.setState({
+      channelIdsByServer: { 'server-1': ['conv-1'], 'server-2': ['conv-2'] },
+    });
+    requests = [
+      { user_id: 'recipient', channel_id: 'conv-1' },
+      { user_id: 'recipient', channel_id: 'conv-2' },
+    ];
+    lookups[MEMBERS] = () => reply({}, 429);
+    await e2eeService.processPendingKeyRequests();
+    await e2eeService.processPendingKeyRequests();
+    expect(count('/api/v1/servers/server-2/members')).toBe(0);
+    expect(count(PENDING)).toBe(1);
+  });
+
+  it('retries when the DM lookup fails', async () => {
+    knowDM();
+    lookups[DM] = () => reply({ conversation: { participants: 'x' } });
+    await e2eeService.processPendingKeyRequests();
+    servedNobody();
+
+    lookups[DM] = () => reply(dm('recipient'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(uploadedTo()).toEqual(['recipient']));
+  });
+
+  it('sends no second lookup when the session ends during the first', async () => {
+    lookups[CHANNEL] = () => {
+      e2eeService.clearKeys();
+      return reply({ channel: { server_id: 'server-1' } });
+    };
+    await e2eeService.processPendingKeyRequests();
+    expect(count(CHANNEL)).toBe(1);
+    expect(count(MEMBERS)).toBe(0);
+    servedNobody();
   });
 
   it('stops when the session ends during the check', async () => {

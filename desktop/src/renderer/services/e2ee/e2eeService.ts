@@ -225,7 +225,6 @@ class E2EEService {
   private pendingKeyRequestRerun = false;
   private pendingKeyPageCursor: string | null = null;
   private pendingKeyRetryFromStart = false;
-  private pendingKeyLookups: PendingKeyLookups = new Map();
   private keySessionGeneration: number = 0;
   // Bumped ONLY by clearKeys() (actual key destruction: logout, nuclearReset/
   // gracefulReset teardown, account switch). The init-commit fence keys on THIS
@@ -1181,14 +1180,14 @@ class E2EEService {
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
 
     try {
-      this.pendingKeyLookups = new Map();
+      const lookups: PendingKeyLookups = new Map();
       const page = await this.fetchPendingKeyRequests(sessionGeneration);
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
       let stopped = false;
       for (const request of page.requests) {
-        const action = await this.processPendingKeyRequest(request, sessionGeneration);
+        const action = await this.processPendingKeyRequest(request, sessionGeneration, lookups);
         if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
         if (action === 'rate-limited') {
           this.pendingKeyRequestRerun = false;
@@ -1308,12 +1307,14 @@ class E2EEService {
 
   private async processPendingKeyRequest(
     request: PendingKeyRequest,
-    sessionGeneration: number
+    sessionGeneration: number,
+    lookups: PendingKeyLookups
   ): Promise<PendingKeyAction> {
     const membership = await checkPendingKeyMembership(
       request.channel_id,
       request.user_id,
-      this.pendingKeyLookups
+      lookups,
+      () => this.isPendingKeyRequestSessionCurrent(sessionGeneration)
     );
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
     if (membership === 'rate-limited') return 'rate-limited';

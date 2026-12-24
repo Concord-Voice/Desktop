@@ -18,7 +18,6 @@ import {
 
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
-import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 
 // Mock apiFetch for channel key fetching
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -27,15 +26,11 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   API_BASE: 'http://localhost:8080',
 }));
 
-// The real stores need a DOM; the membership check reads only these fields.
-vi.mock('@/renderer/stores/chat/channelStore', async () => {
-  const { create } = await import('zustand');
-  return { useChannelStore: create(() => ({ channels: [], channelIdsByServer: {} })) };
-});
-vi.mock('@/renderer/stores/chat/dmStore', async () => {
-  const { create } = await import('zustand');
-  return { useDMStore: create(() => ({ conversations: [] })) };
-});
+// Every recipient here is in the conversation. pendingKeyMembership.test.ts
+// covers the check itself.
+vi.mock('@/renderer/services/e2ee/pendingKeyMembership', () => ({
+  checkPendingKeyMembership: async () => 'member',
+}));
 
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { deferred } from '../../helpers/deferred';
@@ -750,22 +745,6 @@ describe('e2eeService — extended', () => {
   });
 
   describe('processPendingKeyRequests', () => {
-    // Every recipient below is in the conversation, so the membership check
-    // passes without a request. pendingKeyMembership.test.ts covers the check.
-    beforeEach(() => {
-      const participant = (userId: string) => ({ userId, username: userId, role: 'member' });
-      useDMStore.setState({
-        conversations: [
-          {
-            id: 'ch-pending',
-            participants: ['user-new', 'user-invalid', 'user-valid'].map(participant),
-          },
-          { id: 'ch-later', participants: ['user-later'].map(participant) },
-        ] as unknown as DMConversation[],
-      });
-    });
-    afterEach(() => useDMStore.setState({ conversations: [] }));
-
     function pendingKeysPage(
       pending_requests: Array<{ user_id: string; channel_id: string; key_version?: number }>,
       next_cursor?: string | null
@@ -1042,7 +1021,8 @@ describe('e2eeService — extended', () => {
 
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'early-user', channel_id: 'early-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map)
         );
         expect((e2eeService as any).pendingKeyPageCursor).toBe('page-1');
       } finally {
@@ -1131,7 +1111,8 @@ describe('e2eeService — extended', () => {
           expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'user-after-cap', channel_id: 'channel-after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map)
           );
         } finally {
           restore();
@@ -1182,7 +1163,8 @@ describe('e2eeService — extended', () => {
           expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'after-cap', channel_id: 'after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map)
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1192,7 +1174,8 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenNthCalledWith(
             3,
             { user_id: 'early-user', channel_id: 'early-channel' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map)
           );
         } finally {
           restore();
@@ -1253,7 +1236,8 @@ describe('e2eeService — extended', () => {
           ]);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'stale-user', channel_id: 'stale-channel', key_version: 1 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map)
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1262,7 +1246,8 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenCalledTimes(2);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'fresh-user', channel_id: 'fresh-channel', key_version: 2 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map)
           );
         } finally {
           restore();
@@ -1290,7 +1275,8 @@ describe('e2eeService — extended', () => {
         expect(mockApiFetch).toHaveBeenCalledTimes(1);
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'legacy-user', channel_id: 'legacy-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map)
         );
       } finally {
         restore();
