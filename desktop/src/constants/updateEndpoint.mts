@@ -1,4 +1,4 @@
-// Single source of truth for the production electron-updater feed URL.
+// Single source of truth for the production electron-updater feed URL. Clean check.
 //
 // Consumed at build time by `scripts/generate-app-update.mts` (which writes
 // `app-update.yml` into the packaged Resources dir) and at runtime by
