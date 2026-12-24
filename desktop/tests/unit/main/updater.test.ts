@@ -2,7 +2,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../../../src/shared/allowedWindowsPublishers';
 import {
-  PILOT_TICKET_ENDPOINT_URL,
   PILOT_UPDATE_ENDPOINT_URL,
   UPDATE_ENDPOINT_URL,
 } from '../../../src/shared/updateEndpoint';
