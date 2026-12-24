@@ -30,6 +30,8 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { useDMSubscription } from '../../hooks/messaging/useDMSubscription';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
+import { useLiveCall } from '../../hooks/messaging/useLiveCall';
+import { withLiveCall } from '../../utils/messaging/liveCall';
 import { isJumpFailure, useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
 import { focusComposerIfLost } from '../Chat/chatSurface';
 import { useChatController } from '../../hooks/messaging/useChatController';
@@ -527,6 +529,13 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // so focus and an open edit never cross into another panel showing messages.
   const surfaceId = useId();
   const editLastMessage = useEditLastMessage(messages, currentUserId, surfaceId);
+  // Only the list shows the live call. Every other reader of `messages` works on stored rows.
+  // It waits for history, so the row never reads as the thread's first arrival.
+  const liveCall = useLiveCall(activeConv?.isPersonal ? undefined : activeConv?.id);
+  const timeline = useMemo(
+    () => (isHistoryReady ? withLiveCall(messages, liveCall, activeConv) : messages),
+    [isHistoryReady, messages, liveCall, activeConv]
+  );
   // Pins and reply quotes jump through the same hook as a channel; a DM has no
   // other conversation to cross into, so it passes no `switchChannel`.
   const { jump, notice } = useJumpToMessage({
@@ -769,7 +778,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
             surfaceId={surfaceId}
             ref={messageListRef}
             key={selectedThreadId}
-            messages={messages}
+            messages={timeline}
             currentUserId={currentUserId}
             chatContext={chatContext}
             channelName={threadName}

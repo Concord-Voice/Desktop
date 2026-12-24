@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 91 schemas total: 87 subscriber events (handled via wsService.on) + 4
+ * 93 schemas total: 89 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1155,6 +1155,44 @@ export const DMVoiceCallTimedOutSchema = z.object({
   }),
 });
 
+/** One DM call's timeline entry, shared by `dm_call_event` and the voice-participants snapshot. */
+export const DMCallEventRowSchema = z.object({
+  message_id: UUID,
+  created_at: ISOTimestamp,
+  call_event_payload: z.object({
+    ring_id: UUID.optional(),
+    caller_user_id: UUID,
+    participant_user_ids: z
+      .array(UUID)
+      .nullish()
+      .transform((ids) => ids ?? undefined),
+    started_at: ISOTimestamp,
+    answered_at: ISOTimestamp.optional(),
+    ended_at: ISOTimestamp.optional(),
+    status: z.enum([
+      'started',
+      'answered',
+      'completed',
+      'missed',
+      'declined',
+      'canceled',
+      'failed',
+    ]),
+    duration_seconds: z.number().int().nonnegative(),
+  }),
+});
+
+/**
+ * `dm_call_event` — the live state or the stored terminal row of one DM call (#98).
+ * Server emitters: `services/control-plane/internal/dm/handlers.go` (ring, accept),
+ * `internal/dm/call_events.go` and `internal/voice/nats.go` (after the row commits).
+ * `message_id` is the call ID and stays the same for the whole call.
+ */
+export const DMCallEventSchema = z.object({
+  type: z.literal('dm_call_event'),
+  data: DMCallEventRowSchema.extend({ conversation_id: UUID }),
+});
+
 /**
  * `voice_roster_snapshot` — v2-only (`?voice_roster_v2=1`) initial bootstrap
  * snapshot of occupied visible server voice channels, active DM/Group DM calls,
@@ -2233,7 +2271,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   FriendRemovedSchema,
   FriendCodeClaimedSchema,
 
-  // Voice (9)
+  // Voice (10)
   VoiceStateUpdateSchema,
   VoiceMoveSchema,
   ChannelAccessRevokedSchema,
@@ -2242,6 +2280,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   DMVoiceCallCanceledSchema,
   DMVoiceCallDeclinedSchema,
   DMVoiceCallTimedOutSchema,
+  DMCallEventSchema,
   VoiceRosterSnapshotSchema,
 
   // Presence (5)
@@ -2386,6 +2425,8 @@ export type DMVoiceCallInvitedPayload = z.infer<typeof DMVoiceCallInvitedSchema>
 export type DMVoiceCallCanceledPayload = z.infer<typeof DMVoiceCallCanceledSchema>['data'];
 export type DMVoiceCallDeclinedPayload = z.infer<typeof DMVoiceCallDeclinedSchema>['data'];
 export type DMVoiceCallTimedOutPayload = z.infer<typeof DMVoiceCallTimedOutSchema>['data'];
+export type DMCallEventRowPayload = z.infer<typeof DMCallEventRowSchema>;
+export type DMCallEventPayload = z.infer<typeof DMCallEventSchema>['data'];
 
 // Presence
 export type PresencePayload = z.infer<typeof PresenceSchema>['data'];

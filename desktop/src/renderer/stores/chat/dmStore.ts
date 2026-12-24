@@ -11,6 +11,12 @@ import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
 import type { CallEventPayload } from '../../types/chat';
+import {
+  advanceLiveCall,
+  endLiveCall,
+  type CallEventRow,
+  type LiveCall,
+} from '../../utils/messaging/liveCall';
 import type { ServerTag } from '../../types/server';
 import {
   hasMalformedExpirationPolicyListRow,
@@ -518,6 +524,8 @@ interface DMState {
   isLoading: boolean;
   error: string | null;
   invalidExpirationPolicyIds: Record<string, true>;
+  /** The newest call per conversation, from server call events (#98). */
+  liveCalls: Record<string, LiveCall>;
 
   // Removed in #1209: dmCallActive / dmCallConversationId / setDMCallActive
   // were never read by any component. DM call state lives on voiceStore
@@ -558,6 +566,12 @@ interface DMState {
   ) => void;
 
   clearDMs: () => void;
+
+  applyCallEvent: (conversationId: string, row: CallEventRow) => void;
+  /** Ends a call. Without a call ID, ends the answered call (an older media plane sends none). */
+  endCall: (conversationId: string, callId?: string) => void;
+  /** Drops a live row when a snapshot confirms no call, unless it changed since `seen`. */
+  confirmNoLiveCall: (conversationId: string, seen: LiveCall | undefined) => void;
 
   // Group management actions
   addGroupMember: (conversationId: string, userId: string) => Promise<void>;
@@ -808,6 +822,7 @@ export const useDMStore = wrapStore(
           isLoading: false,
           error: null,
           invalidExpirationPolicyIds: {},
+          liveCalls: {},
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
@@ -1110,8 +1125,34 @@ export const useDMStore = wrapStore(
               activeConversationId: null,
               isLoading: false,
               invalidExpirationPolicyIds: {},
+              liveCalls: {},
             });
           },
+
+          applyCallEvent: (conversationId, row) =>
+            set((state) => ({
+              liveCalls: {
+                ...state.liveCalls,
+                [conversationId]: advanceLiveCall(state.liveCalls[conversationId], row),
+              },
+            })),
+
+          endCall: (conversationId, callId) =>
+            set((state) => {
+              const current = state.liveCalls[conversationId];
+              const id = callId ?? (current?.phase === 'answered' ? current.id : undefined);
+              if (!id) return {};
+              return {
+                liveCalls: { ...state.liveCalls, [conversationId]: endLiveCall(current, id) },
+              };
+            }),
+
+          confirmNoLiveCall: (conversationId, seen) =>
+            set((state) => {
+              if (!seen?.row || state.liveCalls[conversationId] !== seen) return {};
+              const { [conversationId]: _dropped, ...liveCalls } = state.liveCalls;
+              return { liveCalls };
+            }),
 
           addGroupMember: async (conversationId: string, userId: string) => {
             const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}/members`, {

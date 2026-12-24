@@ -948,6 +948,88 @@ describe('useWebSocketMessages', () => {
         }
       );
 
+      describe('one timeline row per call (#98)', () => {
+        const callEvent = (status: string) => ({
+          type: 'dm_call_event',
+          data: {
+            conversation_id: 'dm-conv-1',
+            message_id: 'ring-1',
+            created_at: '2026-12-24T12:00:00Z',
+            call_event_payload: {
+              ring_id: 'ring-1',
+              caller_user_id: 'user-2',
+              started_at: '2026-12-24T12:00:00Z',
+              status,
+              duration_seconds: 0,
+            },
+          },
+        });
+        const setup = (loaded: boolean) => {
+          const ws = createMockWsService();
+          vi.spyOn(useDMStore.getState(), 'fetchConversations').mockResolvedValue(undefined);
+          useDMStore.setState({ liveCalls: {} });
+          useChatStore.setState({
+            messagesByChannel: new Map(loaded ? [['dm-conv-1', []]] : []),
+          });
+          renderHook(() => useWebSocketMessages(ws as never));
+          return (type: string, msg: unknown) =>
+            act(() => (ws.handlers.get(type) as ((m: unknown) => void) | undefined)?.(msg));
+        };
+        const phase = () => useDMStore.getState().liveCalls['dm-conv-1']?.phase;
+        const rows = () => useChatStore.getState().messagesByChannel.get('dm-conv-1');
+
+        it('keeps live states out of history and stores the terminal row once', () => {
+          const send = setup(true);
+          send('dm_call_event', callEvent('started'));
+          expect(phase()).toBe('started');
+          expect(rows()).toEqual([]);
+          send('dm_call_event', callEvent('missed'));
+          send('dm_call_event', callEvent('missed'));
+          send('dm_call_event', callEvent('started'));
+          expect(phase()).toBe('ended');
+          expect(rows()).toHaveLength(1);
+          expect(rows()?.[0]).toMatchObject({
+            id: 'ring-1',
+            type: 'call_event',
+            call_event_payload: { status: 'missed' },
+          });
+        });
+
+        it('leaves an unloaded conversation to its first fetch', () => {
+          const send = setup(false);
+          send('dm_call_event', callEvent('missed'));
+          expect(rows()).toBeUndefined();
+        });
+
+        it('ends the live row on the older events, but not when someone accepts', () => {
+          const send = setup(true);
+          const canceled = (canceled_by: string) => ({
+            type: 'dm_voice_call_canceled',
+            data: { conversation_id: 'dm-conv-1', ring_id: 'ring-1', canceled_by },
+          });
+          send('dm_call_event', callEvent('started'));
+          send('dm_call_event', callEvent('answered'));
+          send('dm_voice_call_canceled', canceled('someone_accepted'));
+          expect(phase()).toBe('answered');
+          send('dm_voice_call_canceled', canceled('server_error'));
+          expect(phase()).toBe('ended');
+          expect(rows()).toEqual([]);
+        });
+
+        it.each([['ring-1'], [undefined]])(
+          'ends an answered call on room_empty with call ID %s',
+          (call_id) => {
+            const send = setup(true);
+            send('dm_call_event', callEvent('answered'));
+            send('dm_voice_state_update', {
+              type: 'dm_voice_state_update',
+              data: { conversation_id: 'dm-conv-1', action: 'room_empty', call_id },
+            });
+            expect(phase()).toBe('ended');
+          }
+        );
+      });
+
       it('does not refresh when someone accepted because the call is still active', () => {
         const ws = createMockWsService();
         const fetchSpy = vi
