@@ -21,6 +21,9 @@
 //    user asked for is finished the same way after `CLOSE_GRACE_MS`. It must not key on the
 //    pop-out's own `did-start-navigation`: creating one emits the same event as reloading
 //    one.
+// 5. A POP-OUT NEVER COVERS A MODAL THAT HOLDS `modalMutex`. While the slot is held, every
+//    pop-out is hidden and no new one is admitted. Breaks if anything here shows a window
+//    without checking `modalInFlight()`, or if main raises a dialog without taking the slot.
 
 import {
   app,
@@ -39,6 +42,7 @@ import {
   type ConnectionRecord,
   type ServiceRecord,
 } from './connectionRegistry';
+import { modalInFlight, onModalChange } from './modalMutex';
 import {
   consumePipOpenToken,
   isPipId,
@@ -102,6 +106,8 @@ const TEARDOWN_REASONS: ReadonlySet<GenerationReason> = new Set([
 const popouts = new Map<string, Popout>();
 /** The bounds to ask for next, per kind, for this app session. Never a window's reported bounds. */
 const lastBounds = new Map<PopoutKind, Rectangle>();
+/** Hidden while main has a modal open, and shown again when it ends (invariant 5). */
+const suspended = new Set<BrowserWindow>();
 let deps: CallPopoutDeps | null = null;
 
 /** Call once at startup. Until then every pop-out is refused. */
@@ -114,6 +120,32 @@ export function initCallPopouts(callPopoutDeps: CallPopoutDeps): void {
       if (popout.ref.connectionId === id) destroyWindow(popout.window);
     }
   });
+  onModalChange((inFlight) => {
+    if (!inFlight) return resumePopouts();
+    // A caller that takes the slot and frees it in the same task (its budget was spent) raised
+    // no dialog, so nothing is hidden for it. A dialog raised in this task cannot take input
+    // before the microtask runs.
+    queueMicrotask(() => {
+      if (modalInFlight() !== null) suspendPopouts();
+    });
+  });
+}
+
+function suspendPopouts(): void {
+  for (const { window } of popouts.values()) {
+    // No visibility test: `isVisible()` can be false for a live window (an app hidden on macOS).
+    if (window.isDestroyed()) continue;
+    suspended.add(window);
+    window.hide();
+  }
+}
+
+/** `showInactive()`, never `show()`: the end of a modal must not give a pop-out the keyboard. */
+function resumePopouts(): void {
+  for (const window of suspended) {
+    if (!window.isDestroyed()) window.showInactive();
+  }
+  suspended.clear();
 }
 
 function destroyWindow(window: BrowserWindow): void {
@@ -123,6 +155,7 @@ function destroyWindow(window: BrowserWindow): void {
 /** Both quit hooks: a pop-out's `beforeunload` must not hold the quit. */
 export function destroyAllCallPopouts(): void {
   for (const { window } of popouts.values()) destroyWindow(window);
+  suspended.clear();
 }
 
 /** Every recorded pop-out, for the content-protection Apply path. */
@@ -164,7 +197,7 @@ export function admitCallPopout(
   const d = deps;
   const name = parsePopoutName(frameName);
   // The quit hooks destroyed every pop-out already, and a new one could hold the quit.
-  if (!d || !name || d.isQuitting()) return null;
+  if (!d || !name || d.isQuitting() || modalInFlight() !== null) return null;
   const ref = refOf(record);
   const key = `${ref.connectionId}:${name.id}`;
   if (!withinCaps(key, ref) || !consumePipOpenToken(ref.connectionId)) return null;
@@ -291,13 +324,16 @@ function createPopout(
   const replaced = popouts.get(key);
   popouts.set(key, popout);
   window.on('closed', () => {
+    suspended.delete(window);
     if (popouts.get(key) === popout) popouts.delete(key);
   });
   if (replaced) destroyWindow(replaced.window);
 
   // Opened from the shell, the pop-out takes the keyboard like any new window. Opened while the
   // shell is hidden to the tray or behind another app, it must not take the keyboard from there.
-  if (shellWindow()?.isFocused()) window.show();
+  // A modal that started after admission keeps it hidden until that modal ends.
+  if (modalInFlight() !== null) suspended.add(window);
+  else if (shellWindow()?.isFocused()) window.show();
   else window.showInactive();
   return contents;
 }
@@ -409,6 +445,7 @@ export function returnToCall(sender: ConnectionRecord, payload: unknown): boolea
 
 export function _resetCallPopoutsForTesting(): void {
   popouts.clear();
+  suspended.clear();
   lastBounds.clear();
   deps = null;
 }

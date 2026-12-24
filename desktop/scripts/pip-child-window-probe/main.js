@@ -68,6 +68,10 @@
 //      session's `will-download` naming the pop-out's webContents, not the opener's.
 //      The product cancels a download that names an unbound webContents, so the
 //      system Save dialog never opens over a pop-out.
+//  20. A pinned window that is hidden and then shown with `showInactive()` comes back at
+//      the same bounds, still always on top, and does not take the keyboard. The product
+//      hides every pop-out that way while main has a modal open. Reported, not judged;
+//      measured on Linux X11 with a window manager.
 //
 // Rows marked `info` are reported, not judged: they record facts the design
 // reads but does not rest on (which webContents a bridge call from the child
@@ -1072,6 +1076,25 @@ async function main() {
     shellFocusedAfter: win.isFocused(),
     shownWindowVisible: quiet.isVisible(),
     shownWindowFocused: quiet.isFocused(),
+  });
+
+  // info: the product hides every pop-out while main has a modal open and shows it again with
+  // showInactive(). Does a hidden pinned window come back where it was, still pinned, without
+  // the keyboard?
+  const boundsBeforeHide = quiet.getBounds();
+  quiet.hide();
+  await sleep(300);
+  const visibleWhileHidden = quiet.isVisible();
+  quiet.showInactive();
+  await sleep(400);
+  info('a pinned window hidden and shown again with showInactive()', {
+    visibleWhileHidden,
+    visibleAfter: quiet.isVisible(),
+    focusedAfter: quiet.isFocused(),
+    shellFocusedAfter: win.isFocused(),
+    alwaysOnTopAfter: quiet.isAlwaysOnTop(),
+    boundsBefore: boundsBeforeHide,
+    boundsAfter: quiet.getBounds(),
   });
   quiet.destroy();
 

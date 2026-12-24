@@ -54,7 +54,8 @@ the connection, the decryption and all audio.**
   `about:blank`; the name is a valid pop-out id; the opener is the bound, live primary of the
   foreground connection; its main-frame URL is permitted for its service kind; and the caps and rate
   pass (12 windows per process, 6 per connection, 8 opens per 3 seconds per connection). Main also
-  refuses while the app is quitting. Inside `createWindow`, a guard then compares the opening frame
+  refuses while the app is quitting, or while main has a modal open (see "Main-owned modals,
+  2026-12-24"). Inside `createWindow`, a guard then compares the opening frame
   with the opener's main frame, and the child's session with the service's, before the window is shown
   or recorded. A window that main fails to prepare is destroyed like one the guard refuses. Main builds
   the window from its own options and never spreads the ones the page's `features` string fills.
@@ -183,6 +184,31 @@ NOT MEASURED: a real mouse drag or edge resize on Windows, 125% and 175% as real
 with different scale factors, and a real Linux desktop at fractional scaling. The full numbers are in
 [section 6.5 of the spec](../superpowers/specs/2026-12-23-pip-call-popout-design.md#65-windows-measurement-2026-12-24).
 
+### Main-owned modals, 2026-12-24
+
+**Decision.** A pop-out never covers a modal that holds main's one-modal slot (`modalMutex.ts`). The
+slot covers the self-hosted approval, the capture move, the security-key window, the billing sheet
+and now the Save dialog for an image. While it is held, main hides every pop-out and admits no new
+one, and a pop-out created in that time is not shown. When the modal ends, main shows them again with
+`showInactive()`, so none takes the keyboard. The hide waits one microtask and runs only if the slot
+is still held, so a request that takes the slot and frees it in the same task, without a dialog hides nothing.
+While another modal is open, an image save is answered as cancelled and raises no dialog.
+
+**Measured** (P32, reported, not judged), Linux X11 with a window manager, Electron 45.7.0: a pinned
+window was not visible while hidden. After `showInactive()` it was visible and not focused, the shell
+kept the keyboard, the window was still always on top, and its bounds had not changed. Windows and
+macOS probe results are not recorded yet.
+
+**Not covered:** accepted risks 10 to 12.
+
+**NOT MEASURED:**
+
+- Hide and `showInactive()` on Windows, macOS and native Wayland. Electron's typings mark
+  `showInactive()` as not supported on Wayland.
+- A pinned pop-out when the app is hidden on macOS (Cmd+H), a modal is raised, and the app is then
+  shown again.
+- Whether content protection survives a hide and show.
+
 ### T0 checks
 
 [Section 6.2 of the spec](../superpowers/specs/2026-12-23-pip-call-popout-design.md#62-t0-checks) is
@@ -249,6 +275,22 @@ on), T0-11 (menu keys and the DevTools gate) and T0-13 (another app's full-scree
    typings mark `showInactive()` as not supported on Wayland, so what such a pop-out does in a native
    Wayland session is NOT MEASURED; the Linux CI leg runs X11 under xvfb. This is a recorded decision
    for the maintainer to confirm together with item 6. It is residual 8 in the spec's section 4.3.
+10. **A pinned pop-out can cover the Save dialog of a download from a connection view.** Electron
+    raises that dialog, and main has no signal for when it closes, so it does not take the modal slot.
+11. **The engine's own video picture-in-picture window can cover a modal.** The chat media player uses
+    it. Main has no window for it, so main cannot hide it. The page cannot position it.
+12. **Startup and load-failure message boxes do not take the slot.** They grant a page nothing.
+13. **A pinned pop-out can cover the file-open dialog of an `<input type="file">`.** The engine
+    raises it, so no main-process code takes the slot for it. It gives the page the files the user
+    picks. How it stacks with an always-on-top pop-out on each system is NOT MEASURED.
+14. **`connection:create` holds the slot until its probe of the new server ends**, up to about 20
+    seconds after the approval dialog closes for a slow server. Pop-outs stay hidden for that time,
+    and a security-key request or an image save is refused. The billing sheet holds it until its
+    storage wipe ends.
+
+Items 10 to 14 are recorded for the maintainer. They are residuals 9 to 13 in the spec's section 4.3.
+Also NOT MEASURED: where an unpinned pop-out that sat behind another app's window lands in the
+stacking order after a hide and `showInactive()`.
 
 Items 7 and 8 come from the adversarial test run on Linux at head `19b97e1`, which proved no
 exploitable flaw.

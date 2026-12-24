@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindowConstructorOptions, Rectangle } from 'electron';
 import type * as PopoutModule from '@/main/callPopoutWindows';
+import type * as MutexModule from '@/main/modalMutex';
 import type * as RegistryModule from '@/main/connectionRegistry';
 import type { ConnectionRecord, ServiceRecord } from '@/main/connectionRegistry';
 
@@ -40,11 +41,17 @@ const h = vi.hoisted(() => {
     destroyed = false;
     /** Set to hold back 'closed', as a window that is still closing does. */
     deferClosed = false;
+    visible = false;
     show = vi.fn(() => {
+      this.visible = true;
       state.calls.push('show');
     });
     showInactive = vi.fn(() => {
+      this.visible = true;
       state.calls.push('showInactive');
+    });
+    hide = vi.fn(() => {
+      this.visible = false;
     });
     close = vi.fn();
     destroy = vi.fn(() => {
@@ -69,6 +76,9 @@ const h = vi.hoisted(() => {
       });
       state.windows.push(this);
       state.calls.push('construct');
+    }
+    isVisible(): boolean {
+      return this.visible;
     }
     isDestroyed(): boolean {
       return this.destroyed;
@@ -113,6 +123,7 @@ interface Connection {
 
 let popouts: typeof PopoutModule;
 let registry: typeof RegistryModule;
+let mutex: typeof MutexModule;
 let developerMode: boolean;
 let quitting: boolean;
 let protectAtCreation: ReturnType<typeof vi.fn>;
@@ -216,6 +227,8 @@ beforeEach(async () => {
   setPlatform('linux');
   registry = await import('@/main/connectionRegistry');
   popouts = await import('@/main/callPopoutWindows');
+  // The same instance the pop-out module subscribed to: both come from this module registry.
+  mutex = await import('@/main/modalMutex');
   popouts.initCallPopouts({
     protectAtCreation: protectAtCreation as never,
     readDeveloperModePref: () => developerMode,
@@ -1438,5 +1451,280 @@ describe('returnToCall', () => {
     // Control: the listeners main does add are visible here.
     expect(window.webContents.handlers.has('content-bounds-updated')).toBe(true);
     expect(window.webContents.handlers.has('input-event')).toBe(false);
+  });
+});
+
+describe('while main has a modal open', () => {
+  const startModal = (kind: MutexModule.ModalKind = 'billing'): (() => void) => {
+    const release = mutex.tryAcquireModal(kind);
+    if (!release) throw new Error('expected the modal slot to be free');
+    return release;
+  };
+
+  /** The hide runs one microtask after the slot is taken. */
+  const openModal = async (kind?: MutexModule.ModalKind): Promise<() => void> => {
+    const release = startModal(kind);
+    await Promise.resolve();
+    return release;
+  };
+
+  it.each(['billing', 'capture', 'save-dialog', 'security-key', 'self-hosted-approval'] as const)(
+    'hides a visible pop-out for a %s modal and shows it again without the keyboard',
+    async (kind) => {
+      const window = open(connectA());
+      expect(window.show).toHaveBeenCalledTimes(1);
+
+      const release = await openModal(kind);
+      expect(window.hide).toHaveBeenCalledTimes(1);
+      expect(window.isVisible()).toBe(false);
+      expect(window.showInactive).not.toHaveBeenCalled();
+
+      release();
+      expect(window.showInactive).toHaveBeenCalledTimes(1);
+      expect(window.show).toHaveBeenCalledTimes(1);
+      expect(window.isVisible()).toBe(true);
+    }
+  );
+
+  it('hides and shows again the pop-outs of every connection', async () => {
+    const [a, b] = [connectA(), connectB()];
+    const windows = [open(a, 'call'), open(a, 'screen-user-a'), open(b, 'call')];
+
+    const release = await openModal();
+    for (const window of windows) expect(window.isVisible()).toBe(false);
+    release();
+
+    for (const window of windows) {
+      expect(window.hide).toHaveBeenCalledTimes(1);
+      expect(window.showInactive).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('hides a live pop-out that reports itself not visible, and shows it afterwards', async () => {
+    const window = open(connectA());
+    // As for every window of an app that is hidden on macOS.
+    window.visible = false;
+    window.show.mockClear();
+
+    const release = await openModal();
+    expect(window.hide).toHaveBeenCalledTimes(1);
+    expect(window.showInactive).not.toHaveBeenCalled();
+
+    release();
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+    expect(window.show).not.toHaveBeenCalled();
+  });
+
+  it('hides one microtask after the slot is taken, and shows again as it is freed', async () => {
+    const window = open(connectA());
+
+    const release = startModal();
+    expect(window.hide).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(window.hide).toHaveBeenCalledTimes(1);
+
+    release();
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides and shows nothing for a slot taken and freed in the same task', async () => {
+    const window = open(connectA());
+    window.show.mockClear();
+
+    startModal()();
+    await Promise.resolve();
+
+    expect(window.hide).not.toHaveBeenCalled();
+    expect(window.showInactive).not.toHaveBeenCalled();
+    expect(window.show).not.toHaveBeenCalled();
+  });
+
+  it('ends hidden when the slot is taken, freed and taken again in one task', async () => {
+    const window = open(connectA());
+
+    startModal('capture')();
+    const release = startModal('billing');
+    await Promise.resolve();
+
+    expect(window.hide).toHaveBeenCalled();
+    expect(window.isVisible()).toBe(false);
+    expect(window.showInactive).not.toHaveBeenCalled();
+
+    release();
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+    expect(window.isVisible()).toBe(true);
+  });
+
+  it('forgets what it hid once the modal has ended', async () => {
+    const window = open(connectA());
+    (await openModal())();
+    window.showInactive.mockClear();
+
+    // This one hides nothing, so only a kept record could show the window.
+    startModal()();
+    await Promise.resolve();
+
+    expect(window.showInactive).not.toHaveBeenCalled();
+  });
+
+  it('keeps the pop-out hidden when a second modal is refused', async () => {
+    const window = open(connectA());
+    const release = await openModal('capture');
+
+    expect(mutex.tryAcquireModal('billing')).toBeNull();
+    await Promise.resolve();
+
+    expect(window.hide).toHaveBeenCalledTimes(1);
+    expect(window.showInactive).not.toHaveBeenCalled();
+    release();
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a new pop-out as soon as the slot is taken, and admits it once it is freed', () => {
+    const a = connectA();
+    const live = open(a);
+    // No microtask has run: the refusal does not wait for the hide.
+    const release = startModal();
+
+    expect(admit(a, 'concord-pip:call')).toBeNull();
+    expect(admit(a, 'concord-pip:screen-user-a')).toBeNull();
+    expect(live.destroy).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([live]);
+
+    release();
+    expect(admit(a, 'concord-pip:screen-user-a')).toMatchObject({ action: 'allow' });
+  });
+
+  it('spends no open-rate token on a refusal', () => {
+    const a = connectA();
+    const release = startModal();
+    for (let i = 0; i < 9; i++) expect(admit(a, 'concord-pip:call')).toBeNull();
+    release();
+
+    for (let i = 0; i < 8; i++) expect(admit(a, 'concord-pip:call')).not.toBeNull();
+  });
+
+  it.each([
+    ['focused', true],
+    ['not focused', false],
+  ])(
+    'does not show a pop-out built during the modal until it ends, with the shell %s',
+    async (_case, focused) => {
+      h.state.shell.isFocused.mockReturnValue(focused);
+      const a = connectA();
+      const response = admit(a, 'concord-pip:call');
+      // The hide has run already, so only the creation path can hold this window back.
+      const release = await openModal();
+
+      createFrom(a, response, { webContents: makeGuest(a) });
+
+      const window = h.state.windows[0] as FakeWindow;
+      expect(window.show).not.toHaveBeenCalled();
+      expect(window.showInactive).not.toHaveBeenCalled();
+      expect(popouts.callPopoutWindows()).toEqual([window]);
+
+      release();
+      expect(window.showInactive).toHaveBeenCalledTimes(1);
+      expect(window.show).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not show a pop-out built in the same task as the slot was taken', async () => {
+    const a = connectA();
+    const response = admit(a, 'concord-pip:call');
+    const release = startModal();
+
+    createFrom(a, response, { webContents: makeGuest(a) });
+    const window = h.state.windows[0] as FakeWindow;
+    expect(window.show).not.toHaveBeenCalled();
+    expect(window.showInactive).not.toHaveBeenCalled();
+
+    await Promise.resolve();
+    expect(window.isVisible()).toBe(false);
+    release();
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+    expect(window.show).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'closed',
+      (window: FakeWindow) => {
+        window.emit('closed');
+      },
+    ],
+    [
+      'destroyed',
+      (window: FakeWindow) => {
+        window.destroy();
+      },
+    ],
+    [
+      'destroyed with closed still to come',
+      (window: FakeWindow) => {
+        window.deferClosed = true;
+        window.destroy();
+      },
+    ],
+  ])('does not show a hidden pop-out that was %s before the modal ended', async (_case, end) => {
+    const a = connectA();
+    const gone = open(a, 'call');
+    const staying = open(a, 'screen-user-a');
+    const release = await openModal();
+
+    end(gone);
+    release();
+
+    expect(gone.showInactive).not.toHaveBeenCalled();
+    expect(staying.showInactive).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hide a destroyed window that has not reported closed', async () => {
+    const window = open(connectA());
+    window.deferClosed = true;
+    window.destroy();
+
+    (await openModal())();
+
+    expect(window.hide).not.toHaveBeenCalled();
+    expect(window.showInactive).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['destroyAllCallPopouts', () => popouts.destroyAllCallPopouts()],
+    ['_resetCallPopoutsForTesting', () => popouts._resetCallPopoutsForTesting()],
+  ])('has nothing left to show after %s', async (_case, clear) => {
+    const window = open(connectA());
+    const release = await openModal();
+    expect(window.hide).toHaveBeenCalledTimes(1);
+    // A destroy that does not take, so that only the cleared record can keep the window hidden.
+    window.destroy.mockImplementation(() => {});
+
+    clear();
+    release();
+
+    expect(window.showInactive).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('leaves always-on-top as the page set it: %s', async (flag) => {
+    const a = connectA();
+    const window = open(a);
+    popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag });
+
+    (await openModal())();
+
+    expect(window.showInactive).toHaveBeenCalledTimes(1);
+    expect(window.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(flag);
+  });
+
+  it('does not show a hidden pop-out when the page changes always-on-top', async () => {
+    const a = connectA();
+    const window = open(a);
+    await openModal();
+
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(true);
+
+    expect(window.isVisible()).toBe(false);
+    expect(window.showInactive).not.toHaveBeenCalled();
   });
 });
