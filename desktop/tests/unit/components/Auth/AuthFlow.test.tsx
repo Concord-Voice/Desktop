@@ -131,6 +131,15 @@ vi.mock('@/renderer/components/Auth/SSOAccountLinkConfirm', () => ({
   default: () => <div data-testid="sso-link-confirm">Link your Google account</div>,
 }));
 
+vi.mock('@/renderer/components/Auth/SignupMFASetup', () => ({
+  default: ({ onComplete, onSkip }: any) => (
+    <div data-testid="signup-mfa-setup">
+      <button onClick={onComplete}>Complete MFA</button>
+      {onSkip && <button onClick={onSkip}>Skip MFA</button>}
+    </div>
+  ),
+}));
+
 import AuthFlow from '@/renderer/components/Auth/AuthFlow';
 
 describe('AuthFlow', () => {
@@ -237,12 +246,16 @@ describe('AuthFlow', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
-  it('navigates to /app/dms after email verification success', () => {
+  it('routes to mfa-setup after email verification success and navigates to /app/dms on complete', () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Hosted'));
     fireEvent.click(screen.getByText('Register Success'));
     fireEvent.click(screen.getByText('Verify Success'));
 
+    expect(screen.getByTestId('signup-mfa-setup')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('Complete MFA'));
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 

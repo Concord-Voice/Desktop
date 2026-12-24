@@ -8,6 +8,7 @@ import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
+import { usePasskeysSupported } from '../../stores/ui/clientConfigStore';
 import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
@@ -560,7 +561,9 @@ function getTierCredentials(
 ): WebAuthnCredential[] {
   if (tier.methodKey !== 'webauthn' || !isActive) return [];
   return webauthnCredentials.filter((c) =>
-    tier.level === 'maximum' ? c.credential_type === 'hardware' : c.credential_type === 'platform'
+    tier.level === 'maximum'
+      ? c.credential_type === 'hardware'
+      : c.credential_type === 'platform' || c.credential_type === 'passkey'
   );
 }
 
@@ -600,7 +603,7 @@ interface MFATierSelectorProps extends ActionHandlers {
   webauthnCredentials?: WebAuthnCredential[];
   backupEmail?: string;
   onSetupTOTP: () => void;
-  onSetupWebAuthn: (credentialType: 'hardware' | 'platform') => void;
+  onSetupWebAuthn: (credentialType: 'hardware' | 'platform' | 'passkey') => void;
   onSetupEmailSms?: () => void;
   /** Capability-gated phone controls owned by SecuritySection. */
   phoneMfaSetup?: React.ReactNode;
@@ -626,6 +629,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   onDisableEmailSms,
   onSetBackupEmail,
 }) => {
+  const passkeysSupported = usePasskeysSupported();
   const hasTotp = activeMethods.includes('totp');
   const hasWebauthn = activeMethods.includes('webauthn');
   const hasEmail = activeMethods.includes('email');
@@ -641,7 +645,9 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   function tierOptions(tier: MFATier) {
     const isLocked = tier.locked && !hasRealMFA;
     const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
-    const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
+    const hasPlatformKeys = webauthnCredentials.some(
+      (c) => c.credential_type === 'platform' || c.credential_type === 'passkey'
+    );
     const isActive = isTierActive(
       tier,
       hasTotp,
@@ -989,6 +995,15 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     + Add Another Key
                   </button>
                 )}
+                {tier.level === 'strong' && passkeysSupported && webauthnCredentials.length < 10 && (
+                  <button
+                    type="button"
+                    className="btn btn-uniform btn-secondary mfa-add-key-btn"
+                    onClick={() => onSetupWebAuthn('passkey')}
+                  >
+                    + Add Passkey
+                  </button>
+                )}
               </div>
             )}
 
@@ -1162,15 +1177,26 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                   </button>
                 )}
                 {(tier.level === 'maximum' || tier.level === 'strong') && (
-                  <button
-                    type="button"
-                    className="btn btn-uniform btn-primary"
-                    onClick={() =>
-                      onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
-                    }
-                  >
-                    Set Up
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-uniform btn-primary"
+                      onClick={() =>
+                        onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
+                      }
+                    >
+                      Set Up
+                    </button>
+                    {tier.level === 'strong' && passkeysSupported && (
+                      <button
+                        type="button"
+                        className="btn btn-uniform btn-secondary"
+                        onClick={() => onSetupWebAuthn('passkey')}
+                      >
+                        Set Up Passkey
+                      </button>
+                    )}
+                  </>
                 )}
                 {tier.level === 'last-resort' && onSetupEmailSms && (
                   <button

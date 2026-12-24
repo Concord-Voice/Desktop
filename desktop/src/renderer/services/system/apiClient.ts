@@ -584,6 +584,7 @@ function isTerminalAttestationCode(code: string): code is TerminalAttestationCod
  */
 interface AttestationFailureBody {
   code: string | null;
+  errorCode: string | null;
   requiredMinVersion: string | undefined;
   downloadHelpUrl: string | undefined;
 }
@@ -616,6 +617,7 @@ async function parseAttestationBody(response: Response): Promise<AttestationFail
   }
   return {
     code: typeof body.code === 'string' ? body.code : null,
+    errorCode: typeof body.error_code === 'string' ? body.error_code : null,
     requiredMinVersion:
       typeof body.requiredMinVersion === 'string' ? body.requiredMinVersion : undefined,
     downloadHelpUrl: typeof body.downloadHelpUrl === 'string' ? body.downloadHelpUrl : undefined,
@@ -845,8 +847,13 @@ async function handle403Attestation(
     );
   }
 
-  // Non-attestation 403 (RBAC denial, unknown code, non-JSON body, etc.).
-  // Return untouched — existing callers depend on seeing the raw 403.
+  // Non-attestation 403 (RBAC denial, MFA setup gate, unknown code, etc.).
+  if (
+    (body.errorCode === 'mfa_setup_required' || body.code === 'mfa_setup_required') &&
+    requestLifecycleIsCurrent(lifecycle, init?.signal)
+  ) {
+    useAuthStore.getState().setMfaSetupRequired(true);
+  }
   return response;
 }
 

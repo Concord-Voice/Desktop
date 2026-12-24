@@ -56,6 +56,7 @@ export interface UserProfile {
   username: string;
   email?: string;
   email_verified?: boolean;
+  mfa_setup_required?: boolean;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
@@ -962,9 +963,12 @@ export const useUserStore = wrapStore(
             }
             set({ user: data.user, isLoading: false });
 
-            // Sync email_verified to authStore so route guards reflect DB state
+            // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
             if (data.user && typeof data.user.email_verified === 'boolean') {
               useAuthStore.getState().setEmailVerified(data.user.email_verified);
+            }
+            if (data.user && typeof data.user.mfa_setup_required === 'boolean') {
+              useAuthStore.getState().setMfaSetupRequired(data.user.mfa_setup_required);
             }
           } catch (error) {
             if (!isCurrent()) return;

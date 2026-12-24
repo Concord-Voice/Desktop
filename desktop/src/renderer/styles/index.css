@@ -2715,3 +2715,73 @@ a[target='_blank']:not(.update-security-banner__cta, .attestation-modal__downloa
 [data-font-brand='opendyslexic'] body {
   --font-brand-stack: var(--font-stack-opendyslexic);
 }
+
+/* Dismissable no-MFA prompt banner (#110) */
+.no-mfa-prompt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.no-mfa-prompt-banner__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.no-mfa-prompt-banner__content span {
+  color: var(--text-secondary);
+}
+
+.no-mfa-prompt-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Backup emails & email-MFA target picker (#108 / #110) */
+.backup-emails-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.backup-emails-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-email-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.backup-email-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.email-mfa-target-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}

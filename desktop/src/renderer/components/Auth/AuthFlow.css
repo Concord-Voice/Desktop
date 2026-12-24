@@ -1,21 +1,63 @@
-/* Auth Flow Container */
+/* Auth Flow Container (#37) */
 .auth-flow {
+  --text-display-xl: calc(30px * var(--font-scale, 1));
+  --text-display-lg: calc(22px * var(--font-scale, 1));
+  --auth-stagger-logo: 0ms;
+  --auth-stagger-form: 70ms;
+  --auth-stagger-footer: 140ms;
+  --auth-enter-duration: 280ms;
+
+  position: relative;
   flex: 1;
   display: flex;
   overflow: hidden;
+  background: var(--bg-primary);
+  isolation: isolate;
 }
 
-/* Screen Transition Animation */
+/* Self-contained atmospheric backdrop for AuthFlow until #36 ships globally */
+.auth-flow[data-atmosphere='on']::before {
+  content: '';
+  position: absolute;
+  inset: -12%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 50% at 18% 18%, color-mix(in srgb, var(--accent-primary) 16%, transparent), transparent 70%),
+    radial-gradient(55% 45% at 84% 78%, color-mix(in srgb, var(--accent-primary) 11%, transparent), transparent 72%);
+  filter: blur(28px);
+}
+
+/* Entrance Choreography (logo -> form -> footer) */
 .auth-screen {
-  animation: screenFadeIn 0.3s ease-out;
+  animation: authScreenFadeIn var(--auth-enter-duration) cubic-bezier(0.22, 1, 0.36, 1) both;
   width: 100%;
   height: 100%;
+  overflow-y: auto;
 }
 
-@keyframes screenFadeIn {
+.auth-flow .connection-header,
+.auth-flow .register-header,
+.auth-flow .login-header {
+  animation: authStaggerIn var(--auth-enter-duration) cubic-bezier(0.22, 1, 0.36, 1) var(--auth-stagger-logo) both;
+}
+
+.auth-flow .connection-options,
+.auth-flow .register-form,
+.auth-flow .login-form {
+  animation: authStaggerIn var(--auth-enter-duration) cubic-bezier(0.22, 1, 0.36, 1) var(--auth-stagger-form) both;
+}
+
+.auth-flow .connection-footer,
+.auth-flow .register-footer,
+.auth-flow .login-footer {
+  animation: authStaggerIn var(--auth-enter-duration) cubic-bezier(0.22, 1, 0.36, 1) var(--auth-stagger-footer) both;
+}
+
+@keyframes authScreenFadeIn {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -23,7 +65,51 @@
   }
 }
 
-/* Placeholder for self-hosted auth */
+@keyframes authStaggerIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Zero choreography & transitions under reduced motion */
+[data-reduce-animations='true'] .auth-screen,
+[data-reduce-animations='true'] .auth-flow .connection-header,
+[data-reduce-animations='true'] .auth-flow .register-header,
+[data-reduce-animations='true'] .auth-flow .login-header,
+[data-reduce-animations='true'] .auth-flow .connection-options,
+[data-reduce-animations='true'] .auth-flow .register-form,
+[data-reduce-animations='true'] .auth-flow .login-form,
+[data-reduce-animations='true'] .auth-flow .connection-footer,
+[data-reduce-animations='true'] .auth-flow .register-footer,
+[data-reduce-animations='true'] .auth-flow .login-footer,
+[data-reduce-animations='true'] .auth-placeholder {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-screen,
+  .auth-flow .connection-header,
+  .auth-flow .register-header,
+  .auth-flow .login-header,
+  .auth-flow .connection-options,
+  .auth-flow .register-form,
+  .auth-flow .login-form,
+  .auth-flow .connection-footer,
+  .auth-flow .register-footer,
+  .auth-flow .login-footer,
+  .auth-placeholder {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Iconographic SSO Error Screen */
 .auth-placeholder {
   display: flex;
   flex-direction: column;
@@ -33,16 +119,28 @@
   height: 100%;
   gap: 16px;
   padding: 40px;
-  animation: screenFadeIn 0.3s ease-out;
+  text-align: center;
+  animation: authScreenFadeIn var(--auth-enter-duration) ease-out both;
+}
+
+.auth-error-icon {
+  width: 56px;
+  height: 56px;
+  color: var(--accent-primary);
 }
 
 .auth-placeholder h2 {
   font-family: var(--font-display-stack);
+  font-size: var(--text-display-lg);
   color: var(--text-primary);
+  margin: 0;
 }
 
 .auth-placeholder p {
   color: var(--text-secondary);
+  max-width: 420px;
+  margin: 0;
+  line-height: 1.5;
 }
 
 .auth-placeholder button {
@@ -62,5 +160,54 @@
 .auth-placeholder button:hover {
   border-color: var(--accent-primary);
   background: var(--bg-tertiary);
+}
+
+.auth-placeholder button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+/* In-pane Sign-up MFA Setup (#110) */
+.auth-mfa-setup-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 100%;
+  padding: 36px 24px;
+}
+
+.auth-mfa-setup-card {
+  width: 100%;
+  max-width: 680px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.auth-mfa-setup-header h2 {
+  font-family: var(--font-display-stack);
+  font-size: var(--text-display-lg);
   color: var(--text-primary);
+  margin: 0 0 6px;
+}
+
+.auth-mfa-setup-header p {
+  color: var(--text-secondary);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.auth-mfa-setup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
 }

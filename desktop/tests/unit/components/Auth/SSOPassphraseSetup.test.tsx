@@ -192,6 +192,11 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    expect(screen.getByRole('button', { name: /create account/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     expect(screen.getByRole('button', { name: /create account/i })).toBeEnabled();
   });
 
@@ -204,6 +209,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => expect(completeRegistration).toHaveBeenCalledTimes(1));
@@ -215,6 +223,8 @@ describe('SSOPassphraseSetup', () => {
       wrappedPrivateKey: 'bW9jay13cmFwcGVkLXByaXZhdGUta2V5', // pragma: allowlist secret
       keyDerivationSalt: 'bW9jay1zYWx0', // pragma: allowlist secret
       publicKey: 'bW9jay1wdWJsaWMta2V5', // pragma: allowlist secret
+      termsAccepted: true,
+      privacyAccepted: true,
     });
 
     await waitFor(() => {
@@ -246,6 +256,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => {
@@ -263,6 +276,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
   };
 

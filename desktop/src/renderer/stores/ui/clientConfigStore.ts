@@ -60,6 +60,7 @@ const phoneMfaSchema = z.object({
   consentRetentionDays: z.number().int().min(1).max(3650),
   termsUrl: disclosureUrl,
   privacyUrl: disclosureUrl,
+  mobilePolicyUrl: disclosureUrl.optional(),
   recoverySupported: z.boolean(),
   enrollmentPolicyVersion,
 });
@@ -85,6 +86,10 @@ export const ServerCapabilitiesSchema = z.object({
     oauthProviders: z.array(z.string()),
     // A bad optional disclosure must disable only phone, preserving email and OAuth.
     phoneMfa: phoneMfaSchema.optional().catch(undefined),
+    mfaRequiredAtSignup: z.boolean().optional(),
+    passkeysSupported: z.boolean().optional(),
+    termsUrl: disclosureUrl.optional(),
+    privacyPolicyUrl: disclosureUrl.optional(),
   }),
   features: z.object({
     activityHistorySupported: z.boolean().optional(),
@@ -296,4 +301,33 @@ export function useVanityInvitesUnsupported(): boolean {
 
 export function usePhoneMfa(): PhoneMfaCapability | undefined {
   return useClientConfigStore((s) => s.serverCapabilities?.auth.phoneMfa);
+}
+
+export const DEFAULT_TERMS_URL = 'https://concordvoice.com/terms';
+export const DEFAULT_PRIVACY_POLICY_URL = 'https://concordvoice.com/privacy-policy';
+export const DEFAULT_MOBILE_POLICY_URL = 'https://concordvoice.com/mobile-terms';
+
+export function useMfaRequiredAtSignup(): boolean {
+  return useClientConfigStore((s) => s.serverCapabilities?.auth.mfaRequiredAtSignup === true);
+}
+
+export function usePasskeysSupported(): boolean {
+  return useClientConfigStore((s) => s.serverCapabilities?.auth.passkeysSupported === true);
+}
+
+export function useLegalUrls(): {
+  termsUrl: string;
+  privacyPolicyUrl: string;
+  mobilePolicyUrl: string;
+} {
+  const termsUrl = useClientConfigStore((s) => s.serverCapabilities?.auth.termsUrl);
+  const privacyPolicyUrl = useClientConfigStore((s) => s.serverCapabilities?.auth.privacyPolicyUrl);
+  const mobilePolicyUrl = useClientConfigStore(
+    (s) => s.serverCapabilities?.auth.phoneMfa?.mobilePolicyUrl
+  );
+  return {
+    termsUrl: termsUrl ?? DEFAULT_TERMS_URL,
+    privacyPolicyUrl: privacyPolicyUrl ?? DEFAULT_PRIVACY_POLICY_URL,
+    mobilePolicyUrl: mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL,
+  };
 }

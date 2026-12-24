@@ -21,6 +21,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import PasswordChangeForm from '../Profile/PasswordChangeForm';
 import MFATierSelector, { WebAuthnCredential } from './MFATierSelector';
 import MFASetup from './MFASetup';
+import BackupEmailsSection from './BackupEmailsSection';
 import { submitMfaStepUp, type MfaSeamHandler } from './mfaStepUp';
 import ErrorBanner from './ErrorBanner';
 import BackupCodeDisplay from './BackupCodeDisplay';
@@ -666,9 +667,10 @@ const SecuritySection: React.FC = () => {
   const [mfaSetupMethod, setMfaSetupMethod] = useState<'totp' | 'webauthn' | 'email-sms' | null>(
     null
   );
-  const [webauthnCredentialType, setWebauthnCredentialType] = useState<'hardware' | 'platform'>(
-    'hardware'
-  );
+  const [webauthnCredentialType, setWebauthnCredentialType] = useState<
+    'hardware' | 'platform' | 'passkey'
+  >('hardware');
+  const [backupEmailsOpened, setBackupEmailsOpened] = useState(false);
   // A TOTP or key setup finished in this visit: what lets "Back to …" appear.
   const [mfaSetupCompleted, setMfaSetupCompleted] = useState(false);
 
@@ -722,6 +724,7 @@ const SecuritySection: React.FC = () => {
     }
     setMfaStatusLoad('ready');
     setMfaMethods(data.methods);
+    useAuthStore.getState().setHasMfaEnabled?.(data.methods.length > 0);
     setMfaRecoveryOnly(data.recoveryOnly);
     setMfaBackupRemaining(data.backupRemaining);
     setMfaBackupEmail(data.backupEmail);
@@ -1101,6 +1104,15 @@ const SecuritySection: React.FC = () => {
           }
         />
       )}
+      <details
+        className="backup-emails-disclosure"
+        onToggle={(e) => {
+          if (e.currentTarget.open && !backupEmailsOpened) setBackupEmailsOpened(true);
+        }}
+      >
+        <summary>Account &amp; Backup Emails</summary>
+        <BackupEmailsSection autoLoad={backupEmailsOpened} onChanged={() => void fetchMFAStatus()} />
+      </details>
     </>
   );
 
@@ -1149,7 +1161,21 @@ const SecuritySection: React.FC = () => {
         <PasswordChangeForm />
       </CollapsibleSection>
 
-      <CollapsibleSection id="section-mfa" title="Multi-Factor Authentication">
+      <CollapsibleSection
+        id="section-mfa"
+        title="Multi-Factor Authentication"
+        badge={
+          mfaStatusLoad === 'ready' && mfaMethods.length === 0 ? (
+            <span
+              className="settings-nav-badge settings-nav-badge--warning"
+              title="Two-factor authentication is not enabled"
+              aria-label="Two-factor authentication is not enabled"
+            >
+              !
+            </span>
+          ) : undefined
+        }
+      >
         <p className="settings-section-description">
           Add an extra layer of security to your account. When enabled, you&apos;ll need both your
           password and a second factor to sign in.

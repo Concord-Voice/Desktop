@@ -416,7 +416,7 @@ type WebAuthnStep = 'password' | 'registering' | 'done';
 
 interface MFASetupProps {
   method: SetupMethod;
-  credentialType?: 'hardware' | 'platform';
+  credentialType?: 'hardware' | 'platform' | 'passkey';
   /**
    * True if the user already has MFA enabled. Wording only: which code the
    * step asks for comes from `GET /mfa/step-up`, never from this.
@@ -956,7 +956,11 @@ const MFASetup: React.FC<MFASetupProps> = ({
   return (
     <div className="mfa-setup-wizard">
       <h3 tabIndex={-1} ref={headingRef}>
-        {credentialType === 'platform' ? 'Set Up Platform Authenticator' : 'Set Up Security Key'}
+        {credentialType === 'passkey'
+          ? 'Set Up Passkey'
+          : credentialType === 'platform'
+            ? 'Set Up Platform Authenticator'
+            : 'Set Up Security Key'}
       </h3>
 
       {webauthnStep === 'password' &&
@@ -972,8 +976,12 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
       {webauthnStep === 'done' && (
         <div className="mfa-setup-step mfa-setup-success">
-          <h4>Security Key Registered!</h4>
-          <p>Your security key is now active and protecting your account.</p>
+          <h4>{credentialType === 'passkey' ? 'Passkey Registered!' : 'Security Key Registered!'}</h4>
+          <p>
+            {credentialType === 'passkey'
+              ? 'Your passkey is now active and can be used to sign in and verify your account.'
+              : 'Your security key is now active and protecting your account.'}
+          </p>
           <button className="btn btn-primary" onClick={onComplete}>
             Done
           </button>
@@ -1356,7 +1364,7 @@ const PlatformAuthenticatorPreflight: React.FC<{
 };
 
 /** Waiting prompt shown during WebAuthn key registration. */
-const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' }> = ({
+const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' | 'passkey' }> = ({
   credentialType,
 }) => (
   <>
@@ -1374,14 +1382,16 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
     </svg>
     <p>
       <strong>
-        {credentialType === 'platform'
-          ? 'Waiting for your platform authenticator...'
-          : 'Waiting for your security key...'}
+        {credentialType === 'passkey'
+          ? 'Waiting for your passkey...'
+          : credentialType === 'platform'
+            ? 'Waiting for your platform authenticator...'
+            : 'Waiting for your security key...'}
       </strong>
     </p>
     <p className="mfa-modal-desc">
-      {credentialType === 'platform'
-        ? 'Follow your device prompt to approve this key.'
+      {credentialType === 'passkey' || credentialType === 'platform'
+        ? 'Follow your device prompt to create and approve this credential.'
         : 'Touch your security key or follow your browser prompt.'}
     </p>
   </>

@@ -21,6 +21,11 @@ import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
+import SignupMFASetup from './SignupMFASetup';
+import ssoErrorExpiredIcon from '../../assets/auth/sso-error-expired.svg';
+import ssoErrorCancelledIcon from '../../assets/auth/sso-error-cancelled.svg';
+import ssoErrorUnavailableIcon from '../../assets/auth/sso-error-unavailable.svg';
+import ssoErrorGenericIcon from '../../assets/auth/sso-error-generic.svg';
 import './AuthFlow.css';
 
 /**
@@ -40,27 +45,49 @@ const SSOErrorScreen: React.FC = () => {
   // to a generic message — we don't want to dump raw error strings into the UI.
   let title = 'Sign-in failed';
   let body = "We couldn't complete sign-in. Please try again.";
+  let iconUrl = ssoErrorGenericIcon;
   if (message === 'oauth_state_mismatch') {
     title = 'Sign-in interrupted';
     body =
       "The sign-in attempt didn't match our records (possibly multiple browser windows)." +
       ' Please try again from this app.';
+    iconUrl = ssoErrorGenericIcon;
   } else if (message === 'oauth_timeout') {
     title = 'Sign-in timed out';
     body = 'The sign-in window was closed or took too long. Please try again.';
+    iconUrl = ssoErrorExpiredIcon;
   } else if (message === 'redis_unavailable' || message === 'sso_unavailable') {
     title = 'Service temporarily unavailable';
     body = "We're having trouble reaching the sign-in service. Please try again in a moment.";
+    iconUrl = ssoErrorUnavailableIcon;
   } else if (message === 'oauth_cancelled') {
     title = 'Sign-in cancelled';
     body = "You cancelled the sign-in. Please try again when you're ready.";
+    iconUrl = ssoErrorCancelledIcon;
   } else if (message === 'sso_mfa_failed') {
     title = 'Verification failed';
     body = "We couldn't verify your second factor. Please try again.";
+    iconUrl = ssoErrorGenericIcon;
   }
 
   return (
     <div className="auth-placeholder" role="alert">
+      <span
+        className="auth-error-icon"
+        style={{
+          display: 'inline-block',
+          backgroundColor: 'currentColor',
+          maskImage: `url(${iconUrl})`,
+          maskSize: 'contain',
+          maskRepeat: 'no-repeat',
+          maskPosition: 'center',
+          WebkitMaskImage: `url(${iconUrl})`,
+          WebkitMaskSize: 'contain',
+          WebkitMaskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center',
+        }}
+        aria-hidden="true"
+      />
       <h2>{title}</h2>
       <p>{body}</p>
       <button onClick={reset}>Try Again</button>
@@ -75,6 +102,7 @@ type AuthStep =
   | 'hosted-login'
   | 'email-verification'
   | 'change-email'
+  | 'mfa-setup'
   | 'forgot-password';
 
 /**
@@ -94,6 +122,8 @@ const AuthFlow: React.FC = () => {
   const navigate = useNavigate();
   const accessToken = useAuthStore((state) => state.accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
+  const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
+  const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
 
   const hasPending = usePendingRegistrationStore((s) => s.pendingId !== null && !s.isExpired());
 
@@ -109,19 +139,24 @@ const AuthFlow: React.FC = () => {
   const getInitialStep = (): AuthStep => {
     if (hasPending) return 'email-verification';
     if (accessToken && !emailVerified) return 'email-verification';
+    if (accessToken && emailVerified && (mfaSetupRequired || signupMfaPromptPending)) {
+      return 'mfa-setup';
+    }
     return homeStep();
   };
 
   const [step, setStep] = useState<AuthStep>(getInitialStep);
 
-  // Watch for async verification state changes (e.g. session restore → /users/me fetch
-  // flips emailVerified to false after mount). Transition to verification when needed.
+  // Watch for async verification / MFA-setup state changes (e.g. session restore → /users/me fetch).
   useEffect(() => {
     if (accessToken && !emailVerified) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: transitions to email-verification step when store flips emailVerified after session restore; not a render loop
       setStep('email-verification');
+    } else if (accessToken && emailVerified && (mfaSetupRequired || signupMfaPromptPending)) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: transitions to in-pane MFA setup when server gates account or post-signup prompt is active
+      setStep('mfa-setup');
     }
-  }, [accessToken, emailVerified]);
+  }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending]);
 
   const handleConnectionSelect = (mode: ConnectionMode) => {
     if (mode === 'hosted') {
@@ -184,8 +219,8 @@ const AuthFlow: React.FC = () => {
   };
 
   const handleVerificationSuccess = () => {
-    console.debug('Email verified, navigating to app');
-    navigate('/app/dms');
+    console.debug('Email verified, transitioning to MFA setup pane');
+    setStep('mfa-setup');
   };
 
   const handleLoginSuccess = (data: {
@@ -211,8 +246,15 @@ const AuthFlow: React.FC = () => {
         setStep('email-verification');
         return;
       }
+      if (data.user.mfa_setup_required === true) {
+        useAuthStore.getState().setEmailVerified(true);
+        useAuthStore.getState().setMfaSetupRequired(true);
+        setStep('mfa-setup');
+        return;
+      }
     }
     useAuthStore.getState().setEmailVerified(true);
+    useAuthStore.getState().setMfaSetupRequired(false);
     navigate('/app/dms');
   };
 
@@ -233,21 +275,21 @@ const AuthFlow: React.FC = () => {
   // stale `step` value left over from a prior connection-select interaction.
   if (ssoPhase === 'register_required') {
     return (
-      <div className="auth-flow">
+      <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
         <div className="auth-screen">
           <SSOPassphraseSetup />
         </div>
-      </div>
+      </main>
     );
   }
 
   if (ssoPhase === 'link_required') {
     return (
-      <div className="auth-flow">
+      <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
         <div className="auth-screen">
           <SSOAccountLinkConfirm />
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -255,16 +297,16 @@ const AuthFlow: React.FC = () => {
   // root via useSSOFlow's bridge into useMFAChallengeStore.
   if (ssoPhase === 'error') {
     return (
-      <div className="auth-flow">
+      <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
         <div className="auth-screen">
           <SSOErrorScreen />
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="auth-flow">
+    <main className="auth-flow" data-atmosphere="on" aria-busy={ssoPhase === 'authenticating'}>
       {step === 'connection-select' && (
         <div key="connection-select" className="auth-screen">
           <ConnectionSelector onSelect={handleConnectionSelect} />
@@ -318,6 +360,12 @@ const AuthFlow: React.FC = () => {
         </div>
       )}
 
+      {step === 'mfa-setup' && (
+        <div key="mfa-setup" className="auth-screen">
+          <SignupMFASetup onComplete={() => navigate('/app/dms')} />
+        </div>
+      )}
+
       {step === 'forgot-password' && (
         <div key="forgot-password" className="auth-screen">
           <AccountRecovery
@@ -326,7 +374,7 @@ const AuthFlow: React.FC = () => {
           />
         </div>
       )}
-    </div>
+    </main>
   );
 };
 
