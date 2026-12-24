@@ -318,7 +318,7 @@ not on role, so a current-epoch holder can establish a successor there directly
 without a `key_revocation` cue — the documented self-heal path
 (`performDMKeyRotation`), which the completeness fence forces to cover every
 keyed participant, so it is a benign re-key every key holder receives, never a lockout
-(accepted in security review). Its per-conversation budget (10 per 24 h) is READ
+(accepted in security review). Its per-conversation budget (25 per 24 h) is READ
 before the transaction and SPENT only by a committed rotation, because every
 participant shares it and the route refuses several request shapes: if
 refusals spent it, one member (or one old client still posting bodyless)
