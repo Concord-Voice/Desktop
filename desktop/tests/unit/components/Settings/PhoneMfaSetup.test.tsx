@@ -103,7 +103,7 @@ async function beginVersionOneEnrollment() {
   await user.click(screen.getByRole('button', { name: 'Set up phone verification' }));
   await user.type(screen.getByLabelText('Phone number'), '+15555550123');
   await user.click(screen.getByRole('radio', { name: 'WhatsApp' }));
-  await user.click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+  await user.click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
   await user.click(screen.getByRole('button', { name: 'Send code' }));
   await user.click(screen.getByRole('button', { name: 'Send code' }));
   expect(screen.getByLabelText('Phone verification code')).toBeInTheDocument();
@@ -140,7 +140,7 @@ describe('PhoneMfaSetup (#390)', () => {
     expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
     await userEvent.setup().click(
       screen.getByRole('checkbox', {
-        name: 'I agree to use this number for WhatsApp verification',
+        name: /I agree to receive verification codes from your server operator in WhatsApp/,
       })
     );
     expect(startPhoneMfaEnrollment).not.toHaveBeenCalled();
@@ -164,7 +164,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
     await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await userEvent.setup().click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await screen.findByLabelText('Email verification code');
@@ -196,7 +198,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
     await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await userEvent.setup().click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/request another code/i);
@@ -217,7 +221,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
     await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await userEvent.setup().click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Back' }));
@@ -314,7 +320,7 @@ describe('PhoneMfaSetup (#390)', () => {
     await user.click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await user.type(screen.getByLabelText('Phone number'), '+15555550123');
     await user.click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await user.click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await user.click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await user.click(screen.getByRole('button', { name: 'Send code' }));
     await user.click(screen.getByRole('button', { name: 'Send code' }));
 
@@ -345,7 +351,7 @@ describe('PhoneMfaSetup (#390)', () => {
     await user.click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await user.type(screen.getByLabelText('Phone number'), '+15555550123');
     await user.click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await user.click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await user.click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await user.click(screen.getByRole('button', { name: 'Send code' }));
     await user.click(screen.getByRole('button', { name: 'Send code' }));
 
@@ -594,7 +600,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
     await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
-    await userEvent.setup().click(screen.getByRole('checkbox', { name: /WhatsApp verification/ }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /in WhatsApp at this number/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     const user = userEvent.setup();
@@ -633,9 +641,7 @@ describe('PhoneMfaSetup (#390)', () => {
       .setup()
       .click(screen.getByRole('radio', { name: 'Text message (RCS when available)' }));
     expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
-    await userEvent
-      .setup()
-      .click(screen.getByRole('checkbox', { name: /Text message.*verification/ }));
+    await userEvent.setup().click(screen.getByRole('checkbox', { name: /by text message/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await waitFor(() =>
       expect(retryPhoneMfaEnrollment).toHaveBeenCalledWith(

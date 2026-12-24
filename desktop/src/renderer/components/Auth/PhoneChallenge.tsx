@@ -71,6 +71,8 @@ function afterSend(previous: Delivery, result: DeliveryResult): Delivery {
       };
     case 'expired':
       return { ...previous, expiresAt: 0 };
+    case 'refused':
+      return { ...previous, message: result.message };
     case 'unconfirmed':
       return {
         ...previous,
@@ -149,8 +151,9 @@ function PhoneAttempt({
             disabled={busy}
           />
           <p className="phone-delivery-disclosure">
-            You may receive an SMS on the first attempt, even if you choose WhatsApp. Message and
-            data rates may apply.
+            {offer.routes.includes('whatsapp') &&
+              'If WhatsApp cannot deliver a code, you may get it by text message instead. '}
+            Message and data rates may apply.
           </p>
         </>
       )}

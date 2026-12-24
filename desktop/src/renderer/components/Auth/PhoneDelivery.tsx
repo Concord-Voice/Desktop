@@ -7,6 +7,24 @@ export function phoneRouteLabel(route: PhoneRoute): string {
   return route === 'whatsapp' ? 'WhatsApp' : 'Text message (RCS when available)';
 }
 
+// The hosted service publishes its own terms. Any other terms link belongs to a
+// self-hosted operator, who is the sender the user consents to.
+function isConcordService(capability: PhoneMfaCapability): boolean {
+  return capability.termsUrl.startsWith('https://concordvoice.com/');
+}
+
+export function phoneSender(capability: PhoneMfaCapability): string {
+  return isConcordService(capability) ? 'Concord Voice' : 'your server operator';
+}
+
+/** The consent the user gives for one delivery method. */
+export function phoneConsentText(route: PhoneRoute, capability: PhoneMfaCapability): string {
+  const sender = phoneSender(capability);
+  return route === 'whatsapp'
+    ? `I agree to receive verification codes from ${sender} in WhatsApp at this number. If WhatsApp cannot deliver a code, ${sender} may send it by text message instead. Standard message and data rates may apply.`
+    : `I agree to receive verification codes by text message from ${sender} at this number. One message per request. Standard message and data rates may apply. Reply STOP to opt out, HELP for help.`;
+}
+
 interface RoutePickerProps {
   routes: readonly PhoneRoute[];
   value: PhoneRoute | null;
@@ -48,14 +66,18 @@ export function PhoneDisclosure({ capability }: Readonly<{ capability: PhoneMfaC
   return (
     <div className="phone-delivery-disclosure">
       <p>
-        We’ll use your phone number for verification. You may receive an SMS on the first attempt,
-        even if you choose WhatsApp. Message and data rates may apply.
+        These methods are optional and are less secure than an authenticator app, a security key or
+        a passkey.
       </p>
       <p>
         Remove your phone in Security to withdraw consent. The server keeps a record of your consent
-        for {days} {days === 1 ? 'day' : 'days'} after withdrawal.{' '}
-        <SafeLink href={capability.termsUrl}>Terms</SafeLink> and{' '}
-        <SafeLink href={capability.privacyUrl}>Privacy</SafeLink>
+        for {days} {days === 1 ? 'day' : 'days'} after withdrawal.
+      </p>
+      <p>
+        <SafeLink href={capability.termsUrl}>
+          {isConcordService(capability) ? 'Mobile Verification Terms' : 'Terms'}
+        </SafeLink>{' '}
+        · <SafeLink href={capability.privacyUrl}>Privacy Policy</SafeLink>
       </p>
     </div>
   );

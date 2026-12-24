@@ -17,9 +17,34 @@ const receipt = z.strictObject({
   resend_exhausted: z.boolean(),
 });
 
+const refusal = z.object({
+  code: z.enum([
+    'phone_number_unsupported',
+    'phone_route_unavailable',
+    'phone_temporarily_blocked',
+    'phone_opted_out',
+  ]),
+});
+const refusalMessages = {
+  phone_number_unsupported:
+    'This phone number can’t receive codes. Use a different number or another method.',
+  phone_route_unavailable: 'That delivery method isn’t available right now. Choose another one.',
+  phone_temporarily_blocked:
+    'Codes to this number are blocked for now. Try again later or use another method.',
+  phone_opted_out:
+    'This number has opted out of verification texts. Reply START to the last text, then try again.',
+} as const;
+
+/** Local copy for a send that the provider refused, or null for any other answer. */
+export function phoneRefusalMessage(status: number, body: unknown): string | null {
+  const parsed = status === 422 ? refusal.safeParse(body) : null;
+  return parsed?.success ? refusalMessages[parsed.data.code] : null;
+}
+
 export type DeliveryResult =
   | { kind: 'accepted'; retryAt: number; expiresAt: number }
   | { kind: 'limited'; retryAt: number }
+  | { kind: 'refused'; message: string }
   | { kind: 'expired' | 'unconfirmed' };
 
 export async function readPhoneDelivery(response: Response, now: number): Promise<DeliveryResult> {
@@ -35,8 +60,11 @@ export async function readPhoneDelivery(response: Response, now: number): Promis
           : Infinity,
     };
   }
+  const body: unknown = await response.json().catch(() => null);
+  const message = phoneRefusalMessage(response.status, body);
+  if (message) return { kind: 'refused', message };
   if (response.status !== 202) return { kind: 'unconfirmed' };
-  const parsed = receipt.safeParse(await response.json().catch(() => null));
+  const parsed = receipt.safeParse(body);
   if (!parsed.success) return { kind: 'unconfirmed' };
   const { retry_after: retryAt, expires_at: expiresAt, resend_exhausted: exhausted } = parsed.data;
   if (exhausted ? retryAt !== expiresAt : retryAt >= expiresAt) return { kind: 'unconfirmed' };

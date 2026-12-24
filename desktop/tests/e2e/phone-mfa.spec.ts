@@ -207,7 +207,7 @@ async function prepareEnrollment(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Set up phone verification' }).click();
   await page.getByLabel('Phone number').fill('+15555550123');
   await page.getByRole('radio', { name: 'WhatsApp' }).check();
-  await page.getByRole('checkbox', { name: /I agree to use this number/i }).check();
+  await page.getByRole('checkbox', { name: /I agree to receive verification codes/i }).check();
   await page.getByRole('button', { name: 'Send code' }).click();
   await expect(page.getByRole('heading', { name: 'Confirm phone verification' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('synthetic-password');
@@ -267,7 +267,7 @@ test.describe('phone MFA settings (#390)', () => {
       page.getByRole('radio', { name: 'Text message (RCS when available)' })
     ).toBeVisible();
     await expect(
-      page.getByText('You may receive an SMS on the first attempt, even if you choose WhatsApp.')
+      page.getByText('These methods are optional and are less secure than an authenticator app')
     ).toBeVisible();
 
     await page.keyboard.press('Tab');
@@ -291,7 +291,9 @@ test.describe('phone MFA settings (#390)', () => {
         document.body.style.zoom = '1.5';
         root.setAttribute('data-reduce-animations', 'true');
       }, theme);
-      await expect(page.getByRole('heading', { name: 'Set up phone verification' })).toBeVisible();
+      await expect(
+        page.getByRole('heading', { name: 'Get verification codes on your phone' })
+      ).toBeVisible();
     }
   });
 

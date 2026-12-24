@@ -12,7 +12,8 @@ import {
   PhoneDisclosure,
   PhoneRetry,
   PhoneRoutePicker,
-  phoneRouteLabel,
+  phoneConsentText,
+  phoneSender,
 } from '../Auth/PhoneDelivery';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import ErrorBanner from './ErrorBanner';
@@ -639,7 +640,11 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   if (stage === 'enroll') {
     return (
       <div ref={sectionRef} className="mfa-setup-wizard">
-        <h3>Set up phone verification</h3>
+        <h3>Get verification codes on your phone</h3>
+        <p>
+          {phoneSender(capability)} will send a one-time verification code to this number when you
+          choose this method to sign in, to confirm a sensitive change, or to recover your account.
+        </p>
         <div className="mfa-setup-step">
           <label htmlFor="phone-mfa-number">Phone number</label>
           <p id="phone-mfa-number-hint">
@@ -666,7 +671,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              I agree to use this number for {phoneRouteLabel(route)} verification
+              {phoneConsentText(route, capability)}
             </label>
           )}
           <PhoneDisclosure capability={capability} />
@@ -751,7 +756,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              I agree to use this number for {phoneRouteLabel(route)} verification
+              {phoneConsentText(route, capability)}
             </label>
           </>
         )}

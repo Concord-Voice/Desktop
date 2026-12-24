@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '../../../test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PhoneDisclosure,
+  phoneConsentText,
   PhoneRetry,
   PhoneRoutePicker,
 } from '@/renderer/components/Auth/PhoneDelivery';
@@ -65,11 +66,10 @@ describe('PhoneDisclosure', () => {
     resetAllStores();
   });
 
-  it('explains rates, the first-attempt SMS, retention, withdrawal, and the operator policies', () => {
+  it('explains the weaker protection, retention, withdrawal, and the operator policies', () => {
     render(<PhoneDisclosure capability={capability} />);
 
-    expect(screen.getByText(/message and data rates may apply/i)).toBeInTheDocument();
-    expect(screen.getByText(/SMS on the first attempt/i)).toBeInTheDocument();
+    expect(screen.getByText(/less secure than an authenticator app/i)).toBeInTheDocument();
     expect(screen.getByText(/30 days/i)).toBeInTheDocument();
     expect(screen.getByText(/withdraw/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /terms/i })).toHaveAttribute(
@@ -80,6 +80,29 @@ describe('PhoneDisclosure', () => {
       'href',
       capability.privacyUrl
     );
+  });
+});
+
+describe('phoneConsentText', () => {
+  const hosted = { ...capability, termsUrl: 'https://concordvoice.com/mobile-terms' };
+
+  it('names the hosted service and its terms only when it is the sender', () => {
+    expect(phoneConsentText('text', hosted)).toBe(
+      'I agree to receive verification codes by text message from Concord Voice at this number. One message per request. Standard message and data rates may apply. Reply STOP to opt out, HELP for help.'
+    );
+    expect(phoneConsentText('whatsapp', hosted)).toBe(
+      'I agree to receive verification codes from Concord Voice in WhatsApp at this number. If WhatsApp cannot deliver a code, Concord Voice may send it by text message instead. Standard message and data rates may apply.'
+    );
+    render(<PhoneDisclosure capability={hosted} />);
+    expect(screen.getByRole('link', { name: 'Mobile Verification Terms' })).toBeInTheDocument();
+  });
+
+  it('names the operator on a self-hosted server', () => {
+    for (const termsUrl of [capability.termsUrl, 'https://concordvoice.com.example/terms']) {
+      const text = phoneConsentText('whatsapp', { ...capability, termsUrl });
+      expect(text).toContain('from your server operator in WhatsApp');
+      expect(text).not.toContain('Concord Voice');
+    }
   });
 });
 
