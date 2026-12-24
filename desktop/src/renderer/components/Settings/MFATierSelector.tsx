@@ -1393,7 +1393,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <h4 style={{ color: 'var(--text-primary)', margin: '0 0 8px' }}>Recovery Circle</h4>
           <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
             {circleConfig?.has_circle
-              ? "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now."
+              ? "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
               : "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."}
           </p>
           {circleConfig?.has_circle && (

@@ -452,7 +452,7 @@ describe('MFATierSelector', () => {
     expect(screen.getByText('@charlie')).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now."
+        "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
       )
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconfigure' })).not.toBeInTheDocument();
