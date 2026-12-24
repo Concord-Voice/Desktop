@@ -246,21 +246,29 @@ describe('pending key request membership', () => {
     lookups[MEMBERS] = () => reply(members('first', 'recipient'));
     const answer = vi.mocked(apiFetch).getMockImplementation()!;
     let removed = false;
-    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
-      if (String(path) === '/api/v1/users/recipient/public-key' && !removed) {
+    const sent: string[] = [];
+    vi.mocked(apiFetch).mockImplementation(async (path, init, options) => {
+      const user =
+        init?.method === 'POST' && Object.keys(JSON.parse(String(init.body)).wrapped_keys)[0];
+      if (user === 'recipient' && !removed) {
+        // The removal rotates the key while the real apiFetch prepares the send.
         removed = true;
         lookups[MEMBERS] = () => reply(members('first'));
-        e2eeService.invalidateChannelKey('conv-1'); // the removal rotates the key
+        e2eeService.invalidateChannelKey('conv-1');
+      }
+      if (user) {
+        options?.assertBeforeDispatch?.();
+        sent.push(user);
       }
       return answer(path, init);
     });
 
     await e2eeService.processPendingKeyRequests();
-    expect(uploadedTo()).toEqual(['first']);
+    expect(sent).toEqual(['first']);
 
     await vi.advanceTimersByTimeAsync(120_000);
     expect(count(MEMBERS)).toBe(2);
-    expect(uploadedTo()).not.toContain('recipient');
+    expect(sent).not.toContain('recipient');
   });
 
   it('stops the sweep and backs off when a member lookup is rate limited', async () => {
