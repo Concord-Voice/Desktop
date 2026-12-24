@@ -11,12 +11,7 @@ import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
 import type { CallEventPayload } from '../../types/chat';
-import {
-  advanceLiveCall,
-  endLiveCall,
-  type CallEventRow,
-  type LiveCall,
-} from '../../utils/messaging/liveCall';
+import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
 import type { ServerTag } from '../../types/server';
 import {
   hasMalformedExpirationPolicyListRow,
@@ -525,7 +520,9 @@ interface DMState {
   error: string | null;
   invalidExpirationPolicyIds: Record<string, true>;
   /** The newest call per conversation, from server call events (#98). */
-  liveCalls: Record<string, LiveCall>;
+  liveCalls: Record<string, CallEventRow>;
+  /** Calls known to have ended. In memory only, so one ID per call this session. */
+  endedCallIds: Record<string, true>;
 
   // Removed in #1209: dmCallActive / dmCallConversationId / setDMCallActive
   // were never read by any component. DM call state lives on voiceStore
@@ -571,7 +568,7 @@ interface DMState {
   /** Ends a call. Without a call ID, ends the answered call (an older media plane sends none). */
   endCall: (conversationId: string, callId?: string) => void;
   /** Drops a live row when a snapshot confirms no call, unless it changed since `seen`. */
-  confirmNoLiveCall: (conversationId: string, seen: LiveCall | undefined) => void;
+  confirmNoLiveCall: (conversationId: string, seen: CallEventRow | undefined) => void;
 
   // Group management actions
   addGroupMember: (conversationId: string, userId: string) => Promise<void>;
@@ -823,6 +820,7 @@ export const useDMStore = wrapStore(
           error: null,
           invalidExpirationPolicyIds: {},
           liveCalls: {},
+          endedCallIds: {},
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
@@ -1126,30 +1124,24 @@ export const useDMStore = wrapStore(
               isLoading: false,
               invalidExpirationPolicyIds: {},
               liveCalls: {},
+              endedCallIds: {},
             });
           },
 
           applyCallEvent: (conversationId, row) =>
-            set((state) => ({
-              liveCalls: {
-                ...state.liveCalls,
-                [conversationId]: advanceLiveCall(state.liveCalls[conversationId], row),
-              },
-            })),
+            set((state) => advanceLiveCall(state, conversationId, row)),
 
           endCall: (conversationId, callId) =>
             set((state) => {
               const current = state.liveCalls[conversationId];
-              const id = callId ?? (current?.phase === 'answered' ? current.id : undefined);
-              if (!id) return {};
-              return {
-                liveCalls: { ...state.liveCalls, [conversationId]: endLiveCall(current, id) },
-              };
+              const id =
+                callId ?? (current?.payload.status === 'answered' ? current.id : undefined);
+              return id ? endLiveCall(state, conversationId, id) : {};
             }),
 
           confirmNoLiveCall: (conversationId, seen) =>
             set((state) => {
-              if (!seen?.row || state.liveCalls[conversationId] !== seen) return {};
+              if (!seen || state.liveCalls[conversationId] !== seen) return {};
               const { [conversationId]: _dropped, ...liveCalls } = state.liveCalls;
               return { liveCalls };
             }),

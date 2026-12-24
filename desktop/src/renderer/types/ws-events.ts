@@ -1004,7 +1004,7 @@ export const FriendCodeClaimedSchema = z.object({
   }),
 });
 
-// ──────────── Voice (9 events) — Task A6 + #1209 DM ring + voice roster v2
+// ──────────── Voice (10 events) — Task A6 + #1209 DM ring + voice roster v2
 
 /**
  * `voice_state_update` — server-channel voice state.
@@ -2140,7 +2140,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (91 schemas: 87 subscriber + 4 envelope)
+// 4. The discriminated union (93 schemas: 89 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2359,12 +2359,12 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 92 schemas (88 subscriber + 4 envelope-only;
+// TOTAL: 93 schemas (89 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
 // +voice_roster_snapshot voice roster v2; +afterburner_pool_updated;
-// +subscription_grace_started; +server_boost_updated).
+// +subscription_grace_started; +server_boost_updated; +dm_call_event #98).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2425,7 +2425,6 @@ export type DMVoiceCallInvitedPayload = z.infer<typeof DMVoiceCallInvitedSchema>
 export type DMVoiceCallCanceledPayload = z.infer<typeof DMVoiceCallCanceledSchema>['data'];
 export type DMVoiceCallDeclinedPayload = z.infer<typeof DMVoiceCallDeclinedSchema>['data'];
 export type DMVoiceCallTimedOutPayload = z.infer<typeof DMVoiceCallTimedOutSchema>['data'];
-export type DMCallEventRowPayload = z.infer<typeof DMCallEventRowSchema>;
 export type DMCallEventPayload = z.infer<typeof DMCallEventSchema>['data'];
 
 // Presence

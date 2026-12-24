@@ -12,51 +12,60 @@ export interface CallEventRow {
   readonly payload: CallEventPayload;
 }
 
-/**
- * The newest call known for one conversation. `ended` entries draw nothing: they
- * stay as a fence, so a late or repeated event cannot reopen a finished call.
- */
-export interface LiveCall {
-  readonly id: string;
-  readonly phase: 'started' | 'answered' | 'ended';
-  /** Server start time in ms; 0 when only the end was seen. */
-  readonly startedAt: number;
-  readonly row?: CallEventRow;
+/** The live-call part of the DM store. */
+export interface LiveCallState {
+  /** The newest live call of each conversation. */
+  readonly liveCalls: Record<string, CallEventRow>;
+  /** Calls known to have ended, so a late or repeated event cannot reopen one. */
+  readonly endedCallIds: Record<string, true>;
 }
 
-const PHASE_ORDER = { started: 0, answered: 1, ended: 2 } as const;
-
-export function isLiveCallStatus(status: CallEventStatus): status is 'started' | 'answered' {
+export function isLiveCallStatus(
+  status: CallEventStatus | undefined
+): status is 'started' | 'answered' {
   return status === 'started' || status === 'answered';
 }
 
-/** Applies one server event. Returns `current` unchanged when the event is stale. */
-export function advanceLiveCall(current: LiveCall | undefined, row: CallEventRow): LiveCall {
-  const { status, started_at } = row.payload;
-  if (!isLiveCallStatus(status)) return endLiveCall(current, row.id, Date.parse(started_at));
+const startTime = (row: CallEventRow): number => Date.parse(row.payload.started_at);
 
-  const next: LiveCall = { id: row.id, phase: status, startedAt: Date.parse(started_at), row };
-  if (!current) return next;
-  if (current.id !== row.id) return next.startedAt >= current.startedAt ? next : current;
-  if (PHASE_ORDER[status] <= PHASE_ORDER[current.phase]) return current;
-  // The row keeps its place in the timeline when the call is answered.
-  return { ...next, row: { ...row, createdAt: current.row?.createdAt ?? row.createdAt } };
+/** Applies one server event. A stale event changes nothing. */
+export function advanceLiveCall(
+  state: LiveCallState,
+  conversationId: string,
+  row: CallEventRow
+): Partial<LiveCallState> {
+  const { status } = row.payload;
+  if (!isLiveCallStatus(status)) {
+    return endLiveCall(state, conversationId, row.id, startTime(row));
+  }
+  if (state.endedCallIds[row.id]) return {};
+  const current = state.liveCalls[conversationId];
+  if (current?.id === row.id) {
+    if (status === 'started' || current.payload.status === 'answered') return {};
+    // The row keeps its place in the timeline when the call is answered.
+    row = { ...row, createdAt: current.createdAt };
+  } else if (current && startTime(row) < startTime(current)) {
+    return {};
+  }
+  return { liveCalls: { ...state.liveCalls, [conversationId]: row } };
 }
 
-/** Ends one call. The end of another call never touches a live one. */
+/**
+ * Ends one call. Another live call stays, unless the ended call is known to have
+ * started later: then this client missed the end of the older one.
+ */
 export function endLiveCall(
-  current: LiveCall | undefined,
-  id: string,
-  startedAt: number = 0
-): LiveCall {
-  if (!current) return { id, phase: 'ended', startedAt };
-  if (current.id === id) {
-    return current.phase === 'ended'
-      ? current
-      : { id, phase: 'ended', startedAt: current.startedAt };
-  }
-  const isNewer = current.phase === 'ended' && startedAt >= current.startedAt;
-  return isNewer ? { id, phase: 'ended', startedAt } : current;
+  state: LiveCallState,
+  conversationId: string,
+  callId: string,
+  startedAt?: number
+): Partial<LiveCallState> {
+  const endedCallIds = { ...state.endedCallIds, [callId]: true as const };
+  const { [conversationId]: current, ...liveCalls } = state.liveCalls;
+  const isOver =
+    current?.id === callId ||
+    (current !== undefined && startedAt !== undefined && startedAt > startTime(current));
+  return isOver ? { endedCallIds, liveCalls } : { endedCallIds };
 }
 
 /** Builds the timeline row for a server call event, live or stored. */
@@ -86,10 +95,9 @@ export function callEventMessage(
 /** Adds the live call's row at its place in the timeline, unless its stored row is there. */
 export function withLiveCall(
   messages: MessageWithStatus[],
-  call: LiveCall | undefined,
+  row: CallEventRow | undefined,
   conversation: DMConversation | undefined
 ): MessageWithStatus[] {
-  const row = call?.row;
   if (!row || !conversation) return messages;
   if (messages.some((m) => m.id === row.id || m.call_event_payload?.ring_id === row.id)) {
     return messages;

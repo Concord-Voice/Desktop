@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { resetAllStores } from '../../helpers/store-helpers';
-import { useDMStore } from '@/renderer/stores/chat/dmStore';
+import type { MessageWithStatus } from '@/renderer/types/chat';
+import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
-import { useLiveCall } from '@/renderer/hooks/messaging/useLiveCall';
+import { useCallTimeline, useLiveCall } from '@/renderer/hooks/messaging/useLiveCall';
 
 const mockApiFetch = vi.fn();
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -44,7 +45,7 @@ describe('useLiveCall', () => {
   it('loads a call in progress when the conversation opens', async () => {
     mockApiFetch.mockResolvedValue(respond({ participants: [], call_event: snapshot('answered') }));
     const { result } = renderHook(() => useLiveCall(CONV));
-    await waitFor(() => expect(result.current?.phase).toBe('answered'));
+    await waitFor(() => expect(result.current?.payload.status).toBe('answered'));
     expect(mockApiFetch).toHaveBeenCalledWith(
       `/api/v1/dm/conversations/${CONV}/voice/participants`
     );
@@ -55,7 +56,7 @@ describe('useLiveCall', () => {
     ringing();
     const { result } = renderHook(() => useLiveCall(CONV));
     await act(async () => {});
-    expect(result.current?.phase).toBe('started');
+    expect(result.current?.payload.status).toBe('started');
 
     mockApiFetch.mockResolvedValue(respond({ participants: [], call_event: null }));
     act(() => void globalThis.dispatchEvent(new CustomEvent('connection-recovered')));
@@ -68,7 +69,17 @@ describe('useLiveCall', () => {
     const { result } = renderHook(() => useLiveCall(CONV));
     act(ringing);
     await act(async () => answer(respond({ participants: [], call_event: null })));
-    expect(result.current?.phase).toBe('started');
+    expect(result.current?.payload.status).toBe('started');
+  });
+
+  it('ignores an older answer that arrives after a newer one', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    mockApiFetch.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { result } = renderHook(() => useLiveCall(CONV));
+    act(() => void globalThis.dispatchEvent(new CustomEvent('connection-recovered')));
+    await act(async () => answers[1](respond({ call_event: null })));
+    await act(async () => answers[0](respond({ call_event: snapshot('answered') })));
+    expect(result.current).toBeUndefined();
   });
 
   it.each([
@@ -80,7 +91,7 @@ describe('useLiveCall', () => {
     ringing();
     const { result } = renderHook(() => useLiveCall(CONV));
     await act(async () => {});
-    expect(result.current?.phase).toBe('started');
+    expect(result.current?.payload.status).toBe('started');
   });
 
   it('survives a failed request', async () => {
@@ -102,6 +113,45 @@ describe('useLiveCall', () => {
   it('asks nothing without a conversation', () => {
     const { result } = renderHook(() => useLiveCall(undefined));
     expect(result.current).toBeUndefined();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('useCallTimeline', () => {
+  const conversation = (id: string) =>
+    ({ id, isPersonal: false, participants: [] }) as unknown as DMConversation;
+  const history = [{ id: 'm1', created_at: '2026-12-24T11:00:00Z' }] as MessageWithStatus[];
+
+  beforeEach(() => {
+    resetAllStores();
+    mockApiFetch.mockReset().mockResolvedValue(respond({}));
+  });
+
+  it('waits for the first history, then keeps the row through a refetch', async () => {
+    ringing();
+    const { result, rerender } = renderHook(
+      ({ id, ready }) => useCallTimeline(conversation(id), history, ready),
+      { initialProps: { id: CONV, ready: false } }
+    );
+    await act(async () => {});
+    const ids = () => result.current.map((m) => m.id);
+    expect(ids()).toEqual(['m1']);
+    rerender({ id: CONV, ready: true });
+    expect(ids()).toEqual(['m1', CALL]);
+    rerender({ id: CONV, ready: false });
+    expect(ids()).toEqual(['m1', CALL]);
+    rerender({ id: 'other', ready: true });
+    expect(ids()).toEqual(['m1']);
+    rerender({ id: CONV, ready: false });
+    expect(ids()).toEqual(['m1']);
+  });
+
+  it.each([
+    ['personal notes', { ...conversation(CONV), isPersonal: true }],
+    ['a server channel', undefined],
+  ])('asks nothing for %s', (_name, target) => {
+    const { result } = renderHook(() => useCallTimeline(target, history, true));
+    expect(result.current).toBe(history);
     expect(mockApiFetch).not.toHaveBeenCalled();
   });
 });

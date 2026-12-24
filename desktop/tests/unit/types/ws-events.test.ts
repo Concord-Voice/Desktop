@@ -40,7 +40,7 @@ import {
   FriendRequestAcceptedSchema,
   FriendRemovedSchema,
   FriendCodeClaimedSchema,
-  // Voice (9)
+  // Voice (10)
   VoiceStateUpdateSchema,
   VoiceMoveSchema,
   ChannelAccessRevokedSchema,

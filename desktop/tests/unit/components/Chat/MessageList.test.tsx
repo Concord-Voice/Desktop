@@ -1044,6 +1044,27 @@ describe('MessageList', () => {
       expect(screen.getByRole('button', { name: /return to latest/i })).toHaveTextContent('1');
     });
 
+    it('skips a live call row, which the unread count does not include (#98)', () => {
+      const call = {
+        ...rows[9],
+        type: 'call_event',
+        call_event_payload: {
+          started_at: rows[9].created_at,
+          status: 'started' as const,
+          duration_seconds: 0,
+        },
+      };
+      useUnreadStore.getState().setUnreadCount('k', 4);
+      render(
+        <MessageList
+          messages={[...rows.slice(0, 9), call]}
+          currentUserId="user-1"
+          persistenceKey="k"
+        />
+      );
+      expect(getList().scrollTop).toBe(500); // msg-5 to msg-8 are the four unread
+    });
+
     it('lands on the topmost row when the unread count exceeds the mounted rows', () => {
       useUnreadStore.getState().setUnreadCount('k', 25);
       render(<MessageList messages={rows} currentUserId="user-1" persistenceKey="k" />);

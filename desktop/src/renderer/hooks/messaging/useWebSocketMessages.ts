@@ -3352,9 +3352,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const { conversation_id: conversationId, message_id, created_at } = msg.data;
       const row = { id: message_id, createdAt: created_at, payload: msg.data.call_event_payload };
       const dmStore = useDMStore.getState();
-      // A conversation that is not loaded gets the row from its first fetch.
-      const isLoaded = useChatStore.getState().messagesByChannel.has(conversationId);
-      if (isLoaded && !isLiveCallStatus(row.payload.status)) {
+      if (!isLiveCallStatus(row.payload.status)) {
         const conversation = dmStore.conversations.find((c) => c.id === conversationId);
         addMessage(conversationId, callEventMessage(conversationId, row, conversation));
       }

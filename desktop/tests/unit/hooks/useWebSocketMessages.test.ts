@@ -967,7 +967,7 @@ describe('useWebSocketMessages', () => {
         const setup = (loaded: boolean) => {
           const ws = createMockWsService();
           vi.spyOn(useDMStore.getState(), 'fetchConversations').mockResolvedValue(undefined);
-          useDMStore.setState({ liveCalls: {} });
+          useDMStore.setState({ liveCalls: {}, endedCallIds: {} });
           useChatStore.setState({
             messagesByChannel: new Map(loaded ? [['dm-conv-1', []]] : []),
           });
@@ -975,7 +975,7 @@ describe('useWebSocketMessages', () => {
           return (type: string, msg: unknown) =>
             act(() => (ws.handlers.get(type) as ((m: unknown) => void) | undefined)?.(msg));
         };
-        const phase = () => useDMStore.getState().liveCalls['dm-conv-1']?.phase;
+        const phase = () => useDMStore.getState().liveCalls['dm-conv-1']?.payload.status;
         const rows = () => useChatStore.getState().messagesByChannel.get('dm-conv-1');
 
         it('keeps live states out of history and stores the terminal row once', () => {
@@ -986,7 +986,7 @@ describe('useWebSocketMessages', () => {
           send('dm_call_event', callEvent('missed'));
           send('dm_call_event', callEvent('missed'));
           send('dm_call_event', callEvent('started'));
-          expect(phase()).toBe('ended');
+          expect(phase()).toBeUndefined();
           expect(rows()).toHaveLength(1);
           expect(rows()?.[0]).toMatchObject({
             id: 'ring-1',
@@ -995,10 +995,10 @@ describe('useWebSocketMessages', () => {
           });
         });
 
-        it('leaves an unloaded conversation to its first fetch', () => {
+        it('keeps a terminal row that arrives before the first history fetch settles', () => {
           const send = setup(false);
           send('dm_call_event', callEvent('missed'));
-          expect(rows()).toBeUndefined();
+          expect(rows()?.map((m) => m.id)).toEqual(['ring-1']);
         });
 
         it('ends the live row on the older events, but not when someone accepts', () => {
@@ -1012,7 +1012,7 @@ describe('useWebSocketMessages', () => {
           send('dm_voice_call_canceled', canceled('someone_accepted'));
           expect(phase()).toBe('answered');
           send('dm_voice_call_canceled', canceled('server_error'));
-          expect(phase()).toBe('ended');
+          expect(phase()).toBeUndefined();
           expect(rows()).toEqual([]);
         });
 
@@ -1025,7 +1025,7 @@ describe('useWebSocketMessages', () => {
               type: 'dm_voice_state_update',
               data: { conversation_id: 'dm-conv-1', action: 'room_empty', call_id },
             });
-            expect(phase()).toBe('ended');
+            expect(phase()).toBeUndefined();
           }
         );
       });

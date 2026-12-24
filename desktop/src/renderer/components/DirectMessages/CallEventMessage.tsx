@@ -27,8 +27,9 @@ export type { CallEventPayload, CallEventStatus } from '../../types/chat';
 
 interface CallEventMessageProps {
   payload: CallEventPayload;
-  /** Render group-call wording ("Group voice call — M:SS") + joiner tooltip
-   *  for completed calls. Defaults to the 1:1 wording. (#1219) */
+  /** Render group-call wording: "Group voice call — M:SS" for completed calls and
+   *  "Group voice call started/answered" for live ones (#98). Ended calls also get
+   *  the joiner tooltip. Defaults to the 1:1 wording. (#1219) */
   isGroup?: boolean;
   /** Authenticated viewer, used to distinguish inbound and outbound calls. */
   currentUserId?: string;

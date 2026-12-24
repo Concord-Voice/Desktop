@@ -11,6 +11,7 @@ import { MessageWithStatus, type ChatContextType } from '../../types/chat';
 import Message from './Message';
 import { CallEventMessage } from '../DirectMessages/CallEventMessage';
 import MessageExpirationEventMessage from './MessageExpirationEventMessage';
+import { isLiveCallStatus } from '../../utils/messaging/liveCall';
 import type { ExpirationWindowSeconds } from '../../services/messaging/expirationPolicyApi';
 import { useChannelScrollStore, type ScrollAnchor } from '../../stores/chat/channelScrollStore';
 import { useDMStore } from '../../stores/chat/dmStore';
@@ -259,6 +260,8 @@ function resolveLandingTarget(
   let remaining = unreadOnOpen;
   for (let i = rows.length - 1; i >= 0 && remaining > 0; i--) {
     if (rows[i].user_id === currentUserId) continue;
+    // Nor does it include a live call, which has no stored row yet (#98).
+    if (isLiveCallStatus(rows[i].call_event_payload?.status)) continue;
     firstUnread = rows[i];
     remaining--;
   }

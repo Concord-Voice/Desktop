@@ -401,6 +401,19 @@ describe('VoiceTextChat — DM call', () => {
     expect(screen.getByText('Bob Text Chat')).toBeInTheDocument();
   });
 
+  it("shows the call's own row to the people in it (#98)", () => {
+    const startedAt = '2026-12-24T12:00:00Z';
+    useDMStore.getState().applyCallEvent('dm-1', {
+      id: 'call-1',
+      createdAt: startedAt,
+      payload: { started_at: startedAt, status: 'answered', duration_seconds: 0 },
+    });
+    render(<VoiceTextChat />);
+    expect(capturedMessageListProps.messages).toContainEqual(
+      expect.objectContaining({ id: 'call-1', type: 'call_event' })
+    );
+  });
+
   it('passes the DM thread name to MessageList', () => {
     render(<VoiceTextChat />);
     expect(screen.getByTestId('message-list')).toHaveTextContent('Bob');
@@ -488,12 +501,12 @@ describe('VoiceTextChat — DM call', () => {
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     const { useMessageFetch } = await import('@/renderer/hooks/messaging/useMessageFetch');
     let finishFirstRead!: (res: { ok: boolean; status: number }) => void;
-    (apiFetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
-    (apiFetch as ReturnType<typeof vi.fn>).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishFirstRead = resolve;
-        })
+    (apiFetch as ReturnType<typeof vi.fn>).mockImplementation((url: string) =>
+      url.endsWith('/dm-1/read')
+        ? new Promise((resolve) => {
+            finishFirstRead = resolve;
+          })
+        : Promise.resolve({ ok: true })
     );
     const other = {
       ...dmConversation,

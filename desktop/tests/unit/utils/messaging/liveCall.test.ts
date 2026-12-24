@@ -6,7 +6,7 @@ import {
   endLiveCall,
   withLiveCall,
   type CallEventRow,
-  type LiveCall,
+  type LiveCallState,
 } from '@/renderer/utils/messaging/liveCall';
 
 const T0 = '2026-12-24T12:00:00Z';
@@ -26,8 +26,13 @@ function row(id: string, status: CallEventStatus, startedAt = T0, createdAt = st
   } satisfies CallEventRow;
 }
 
-const apply = (...rows: CallEventRow[]) =>
-  rows.reduce<LiveCall | undefined>((call, next) => advanceLiveCall(call, next), undefined);
+const EMPTY: LiveCallState = { liveCalls: {}, endedCallIds: {} };
+const step = (state: LiveCallState, next: CallEventRow): LiveCallState => ({
+  ...state,
+  ...advanceLiveCall(state, 'conv-1', next),
+});
+const apply = (...rows: CallEventRow[]) => rows.reduce(step, EMPTY);
+const live = (state: LiveCallState) => state.liveCalls['conv-1'];
 
 const conversation = {
   id: 'conv-1',
@@ -39,68 +44,72 @@ const message = (id: string, createdAt: string, extra: Partial<MessageWithStatus
 
 describe('advanceLiveCall', () => {
   it('moves one call from started to answered and keeps its place in the timeline', () => {
-    const call = apply(row('a', 'started'), row('a', 'answered', T0, T1));
-    expect(call).toMatchObject({ id: 'a', phase: 'answered' });
-    expect(call?.row).toMatchObject({ createdAt: T0, payload: { status: 'answered' } });
+    expect(live(apply(row('a', 'started'), row('a', 'answered', T0, T1)))).toMatchObject({
+      id: 'a',
+      createdAt: T0,
+      payload: { status: 'answered' },
+    });
   });
 
   it('ignores a repeated or late state', () => {
     const answered = apply(row('a', 'started'), row('a', 'answered'));
-    expect(advanceLiveCall(answered, row('a', 'started'))).toBe(answered);
-    expect(advanceLiveCall(answered, row('a', 'answered'))).toBe(answered);
+    expect(advanceLiveCall(answered, 'conv-1', row('a', 'started'))).toEqual({});
+    expect(advanceLiveCall(answered, 'conv-1', row('a', 'answered'))).toEqual({});
   });
 
   it.each(['completed', 'missed', 'declined', 'canceled', 'failed'] as const)(
     'never reopens a call that ended as %s',
     (status) => {
       const ended = apply(row('a', 'started'), row('a', status));
-      expect(ended).toMatchObject({ id: 'a', phase: 'ended' });
-      expect(ended?.row).toBeUndefined();
-      expect(advanceLiveCall(ended, row('a', 'started'))).toBe(ended);
-      expect(advanceLiveCall(ended, row('a', 'answered'))).toBe(ended);
-      expect(advanceLiveCall(ended, row('a', status))).toBe(ended);
+      expect(ended).toEqual({ liveCalls: {}, endedCallIds: { a: true } });
+      expect(advanceLiveCall(ended, 'conv-1', row('a', 'started'))).toEqual({});
+      expect(advanceLiveCall(ended, 'conv-1', row('a', 'answered'))).toEqual({});
     }
   );
 
-  it('remembers an end that arrives before its start', () => {
-    expect(apply(row('a', 'canceled'), row('a', 'started'))?.phase).toBe('ended');
+  it('remembers an end that arrives before its start, whatever else is live', () => {
+    expect(live(apply(row('a', 'canceled'), row('a', 'started')))).toBeUndefined();
     expect(
-      apply(row('a', 'missed'), row('b', 'canceled', T1), row('b', 'started', T1))
-    ).toMatchObject({ id: 'b', phase: 'ended' });
+      live(apply(row('a', 'missed'), row('b', 'canceled', T1), row('b', 'started', T1)))
+    ).toBeUndefined();
+    expect(
+      live(apply(row('a', 'answered'), row('b', 'canceled', T1), row('b', 'started', T1)))
+    ).toBeUndefined();
   });
 
   it('lets only a later call replace the current one', () => {
     const second = apply(row('a', 'started'), row('b', 'started', T1));
-    expect(second).toMatchObject({ id: 'b', phase: 'started' });
-    expect(advanceLiveCall(second, row('a', 'answered'))).toBe(second);
-    expect(advanceLiveCall(second, row('a', 'completed'))).toBe(second);
+    expect(live(second)?.id).toBe('b');
+    expect(live(step(second, row('a', 'answered')))?.id).toBe('b');
+    expect(live(step(second, row('a', 'completed')))?.id).toBe('b');
   });
 
-  it('keeps the newest end, so a repeated old end cannot unlock it', () => {
-    const ended = apply(row('a', 'missed'), row('b', 'missed', T1), row('a', 'missed'));
-    expect(ended).toMatchObject({ id: 'b', phase: 'ended' });
+  it('drops a call whose end was missed when a later call ends', () => {
+    expect(live(apply(row('a', 'answered'), row('b', 'missed', T1)))).toBeUndefined();
   });
 });
 
 describe('endLiveCall', () => {
   it('ends the call it names and leaves another live call alone', () => {
-    const live = apply(row('a', 'started'));
-    expect(endLiveCall(live, 'b')).toBe(live);
-    expect(endLiveCall(live, 'a')).toMatchObject({ id: 'a', phase: 'ended' });
-    expect(endLiveCall(undefined, 'a')).toMatchObject({ id: 'a', phase: 'ended' });
+    const state = apply(row('a', 'started'));
+    expect(endLiveCall(state, 'conv-1', 'b')).toEqual({ endedCallIds: { b: true } });
+    expect(endLiveCall(state, 'conv-1', 'a')).toEqual({
+      liveCalls: {},
+      endedCallIds: { a: true },
+    });
   });
 });
 
 describe('withLiveCall', () => {
-  const live = apply(row('a', 'started', T0));
+  const call = row('a', 'started', T0);
 
   it('places the row by time and names the caller', () => {
     const before = message('m1', '2026-12-24T11:59:00Z');
     const after = message('m2', T1);
-    const result = withLiveCall([before, after], live, conversation);
+    const result = withLiveCall([before, after], call, conversation);
     expect(result.map((m) => m.id)).toEqual(['m1', 'a', 'm2']);
     expect(result[1]).toMatchObject({ type: 'call_event', content: '', display_name: 'Alice' });
-    expect(withLiveCall([before], live, conversation).map((m) => m.id)).toEqual(['m1', 'a']);
+    expect(withLiveCall([before], call, conversation).map((m) => m.id)).toEqual(['m1', 'a']);
   });
 
   it('gives way to the stored row, by message ID or by ring ID', () => {
@@ -108,15 +117,14 @@ describe('withLiveCall', () => {
     const byRing = [
       message('old-server-row', T0, { call_event_payload: row('a', 'missed').payload }),
     ];
-    expect(withLiveCall(byId, live, conversation)).toBe(byId);
-    expect(withLiveCall(byRing, live, conversation)).toBe(byRing);
+    expect(withLiveCall(byId, call, conversation)).toBe(byId);
+    expect(withLiveCall(byRing, call, conversation)).toBe(byRing);
   });
 
-  it('adds nothing for an ended call or without a conversation', () => {
+  it('adds nothing without a call or a conversation', () => {
     const messages = [message('m1', T0)];
-    expect(withLiveCall(messages, apply(row('a', 'missed')), conversation)).toBe(messages);
     expect(withLiveCall(messages, undefined, conversation)).toBe(messages);
-    expect(withLiveCall(messages, live, undefined)).toBe(messages);
+    expect(withLiveCall(messages, call, undefined)).toBe(messages);
   });
 });
 
