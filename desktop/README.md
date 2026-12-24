@@ -33,6 +33,10 @@ The app will start with hot-reload enabled. The renderer process runs on `http:/
 
 - `npm run dev` - Start development mode with hot reload
 - `npm run build` - Build for production
+- `npm run build:web` - Build the web client into `dist/web`. It needs full Git history,
+  because the version counts commits.
+- `npm run verify:web` - Check `dist/web`: headers, version, no source maps, size budget.
+  Commit your changes first, because it rejects a build from uncommitted changes.
 - `npm run package` - Package the app for distribution
 - `npm run make` - Create platform-specific installers
 - `npm run lint` - Run ESLint with the same effective scope as the pre-commit hook.
@@ -58,11 +62,13 @@ desktop/
 │       ├── styles/    # CSS styles
 │       ├── App.tsx    # Main app component
 │       └── main.tsx   # React entry point
+├── web/               # Web client page and entry
 ├── index.html         # HTML template
 ├── package.json
 ├── tsconfig.json      # TypeScript config (renderer)
 ├── tsconfig.main.json # TypeScript config (main)
-└── vite.config.ts     # Vite configuration
+├── vite.config.ts     # Vite configuration (desktop)
+└── vite.web.config.ts # Vite configuration (web client)
 ```
 
 ## Architecture

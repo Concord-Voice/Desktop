@@ -38,6 +38,8 @@ hosted renderer origin, chosen by `desktop/src/main/spaLoader.ts`, with a signed
 and the bundled renderer as fallbacks. (2) Self-hosted server: the view always runs the
 bundled renderer, in its own session and profile directory
 (`docs/self-hosted-client.md`). (3) Development: a local dev server on `http://localhost:*`.
+(4) Web client build: `npm run build:web` writes a browser build to `desktop/dist/web`. It
+still shows the desktop-app notice, and nothing deploys it (#493).
 
 **Build and release workflows.** `.github/workflows/build-desktop.yml` and
 `.github/workflows/release.yml` build unsigned artifacts. The release workflow attests each
@@ -129,6 +131,7 @@ Ranked by value to an attacker.
 | S23 | Dependencies, lockfiles, Actions | `desktop/package.json`, `.github/workflows/`, `.github/dependabot.yml` | Build-time | Package and action code | |
 | S24 | Workflows on `pull_request_target` | `.github/workflows/labeler.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/classify-release-comment.yml` | Build-time: any fork pull request | PR metadata | |
 | S25 | Agent tooling sync, local agent bridge, spikes | `.github/workflows/sync-tooling.yml`, `tools/concord-bridge/README.md`, `desktop/spikes/connection-footprint/README.md` | Build-time; developer machine | Tooling repository content; worker output | Yes: developer convenience and experiments kept beside production code. Control on the sync: the workflow limits the change to `.claude/` and one script, refuses symlinks and opens a draft pull request; `CODEOWNERS` names the security team as owner of both paths; otherwise ordinary pull-request review only |
+| S26 | Web client build: its response headers and static files | `desktop/vite.web.config.ts`, `desktop/scripts/web-headers.ts`, `desktop/scripts/web-build-checks.ts` | Build-time today; any browser once a host serves it | Host configuration; files in `desktop/public`, which all ship | |
 
 ## Trust boundaries
 
@@ -304,6 +307,9 @@ Ranked. Each names the weakest-ground item it answers.
   server repositories. This model treats every server as untrusted input.
 - **Prerequisite.** A self-hosted server needs a certificate the OS trusts
   (`docs/self-hosted-client.md`).
+- **Prerequisite.** A host that serves the web client applies `dist/web/_headers` or sends the
+  same headers itself. The page carries no meta CSP, so a host that ignores the file serves none
+  (`docs/architecture.md`). `version.json` is information, not proof of what a host served.
 - **Exclusion.** A user who changes the local clock, or who has physical access to an
   unlocked signed-in session, is outside the update and cache freshness guarantees
   (`docs/policies/update-trust-model.md`).

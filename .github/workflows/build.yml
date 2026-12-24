@@ -274,6 +274,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The web client's version counts commits on main (web-build-info.ts).
+          fetch-depth: 0
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -314,10 +316,20 @@ jobs:
         working-directory: desktop
         run: npm run format:check
 
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        run: npm run typecheck
+
       - name: Build
         if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
         working-directory: desktop
         run: npm run build
+
+      - name: Build and verify web client
+        if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}
+        working-directory: desktop
+        run: npm run build:web && npm run verify:web
 
       - name: Dependency audit (allowlist-aware HIGH/CRITICAL gate)
         if: ${{ !cancelled() && steps.setup-ok.outcome == 'success' }}

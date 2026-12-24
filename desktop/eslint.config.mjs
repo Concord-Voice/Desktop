@@ -495,11 +495,12 @@ export default [
       '@eslint-community/eslint-comments/require-description': 'off',
     },
   },
-  // Plain Node tooling has no TS project; keep syntax/rule lint without
-  // adding default TS projects (which also slows down application lint).
+  // Plain Node tooling and the web client's config and entry have no TS project;
+  // keep syntax/rule lint without adding default TS projects (which also slows
+  // down application lint).
   {
     ...tseslint.configs.disableTypeChecked,
-    files: ['tools/**/*.cjs', 'tools/**/*.mjs'],
+    files: ['tools/**/*.cjs', 'tools/**/*.mjs', 'vite.web.config.ts', 'web/**/*.ts'],
     rules: {
       ...tseslint.configs.disableTypeChecked.rules,
       ...eslintReact.configs['disable-type-checked'].rules,
