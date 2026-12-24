@@ -34,7 +34,7 @@ vi.mock('@/renderer/components/Chat/OverflowMarkdownAttachment', () => ({
 
 const { mockCopyImage } = vi.hoisted(() => ({ mockCopyImage: vi.fn() }));
 vi.mock('@/renderer/utils/ui/clipboard', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/renderer/utils/ui/clipboard')>()),
+  ...((await importOriginal()) as object),
   copyImage: mockCopyImage,
 }));
 
