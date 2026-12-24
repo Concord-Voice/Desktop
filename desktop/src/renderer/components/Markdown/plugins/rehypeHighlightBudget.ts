@@ -1,7 +1,10 @@
 import type { Plugin } from 'unified';
 import type { Root } from 'hast';
 import { visit } from 'unist-util-visit';
-import { PREMIUM_MESSAGE_CHARS } from '@/renderer/utils/policy/entitlementLimits';
+
+/** Fits the longest message a plan allows today. Highlighting time sets it, so do
+ *  not raise it with the plan limits without timing the slowest grammars. */
+export const HIGHLIGHT_BUDGET_CHARS = 10_240;
 
 /**
  * Limits how much code rehype-highlight processes in one document. Runs before it.
@@ -13,9 +16,13 @@ import { PREMIUM_MESSAGE_CHARS } from '@/renderer/utils/policy/entitlementLimits
  */
 export const rehypeHighlightBudget: Plugin<[], Root> = () => {
   return (tree) => {
-    let remaining = PREMIUM_MESSAGE_CHARS;
+    let remaining = HIGHLIGHT_BUDGET_CHARS;
     visit(tree, 'element', (node, _index, parent) => {
       if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
+      // Unlabelled blocks are never highlighted, so they cost nothing.
+      const { className } = node.properties;
+      if (!Array.isArray(className) || !className.some((c) => String(c).startsWith('language-')))
+        return;
 
       const length = node.children.reduce(
         (sum, child) => sum + (child.type === 'text' ? child.value.length : 0),

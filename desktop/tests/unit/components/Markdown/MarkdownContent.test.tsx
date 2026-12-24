@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '../../../test-utils';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import MarkdownContent from '@/renderer/components/Markdown/MarkdownContent';
-import { PREMIUM_MESSAGE_CHARS } from '@/renderer/utils/policy/entitlementLimits';
+import { HIGHLIGHT_BUDGET_CHARS } from '@/renderer/components/Markdown/plugins/rehypeHighlightBudget';
 import {
   indexCategory,
   resetShortcodeIndex,
@@ -107,7 +107,7 @@ describe('MarkdownContent', () => {
 
     it('shows a code block over the highlight budget in full, without token colors', () => {
       const line = 'const x = 42;\n';
-      const code = line.repeat(Math.ceil((PREMIUM_MESSAGE_CHARS + 1) / line.length));
+      const code = line.repeat(Math.ceil((HIGHLIGHT_BUDGET_CHARS + 1) / line.length));
       const { container } = renderMd(`\`\`\`js\n${code}\`\`\``);
       const codeEl = container.querySelector('pre code');
       expect(codeEl?.textContent).toBe(code);
@@ -117,7 +117,7 @@ describe('MarkdownContent', () => {
 
     it('shares the highlight budget between the code blocks of one document', () => {
       const line = 'const x = 42;\n';
-      const big = line.repeat(Math.floor((PREMIUM_MESSAGE_CHARS * 0.6) / line.length));
+      const big = line.repeat(Math.floor((HIGHLIGHT_BUDGET_CHARS * 0.6) / line.length));
       const fence = (code: string) => `\`\`\`js\n${code}\`\`\``;
       const { container } = renderMd([fence(big), fence(big), fence(line)].join('\n\n'));
       const highlighted = Array.from(container.querySelectorAll('pre code'), (el) =>
@@ -125,6 +125,14 @@ describe('MarkdownContent', () => {
       );
       // The second block does not fit; the small third one still does.
       expect(highlighted).toEqual([true, false, true]);
+    });
+
+    it('does not charge unlabelled code blocks to the highlight budget', () => {
+      const log = 'x'.repeat(HIGHLIGHT_BUDGET_CHARS + 1);
+      const { container } = renderMd(`\`\`\`\n${log}\n\`\`\`\n\n\`\`\`js\nconst x = 42;\n\`\`\``);
+      const [plain, js] = Array.from(container.querySelectorAll('pre code'));
+      expect(plain.classList.contains('hljs')).toBe(false);
+      expect(js.querySelector('[class^="hljs-"]')).not.toBeNull();
     });
 
     it('renders heading hierarchy with H1 > H2 > H3 font sizes (#807)', () => {

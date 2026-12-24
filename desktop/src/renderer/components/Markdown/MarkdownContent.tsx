@@ -19,8 +19,8 @@ import './MarkdownContent.css';
 
 /**
  * MarkdownContent — memoized core pipeline that renders a Markdown string
- * through remark (GFM + Concord custom plugins) → rehype-sanitize → rehype-highlight
- * and then into React via react-markdown v9.
+ * through remark (GFM + Concord custom plugins) → highlight budget → rehype-highlight
+ * → inline emoji → rehype-sanitize, and then into React via react-markdown.
  *
  * Security: rehype-sanitize with our strict schema is the single XSS defense;
  * SafeLink is defense-in-depth for href protocols. No raw HTML passes through.
