@@ -1,14 +1,16 @@
 # Mobile Verification Terms
 
-> **DRAFT. Not final.** This document has no effective date and is not in use.
-> It does not apply to anyone. The final version will be published with an
-> effective date before it takes effect.
-
 **Program:** Concord Voice Verification Codes
 
-**Effective Date:** None (draft)
+**Effective Date:** December 24, 2026
 
-**Version:** Draft
+**Last Updated:** December 24, 2026
+
+**Version:** 1.0
+
+**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on December 24, 2026
+
+---
 
 These Mobile Verification Terms apply to one-time verification codes that
 Concord Voice LLC ("Concord Voice", "we", "us") sends to your phone number
@@ -45,8 +47,9 @@ calls.
 These methods are not available in every application, country or account,
 and one method can be available before another. If a method is not shown
 under **Settings → Security → Multi-Factor Authentication**, it is not
-available to you. If none is shown, we have no phone number from you for
-this program, we send you no messages and we make no calls.
+available to you. If none is shown and you have never turned one on, we
+have no phone number from you for this program, we send you no messages
+and we make no calls.
 
 ## 2. These methods are optional
 
@@ -100,7 +103,10 @@ For text messages, you can also reply **HELP** to a message from us.
 
 Turn off a method under **Settings → Security → Multi-Factor
 Authentication**. We then send you no more codes by that method. When you
-turn off every method, we remove your phone number from the program.
+turn off every method, we delete your phone number from your account
+within 30 days. We keep the record of your consent and of your opt-out
+for the period that our
+[Privacy Policy](https://concordvoice.com/privacy-policy) states.
 
 You can also stop in these ways:
 
@@ -159,8 +165,9 @@ sender.
 
 We may change these Mobile Verification Terms. We will post the new
 version on this page with a new effective date. If a change is material,
-we will tell you in the Services before it takes effect. You can opt out
-at any time (section 7).
+we will give you notice before it takes effect, as our
+[Terms of Service](https://concordvoice.com/terms) describe. You can opt
+out at any time (section 7).
 
 ## 14. Contact
 
