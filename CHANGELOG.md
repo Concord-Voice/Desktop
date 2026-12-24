@@ -29,7 +29,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-The call pop-out was rebuilt and now shows camera video, participant cards and shared screens.
+A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens.
 
 ### Removed
 
@@ -41,6 +41,10 @@ The call pop-out was rebuilt and now shows camera video, participant cards and s
 - **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
 - **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
 - **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
+
+### Security
+
+- **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Up to 10,240 characters of code per message or file get syntax colors, and blocks past that are shown in full without them. The code highlighter is updated to highlight.js 11.13.0.
 
 ## [0.6.1] - 2026-12-23
 
