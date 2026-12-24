@@ -237,8 +237,13 @@ vi.mock('../../../src/main/updater', () => ({
   checkForUpdates: vi.fn(() => Promise.resolve({ updateAvailable: false })),
   downloadUpdate: vi.fn(() => Promise.resolve()),
   safeQuitAndInstall: vi.fn(() => Promise.resolve()),
-  getAllowPrerelease: vi.fn(() => false),
-  setAllowPrerelease: vi.fn(),
+  getUpdateChannelState: vi.fn(() => ({ channel: 'stable', launchChannel: 'stable' })),
+  setUpdateChannel: vi.fn(() => ({
+    ok: true,
+    channel: 'stable',
+    launchChannel: 'stable',
+    restartRequired: false,
+  })),
   getUpdateLogger: vi.fn(() => null),
   getUpdateLogPath: vi.fn(() => '/tmp/test-logs/update.log'),
 }));

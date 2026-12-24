@@ -15,6 +15,8 @@ import {
 } from '../../legalDocuments';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import { compactSpaHash } from '../../utils/runtime/clientVersion';
+import { type UpdateChannel, type UpdateChannelChangedReason } from '../../../shared/updateChannel';
+import { UpdateChannelPicker } from './UpdateChannelPicker';
 import './AboutUpdateSection.css';
 
 interface LegalDocumentDisclosureProps {
@@ -55,7 +57,17 @@ export type SpaSignal = {
 // genuinely-available UI update surfaces without a check; the up-to-date
 // confirmation and the neutral/offline/error states appear only after the user
 // checks. 'checking' returns null (the button conveys progress).
-export function resolveSpaSignal(spaStatus: SpaCheckStatus, spaChecked: boolean): SpaSignal | null {
+export function resolveSpaSignal(
+  spaStatus: SpaCheckStatus,
+  spaChecked: boolean,
+  launchChannel: UpdateChannel = 'prerelease'
+): SpaSignal | null {
+  if (launchChannel !== 'prerelease') {
+    if (spaChecked) {
+      return { variant: 'up-to-date', text: 'Built-in interface is up to date', showLoad: false };
+    }
+    return null;
+  }
   if (spaStatus === 'newer-available') {
     return { variant: 'available', text: 'Interface update available', showLoad: true };
   }
@@ -162,7 +174,13 @@ const AboutUpdateSection: React.FC = () => {
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
 
   // Update settings state
-  const [allowPrerelease, setAllowPrerelease] = useState(true);
+  const [selectedChannel, setSelectedChannel] = useState<UpdateChannel>('stable');
+  const [launchChannel, setLaunchChannel] = useState<UpdateChannel>('stable');
+  const [channelUpdating, setChannelUpdating] = useState(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+  const [channelChangeReason, setChannelChangeReason] = useState<UpdateChannelChangedReason | null>(
+    null
+  );
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
   const [updateVersion, setUpdateVersion] = useState('');
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -201,9 +219,26 @@ const AboutUpdateSection: React.FC = () => {
   useEffect(() => {
     void globalThis.electron?.getVersion?.().then(setAppVersion);
     void globalThis.electron?.getSystemInfo?.().then(setSystemInfo);
-    void globalThis.electron?.getAllowPrerelease?.().then(setAllowPrerelease);
+    void globalThis.electron?.getUpdateChannel?.().then((state) => {
+      if (state) {
+        setSelectedChannel(state.channel);
+        setLaunchChannel(state.launchChannel);
+      }
+    });
     void globalThis.electron?.getDeveloperMode?.().then(setDeveloperMode);
     void globalThis.electron?.getUpdateLogPath?.().then(setLogPath);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = globalThis.electron?.onUpdateChannelChanged?.((event) => {
+      setSelectedChannel(event.channel);
+      setLaunchChannel(event.launchChannel);
+      setChannelChangeReason(event.reason);
+      setChannelError(null);
+    });
+    return () => {
+      unsubscribe?.();
+    };
   }, []);
 
   // Subscribe to update events
@@ -322,9 +357,34 @@ const AboutUpdateSection: React.FC = () => {
     void globalThis.electron?.setDeveloperMode?.(enabled);
   }, []);
 
-  const handlePrereleaseToggle = useCallback((enabled: boolean) => {
-    setAllowPrerelease(enabled);
-    void globalThis.electron?.setAllowPrerelease?.(enabled);
+  const handleChannelSelect = useCallback(async (nextChannel: UpdateChannel) => {
+    const setter = globalThis.electron?.setUpdateChannel;
+    if (!setter) return;
+    setChannelUpdating(true);
+    setChannelError(null);
+    setChannelChangeReason(null);
+    try {
+      const result = await setter(nextChannel);
+      if (result.ok) {
+        setSelectedChannel(result.channel);
+        setLaunchChannel(result.launchChannel);
+        setChannelChangeReason('user');
+      } else if (result.reason === 'busy') {
+        setChannelError('Cannot switch channels while an update is downloading or installing.');
+      } else if (result.reason === 'not-saas') {
+        setChannelError('Pilot is only available on Concord Voice (SaaS).');
+      } else {
+        setChannelError('Could not save your update channel preference. Please try again.');
+      }
+    } catch {
+      setChannelError('Could not update your channel preference. Please try again.');
+    } finally {
+      setChannelUpdating(false);
+    }
+  }, []);
+
+  const handleRelaunch = useCallback(() => {
+    void globalThis.electron?.relaunchApp?.();
   }, []);
 
   let appUpdateIndicator: { label: string; ariaLabel: string } | null = null;
@@ -335,12 +395,12 @@ const AboutUpdateSection: React.FC = () => {
   }
 
   const spaUpdateIndicator =
-    spaStatus === 'newer-available'
+    launchChannel === 'prerelease' && spaStatus === 'newer-available'
       ? { label: 'Update', ariaLabel: 'Interface update available' }
       : null;
 
   // Interface (SPA/UI) signal — parallels the client signal below (see resolveSpaSignal).
-  const spaSignal = resolveSpaSignal(spaStatus, spaChecked);
+  const spaSignal = resolveSpaSignal(spaStatus, spaChecked, launchChannel);
 
   return (
     <>
@@ -475,18 +535,19 @@ const AboutUpdateSection: React.FC = () => {
 
       {/* Update Settings */}
       <CollapsibleSection id="section-update-settings" title="Update Settings">
-        {/* Pre-release toggle */}
-        <div className="about-setting-row">
-          <div className="about-setting-info">
-            <span className="about-setting-label">Allow Pre-release Updates</span>
-            <span className="about-setting-description">
-              {allowPrerelease
-                ? 'Update checks will pull from the pre-release branch. Pre-release versions may contain experimental features and bugs.'
-                : 'Update checks will only pull stable releases. You will remain on your current version until a stable release newer than your version is published.'}
-            </span>
-          </div>
-          <ToggleSwitch checked={allowPrerelease} onChange={handlePrereleaseToggle} />
-        </div>
+        {/* Update Channel Picker (#95) */}
+        {typeof globalThis.electron?.getUpdateChannel === 'function' && (
+          <UpdateChannelPicker
+            channel={selectedChannel}
+            launchChannel={launchChannel}
+            appVersion={appVersion}
+            updating={channelUpdating}
+            errorMessage={channelError}
+            changeReason={channelChangeReason}
+            onSelectChannel={handleChannelSelect}
+            onRelaunch={handleRelaunch}
+          />
+        )}
 
         {/* Check for updates */}
         <div className="about-update-check">

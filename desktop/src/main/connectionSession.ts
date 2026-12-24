@@ -95,8 +95,9 @@ import {
   isSelfHostedSessionRequestAllowed,
   selfHostedSessionRouteFor,
 } from './selfHostedSessionRoute';
-import { handleCacheProtocolRequest } from './spaCache/cacheProtocol';
+import { handleChannelCacheProtocolRequest } from './spaCache/cacheProtocol';
 import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import type { UpdateChannel } from '../shared/updateChannel';
 
 /**
  * What `decideFor` knows about the asking frame beyond its connection (#87). `role` is
@@ -178,6 +179,8 @@ export interface ConnectionSessionDeps {
   isPackaged: boolean;
   /** The asar renderer root `app://concord` serves from. */
   bundleRoot: string;
+  /** Immutable channel captured at startup; governs spa-cache:// and remote SPA navigation. */
+  launchChannel?: UpdateChannel;
   /** The verified LKG cache directory; `null` serves nothing. */
   getLiveDir(): string | null;
   /** The active remote SPA's canonical origin, or `null`. */
@@ -339,11 +342,12 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
   });
 }
 
-/** `spa-cache://` (#1870) — the VERIFIED last-known-good SPA cache, resolved per request. */
+/** `spa-cache://` (#1870, #95) — Model A single-channel (`prerelease`) LKG SPA cache. */
 function serveSpaCache(request: Request, deps: ConnectionSessionDeps): Promise<Response> {
-  const liveDir = deps.getLiveDir();
-  if (liveDir === null) return Promise.resolve(new Response(null, { status: 404 }));
-  return handleCacheProtocolRequest(request, () => liveDir);
+  if (deps.launchChannel !== 'prerelease') {
+    return Promise.resolve(new Response(null, { status: 404 }));
+  }
+  return handleChannelCacheProtocolRequest(request, 'prerelease');
 }
 
 function sourcePair(origin: string): readonly [string, string] {
@@ -529,10 +533,11 @@ function boundKind(wc: WebContents, deps: ConnectionSessionDeps): ServiceKind | 
 function isPermittedPackagedNavTarget(
   parsedUrl: URL,
   kind: ServiceKind,
-  spaOrigin: string | null
+  spaOrigin: string | null,
+  launchChannel: UpdateChannel | undefined
 ): boolean {
   if (parsedUrl.protocol === 'app:' && parsedUrl.host === 'concord') return true;
-  if (kind !== 'saas') return false;
+  if (kind !== 'saas' || launchChannel !== 'prerelease') return false;
   if (spaOrigin && parsedUrl.origin === spaOrigin) return true;
   return parsedUrl.protocol === `${SPA_CACHE_SCHEME}:` && parsedUrl.host === SPA_CACHE_HOST;
 }
@@ -583,7 +588,9 @@ function gateNavigation(
     return;
   }
   if (deps.isPackaged) {
-    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin())) return;
+    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin(), deps.launchChannel)) {
+      return;
+    }
   } else if (parsedUrl.hostname === 'localhost') {
     // Dev mode: allow any localhost port (HMR), block everything else.
     return;

@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,5 +123,132 @@ describe('preload sandbox contract (integration)', () => {
     expect(content).toContain('deeplink:account-erasure-confirmation');
     expect(content).toContain('deeplink:account-erasure-ready');
     expect(content).toContain('onAccountErasureConfirmation');
+  });
+
+  it('exposes the update-channel bridge with inlined validators and drops legacy allowPrerelease channels (#95)', () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    expect(content).toContain('update:getChannel');
+    expect(content).toContain('update:setChannel');
+    expect(content).toContain('update:channelChanged');
+    expect(content).toContain('getUpdateChannel');
+    expect(content).toContain('setUpdateChannel');
+    expect(content).toContain('onUpdateChannelChanged');
+    expect(content).toContain('isUpdateChannel');
+    expect(content).toContain('isUpdateChannelChangedEvent');
+    expect(content).not.toContain('update:getAllowPrerelease');
+    expect(content).not.toContain('update:setAllowPrerelease');
+  });
+
+  it('enforces setUpdateChannel validation and onUpdateChannelChanged validation, field-copy, and unsubscribe in the built bundle (#95)', async () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    const emitter = new EventEmitter();
+    const invoke = vi.fn().mockResolvedValue({ ok: true });
+    let exposedApi: Record<string, (...args: unknown[]) => unknown> | undefined;
+
+    const fakeElectron = {
+      contextBridge: {
+        exposeInMainWorld: (
+          _name: string,
+          api: Record<string, (...args: unknown[]) => unknown>
+        ) => {
+          exposedApi = api;
+        },
+      },
+      ipcRenderer: {
+        invoke,
+        send: vi.fn(),
+        sendSync: vi.fn(() => null),
+        on: (channel: string, listener: (...args: unknown[]) => void) => {
+          emitter.on(channel, listener);
+        },
+        removeListener: (channel: string, listener: (...args: unknown[]) => void) => {
+          emitter.removeListener(channel, listener);
+        },
+      },
+      webFrame: {
+        setZoomFactor: vi.fn(),
+      },
+    };
+
+    const fakeWindow = {
+      addEventListener: vi.fn(),
+      postMessage: vi.fn(),
+    };
+
+    const fakeModule = { exports: {} };
+    const fn = new Function('require', 'module', 'exports', 'window', content);
+    fn(
+      (id: string) => {
+        if (id === 'electron') return fakeElectron;
+        throw new Error(`Unexpected require: ${id}`);
+      },
+      fakeModule,
+      fakeModule.exports,
+      fakeWindow
+    );
+
+    expect(exposedApi).toBeDefined();
+
+    // getUpdateChannel / setUpdateChannel
+    await exposedApi!.getUpdateChannel();
+    expect(invoke).toHaveBeenCalledWith('update:getChannel');
+
+    invoke.mockClear();
+    await expect(exposedApi!.setUpdateChannel('beta')).resolves.toEqual({
+      ok: false,
+      reason: 'invalid-channel',
+    });
+    expect(invoke).not.toHaveBeenCalled();
+
+    await exposedApi!.setUpdateChannel('pilot');
+    expect(invoke).toHaveBeenCalledWith('update:setChannel', 'pilot');
+
+    // onUpdateChannelChanged: validation, field-copy, unsubscribe
+    const received: unknown[] = [];
+    const unsubscribe = exposedApi!.onUpdateChannelChanged((ev: unknown) => {
+      received.push(ev);
+    }) as () => void;
+
+    // Invalid payloads are ignored
+    for (const bad of [
+      null,
+      'pilot',
+      { channel: 'beta', launchChannel: 'stable', reason: 'user' },
+      { channel: 'stable', launchChannel: 'beta', reason: 'user' },
+      { channel: 'stable', launchChannel: 'pilot', reason: 'other-reason' },
+    ]) {
+      emitter.emit('update:channelChanged', {}, bad);
+    }
+    expect(received).toEqual([]);
+
+    // Valid payload is field-copied without extra properties
+    const rawPayload = {
+      channel: 'stable',
+      launchChannel: 'pilot',
+      reason: 'pilot-ineligible',
+      leakedExtra: 'secret-value',
+    };
+    emitter.emit('update:channelChanged', {}, rawPayload);
+    expect(received).toHaveLength(1);
+    expect(received[0]).not.toBe(rawPayload);
+    expect(received[0]).toEqual({
+      channel: 'stable',
+      launchChannel: 'pilot',
+      reason: 'pilot-ineligible',
+    });
+    expect(Object.keys(received[0] as object)).toEqual(['channel', 'launchChannel', 'reason']);
+
+    // Unsubscribe stops further deliveries
+    unsubscribe();
+    emitter.emit(
+      'update:channelChanged',
+      {},
+      {
+        channel: 'prerelease',
+        launchChannel: 'stable',
+        reason: 'user',
+      }
+    );
+    expect(received).toHaveLength(1);
   });
 });

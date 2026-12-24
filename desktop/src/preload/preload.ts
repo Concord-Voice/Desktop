@@ -68,6 +68,17 @@ import {
   type TrayAction,
   type TrayStatusSnapshot,
 } from '../shared/trayStatus';
+import {
+  isUpdateChannel,
+  isUpdateChannelChangedEvent,
+  UPDATE_CHANNEL_CHANGED,
+  UPDATE_GET_CHANNEL,
+  UPDATE_SET_CHANNEL,
+  type UpdateChannel,
+  type UpdateChannelChangedEvent,
+  type UpdateChannelSetResult,
+  type UpdateChannelState,
+} from '../shared/updateChannel';
 // `captureLease` has no imports of its own. It supplies the channel constants and the
 // exact-key guards, so the `capture:lease` and `capture:leaseRevoked` pushes narrow
 // against the same anchor main and the renderer use (#87 §3.9).
@@ -438,13 +449,29 @@ contextBridge.exposeInMainWorld('electron', {
   setDeveloperMode: (enabled: boolean) =>
     ipcRenderer.invoke('app:setDeveloperMode', enabled) as Promise<void>,
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
-  getAllowPrerelease: () => ipcRenderer.invoke('update:getAllowPrerelease') as Promise<boolean>,
-  setAllowPrerelease: (enabled: boolean) =>
-    ipcRenderer.invoke('update:setAllowPrerelease', enabled),
+  getUpdateChannel: () => ipcRenderer.invoke(UPDATE_GET_CHANNEL) as Promise<UpdateChannelState>,
+  setUpdateChannel: (channel: UpdateChannel) =>
+    isUpdateChannel(channel)
+      ? (ipcRenderer.invoke(UPDATE_SET_CHANNEL, channel) as Promise<UpdateChannelSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-channel' } as const),
+  onUpdateChannelChanged: (callback: (event: UpdateChannelChangedEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!isUpdateChannelChangedEvent(data)) return;
+      callback({
+        channel: data.channel,
+        launchChannel: data.launchChannel,
+        reason: data.reason,
+      });
+    };
+    ipcRenderer.on(UPDATE_CHANNEL_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(UPDATE_CHANNEL_CHANGED, handler);
+    };
+  },
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => {
@@ -1113,12 +1140,13 @@ export interface ElectronAPI {
   getDeveloperMode: () => Promise<boolean>;
   setDeveloperMode: (enabled: boolean) => Promise<void>;
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<string[]>;
   installUpdate: () => Promise<void>;
-  getAllowPrerelease: () => Promise<boolean>;
-  setAllowPrerelease: (enabled: boolean) => Promise<void>;
+  getUpdateChannel?: () => Promise<UpdateChannelState>;
+  setUpdateChannel?: (channel: UpdateChannel) => Promise<UpdateChannelSetResult>;
+  onUpdateChannelChanged?: (callback: (event: UpdateChannelChangedEvent) => void) => () => void;
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => () => void;

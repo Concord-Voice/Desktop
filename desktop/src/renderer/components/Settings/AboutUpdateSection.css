@@ -349,3 +349,90 @@
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
 }
+
+/* ─── Update channel picker (#95) ──────────────────────────────────── */
+
+.about-channel-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.about-channel-fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about-channel-fieldset .about-setting-label {
+  margin-bottom: 8px;
+}
+
+.about-channel-options {
+  display: flex;
+  gap: 8px;
+}
+
+.about-channel-option {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  background: var(--bg-tertiary);
+  border: 2px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  text-align: center;
+  user-select: none;
+}
+
+.about-channel-option:hover:not(.about-channel-option--disabled) {
+  border-color: var(--accent-hover);
+  color: var(--text-primary);
+}
+
+.about-channel-option--selected {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+}
+
+.about-channel-option--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.about-channel-option-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.about-channel-option:has(.about-channel-option-input:focus-visible) {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.about-channel-hint {
+  margin: 0;
+  font-size: calc(12px * var(--font-scale, 1));
+  color: var(--text-secondary);
+  line-height: 1.45;
+}

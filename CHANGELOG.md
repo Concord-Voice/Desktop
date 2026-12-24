@@ -31,7 +31,13 @@ belongs in it, and write it if the section has none. Do not edit the
 
 A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
 
+### Added
+
+- **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
+
 ### Removed
+
+- **Updates:** Retired the legacy `Allow Pre-release Updates` toggle and migrated existing preferences to **Stable**.
 
 - **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
 

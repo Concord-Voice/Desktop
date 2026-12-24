@@ -29,13 +29,10 @@ import { setSpaHash, setSpaVersion } from './spaState';
 import { getBuildSha7 } from './buildInfo';
 import type { SpaFallbackKind } from '../shared/spaIpcTypes';
 import { CONFIG_TIMEOUT_MS } from './spaTiming';
-import { clientConfigPath, SPA_DISCOVERY_CHANNEL } from '../shared/clientConfigDiscovery';
+import { clientConfigPath } from '../shared/clientConfigDiscovery';
 import type { UpdateChannel } from '../shared/updateChannel';
+import { getLaunchUpdateChannel } from './updateChannelPrefs';
 import { isRemoteSpaLatched, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
-
-// Capture once for every production caller, including self-heal and soft reloads.
-// Binary updater preferences do not control the active renderer channel.
-const launchSpaChannel = SPA_DISCOVERY_CHANNEL;
 
 /** The only origin a remote renderer may load from. */
 const HOSTED_SPA_ORIGIN = 'https://spa.concordvoice.chat';
@@ -65,10 +62,13 @@ export interface SpaLoadDecision {
  * This runs in the main process before the BrowserWindow loads any content.
  */
 export async function resolveSpaSource(
-  channel: UpdateChannel = launchSpaChannel
+  channel: UpdateChannel = getLaunchUpdateChannel()
 ): Promise<SpaLoadDecision> {
   if (channel === 'pilot') {
     return { mode: 'bundled', reason: 'pilot channel uses bundled renderer' };
+  }
+  if (channel === 'stable') {
+    return { mode: 'bundled', reason: 'stable channel uses bundled renderer' };
   }
 
   // The renderer decided here is the `saas` connection's, so the signed-in state is
@@ -239,6 +239,7 @@ async function fetchJsonWithTimeout<T>(
  */
 const EXPECTED_BUNDLED_REASON_PREFIXES = [
   'pilot channel uses bundled renderer',
+  'stable channel uses bundled renderer',
   'no persisted API base',
   'self-hosted server uses bundled renderer',
   'server has no spaUrl configured',
