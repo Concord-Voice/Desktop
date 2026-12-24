@@ -169,6 +169,41 @@ class SemgrepDependencyCompatibilityTests(unittest.TestCase):
             with self.subTest(path=path, pattern=pattern):
                 self.assertEqual(TargetManager._globmatch(path, pattern), expected)
 
+    def test_a_finding_keeps_one_line_for_its_location_and_one_for_its_message(self):
+        workflow = YAML(typ="safe").load((ROOT / ".github/workflows/semgrep.yml").read_text())
+        steps = {step.get("id"): step for step in workflow["jobs"]["semgrep"]["steps"]}
+        breaks = ("\n", "\r", "\r\n", "\u2028", "\x85")
+        finding = {
+            "check_id": "rule",
+            "path": "src/a" + "```".join(breaks) + "b.ts",
+            "start": {"line": 1},
+            "extra": {"severity": "ERROR", "message": "first" + "```".join(breaks) + "second\n"},
+        }
+        reports = {"custom": "semgrep-errors.txt", "community": "semgrep-community-text.txt"}
+        (self.root / "changed-code").write_bytes(b"")
+        for step, text in reports.items():
+            with self.subTest(step=step):
+                (self.root / f"semgrep-{step}.json").write_text(
+                    json.dumps({"results": [finding], "paths": {"scanned": []}})
+                )
+                script = steps[step]["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+                subprocess.run(
+                    [sys.executable, "-c", script],
+                    env={
+                        **self.environment,
+                        "SEMGREP_REPORTS": str(self.root),
+                        "GITHUB_OUTPUT": str(self.root / "output"),
+                        "SCAN_EXIT": "1",
+                    },
+                    check=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                lines = (self.root / text).read_bytes().decode().splitlines()
+                self.assertEqual(len(lines), 3, lines)
+                self.assertRegex(lines[0], r"^\[ERROR\] rule  src/a.*b\.ts:1$")
+                self.assertRegex(lines[1], r"^  first.*second$")
+
     def test_hostile_multistar_pattern_returns_within_limit(self):
         expression = (
             "from wcmatch import glob; "
