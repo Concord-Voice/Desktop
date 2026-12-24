@@ -234,7 +234,9 @@ channel's server member list or in the DM's participants, and it always fetches
 that list, once per sweep: the stores map a channel to its server, but their
 member lists can be stale, so never take a positive answer from them. A user
 outside the conversation is refused before any key fetch and starts no retry
-timer. A 403 or 404 counts as outside (for the channel lookup, the DM lookup is
+timer. A channel guard taken before any list is read is asserted after the wrap,
+so a key change in between, such as a removal, uploads nothing and retries.
+A 403 or 404 counts as outside (for the channel lookup, the DM lookup is
 tried next). A 429 ends the sweep and retries later. Any other failure serves
 nobody who depends on that lookup and uses the normal retry. The list covers the
 whole server, not who can view a private channel. The control plane supplies it,

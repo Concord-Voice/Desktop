@@ -1185,9 +1185,22 @@ class E2EEService {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
+      // Taken before any member list is read: a list is read once per sweep, so
+      // a key change after that, such as a removal, voids the check made with it.
+      const guards = new Map(
+        page.requests.map(({ channel_id }) => [
+          channel_id,
+          this.createChannelOperationGuard(channel_id),
+        ])
+      );
       let stopped = false;
       for (const request of page.requests) {
-        const action = await this.processPendingKeyRequest(request, sessionGeneration, lookups);
+        const action = await this.processPendingKeyRequest(
+          request,
+          sessionGeneration,
+          lookups,
+          guards.get(request.channel_id)
+        );
         if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
         if (action === 'rate-limited') {
           this.pendingKeyRequestRerun = false;
@@ -1308,7 +1321,8 @@ class E2EEService {
   private async processPendingKeyRequest(
     request: PendingKeyRequest,
     sessionGeneration: number,
-    lookups: PendingKeyLookups
+    lookups: PendingKeyLookups,
+    guard: E2EEChannelOperationGuard | undefined
   ): Promise<PendingKeyAction> {
     const membership = await checkPendingKeyMembership(
       request.channel_id,
@@ -1334,7 +1348,12 @@ class E2EEService {
     const recipientKey = await this.fetchPendingRecipientPublicKey(request, sessionGeneration);
     if (recipientKey.action !== 'process') return recipientKey.action;
 
-    const wrappedKey = await this.wrapPendingKey(request, recipientKey.data, sessionGeneration);
+    const wrappedKey = await this.wrapPendingKey(
+      request,
+      recipientKey.data,
+      sessionGeneration,
+      guard
+    );
     if (wrappedKey.action !== 'process') return wrappedKey.action;
 
     return this.uploadPendingKey(request, recipientKey.data, wrappedKey.data, sessionGeneration);
@@ -1399,7 +1418,8 @@ class E2EEService {
   private async wrapPendingKey(
     request: PendingKeyRequest,
     recipientKey: PendingRecipientPublicKey,
-    sessionGeneration: number
+    sessionGeneration: number,
+    guard: E2EEChannelOperationGuard | undefined
   ): Promise<PendingKeyStepResult<WrappedPendingKey>> {
     try {
       const data = await this.wrapKeyForMemberWithFingerprint(
@@ -1408,6 +1428,7 @@ class E2EEService {
         request.key_version
       );
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return { action: 'stop' };
+      guard?.assertCurrent();
       return { action: 'process', data };
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return { action: 'stop' };

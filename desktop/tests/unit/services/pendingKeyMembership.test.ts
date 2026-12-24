@@ -237,6 +237,32 @@ describe('pending key request membership', () => {
     expect(count(PENDING)).toBe(2);
   });
 
+  it('uploads nothing for a member removed after the list was read, and checks again', async () => {
+    knowChannel();
+    requests = [
+      { user_id: 'first', channel_id: 'conv-1' },
+      { user_id: 'recipient', channel_id: 'conv-1' },
+    ];
+    lookups[MEMBERS] = () => reply(members('first', 'recipient'));
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    let removed = false;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+      if (String(path) === '/api/v1/users/recipient/public-key' && !removed) {
+        removed = true;
+        lookups[MEMBERS] = () => reply(members('first'));
+        e2eeService.invalidateChannelKey('conv-1'); // the removal rotates the key
+      }
+      return answer(path, init);
+    });
+
+    await e2eeService.processPendingKeyRequests();
+    expect(uploadedTo()).toEqual(['first']);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(count(MEMBERS)).toBe(2);
+    expect(uploadedTo()).not.toContain('recipient');
+  });
+
   it('stops the sweep and backs off when a member lookup is rate limited', async () => {
     useChannelStore.setState({
       channelIdsByServer: { 'server-1': ['conv-1'], 'server-2': ['conv-2'] },
