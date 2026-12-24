@@ -2577,6 +2577,8 @@ the narrow one. It has happened twice in the pin panel: attachments (#2011), the
   `width` and `aspect-ratio` inline from the clamped GIF size, and `.gif-embed` caps it with
   `max-width: min(400px, 100%)`. The height then follows the width down. An inline pixel height
   cannot follow: the embed overflows, or letterboxes once something clamps its width.
+  Known exception: `ImageAttachment` still reserves a pixel height, and the pin panel caps only its
+  width. Do not copy that for a new surface.
 - **A child that fills the reserved box uses `width: 100%; height: 100%`,** not the pixel size the
   media resolved at. The `<img>`, the `<video>` and `.gif-embed-stopped` all do.
 - **jsdom runs no layout, so no component test sees an overflow.** `GifEmbed.test.tsx` pins the

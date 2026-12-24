@@ -10,7 +10,7 @@ const gifEmbedCss = readFileSync(
 /** The declarations of every rule whose selector is exactly `selector`. */
 function ruleBodies(selector: string): string[] {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`, 'g');
+  const pattern = new RegExp(`(?<=^|[{}])\\s*${escaped}\\s*\\{([^}]*)\\}`, 'g');
   return [...gifEmbedCss.matchAll(pattern)].map((match) => match[1]);
 }
 
@@ -47,6 +47,11 @@ describe('Desktop#14 GIF embed fits its container', () => {
     // `.gif-embed` zeroes line-height for its media and the stand-in inherited
     // it, so its text overlapped itself once it wrapped inside a narrow GIF.
     expect(ruleBody('.gif-embed-stopped')).toMatch(/line-height:\s*1\.3;/);
+  });
+
+  it('gives the attribution label a real line height', () => {
+    // Same inheritance: the label wraps in a GIF narrower than its text.
+    expect(ruleBody('.gif-embed-attribution')).toMatch(/line-height:\s*1\.3;/);
   });
 
   // The reserved box is a width plus an aspect ratio. It only works while each
