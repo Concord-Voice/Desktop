@@ -99,7 +99,10 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
     const context = captureApiRequestContext();
     setLoading(true);
     try {
-      const res = await apiFetch('/api/v1/mfa/backup-emails');
+      const [res, statusRes] = await Promise.all([
+        apiFetch('/api/v1/mfa/backup-emails'),
+        apiFetch('/api/v1/mfa/email-sms/status').catch(() => null),
+      ]);
       if (!apiRequestContextIsCurrent(context)) return;
       if (!res.ok) {
         setError('Could not load backup emails.');
@@ -108,6 +111,14 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       const data = (await res.json()) as { backup_emails?: BackupEmailItem[] };
       if (!apiRequestContextIsCurrent(context)) return;
       setItems(Array.isArray(data.backup_emails) ? data.backup_emails : []);
+      if (statusRes?.ok) {
+        const statusData = (await statusRes.json().catch(() => ({}))) as {
+          email_target_id?: string | null;
+        };
+        if (apiRequestContextIsCurrent(context)) {
+          setSelectedTargetId(statusData.email_target_id ?? '');
+        }
+      }
     } catch {
       if (apiRequestContextIsCurrent(context)) {
         setError('Could not load backup emails.');
@@ -239,7 +250,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   const submitPrimaryBegin: StepUpSubmit = async (mfa, context) => {
     setError('');
     const result = await submitMfaStepUp(
-      '/api/v1/auth/email/change/begin',
+      '/api/v1/users/me/email/begin',
       'POST',
       { new_email: newPrimaryEmail.trim() },
       { password: primaryPassword, mfaCode: mfa },
@@ -269,7 +280,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
     const context = captureApiRequestContext();
     setError('');
     try {
-      const res = await apiFetch('/api/v1/auth/email/change/confirm', {
+      const res = await apiFetch('/api/v1/users/me/email/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ change_id: primaryChangeId, code: primaryCode.trim() }),
