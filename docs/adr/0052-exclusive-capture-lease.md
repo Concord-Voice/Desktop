@@ -129,7 +129,8 @@ user to move capture there. There is no simultaneous publication and no cloned c
   owner routes nothing.
 - **Modal mutex.** `modalMutex.ts` allows one main-owned modal at a time. The capture ceremony
   and both self-hosted approval call paths share it, and the loser answers `busy` (R13). The
-  security-key window (`ipc/webauthn.ts`) takes the same slot and answers `InvalidStateError`.
+  security-key window (`ipc/webauthn.ts`) and the billing sheet (`ipc/billing.ts`) take the same
+  slot; they answer `InvalidStateError` and `busy`.
 - **Ceremony budget.** `captureCeremonyBudget.ts`: a token bucket of 3, refilled 1 per 20 s,
   answering `busy` with explanatory copy (F8). It is separate from `selfHostedCeremonyBudget.ts`.
 - **Renderer.** `services/voice/captureLeaseClient.ts` wraps `globalThis.electron?.capture`.

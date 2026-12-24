@@ -10,7 +10,7 @@ vi.mock('@/main/webauthnCeremony', async (importActual) => ({
 
 import { ipcMain } from 'electron';
 import { advanceGeneration, setForeground } from '@/main/connectionRegistry';
-import { registerWebAuthnIpc } from '@/main/ipc/webauthn';
+import { _resetWebAuthnBudgetForTesting, registerWebAuthnIpc } from '@/main/ipc/webauthn';
 import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { cancelCeremony, runCeremony } from '@/main/webauthnCeremony';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
@@ -47,6 +47,7 @@ function openCeremony(): () => Promise<unknown> {
 beforeEach(() => {
   vi.clearAllMocks();
   _resetModalMutexForTesting();
+  _resetWebAuthnBudgetForTesting();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   run.mockResolvedValue({ status: 'ok', credential: {} as never });
   register();
@@ -121,8 +122,8 @@ describe('webauthn:ceremony', () => {
     });
   });
 
-  it.each(['self-hosted-approval', 'capture'] as const)(
-    'never opens over the %s dialog, whose buttons it could pass a click to',
+  it.each(['self-hosted-approval', 'capture', 'billing'] as const)(
+    'never opens over the %s modal, whose buttons it could pass a click to',
     async (kind) => {
       const release = tryAcquireModal(kind);
       await expect(ceremony(fx.event(), get('concordvoice.chat'))).resolves.toMatchObject({
@@ -141,6 +142,18 @@ describe('webauthn:ceremony', () => {
     expect(tryAcquireModal('self-hosted-approval')).toBeNull();
     await end();
     expect(modalInFlight()).toBeNull();
+  });
+
+  it('stops a renderer that keeps reopening it, for a minute', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    const open = () => ceremony(fx.event(), get('concordvoice.chat'));
+    for (let i = 0; i < 8; i++) await expect(open()).resolves.toMatchObject({ status: 'ok' });
+    await expect(open()).resolves.toMatchObject({ name: 'InvalidStateError' });
+    expect(run).toHaveBeenCalledTimes(8);
+    expect(modalInFlight()).toBeNull();
+    now.mockReturnValue(61_000);
+    await expect(open()).resolves.toMatchObject({ status: 'ok' });
+    now.mockRestore();
   });
 
   it('refuses a relying party in another case, which Chromium would look up online', async () => {

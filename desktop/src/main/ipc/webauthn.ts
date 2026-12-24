@@ -25,7 +25,26 @@ import {
 import { CHANNEL_CLASSES } from './channelClassification';
 import { registerIpc } from './registry';
 
+// Bounds a renderer that reopens the shell-blocking window in a loop. A sign-in on a Mac
+// can take two windows per try (`getAssertion`'s Touch ID retry).
+const WINDOWS_PER_PERIOD = 8;
+const PERIOD_MS = 60_000;
+let openedAt: number[] = [];
+
 let owner: ConnectionId | null = null;
+
+/** Counts one window against the budget, or returns false without counting it. */
+function spendWindow(): boolean {
+  const now = performance.now();
+  openedAt = openedAt.filter((t) => now - t < PERIOD_MS);
+  if (openedAt.length >= WINDOWS_PER_PERIOD) return false;
+  openedAt.push(now);
+  return true;
+}
+
+export function _resetWebAuthnBudgetForTesting(): void {
+  openedAt = [];
+}
 
 function cancelFor(connectionId: ConnectionId): void {
   if (owner === connectionId) cancelCeremony();
@@ -63,8 +82,14 @@ export function registerWebAuthnIpc(getMainWindow: () => BaseWindow | null): voi
       if (!releaseModal) {
         return ceremonyError('InvalidStateError', 'Another prompt is already open.');
       }
-      owner = sender.ref.connectionId;
       try {
+        if (!spendWindow()) {
+          return ceremonyError(
+            'InvalidStateError',
+            'Too many security key requests. Wait a minute, then try again.'
+          );
+        }
+        owner = sender.ref.connectionId;
         return await runCeremony(getMainWindow(), sender.service.session, target, request);
       } finally {
         owner = null;

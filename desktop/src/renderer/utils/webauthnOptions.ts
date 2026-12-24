@@ -58,8 +58,8 @@ export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
   } catch {
     return false;
   }
-  const id = rpId.toLowerCase();
-  return id === host || OFFICIAL_RP_IDS.get(host) === id;
+  // Exact, as in main (ipc/webauthn.ts): Chromium treats another spelling as another party.
+  return rpId === host || OFFICIAL_RP_IDS.get(host) === rpId;
 }
 
 /** `apiBase` is the server the assertion will be sent to. */

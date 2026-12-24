@@ -1432,9 +1432,9 @@ never through a bare `navigator.credentials` call, which works in dev and fails 
   refused. Options that name another relying party are refused, so a server cannot relay an
   assertion, for registration too. This repeats the renderer's `rpIdBelongsTo`; change both. The
   match is exact: Chromium asks a host for its related origins when the case differs.
-- **It shares the one-modal slot with main's consent dialogs** (`modalMutex.ts`, ADR 0052 R13).
-  Its owner can close it at will, so over a trust dialog it would pass the user's click through
-  to the button below.
+- **It shares the one-modal slot with main's consent dialogs and the billing sheet**
+  (`modalMutex.ts`, ADR 0052 R13). Its owner can close it at will, so over one of them it would
+  pass the user's click through to the button below. A window opens at most 8 times a minute.
 - **The page contacts no server.** It is a constant loaded with `baseURLForDataURL`, which gives it
   the https origin with no request. Its CSP allows only its inline style, and the
   navigation gate fails closed on it because it is bound to no connection. Never register an
