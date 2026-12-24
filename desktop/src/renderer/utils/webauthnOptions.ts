@@ -50,6 +50,16 @@ const WebAuthnServerOptionsSchema = z.union([
 // no security key until a server can prove such a mapping.
 const OFFICIAL_RP_IDS = new Map([['api.concordvoice.chat', 'concordvoice.chat']]);
 
+/** Whether `apiBase` is the official service. */
+export function isOfficialService(apiBase: string): boolean {
+  try {
+    const { protocol, host } = new URL(apiBase);
+    return protocol === 'https:' && OFFICIAL_RP_IDS.has(host);
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `rpId` is the relying party of `apiBase`: its host, or the official mapping. */
 export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
   let host: string;
