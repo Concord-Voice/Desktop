@@ -1409,6 +1409,42 @@ which leaves the refresh challenge without a security key. Capability, not deman
   server's reason and asks the user to cancel and try again, instead of leaving `WebAuthnPrompt`
   waiting on a ceremony that can no longer pass. A new challenge offers the prompt again.
 
+### Security-key window
+
+It does not raise `SPA_MIN_CONTRACT`: the renderer feature-detects
+`globalThis.electron?.webauthn`, and a shell without it keeps Chromium's refusal on the bundled
+renderer. Capability, not demand.
+
+Chromium runs WebAuthn only on https and localhost documents, so `app://concord` and
+`spa-cache://concord` can never start a ceremony. On those origins
+`renderer/utils/webauthnCeremony.ts` sends it to main, and every other page stays native. Start
+every ceremony through that module (`createCredential`, or `getAssertion` for an assertion),
+never through a bare `navigator.credentials` call, which works in dev and fails in a release.
+
+| Channel | Shape | Admission |
+|---|---|---|
+| `webauthn:ceremony` | `WebAuthnCeremonyRequest` → `WebAuthnCeremonyResult` (`src/shared/webauthnCeremony.ts`) | `app-global-mutate`; one ceremony at a time |
+| `webauthn:cancel` | → nothing | `connection-bound`; only the owner's window closes |
+
+- **Main picks the relying party.** `ceremonyTargetFor` (`src/main/webauthnCeremony.ts`) derives
+  it from the sender's own service: the official API maps to `https://spa.concordvoice.chat` with
+  `concordvoice.chat`, any other https server is its own origin and host, and an http server is
+  refused. Options that name another relying party are refused, so a server cannot relay an
+  assertion, for registration too. This repeats the renderer's `rpIdBelongsTo`; change both.
+- **The page contacts no server.** It is a constant loaded with `baseURLForDataURL`, which gives it
+  the https origin with no request. Its CSP allows only its inline style, and the
+  navigation gate fails closed on it because it is bound to no connection. Never register an
+  `https` protocol handler for this: it would intercept the whole session's traffic.
+- **It runs on the service's own session, never a private partition.** Electron keys Touch ID
+  credentials to the session that made them, so another partition would lose every enrolled one.
+- **It closes with its owner:** on a reload, a lost renderer, a disposed connection or a change of
+  the connection on screen. A credential generation change does not close it, because sign-in
+  itself causes one.
+- **`elapsedMs` times the authenticator, not the window,** because `getAssertion`'s Touch ID retry
+  depends on it. It is `null` when a person or the app ended the ceremony, which is never retried.
+- Measured with a virtual authenticator on Linux. Windows Hello, Touch ID and a hardware key in
+  this window are NOT MEASURED.
+
 ### Touch ID must not shadow security keys
 
 A signed macOS build enables Electron's Touch ID authenticator, which fails any assertion it holds no

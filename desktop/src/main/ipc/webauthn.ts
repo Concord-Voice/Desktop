@@ -1,0 +1,89 @@
+/**
+ * `webauthn:ceremony` and `webauthn:cancel` (IPC contract v43).
+ *
+ * Only the foreground primary may open the security-key window: it is a modal child
+ * of the shared shell, so a hidden connection must not raise it over another one. The
+ * relying party comes from the sender's own service; the renderer cannot choose it.
+ * No `await` may come between admission and `runCeremony`, which builds the window
+ * synchronously. The window closes when its connection leaves the foreground, reloads
+ * or goes away.
+ */
+import type { BaseWindow } from 'electron';
+
+import type { ConnectionId } from '../../shared/connectionIdentity';
+import type { WebAuthnCeremonyResult } from '../../shared/webauthnCeremony';
+import { onForegroundChanged, onGenerationAdvanced } from '../connectionRegistry';
+import {
+  cancelCeremony,
+  ceremonyError,
+  ceremonyTargetFor,
+  parseCeremonyRequest,
+  runCeremony,
+} from '../webauthnCeremony';
+
+import { CHANNEL_CLASSES } from './channelClassification';
+import { registerIpc } from './registry';
+
+let owner: ConnectionId | null = null;
+
+function cancelFor(connectionId: ConnectionId): void {
+  if (owner === connectionId) cancelCeremony();
+}
+
+export function registerWebAuthnIpc(getMainWindow: () => BaseWindow | null): void {
+  registerIpc(
+    'webauthn:ceremony',
+    CHANNEL_CLASSES['webauthn:ceremony'],
+    async (sender, _event, input: unknown): Promise<WebAuthnCeremonyResult> => {
+      const request = parseCeremonyRequest(input);
+      if (!request) {
+        // Fixed text: the payload carries the challenge.
+        console.warn('webauthn:ceremony rejected malformed options');
+        return ceremonyError('TypeError', 'Server returned invalid WebAuthn options.');
+      }
+      const target = ceremonyTargetFor(sender.service.origin);
+      if (!target) {
+        return ceremonyError(
+          'NotSupportedError',
+          'Security keys need a server with an https address.'
+        );
+      }
+      const rpId = request.kind === 'create' ? request.options.rp.id : request.options.rpId;
+      if (rpId.toLowerCase() !== target.rpId) {
+        console.warn('webauthn:ceremony refused a relying party of another server');
+        return ceremonyError(
+          'SecurityError',
+          "This server's security key settings do not match its address."
+        );
+      }
+      if (owner !== null) {
+        return ceremonyError('InvalidStateError', 'A security key window is already open.');
+      }
+      owner = sender.ref.connectionId;
+      try {
+        return await runCeremony(getMainWindow(), sender.service.session, target, request);
+      } finally {
+        owner = null;
+      }
+    },
+    {
+      refusal: () =>
+        Promise.resolve(ceremonyError('NotAllowedError', 'This window cannot use a security key.')),
+    }
+  );
+
+  registerIpc(
+    'webauthn:cancel',
+    CHANNEL_CLASSES['webauthn:cancel'],
+    (sender): void => cancelFor(sender.ref.connectionId),
+    { refusal: () => undefined }
+  );
+
+  onGenerationAdvanced((id, _from, _to, reason) => {
+    // A credential change alone is not the end of the document that asked.
+    if (reason === 'document' || reason === 'renderer-gone' || reason === 'disposed') cancelFor(id);
+  });
+  onForegroundChanged((_prev, next) => {
+    if (owner !== null && next?.connectionId !== owner) cancelCeremony();
+  });
+}

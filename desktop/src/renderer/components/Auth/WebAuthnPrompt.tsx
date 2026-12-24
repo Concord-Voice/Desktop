@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createCredential } from '../../utils/webauthnCeremony';
 import { getAssertion } from '../../utils/webauthnOptions';
 
 /** Extract an error message from a WebAuthn ceremony failure. */
@@ -59,10 +60,7 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
         let credential: Credential | null = null;
 
         if (creationOptions) {
-          credential = await navigator.credentials.create({
-            publicKey: creationOptions,
-            signal: abortController.signal,
-          });
+          credential = await createCredential(creationOptions, abortController.signal);
         } else if (requestOptions) {
           credential = await getAssertion(requestOptions, abortController.signal);
         }

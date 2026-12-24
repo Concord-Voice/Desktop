@@ -23,6 +23,7 @@ import type {
 } from '../shared/sso';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
 import type { GpuInfoResult } from '../shared/gpuInfo';
+import type { WebAuthnCeremonyRequest, WebAuthnCeremonyResult } from '../shared/webauthnCeremony';
 import {
   LINK_PREVIEW_CLEAR_CACHE,
   LINK_PREVIEW_FETCH,
@@ -701,6 +702,15 @@ contextBridge.exposeInMainWorld('electron', {
       reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
     }>,
 
+  // Run one WebAuthn ceremony in main's security-key window (IPC contract 43): this
+  // document's own `app://` origin cannot. Main picks the relying party. A shell below
+  // 43 lacks this.
+  webauthn: {
+    ceremony: (req: WebAuthnCeremonyRequest) =>
+      ipcRenderer.invoke('webauthn:ceremony', req) as Promise<WebAuthnCeremonyResult>,
+    cancel: () => ipcRenderer.invoke('webauthn:cancel') as Promise<void>,
+  },
+
   // Open Stripe Checkout or the Customer Portal in a modal launcher window
   // (#1305, IPC contract 32). Main re-checks the sender frame and requires the
   // URL's host to be exactly the Stripe custom domain; it resolves when the
@@ -1216,6 +1226,12 @@ export interface ElectronAPI {
     canceled?: boolean;
     reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
   }>;
+
+  // Security-key window. Optional: absent on shells below IPC contract 43.
+  webauthn?: {
+    ceremony: (req: WebAuthnCeremonyRequest) => Promise<WebAuthnCeremonyResult>;
+    cancel: () => Promise<void>;
+  };
 
   // Open Stripe Checkout or the Customer Portal in the billing launcher (#1305).
   // Optional: absent on shells below IPC contract 32, so callers must

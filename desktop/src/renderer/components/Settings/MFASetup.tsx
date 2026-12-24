@@ -9,6 +9,7 @@ import {
 } from '../../services/system/requestContext';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { base64urlToBuffer, bufferToBase64url } from '../../utils/crypto/base64url';
+import { canRunWebAuthn, createCredential } from '../../utils/webauthnCeremony';
 import TOTPInput from '../Auth/TOTPInput';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
@@ -251,15 +252,12 @@ function classifyWebAuthnError(err: unknown): string {
 type PlatformAuthenticatorAvailability = 'available' | 'unsupported-origin' | 'unavailable';
 
 /**
- * Custom bundled and cached SPA origins cannot start any WebAuthn ceremony.
- * A supported origin still asks the browser whether a device authenticator exists.
+ * A page that can start no WebAuthn ceremony (a plain-http page, or a bundled one in a
+ * shell without the security-key window) cannot enroll. Any other page still asks the
+ * browser whether a device authenticator exists.
  */
 async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticatorAvailability> {
-  const { protocol, hostname } = globalThis.location;
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
-  const supportsWebAuthn =
-    globalThis.isSecureContext && (protocol === 'https:' || (protocol === 'http:' && isLoopback));
-  if (!supportsWebAuthn) return 'unsupported-origin';
+  if (!canRunWebAuthn()) return 'unsupported-origin';
   if (typeof PublicKeyCredential === 'undefined') return 'unavailable';
 
   const isAvailable = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
@@ -320,7 +318,7 @@ const REGISTRATION_TIMEOUT_MS = 60000;
  * Aborting `signal` closes the browser's prompt and ends the wait at once. The
  * timeout is cleared however the wait ends, so no timer outlives it.
  */
-async function createCredential(
+async function registerCredential(
   options: CreationOptions,
   signal: AbortSignal,
   timeoutMessage: string
@@ -341,7 +339,7 @@ async function createCredential(
   });
   try {
     const credential = (await Promise.race([
-      navigator.credentials.create({ publicKey: options, signal: ceremony.signal }),
+      createCredential(options, ceremony.signal),
       givenUp,
     ])) as PublicKeyCredential | null;
     if (!credential) throw new Error('No credential returned');
@@ -722,7 +720,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
         credentialType === 'platform'
           ? 'Registration timed out. Follow your device prompt and try again.'
           : 'Registration timed out. Touch your security key or follow your browser prompt and try again.';
-      const credential = await createCredential(options, ceremony.signal, timeoutMessage);
+      const credential = await registerCredential(options, ceremony.signal, timeoutMessage);
       if (ceremonyRef.current !== ceremony) return;
       await sendRegistrationFinish(credential, keyName, context);
       if (!apiRequestContextIsCurrent(context)) return;

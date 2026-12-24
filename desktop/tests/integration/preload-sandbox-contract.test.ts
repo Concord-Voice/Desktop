@@ -85,6 +85,12 @@ describe('preload sandbox contract (integration)', () => {
     expect(content).not.toMatch(/exposeInMainWorld\([^,]+,\s*ipcRenderer\s*\)/);
   });
 
+  it('exposes the security-key window channels', () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]webauthn:ceremony['"]/);
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]webauthn:cancel['"]/);
+  });
+
   it('exposes the billing launcher channel (#1305)', () => {
     const content = readFileSync(preloadPath, 'utf-8');
     expect(content).toContain('billing:open');
