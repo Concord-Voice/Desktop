@@ -450,7 +450,15 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
             style={{ width: stickyIconSize, height: stickyIconSize }}
           >
             {resolveMediaUrl(activeServer.icon_url) ? (
-              <AuthenticatedMediaImage source={activeServer.icon_url} alt={activeServer.name} />
+              <AuthenticatedMediaImage
+                source={activeServer.icon_url}
+                alt={activeServer.name}
+                fallback={
+                  <span className="server-bar-icon-initial">
+                    {activeServer.name.charAt(0).toUpperCase()}
+                  </span>
+                }
+              />
             ) : (
               <span className="server-bar-icon-initial">
                 {activeServer.name.charAt(0).toUpperCase()}
@@ -597,6 +605,11 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
                         source={server.icon_url}
                         alt={server.name}
                         draggable={false}
+                        fallback={
+                          <span className="server-bar-icon-initial">
+                            {server.name.charAt(0).toUpperCase()}
+                          </span>
+                        }
                       />
                     ) : (
                       <span className="server-bar-icon-initial">

@@ -10,6 +10,7 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import type { CallEventPayload } from '../../types/chat';
 import type { ServerTag } from '../../types/server';
 import {
@@ -992,6 +993,7 @@ export const useDMStore = wrapStore(
 
           discardConversationView: (id: string) => {
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
+            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             discardConversationViewState(id);
             set((state) => ({
               conversations: state.conversations.filter((c) => c.id !== id),
@@ -1003,6 +1005,7 @@ export const useDMStore = wrapStore(
 
           removeConversation: (id: string) => {
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
+            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             // Fence pending decrypts first, then purge every plaintext-bearing
             // in-memory representation for this conversation.
             purgeConversationAccessState(id);

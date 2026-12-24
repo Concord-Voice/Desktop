@@ -10,6 +10,7 @@ import {
 import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -262,6 +263,8 @@ const serverStore = create<ServerState>()(
 
         removeServer: (serverId: string) => {
           for (const journal of serverFetchJournals) journal.removedIds.add(serverId);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${serverId}`);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${serverId}`);
           const { activeServerId } = get();
           useChannelStore.getState().removeServerChannels(serverId);
           useVoiceStore.getState().pruneServerVoiceState(serverId);

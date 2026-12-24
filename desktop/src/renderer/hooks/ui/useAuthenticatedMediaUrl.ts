@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
@@ -8,8 +8,11 @@ import {
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
+  type ApiRequestContext,
 } from '../../services/system/requestContext';
 import { useAuthStore } from '../../stores/auth/authStore';
+import { useUserStore } from '../../stores/auth/userStore';
+import { useDMStore } from '../../stores/chat/dmStore';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AttachmentTooLargeError } from '../../utils/runtime/boundedResponseBody';
 import { IDENTITY_MEDIA_TIMEOUT_MS, readIdentityMedia } from '../../utils/ui/identityMedia';
@@ -18,26 +21,68 @@ const protectedMediaPath =
   /^\/api\/v1\/media\/(?:avatars|banners|server-icons|server-banners|dm-icons)\/[0-9a-fA-F-]{36}$/;
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-interface MediaRequest {
-  controller: AbortController;
-  exhausted: boolean;
-  refs: number;
-  retryTimer: ReturnType<typeof setTimeout> | null;
+export const MAX_CACHED_ENTRIES = 256;
+export const MAX_CACHED_BYTES = 64 * 1024 * 1024; // 64 MiB
+export const MAX_CACHEABLE_ENTRY_BYTES = 8 * 1024 * 1024; // 8 MiB
+
+const SERVER_MEDIA_TTL_MS = 15 * 60 * 1000;
+const PROFILE_MEDIA_TTL_MS = 5 * 60 * 1000;
+const DM_ICON_TTL_MS = 2 * 60 * 1000;
+
+interface MediaCacheEntry {
+  key: string;
+  path: string;
+  authGeneration: number;
+  serverEpoch: number;
+  userScope: string;
+  sourceTag?: string;
   url: string | null;
+  byteSize: number;
+  etag?: string;
+  fetchedAt: number;
+  lastAccessedAt: number;
+  stale: boolean;
+  refs: number;
+  inFlight: AbortController | null;
+  exhausted: boolean;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  allowRetry: boolean;
 }
 
-const mediaRequests = new Map<string, MediaRequest>();
-const mediaRevisions = new Map<string, number>();
-// Notified when a revision changes or a shared request's blob URL lands; mounted hooks
-// re-read both through useSyncExternalStore.
+const cacheEntries = new Map<string, MediaCacheEntry>();
+// Notified when a cached Blob URL is created, swapped, or evicted; mounted
+// hooks re-read through useSyncExternalStore.
 const mediaListeners = new Set<() => void>();
 const retryAttempts = new Map<string, number>();
+let totalCachedBytes = 0;
 
 const subscribeMedia = (listener: () => void) => {
   mediaListeners.add(listener);
   return () => mediaListeners.delete(listener);
 };
 const notifyMedia = () => mediaListeners.forEach((listener) => listener());
+
+function ttlForPath(path: string): number {
+  if (
+    path.startsWith('/api/v1/media/server-icons/') ||
+    path.startsWith('/api/v1/media/server-banners/')
+  ) {
+    return SERVER_MEDIA_TTL_MS;
+  }
+  if (path.startsWith('/api/v1/media/dm-icons/')) {
+    return DM_ICON_TTL_MS;
+  }
+  return PROFILE_MEDIA_TTL_MS;
+}
+
+function buildEntryKey(
+  authGeneration: number,
+  serverEpoch: number,
+  userScope: string,
+  path: string
+): string {
+  return `${authGeneration}:${serverEpoch}:${userScope}:${path}`;
+}
 
 function authenticatedPath(source: string | null | undefined): string | undefined {
   if (!source) return undefined;
@@ -59,12 +104,418 @@ function authenticatedPath(source: string | null | undefined): string | undefine
   return undefined;
 }
 
+function normalizeEvictionPath(sourceOrPath: string): string | undefined {
+  const strict = authenticatedPath(sourceOrPath);
+  if (strict) return strict;
+  if (sourceOrPath.startsWith('/api/v1/media/')) return sourceOrPath;
+  if (!/^https?:\/\//i.test(sourceOrPath)) return undefined;
+  try {
+    const url = new URL(sourceOrPath);
+    if (url.origin === getApiBase() && url.pathname.startsWith('/api/v1/media/')) {
+      return url.pathname;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 const readServerEpoch = () => captureRuntimeServerSelection().epoch;
 
+function abortEntryFetch(entry: MediaCacheEntry): void {
+  if (entry.inFlight) {
+    entry.inFlight.abort();
+    entry.inFlight = null;
+  }
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+}
+
+function revokeEntryUrl(entry: MediaCacheEntry): void {
+  if (entry.url !== null) {
+    const oldUrl = entry.url;
+    entry.url = null;
+    totalCachedBytes = Math.max(0, totalCachedBytes - entry.byteSize);
+    entry.byteSize = 0;
+    URL.revokeObjectURL(oldUrl);
+  }
+}
+
+function deleteEntry(entry: MediaCacheEntry): void {
+  abortEntryFetch(entry);
+  revokeEntryUrl(entry);
+  retryAttempts.delete(entry.key);
+  cacheEntries.delete(entry.key);
+}
+
+function enforceCacheBudget(): void {
+  if (cacheEntries.size <= MAX_CACHED_ENTRIES && totalCachedBytes <= MAX_CACHED_BYTES) return;
+  const evictable = Array.from(cacheEntries.values())
+    .filter((entry) => entry.refs === 0)
+    .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+
+  for (const candidate of evictable) {
+    if (cacheEntries.size <= MAX_CACHED_ENTRIES && totalCachedBytes <= MAX_CACHED_BYTES) break;
+    deleteEntry(candidate);
+  }
+}
+
+function isEntryContextCurrent(entry: MediaCacheEntry, context: ApiRequestContext): boolean {
+  if (!apiRequestContextIsCurrent(context)) return false;
+  if (entry.userScope !== '' && (useUserStore.getState().user?.id ?? '') !== entry.userScope) {
+    return false;
+  }
+  return true;
+}
+
+function isEntryFresh(entry: MediaCacheEntry, now = Date.now()): boolean {
+  if (!entry.url || entry.stale) return false;
+  return now - entry.fetchedAt < ttlForPath(entry.path);
+}
+
+// Keep cross-account, cross-server, and cross-user isolation synchronous at the
+// store boundary so no Blob URL can survive logout, account switch, or server change.
+let subscriptionsInitialized = false;
+function ensureBoundarySubscriptions(): void {
+  if (subscriptionsInitialized) return;
+  subscriptionsInitialized = true;
+
+  useAuthStore.subscribe((state) => {
+    if (!state.accessToken) {
+      if (cacheEntries.size > 0 || retryAttempts.size > 0) {
+        clearAuthenticatedMediaCache();
+      }
+      return;
+    }
+    let changed = false;
+    for (const entry of cacheEntries.values()) {
+      if (entry.authGeneration !== state.authGeneration) {
+        deleteEntry(entry);
+        changed = true;
+      }
+    }
+    if (changed) notifyMedia();
+  });
+
+  onRuntimeServerSelectionChange(() => {
+    const currentEpoch = captureRuntimeServerSelection().epoch;
+    let changed = false;
+    for (const entry of cacheEntries.values()) {
+      if (entry.serverEpoch !== currentEpoch) {
+        deleteEntry(entry);
+        changed = true;
+      }
+    }
+    if (changed) notifyMedia();
+  });
+
+  useUserStore.subscribe((state) => {
+    const uid = state.user?.id ?? '';
+    let changed = false;
+    for (const entry of cacheEntries.values()) {
+      if (entry.userScope !== '' && entry.userScope !== uid) {
+        deleteEntry(entry);
+        changed = true;
+      }
+    }
+    if (changed) notifyMedia();
+  });
+}
+
+ensureBoundarySubscriptions();
+
+function scheduleEntryRetry(entry: MediaCacheEntry, context: ApiRequestContext): void {
+  if (!entry.allowRetry || !isEntryContextCurrent(entry, context)) return;
+  const attempts = retryAttempts.get(entry.key) ?? 0;
+  if (attempts >= 2) {
+    retryAttempts.delete(entry.key);
+    entry.exhausted = true;
+    return;
+  }
+  retryAttempts.set(entry.key, attempts + 1);
+  entry.retryTimer = setTimeout(
+    () => {
+      entry.retryTimer = null;
+      if (entry.refs > 0 && cacheEntries.get(entry.key) === entry && isEntryContextCurrent(entry, context)) {
+        entry.stale = true;
+        startEntryFetch(entry, context);
+      }
+    },
+    250 * (attempts + 1)
+  );
+}
+
+function commitFetchedBlob(
+  entry: MediaCacheEntry,
+  blob: Blob,
+  etag: string | undefined,
+  context: ApiRequestContext,
+  controller: AbortController
+): void {
+  if (
+    controller.signal.aborted ||
+    !isEntryContextCurrent(entry, context) ||
+    cacheEntries.get(entry.key) !== entry ||
+    blob.size === 0 ||
+    !imageTypes.has(blob.type.toLowerCase())
+  ) {
+    return;
+  }
+  const newUrl = URL.createObjectURL(blob);
+  if (
+    controller.signal.aborted ||
+    !isEntryContextCurrent(entry, context) ||
+    cacheEntries.get(entry.key) !== entry
+  ) {
+    URL.revokeObjectURL(newUrl);
+    return;
+  }
+  const previousUrl = entry.url;
+  const previousBytes = entry.byteSize;
+  const now = Date.now();
+  entry.url = newUrl;
+  entry.byteSize = blob.size;
+  entry.etag = etag;
+  entry.fetchedAt = now;
+  entry.lastAccessedAt = now;
+  entry.stale = false;
+  entry.exhausted = false;
+  totalCachedBytes = Math.max(0, totalCachedBytes - previousBytes) + blob.size;
+  retryAttempts.delete(entry.key);
+  notifyMedia();
+  if (previousUrl !== null) {
+    URL.revokeObjectURL(previousUrl);
+  }
+  enforceCacheBudget();
+}
+
+function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
+  if (entry.inFlight) return;
+  const controller = new AbortController();
+  entry.inFlight = controller;
+
+  const init: RequestInit = {
+    signal: controller.signal,
+    cache: 'no-store',
+  };
+  if (entry.url !== null && entry.etag) {
+    init.headers = { 'If-None-Match': entry.etag };
+  }
+
+  const fetchOptions = entry.userScope ? { context } : { context, authoritative: false };
+
+  void (async () => {
+    const timeout = setTimeout(() => {
+      if (entry.inFlight === controller) {
+        entry.inFlight = null;
+        if (entry.allowRetry) scheduleEntryRetry(entry, context);
+      }
+      controller.abort();
+    }, IDENTITY_MEDIA_TIMEOUT_MS);
+
+    try {
+      const response = await apiFetch(entry.path, init, fetchOptions);
+
+      if (response.status === 304) {
+        void response.body?.cancel().catch(() => undefined);
+        if (
+          !controller.signal.aborted &&
+          isEntryContextCurrent(entry, context) &&
+          cacheEntries.get(entry.key) === entry &&
+          entry.url !== null
+        ) {
+          const now = Date.now();
+          entry.fetchedAt = now;
+          entry.lastAccessedAt = now;
+          entry.stale = false;
+          entry.exhausted = false;
+          retryAttempts.delete(entry.key);
+          notifyMedia();
+        }
+        return;
+      }
+
+      if (response.status === 404 || response.status === 403) {
+        void response.body?.cancel().catch(() => undefined);
+        if (cacheEntries.get(entry.key) === entry) {
+          controller.abort();
+          deleteEntry(entry);
+          notifyMedia();
+        }
+        return;
+      }
+
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        if (
+          (response.status === 429 || response.status >= 500) &&
+          entry.allowRetry &&
+          !controller.signal.aborted &&
+          isEntryContextCurrent(entry, context) &&
+          cacheEntries.get(entry.key) === entry
+        ) {
+          scheduleEntryRetry(entry, context);
+        } else if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
+          controller.abort();
+          deleteEntry(entry);
+        }
+        return;
+      }
+
+      if (controller.signal.aborted || !isEntryContextCurrent(entry, context)) {
+        controller.abort();
+        return;
+      }
+
+      const contentType = response.headers
+        .get('Content-Type')
+        ?.split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!contentType || !imageTypes.has(contentType)) {
+        void response.body?.cancel().catch(() => undefined);
+        if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
+          controller.abort();
+          deleteEntry(entry);
+        }
+        return;
+      }
+
+      const blob = await readIdentityMedia(response, contentType);
+      const etag = response.headers.get('ETag') ?? undefined;
+      if (
+        !controller.signal.aborted &&
+        isEntryContextCurrent(entry, context) &&
+        cacheEntries.get(entry.key) === entry &&
+        (blob.size === 0 || !imageTypes.has(blob.type.toLowerCase())) &&
+        !entry.allowRetry
+      ) {
+        controller.abort();
+        deleteEntry(entry);
+        return;
+      }
+      commitFetchedBlob(entry, blob, etag, context, controller);
+    } catch (error) {
+      if (controller.signal.aborted || cacheEntries.get(entry.key) !== entry) return;
+      if (error instanceof AttachmentTooLargeError) {
+        entry.exhausted = true;
+        controller.abort();
+      } else if (entry.allowRetry) {
+        scheduleEntryRetry(entry, context);
+      } else {
+        controller.abort();
+        deleteEntry(entry);
+      }
+    } finally {
+      if (entry.inFlight === controller) entry.inFlight = null;
+      clearTimeout(timeout);
+    }
+  })();
+}
+
+function getOrCreateEntry(
+  key: string,
+  path: string,
+  authGeneration: number,
+  serverEpoch: number,
+  userScope: string,
+  allowRetry: boolean,
+  sourceTag?: string
+): MediaCacheEntry {
+  let entry = cacheEntries.get(key);
+  if (!entry) {
+    entry = {
+      key,
+      path,
+      authGeneration,
+      serverEpoch,
+      userScope,
+      sourceTag,
+      url: null,
+      byteSize: 0,
+      fetchedAt: 0,
+      lastAccessedAt: Date.now(),
+      stale: false,
+      refs: 0,
+      inFlight: null,
+      exhausted: false,
+      retryTimer: null,
+      allowRetry,
+    };
+    cacheEntries.set(key, entry);
+  }
+  return entry;
+}
+
+function releaseEntryRef(entry: MediaCacheEntry): void {
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs > 0) return;
+
+  if (entry.url === null || entry.byteSize > MAX_CACHEABLE_ENTRY_BYTES) {
+    deleteEntry(entry);
+    return;
+  }
+
+  // Keep the Blob URL warm in memory, but cancel any background SWR or retry
+  // that was still in flight when the last subscriber unmounted.
+  if (entry.inFlight) {
+    entry.inFlight.abort();
+    entry.inFlight = null;
+    entry.stale = true;
+  }
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+  retryAttempts.delete(entry.key);
+  enforceCacheBudget();
+}
+
 export function invalidateAuthenticatedMediaUrl(source: string): void {
-  const path = authenticatedPath(source);
+  const path = normalizeEvictionPath(source);
   if (!path) return;
-  mediaRevisions.set(path, (mediaRevisions.get(path) ?? 0) + 1);
+  const context = captureApiRequestContext();
+  for (const entry of cacheEntries.values()) {
+    if (entry.path !== path) continue;
+    entry.stale = true;
+    if (entry.refs > 0 && isEntryContextCurrent(entry, context)) {
+      startEntryFetch(entry, context);
+    }
+  }
+  notifyMedia();
+}
+
+export function evictAuthenticatedMediaUrl(sourceOrPath: string): void {
+  const path = normalizeEvictionPath(sourceOrPath);
+  if (!path) return;
+  let changed = false;
+  for (const entry of cacheEntries.values()) {
+    if (entry.path === path) {
+      deleteEntry(entry);
+      changed = true;
+    }
+  }
+  if (changed) notifyMedia();
+}
+
+export function markAllAuthenticatedMediaStale(): void {
+  const context = captureApiRequestContext();
+  for (const entry of cacheEntries.values()) {
+    entry.stale = true;
+    if (entry.refs > 0 && isEntryContextCurrent(entry, context)) {
+      startEntryFetch(entry, context);
+    }
+  }
+}
+
+export function clearAuthenticatedMediaCache(): void {
+  for (const entry of Array.from(cacheEntries.values())) {
+    deleteEntry(entry);
+  }
+  retryAttempts.clear();
+  totalCachedBytes = 0;
   notifyMedia();
 }
 
@@ -74,115 +525,30 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
   const hasSession = useAuthStore((state) => Boolean(state.accessToken));
   const serverEpoch = useSyncExternalStore(onRuntimeServerSelectionChange, readServerEpoch);
   const path = authenticatedPath(source);
-  const revision = useSyncExternalStore(subscribeMedia, () => mediaRevisions.get(path ?? '') ?? 0);
-  const key = path ? `${authGeneration}:${serverEpoch}:${revision}:${path}` : undefined;
-  // The blob URL of the request for exactly this key (account generation, server epoch,
-  // revision, path), so a URL can never cross accounts, servers or revisions.
+  const key = path ? buildEntryKey(authGeneration, serverEpoch, '', path) : undefined;
   const loadedUrl = useSyncExternalStore(subscribeMedia, () =>
-    key ? (mediaRequests.get(key)?.url ?? undefined) : undefined
+    key ? (cacheEntries.get(key)?.url ?? undefined) : undefined
   );
 
   useEffect(() => {
     if (!path || !key || !hasSession) return;
-    const retryKey = `${authGeneration}:${serverEpoch}:${path}`;
-    let request = mediaRequests.get(key);
-    if (!request) {
-      request = {
-        controller: new AbortController(),
-        exhausted: false,
-        refs: 0,
-        retryTimer: null,
-        url: null,
-      };
-      mediaRequests.set(key, request);
-      const shared = request;
-      const context = captureApiRequestContext();
-      const retry = () => {
-        if (shared.controller.signal.aborted || !apiRequestContextIsCurrent(context)) return;
-        const attempts = retryAttempts.get(retryKey) ?? 0;
-        if (attempts >= 2) {
-          retryAttempts.delete(retryKey);
-          shared.exhausted = true;
-          return;
-        }
-        retryAttempts.set(retryKey, attempts + 1);
-        // eslint-disable-next-line @eslint-react/web-api-no-leaked-timeout -- The final subscriber clears this shared timer in effect cleanup.
-        shared.retryTimer = setTimeout(
-          () => {
-            shared.retryTimer = null;
-            if (shared.refs > 0 && mediaRequests.get(key) === shared)
-              invalidateAuthenticatedMediaUrl(path);
-          },
-          250 * (attempts + 1)
-        );
-      };
-      void (async () => {
-        const timeout = setTimeout(() => {
-          retry();
-          shared.controller.abort();
-        }, IDENTITY_MEDIA_TIMEOUT_MS);
-        try {
-          const response = await apiFetch(
-            path,
-            { signal: shared.controller.signal, cache: 'no-store' },
-            { context, authoritative: false }
-          );
-          if (!response.ok) {
-            if (response.status === 429 || response.status >= 500) retry();
-            void response.body?.cancel().catch(() => undefined);
-            return;
-          }
-          if (shared.controller.signal.aborted || !apiRequestContextIsCurrent(context)) {
-            shared.controller.abort();
-            return;
-          }
-          const contentType = response.headers
-            .get('Content-Type')
-            ?.split(';')[0]
-            .trim()
-            .toLowerCase();
-          if (!contentType || !imageTypes.has(contentType)) {
-            void response.body?.cancel().catch(() => undefined);
-            return;
-          }
-          const blob = await readIdentityMedia(response, contentType);
-          if (
-            shared.controller.signal.aborted ||
-            !apiRequestContextIsCurrent(context) ||
-            blob.size === 0 ||
-            !imageTypes.has(blob.type.toLowerCase())
-          )
-            return;
-          const url = URL.createObjectURL(blob);
-          if (shared.controller.signal.aborted || !apiRequestContextIsCurrent(context)) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          shared.url = url;
-          retryAttempts.delete(retryKey);
-          notifyMedia();
-        } catch (error) {
-          if (error instanceof AttachmentTooLargeError) {
-            shared.exhausted = true;
-            shared.controller.abort();
-          } else retry();
-        } finally {
-          clearTimeout(timeout);
-        }
-      })();
+    const entry = getOrCreateEntry(key, path, authGeneration, serverEpoch, '', true);
+    entry.refs++;
+    entry.lastAccessedAt = Date.now();
+    if (entry.exhausted) {
+      entry.exhausted = false;
+      retryAttempts.delete(entry.key);
     }
-    request.refs++;
-    if (request.exhausted) invalidateAuthenticatedMediaUrl(path);
-    return () => {
-      if (--request.refs === 0) {
-        request.controller.abort();
-        if (request.retryTimer) clearTimeout(request.retryTimer);
-        if (mediaRevisions.get(path) === revision) retryAttempts.delete(retryKey);
-        if (request.url) URL.revokeObjectURL(request.url);
-        if (mediaRequests.get(key) === request) mediaRequests.delete(key);
+    if (!isEntryFresh(entry)) {
+      const context = captureApiRequestContext();
+      if (isEntryContextCurrent(entry, context)) {
+        startEntryFetch(entry, context);
       }
+    }
+    return () => {
+      releaseEntryRef(entry);
     };
-  }, [authGeneration, hasSession, key, path, revision, serverEpoch]);
+  }, [authGeneration, hasSession, key, path, serverEpoch]);
 
   if (path) return hasSession ? loadedUrl : undefined;
   if (
@@ -193,4 +559,116 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
     return resolveMediaUrl(source);
   }
   return undefined;
+}
+
+export interface GroupDmIconResult {
+  url: string | undefined;
+  reportDecodeError: () => void;
+}
+
+/**
+ * Fetch and cache a group DM icon under strict membership, user-scope, and
+ * source-identity invariants. Always requests the canonical conversation route.
+ */
+export function useAuthenticatedGroupDmIconUrl(
+  conversationId: string,
+  iconSource: string | undefined,
+  isGroup: boolean,
+  currentUserId: string
+): GroupDmIconResult {
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const hasSession = useAuthStore((state) => Boolean(state.accessToken));
+  const accountUserId = useUserStore((state) => state.user?.id ?? '');
+  const serverEpoch = useSyncExternalStore(onRuntimeServerSelectionChange, readServerEpoch);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [sourceRevision, setSourceRevision] = useState(0);
+
+  const eligible =
+    isGroup &&
+    Boolean(iconSource) &&
+    Boolean(currentUserId) &&
+    currentUserId === accountUserId &&
+    hasSession;
+  const path = eligible
+    ? `/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`
+    : undefined;
+  const key = path ? buildEntryKey(authGeneration, serverEpoch, currentUserId, path) : undefined;
+  const loadedUrl = useSyncExternalStore(subscribeMedia, () =>
+    key ? (cacheEntries.get(key)?.url ?? undefined) : undefined
+  );
+
+  useEffect(() => {
+    if (!eligible || !path || !key) return;
+    const entry = getOrCreateEntry(
+      key,
+      path,
+      authGeneration,
+      serverEpoch,
+      currentUserId,
+      false,
+      iconSource
+    );
+    if (entry.sourceTag !== iconSource) {
+      abortEntryFetch(entry);
+      revokeEntryUrl(entry);
+      entry.sourceTag = iconSource;
+      entry.stale = false;
+      notifyMedia();
+    }
+    entry.refs++;
+    entry.lastAccessedAt = Date.now();
+
+    const context = captureApiRequestContext();
+    if (!isEntryFresh(entry) && isEntryContextCurrent(entry, context)) {
+      startEntryFetch(entry, context);
+    }
+
+    let retired = false;
+    const unsubscribeDM = useDMStore.subscribe((state) => {
+      if (retired) return;
+      const row = state.conversations.find((c) => c.id === conversationId);
+      if (!row || !row.isGroup || !row.iconUrl) {
+        retired = true;
+        evictAuthenticatedMediaUrl(path);
+        setSourceRevision((rev) => rev + 1);
+        return;
+      }
+      if (row.iconUrl !== iconSource) {
+        retired = true;
+        evictAuthenticatedMediaUrl(path);
+        setSourceRevision((rev) => rev + 1);
+      }
+    });
+
+    return () => {
+      unsubscribeDM();
+      releaseEntryRef(entry);
+    };
+  }, [
+    authGeneration,
+    conversationId,
+    currentUserId,
+    eligible,
+    iconSource,
+    key,
+    path,
+    serverEpoch,
+    sourceRevision,
+  ]);
+
+  const effectiveUrl = eligible && loadedUrl && loadedUrl !== failedUrl ? loadedUrl : undefined;
+
+  const reportDecodeError = useCallback(() => {
+    if (!key || !effectiveUrl) return;
+    const entry = cacheEntries.get(key);
+    // Only evict if this failure belongs to the currently loaded Blob URL,
+    // never letting a predecessor error revoke a newer successor.
+    if (entry && entry.url === effectiveUrl) {
+      deleteEntry(entry);
+      notifyMedia();
+    }
+    setFailedUrl(effectiveUrl);
+  }, [effectiveUrl, key]);
+
+  return { url: effectiveUrl, reportDecodeError };
 }
