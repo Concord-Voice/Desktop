@@ -242,7 +242,7 @@ bundle (desktop):
 | hast-util-to-jsx-runtime | 2.3.7 | MIT | https://github.com/syntax-tree/hast-util-to-jsx-runtime |
 | hast-util-to-text | 4.0.5 | MIT | https://github.com/syntax-tree/hast-util-to-text |
 | hast-util-whitespace | 3.0.0 | MIT | https://github.com/syntax-tree/hast-util-whitespace |
-| highlight.js | 11.11.2 | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
+| highlight.js | 11.13.0 | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
 | html-url-attributes | 3.0.1 | MIT | https://github.com/rehypejs/rehype-minify/tree/main/packages/html-url-attributes |
 | inline-style-parser | 0.2.9 | MIT | https://github.com/remarkablemark/inline-style-parser |
 | is-alphabetical | 2.0.1 | MIT | https://github.com/wooorm/is-alphabetical |
