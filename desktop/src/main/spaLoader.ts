@@ -57,6 +57,63 @@ export interface SpaLoadDecision {
   reason: string;
 }
 
+function validateRemoteSpaConfig(data: ClientConfigResponse): SpaLoadDecision {
+  if (!data.spaUrl) {
+    return { mode: 'bundled', reason: 'server has no spaUrl configured' };
+  }
+
+  // Security: only allow HTTPS remote SPAs (the SPA gets full IPC access)
+  try {
+    const spaOrigin = new URL(data.spaUrl);
+    if (spaOrigin.protocol !== 'https:') {
+      return {
+        mode: 'bundled',
+        reason: `spaUrl rejected: non-HTTPS protocol ${spaOrigin.protocol}`,
+      };
+    }
+
+    // Pin the renderer to the hosted SPA origin, so a tampered hosted config
+    // alone cannot hand the full IPC surface to another host.
+    // ponytail: constant pin; #3594 replaces remote navigation with verified local bytes.
+    if (spaOrigin.origin !== HOSTED_SPA_ORIGIN) {
+      return { mode: 'bundled', reason: 'spaUrl rejected: not the hosted SPA origin' };
+    }
+
+    // Defensive sentinel: reject the legacy /api/v1/spa/ prefix. PR #726 moved
+    // the SPA handler to /spa/* to escape Cloudflare JSD-beacon injection on
+    // API-shaped paths. If the server ever returns a spaUrl under the old
+    // prefix, treat it as a misconfiguration and fall back to bundled. Narrow
+    // by design — we do NOT reject all /api/* prefixes, just /api/v1/spa/.
+    // See #750 (parent epic #749).
+    if (spaOrigin.pathname.startsWith('/api/v1/spa/')) {
+      return {
+        mode: 'bundled',
+        reason: 'spaUrl rejected: legacy /api/v1/spa/ path (poisoned sentinel)',
+      };
+    }
+  } catch {
+    return { mode: 'bundled', reason: 'spaUrl rejected: invalid URL' };
+  }
+
+  if (!data.spaIpcContract || data.spaIpcContract <= 0) {
+    return { mode: 'bundled', reason: 'server spaIpcContract is zero or absent' };
+  }
+
+  if (IPC_CONTRACT_VERSION < data.spaIpcContract) {
+    return {
+      mode: 'bundled',
+      reason: `IPC contract ${IPC_CONTRACT_VERSION} < required ${data.spaIpcContract} — shell update needed`,
+    };
+  }
+
+  // All checks pass — use remote SPA
+  return {
+    mode: 'remote',
+    url: data.spaUrl,
+    reason: `remote SPA compatible (contract ${IPC_CONTRACT_VERSION} >= ${data.spaIpcContract})`,
+  };
+}
+
 /**
  * Determine whether to load the renderer from a remote SPA or the bundled file.
  * This runs in the main process before the BrowserWindow loads any content.
@@ -64,11 +121,8 @@ export interface SpaLoadDecision {
 export async function resolveSpaSource(
   channel: UpdateChannel = getLaunchUpdateChannel()
 ): Promise<SpaLoadDecision> {
-  if (channel === 'pilot') {
-    return { mode: 'bundled', reason: 'pilot channel uses bundled renderer' };
-  }
-  if (channel === 'stable') {
-    return { mode: 'bundled', reason: 'stable channel uses bundled renderer' };
+  if (channel === 'pilot' || channel === 'stable') {
+    return { mode: 'bundled', reason: `${channel} channel uses bundled renderer` };
   }
 
   // The renderer decided here is the `saas` connection's, so the signed-in state is
@@ -101,62 +155,7 @@ export async function resolveSpaSource(
       return { mode: 'bundled', reason: `config fetch returned ${result.status}` };
     }
 
-    const data = result.data as ClientConfigResponse;
-
-    if (!data.spaUrl) {
-      return { mode: 'bundled', reason: 'server has no spaUrl configured' };
-    }
-
-    // Security: only allow HTTPS remote SPAs (the SPA gets full IPC access)
-    try {
-      const spaOrigin = new URL(data.spaUrl);
-      if (spaOrigin.protocol !== 'https:') {
-        return {
-          mode: 'bundled',
-          reason: `spaUrl rejected: non-HTTPS protocol ${spaOrigin.protocol}`,
-        };
-      }
-
-      // Pin the renderer to the hosted SPA origin, so a tampered hosted config
-      // alone cannot hand the full IPC surface to another host.
-      // ponytail: constant pin; #3594 replaces remote navigation with verified local bytes.
-      if (spaOrigin.origin !== HOSTED_SPA_ORIGIN) {
-        return { mode: 'bundled', reason: 'spaUrl rejected: not the hosted SPA origin' };
-      }
-
-      // Defensive sentinel: reject the legacy /api/v1/spa/ prefix. PR #726 moved
-      // the SPA handler to /spa/* to escape Cloudflare JSD-beacon injection on
-      // API-shaped paths. If the server ever returns a spaUrl under the old
-      // prefix, treat it as a misconfiguration and fall back to bundled. Narrow
-      // by design — we do NOT reject all /api/* prefixes, just /api/v1/spa/.
-      // See #750 (parent epic #749).
-      if (spaOrigin.pathname.startsWith('/api/v1/spa/')) {
-        return {
-          mode: 'bundled',
-          reason: 'spaUrl rejected: legacy /api/v1/spa/ path (poisoned sentinel)',
-        };
-      }
-    } catch {
-      return { mode: 'bundled', reason: 'spaUrl rejected: invalid URL' };
-    }
-
-    if (!data.spaIpcContract || data.spaIpcContract <= 0) {
-      return { mode: 'bundled', reason: 'server spaIpcContract is zero or absent' };
-    }
-
-    if (IPC_CONTRACT_VERSION < data.spaIpcContract) {
-      return {
-        mode: 'bundled',
-        reason: `IPC contract ${IPC_CONTRACT_VERSION} < required ${data.spaIpcContract} — shell update needed`,
-      };
-    }
-
-    // All checks pass — use remote SPA
-    return {
-      mode: 'remote',
-      url: data.spaUrl,
-      reason: `remote SPA compatible (contract ${IPC_CONTRACT_VERSION} >= ${data.spaIpcContract})`,
-    };
+    return validateRemoteSpaConfig(result.data as ClientConfigResponse);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { mode: 'bundled', reason: `config fetch failed: ${message}` };

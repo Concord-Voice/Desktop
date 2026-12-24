@@ -32,18 +32,19 @@ const ServerConfigSchema = z.object({
 });
 
 export class ClientConfigService {
+  private readonly explicitDiscoveryChannel?: UpdateChannel;
   private launchChannelPromise: Promise<UpdateChannel> | null = null;
 
   // Captured once: changing binary update preferences must not switch a live renderer.
   constructor(explicitDiscoveryChannel?: UpdateChannel) {
-    if (explicitDiscoveryChannel !== undefined) {
-      this.launchChannelPromise = Promise.resolve(explicitDiscoveryChannel);
-    }
+    this.explicitDiscoveryChannel = explicitDiscoveryChannel;
   }
 
-  private resolveLaunchChannel(): Promise<UpdateChannel> {
-    if (this.launchChannelPromise) return this.launchChannelPromise;
-    this.launchChannelPromise = (async () => {
+  private async resolveLaunchChannel(): Promise<UpdateChannel> {
+    if (this.explicitDiscoveryChannel !== undefined) {
+      return this.explicitDiscoveryChannel;
+    }
+    this.launchChannelPromise ??= (async () => {
       try {
         const state = await globalThis.electron?.getUpdateChannel?.();
         return state && isUpdateChannel(state.launchChannel) ? state.launchChannel : 'stable';
@@ -91,7 +92,7 @@ export class ClientConfigService {
     const now = Date.now();
     if (this.spaCheckPromise) return this.spaCheckPromise;
     if (!this.deferredSpaReload && now - this.lastSpaCheckAt < SPA_CHECK_MIN_INTERVAL_MS) {
-      return Promise.resolve(false);
+      return false;
     }
 
     this.lastSpaCheckAt = now;

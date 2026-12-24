@@ -248,6 +248,7 @@
 /* ─── Update status panel ──────────────────────────────────────────── */
 
 .about-update-status {
+  display: block;
   padding: 12px;
   border-radius: 8px;
   background: var(--bg-secondary);

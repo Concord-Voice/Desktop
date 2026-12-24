@@ -22,6 +22,58 @@ function logErrno(
   else console.error('[updater]', msg);
 }
 
+function logPrefWarning(logError: ((msg: string) => void) | undefined, msg: string): void {
+  if (logError) logError(msg);
+  else console.warn(`[updater] ${msg}`);
+}
+
+function parsePersistedChannel(raw: string, logError?: (msg: string) => void): UpdateChannel {
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    logPrefWarning(logError, 'Invalid update-prefs.json root shape; defaulting to stable.');
+    return 'stable';
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (!('channel' in record)) {
+    // Legacy { allowPrerelease: boolean } or empty object -> migrate to 'stable'.
+    return 'stable';
+  }
+
+  if (isUpdateChannel(record.channel)) {
+    return record.channel;
+  }
+
+  logPrefWarning(logError, 'Unknown update channel in update-prefs.json; defaulting to stable.');
+  return 'stable';
+}
+
+function handleReadChannelError(
+  err: unknown,
+  prefsPath: string,
+  logError?: (msg: string) => void
+): 'stable' {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') {
+    return 'stable';
+  }
+  if (err instanceof SyntaxError) {
+    const corruptPath = `${prefsPath}.corrupt.${Date.now()}`;
+    try {
+      fs.renameSync(prefsPath, corruptPath);
+      const msg = 'Corrupt update-prefs.json; moved aside and reset to stable.';
+      if (logError) logError(msg);
+      // eslint-disable-next-line no-restricted-syntax -- fixed literal message only
+      else console.error('[updater]', msg);
+    } catch (renameErr) {
+      logErrno(logError, 'Corrupt update-prefs.json; rename failed', renameErr);
+    }
+    return 'stable';
+  }
+  logErrno(logError, 'Failed to read update-prefs.json', err);
+  return 'stable';
+}
+
 /**
  * Read the persisted update channel preference.
  * Migration matrix (#95):
@@ -36,47 +88,9 @@ export function readUpdateChannelPref(logError?: (msg: string) => void): UpdateC
   const prefsPath = getUpdatePrefsPath();
   try {
     const raw = fs.readFileSync(prefsPath, 'utf-8');
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      const msg = 'Invalid update-prefs.json root shape; defaulting to stable.';
-      if (logError) logError(msg);
-      else console.warn(`[updater] ${msg}`);
-      return 'stable';
-    }
-
-    const record = parsed as Record<string, unknown>;
-    if ('channel' in record) {
-      if (isUpdateChannel(record.channel)) {
-        return record.channel;
-      }
-      const msg = 'Unknown update channel in update-prefs.json; defaulting to stable.';
-      if (logError) logError(msg);
-      else console.warn(`[updater] ${msg}`);
-      return 'stable';
-    }
-
-    // Legacy { allowPrerelease: boolean } or empty object -> migrate to 'stable'.
-    return 'stable';
+    return parsePersistedChannel(raw, logError);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'ENOENT') {
-      return 'stable';
-    }
-    if (err instanceof SyntaxError) {
-      const corruptPath = `${prefsPath}.corrupt.${Date.now()}`;
-      try {
-        fs.renameSync(prefsPath, corruptPath);
-        const msg = 'Corrupt update-prefs.json; moved aside and reset to stable.';
-        if (logError) logError(msg);
-        // eslint-disable-next-line no-restricted-syntax -- fixed literal message only
-        else console.error('[updater]', msg);
-      } catch (renameErr) {
-        logErrno(logError, 'Corrupt update-prefs.json; rename failed', renameErr);
-      }
-      return 'stable';
-    }
-    logErrno(logError, 'Failed to read update-prefs.json', err);
-    return 'stable';
+    return handleReadChannelError(err, prefsPath, logError);
   }
 }
 
@@ -111,9 +125,7 @@ export function writeUpdateChannelPref(
  * Subsequent calls return the latched value without re-reading disk.
  */
 export function initLaunchUpdateChannel(logError?: (msg: string) => void): UpdateChannel {
-  if (latchedLaunchChannel === null) {
-    latchedLaunchChannel = readUpdateChannelPref(logError);
-  }
+  latchedLaunchChannel ??= readUpdateChannelPref(logError);
   return latchedLaunchChannel;
 }
 

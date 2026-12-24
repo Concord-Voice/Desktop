@@ -160,14 +160,14 @@ export const UpdateChannelPicker: React.FC<UpdateChannelPickerProps> = ({
       )}
 
       {changeReason === 'pilot-ineligible' && (
-        <div className="about-update-status about-update-status--available" role="status">
+        <output className="about-update-status about-update-status--available">
           <div className="about-update-status-row">
             <span>
               Pilot access is no longer active for this account. Switched to Stable; you will stay
               on your current build until a newer Stable release ships.
             </span>
           </div>
-        </div>
+        </output>
       )}
 
       {runningPilotOnNonPilotChannel && changeReason !== 'pilot-ineligible' && (
@@ -178,7 +178,7 @@ export const UpdateChannelPicker: React.FC<UpdateChannelPickerProps> = ({
       )}
 
       {restartRequired && (
-        <div className="about-update-status about-update-status--available" role="status">
+        <output className="about-update-status about-update-status--available">
           <div className="about-update-status-row">
             <span>Restart Concord Voice to switch the interface channel.</span>
             <button
@@ -189,7 +189,7 @@ export const UpdateChannelPicker: React.FC<UpdateChannelPickerProps> = ({
               Restart Now
             </button>
           </div>
-        </div>
+        </output>
       )}
 
       {errorMessage && (
