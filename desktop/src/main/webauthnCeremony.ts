@@ -18,7 +18,7 @@
  * - The global navigation gate treats this unbound webContents as fail-closed, so the
  *   page can neither navigate nor open a window.
  */
-import { BaseWindow, WebContentsView, type Session } from 'electron';
+import { BaseWindow, WebContentsView, type Session, type WebContents } from 'electron';
 import { z } from 'zod';
 
 import type {
@@ -110,7 +110,7 @@ export interface CeremonyTarget {
  * Where a ceremony for the service at `serviceOrigin` runs. The official service's
  * relying party is the parent of its API host, and its keys were always used from the
  * SPA origin. Any other server is its own relying party (the renderer's
- * `rpIdBelongsTo` applies the same rule). Null without https: no browser allows it.
+ * `rpIdBelongsTo` applies the same rule). Null without https, localhost included.
  */
 export function ceremonyTargetFor(serviceOrigin: string): CeremonyTarget | null {
   if (serviceOrigin === PRODUCTION_API_BASE) {
@@ -141,16 +141,16 @@ const PAGE = `<!doctype html>
 :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
 body { margin: 0; min-height: 100vh; box-sizing: border-box; padding: 24px; display: flex;
   flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
-h1 { margin: 0; font-size: 18px; }
+h1 { margin: 0; font-size: 18px; outline: none; }
 p { margin: 0; }
 #host { font-weight: 600; overflow-wrap: anywhere; }
 button { margin-top: 8px; padding: 8px 20px; font: inherit; }
 </style>
 </head>
 <body>
-<h1>Use your security key</h1>
+<h1 id="title" tabindex="-1" aria-describedby="host hint">Use your security key or passkey</h1>
 <p id="host"></p>
-<p role="status">Touch your security key, or follow your device's prompt.</p>
+<p id="hint">Touch your security key, or follow your device's prompt.</p>
 <button id="cancel" type="button">Cancel</button>
 </body>
 </html>`;
@@ -158,6 +158,8 @@ button { margin-top: 8px; padding: 8px 20px; font: inherit; }
 /** Runs in the page's main world. `elapsedMs` times the authenticator, not the window. */
 const CEREMONY = `(async ({ kind, options, host }) => {
   document.getElementById('host').textContent = host;
+  // Focus makes a screen reader read the title, the server and the instruction.
+  document.getElementById('title').focus();
   const abort = new AbortController();
   document.getElementById('cancel').addEventListener('click', () => abort.abort());
   addEventListener('keydown', (e) => { if (e.key === 'Escape') abort.abort(); });
@@ -228,7 +230,8 @@ export function runCeremony(
       if (settled) return;
       settled = true;
       parent?.removeListener('closed', close);
-      view?.webContents.close();
+      // Undefined once the contents are gone; a throw here would exit the app.
+      (view?.webContents as WebContents | undefined)?.close();
       current = null;
       resolve(result);
     };

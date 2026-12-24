@@ -252,8 +252,8 @@ function classifyWebAuthnError(err: unknown): string {
 type PlatformAuthenticatorAvailability = 'available' | 'unsupported-origin' | 'unavailable';
 
 /**
- * A page that can start no WebAuthn ceremony (a plain-http page, or a bundled one in a
- * shell without the security-key window) cannot enroll. Any other page still asks the
+ * A page that can start no WebAuthn ceremony (a plain-http page, or a bundled one with a
+ * plain-http server or a shell without the security-key window) cannot enroll. Any other page still asks the
  * browser whether a device authenticator exists.
  */
 async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticatorAvailability> {
@@ -719,7 +719,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
       const timeoutMessage =
         credentialType === 'platform'
           ? 'Registration timed out. Follow your device prompt and try again.'
-          : 'Registration timed out. Touch your security key or follow your browser prompt and try again.';
+          : 'Registration timed out. Touch your security key or follow the prompt on your screen and try again.';
       const credential = await registerCredential(options, ceremony.signal, timeoutMessage);
       if (ceremonyRef.current !== ceremony) return;
       await sendRegistrationFinish(credential, keyName, context);
@@ -1380,7 +1380,7 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
     <p className="mfa-modal-desc">
       {credentialType === 'platform'
         ? 'Follow your device prompt to approve this key.'
-        : 'Touch your security key or follow your browser prompt.'}
+        : 'Touch your security key or follow the prompt on your screen.'}
     </p>
   </>
 );

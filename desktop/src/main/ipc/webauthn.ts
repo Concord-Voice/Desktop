@@ -13,6 +13,7 @@ import type { BaseWindow } from 'electron';
 import type { ConnectionId } from '../../shared/connectionIdentity';
 import type { WebAuthnCeremonyResult } from '../../shared/webauthnCeremony';
 import { onForegroundChanged, onGenerationAdvanced } from '../connectionRegistry';
+import { tryAcquireModal } from '../modalMutex';
 import {
   cancelCeremony,
   ceremonyError,
@@ -49,21 +50,25 @@ export function registerWebAuthnIpc(getMainWindow: () => BaseWindow | null): voi
         );
       }
       const rpId = request.kind === 'create' ? request.options.rp.id : request.options.rpId;
-      if (rpId.toLowerCase() !== target.rpId) {
+      if (rpId !== target.rpId) {
         console.warn('webauthn:ceremony refused a relying party of another server');
         return ceremonyError(
           'SecurityError',
           "This server's security key settings do not match its address."
         );
       }
-      if (owner !== null) {
-        return ceremonyError('InvalidStateError', 'A security key window is already open.');
+      // One main-owned modal at a time (#87 R13): this window covers a native consent
+      // dialog, and its owner can close it as the user clicks.
+      const releaseModal = tryAcquireModal('security-key');
+      if (!releaseModal) {
+        return ceremonyError('InvalidStateError', 'Another prompt is already open.');
       }
       owner = sender.ref.connectionId;
       try {
         return await runCeremony(getMainWindow(), sender.service.session, target, request);
       } finally {
         owner = null;
+        releaseModal();
       }
     },
     {

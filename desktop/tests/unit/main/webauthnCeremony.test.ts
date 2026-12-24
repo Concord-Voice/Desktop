@@ -184,6 +184,13 @@ describe('runCeremony', () => {
     await expect(done).resolves.toMatchObject(CANCELLED);
   });
 
+  it('settles when the page contents are already gone', async () => {
+    const done = run();
+    Object.assign(views[0], { webContents: undefined });
+    windows[0].close();
+    await expect(done).resolves.toMatchObject(CANCELLED);
+  });
+
   it('closes with its parent and lets go of it', async () => {
     const parent = new EventEmitter();
     const done = run(parent);

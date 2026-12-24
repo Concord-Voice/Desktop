@@ -42,7 +42,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Fixed
 
-- **Sign-in:** Security keys, Windows Hello and Touch ID now work for two-factor sign-in, setup and confirmations, on Concord Voice and on self-hosted servers that use https. Before, the desktop app could refuse them with an error about HTTPS origins.
+- **Sign-in:** Security keys, Windows Hello and Touch ID now work for two-factor sign-in, setup and confirmations, on Concord Voice and on self-hosted servers that use https and are set up for security keys at the address you connect to. Before, the desktop app could refuse them with an error about HTTPS origins.
 - **Settings:** Reverting changes, or leaving Settings without applying them, no longer switches to the Custom color scheme when you have a saved custom palette. It also no longer undoes a theme, color scheme or font size that you changed on another device.
 - **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
 - **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.

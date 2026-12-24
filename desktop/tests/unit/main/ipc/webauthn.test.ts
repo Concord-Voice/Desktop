@@ -11,6 +11,7 @@ vi.mock('@/main/webauthnCeremony', async (importActual) => ({
 import { ipcMain } from 'electron';
 import { advanceGeneration, setForeground } from '@/main/connectionRegistry';
 import { registerWebAuthnIpc } from '@/main/ipc/webauthn';
+import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { cancelCeremony, runCeremony } from '@/main/webauthnCeremony';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
 
@@ -45,6 +46,7 @@ function openCeremony(): () => Promise<unknown> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  _resetModalMutexForTesting();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   run.mockResolvedValue({ status: 'ok', credential: {} as never });
   register();
@@ -117,6 +119,35 @@ describe('webauthn:ceremony', () => {
     await expect(ceremony(fx.event(), get('concordvoice.chat'))).resolves.toMatchObject({
       status: 'ok',
     });
+  });
+
+  it.each(['self-hosted-approval', 'capture'] as const)(
+    'never opens over the %s dialog, whose buttons it could pass a click to',
+    async (kind) => {
+      const release = tryAcquireModal(kind);
+      await expect(ceremony(fx.event(), get('concordvoice.chat'))).resolves.toMatchObject({
+        name: 'InvalidStateError',
+      });
+      expect(run).not.toHaveBeenCalled();
+      release?.();
+      await expect(ceremony(fx.event(), get('concordvoice.chat'))).resolves.toMatchObject({
+        status: 'ok',
+      });
+    }
+  );
+
+  it('keeps the consent dialogs closed while it is open, then frees the slot', async () => {
+    const end = openCeremony();
+    expect(tryAcquireModal('self-hosted-approval')).toBeNull();
+    await end();
+    expect(modalInFlight()).toBeNull();
+  });
+
+  it('refuses a relying party in another case, which Chromium would look up online', async () => {
+    await expect(ceremony(fx.event(), get('ConcordVoice.chat'))).resolves.toMatchObject({
+      name: 'SecurityError',
+    });
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

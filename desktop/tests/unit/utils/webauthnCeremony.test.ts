@@ -1,5 +1,8 @@
 import { canRunWebAuthn, createCredential, getCredential } from '@/renderer/utils/webauthnCeremony';
 import { getAssertion } from '@/renderer/utils/webauthnOptions';
+import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
+
+vi.mock('@/renderer/services/system/runtimeServerBase', () => ({ getApiBase: vi.fn() }));
 
 const bytes = (...b: number[]) => new Uint8Array(b).buffer;
 const read = (buf: unknown) => Array.from(new Uint8Array(buf as ArrayBuffer));
@@ -40,6 +43,7 @@ function shell(webauthn: typeof globalThis.electron.webauthn): void {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(getApiBase).mockReturnValue('https://api.concordvoice.chat');
   vi.stubGlobal('navigator', { credentials: native });
   shell({ ceremony, cancel });
   on('app:', 'concord');
@@ -63,8 +67,11 @@ describe('where a ceremony runs', () => {
     expect(canRunWebAuthn()).toBe(true);
   });
 
-  it('cannot run on the bundled page of a shell without the window, or on plain http', () => {
+  it('cannot run on the bundled page without the window or an https server, or on plain http', () => {
     shell(undefined);
+    expect(canRunWebAuthn()).toBe(false);
+    shell({ ceremony, cancel });
+    vi.mocked(getApiBase).mockReturnValue('http://voice.example');
     expect(canRunWebAuthn()).toBe(false);
     on('http:', 'voice.example', false);
     shell({ ceremony, cancel });

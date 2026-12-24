@@ -3,13 +3,14 @@ import type {
   CeremonyDescriptorJSON,
   WebAuthnCeremonyRequest,
 } from '../../shared/webauthnCeremony';
+import { getApiBase } from '../services/system/runtimeServerBase';
 import { base64urlToBuffer, bufferToBase64url } from './crypto/base64url';
 
 // Every WebAuthn ceremony starts here. Chromium runs one only on an https or
 // localhost page, so the bundled (`app://`) and cached (`spa-cache://`) renderers
 // hand it to the shell's security-key window (main/webauthnCeremony.ts) instead.
 
-/** A failure the security-key window reported. `elapsedMs` is null when the user or app ended it. */
+/** A failure the security-key window reported. `elapsedMs` is null unless the authenticator call itself failed. */
 type CeremonyError = DOMException & { elapsedMs: number | null };
 
 /** How long the authenticator took to refuse, or `fallback` for a native ceremony's error. */
@@ -33,9 +34,9 @@ function ceremonyWindow(): NonNullable<typeof globalThis.electron.webauthn> | nu
   return isShellOrigin() ? (globalThis.electron?.webauthn ?? null) : null;
 }
 
-/** Whether a ceremony can start from this page at all. */
+/** Whether a ceremony can start from this page at all. The window refuses a plain-http server. */
 export function canRunWebAuthn(): boolean {
-  return pageRunsWebAuthn() || ceremonyWindow() !== null;
+  return pageRunsWebAuthn() || (ceremonyWindow() !== null && getApiBase().startsWith('https://'));
 }
 
 const encode = (value: BufferSource): string => bufferToBase64url(value as ArrayBuffer);
