@@ -372,6 +372,32 @@ describe('pending key request membership', () => {
     );
   });
 
+  it('fetches the newest key and starts again when the server has replaced the cached one', async () => {
+    knowDM('first', 'second');
+    lookups[DM] = () => reply(dm('first', 'second'));
+    requests = ['first', 'second'].map((user_id) => ({ user_id, channel_id: 'conv-1' }));
+    await e2eeService.getChannelKey('conv-1');
+
+    // The key rotates while this device is away.
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+      if (String(path) !== '/api/v1/e2ee/keys/conv-1') return answer(path, init);
+      if (init?.method !== 'POST') {
+        return reply({ key: { wrapped_key: wrappedKey, key_version: 2 } });
+      }
+      return JSON.parse(String(init.body)).key_version === 2
+        ? reply({})
+        : reply({ current_version: 2 }, 409);
+    });
+
+    await e2eeService.processPendingKeyRequests();
+    expect(uploads().map(({ body }) => body.key_version)).toEqual([1]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(uploads().map(({ body }) => body.key_version)).toEqual([1, 2]));
+    expect(Object.keys(uploads()[1].body.wrapped_keys)).toEqual(['first', 'second']);
+  });
+
   it('stops at a rate-limited upload', async () => {
     knowDM('first');
     lookups[DM] = () => reply(dm('first'));

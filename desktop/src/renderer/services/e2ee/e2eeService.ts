@@ -1524,7 +1524,7 @@ class E2EEService {
   }
 
   private async uploadPendingKeys(
-    { channel_id }: PendingKeyRequest,
+    { channel_id, key_version }: PendingKeyRequest,
     keyFingerprint: string,
     batch: PendingKeyBatch,
     sessionGeneration: number,
@@ -1577,6 +1577,12 @@ class E2EEService {
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
     console.debug('[E2EE] Key distributed for', recipients, 'channel', channel_id, res.status);
     if (res.status === 429) return 'rate-limited';
+    if (res.status === 409 && key_version === undefined) {
+      // The request asked for the newest key and the cached one is no longer it.
+      this.invalidateChannelKey(channel_id);
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return 'stop';
+    }
     if (!res.ok && pendingKeyResponseIsRetryable(res)) {
       this.schedulePendingKeyRetry(sessionGeneration);
       return 'stop';
