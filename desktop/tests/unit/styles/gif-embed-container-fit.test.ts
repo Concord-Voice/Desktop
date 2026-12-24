@@ -49,6 +49,16 @@ describe('Desktop#14 GIF embed fits its container', () => {
     expect(ruleBody('.gif-embed-stopped')).toMatch(/line-height:\s*1\.3;/);
   });
 
+  it('shows only the pause icon when the box is too narrow for the notice', () => {
+    // The text was clipped mid-sentence in a GIF about 100px wide. It is hidden
+    // visually, not with `display: none`, so a screen reader still gets it.
+    expect(ruleBody('.gif-embed-stopped')).toMatch(/container-type:\s*size;/);
+    expect(gifEmbedCss).toMatch(/@container \(width <= 8\.5em\)\s*\{\s*\.gif-embed-stopped span/);
+    const rule = ruleBody('.gif-embed-stopped span');
+    expect(rule).toMatch(/clip-path:\s*inset\(50%\);/);
+    expect(rule).not.toMatch(/display:\s*none/);
+  });
+
   it('gives the attribution label a real line height', () => {
     // Same inheritance: the label wraps in a GIF narrower than its text.
     expect(ruleBody('.gif-embed-attribution')).toMatch(/line-height:\s*1\.3;/);

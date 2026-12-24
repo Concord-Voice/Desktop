@@ -145,6 +145,22 @@
   /* .gif-embed sets line-height: 0 for its media. This text wraps inside a
      narrow GIF, and at 0 the wrapped lines print on top of each other. */
   line-height: 1.3;
+  /* Safe: the box is 100% x 100% of a sized parent, never sized by its text. */
+  container-type: size;
+}
+
+/* Too narrow for the notice: show the pause icon alone rather than a clipped
+   sentence. The text stays for assistive technology. `em` is the box's own
+   font size, so the limit follows the user's font scale. */
+@container (width <= 8.5em) {
+  .gif-embed-stopped span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 .gif-embed-stopped svg {
