@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 84 rows, each in one of the five admission classes', () => {
+  it('has exactly 86 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(84);
+    expect(rows).toHaveLength(86);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',
@@ -92,7 +92,7 @@ describe('IPC channel classification audit', () => {
     ]);
   });
 
-  it('classifies the call pop-out channels by what each one can do (contract v43)', () => {
+  it('classifies the call pop-out channels by what each one can do (contract v44)', () => {
     // A call goes on in the background, so its connection must still pin its pop-out.
     expect(CHANNEL_CLASSES['pip:setAlwaysOnTop']).toBe('connection-bound');
     // Return to call takes the shell window, so only the connection in front may ask.

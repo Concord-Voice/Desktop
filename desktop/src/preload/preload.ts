@@ -23,6 +23,7 @@ import type {
 } from '../shared/sso';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
 import type { GpuInfoResult } from '../shared/gpuInfo';
+import type { WebAuthnCeremonyRequest, WebAuthnCeremonyResult } from '../shared/webauthnCeremony';
 import {
   LINK_PREVIEW_CLEAR_CACHE,
   LINK_PREVIEW_FETCH,
@@ -267,7 +268,7 @@ contextBridge.exposeInMainWorld('electron', {
   relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
-  // Call pop-out windows (contract 43). The renderer opens one with `window.open`, and
+  // Call pop-out windows (contract 44). The renderer opens one with `window.open`, and
   // main decides; these two act on a pop-out the calling connection already holds.
   // Both resolve `false` when main refuses.
   pip: {
@@ -674,6 +675,15 @@ contextBridge.exposeInMainWorld('electron', {
       reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
     }>,
 
+  // Run one WebAuthn ceremony in main's security-key window (IPC contract 43): this
+  // document's own `app://` origin cannot. Main picks the relying party. A shell below
+  // 43 lacks this.
+  webauthn: {
+    ceremony: (req: WebAuthnCeremonyRequest) =>
+      ipcRenderer.invoke('webauthn:ceremony', req) as Promise<WebAuthnCeremonyResult>,
+    cancel: () => ipcRenderer.invoke('webauthn:cancel') as Promise<void>,
+  },
+
   // Open Stripe Checkout or the Customer Portal in a modal launcher window
   // (#1305, IPC contract 32). Main re-checks the sender frame and requires the
   // URL's host to be exactly the Stripe custom domain; it resolves when the
@@ -1001,7 +1011,7 @@ export interface ElectronAPI {
   relaunchApp: () => Promise<void>;
   quitApp: () => Promise<void>;
 
-  // Call pop-out windows. Optional: absent on shells below IPC contract 43, so callers
+  // Call pop-out windows. Optional: absent on shells below IPC contract 44, so callers
   // feature-detect it and hide the pop-out controls when it is missing.
   pip?: {
     /** Pin or unpin one of this connection's pop-outs; `false` when main refuses. */
@@ -1185,6 +1195,12 @@ export interface ElectronAPI {
     canceled?: boolean;
     reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
   }>;
+
+  // Security-key window. Optional: absent on shells below IPC contract 43.
+  webauthn?: {
+    ceremony: (req: WebAuthnCeremonyRequest) => Promise<WebAuthnCeremonyResult>;
+    cancel: () => Promise<void>;
+  };
 
   // Open Stripe Checkout or the Customer Portal in the billing launcher (#1305).
   // Optional: absent on shells below IPC contract 32, so callers must

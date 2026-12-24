@@ -72,7 +72,9 @@ Main is the trusted shell and the only authority. `desktop/src/main/shellWindow.
   is not a single `[0-9A-Za-z_-]+` path segment.
 - **Invariant R1: nothing but `saas` runs on `defaultSession`.** `assertDefaultSessionIsSaas`
   runs over every live connection's primaries and PiPs after a view is bound and before it is
-  wired or loaded. A breach disposes the new connection and closes its view.
+  wired or loaded. A breach disposes the new connection and closes its view. The official
+  service's security-key window also uses `defaultSession`; it is a static page bound to no
+  connection, so the check does not cover it.
 - **Web preferences.** Every view takes `buildBrowserWindowConfig`'s preferences plus its
   service's `session`. `viewPreferences` then pins `sandbox: true`, `contextIsolation: true`
   and `nodeIntegration: false` last, so no caller-supplied preference can loosen them, and

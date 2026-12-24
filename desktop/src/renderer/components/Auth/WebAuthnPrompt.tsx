@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createCredential } from '../../utils/webauthnCeremony';
 import { getAssertion } from '../../utils/webauthnOptions';
 
 /** Extract an error message from a WebAuthn ceremony failure. */
@@ -34,6 +35,8 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
 }) => {
   const [status, setStatus] = useState<'waiting' | 'error'>('waiting');
   const [errorMsg, setErrorMsg] = useState('');
+  // Each retry runs the ceremony again: the server's options stay valid until it judges one.
+  const [attempt, setAttempt] = useState(0);
 
   // Use refs for callbacks to avoid re-triggering the WebAuthn ceremony
   // when parent re-renders with new function references
@@ -47,7 +50,7 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: sets error status when WebAuthn is unavailable on mount; not a render loop
       setStatus('error');
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: sets error message when WebAuthn is unavailable on mount; not a render loop
-      setErrorMsg('WebAuthn is not supported in this browser.');
+      setErrorMsg('WebAuthn is not supported here.');
       onErrorRef.current('WebAuthn not supported');
       return;
     }
@@ -59,10 +62,7 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
         let credential: Credential | null = null;
 
         if (creationOptions) {
-          credential = await navigator.credentials.create({
-            publicKey: creationOptions,
-            signal: abortController.signal,
-          });
+          credential = await createCredential(creationOptions, abortController.signal);
         } else if (requestOptions) {
           credential = await getAssertion(requestOptions, abortController.signal);
         }
@@ -90,7 +90,7 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
     return () => {
       abortController.abort();
     };
-  }, [creationOptions, requestOptions]);
+  }, [creationOptions, requestOptions, attempt]);
 
   return (
     <div className="webauthn-prompt">
@@ -111,14 +111,26 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
           </div>
           <p className="webauthn-status">Waiting for security key...</p>
           <p className="webauthn-hint">
-            Touch your security key, use your fingerprint reader, or follow your browser&apos;s
-            prompt.
+            Touch your security key, use your fingerprint reader, or follow the prompt on your
+            screen.
           </p>
         </>
       )}
       {status === 'error' && (
         <>
           <p className="webauthn-error">{errorMsg}</p>
+          {!!navigator.credentials && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setStatus('waiting');
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </button>
+          )}
           {onCancel && (
             <button type="button" className="btn btn-secondary" onClick={onCancel}>
               Try another method

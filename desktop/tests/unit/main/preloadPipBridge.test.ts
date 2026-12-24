@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Preload bridge for the call pop-out (contract 43, ADR 0053): `electron.pip`.
+// Preload bridge for the call pop-out (contract 44, ADR 0053): `electron.pip`.
 //
 // Lives beside `preloadCaptureBridge.test.ts` and, like it, imports the real `preload.ts`
 // with `electron` mocked: the bridge closures are inline in the `exposeInMainWorld`

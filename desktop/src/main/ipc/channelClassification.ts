@@ -144,8 +144,13 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:flashFrame': 'connection-bound',
   'app:focusWindow': 'app-global-mutate',
   'spa:requestSelfHeal': 'connection-bound',
+  // Contract v43: the security-key window is a modal child of the shared shell, so a
+  // hidden connection must not raise it over the visible one. Cancel is owner-only, so a
+  // connection that just left the foreground may still end its own.
+  'webauthn:ceremony': 'app-global-mutate',
+  'webauthn:cancel': 'connection-bound',
 
-  // A connection's own call pop-outs (contract v43). pip:setAlwaysOnTop is connection-bound
+  // A connection's own call pop-outs (contract v44). pip:setAlwaysOnTop is connection-bound
   // because a call goes on in the background: main looks the window up under the sender's
   // connection, so another connection's pop-out is an absent one. pip:return shows and focuses
   // the shell, so only the connection in front may call it, as with app:focusWindow. Unlike

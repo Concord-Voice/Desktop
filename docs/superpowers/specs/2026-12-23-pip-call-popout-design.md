@@ -132,7 +132,7 @@ Being in front grants the `app-global-mutate` channels, such as opening the OS b
 
 With another connection in front, the pop-out stays open and shows the refusal text in section 3.9. The user selects the call's connection in the main window.
 
-**Contract numbers.** `IPC_CONTRACT_VERSION` goes from 42 to 43. `SPA_MIN_CONTRACT` stays 19.
+**Contract numbers.** `IPC_CONTRACT_VERSION` goes from 43 to 44 (43 went to the security-key window, which merged first). `SPA_MIN_CONTRACT` stays 19.
 
 | Pairing | Result |
 |---|---|
@@ -460,7 +460,7 @@ All tasks ship in one pull request, because a half-removed mechanism would leave
 | Task | Owner | Depends on | Tests owed | Acceptance evidence |
 |---|---|---|---|---|
 | **T0** New probe rows (T0-3 to T0-7), CI runs on the three OSes, register row | Main-process implementer; a person for hand rows | none; T0-9 to T0-13 need T5 | the probe itself | Section 6.2 results recorded. Gates merge. |
-| **T1** Main, preload, IPC, contract 43 | Main-process implementer | none | Each handler check refused on its own; guard refusal; duplicate key; caps; every teardown reason; both quit hooks; bounds clamp; `pip:return` foreground, and background refused; exact-key payloads; `channelClassification`; preload bridge | Unit tests pass; `npm run typecheck` |
+| **T1** Main, preload, IPC, contract 44 | Main-process implementer | none | Each handler check refused on its own; guard refusal; duplicate key; caps; every teardown reason; both quit hooks; bounds clamp; `pip:return` foreground, and background refused; exact-key payloads; `channelClassification`; preload bridge | Unit tests pass; `npm run typecheck` |
 | **T2** Visibility rule and reporter | Frontend implementer | none | Every row of the 3.5 table crossed with main visible or hidden; surface removal; the reporter using a second document; the deadlock case | `voiceService.visibility.test.ts` passes, with its existing cases unchanged where all surfaces are in the main window |
 | **T3** Host, window service, style mirror | Frontend implementer | T1 types | Open, find, close, stale `pagehide`, `closed` check, null open, late stylesheet, attribute change, StrictMode, unmount closes all | Unit tests pass |
 | **T4** Content, controls, accessibility | Frontend implementer | handoff props | `popoutLayout` pure functions; control states; status priority; pause and resume re-attach; only muted videos; no pause calls on audio consumers; shortcut path | Unit tests pass; handoff §7 checks rendered |
@@ -516,7 +516,7 @@ Today only the old pop-out constructs a `BroadcastChannel` in `desktop/src`.
 | `docs/adr/0053-*.md` (new) | The display-only child window, the options rejected, and the residuals in section 4.3. Check that 0053 is still free before merge. |
 | `docs/adr/0051-connection-context-isolation.md` | Amend the PiP bullets (90-92), the class table (163, 581), findings S-2, S-3, RT3, RT4 and RT5, and the test list. Mark them superseded by 0053. |
 | `docs/adr/0052-exclusive-capture-lease.md` | Line 118: a pop-out is unbound, so its requests are denied as unbound. |
-| `docs/threat-model.md` | S1 (channel count and contract version; recount from the table, 84 expected), S7 and B5 (one allowed `window.open` shape), and objective 2 (line 159). |
+| `docs/threat-model.md` | S1 (channel count and contract version; recount from the table, 86 expected after the security-key window added two), S7 and B5 (one allowed `window.open` shape), and objective 2 (line 159). |
 | `desktop/tests/README.md` | Remove the `BroadcastChannel` helper note if T6 deletes those helpers. |
 | `CHANGELOG.md` | One **Voice** line under Fixed in `[Prerelease]`: the call pop-out was rebuilt, video and screens show, audio stays in the main window. One line under Removed for the separate controls-only pop-out. |
 

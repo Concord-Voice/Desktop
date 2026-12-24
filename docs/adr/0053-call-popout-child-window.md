@@ -80,7 +80,7 @@ the connection, the decryption and all audio.**
   connection in front and never switches connections; a background connection is refused. Being in
   front grants the `app-global-mutate` channels, and main cannot tell a click on Return from any
   other input to the pop-out, because the page draws everything in that window.
-  `IPC_CONTRACT_VERSION` is 43 and `SPA_MIN_CONTRACT` stays 19.
+  `IPC_CONTRACT_VERSION` is 44 and `SPA_MIN_CONTRACT` stays 19.
 - **D7 — Visibility rule.** A surface shows a source when its element intersects the viewport and its
   own document is visible. A camera pauses for visibility when no known surface shows it, or, with no
   surface known, when the main document is hidden. A screen pauses when the main document is hidden

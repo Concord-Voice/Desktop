@@ -1414,6 +1414,48 @@ which leaves the refresh challenge without a security key. Capability, not deman
   server's reason and asks the user to cancel and try again, instead of leaving `WebAuthnPrompt`
   waiting on a ceremony that can no longer pass. A new challenge offers the prompt again.
 
+### Security-key window
+
+It does not raise `SPA_MIN_CONTRACT`: the renderer feature-detects
+`globalThis.electron?.webauthn`, and a shell without it keeps Chromium's refusal on the bundled
+renderer. Capability, not demand.
+
+Chromium runs WebAuthn only on https and localhost documents, so `app://concord` and
+`spa-cache://concord` can never start a ceremony. On those origins
+`renderer/utils/webauthnCeremony.ts` sends it to main, and every other page stays native. Start
+every ceremony through `createCredential` there, or `getAssertion` in `webauthnOptions.ts`, and
+never through a bare `navigator.credentials` call, which works in dev and fails in a release.
+
+| Channel | Shape | Admission |
+|---|---|---|
+| `webauthn:ceremony` | `WebAuthnCeremonyRequest` → `WebAuthnCeremonyResult` (`src/shared/webauthnCeremony.ts`) | `app-global-mutate`; holds the `modalMutex` slot |
+| `webauthn:cancel` | → nothing | `connection-bound`; only the owner's window closes |
+
+- **Main picks the relying party.** `ceremonyTargetFor` (`src/main/webauthnCeremony.ts`) derives
+  it from the sender's own service: the official API maps to `https://spa.concordvoice.chat` with
+  `concordvoice.chat`, any other https server is its own origin and host, and an http server is
+  refused. Options that name another relying party are refused, so a server cannot relay an
+  assertion, for registration too. This repeats the renderer's `rpIdBelongsTo`; change both. The
+  match is exact: Chromium asks a host for its related origins when the case differs.
+- **It shares the one-modal slot with main's consent dialogs and the billing sheet**
+  (`modalMutex.ts`, ADR 0052 R13). Its owner can close it at will, so over one of them it would
+  pass the user's click through to the button below. A window opens at most 8 times a minute.
+- **The page contacts no server.** It is a constant loaded with `baseURLForDataURL`, which gives it
+  the https origin with no request. Its CSP allows only its inline style, and the
+  navigation gate fails closed on it because it is bound to no connection. Never register an
+  `https` protocol handler for this: it would intercept the whole session's traffic.
+- **It runs on the service's own session, never a private partition.** Electron keys Touch ID
+  credentials to the session that made them, so another partition would lose every enrolled one.
+- **It closes with its owner:** on a reload, a lost renderer, a disposed connection or a change of
+  the connection on screen. A credential generation change does not close it, because sign-in
+  itself causes one.
+- **`elapsedMs` times the authenticator, not the window,** because `getAssertion`'s Touch ID retry
+  depends on it. It is `null` unless the authenticator call itself failed (the window was cancelled
+  or closed, the app ended it, or main refused it), and a null is never retried.
+- Measured with a virtual authenticator on Linux by `desktop/scripts/webauthn-window-probe` (see
+  frontend.md § "Platform-behavior register"). Windows Hello, Touch ID and a hardware key in
+  this window are NOT MEASURED.
+
 ### Touch ID must not shadow security keys
 
 A signed macOS build enables Electron's Touch ID authenticator, which fails any assertion it holds no
@@ -1497,7 +1539,7 @@ It does not raise `SPA_MIN_CONTRACT`: the renderer feature-detects
 ### Call pop-out window (ADR-0053)
 
 The call pop-out is a display-only child window of the connection's own renderer. It does not
-raise `SPA_MIN_CONTRACT`, which stays 19 while `IPC_CONTRACT_VERSION` is 43: the renderer
+raise `SPA_MIN_CONTRACT`, which stays 19 while `IPC_CONTRACT_VERSION` is 44: the renderer
 feature-detects `typeof globalThis.electron?.pip?.setAlwaysOnTop === 'function'`, and an older
 shell denies the `window.open` anyway. Capability, not demand. Decision record:
 `docs/adr/0053-call-popout-child-window.md`. Spec:
@@ -1624,8 +1666,8 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
 `ConnectionSender` the registry admitted, and the custody it may touch is
 `sender.custody`, taken from the main-held binding. A renderer-supplied `apiBase` is at most
 cross-checked against it (`crossCheckApiBase`), never used to choose a custody. The third
-invariant is `defaultSession` ⇒ `saas`: only the `saas` connection and its pop-outs, which share the opener's session, run on
-`defaultSession`, `openConnectionView` refuses a non-saas connection that reaches it,
+invariant is `defaultSession` ⇒ `saas`: only the `saas` connection, its pop-outs, which share the opener's session, and its
+security-key window (a static page bound to no connection) run on `defaultSession`, `openConnectionView` refuses a non-saas connection that reaches it,
 and every self-hosted service gets its own `fromPath` session. Every handler is admitted by
 `registerIpc`; the frame checks described below are what that admission applies
 per service kind; see § "Connection context isolation".
@@ -1944,7 +1986,7 @@ The protocol handler (`protocol.handle('app', ...)`) delegates to `appProtocol.t
 
 **Server-side requirement:** the server's `ALLOWED_ORIGINS` must include `app://concord` for browser-CORS to succeed. The code default in `services/control-plane/pkg/config/config.go` includes it for dev/test/CI; production env var must be updated separately by the operator before shipping a client build with the `app://` scheme registration.
 
-The signed LKG SPA cache origin `spa-cache://concord` carries the **identical** requirement and is mirrored alongside `app://concord` on every allowlist surface — the `ALLOWED_ORIGINS` dev default (`config.go`), the production compose literals for both control-plane and media-plane, and the `WEBAUTHN_RP_ORIGINS` compose default (`docker-compose.production.yml`) — and must be there **before** the cache is activated. Operator caveat: a *set* `WEBAUTHN_RP_ORIGINS` production secret overrides the compose default, so that secret value must also carry `spa-cache://concord` before activation, else passkey login from the cached origin fails. (Mirrors the `app://concord` operator step above.)
+The signed LKG SPA cache origin `spa-cache://concord` carries the **identical** requirement and is mirrored alongside `app://concord` on every allowlist surface — the `ALLOWED_ORIGINS` dev default (`config.go`), and the production compose literals for both control-plane and media-plane — and must be there **before** the cache is activated. `WEBAUTHN_RP_ORIGINS` needs neither scheme: ceremonies from both origins run in the security-key window, so it must carry `https://spa.concordvoice.chat` on the official service and the server's own https origin on a self-hosted one (§ "Security-key window").
 
 The mobile app's origin `app://concord-mobile` rides the same `ALLOWED_ORIGINS` surfaces (dev default in `config.go`, the production and staging compose literals for both planes, the public overlay and `deploy.env.example`). A native iOS WebSocket otherwise sends an `Origin` derived from the server URL, which the control plane's `CheckOrigin` rejects with 403 unless that host happens to be listed, so the mobile client must send this fixed origin explicitly. Browsers cannot forge it: a web page's `Origin` is always its own scheme and host. It is **not** added to `WEBAUTHN_RP_ORIGINS`, because a native passkey ceremony is bound to the app's associated domain, not to this origin. An operator who sets `ALLOWED_ORIGINS` explicitly must add `app://concord-mobile` before mobile clients connect.
 

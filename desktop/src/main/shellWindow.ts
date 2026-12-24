@@ -36,8 +36,8 @@
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. A view is checked with
 //    `assertDefaultSessionIsSaas` over every live connection's contents (never the
-//    unbound splash or a call pop-out) after it is bound and before anything is wired or
-//    loaded. A breach disposes the new connection and closes its view.
+//    unbound splash, the security-key window or a call pop-out) after it is bound and before
+//    anything is wired or loaded. A breach disposes the new connection and closes its view.
 //
 // 6. A HIDDEN VIEW NEVER PAINTS OVER THE FOREGROUND. `layoutViews` runs after every
 //    geometry change (`resize`, `maximize`, `unmaximize`, `enter-full-screen`,

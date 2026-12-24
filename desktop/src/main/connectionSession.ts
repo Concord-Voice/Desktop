@@ -42,7 +42,8 @@
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. `assertDefaultSessionIsSaas`
 //    throws for any webContents on `defaultSession` whose binding does not resolve to
-//    the `saas` service — unbound included.
+//    the `saas` service — unbound included. The official service's security-key window
+//    (`webauthnCeremony.ts`) is unbound there by design and is never passed to it.
 //
 // 6. ONLY THE FOREGROUND PRIMARY REACHES THE OS BROWSER (C6b). The gate's `window.open`
 //    and `will-navigate` externalization admits the sender `open-external` admits: the
