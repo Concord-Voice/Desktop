@@ -388,7 +388,9 @@ grep -qF -- '--author app/dependabot' <<<"$GUARD_JOB" \
   || bad "the contention guard must ignore PRs not opened by Dependabot from this repository"
 
 for job in guard refresh open-pr; do
-  if job_block "$job" | grep -qE '^    permissions:$' && job_block "$job" | grep -qxF '      contents: read'; then
+  # Here-strings, not a pipe: grep -q exits at its match, and pipefail then fails on awk's SIGPIPE.
+  block=$(job_block "$job")
+  if grep -qE '^    permissions:$' <<<"$block" && grep -qxF '      contents: read' <<<"$block"; then
     ok "the $job job declares contents: read"
   else
     bad "the $job job must declare its own permissions with contents: read"
