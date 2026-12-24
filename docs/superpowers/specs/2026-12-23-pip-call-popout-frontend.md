@@ -189,7 +189,7 @@ All are native `<button type="button">` with a 1 px transparent border, an `aria
 | Deafen | off `Headphones`, on `HeadphoneOff` | `deafenTitle(isServerDeafened, isDeafened)` | same | on when deafened; locked when server-deafened | `voiceService.toggleDeafen()` |
 | Camera | off `Video`, on `VideoOff` | "Start Video" / "Stop Video" | same; while reconnecting, "Reconnecting…" | on, pending, locked while reconnecting | `checkPermissionOrWarn('camera', …)` when turning on, then `voiceService.toggleVideo()` |
 | Stop sharing | `MonitorOff` | "Stop Sharing" | same | rendered only while `isScreenSharing`; pending | `voiceService.toggleScreenShare()` with no arguments. Guard: do nothing if `isScreenSharing` is already false, because the same call starts a share. |
-| Leave | `PhoneOff` | "Leave Voice" | same | `--danger` fill, `--on-danger` icon, hover `--danger-hover`; pending after click | `leaveVoice()`, the same function as the main window's Leave button. No confirmation. It calls `voiceService.leaveChannel()`, which holds the fallback. When a plain leave fails, the service ends the call locally (`emergencyCleanup`), so the camera, microphone and screen capture stop. It does not do this if a newer join or leave has started in the meantime. The button's handler logs the error. |
+| Leave | `PhoneOff` | "Leave Voice" | same | `--danger` fill, `--on-danger` icon, hover `--danger-hover`; pending after click | `leaveVoice()`, the same function as the main window's Leave button. No confirmation. It calls `voiceService.leaveChannel()`, which holds the fallback. When a plain leave fails, the service ends the call locally (`emergencyCleanup`), so the camera, microphone and screen capture stop. The sound loops stop too. It does not do this if a join took the call over in the meantime. A newer join that still waits for the capture lease decides first: the service ends the call only after that join settles without taking the call over. The button's handler logs the error. |
 
 Layout: Mute, Deafen, Camera and Stop are centred with 4 px gaps, then a 12 px gap, then Leave. Five 28 px buttons need about 170 px, so they fit at 240.
 
@@ -220,7 +220,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 
 | Priority | Condition | Text | Source |
 |---|---|---|---|
-| 1 | `videoSlotError` set | the string as is | existing. The pop-out clears it itself after 5 s, on the pop-out window's own timer. The timer runs whenever an error is set, also while the call reconnects. The line then goes back to "Reconnecting…" if the call is still reconnecting. The main window's voice bar clears it too when it is mounted. |
+| 1 | `videoSlotError` set | the string as is | existing. The pop-out clears it itself after 5 s, on the pop-out window's own timer. The timer runs whenever an error is set, also while the call reconnects. The line then goes back to "Reconnecting…" if the call is still reconnecting. The main window's voice bar clears it too when it is mounted. A reconnect also clears it, as soon as the server authorizes the rejoin (`resumeAfterReconnect` calls `resetScreenShareConsumption`), so the text can show for less than 5 s. |
 | 2 | `connectionState === 'reconnecting'` | "Reconnecting…" | new |
 | 3 | `mediaPolicyPaused.mic` set | "Microphone paused — leave and rejoin to use it" | existing, `VoiceControls.tsx:67` |
 | 4a | `mediaPolicyPaused.camera` set | "Your camera was paused. Turn it off and on to try again." | new |

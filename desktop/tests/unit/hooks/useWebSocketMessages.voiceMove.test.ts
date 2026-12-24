@@ -2,7 +2,7 @@
  * useWebSocketMessages.voiceMove.test.ts — #487 Scope B/P4 handler coverage.
  *
  * Covers the two directed voice WS handlers:
- *   - voice_move → voiceService.leaveChannel() then joinChannel(to_channel_id)
+ *   - voice_move → voiceService.joinChannel(to_channel_id), with no leave first
  *   - channel_access_revoked → removeChannel + clearMessages + invalidateChannelKey
  *     (+ leaveRevokedChannel only when currently in that voice channel)
  *
@@ -99,7 +99,7 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
     expect(ws.handlers.get('voice_move')).toBeDefined();
   });
 
-  it('leaves the current channel then joins the target on voice_move', async () => {
+  async function sendVoiceMove() {
     const ws = createMockWsService();
     renderHook(() => useWebSocketMessages(ws as never));
     const handler = ws.handlers.get('voice_move');
@@ -115,70 +115,44 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
           server_id: UUID_SERVER,
         },
       });
-      // Allow the leave→join promise chain to settle.
+      // Allow a rejected join to reach its handler.
       await Promise.resolve();
       await Promise.resolve();
     });
+  }
 
-    // A plain leave would clear the user's mute and deafen before the new call.
-    expect(mockLeaveChannel).toHaveBeenCalledExactlyOnceWith({ switchingCall: true });
-    expect(mockJoinChannel).toHaveBeenCalledTimes(1);
-    expect(mockJoinChannel).toHaveBeenCalledWith(UUID_TO);
+  it('joins the target on voice_move and does not leave first', async () => {
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).toHaveBeenCalledExactlyOnceWith(UUID_TO);
+    expect(mockLeaveChannel).not.toHaveBeenCalled();
   });
 
-  it('joins only after the leave resolves (sequence order)', async () => {
-    const order: string[] = [];
-    mockLeaveChannel.mockImplementation(async () => {
-      order.push('leave');
-    });
-    mockJoinChannel.mockImplementation(async () => {
-      order.push('join');
-    });
-    const ws = createMockWsService();
-    renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('voice_move');
-
-    await act(async () => {
-      handler?.({
-        type: 'voice_move',
-        data: {
-          user_id: UUID_USER,
-          from_channel_id: UUID_FROM,
-          to_channel_id: UUID_TO,
-          server_id: UUID_SERVER,
-        },
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(order).toEqual(['leave', 'join']);
-  });
-
-  it('does not throw when leaveChannel rejects (error is swallowed + logged)', async () => {
-    mockLeaveChannel.mockRejectedValueOnce(new Error('boom'));
+  it('does not throw when the join rejects (error is logged)', async () => {
+    mockJoinChannel.mockRejectedValueOnce(new Error('boom'));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const ws = createMockWsService();
-    renderHook(() => useWebSocketMessages(ws as never));
-    const handler = ws.handlers.get('voice_move');
+    try {
+      await sendVoiceMove();
 
-    await act(async () => {
-      handler?.({
-        type: 'voice_move',
-        data: {
-          user_id: UUID_USER,
-          from_channel_id: UUID_FROM,
-          to_channel_id: UUID_TO,
-          server_id: UUID_SERVER,
-        },
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      expect(errSpy).toHaveBeenCalledWith('[WebSocket] voice_move handling failed:', 'boom');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 
-    expect(mockJoinChannel).not.toHaveBeenCalled();
-    expect(errSpy).toHaveBeenCalled();
-    errSpy.mockRestore();
+  it("logs 'voice_move_failed' when the rejection is not an Error", async () => {
+    mockJoinChannel.mockRejectedValueOnce('boom');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await sendVoiceMove();
+
+      expect(errSpy).toHaveBeenCalledWith(
+        '[WebSocket] voice_move handling failed:',
+        'voice_move_failed'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
 

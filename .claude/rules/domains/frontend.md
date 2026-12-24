@@ -567,7 +567,9 @@ repository, not an observation about this bump.
   session (`sessionStorage['concord.e2eeLegacyFallback']`) so a fresh launch retries the modern
   path; `localStorage['concord.forceLegacyE2EE'] = '1'` is the manual/support override. Probes arm
   only on the script-transform path — the legacy pipeline is main-thread and would always read as
-  bypassed.
+  bypassed. The probe reads the E2EE worker before its stats read, and gives no verdict when the
+  worker changed during the read, because a teardown began. Without this, a probe could start a
+  rebuild during the user's leave and rejoin the call.
 - Every mic, camera, screen, screen-audio, and re-produce call attaches its encrypt transform in
   mediasoup-client's synchronous `onRtpSender` callback. That callback runs immediately after the
   `RTCRtpSender` is created and before offer creation or server-side `produce` signaling. An
@@ -1196,8 +1198,10 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
   and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. It also cancels a
-  join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). CONTROL/blocked rows
-  are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
+  join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). A `voice_move`
+  is one `joinChannel` call and must not leave first, because `joinChannel` refuses a move while
+  another join is in flight, and because a plain leave during the move must be able to cancel it.
+  CONTROL/blocked rows are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,
   screen and sound Off/On close and re-produce, which retires the latch, so locking them would remove
@@ -1256,6 +1260,10 @@ Spec §3.8 (`docs/superpowers/specs/2026-11-09-87-capture-lease-and-resource-bud
   `setJoinError` shows `captureLeaseMessage(reason)`.
 - **`declined` is silent.** The user chose Stay in main's dialog, so no join error is shown.
   The join calls `bumpCaptureDeclined()` and the announcer speaks once.
+- **A leave does not always release.** A plain leave releases the `voice-join` claim unless a join
+  took the call over since the leave began. An abandoned legacy-fallback rebuild does not release by
+  itself. What cancelled it (a leave, a join or `emergencyCleanup()`) owns the lease. A release there could
+  delete the claim of a pending join.
 - **Revocation sets the notice before cleanup and never rejoins.** `captureRevocation.ts` is
   installed once by `App`. A pop-out runs no app of its own, so it has no lease client; when the
   call ends here, `PopoutHost` unmounts and closes every pop-out. On `moved` it runs, in order:
@@ -1691,12 +1699,54 @@ already handled the key, so forwarding it would toggle twice.
 
 **Leave.** Both Leave buttons, in the main window and in the pop-out, use `leaveVoice()`
 (`components/Voice/voiceControlActions.ts`), which only calls `voiceService.leaveChannel()` and adds
-nothing of its own. The fallback is in `leaveChannel()`: when a plain leave fails (not
-`internalRebuild`, not `switchingCall`), it ends the call locally with `emergencyCleanup()`, so the
-camera, microphone and screen capture stop. It then rethrows the error, and the button's handler logs
-it. The fallback is skipped when the voice-action generation has moved on, because a newer join or
-leave then owns the call. It also covers the tray's Leave, the leave after channel access is revoked
-and the leave after an age restriction. Do not add a second fallback in a caller.
+nothing of its own. The fallback is in `leaveChannel()` (helpers `cleanupForLeave`,
+`settleLeave`, `endCallAfterFailedLeave` and `forceStopLocalMedia`). When a plain leave (not
+`internalRebuild`, not `switchingCall`) or an `internalRebuild` leave fails, it stops the sound loops
+and ends the call locally with `emergencyCleanup()`, so the camera, microphone and screen capture
+stop. Only a failed `switchingCall` leave is left to its caller, which is the join it runs in. If
+`emergencyCleanup()` throws, the fallback logs that error once. It then runs a forced stop
+(`forceStopLocalMedia`) and resets the store. The forced stop first invalidates captures that are
+still in flight, so a late `getUserMedia` result is not adopted. It then stops the tracks of the local
+microphone, camera and screen streams, stops the screen-audio capture host, removes the live settings
+subscriptions and disconnects the socket. The subscriptions must go, because one of them could capture
+the microphone again. The same
+forced stop runs when the teardown of a failed join throws (`tearDownPendingJoin`). On both paths the
+capture lease stays held, because the rest of the teardown was skipped. No step of the fallback can
+throw, so the first error is always rethrown, and the button's handler logs it. The fallback also
+covers the tray's Leave, the leave after channel access is revoked and the leave after an age
+restriction. Do not add a second fallback in a caller.
+
+No automatic rebuild may start while a plain leave is in its cleanup (`plainLeavesInFlight` counts
+those leaves). `retryResumeAfterOwnershipRefusal` returns at once then. Without this, a reconnect
+failure during the leave rejoined the call that the user had left. `emergencyCleanup()` also clears the
+rebuild intent (`legacyRebuildIntent`), so a rebuild that is waiting does not rejoin a call that ended.
+
+The fallback is skipped in one case only: a join took the call over since the leave began
+(`joinTakeovers` changed). That join got the capture lease and settles the call itself. Do not skip it
+for a ring with no call in the store. Such a ring does not prove that another leave ended the call: it
+is also possible while a join connects, and after a rebuild leave that kept the lease, so a skip could
+leave the lease held or the store on `connecting`. A failed leave therefore drops a ring that arrived
+during it, as a successful plain leave does. In all other cases the fallback still runs after another
+leave has ended the call. This is safe, because `emergencyCleanup()` is idempotent. It is also
+necessary: it stops capture and releases the lease when the other path did not.
+
+A newer join that still waits for the capture lease decides first. The fallback waits until that join
+settles, and runs only if the join did not take the call over. Do not run it at once:
+`emergencyCleanup()` would cancel that join. A leave that itself cancelled the join in flight does not
+wait. A plain leave that succeeds releases the capture lease through the same rule: not when a join
+took the call over, and only after an undecided join settles. What leaves owe is kept as a list, so two
+leaves over one undecided join are both settled.
+
+A leave of any kind that a join overtook returns after its cleanup. It leaves the store, the sounds and
+the voice-member list to that join. Do not reset the store there: the reset hid a later failure of that
+join from the join's own recovery.
+
+Only a `switchingCall` leave (a direct switch or a `voice_move`) marks its socket, in
+`switchedFromSockets`. A server close (`io server disconnect`) of a marked socket does not run
+`emergencyCleanup()`, because that would cancel the join. The leave already ends that session, and the
+server can close the socket during the leave when it revokes a temporary channel grant. A plain leave, a
+rebuild leave and the new call's own socket are unchanged. The server still authorizes the join that
+follows.
 
 **Visibility.** A surface SHOWS a source when its element intersects the viewport and its OWN
 document is visible. Pause for `visibility` only as follows, or video freezes in a pop-out while the

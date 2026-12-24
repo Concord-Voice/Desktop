@@ -55,9 +55,12 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 - **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now do the same as the buttons. Before, they changed what the app showed, but your microphone kept sending and incoming audio kept playing. They also no longer show you as unmuted or undeafened while a moderator has muted or deafened you, and holding the keys down toggles only once.
 - **Voice:** A mute you press while a call is still connecting or reconnecting now holds when your microphone starts. Before, the mute button ignored it.
 - **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
+- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
 - **Voice:** Mute and deafen now stay on when you switch straight from one call to another, or when a moderator moves you to another channel. Before, you arrived with your microphone on.
 - **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now also work on the Direct Messages and Airspace pages.
 - **Voice:** Leaving while a call is still connecting, or while you switch calls, now cancels the join. Before, you could end up in the new call with your microphone on.
+- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
+- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
 
 ## [0.6.0] - 2026-12-22
 
