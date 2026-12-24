@@ -1,4 +1,5 @@
 import React from 'react';
+import Atmosphere from '../Layout/Atmosphere';
 import './SettingsPreviewPanel.css';
 
 /**
@@ -94,6 +95,7 @@ const ChatPreview: React.FC = () => {
           </div>
         </article>
       </div>
+      <Atmosphere />
     </div>
   );
 };
