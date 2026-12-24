@@ -432,7 +432,7 @@ function classifyReject(v: V): string {
       return 'authenticate/aead_failure';
     }
   }
-  throw new Error(`rejecting vector did not reject: ${v.name}`);
+  return 'accept';
 }
 const sha256 = (bytes: Uint8Array): Buffer => createHash('sha256').update(bytes).digest();
 const hmac256 = (key: Buffer, ...parts: Uint8Array[]): Buffer =>
@@ -631,6 +631,8 @@ describe('ADR-0051 shared byte vectors', () => {
           3,
           4,
         ]);
+      } else {
+        throw new Error(`no check for ${v.name}`);
       }
     }
   });
@@ -697,6 +699,10 @@ describe('ADR-0051 shared byte vectors', () => {
       expect(v.negative_of, v.name).toBeTruthy();
       expect(vectors.has(v.negative_of as string), v.name).toBe(true);
       expect(classifyReject(v), v.name).toBe(`${v.expect.stage}/${v.expect.reason}`);
+      // The candidate it was made from passes, so the classifier does not reject everything.
+      expect(classifyReject(vectors.get(v.negative_of as string) as V), v.negative_of).toBe(
+        'accept'
+      );
       count++;
     }
     expect(count).toBe(158);
