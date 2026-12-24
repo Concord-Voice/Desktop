@@ -29,6 +29,8 @@ const h = vi.hoisted(() => {
     matched: [] as unknown[],
     shell: null as any,
     activate: vi.fn(),
+    /** What a new window says its bounds are, given what it was asked for. */
+    reportBounds: (asked: Rectangle): Rectangle => asked,
   };
 
   class BrowserWindow extends Emitter {
@@ -40,6 +42,9 @@ const h = vi.hoisted(() => {
     deferClosed = false;
     show = vi.fn(() => {
       state.calls.push('show');
+    });
+    showInactive = vi.fn(() => {
+      state.calls.push('showInactive');
     });
     close = vi.fn();
     destroy = vi.fn(() => {
@@ -56,12 +61,12 @@ const h = vi.hoisted(() => {
       super();
       this.options = options;
       this.webContents = options.webContents;
-      this.bounds = {
+      this.bounds = state.reportBounds({
         x: options.x,
         y: options.y,
         width: options.width,
         height: options.height,
-      };
+      });
       state.windows.push(this);
       state.calls.push('construct');
     }
@@ -190,9 +195,11 @@ beforeEach(async () => {
     primaryArea: { x: 0, y: 0, width: 1920, height: 1040 },
     shellArea: { x: 0, y: 0, width: 1920, height: 1040 },
     matched: [],
+    reportBounds: (asked: Rectangle) => asked,
   });
   h.state.shell = {
     getBounds: vi.fn(() => ({ x: 10, y: 10, width: 1280, height: 720 })),
+    isFocused: vi.fn(() => true),
     isMinimized: vi.fn(() => false),
     restore: vi.fn(() => h.state.calls.push('restore')),
     show: vi.fn(() => h.state.calls.push('shell.show')),
@@ -372,6 +379,7 @@ describe('window creation', () => {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        disableDialogs: true,
       };
       const returned = createFrom(a, admit(a, `concord-pip:${id}`), {
         webContents: guest,
@@ -426,6 +434,7 @@ describe('window creation', () => {
           contextIsolation: false,
           nodeIntegration: true,
           webviewTag: true,
+          disableDialogs: false,
           zoomFactor: 2,
         },
       },
@@ -442,18 +451,68 @@ describe('window creation', () => {
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
+      disableDialogs: true,
     });
   });
 
-  it('protects the window before showing it, and records it', () => {
+  it.each([
+    ['focused', true, 'show'],
+    ['not focused', false, 'showInactive'],
+  ])(
+    'protects the window before showing it, and records it, with the shell %s',
+    (_case, focused, shownBy) => {
+      h.state.shell.isFocused.mockReturnValue(focused);
+      const window = open(connectA());
+      expect(protectAtCreation).toHaveBeenCalledWith(window);
+      expect(h.state.calls.filter((c) => ['protect', 'show', 'showInactive'].includes(c))).toEqual([
+        'protect',
+        shownBy,
+      ]);
+      expect(popouts.callPopoutWindows()).toEqual([window]);
+    }
+  );
+
+  it.each([
+    ['the shell is focused', () => {}, { show: 1, showInactive: 0 }],
+    [
+      'the shell is not focused',
+      () => {
+        h.state.shell.isFocused.mockReturnValue(false);
+      },
+      { show: 0, showInactive: 1 },
+    ],
+    [
+      'there is no shell window',
+      () => {
+        h.state.shell = null;
+      },
+      { show: 0, showInactive: 1 },
+    ],
+  ])('takes the keyboard only from a focused shell: %s', (_case, arrange, shown) => {
+    arrange();
     const window = open(connectA());
-    expect(protectAtCreation).toHaveBeenCalledWith(window);
-    expect(h.state.calls.filter((c) => c === 'protect' || c === 'show')).toEqual([
-      'protect',
-      'show',
-    ]);
-    expect(popouts.callPopoutWindows()).toEqual([window]);
+    expect(window.show).toHaveBeenCalledTimes(shown.show);
+    expect(window.showInactive).toHaveBeenCalledTimes(shown.showInactive);
   });
+
+  it.each([
+    ['focus lost after admission', true, false, { show: 0, showInactive: 1 }],
+    ['focus gained after admission', false, true, { show: 1, showInactive: 0 }],
+  ])(
+    "reads the shell's focus when the window is built: %s",
+    (_case, atAdmission, atCreation, shown) => {
+      const a = connectA();
+      h.state.shell.isFocused.mockReturnValue(atAdmission);
+      const response = admit(a, 'concord-pip:call');
+      h.state.shell.isFocused.mockReturnValue(atCreation);
+
+      createFrom(a, response, { webContents: makeGuest(a) });
+
+      const window = h.state.windows[0] as FakeWindow;
+      expect(window.show).toHaveBeenCalledTimes(shown.show);
+      expect(window.showInactive).toHaveBeenCalledTimes(shown.showInactive);
+    }
+  );
 
   it.each(['call', 'screen-user-a'])(
     'turns maximizing off once for the %s window, after building it and before showing it',
@@ -498,6 +557,7 @@ describe('window creation', () => {
     expect(returned).toBe(guest);
     expect(refused).not.toBe(live);
     expect(refused.show).not.toHaveBeenCalled();
+    expect(refused.showInactive).not.toHaveBeenCalled();
     expect(popouts.callPopoutWindows()).toEqual([live]);
     // Electron needs the guest back first.
     expect(refused.destroy).not.toHaveBeenCalled();
@@ -525,6 +585,7 @@ describe('window creation', () => {
       expect(returned).toBe(guest);
       expect(refused).not.toBe(live);
       expect(refused.show).not.toHaveBeenCalled();
+      expect(refused.showInactive).not.toHaveBeenCalled();
       expect(popouts.callPopoutWindows()).toEqual([live]);
       expect(refused.destroy).not.toHaveBeenCalled();
       vi.runAllTimers();
@@ -567,6 +628,7 @@ describe('window creation', () => {
       message
     );
     expect(failed.show).not.toHaveBeenCalled();
+    expect(failed.showInactive).not.toHaveBeenCalled();
     expect(popouts.callPopoutWindows()).toEqual([]);
     expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: false })).toBe(false);
     expect(popouts.returnToCall(a.record, { id: 'call' })).toBe(false);
@@ -752,6 +814,20 @@ describe('bounds', () => {
   });
 
   it.each([
+    ['ignores one pixel wider and shorter', 401, 299, { width: 400, height: 300 }],
+    ['ignores one pixel narrower and taller', 399, 301, { width: 400, height: 300 }],
+    ['remembers two pixels wider and shorter', 402, 298, { width: 402, height: 298 }],
+    ['remembers two pixels narrower and taller', 398, 302, { width: 398, height: 302 }],
+  ])('at ordinary scaling %s', (_case, width, height, expected) => {
+    const a = connectA();
+    const first = open(a);
+    moveTo(first, { x: 1284, y: 634, width, height }, 'resize');
+    first.destroy();
+
+    expect(open(a).options).toMatchObject(expected);
+  });
+
+  it.each([
     [
       'larger than the area and off it',
       { x: 5000, y: -900, width: 3000, height: 2000 },
@@ -788,6 +864,225 @@ describe('bounds', () => {
 
     expect(open(a, 'call').options).toMatchObject({ x: 300, y: 200, width: 500, height: 350 });
     expect(open(a, 'screen-user-a').options).toMatchObject({ x: 700, y: 400, width: 600 });
+  });
+
+  // Windows at 150% scaling reports a frameless window larger than it was asked for.
+  describe('when the window reports itself larger than asked', () => {
+    const CALL_SPOT = { x: 1284, y: 634, width: 400, height: 300 };
+    const SCREEN_SPOT = { x: 1204, y: 640, width: 480, height: 294 };
+
+    beforeEach(() => {
+      h.state.reportBounds = (asked) => ({
+        ...asked,
+        width: asked.width + 2,
+        height: asked.height + 3,
+      });
+    });
+
+    /** Fire `event` after the reported bounds changed by `delta`, then close. */
+    const changeAndClose = (
+      window: FakeWindow,
+      delta: Partial<Rectangle> = {},
+      event: 'move' | 'resize' = 'move'
+    ): void => {
+      const { x, y, width, height } = window.getBounds();
+      moveTo(
+        window,
+        {
+          x: x + (delta.x ?? 0),
+          y: y + (delta.y ?? 0),
+          width: width + (delta.width ?? 0),
+          height: height + (delta.height ?? 0),
+        },
+        event
+      );
+      window.destroy();
+    };
+
+    // The guest differs on every open; every other option must not.
+    const chosenByMain = ({ options }: FakeWindow) => {
+      const { webContents: _guest, ...rest } = options;
+      return rest;
+    };
+
+    it.each(['move', 'resize'] as const)(
+      'does not grow over repeated reopens when %s reports no change',
+      (event) => {
+        const a = connectA();
+        const generations: FakeWindow[] = [];
+        for (let i = 0; i < 5; i += 1) {
+          const window = open(a);
+          generations.push(window);
+          changeAndClose(window, {}, event);
+        }
+
+        const [first, ...later] = generations.map(chosenByMain);
+        expect(first).toMatchObject(CALL_SPOT);
+        expect(later).toEqual([first, first, first, first]);
+      }
+    );
+
+    it('remembers a user move as the asked position plus the distance moved', () => {
+      const a = connectA();
+      changeAndClose(open(a), { x: -200, y: -100 });
+
+      expect(open(a).options).toMatchObject({ x: 1084, y: 534, width: 400, height: 300 });
+    });
+
+    it.each([
+      ['shrink', { width: -60, height: -40 }, { x: 1284, y: 634, width: 340, height: 260 }],
+      [
+        'grow from the top left',
+        { x: -100, y: -50, width: 100, height: 50 },
+        { x: 1184, y: 584, width: 500, height: 350 },
+      ],
+    ])('remembers a user %s as the asked size plus the change', (_case, delta, expected) => {
+      const a = connectA();
+      changeAndClose(open(a), delta, 'resize');
+
+      expect(open(a).options).toMatchObject(expected);
+    });
+
+    // A baseline read in the first event handler would swallow this change.
+    it('measures from the bounds reported at build, not at the first event', () => {
+      const a = connectA();
+      const first = open(a);
+      first.bounds = { x: 1274, y: 629, width: 406, height: 310 };
+      first.emit('move');
+      first.destroy();
+
+      expect(open(a).options).toMatchObject({ x: 1274, y: 629, width: 404, height: 307 });
+    });
+
+    it.each([
+      ['wider', 'move', { width: 1 }],
+      ['wider', 'resize', { width: 1 }],
+      ['narrower', 'move', { width: -1 }],
+      ['narrower', 'resize', { width: -1 }],
+      ['taller', 'move', { height: 1 }],
+      ['taller', 'resize', { height: 1 }],
+      ['shorter', 'move', { height: -1 }],
+      ['shorter', 'resize', { height: -1 }],
+    ] as const)('does not count one pixel %s on %s as a resize', (_case, event, size) => {
+      const a = connectA();
+      changeAndClose(open(a), { x: -30, y: -20, ...size }, event);
+
+      expect(open(a).options).toMatchObject({ x: 1254, y: 614, width: 400, height: 300 });
+    });
+
+    it('does not grow over five reopens when every move jitters the size by one pixel', () => {
+      const a = connectA();
+      const generations: FakeWindow[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        const window = open(a);
+        generations.push(window);
+        const jitter = i % 2 === 0 ? 1 : -1;
+        changeAndClose(window, { x: -10, y: -5, width: jitter, height: jitter });
+      }
+      generations.push(open(a));
+
+      const chosen = generations.map(chosenByMain);
+      expect(chosen[0]).toMatchObject(CALL_SPOT);
+      expect(chosen).toEqual(
+        chosen.map((_, i) => ({ ...chosen[0], x: CALL_SPOT.x - 10 * i, y: CALL_SPOT.y - 5 * i }))
+      );
+    });
+
+    it.each([
+      ['height but not width', { width: 1, height: -40 }, { width: 400, height: 260 }],
+      ['width but not height', { width: -60, height: 1 }, { width: 340, height: 300 }],
+    ])('judges each dimension separately: counts the %s', (_case, delta, expected) => {
+      const a = connectA();
+      changeAndClose(open(a), delta, 'resize');
+
+      expect(open(a).options).toMatchObject(expected);
+    });
+
+    it.each([
+      ['more', { width: 2, height: 2 }, { width: 402, height: 302 }],
+      ['less', { width: -2, height: -2 }, { width: 398, height: 298 }],
+    ])('counts a change of exactly two pixels %s', (_case, delta, expected) => {
+      const a = connectA();
+      changeAndClose(open(a), delta, 'resize');
+
+      expect(open(a).options).toMatchObject(expected);
+    });
+
+    it('keeps call and screen memories apart', () => {
+      const a = connectA();
+      changeAndClose(open(a, 'call'));
+      changeAndClose(open(a, 'screen-user-a'));
+
+      expect(open(a, 'call').options).toMatchObject(CALL_SPOT);
+      expect(open(a, 'screen-user-a').options).toMatchObject(SCREEN_SPOT);
+    });
+
+    it.each([
+      ['call', 'call', { width: 240, height: 180 }],
+      ['screen', 'screen-user-a', { width: 240, height: 160 }],
+    ])(
+      'asks for the minimum size after the user shrinks the %s window to it',
+      (_kind, id, minimum) => {
+        const a = connectA();
+        const first = open(a, id);
+        const { x, y } = first.getBounds();
+        moveTo(first, { x, y, ...minimum }, 'resize');
+        first.destroy();
+
+        expect(open(a, id).options).toMatchObject(minimum);
+      }
+    );
+
+    describe('and shifted from where it was asked', () => {
+      beforeEach(() => {
+        h.state.reportBounds = (asked) => ({
+          x: asked.x + 7,
+          y: asked.y - 5,
+          width: asked.width + 2,
+          height: asked.height + 3,
+        });
+      });
+
+      it('reopens at the asked spot over repeated moves that report no change', () => {
+        const a = connectA();
+        const generations: FakeWindow[] = [];
+        for (let i = 0; i < 5; i += 1) {
+          const window = open(a);
+          generations.push(window);
+          changeAndClose(window);
+        }
+
+        const [first, ...later] = generations.map(chosenByMain);
+        expect(first).toMatchObject(CALL_SPOT);
+        expect(later).toEqual([first, first, first, first]);
+      });
+
+      it.each([
+        ['right and down', 1],
+        ['left and up', -1],
+      ])('remembers a move of exactly one pixel %s', (_case, step) => {
+        const a = connectA();
+        changeAndClose(open(a), { x: step, y: step });
+
+        expect(open(a).options).toMatchObject({
+          ...CALL_SPOT,
+          x: CALL_SPOT.x + step,
+          y: CALL_SPOT.y + step,
+        });
+      });
+
+      it("steps a second screen pop-out off a moved one's asked spot", () => {
+        const a = connectA();
+        const first = open(a, 'screen-a');
+        const { x, y, width, height } = first.getBounds();
+        moveTo(first, { x: x - 100, y: y - 50, width, height });
+
+        expect(position(open(a, 'screen-b'))).toEqual({
+          x: SCREEN_SPOT.x - 100 - 24,
+          y: SCREEN_SPOT.y - 50 - 24,
+        });
+      });
+    });
   });
 
   const overlaps = (a: FakeWindow, b: FakeWindow): boolean =>

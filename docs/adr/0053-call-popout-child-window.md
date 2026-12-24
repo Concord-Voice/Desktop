@@ -58,12 +58,21 @@ the connection, the decryption and all audio.**
   with the opener's main frame, and the child's session with the service's, before the window is shown
   or recorded. A window that main fails to prepare is destroyed like one the guard refuses. Main builds
   the window from its own options and never spreads the ones the page's `features` string fills.
+  Main also sets `disableDialogs: true` for the child, because `alert()` or `confirm()` on a pop-out
+  would open a native dialog that the pop-out owns, and closing it gives the pop-out the keyboard at
+  a time the page chose. For a similar reason main cancels a download that a pop-out starts: the page
+  can start one with no click, and it would open the system Save dialog. Main shows the window with
+  `show()` only while the shell window is focused, and with `showInactive()` otherwise, so a pop-out
+  opened while the shell is in the tray, behind another app or behind a focused pop-out does not take
+  the keyboard from there.
 - **D4 — The child stays unbound.** It is never passed to `bindSender`. The existing gate for an
   unbound `webContents` refuses its navigation, `window.open` and permission requests, and the IPC
   registry refuses every call that arrives from it.
 - **D5 — Main owns bounds, menu and DevTools.** The page cannot move or size the window. Main
-  remembers the last bounds per kind for the app session and clamps each open to a display work
-  area. DevTools closes on a pop-out unless the build is unpackaged or developer mode is on.
+  remembers, per kind and for the app session, the bounds to ask for next: what it asked for plus
+  what changed since the window was built. It never stores the bounds a window reports, because at
+  fractional display scaling those are larger than the bounds asked for, and the pop-out would grow
+  on every reopen. Main clamps each open to a display work area. DevTools closes on a pop-out unless the build is unpackaged or developer mode is on.
 - **D6 — Two bridge methods.** `electron.pip.setAlwaysOnTop(id, flag)` uses `pip:setAlwaysOnTop`,
   which is `connection-bound`, so a connection in the background can still pin its own pop-out
   (accepted risk 6). `electron.pip.returnToCall(id)` uses `pip:return`, which is
@@ -125,6 +134,53 @@ received streams that pass a script transform, playback while the opener is hidd
 and bounds vetoes, the empty-URL rule, `pagehide`, `destroy()` against `beforeunload`, creation from
 main's own options, a refused guest, and the opener's audio.
 
+Keyboard and dialog results, 2026-12-24. "By hand" means Linux X11 with a window manager:
+
+- **Dialogs (P28, judged).** By hand, with `disableDialogs: true`, `alert()` on a pop-out returns at
+  once, `confirm()` returns `false`, and no dialog opens. `prompt()` throws with or without the
+  preference. `print()` opens the system print dialog and blocks, with or without it. The Windows
+  and macOS results come from CI and are not recorded yet.
+- **`showInactive()` (P29, reported, not judged).** By hand, the window became visible and the shell
+  kept the keyboard. The Windows and macOS results come from CI and are not recorded yet. Native
+  Wayland is NOT MEASURED (accepted risk 9).
+- **Downloads (P31, judged).** Measured on Linux with Electron 45.7.0: a page can start a download in
+  its pop-out's document with no click, and the session's `will-download` names the pop-out's
+  webContents, not the opener's. Electron's default then opens the system Save dialog. Main now
+  cancels a download whose webContents is unbound, before any dialog. A connection view's own
+  downloads are unchanged. Which window owns the Save dialog, and where the keyboard goes after it
+  closes, were NOT MEASURED. A WebAuthn prompt raised from the pop-out without a click is also NOT
+  MEASURED. The CI results are pending the next CI run.
+- **A named open of a live pop-out (P24, reported, not judged).** By hand, and in CI on Windows x64,
+  macOS arm64 and Linux x64, `window.open('', liveName)` moved no OS focus, with a gesture, without
+  one, and from a hidden view.
+- **A hidden opener closes its own focused pop-out (P27, reported, not judged).** The shell window
+  had the keyboard afterwards by hand, and in CI on Windows x64 and Linux x64. In CI on macOS arm64
+  the shell window did not have it 600 ms later, and which window had it was not recorded. The
+  pop-out was closed on every system. The page in the background gains nothing either way: it gives
+  up a keyboard it already had.
+
+### Bounds at fractional scaling, 2026-12-24
+
+At fractional display scaling a frameless window reports itself a few pixels larger than main asked
+for. A window rebuilt at the reported bounds is larger again. Measured with Electron 45.7.0 and the
+product's window options:
+
+- **Windows 11, real 150% scaling.** A window asked for at 320x240 reports 322x243. Rebuilt at the
+  reported bounds, its width goes 322, 325, 329, 333, 337, 341. It also grows at a forced 125% and
+  175%. At 200% it is exact.
+- **Linux, forced scale.** 320x240 reports 320x247 at 1.25 and 320x242 at 1.5. Scales 1 and 2 are
+  exact.
+- **With the rule in D5, on Windows at 125%, 150% and 175%.** Six reopens kept 320x240. The remembered
+  size was exactly the asked size after 16 moves made from outside the app.
+
+Probe row P30 covers the rule. It cannot fail at a whole-number scale, and CI runners run at scale 1,
+so CI does not prove it. It was run locally at a forced scale of 1.5. The CI results are pending the
+next CI run.
+
+NOT MEASURED: a real mouse drag or edge resize on Windows, 125% and 175% as real OS settings, displays
+with different scale factors, and a real Linux desktop at fractional scaling. The full numbers are in
+[section 6.5 of the spec](../superpowers/specs/2026-12-23-pip-call-popout-design.md#65-windows-measurement-2026-12-24).
+
 ### T0 checks
 
 [Section 6.2 of the spec](../superpowers/specs/2026-12-23-pip-call-popout-design.md#62-t0-checks) is
@@ -178,7 +234,19 @@ on), T0-11 (menu keys and the DevTools gate) and T0-13 (another app's full-scree
    this needs a page that is already compromised. The only effect is that the user's own Pop Out
    click is refused for up to 3 seconds at a time.
 8. **A file dragged onto a pop-out.** The navigation gate should refuse it. This was reasoned from the
-   code and is NOT MEASURED with a real drag.
+   code and is NOT MEASURED with a real drag. An independent read of the code (2026-12-24) confirmed
+   the reasoning: `navigateOnDragDrop` is off by default and is set nowhere, a navigation of an
+   unbound `webContents` is vetoed, and no React ancestor of the pop-out host has a drop handler.
+9. **A pop-out the user clicks has the keyboard until the user clicks another window**, whichever
+   connection is in front. Keys typed next go to that pop-out's page. A compromised page can also
+   call `print()` on its pop-out: the system print dialog opens over it, and closing that dialog is
+   expected to leave the keyboard in the pop-out, because the pop-out owns the dialog (NOT MEASURED).
+   Electron has no per-window switch for `print()`. `alert()` and `confirm()` cannot do this, because
+   dialogs are off for a pop-out. Script cannot move the keyboard to an open pop-out (P24), and a
+   pop-out opened while the shell is not focused is shown without the keyboard (P29). Electron's
+   typings mark `showInactive()` as not supported on Wayland, so what such a pop-out does in a native
+   Wayland session is NOT MEASURED; the Linux CI leg runs X11 under xvfb. This is a recorded decision
+   for the maintainer to confirm together with item 6. It is residual 8 in the spec's section 4.3.
 
 Items 7 and 8 come from the adversarial test run on Linux at head `19b97e1`, which proved no
 exploitable flaw.

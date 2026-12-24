@@ -299,6 +299,32 @@ describe('configureConnectionSession', () => {
     expect(event.preventDefault).toHaveBeenCalled();
     expect(cb).toHaveBeenCalledWith('d1');
   });
+
+  it('attaches will-download once per session', () => {
+    const ses = h.mk('download-once');
+    const svc = service('selfhost', ses);
+    configureConnectionSession(asSession(ses), svc, makeDeps());
+    configureConnectionSession(asSession(ses), svc, makeDeps());
+    expect(ses.on.mock.calls.filter((c: unknown[]) => c[0] === 'will-download')).toHaveLength(1);
+  });
+
+  it.each([
+    ['allows a download from a bound view', 'bound', 0],
+    ['prevents a download from an unbound view', 'unbound', 1],
+    ['allows a download with no webContents', 'none', 0],
+  ] as const)('%s', (_case, source, prevented) => {
+    const ses = h.mk('download');
+    configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
+    const [, listener] = ses.on.mock.calls.find((c: unknown[]) => c[0] === 'will-download')!;
+    const contents = source === 'none' ? undefined : wc();
+    // Bound after the handler is installed: the binding is read at the event.
+    if (source === 'bound') bindings.set(contents, { connectionId: 'c1', role: 'primary' });
+    const event = { preventDefault: vi.fn() };
+
+    listener(event, {}, contents);
+
+    expect(event.preventDefault).toHaveBeenCalledTimes(prevented);
+  });
 });
 
 describe('permission request handler', () => {

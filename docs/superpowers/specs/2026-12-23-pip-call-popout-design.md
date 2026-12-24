@@ -16,7 +16,7 @@ The old pop-out was a second copy of the app with its own media connection. This
 - Paths starting with `src/`, `scripts/` or `tests/` are under `desktop/`. `R/` means `desktop/src/renderer/`.
 - Line numbers refer to the merge base `42b01cb7`.
 - "Handoff" is the frontend handoff for this work: `2026-12-23-pip-call-popout-frontend.md`, beside this file. Where the two differ, this spec wins; section 3.9 lists the differences.
-- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P26 are listed in section 6.
+- "Probe" is `scripts/pip-child-window-probe`. Probe rows P1 to P31 are listed in section 6.
 - NOT MEASURED marks engine or OS behaviour that nobody has run. Section 6 says which of those block merge.
 - The architect wrote this spec from code reading and the Linux probe run. The orchestrator then added the Windows and macOS probe results in section 6.
 
@@ -82,11 +82,15 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. Measured: the window is never visible and the page sees it closed (P18). If `setMaximizable(false)` or content protection throws, main logs the error and ends the window the same way, so no hidden, unrecorded window is left.
 5. Veto `content-bounds-updated`, so the page cannot move or size the window (P8).
 6. Record the window under `<connectionId>:<id>` with the opener's `ConnectionRef`. If that key already holds a closing window, destroy the old one. A `closed` handler removes the entry only if it still points at its own window.
-7. Show the window.
+7. Show the window: `show()` while the shell window is focused, `showInactive()` otherwise (section 3.3).
 
 **Window options:** `frame: false`, `hasShadow: false`, `alwaysOnTop: true`, `skipTaskbar: true`, `resizable: true`, `fullscreenable: false`, `maximizable: false`, `minimizable: false`, `backgroundColor: '#000'`, and the fixed title. `minimizable: false` matters: a minimized window with no taskbar entry cannot be found again.
 
 **`maximizable: false` is not enough on macOS.** Measured by hand on macOS 27.2.1 with Electron 45.7.0: a window built with that option still reported `isMaximizable()` as `true`. After `setMaximizable(false)` it reported `false`. So main also calls `setMaximizable(false)` right after it creates the window, on every OS (P26).
+
+**Dialogs are off.** Main sets `disableDialogs: true` over the guest's `webPreferences`, next to `sandbox`, `contextIsolation`, `nodeIntegration` and `webviewTag`. The page can call `alert()` and `confirm()` on its pop-out. Without the preference, those open a native dialog that the pop-out owns, and closing it gives the keyboard to the pop-out, at a time that a page in a background connection chose. With it, both return at once and no dialog opens (P28). The preference does not cover `print()` (residual 8 in section 4.3).
+
+**A pop-out may not download.** A page can start a download in its pop-out's document with no click: an anchor with `download` and a blob URL, then `click()`. Electron's default then opens the system Save dialog. The session's `will-download` names the pop-out's `webContents`, not the opener's (P31). So `connectionSession.ts` cancels any download whose `webContents` is unbound, before any dialog opens. A bound connection view's own downloads (attachments, backup codes, recovery key) are unchanged. A download with no `webContents` is not cancelled. File and colour pickers need a recent click in the pop-out, which residual 8 already covers. NOT MEASURED: which window owns the Save dialog, where the keyboard goes after it closes, and a WebAuthn prompt raised from the pop-out without a click.
 
 **The child stays unbound.** There is no `bindSender` call and no registry entry. The global `web-contents-created` hook (`src/main/main.ts:4360-4386`) already gives an unbound `webContents` a gate that refuses navigation (P7), denies `window.open`, and denies permissions. Every bridge call that arrives from it is refused, whether or not a preload bridge exists there. The design does not rely on the bridge being absent.
 
@@ -97,10 +101,10 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | Topic | Rule |
 |---|---|
 | Sizes | Call: 400x300, minimum 240x180. Screen: 480x294, minimum 240x160. |
-| Bounds memory | Main keeps the last bounds per kind, in memory, for the app session. The page reads wrong geometry (P9), so it cannot do this. |
+| Bounds memory | Main keeps, per kind, the bounds to ask for next, in memory, for the app session. It never keeps the bounds a window reports, because at fractional display scaling those differ from the bounds asked for, and the pop-out would grow on every reopen (P30, section 6.5). On `move` and `resize` main stores asked + (reported now − reported at build). For width and height a change of one pixel or less is not counted, and the result is never below the kind's minimum size. Each live pop-out also keeps this value. The page reads wrong geometry (P9), so it cannot do this. |
 | Position | Start from the bounds remembered for the kind. With none remembered, start at the default spot: the bottom right of the shell display's work area, with a 16 px margin. Clamp to the work area. |
 | Position, default spot only | If the default spot overlaps another live pop-out, move once to the left of the first one it overlaps, with a 16 px gap and the same `y`, and clamp again. A remembered spot does not move this way, because the user chose it. Reason: in the hands-on check on macOS a screen pop-out opened exactly over the call pop-out (section 6.4). |
-| Position, any spot | While the top-left corner is exactly the same as another live pop-out's, step 24 px in `x` and `y`, away from the nearer edges. Take at most one step per other live pop-out. |
+| Position, any spot | While the top-left corner is exactly the same as another live pop-out's, step 24 px in `x` and `y`, away from the nearer edges. Take at most one step per other live pop-out. This rule and the one above compare the bounds main would ask for, not the bounds the windows report, so an identical corner still matches when the two differ. |
 | Position, windows ignored | The window being replaced under the same key, and any destroyed window, do not count in the two rules above. |
 | Events | Listen to `move` and `resize`. `moved` and `resized` are macOS and Windows only (`electron.d.ts:2710`, `2810`). |
 | Pin | Every window opens pinned. The renderer stores the choice per kind in `localStorage` under `concord:popout-pinned` and unpins after opening. |
@@ -108,6 +112,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | Menu | Packaged Windows and Linux: `removeMenu()`, plus a main-side Ctrl+W close through `before-input-event` (precedent: `src/main/billing/billingWindow.ts:286`). macOS keeps the default menu. Its Reload and Close items reach the opener as `pagehide` (P14, P15). |
 | A close the page holds | Ctrl+W, the macOS Close item and the OS ask the page first, and the page can hold that with `beforeunload` or be too busy to answer (P16). The window has no frame, so this is the user's only way to close a pop-out that the page will not close. On the window's `close` event (P22) main waits 1000 ms and then calls `destroy()` if the window is still there. |
 | Zoom | The app's UI scale does not reach the pop-out (P6). On macOS a menu zoom affects pop-outs only. Accepted. |
+| Keyboard on open | Main calls `show()` only while the shell window is focused, so a pop-out opened from there takes the keyboard like any new window. Otherwise it calls `showInactive()` (P29). The shell can be hidden to the tray or behind another app, or another pop-out can have the keyboard, and a new pop-out must not take the keyboard from there. `app:focusWindow` never shows a shell that is hidden to the tray, so an open that took the keyboard would give the page in front a new way to take it from another app. |
 | Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Known limit: the old window is closed before the new one is requested, so if main refuses the new open at the open-rate limit (`src/main/pipOpenPolicy.ts`), the user has no pop-out and sees the refusal text. Known limit: when main refuses inside `createWindow` (section 3.2, step 4), the page already holds a window, which reports closed a moment later, so no refusal text shows. For the app's own click this needs the connection to leave the front or be disposed between the handler and window creation, or a preparation step to throw. The next Pop Out click asks again. Do not add a "show" channel. |
 
 ### 3.4 Bridge and IPC contract
@@ -228,9 +233,12 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 | | | Window flood | Caps and rate limit, per connection and per process |
 | | | Hostile `features` string | Main ignores it. It cannot set `webSecurity` either: the probe compares the child's value with the opener's (P17) |
 | | | A full-screen overlay used for phishing | Main sets size and position; the page cannot change them; not fullscreenable |
+| | | An open while the shell is not focused takes the keyboard from another app or another pop-out | Main calls `show()` only while the shell window is focused, and `showInactive()` otherwise (section 3.3, P29) |
 | Child document (new) | none; unbound | It navigates to a real site | Navigation gate refuses (P7) |
 | | | It opens windows, or asks for the camera | Denied for an unbound sender |
 | | | It calls the bridge | Refused; no binding |
+| | | The page calls `alert()` or `confirm()` on it, and closing the dialog gives the pop-out the keyboard | `disableDialogs: true`, so no dialog opens (P28). `print()` is not covered: accepted residual 8 (section 4.3) |
+| | | The page starts a download in it with no click, which opens the system Save dialog | Main cancels a download whose `webContents` is unbound, before any dialog (section 3.2, P31) |
 | `pip:setAlwaysOnTop` (changed) | `connection-bound` | Pinning another connection's window | Key built from the sender's own connection |
 | | | A connection in the background pins its own open pop-out, and so raises it above other windows again | No control closes this. Accepted residual 6 (section 4.3), for the maintainer to confirm |
 | `pip:return` (new) | `app-global-mutate` | A background connection promotes itself | The registry refuses it, and the handler never switches connections (section 3.4) |
@@ -246,6 +254,7 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 5. A crash of the call's renderer also ends its pop-outs. They share a process.
 6. `pip:setAlwaysOnTop` is `connection-bound`, so a connection in the background can set `flag` to `true` on its own existing pop-out and so raise it above other windows again. It cannot open a new pop-out, touch another connection's window, or change the size or position, and the user can always close the window. The stricter alternative is to accept `flag: true` only from the connection in front. It was not taken, because the pin button in a pop-out could then not pin again while another connection is in front. This is a recorded decision for the maintainer to confirm.
 7. A page that loops on `alert()` keeps running after main destroys its pop-out, because its script runs in the opener's renderer. In one measurement the main process grew from 167 MB to 807 MB in 12 s. The same page can fill memory faster with no pop-out, so the pop-out adds no new reach. Recorded, not fixed.
+8. A pop-out the user clicks has the keyboard until the user clicks another window, whichever connection is in front. Keys typed next go to that pop-out's page. A compromised page can also call `print()` on its pop-out: the system print dialog opens over it, and closing that dialog is expected to leave the keyboard in the pop-out, because the pop-out owns the dialog (NOT MEASURED). Electron has no per-window switch for `print()`. `alert()` and `confirm()` cannot do this, because dialogs are off for a pop-out (P28). Script cannot move the keyboard to an open pop-out (P24), and a pop-out opened while the shell is not focused is shown without the keyboard (P29). In a native Wayland session that is NOT MEASURED (section 6.3). This is a recorded decision for the maintainer to confirm together with residual 6.
 
 ### 4.4 What reviewers must check
 
@@ -254,6 +263,9 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 - `createWindow` does not spread the renderer-influenced options.
 - No code calls `bindSender` for a pop-out, and `BindingRole` has no `'pip'` member.
 - `sandbox`, `contextIsolation` and `nodeIntegration` are never changed for the child.
+- `disableDialogs` stays `true` for the child.
+- The session's `will-download` listener cancels a download from an unbound `webContents`.
+- The window is shown with `show()` only while the shell window is focused, and with `showInactive()` otherwise.
 - Both quit hooks use `destroy()`.
 - No pop-out `<video>` is unmuted or takes a stream with an audio track.
 - No log line contains a user id, window name or stream label.
@@ -317,17 +329,21 @@ The real app origins are NOT MEASURED by the probe. The e2e test runs on the dev
 | P14 | A child reload fires `pagehide` in the opener |
 | P15 | Closing the child fires `pagehide` in the opener |
 | P16 | `beforeunload` can hold `close()` but not `destroy()` |
-| P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. A `features` string that asks for Node access, no isolation, no sandbox, a `<webview>` tag and no web security changes nothing. The row requires the child's `webSecurity` to equal the opener's; that part, with `webSecurity=no` in the hostile string, was added after the results above. A local run on Linux x64 under Xvfb (Electron 45.7.0, Chromium 156.0.8078.129, 2026-12-24) passed, with the child's `webSecurity` equal to the opener's (`true`). The Windows and macOS results for it wait for the next CI run. |
+| P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. The size is judged within 8 px, because at fractional display scaling a window reports itself a few pixels larger than main asked for (P30). A `features` string that asks for Node access, no isolation, no sandbox, a `<webview>` tag and no web security changes nothing. The row requires the child's `webSecurity` to equal the opener's; that part, with `webSecurity=no` in the hostile string, was added after the results above. A local run on Linux x64 under Xvfb (Electron 45.7.0, Chromium 156.0.8078.129, 2026-12-24) passed, with the child's `webSecurity` equal to the opener's (`true`). The Windows and macOS results for it wait for the next CI run. |
 | P18 | A guest that main refuses inside `createWindow` is never visible and is destroyed. The page gets a window object that reports closed. |
 | P19 | Retired. The product no longer reads `input-event`. |
 | P20 | The opener's audio keeps playing when a child opens, when children close, and while the opener is out of sight. The child's video keeps playing while the shell window is hidden, while the opener's view is hidden with `setVisible(false)`, and while the shell window is minimized (the minimize row does not run under xvfb). |
 | P21 | `close()`, then `window.open('', sameName)` in the same task, gives a new live window. "Show Pop-Out" depends on it, so the row is judged |
 | P22 | Main hears the window's `close` event for a close that the page then holds with `beforeunload` |
 | P23 | Electron accepts `sandbox`, `contextIsolation`, `nodeIntegration` and `webviewTag` set again on a guest's `webPreferences`, and the child reports those values |
-| P24 | Whether the opener's script can move OS focus to its pop-out with `focus()`, with and without a user gesture and from a hidden view, against main's `BrowserWindow.focus()` as the control (reported, not judged). Linux X11 with a window manager (by hand), Windows x64 and macOS arm64 (CI), 2026-12-23: the control takes focus and the script never does. The Linux CI runner has no window manager, so the control fails there too and its row says nothing. A named open of the live pop-out (`window.open('', liveName)`, which asks main nothing) is measured the same way, with and without a gesture and from a hidden view. Linux X11 with a window manager (by hand, 2026-12-24): it does not move focus. The Windows and macOS results come from CI. Added after the results above; neither is recorded yet. |
+| P24 | Whether the opener's script can move OS focus to its pop-out with `focus()`, with and without a user gesture and from a hidden view, against main's `BrowserWindow.focus()` as the control (reported, not judged). Linux X11 with a window manager (by hand), Windows x64 and macOS arm64 (CI), 2026-12-23: the control takes focus and the script never does. The Linux CI runner has no window manager, so the control fails there too and its row says nothing. A named open of the live pop-out (`window.open('', liveName)`, which asks main nothing) is measured the same way, with and without a gesture and from a hidden view. Linux X11 with a window manager (by hand), and Windows x64, macOS arm64 and Linux x64 (CI), 2026-12-24: it does not move focus in any of the three cases. Added after the results above. |
 | P25 | An inline `<script>` appended to the child document does not run, and the child reports a `script-src` violation. So the child inherits the opener's content security policy. Added after the results above; no result is recorded yet. |
 | P26 | `setMaximizable(false)` after creation makes a window built with `maximizable: false` report that it cannot be maximized, and it still does after always-on-top is turned off and on. Judged on macOS only. Other systems report the values without judging them, because Linux always reports a window as maximizable. The macOS and Windows results come from CI. Added after the results above; neither is recorded yet. |
-| P27 | Which window has the keyboard after a hidden opener's script closes its own pop-out while that pop-out has the keyboard (reported, not judged). Linux X11 with a window manager (by hand, 2026-12-24): the shell window. The Windows and macOS results come from CI. Added after the results above; neither is recorded yet. |
+| P27 | Which window has the keyboard after a hidden opener's script closes its own pop-out while that pop-out has the keyboard (reported, not judged). Linux X11 with a window manager (by hand), and Windows x64 and Linux x64 (CI), 2026-12-24: the shell window. macOS arm64 (CI, 2026-12-24): the shell window did not have the keyboard 600 ms later, and which window had it was not recorded. On every system the pop-out was closed. The page in the background gains nothing either way: it gives up a keyboard it already had. Added after the results above. |
+| P28 | `alert()` and `confirm()` on a pop-out open no dialog. The child reports `disableDialogs` as `true`, `alert()` called by the opener returns at once, and `confirm()` returns `false`. Judged. Linux X11 with a window manager (by hand, 2026-12-24): passed. Without the preference, `alert()` opens a native dialog and blocks the renderer that the opener shares with its pop-out. `prompt()` throws "prompt() is not supported." with or without it. `print()` opens the system print dialog and blocks, with or without it, so the probe does not call it. The Windows and macOS results come from CI. Added after the results above; neither is recorded yet. |
+| P29 | Whether a window shown with `showInactive()` leaves the keyboard where it was (reported, not judged). Linux X11 with a window manager (by hand, 2026-12-24): with the shell window focused, a frameless always-on-top window became visible and did not get the keyboard, and the shell kept it. Native Wayland is NOT MEASURED (section 6.3). The Windows and macOS results come from CI. Added after the results above; neither is recorded yet. |
+| P30 | A window rebuilt at what main asked for plus what changed since it was built stays the same size over five generations (probe header item 18). Judged. The sizes of a window rebuilt at the reported bounds are reported beside it, not judged. The row cannot fail at a whole-number scale, because reported and asked bounds are equal there, and it says so. CI runners run at scale 1, so CI does not prove this row. It was run locally on Linux x64 at a forced scale of 1.5 (`--force-device-scale-factor=1.5` after the path), 2026-12-24: pass, five generations at 320x242, the same as the window rebuilt at the reported bounds at that scale, so on Linux at 1.5 this size does not separate the two rules either. The unit tests and the Windows measurement in section 6.5 separate them. The numbers are in section 6.5. Added after the results above; the CI results are pending the next CI run. |
+| P31 | A download that the page starts in the pop-out's document, with no click, reaches the session's `will-download` once, and the event names the pop-out's `webContents`, not the opener's (probe header item 19). Judged. Measured on Linux, 2026-12-24. The probe cancels the download as the product does, so no Save dialog opens. Added after the results above; the CI results are pending the next CI run. |
 
 A separate React 19 portal harness also passed on Linux: clicks and key presses reach React handlers, updates work while the opener is hidden, and close and reopen are clean. It is not in the repository.
 
@@ -355,7 +371,7 @@ The probe workflow has Ubuntu and Windows legs. The macOS arm64 build leg of `bu
 
 ### 6.3 Known platform limits
 
-- **Wayland:** the compositor may ignore always-on-top. The Pin title already says some systems override it.
+- **Wayland:** the compositor may ignore always-on-top. The Pin title already says some systems override it. Electron's typings also mark `showInactive()` as not supported on Wayland. What a pop-out opened while the shell is not focused does in a native Wayland session is NOT MEASURED. The Linux CI leg runs X11 under xvfb.
 - **Windows exclusive full screen:** such apps, mostly games, cover the pop-out.
 - **macOS full-screen Spaces:** v1 does not call `setVisibleOnAllWorkspaces`. Electron documents that the call changes the app's process type and "will hide the window and dock for a short time every time it is called". See section 11.
 
@@ -396,6 +412,46 @@ NOT MEASURED on macOS:
 - the menu keys and the DevTools gate (T0-11)
 
 Windows and Linux: no hand row was run.
+
+### 6.5 Windows measurement, 2026-12-24
+
+Electron 45.7.0, Chromium 156.0.8078.129, on a Windows 11 machine with one 5120 by 2160 display at 150% scaling. The windows were frameless, with the product's options. The 125%, 175% and 200% scales were forced on the same display. Linux numbers for the same question are below.
+
+**A window reports itself larger than it was asked for, and grows when rebuilt at the reported bounds.** At a real 150%, 400x300 reports 402x303 and 480x294 reports 482x295. For 320x240:
+
+| Scale | First window reports | Rebuilt at the reported bounds, six generations |
+|---|---|---|
+| 125%, forced | 326x246 | 326x246, 332x251, 338x256, 342x262, 348x267, 354x272 |
+| 150%, real | 322x243 | widths 322, 325, 329, 333, 337, 341 |
+| 175%, forced | 324x244 | grows to 345x264 |
+| 200%, forced | 320x240 | no growth |
+
+Over 256 size pairs, all 256 were exact at 200%, and none were at 125% or 175%.
+
+**Moves.** A move made from outside the app (`SetWindowPos` on Windows, a window-manager move on Linux) keeps the size in pixels. At 125%, 150% and 175% it changes the reported size by at most 1 px per dimension and fires `resize`. The change did not add up over 12 to 16 moves. This is why a change of one pixel is not counted. `will-resize` never fired on Windows. Electron's own `setPosition` makes the real window larger at a fractional scale. The product never calls it on a pop-out.
+
+**With the product's rule (section 3.3), on Windows at 125%, 150% and 175%:**
+
+- The remembered size was exactly the asked size after 16 outside moves, in all nine cases.
+- Six reopen generations kept 320x240.
+- An outside resize of 40 px in width and 30 px in height was remembered within 1 px. At 150% the results were 360x270, 441x330 and 520x324.
+
+**Linux, under xvfb with a window manager.** The scale was forced with `--force-device-scale-factor`. Scales 1 and 2 were exact.
+
+| Scale | 320x240 reports | 400x300 reports | 480x294 reports |
+|---|---|---|---|
+| 1.25 | 320x247 | 400x307 | 480x300 |
+| 1.5 | 320x242 | 400x302 | not recorded |
+
+At 1.25, a 320x240 window rebuilt at the reported bounds had heights 247, 252, 256, 260, 264 and 268. The reported position can differ too: a window asked for at 40,50 was built at 40,48.
+
+NOT MEASURED:
+
+- a real mouse drag or edge resize on Windows (T0-9)
+- 125% and 175% as real OS settings
+- displays with different scale factors, and a move between them
+- a real Linux desktop at fractional scaling
+- fractional scaling on macOS, which uses an integer backing scale; bounds were exact there in the earlier hands-on check
 
 ## 7. Tasks
 

@@ -330,6 +330,12 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
       callback('');
     }
   });
+
+  // A download opens the system Save dialog over the window that started it. A call pop-out is
+  // unbound and its page can start one with no click, so only a bound view may download.
+  ses.on('will-download', (event, _item, wc) => {
+    if (wc && deps.bindingFor(wc) === undefined) event.preventDefault();
+  });
 }
 
 /** `spa-cache://` (#1870) — the VERIFIED last-known-good SPA cache, resolved per request. */

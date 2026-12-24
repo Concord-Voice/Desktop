@@ -52,6 +52,22 @@
 //      `setMaximizable(false)` after creation takes effect and survives a change of
 //      always-on-top, so the product makes that call. Judged on macOS only: Linux
 //      always reports a window as maximizable.
+//  17. `disableDialogs`, set on the preferences main passes with the guest, reaches a
+//      window built in `createWindow`: alert() and confirm() called on the pop-out
+//      return at once and open no dialog. print() is not covered by that preference
+//      and is not called here, because its dialog would block the probe.
+//  18. At fractional display scaling (measured on Windows and Linux at 125%, 150% and
+//      175%) a frameless window reports itself larger than it was asked for, and a
+//      window rebuilt at the reported bounds is larger again. A move alone can also
+//      change the reported size by one pixel. So the product remembers what it asked
+//      for plus what changed since the window was built, and does not count a change
+//      of one pixel in size. A window rebuilt that way stays the same size. At a whole
+//      number scale reported and asked bounds are equal, so the row cannot fail there;
+//      it says so. Force a scale with `--force-device-scale-factor=1.5` after the path.
+//  19. A download started in the pop-out's document, with no click, reaches the
+//      session's `will-download` naming the pop-out's webContents, not the opener's.
+//      The product cancels a download that names an unbound webContents, so the
+//      system Save dialog never opens over a pop-out.
 //
 // Rows marked `info` are reported, not judged: they record facts the design
 // reads but does not rest on (which webContents a bridge call from the child
@@ -66,7 +82,15 @@
 'use strict';
 
 const path = require('node:path');
-const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, protocol } = require('electron');
+const {
+  app,
+  BaseWindow,
+  BrowserWindow,
+  WebContentsView,
+  ipcMain,
+  protocol,
+  screen,
+} = require('electron');
 
 const probeProfile = process.argv.find((arg) => arg.startsWith('--probe-profile='));
 if (probeProfile) app.setPath('userData', probeProfile.slice('--probe-profile='.length));
@@ -290,13 +314,14 @@ async function main() {
         // Never spread `options`: the page's features string fills it.
         const child = new BrowserWindow({
           webContents: options.webContents,
-          // As the product does: the guest's preferences, with these four set again.
+          // As the product does: the guest's preferences, with the first four set again.
           webPreferences: {
             ...options.webPreferences,
             sandbox: true,
             contextIsolation: true,
             nodeIntegration: false,
             webviewTag: false,
+            disableDialogs: true,
           },
           ...MAIN_BOUNDS,
           show: false,
@@ -406,11 +431,13 @@ async function main() {
     options: made.fromFeatures,
     bounds: childWin.getBounds(),
   });
+  // Windows at 150% display scaling reports this window as 322 by 243 (row 18), so the size is
+  // judged within 8 pixels. The page asked for 611 by 377.
   const bounds = childWin.getBounds();
   check(
     "main's own bounds apply, not the ones in the page's features string",
-    bounds.width === MAIN_BOUNDS.width &&
-      bounds.height === MAIN_BOUNDS.height &&
+    Math.abs(bounds.width - MAIN_BOUNDS.width) <= 8 &&
+      Math.abs(bounds.height - MAIN_BOUNDS.height) <= 8 &&
       made.fromFeatures.width === 611,
     { bounds, asked: made.fromFeatures }
   );
@@ -938,6 +965,53 @@ async function main() {
   // headless Linux runner) the control fails too, and the row says nothing.
   await js(`window.__probe.openWatched('probe-pip-focus')`);
   const focusWin = children.get('probe-pip-focus');
+
+  // 17. alert() and confirm() on a pop-out open no dialog. A dialog blocks the renderer the
+  // opener shares with its pop-out, so a call that has not returned after 3 s fails the row.
+  const noDialog = await Promise.race([
+    js(`(() => {
+      const w = window.__probe.watched['probe-pip-focus'].w;
+      w.alert('probe');
+      return { confirmed: w.confirm('probe') };
+    })()`),
+    sleep(3000).then(() => ({ blocked: true })),
+  ]);
+  noDialog.preference = focusWin.webContents.getLastWebPreferences()?.disableDialogs;
+
+  // 19. A download the page starts in the pop-out's document. Cancelled here as the product
+  // does, so no Save dialog opens.
+  const downloads = [];
+  const onDownload = (event, item, contents) => {
+    downloads.push({
+      name: item.getFilename(),
+      fromPopout: contents === focusWin.webContents,
+      fromOpener: contents === opener,
+    });
+    event.preventDefault();
+  };
+  opener.session.on('will-download', onDownload);
+  await js(`(() => {
+    const d = window.__probe.watched['probe-pip-focus'].w.document;
+    const a = d.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['probe']));
+    a.download = 'probe-popout.txt';
+    d.body.append(a);
+    a.click();
+    return true;
+  })()`);
+  await sleep(1500);
+  opener.session.removeListener('will-download', onDownload);
+  check(
+    'a download started in the pop-out names the pop-out, so main can cancel it',
+    downloads.length === 1 && downloads[0].fromPopout && !downloads[0].fromOpener,
+    { downloads }
+  );
+  check(
+    'alert() and confirm() on a pop-out open no dialog',
+    noDialog.confirmed === false && noDialog.preference === true,
+    noDialog
+  );
+
   const focusChild = `(window.__probe.watched['probe-pip-focus'].w.focus(), true)`;
   // A named open of a LIVE pop-out returns that window and asks main nothing (item 9), so
   // main cannot refuse it. Does it also bring the window to the front?
@@ -980,6 +1054,77 @@ async function main() {
   });
   view.setVisible(true);
   if (!focusWin.isDestroyed()) focusWin.destroy();
+
+  // info: the product shows a pop-out with showInactive() when the shell is not focused. Does a
+  // window shown that way leave the keyboard where it was?
+  await focusShell();
+  const quiet = new BrowserWindow({
+    show: false,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+  });
+  const shellFocusedBefore = win.isFocused();
+  quiet.showInactive();
+  await sleep(400);
+  info('a window shown with showInactive() leaves the keyboard where it was', {
+    shellFocusedBefore,
+    shellFocusedAfter: win.isFocused(),
+    shownWindowVisible: quiet.isVisible(),
+    shownWindowFocused: quiet.isFocused(),
+  });
+  quiet.destroy();
+
+  // 18. A window rebuilt at the bounds the last one reported, as a reopen from remembered
+  // bounds would be, against one rebuilt at what main asked for plus what changed since.
+  const POPOUT_OPTIONS = {
+    show: false,
+    frame: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: true,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    minWidth: 240,
+    minHeight: 180,
+  };
+  const generations = async (next) => {
+    const sizes = [];
+    let asked = { ...MAIN_BOUNDS };
+    for (let generation = 0; generation < 5; generation += 1) {
+      const rebuilt = new BrowserWindow({ ...POPOUT_OPTIONS, ...asked });
+      const built = rebuilt.getBounds();
+      rebuilt.showInactive();
+      await sleep(250);
+      const shown = rebuilt.getBounds();
+      sizes.push([shown.width, shown.height]);
+      asked = next(asked, built, shown);
+      rebuilt.destroy();
+    }
+    return sizes;
+  };
+  const fromReported = await generations((_asked, _built, shown) => shown);
+  // The product's rule: a change of one pixel in size is not counted.
+  const resizedBy = (now, was) => (Math.abs(now - was) > 1 ? now - was : 0);
+  const fromAsked = await generations((asked, built, shown) => ({
+    x: asked.x + shown.x - built.x,
+    y: asked.y + shown.y - built.y,
+    width: asked.width + resizedBy(shown.width, built.width),
+    height: asked.height + resizedBy(shown.height, built.height),
+  }));
+  const { scaleFactor } = screen.getPrimaryDisplay();
+  info('a window rebuilt at the bounds the last one reported, per generation', {
+    scaleFactor,
+    sizes: fromReported,
+  });
+  check(
+    'a window rebuilt at what main asked for plus what changed does not grow',
+    fromAsked.every(([width, height]) => width === fromAsked[0][0] && height === fromAsked[0][1]),
+    // At a whole number scale the old rule passes too, so the row proves nothing there.
+    { sizes: fromAsked, scaleFactor, canFail: !Number.isInteger(scaleFactor) }
+  );
 
   // 16. The pop-out's own window options, then the product's call, then a pin change.
   const sized = new BrowserWindow({

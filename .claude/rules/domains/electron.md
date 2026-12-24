@@ -1535,21 +1535,49 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
   window with `show: false` from main's own options, and take only the guest `webContents` and
   `webPreferences` from what Electron passes. Set `sandbox: true`, `contextIsolation: true`,
   `nodeIntegration: false` and `webviewTag: false` over those preferences: Electron already copies
-  them from the opener, and the window must not depend on that. Keep `fullscreenable`, `maximizable` and `minimizable` false: a
+  them from the opener, and the window must not depend on that. Set `disableDialogs: true` there too:
+  `alert()` or `confirm()` on a pop-out opens a native dialog that the pop-out owns, and closing it
+  gives the pop-out the keyboard. Electron does not copy this one from the opener, so nothing else
+  sets it (probe header item 17, spec row P28). Keep `fullscreenable`, `maximizable` and `minimizable` false: a
   minimized window with no taskbar entry cannot be found again. Also call `setMaximizable(false)`
   right after creation, and keep that call: macOS ignores the constructor option (measured by hand on
   macOS 27.2.1 with Electron 45.7.0; probe header item 16, spec row P26).
+- **`show()` only while the shell window is focused, `showInactive()` otherwise.** A pop-out opened
+  while the shell is hidden to the tray, behind another app or behind a focused pop-out must not take
+  the keyboard from there. `app:focusWindow` never shows a hidden shell, so an unconditional `show()`
+  would give the page in front a new way to take the keyboard from another app (spec §3.3, row P29).
+  Electron's typings mark `showInactive()` as not supported on Wayland, and what it does in a native
+  Wayland session is NOT MEASURED. Neither this rule nor `disableDialogs` covers `print()`, which
+  still opens the system print dialog over the pop-out: accepted, spec §4.3 residual 8.
 - **The child stays unbound. Never pass it to `bindSender`**, and give it no registry entry. The
   global `web-contents-created` gate then refuses its navigation, its `window.open` and its
   permission requests, and the registry refuses every bridge call that arrives from it. Do not
   rely on the preload bridge being absent there.
+- **A pop-out may not download.** Its page can start a download in the pop-out's document with no
+  click, and Electron's default then opens the system Save dialog. The session's `will-download`
+  names the pop-out's webContents, not the opener's (measured on Linux, Electron 45.7.0; probe header
+  item 19, spec row P31). The listener in `registerPermissionHandlers` (`connectionSession.ts`)
+  cancels a download whose webContents has no binding, before any dialog. A bound connection view's
+  own downloads (attachments, backup codes, recovery key) are unchanged, and a download with no
+  webContents is not cancelled. Binding a pop-out would turn this off.
 - **Main owns the bounds.** Veto `content-bounds-updated`, so the page cannot move or size its
-  window. Remember the last bounds per kind in memory for the app session, because the page reads
-  wrong geometry, and clamp every open to a display work area. Listen to `move` and `resize`:
-  `moved` and `resized` do not fire on Linux. With no remembered bounds a pop-out opens at the bottom
-  right of the shell's display, and moves once to the left of a live pop-out it would overlap; a
-  remembered spot does not, because the user chose it. From either start, a top-left corner identical
-  to another live pop-out's steps 24 px away (`placeBounds`, spec §3.3).
+  window. The page reads wrong geometry, so main keeps the memory, and clamps every open to a display
+  work area. Listen to `move` and `resize`: `moved` and `resized` do not fire on Linux. With no
+  remembered bounds a pop-out opens at the bottom right of the shell's display, and moves once to the
+  left of a live pop-out it would overlap; a remembered spot does not, because the user chose it. From
+  either start, a top-left corner identical to another live pop-out's steps 24 px away (`placeBounds`,
+  spec §3.3).
+- **Remember the bounds to ask for, never the bounds a window reports.** `lastBounds` holds them per
+  kind, in memory, for the app session. On `move` and `resize` main stores asked + (reported now −
+  reported at build). For width and height a change of one pixel or less is not counted, and the
+  result is never below the kind's minimum size. Each live pop-out keeps the same value as `spot`, and
+  `placeBounds` compares spots, not reported bounds, so the identical-corner rule still matches when
+  the two differ. At fractional display scaling a frameless window reports itself a few pixels larger
+  than it was asked for, and an outside move can change the reported size by one pixel (measured on
+  Windows and Linux; spec §6.5). Do not restore `lastBounds.set(kind, window.getBounds())`: the
+  pop-out then grows on every reopen. Probe header item 18 (spec row P30) cannot fail at a
+  whole-number scale, and CI runners run at scale 1, so a green CI run does not prove this rule. Run
+  the probe with `--force-device-scale-factor=1.5` after the path.
 - **Windows are keyed `<connectionId>:<id>`**, and every lookup builds the key from the SENDER's own
   connection, so another connection's window is exactly an absent one. The key is unambiguous
   because neither half can contain `:` (connection ids are base64url; ids pass `isPipId`). A

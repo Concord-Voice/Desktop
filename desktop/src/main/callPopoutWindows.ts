@@ -60,6 +60,8 @@ type PopoutKind = 'call' | 'screen';
 interface Popout {
   readonly window: BrowserWindow;
   readonly ref: ConnectionRef;
+  /** Where main would ask for this window now. Reported bounds can differ by a few pixels. */
+  spot: Rectangle;
 }
 
 interface PopoutRequest {
@@ -98,7 +100,7 @@ const TEARDOWN_REASONS: ReadonlySet<GenerationReason> = new Set([
 ]);
 
 const popouts = new Map<string, Popout>();
-/** Last bounds per kind, for this app session. The page reads wrong geometry, so main keeps them. */
+/** The bounds to ask for next, per kind, for this app session. Never a window's reported bounds. */
 const lastBounds = new Map<PopoutKind, Rectangle>();
 let deps: CallPopoutDeps | null = null;
 
@@ -199,17 +201,21 @@ function createPopout(
   const { webContents, webPreferences } = guestOptions as BrowserWindowConstructorOptions & {
     webContents?: WebContents;
   };
+  const asked = placeBounds(key, kind);
   const windowOptions: BrowserWindowConstructorOptions & { webContents?: WebContents } = {
     webContents,
-    // Electron copies these four from the opener. Set here so that it need not.
+    // Electron copies the first four from the opener. Set here so that it need not.
     webPreferences: {
       ...webPreferences,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
+      // The page can call alert() and confirm() on its pop-out. Those open a native dialog that
+      // this window owns, and closing one gives the keyboard to the pop-out.
+      disableDialogs: true,
     },
-    ...placeBounds(key, kind),
+    ...asked,
     minWidth,
     minHeight,
     title,
@@ -247,16 +253,30 @@ function createPopout(
   contents.on('content-bounds-updated', (event) => event.preventDefault());
   window.on('page-title-updated', (event) => event.preventDefault());
 
-  const popout: Popout = { window, ref };
+  const popout: Popout = { window, ref, spot: asked };
   // DevTools here is a console in the app's own process.
   contents.on('devtools-opened', () => {
     if (app.isPackaged && !d.readDeveloperModePref()) contents.closeDevTools();
   });
   if (app.isPackaged && process.platform !== 'darwin') replaceMenu(window);
 
+  // At fractional display scaling a frameless window reports itself a few pixels larger than it
+  // was asked for, larger again when asked for what it reported, and a pixel larger or smaller
+  // after a move (measured on Windows and Linux). So remember what was asked plus what changed
+  // since the window was built, never the reported bounds themselves, and do not count a change
+  // of one pixel in size. The subtraction can go below the minimum, so the minimum is applied.
+  const built = window.getBounds();
+  const resizedBy = (now: number, was: number): number => (Math.abs(now - was) > 1 ? now - was : 0);
   // `moved` and `resized` do not exist on Linux.
   const rememberBounds = (): void => {
-    lastBounds.set(kind, window.getBounds());
+    const now = window.getBounds();
+    popout.spot = {
+      x: asked.x + now.x - built.x,
+      y: asked.y + now.y - built.y,
+      width: Math.max(minWidth, asked.width + resizedBy(now.width, built.width)),
+      height: Math.max(minHeight, asked.height + resizedBy(now.height, built.height)),
+    };
+    lastBounds.set(kind, popout.spot);
   };
   window.on('move', rememberBounds);
   window.on('resize', rememberBounds);
@@ -275,7 +295,10 @@ function createPopout(
   });
   if (replaced) destroyWindow(replaced.window);
 
-  window.show();
+  // Opened from the shell, the pop-out takes the keyboard like any new window. Opened while the
+  // shell is hidden to the tray or behind another app, it must not take the keyboard from there.
+  if (shellWindow()?.isFocused()) window.show();
+  else window.showInactive();
   return contents;
 }
 
@@ -316,7 +339,8 @@ function placeBounds(key: string, kind: PopoutKind): Rectangle {
   const { width, height } = KINDS[kind];
   const taken = [...popouts]
     .filter(([liveKey, { window }]) => liveKey !== key && !window.isDestroyed())
-    .map(([, { window }]) => window.getBounds());
+    // Compared with what main asks for, so both sides are in the same terms.
+    .map(([, { spot }]) => spot);
   let bounds = clampTo(
     area,
     remembered ?? {
