@@ -128,16 +128,7 @@ The step is 10,000 bytes and not 1,000 for two reasons. `CHANGELOG.md` is bundle
 
 ## Hosting contract
 
-The docs state this for whoever serves `dist/web`:
-
-1. A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL and not the status, so the host needs its own rule. `desktop/functions/assets/[[path]].js` shows this rule only: it does not send the other headers. After each deployment, request a missing asset and check for 404 and `no-store`.
-2. `404.html` ships in the output. Some hosts answer every unknown path with `index.html` when that file is missing.
-3. A host applies `_headers`, or sends the same headers itself. Cloudflare does not apply the file to responses made by Worker code, so a function that answers `assets/` must add the full set itself.
-4. A host that ignores `_headers` serves **no CSP**. The media-encryption worker takes its policy from its own response. Every deployment checks the live header on the page and on the `e2eeWorker` file.
-5. The server supplies the media URL. A new media host must be added to `web-headers.ts` first, or voice fails.
-6. `dist/web` sits at the root of its host. The cache rules name root paths, so a host that uses a path prefix adds it to them.
-
-The hosted deployment and Concord-Voice/Self-Hosted#795 implement it.
+`docs/architecture.md` ("Web client build") holds the rules for whoever serves `dist/web`. The hosted deployment and Concord-Voice/Self-Hosted#795 implement them.
 
 ## Security view
 

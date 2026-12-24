@@ -33,15 +33,6 @@ function headersFor(url: string): Record<string, string> {
   return sent;
 }
 
-const csp = Object.fromEntries(
-  headersFor('/')
-    ['Content-Security-Policy'].split('; ')
-    .map((directive) => {
-      const [name, ...values] = directive.split(' ');
-      return [name, values];
-    })
-);
-
 describe('hosted _headers for the web client', () => {
   it.each([
     ['/', 'no-cache'],
@@ -65,29 +56,23 @@ describe('hosted _headers for the web client', () => {
     }
   );
 
+  // A list, not an object: a browser obeys the first copy of a repeated directive.
   it('allows exactly these sources: no loopback, wildcard or bare scheme', () => {
-    const api = 'https://api.concordvoice.chat';
-    expect(csp).toEqual({
-      'default-src': ["'self'"],
-      'script-src': ["'self'", "'wasm-unsafe-eval'"],
-      'style-src': ["'self'", "'unsafe-inline'"],
-      'connect-src': [
-        "'self'",
-        api,
-        'wss://api.concordvoice.chat',
-        'https://media.concordvoice.chat',
-        'wss://media.concordvoice.chat',
-      ],
-      'img-src': ["'self'", 'data:', 'blob:', api],
-      'media-src': ["'self'", 'blob:', api],
-      'font-src': ["'self'"],
-      'worker-src': ["'self'"],
-      'frame-src': ["'none'"],
-      'object-src': ["'none'"],
-      'base-uri': ["'none'"],
-      'form-action': ["'none'"],
-      'frame-ancestors': ["'none'"],
-    });
+    expect(headersFor('/')['Content-Security-Policy'].split('; ')).toEqual([
+      "default-src 'self'",
+      "script-src 'self' 'wasm-unsafe-eval'",
+      "style-src 'self' 'unsafe-inline'",
+      "connect-src 'self' https://api.concordvoice.chat wss://api.concordvoice.chat https://media.concordvoice.chat wss://media.concordvoice.chat",
+      "img-src 'self' data: blob: https://api.concordvoice.chat",
+      "media-src 'self' blob: https://api.concordvoice.chat",
+      "font-src 'self'",
+      "worker-src 'self'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'none'",
+    ]);
   });
 
   it('lets the page capture camera, microphone and screen', () => {

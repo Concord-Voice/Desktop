@@ -90,7 +90,7 @@ The build writes two files for the host. `_headers` carries the Content Security
 
 Whoever serves `dist/web` must keep these rules:
 
-- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. Keep `404.html` from the output: without it, some hosts answer every unknown path with `index.html` and status 200. The functions in `desktop/functions/assets/` add only the `no-store`. After each deployment, request a missing asset and check the answer.
+- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. Keep `404.html` from the output: without it, some hosts answer every unknown path with `index.html` and status 200. After each deployment, request a missing asset and check the answer.
 - The host applies `_headers` or sends the same headers itself, on the page and on every file under `assets/`. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. The media-encryption worker takes its policy from its own response. Cloudflare does not apply `_headers` to responses that Worker code makes, so a function that answers `assets/` must add the full set itself, which the desktop functions do not do. After each deployment, check the live policy on the page and on the `e2eeWorker` file.
 - `dist/web` sits at the root of its host. The cache rules name root paths, so a host that uses a path prefix adds it to them.
 - A new media host goes into `web-headers.ts` before a server hands it out. Otherwise the browser blocks voice.
