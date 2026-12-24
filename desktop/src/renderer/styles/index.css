@@ -227,6 +227,11 @@
      display face, so a Headings pick (declared on body) cannot reach it. Only Dyslexic
      Support redefines it (data-font-brand, end of file). */
   --font-brand-stack: var(--font-display-stack);
+
+  /* Background atmosphere (#36). Declared once; a theme block may override any of them. */
+  --bg-atmosphere-pattern: url('../assets/atmosphere/noise.svg');
+  --bg-atmosphere-opacity: 0.04;
+  --bg-atmosphere-glow-opacity: 0.03;
 }
 
 /* Font Size Scaling — discrete buckets feed the *-discrete variants only;

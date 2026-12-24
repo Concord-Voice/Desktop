@@ -1,0 +1,67 @@
+/* Background atmosphere (#36): a still grain plus a slow drift of the accent colour.
+   The panels paint opaque backgrounds, so this sits OVER them and lets clicks through.
+   z-index 100 as the last child covers the docks (50) and folder bar (100) but stays
+   under the popovers (400) and the top hairline (1000). */
+.atmosphere {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.atmosphere::before,
+.atmosphere::after {
+  content: '';
+  position: absolute;
+}
+
+.atmosphere::before {
+  inset: 0;
+  background: var(--bg-atmosphere-pattern) 0 0 / 200px 200px;
+  opacity: var(--bg-atmosphere-opacity);
+}
+
+/* Oversized, so the drift never brings an edge into view. Only `transform` moves,
+   which the compositor handles without repainting the window. */
+.atmosphere::after {
+  inset: -25%;
+  background: radial-gradient(circle at 35% 30%, var(--accent-primary), transparent 60%);
+  opacity: var(--bg-atmosphere-glow-opacity);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-animations='true']) .atmosphere::after {
+    animation: atmosphere-drift 60s ease-in-out infinite;
+  }
+}
+
+/* A layer over the text costs a little contrast. Muted text sits close to 4.5:1 in many
+   themes, so move it toward the primary colour while the layer is on. Two steps, because
+   a custom property cannot refer to itself on the same element. */
+.app-layout:has(> .atmosphere) {
+  --atmosphere-text-muted: color-mix(in srgb, var(--text-muted) 88%, var(--text-primary));
+}
+
+.app-layout:has(> .atmosphere) > * {
+  --text-muted: var(--atmosphere-text-muted);
+}
+
+@keyframes atmosphere-drift {
+  50% {
+    transform: translate(15%, 12%);
+  }
+}
+
+/* Never tint camera video or a shared screen. */
+.app-layout:has(.voice-view video) > .atmosphere,
+[data-high-contrast='true'] .atmosphere {
+  display: none;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .atmosphere {
+    display: none;
+  }
+}
