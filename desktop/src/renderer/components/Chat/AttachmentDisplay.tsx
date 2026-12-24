@@ -648,7 +648,12 @@ function availableSaveAction(canSaveImage: boolean, save: () => void): (() => vo
 const COPY_NOTE_MS = 2500;
 
 /** Copies an image and reports the result as a note that clears itself. */
-function useCopyImage(url: string | null): { copy: () => void; note: React.ReactNode } {
+function useCopyImage(url: string | null): {
+  copy: () => void;
+  copying: boolean;
+  note: string | null;
+} {
+  const [copying, setCopying] = useState(false);
   const [result, setResult] = useState<ClipboardResult | null>(null);
   useEffect(() => {
     if (!result) return;
@@ -656,22 +661,16 @@ function useCopyImage(url: string | null): { copy: () => void; note: React.React
     return () => clearTimeout(timer);
   }, [result]);
   const copy = useCallback(() => {
-    if (!url) return;
+    if (!url || copying) return;
+    setCopying(true);
     setResult(null);
     copyImage(url)
       .then(setResult)
-      .catch(() => undefined); // Unreachable: copyImage reports failure as a result.
-  }, [url]);
-  const note =
-    result &&
-    (result.success ? (
-      <output className="attachment-copy-note">Image copied</output>
-    ) : (
-      <div className="attachment-copy-note" role="alert">
-        {result.error}
-      </div>
-    ));
-  return { copy, note };
+      .catch(() => undefined) // Unreachable: copyImage reports failure as a result.
+      .finally(() => setCopying(false));
+  }, [url, copying]);
+  const note = result && (result.success ? 'Image copied' : (result.error ?? null));
+  return { copy, copying, note };
 }
 
 function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
@@ -754,7 +753,9 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     };
   }, []);
   urlRef.current = url;
-  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null;
+  const { copy: handleCopyImage, copying, note: copyNote } = useCopyImage(url);
+  // A copy still reads the url after its menu closes, so it holds the bytes too.
+  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null || copying;
 
   // Save the decrypted image to disk via the native Save-As dialog (#1729).
   // The blob is already decrypted in-renderer; read its bytes and hand them to
@@ -769,7 +770,6 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     [url, attachment.id, attachment.mime_type]
   );
 
-  const { copy: handleCopyImage, note: copyNote } = useCopyImage(url);
   // Stops here so the message's own menu does not open on top of this one.
   const openImageMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -878,7 +878,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
       urlRef.current = null;
       setUrl(null);
     }
-  }, [inView, focusWithin, lightboxOpen, menuPos, url]);
+  }, [inView, focusWithin, lightboxOpen, menuPos, copying, url]);
 
   // Compute the reserved box from pre-known summary dims when available, so
   // the optimistic message paints at the final size with no layout shift.
@@ -930,7 +930,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     onBlur: () => setFocusWithin(false),
   };
 
-  return (
+  const inline = (
     <div
       ref={containerRef}
       className={
@@ -1030,7 +1030,18 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           {pausedReason === 'hover' ? 'Hover to play' : 'Paused — Concord is in the background'}
         </div>
       )}
-      {!lightboxOpen && copyNote}
+      {/* Mounted before it has text: a live region that appears with its text is not spoken. */}
+      {url !== null && (
+        <output className="attachment-copy-note">{lightboxOpen ? null : copyNote}</output>
+      )}
+    </div>
+  );
+
+  // The viewer and menu sit outside the container: focus and hover bubble through a portal, and
+  // a menu item that unmounts while focused never blurs, which would leave the image pinned.
+  return (
+    <>
+      {inline}
       {lightboxOpen && url && (
         <ImageLightbox
           src={url}
@@ -1078,7 +1089,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           />
         </ContextMenu>
       )}
-    </div>
+    </>
   );
 }
 

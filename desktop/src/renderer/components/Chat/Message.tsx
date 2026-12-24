@@ -693,6 +693,8 @@ const Message: React.FC<MessageProps> = ({
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    // Events from a menu or viewer portaled out of this row bubble here through React.
+    if (!e.currentTarget.contains(e.target as Node)) return;
     setContextMenu({ x: e.clientX, y: e.clientY });
   }, []);
 

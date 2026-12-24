@@ -211,7 +211,8 @@ describe('clipboard', () => {
     const drawImage = vi.fn();
     const write = vi.fn();
     let toBlob: ReturnType<typeof vi.spyOn>;
-    let decode: () => Promise<void>;
+    const decode = vi.fn();
+    let loadEvent: 'load' | 'error';
     let size: [number, number];
 
     beforeEach(() => {
@@ -221,7 +222,9 @@ describe('clipboard', () => {
       write.mockImplementation(async ([item]: [{ data: Record<string, Promise<Blob>> }]) => {
         await item.data['image/png'];
       });
-      decode = () => Promise.resolve();
+      decode.mockReset();
+      decode.mockResolvedValue(undefined);
+      loadEvent = 'load';
       size = [640, 480];
       vi.stubGlobal(
         'ClipboardItem',
@@ -232,10 +235,21 @@ describe('clipboard', () => {
       vi.stubGlobal(
         'Image',
         class {
-          src = '';
+          private url = '';
+          private readonly listeners: Record<string, () => void> = {};
+          get src() {
+            return this.url;
+          }
+          set src(url: string) {
+            this.url = url;
+            queueMicrotask(() => this.listeners[loadEvent]?.());
+          }
+          addEventListener(type: string, listener: () => void) {
+            this.listeners[type] = listener;
+          }
           naturalWidth = size[0];
           naturalHeight = size[1];
-          decode = () => decode();
+          decode = decode;
         }
       );
       vi.stubGlobal('navigator', { clipboard: { write } });
@@ -261,18 +275,28 @@ describe('clipboard', () => {
       expect(drawImage.mock.calls[0][0].src).toBe('blob:pic');
     });
 
-    it('fails with a message when the image cannot be decoded', async () => {
-      decode = () => Promise.reject(new Error('gone'));
+    it('fails with a message when the image cannot be loaded', async () => {
+      loadEvent = 'error';
       expect(await copyImage('blob:gone')).toEqual({
         success: false,
         error: 'Could not copy the image',
       });
     });
 
-    it('refuses an image over the pixel limit before it is drawn', async () => {
+    it('fails when the image cannot be decoded', async () => {
+      decode.mockRejectedValue(new Error('bad data'));
+      expect((await copyImage('blob:bad')).success).toBe(false);
+    });
+
+    it('refuses an image over the pixel limit before it is decoded', async () => {
       size = [10_001, 10_000];
       expect((await copyImage('blob:huge')).success).toBe(false);
-      expect(drawImage).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+    });
+
+    it('fails when there is no canvas context', async () => {
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+      expect((await copyImage('blob:pic')).success).toBe(false);
     });
 
     it('fails when the canvas cannot encode', async () => {

@@ -340,10 +340,13 @@ describe('AttachmentDisplay', () => {
 
     it('copies the decrypted image from the right-click menu and says so', async () => {
       const { img } = await renderLoadedImage('img-copy');
+      // Mounted while still empty, or a screen reader does not speak the note.
+      const note = screen.getByRole('status');
+      expect(note).toBeEmptyDOMElement();
       fireEvent.contextMenu(img);
       fireEvent.click(screen.getByText('Copy image'));
       expect(mockCopyImage).toHaveBeenCalledWith(img.getAttribute('src'));
-      expect(await screen.findByRole('status')).toHaveTextContent('Image copied');
+      await waitFor(() => expect(note).toHaveTextContent('Image copied'));
     });
 
     it('says when the copy failed', async () => {
@@ -351,7 +354,7 @@ describe('AttachmentDisplay', () => {
       const { img } = await renderLoadedImage('img-copy-fail');
       fireEvent.contextMenu(img);
       fireEvent.click(screen.getByText('Copy image'));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy the image');
+      expect(await screen.findByText('Could not copy the image')).toBeInTheDocument();
     });
 
     it('clears the note by itself', async () => {
@@ -374,7 +377,9 @@ describe('AttachmentDisplay', () => {
       fireEvent.click(img);
       const viewer = screen.getByRole('dialog', { name: 'Image viewer' });
       fireEvent.click(within(viewer).getByRole('button', { name: 'Copy image' }));
-      expect(await within(viewer).findByRole('status')).toHaveTextContent('Image copied');
+      await waitFor(() =>
+        expect(within(viewer).getByRole('status')).toHaveTextContent('Image copied')
+      );
 
       fireEvent.contextMenu(within(viewer).getByRole('img'));
       expect(screen.getByText('Copy image')).toBeInTheDocument();
@@ -384,6 +389,20 @@ describe('AttachmentDisplay', () => {
       expect(viewer).toBeInTheDocument();
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(viewer).not.toBeInTheDocument();
+    });
+
+    it('ignores a second copy while one is running', async () => {
+      let finish: (result: { success: boolean }) => void = () => undefined;
+      mockCopyImage.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+      const { img } = await renderLoadedImage('img-copy-twice');
+      fireEvent.click(img);
+      const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy image' });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(mockCopyImage).toHaveBeenCalledOnce();
+      await act(async () => finish({ success: true }));
+      fireEvent.click(button);
+      expect(mockCopyImage).toHaveBeenCalledTimes(2);
     });
 
     it('does not also open the message menu behind the image menu', async () => {
@@ -1735,6 +1754,50 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
       expect(src).not.toBe(firstUrl);
     });
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an offscreen image until its menu copy settles, then releases it', async () => {
+    mockApiFetch.mockResolvedValue({
+      ok: true,
+      get body() {
+        return bodyOf(new ArrayBuffer(8));
+      },
+      headers: new Headers({ 'X-File-Mime-Type': 'image/png' }),
+    });
+    mockDecryptFile.mockResolvedValue(bufferOfDeclaredSize(1_000));
+    let finish: (result: { success: boolean }) => void = () => undefined;
+    mockCopyImage.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    let notify: (isIntersecting: boolean) => void = () => undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = (isIntersecting) =>
+          act(() =>
+            callback(
+              [{ isIntersecting } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            )
+          );
+      }
+      observe() {}
+      disconnect() {}
+    };
+    const view = render(
+      <AttachmentDisplay attachments={[photoOf('copy-offscreen', 1_000)]} channelId="ch-1" />
+    );
+    notify(true);
+    const img = await waitFor(() => {
+      const node = view.container.querySelector('img.attachment-image');
+      expect(node).toBeInTheDocument();
+      return node as HTMLImageElement;
+    });
+    const url = img.getAttribute('src');
+    fireEvent.contextMenu(img);
+    notify(false);
+    // A real click focuses the item, which then unmounts without a blur.
+    await userEvent.click(screen.getByText('Copy image'));
+    expect(revoked).not.toContain(url);
+    await act(async () => finish({ success: true }));
+    await waitFor(() => expect(revoked).toContain(url));
   });
 
   it('keeps a paused picture-in-picture video alive offscreen until picture-in-picture ends', async () => {

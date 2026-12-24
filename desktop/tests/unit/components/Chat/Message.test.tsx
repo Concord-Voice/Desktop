@@ -206,6 +206,19 @@ describe('Message', () => {
     expect(messageEl).toBeInTheDocument();
   });
 
+  it('does not open a second menu for a right-click inside the open menu', () => {
+    render(
+      <Message surfaceId="s1" message={mockMessage} currentUserId="user-1" showAvatar={true} />
+    );
+    fireEvent.contextMenu(document.querySelector('.message')!, { clientX: 5, clientY: 5 });
+    const menu = document.querySelector<HTMLElement>('.ctx-menu')!;
+    const before = menu.style.cssText;
+    const notPrevented = fireEvent.contextMenu(menu, { clientX: 300, clientY: 300 });
+    // Still claimed, so the app-wide fallback menu stays shut too.
+    expect(notPrevented).toBe(false);
+    expect(menu.style.cssText).toBe(before);
+  });
+
   it('renders other user message correctly', () => {
     useMemberStore.getState().addMember(mockMember2);
     render(

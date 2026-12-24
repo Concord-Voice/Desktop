@@ -82,7 +82,12 @@
   pointer-events: none;
 }
 
-.image-lightbox-toolbar .attachment-copy-note {
+/* Collapsed, never display: none, which would drop the live region. */
+.attachment-copy-note:empty {
+  padding: 0;
+}
+
+.image-lightbox-toolbar .attachment-copy-note:not(:empty) {
   position: static;
   transform: none;
   background: transparent;

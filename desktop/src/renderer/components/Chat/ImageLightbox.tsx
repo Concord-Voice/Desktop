@@ -32,7 +32,7 @@ export interface ImageLightboxProps {
   onSave?: () => void;
   onCopy: () => void;
   /** Result of the last copy, shown in the toolbar while it is set. */
-  copyNote: React.ReactNode;
+  copyNote: string | null;
   /** Right-click on the image. The caller owns the menu. */
   onImageContextMenu: (e: React.MouseEvent) => void;
 }
@@ -45,7 +45,8 @@ const clampScale = (s: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE
 /**
  * Full-screen image viewer for message attachments (#1729). Click an inline
  * image to open; scroll / the toolbar buttons / double-click zoom; drag to pan
- * when zoomed. Escape, the toolbar ✕, or a backdrop click dismiss it.
+ * when zoomed. Escape, the toolbar ✕, or a backdrop click call `onClose`; the
+ * caller closes its own image menu first if one is open.
  *
  * Accessibility: rendered as a native `<dialog open>` (semantic dialog, no
  * `role`). Interactive affordances live on real interactive elements — the
@@ -103,9 +104,9 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({
   // Focus trap — keep Tab within the overlay. A document listener (rather than a
   // JSX handler on the non-interactive <dialog>) so the trap composes with the
   // native dialog semantics. The tabindex=-1 backdrop is excluded from the ring.
-  // ponytail: no keyTargetsForeignModal gate here. The trap acts only while
-  // focus is on its own first or last control, so a key in a dialog in front
-  // (or on <body>) never reaches a branch that moves focus.
+  // Focus on <body> is pulled back in: a closed image menu leaves it there. Only
+  // that branch needs the keyTargetsForeignModal gate. The other two act while
+  // focus is on the trap's own first or last control, never in a dialog in front.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Tab') return;
@@ -115,7 +116,11 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({
       if (!focusables || focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+      if (document.activeElement === document.body) {
+        if (keyTargetsForeignModal(e, overlayRef.current)) return;
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -178,7 +183,7 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({
         onClick={onClose}
       />
       <div className="image-lightbox-toolbar">
-        {copyNote}
+        <output className="attachment-copy-note">{copyNote}</output>
         <button
           type="button"
           className="image-lightbox-btn"

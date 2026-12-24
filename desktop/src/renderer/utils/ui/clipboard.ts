@@ -1,9 +1,10 @@
 /**
  * Clipboard operations with error handling.
  *
- * Uses Electron's IPC-backed clipboard for writes (navigator.clipboard.writeText
- * is blocked in Electron renderers), and falls back to the Web Clipboard API
- * for non-Electron contexts and reads.
+ * Text writes use Electron's IPC-backed clipboard (navigator.clipboard.writeText
+ * is blocked in Electron renderers), and fall back to the Web Clipboard API
+ * outside Electron. Image writes and all reads use the Web Clipboard API, which
+ * the main process allows only for the foreground connection's main frame.
  */
 
 export interface ClipboardResult {
@@ -39,15 +40,21 @@ const COPY_IMAGE_MAX_PIXELS = 100_000_000;
 /** Redraw an image url as PNG, the only bitmap format the web clipboard accepts. */
 async function imageUrlToPng(url: string): Promise<Blob> {
   const img = new Image();
-  img.src = url;
-  await img.decode();
+  await new Promise((resolve, reject) => {
+    img.addEventListener('load', resolve);
+    img.addEventListener('error', () => reject(new Error('Image could not be loaded')));
+    img.src = url;
+  });
   const { naturalWidth: width, naturalHeight: height } = img;
   if (width * height > COPY_IMAGE_MAX_PIXELS) throw new Error('Image too large to copy');
+  await img.decode();
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('No canvas context');
   // An animated image draws its first frame.
-  canvas.getContext('2d')?.drawImage(img, 0, 0);
+  context.drawImage(img, 0, 0);
   const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!png) throw new Error('Image could not be encoded');
   return png;
