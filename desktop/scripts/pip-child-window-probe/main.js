@@ -939,6 +939,9 @@ async function main() {
   await js(`window.__probe.openWatched('probe-pip-focus')`);
   const focusWin = children.get('probe-pip-focus');
   const focusChild = `(window.__probe.watched['probe-pip-focus'].w.focus(), true)`;
+  // A named open of a LIVE pop-out returns that window and asks main nothing (item 9), so
+  // main cannot refuse it. Does it also bring the window to the front?
+  const openLive = `(window.open('', 'probe-pip-focus'), true)`;
   const focusShell = async () => {
     win.focus();
     opener.focus();
@@ -955,12 +958,28 @@ async function main() {
     mainControl: await tookFocus(async () => focusWin.focus()),
     script: await tookFocus(() => js(focusChild)),
     scriptWithGesture: await tookFocus(() => js(focusChild, true)),
+    openByName: await tookFocus(() => js(openLive)),
+    openByNameWithGesture: await tookFocus(() => js(openLive, true)),
   };
   view.setVisible(false);
   focusRows.scriptFromHiddenView = await tookFocus(() => js(focusChild));
-  view.setVisible(true);
+  focusRows.openByNameFromHiddenView = await tookFocus(() => js(openLive));
   info("can the opener's script focus its pop-out", focusRows);
-  focusWin.destroy();
+
+  // info: a hidden opener closes its own pop-out while that pop-out has the keyboard. Which
+  // window has it afterwards? The view is still hidden, as a background connection's is.
+  focusWin.focus();
+  await sleep(400);
+  const popoutHadFocus = focusWin.isFocused();
+  await js(`(window.__probe.watched['probe-pip-focus'].w.close(), true)`);
+  await sleep(600);
+  info('focus after a hidden opener closes its focused pop-out', {
+    popoutHadFocus,
+    popoutClosed: focusWin.isDestroyed(),
+    shellFocused: win.isFocused(),
+  });
+  view.setVisible(true);
+  if (!focusWin.isDestroyed()) focusWin.destroy();
 
   // 16. The pop-out's own window options, then the product's call, then a pin change.
   const sized = new BrowserWindow({
