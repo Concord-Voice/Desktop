@@ -659,37 +659,12 @@ pipeline once (automatic media-session rebuild; `sessionStorage['concord.e2eeLeg
 manual override `localStorage['concord.forceLegacyE2EE']`). Decoded ciphertext is never an
 acceptable output: silence beats noise.
 
-**The PiP window decrypts its own consumers:** a PiP `BrowserWindow` is a separate
-renderer context, so it shares none of the main window's transforms. `PipVoiceClient` therefore owns
-a decrypt-only E2EE Worker (never sent `init` — a PiP has no producers) and attaches its own
-transform through mediasoup-client's `ConsumerOptions.onRtpReceiver`, the receive-side mirror of the
-`onRtpSender` rule above. It never touches `e2eeService`, IndexedDB, or CSK unwrap: it requests the
-single derived frame key over the PiP→Main `BroadcastChannel` proxy (`get-frame-key` →
-`voiceService.deriveFrameKeyForPip`), and because `CryptoKey` is structured-cloneable the key
-crosses as a handle rather than raw bytes. **That is not a confidentiality boundary:** frame keys
-are EXTRACTABLE by construction — `deriveFrameKey`/`ratchetKey` export raw bytes to derive the next
-epoch — so any same-origin listener on the `concord-pip` channel could export one. It is the same
-trust boundary the main window's `worker.postMessage` already relies on, widened from
-point-to-point to a named channel; same-origin script execution is out-of-model, since it can read
-the CSK directly. Do not describe this transport as non-extractable. The request carries an
-explicit `(keyVersion, keyId)` on a typed Worker miss, which may request only the current
-authoritative pair. An omitted initial request receives current material. Every refusal is
-fail-closed and the stream is not played — no transform constructor, `onRtpReceiver` never invoked,
-attachment threw, or the bypass probe confirmed after one re-attach. The PiP supports the
-`RTCRtpScriptTransform` path only, so it refuses whenever the shared resolver returns anything else.
-It sees the manual `localStorage['concord.forceLegacyE2EE']` override (localStorage is shared
-per-origin across `BrowserWindow`s) and refuses up front; it cannot see the automatic
-`sessionStorage['concord.e2eeLegacyFallback']` fallback, which is per-window, so there its own
-bypass probe reaches the same fail-closed outcome a few seconds later. Either way the PiP plays
-nothing rather than ciphertext.
-
-The main window sends each committed media CSK-version advance to the PiP over its authorized
-signaling session, even when no new frame or key request arrives. The decrypt-only PiP Worker
-retires prior-version keys after the fixed ten-second overlap; it applies each new authoritative
-version and derived decrypt key in one message. PiP drops an older in-flight key response after a
-newer version notification. Initial, authority-originated PiP provisioning may retry a CSK-rebase
-race at 500/1000/2000 ms delays (four total attempts); a Worker frame-miss request stays one RPC
-with no PiP-side retry. Neither path may resume a consumer without an attached decrypt transform.
+**A call pop-out holds no key** (ADR-0053). It is a display-only child document of the call's own
+renderer, so the process that already decrypts the video also draws it. Consumers, receivers and
+decrypt transforms stay in the main document, attached at receiver creation as above. No key, ICE
+credential or session token leaves that document. Do not add a key request, a decrypt Worker or a
+transport for a pop-out: that adds a second key path for video the main document already holds. The
+fail-closed rules above do not change, and a stream they refuse reaches no pop-out either.
 
 **Key schedule:** `deriveFrameKey`, `ratchetKey`, the
 `senderId:keyVersion:keyId` decrypt-key map, and server-gated
@@ -699,7 +674,7 @@ sender, and 64 steps globally in each 15-second window. An exact missing-key ret
 350 ms. Authority-installed keys bypass this frame-triggered request/work limiter; no candidate is
 committed until full tag verification succeeds. An active decrypt key has no wall-clock cutoff;
 a newer epoch or CSK version retires the old key after a ten-second overlap. Frame-triggered
-Worker, legacy, and PiP provisioning share a main-thread gate: a frame stamp may request only the
+Worker and legacy provisioning share a main-thread gate: a frame stamp may request only the
 current authoritative version and epoch, with one in-flight request per sender/key tuple and
 sender/global request and ratchet-work budgets per 15-second window.
 Local epoch catch-up prepares decrypt ratchets before publishing the new encrypt epoch. A sender

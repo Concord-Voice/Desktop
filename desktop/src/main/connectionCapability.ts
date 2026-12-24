@@ -79,12 +79,6 @@ export function isOwnerCurrent(b: OwnerBinding): boolean {
  * the sender's current main frame (read once), a PRIMARY binding to `b`'s
  * connection that agrees with the record's membership, and `b` still current.
  * Re-check `isOwnerCurrent(b)` after every `await` before any effect (§3.9).
- *
- * Primary only, never a PiP of the same connection. The generation fences the
- * primary document alone: a PiP reload advances nothing, so a PiP has no
- * generation that could make its claim stale. And the owner-only handlers this
- * replaces already exclude the PiP (`audiocap:stop` since #3394, `tray:setStatus`
- * since contract v33), because a PiP loads the same SPA from the same origin.
  */
 export function requireOwner(
   event: IpcMainEvent | IpcMainInvokeEvent,

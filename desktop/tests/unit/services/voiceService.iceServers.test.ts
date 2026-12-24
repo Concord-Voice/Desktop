@@ -448,11 +448,8 @@ async function reconnectMockSocket() {
   socketListeners['connect']?.forEach((cb) => cb());
 }
 
-/** The private field is not directly reachable; the PiP accessor is its only reader. */
 const heldIceServers = () =>
-  (
-    voiceService as unknown as { getIceServersForPip(): RTCIceServer[] | null }
-  ).getIceServersForPip();
+  (voiceService as unknown as { iceServers: RTCIceServer[] | null }).iceServers;
 
 /**
  * Send-transport mock that captures its `on(...)` handlers so a test can fire

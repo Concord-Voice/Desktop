@@ -80,6 +80,34 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('has exactly 86 rows, each in one of the five admission classes', () => {
+    const rows = Object.values(CHANNEL_CLASSES);
+    expect(rows).toHaveLength(86);
+    expect([...new Set(rows)].sort()).toEqual([
+      'app-global-mutate',
+      'app-global-read',
+      'connection-bound',
+      'exempt-low-stakes',
+      'saas-only',
+    ]);
+  });
+
+  it('classifies the call pop-out channels by what each one can do (contract v44)', () => {
+    // A call goes on in the background, so its connection must still pin its pop-out.
+    expect(CHANNEL_CLASSES['pip:setAlwaysOnTop']).toBe('connection-bound');
+    // Return to call takes the shell window, so only the connection in front may ask.
+    expect(CHANNEL_CLASSES['pip:return']).toBe('app-global-mutate');
+  });
+
+  it.each(['pip:open', 'pip:close', 'pip:session'])('no longer classifies %s', (channel) => {
+    expect(Object.hasOwn(CHANNEL_CLASSES, channel)).toBe(false);
+  });
+
+  it('classifies app:getVersion app-global-read and connection:whoAmI connection-bound', () => {
+    expect(CHANNEL_CLASSES['app:getVersion']).toBe('app-global-read');
+    expect(CHANNEL_CLASSES['connection:whoAmI']).toBe('connection-bound');
+  });
+
   it('classifies the #87 capture lease invokes connection-bound (contract v36)', () => {
     // A primary may release from the background and a holder may re-acquire there; the
     // foreground-only rule for a FRESH acquire is the lease's (captureLease.ts), not the

@@ -285,21 +285,33 @@ test('stale push after A reload is dropped', async ({ app, planes }) => {
   expect(await send(after)).toBe(true);
 });
 
-test("PiP opened by A is on A's session", async ({ app, planes }) => {
+test("a pop-out opened by A is on A's session, and background B is refused", async ({
+  app,
+  planes,
+}) => {
   const v = await views(app, planes);
-  await execIn(app, v.wcA, `window.electron.openPipWindow({ id: 'e2e-pip-a' })`);
-  const pipsOfA = (): Promise<number[]> =>
-    app.evaluate((_electron, sid) => {
+  // Only the connection on screen may open a pop-out.
+  const activated = await app.evaluate((_electron, sid) => {
+    const req = (globalThis as unknown as { __e2eRequire: MainRequire }).__e2eRequire;
+    return req('shellWindow').activateConnection(sid) as boolean;
+  }, v.a);
+  expect(activated).toBe(true);
+  const open = (wc: number): Promise<boolean> =>
+    execIn(app, wc, `Boolean(window.open('', 'concord-pip:call', 'popup'))`);
+  const popouts = (): Promise<number[]> =>
+    app.evaluate(() => {
       const req = (globalThis as unknown as { __e2eRequire: MainRequire }).__e2eRequire;
-      const record = req('connectionRegistry')
-        .liveConnections()
-        .find((r: { serviceId: string }) => r.serviceId === sid);
-      return record ? [...(record.pips as Set<{ id: number }>)].map((wc) => wc.id) : [];
-    }, v.a);
-  await expect.poll(pipsOfA).toHaveLength(1);
-  const [pip] = await pipsOfA();
+      return (
+        req('callPopoutWindows').callPopoutWindows() as { webContents: { id: number } }[]
+      ).map((win) => win.webContents.id);
+    });
+  expect(await open(v.wcB)).toBe(false);
+  expect(await popouts()).toHaveLength(0);
+  expect(await open(v.wcA)).toBe(true);
+  await expect.poll(popouts).toHaveLength(1);
+  const [popout] = await popouts();
   const sessionA = await sessionOf(app, v.wcA);
-  expect(await sessionOf(app, pip)).toBe(sessionA);
+  expect(await sessionOf(app, popout)).toBe(sessionA);
   expect(sessionA).not.toBe(await sessionOf(app, v.wcB));
 });
 

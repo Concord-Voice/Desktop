@@ -173,14 +173,6 @@ describe('settingsStore', () => {
       expect(useSettingsStore.getState().appearance.uiScale).toBe(2);
     });
 
-    it('never zooms a PiP window, even with the bridge present', () => {
-      globalThis.location.hash = '#/pip/abc';
-      useSettingsStore.getState().setUiScale(1.5);
-      expect(setZoomFactor).not.toHaveBeenCalled();
-      expect(uiScaleVar()).toBe('1');
-      expect(useSettingsStore.getState().appliedUiZoom).toBeNull();
-    });
-
     it('makes no second bridge call when the resize the zoom itself fires leaves the factor unchanged', () => {
       useSettingsStore.getState().setUiScale(2);
       expect(setZoomFactor).toHaveBeenCalledTimes(1);

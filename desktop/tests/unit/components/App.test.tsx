@@ -46,11 +46,11 @@ vi.mock('@/renderer/components/Settings/AccountErasureSection', () => ({
 vi.mock('@/renderer/components/Servers/ServerSettingsPage', () => ({
   default: () => <div data-testid="server-settings-page">ServerSettingsPage</div>,
 }));
-vi.mock('@/renderer/components/Voice/PipWindow', () => ({
-  default: () => <div data-testid="pip-window">PipWindow</div>,
-}));
 vi.mock('@/renderer/components/Voice/ParticipantGrid', () => ({
   AudioOutputs: () => <div data-testid="audio-outputs" />,
+}));
+vi.mock('@/renderer/components/Voice/PopoutHost', () => ({
+  default: () => <div data-testid="popout-host" />,
 }));
 vi.mock('@/renderer/hooks/messaging/useWebSocket', () => ({
   useWebSocket: vi.fn(),
@@ -263,22 +263,6 @@ describe('App', () => {
     render(<App />);
     expect(screen.queryByRole('dialog', { name: 'Unable to join voice' })).not.toBeInTheDocument();
     expect(screen.getByTestId('auth-flow')).toBeInTheDocument();
-  });
-
-  it('does not show the microphone join dialog in a PiP window', () => {
-    useVoiceStore.setState({ joinError: 'Choose another microphone and retry.' } as Parameters<
-      typeof useVoiceStore.setState
-    >[0]);
-    const originalHash = window.location.hash;
-    window.location.hash = '#/pip/pip-test';
-    try {
-      render(<App />);
-      expect(
-        screen.queryByRole('dialog', { name: 'Unable to join voice' })
-      ).not.toBeInTheDocument();
-    } finally {
-      window.location.hash = originalHash;
-    }
   });
 
   it('renders app container with correct class', () => {
@@ -800,6 +784,81 @@ describe('App', () => {
       toggleMute.mockRestore();
       toggleDeafen.mockRestore();
     }
+  });
+
+  it('logs a redacted line when leaving an age-restricted channel fails', async () => {
+    const { voiceService } = await import('@/renderer/services/voice/voiceService');
+    const leave = vi
+      .spyOn(voiceService, 'leaveChannel')
+      .mockRejectedValue(new Error('leave\nfailed\u202e'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      authenticateUser();
+      useChannelStore.setState({ channels: [{ id: 'voice-1', is_nsfw: true } as never] });
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+
+      render(<App />);
+
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          '[App] Failed to leave an age-restricted channel:',
+          'leave failed '
+        )
+      );
+      expect(leave).toHaveBeenCalled();
+    } finally {
+      leave.mockRestore();
+      log.mockRestore();
+      // The next reset would revoke access per channel through the mocked E2EE service.
+      useChannelStore.setState({ channels: [] });
+    }
+  });
+
+  it.each(['connected', 'reconnecting'] as const)(
+    'mounts the call pop-out host while the call is %s',
+    (connectionState) => {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState });
+
+      render(<App />);
+
+      expect(screen.getByTestId('popout-host')).toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ['disconnected', 'voice-1'],
+    ['connecting', 'voice-1'],
+    ['error', 'voice-1'],
+    ['connected', null],
+  ] as const)(
+    'does not mount the call pop-out host when the state is %s and the channel is %s',
+    (connectionState, activeChannelId) => {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId, connectionState });
+
+      render(<App />);
+
+      // Control: the authenticated layout, which would mount the host, is on screen.
+      expect(screen.getByTestId('dm-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('popout-host')).not.toBeInTheDocument();
+    }
+  );
+
+  it('keeps the same pop-out host through a reconnect and removes it when the call ends', () => {
+    authenticateUser();
+    useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+    render(<App />);
+    const host = screen.getByTestId('popout-host');
+
+    act(() => useVoiceStore.setState({ connectionState: 'reconnecting' }));
+    expect(screen.getByTestId('popout-host')).toBe(host);
+
+    act(() => useVoiceStore.setState({ connectionState: 'connected' }));
+    expect(screen.getByTestId('popout-host')).toBe(host);
+
+    act(() => useVoiceStore.getState().reset());
+    expect(screen.queryByTestId('popout-host')).not.toBeInTheDocument();
   });
 
   it('keeps voice audio outputs mounted if the active route crashes', () => {

@@ -60,7 +60,7 @@ const CaptureMovedBannerBody: React.FC = () => {
 
 /**
  * Shown after a `moved` revocation ended this connection's call (#87 §3.8). App mounts it
- * directly after UpdateBanner, outside the PiP window. No timer: it stays until dismissed,
+ * directly after UpdateBanner. No timer: it stays until dismissed,
  * a granted join clears it, or the account changes.
  */
 const CaptureMovedBanner: React.FC = () => {

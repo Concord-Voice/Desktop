@@ -231,6 +231,7 @@ All paths under `desktop/src/renderer/`.
 | `emergencyCleanup()` (`:4530`) | **releases by default** at the end of cleanup. Every call site below inherits that unless marked keep |
 | `useConnectionRecovery.ts:127` (outage with a rejoin ticket) | **keep**: call `emergencyCleanup({ keepCaptureLease: true })`. The holder re-acquire path (§3.2 step 2) has no foreground check, so a background call survives an outage. The ticket-retraction path that abandons the rejoin releases; the `.catch` at `:130` (module never loaded, no teardown) has nothing to release |
 | `resumeAfterReconnect` no-context (`:4744`); network-change resume failed while still owner (`:4831`); `io server disconnect` (`:10056`); `reconnect_failed` without a reconnecting call (`:10086`); placement recovery failed (`:10099`); encrypt re-base failed closed (`:10933`) | release (the call is over; no rejoin follows) |
+| `io server disconnect` on a socket that a join switched away from *(as built, 2026-12-24)* | no cleanup and no release. The switching leave ends that session, and the join that follows keeps the claim. `leaveChannel({ switchingCall: true })` marks the socket in `switchedFromSockets` |
 | auth session replaced/cleared (`:12257`) | release. *(#86 as built, 2026-11-11)*: main re-keys the lease on credential reasons instead of clearing it, so this release is the one that frees it |
 | `beforeunload` (`:12270`) | nothing to send; the document's generation advance releases it in main |
 

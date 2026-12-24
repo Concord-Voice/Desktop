@@ -10,8 +10,6 @@ const h = vi.hoisted(() => {
     bounds: { x: 0, y: 0, width: 1280, height: 720 },
     windows: [] as Array<Record<string, any>>,
     views: [] as Array<Record<string, any>>,
-    pips: [] as Array<Record<string, any>>,
-    pipOptions: [] as Array<Record<string, any>>,
   };
   function makeWc(ses: unknown) {
     const handlers = new Map<string, Array<(...a: any[]) => void>>();
@@ -88,26 +86,6 @@ const h = vi.hoisted(() => {
       state.views.push(this as never);
     }
   }
-  class BrowserWindow {
-    opts: Record<string, any>;
-    webContents: Record<string, any>;
-    destroy = vi.fn(() => state.calls.push('pip.destroy'));
-    isDestroyed = vi.fn(() => false);
-    handlers = new Map<string, Array<(...a: any[]) => void>>();
-    constructor(opts: Record<string, any>) {
-      this.opts = opts;
-      this.webContents = makeWc(opts?.webPreferences?.session);
-      state.pips.push(this as never);
-      state.pipOptions.push(opts);
-    }
-    on(e: string, f: (...a: any[]) => void) {
-      this.handlers.set(e, [...(this.handlers.get(e) ?? []), f]);
-      return this;
-    }
-    loadURL = vi.fn();
-    setContentProtection = vi.fn();
-    close = vi.fn();
-  }
   const mk = (name: string) => ({ name, protocol: { handle: vi.fn() }, fetch: vi.fn() });
   return {
     state,
@@ -115,7 +93,6 @@ const h = vi.hoisted(() => {
     mk,
     BaseWindow,
     WebContentsView,
-    BrowserWindow,
     defaultSession: mk('default'),
     Menu: {
       buildFromTemplate: vi.fn((t: unknown) => ({ template: t })),
@@ -134,7 +111,6 @@ vi.mock('electron', () => ({
     getVersion: () => '1.2.3',
   },
   BaseWindow: h.BaseWindow,
-  BrowserWindow: h.BrowserWindow,
   WebContentsView: h.WebContentsView,
   Menu: h.Menu,
   net: { fetch: vi.fn() },
@@ -174,7 +150,6 @@ import {
   _resetPersistedConnectionsForTesting,
   activateConnection,
   broadcastToPrimaries,
-  createPipWindow,
   createShellWindow,
   disposeConnectionView,
   foregroundView,
@@ -233,8 +208,6 @@ beforeEach(() => {
   h.state.calls.length = 0;
   h.state.windows.length = 0;
   h.state.views.length = 0;
-  h.state.pips.length = 0;
-  h.state.pipOptions.length = 0;
   h.state.packaged = true;
   h.state.bounds = { x: 0, y: 0, width: 1280, height: 720 };
   h.Menu.buildFromTemplate.mockClear();
@@ -744,15 +717,15 @@ describe('activateConnection and layoutViews', () => {
 });
 
 describe('disposeConnectionView', () => {
-  it("orders: 'disposed' generation, then PiPs destroyed, then removeChildView, then close", async () => {
+  // The 'disposed' advance is what ends a connection's call pop-outs (callPopoutWindows.ts
+  // listens for it), so it has to land while the view is still attached and open.
+  it("orders: 'disposed' generation, then removeChildView, then close", async () => {
     const s = await mustOpen(register(SAAS_ORIGIN).serviceId);
     activateConnection(s.serviceId);
-    const pip = createPipWindow(s.webContents as never, { width: 320, height: 240 });
-    expect(pip).not.toBeNull();
     calls.length = 0;
-    onGenerationAdvanced((_i, _f, _t, reason) => calls.push(`advance:${reason}`));
+    onGenerationAdvanced((id, _f, _t, reason) => calls.push(`advance:${reason}:${id}`));
     disposeConnectionView(s.connectionId);
-    const order = ['advance:disposed', 'pip.destroy', 'removeChildView', 'wc.close'].map((c) =>
+    const order = [`advance:disposed:${s.connectionId}`, 'removeChildView', 'wc.close'].map((c) =>
       calls.indexOf(c)
     );
     expect(order.every((i) => i >= 0)).toBe(true);
@@ -763,62 +736,6 @@ describe('disposeConnectionView', () => {
 
   it('is a no-op for an unknown connection id', () => {
     expect(() => disposeConnectionView('nope' as never)).not.toThrow();
-  });
-});
-
-describe('createPipWindow', () => {
-  it('runs on the owner session, locked down, and binds role pip to the opener connection', async () => {
-    const a = register(SELF_A);
-    const rec = await mustOpen(a.serviceId);
-    const pip = createPipWindow(
-      rec.webContents as never,
-      {
-        width: 320,
-        height: 240,
-        webPreferences: { preload: '/app/preload.js', session: h.defaultSession },
-      } as never
-    );
-    expect(pip).not.toBeNull();
-    const prefs = h.state.pipOptions[0].webPreferences;
-    expect(prefs.session).toBe(a.session);
-    expect(prefs.sandbox).toBe(true);
-    expect(prefs.contextIsolation).toBe(true);
-    expect(prefs.nodeIntegration).toBeFalsy();
-    const pipWc = h.state.pips[0].webContents;
-    expect(bindingFor(pipWc as never)).toEqual({ connectionId: rec.connectionId, role: 'pip' });
-    expect(rec.pips.has(pipWc)).toBe(true);
-  });
-
-  // D1 for PiP windows (Codex C1): main.ts issues pip.loadURL in the tick that creates
-  // the window, so the PiP preload's whoAmI can arrive before its commit is recorded.
-  // Without the tracker the uncommitted PiP is refused and boots ConnectionUnavailable.
-  it('tracks the PiP main-frame navigation, so its uncommitted first whoAmI is admitted', async () => {
-    const rec = await mustOpen(register(SELF_A).serviceId);
-    const pip = createPipWindow(rec.webContents as never, { width: 320, height: 240 });
-    expect(pip).not.toBeNull();
-    const pipWc = h.state.pips[0].webContents;
-    const frame = { processId: 9, routingId: 2 };
-    pipWc.emit('did-start-navigation', {
-      url: 'app://concord/index.html#/pip/p1',
-      isMainFrame: true,
-      isSameDocument: false,
-      frame,
-    });
-    const admitted = requireConnectionSender(
-      {
-        sender: pipWc,
-        senderFrame: { url: '', parent: null, frameTreeNodeId: 1, detached: false, ...frame },
-      } as never,
-      { admitUncommitted: true }
-    );
-    expect(admitted).not.toBeNull();
-    expect(admitted?.role).toBe('pip');
-  });
-
-  it('refuses an opener that is not a bound primary and builds no window', () => {
-    const stranger = h.makeWc(h.defaultSession);
-    expect(createPipWindow(stranger as never, { width: 1, height: 1 })).toBeNull();
-    expect(h.state.pips).toHaveLength(0);
   });
 });
 

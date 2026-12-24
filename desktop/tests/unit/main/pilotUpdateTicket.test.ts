@@ -27,7 +27,7 @@ describe('pilotUpdateTicket', () => {
       ).toBe(true);
       expect(isAllowedR2PresignedUrl('http://acct.r2.cloudflarestorage.com/bucket/a')).toBe(false);
       expect(
-        isAllowedR2PresignedUrl('https://user:pass@acct.r2.cloudflarestorage.com/bucket/a')
+        isAllowedR2PresignedUrl('https://user:pass@acct.r2.cloudflarestorage.com/bucket/a') // pragma: allowlist secret -- trufflehog:ignore
       ).toBe(false);
       expect(isAllowedR2PresignedUrl('https://acct.r2.cloudflarestorage.com:8443/bucket/a')).toBe(
         false

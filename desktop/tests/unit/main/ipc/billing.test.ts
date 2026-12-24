@@ -14,7 +14,7 @@ vi.mock('@/main/billing/billingWindow', async (importActual) => {
 
 import { ipcMain } from 'electron';
 import { openBillingWindow } from '@/main/billing/billingWindow';
-import { bindSender, setForeground } from '@/main/connectionRegistry';
+import { setForeground } from '@/main/connectionRegistry';
 import { registerBillingIpc } from '@/main/ipc/billing';
 import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
@@ -96,11 +96,9 @@ describe('billing:open IPC handler', () => {
     expect(mockOpen).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses the saas connection's PiP even while saas is in front", async () => {
-    const pipWc = { id: 11, mainFrame: { frameTreeNodeId: 11 } } as never;
-    bindSender(pipWc, fx.connectionId, 'pip');
-    const pipEvent = {
-      sender: pipWc,
+  it('refuses a call pop-out while saas is in front, then serves the saas primary', async () => {
+    const popoutEvent = {
+      sender: { id: 11, mainFrame: { frameTreeNodeId: 11 } },
       senderFrame: {
         url: 'app://concord/index.html',
         parent: null,
@@ -109,10 +107,15 @@ describe('billing:open IPC handler', () => {
       },
     } as never;
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    await expect(handler(pipEvent, { kind: 'checkout', url: CHECKOUT })).rejects.toThrow(
+    await expect(handler(popoutEvent, { kind: 'checkout', url: CHECKOUT })).rejects.toThrow(
       'billing:open rejected: untrusted sender'
     );
     expect(mockOpen).not.toHaveBeenCalled();
+
+    await expect(
+      handler(fx.event('app://concord/index.html'), { kind: 'checkout', url: CHECKOUT })
+    ).resolves.toEqual({ result: 'success' });
+    expect(mockOpen).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a missing sender frame and opens nothing', async () => {

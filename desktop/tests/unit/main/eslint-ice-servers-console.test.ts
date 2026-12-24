@@ -5,11 +5,8 @@
  * Two independent properties are locked here:
  *
  *  1. **NC-1 reach.** The selector must fire anywhere under `src/renderer/**`,
- *     not only under `src/renderer/services/voice/**`. `getIceServersForPip()`
- *     is public on the exported `voiceService` singleton, so any component,
- *     store, hook, or error boundary can import it and log the credentialed
- *     list. It must still permit the one sanctioned reducer,
- *     `describeIceServers(...)`.
+ *     not only under `src/renderer/services/voice/**`. It must still permit
+ *     the one sanctioned reducer, `describeIceServers(...)`.
  *
  *  2. **No narrower block silently drops a selector.** Flat-config
  *     `files:`-scoped blocks replace a rule key WHOLESALE, and the last matching
@@ -39,7 +36,6 @@ const BASELINE_RENDERER_FILE = 'src/renderer/App.tsx';
  */
 const NESTED_RENDERER_FILES = [
   'src/renderer/services/voice/voiceService.ts',
-  'src/renderer/services/voice/pipVoiceClient.ts',
   'src/renderer/services/system/logBufferService.ts',
 ];
 
@@ -71,31 +67,6 @@ function hasNc1Violation(messages: Array<{ ruleId: string | null; message: strin
 }
 
 describe('no-restricted-syntax — NC-1 ICE-server console guard (#3104)', () => {
-  it.each([
-    ['getPipSession', `console.debug(await globalThis.electron.getPipSession('pip-1'));`],
-    ['pipSessionChannelName', `console.log(pipSessionChannelName(t));`],
-  ])('flags the #3104 D6 PiP session capability logged via %s', async (_name, line) => {
-    const messages = await lintRenderer(`
-      import { pipSessionChannelName } from '@/renderer/services/voice/pipSignalingTypes';
-      export const Panel = async (t: string) => {
-        ${line}
-        return null;
-      };
-    `);
-    expect(hasNc1Violation(messages)).toBe(true);
-  });
-
-  it('flags voiceService.getIceServersForPip() logged from OUTSIDE services/voice', async () => {
-    const messages = await lintRenderer(`
-      import { voiceService } from '@/renderer/services/voice/voiceService';
-      export const Panel = () => {
-        console.debug(voiceService.getIceServersForPip());
-        return null;
-      };
-    `);
-    expect(hasNc1Violation(messages)).toBe(true);
-  });
-
   it('flags an ICE list nested inside an object argument', async () => {
     const messages = await lintRenderer(`
       export const Panel = ({ iceServers }: { iceServers: unknown }) => {
@@ -108,8 +79,8 @@ describe('no-restricted-syntax — NC-1 ICE-server console guard (#3104)', () =>
 
   it('flags an ICE list passed through JSON.stringify', async () => {
     const messages = await lintRenderer(`
-      export const Panel = ({ pipIceServers }: { pipIceServers: unknown }) => {
-        console.warn(JSON.stringify(pipIceServers));
+      export const Panel = ({ iceServers }: { iceServers: unknown }) => {
+        console.warn(JSON.stringify(iceServers));
         return null;
       };
     `);

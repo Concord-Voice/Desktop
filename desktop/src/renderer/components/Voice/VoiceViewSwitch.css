@@ -4,7 +4,7 @@
    persistent switch would sit on top of and swallow clicks for when the stage
    is flush to the top (Front 'n Center + collapsed user-frame bar + no remote
    share, so the pill strip is empty): the frame-bar section-toggle chevron
-   (.voice-view__section-toggle, right:8px) and the stage PiP button
+   (.voice-view__section-toggle, right:8px) and the stage pop-out button
    (.voice-stage__pip-btn, right:8px). The left edge only ever hosts the stage
    layout-toggle (left:8px), which is hover-only, gated on multiple tuned-in
    shares, and never coincides with a flush-to-top stage (any remote share

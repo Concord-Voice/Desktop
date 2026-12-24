@@ -24,7 +24,9 @@ import {
   type CaptureFailureReason,
 } from '@/renderer/services/voice/captureLeaseClient';
 import { VoiceJoinCancelledError } from '@/renderer/services/voice/voiceJoinCancelledError';
+import { notificationSoundService } from '@/renderer/services/system/notificationSoundService';
 import { resetAllStores } from '../../helpers/store-helpers';
+import { deferred } from '../../helpers/deferred';
 
 vi.mock('@/renderer/services/voice/captureLeaseClient', async (importOriginal) => ({
   ...(await importOriginal<typeof CaptureLeaseClientModule>()),
@@ -238,6 +240,72 @@ describe('joinChannel acquires the capture lease first (#87 §3.8)', () => {
     expect(useVoiceStore.getState().connectionState).toBe('error');
     expect(mockRelease).not.toHaveBeenCalled();
   });
+
+  it('force stops local media when the cleanup of a failed join throws', async () => {
+    answer({ status: 'granted' });
+    const media = voiceService as unknown as Record<string, unknown> & {
+      cleanup: () => Promise<void>;
+      stopScreenAudioHost: () => void;
+      teardownLiveSubscriptions: () => void;
+    };
+    const failure = new Error('connect failed');
+    const stops = [vi.fn(), vi.fn(), vi.fn()];
+    const disconnect = vi.fn();
+    vi.spyOn(internals, 'connectAuthorizedJoinSession').mockImplementation(async () => {
+      ['localMicStream', 'localCameraStream', 'localScreenStream'].forEach((field, i) => {
+        media[field] = { getTracks: () => [{ stop: stops[i] }] };
+      });
+      media.socket = { connected: false, disconnect };
+      throw failure;
+    });
+    const captureCounters = () => ({
+      mic: media.micCaptureGeneration as number,
+      audioReplace: media.liveAudioTrackReplaceSeq as number,
+      video: media.videoReproduceGeneration as number,
+    });
+    let before!: ReturnType<typeof captureCounters>;
+    vi.spyOn(media, 'cleanup').mockImplementationOnce(async () => {
+      before = captureCounters();
+      throw new Error('cleanup failed');
+    });
+    const stopScreenAudio = vi.spyOn(media, 'stopScreenAudioHost');
+    const teardownSubscriptions = vi.spyOn(media, 'teardownLiveSubscriptions');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(voiceService.joinChannel('ch-1')).rejects.toBe(failure);
+
+      for (const stop of stops) expect(stop).toHaveBeenCalled();
+      expect(stopScreenAudio).toHaveBeenCalled();
+      expect(teardownSubscriptions).toHaveBeenCalled();
+      expect(disconnect).toHaveBeenCalled();
+      expect(media.socket).toBeNull();
+      // The forced stop invalidated every capture still in flight.
+      const after = captureCounters();
+      expect(after.mic).toBeGreaterThan(before.mic);
+      expect(after.audioReplace).toBeGreaterThan(before.audioReplace);
+      expect(after.video).toBeGreaterThan(before.video);
+      expect(mockRelease).not.toHaveBeenCalled();
+      expect(useVoiceStore.getState().connectionState).toBe('error');
+    } finally {
+      for (const field of ['localMicStream', 'localCameraStream', 'localScreenStream', 'socket']) {
+        media[field] = null;
+      }
+    }
+  });
+
+  it('does not force stop when the cleanup of a failed join resolves', async () => {
+    answer({ status: 'granted' });
+    const forceStop = vi.spyOn(
+      voiceService as unknown as { forceStopLocalMedia: () => void },
+      'forceStopLocalMedia'
+    );
+
+    await expect(voiceService.joinChannel('ch-1')).rejects.toThrow('connect stopped by test');
+
+    expect(forceStop).not.toHaveBeenCalled();
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Leave during a pending join', () => {
@@ -274,6 +342,66 @@ describe('Leave during a pending join', () => {
     await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
     expect(useVoiceStore.getState().callState).toEqual(ring);
     expect(useVoiceStore.getState().connectionState).toBe('disconnected');
+  });
+
+  it('lets a join that overtook a held leave recover its own failure', async () => {
+    const releaseClaim = vi.mocked(releaseVoiceJoinWhenCapturesSettle);
+    useVoiceStore.setState({ activeChannelId: 'ch-old', connectionState: 'connected' });
+    const gate = deferred();
+    vi.spyOn(
+      voiceService as unknown as { cleanup: () => Promise<void> },
+      'cleanup'
+    ).mockImplementationOnce(() => gate.promise);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const leaving = voiceService.leaveChannel();
+    let join: Awaited<ReturnType<typeof joinWaitingToConnect>> | undefined;
+    try {
+      join = await joinWaitingToConnect();
+      releaseClaim.mockClear();
+      gate.resolve();
+      await leaving;
+
+      join.fail(new Error('Socket connection timeout'));
+
+      await expect(join.joining).rejects.toThrow('Socket connection timeout');
+      expect(useVoiceStore.getState().connectionState).toBe('error');
+      expect(releaseClaim).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+      join?.fail(new Error('test over'));
+      await join?.joining.catch(() => undefined);
+      await leaving;
+    }
+  });
+
+  it('resets a call that no leave ended, even with a ring showing', async () => {
+    const { joining, fail } = await joinWaitingToConnect();
+    let finishLeave!: () => void;
+    // The leave stays in its cleanup, so the call is still in the store.
+    vi.spyOn(
+      voiceService as unknown as { cleanup: () => Promise<void> },
+      'cleanup'
+    ).mockImplementationOnce(() => new Promise((resolve) => (finishLeave = resolve)));
+    const leaving = voiceService.leaveChannel();
+    try {
+      expect(useVoiceStore.getState().activeChannelId).toBe('ch-1');
+      useVoiceStore.getState().setCallState(ring);
+      const stopLoops = vi.spyOn(notificationSoundService, 'stopAllLoops');
+
+      fail(new Error('Socket connection timeout'));
+
+      await expect(joining).rejects.toBeInstanceOf(VoiceJoinCancelledError);
+      const { activeChannelId, callState, connectionState } = useVoiceStore.getState();
+      expect({ activeChannelId, callState, connectionState }).toEqual({
+        activeChannelId: null,
+        callState: { kind: 'idle' },
+        connectionState: 'disconnected',
+      });
+      expect(stopLoops).toHaveBeenCalled();
+    } finally {
+      finishLeave();
+      await leaving;
+    }
   });
 
   it('shows no error when the join was already failing', async () => {
@@ -324,5 +452,125 @@ describe('Leave during a pending join', () => {
       connectionState: 'disconnected',
       activeChannelId: null,
     });
+  });
+});
+
+describe('Leave with a newer join waiting for the lease', () => {
+  const releaseClaim = vi.mocked(releaseVoiceJoinWhenCapturesSettle);
+  const parked: Array<() => Promise<void>> = [];
+
+  beforeEach(() => {
+    releaseClaim.mockClear();
+  });
+
+  // Runs even when an assertion threw, so no join stays in flight for a later test.
+  afterEach(async () => {
+    await Promise.all(parked.splice(0).map((letGo) => letGo()));
+    voiceService.emergencyCleanup();
+  });
+
+  /** Start a plain leave, then a join that waits for the lease while the leave runs. */
+  function leaveThenParkedJoin() {
+    let answerLease!: (result: Awaited<ReturnType<typeof acquire>>) => void;
+    let failLease!: (err: Error) => void;
+    mockAcquire.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          answerLease = resolve;
+          failLease = reject;
+        })
+    );
+    const leaving = voiceService.leaveChannel();
+    const joining = voiceService.joinChannel('ch-1');
+    const settled = joining.then(
+      () => undefined,
+      () => undefined
+    );
+    parked.push(async () => {
+      answerLease({ status: 'declined' });
+      await settled;
+    });
+    return { leaving, joining, settled, answerLease, failLease };
+  }
+
+  it('releases the claim at once when no join is waiting', async () => {
+    await voiceService.leaveChannel();
+
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'is declined',
+      (join: ReturnType<typeof leaveThenParkedJoin>) => join.answerLease({ status: 'declined' }),
+    ],
+    [
+      'is refused',
+      (join: ReturnType<typeof leaveThenParkedJoin>) => join.answerLease({ status: 'held' }),
+    ],
+    [
+      'throws',
+      (join: ReturnType<typeof leaveThenParkedJoin>) => join.failLease(new Error('ipc down')),
+    ],
+  ])('releases the claim once, only after the newer join %s', async (_name, end) => {
+    const join = leaveThenParkedJoin();
+    await join.leaving;
+    expect(releaseClaim).not.toHaveBeenCalled();
+
+    end(join);
+    await join.settled;
+
+    expect(releaseClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs what two plain leaves owe after the newer join is declined', async () => {
+    useVoiceStore.setState({ activeChannelId: 'ch-old', connectionState: 'connected' });
+    const failing = deferred();
+    const succeeding = deferred();
+    vi.spyOn(voiceService as unknown as { cleanup: () => Promise<void> }, 'cleanup')
+      .mockImplementationOnce(() => failing.promise)
+      .mockImplementationOnce(() => succeeding.promise);
+    // Stubbed so the only claim release counted is the one the successful leave owes.
+    const emergency = vi.spyOn(voiceService, 'emergencyCleanup').mockImplementation(() => {});
+    const failure = new Error('cleanup failed');
+    const failedLeave = expect(voiceService.leaveChannel()).rejects.toBe(failure);
+    const goodLeave = voiceService.leaveChannel();
+    let answerLease!: (result: Awaited<ReturnType<typeof acquire>>) => void;
+    mockAcquire.mockImplementationOnce(() => new Promise((resolve) => (answerLease = resolve)));
+    const joining = voiceService.joinChannel('ch-1');
+    const settled = joining.catch(() => undefined);
+    try {
+      failing.reject(failure);
+      await failedLeave;
+      succeeding.resolve();
+      await goodLeave;
+      expect(emergency).not.toHaveBeenCalled();
+      expect(releaseClaim).not.toHaveBeenCalled();
+
+      answerLease({ status: 'declined' });
+      await joining;
+
+      expect(emergency).toHaveBeenCalledTimes(1);
+      expect(releaseClaim).toHaveBeenCalledTimes(1);
+    } finally {
+      failing.reject(failure);
+      succeeding.resolve();
+      answerLease({ status: 'declined' });
+      await settled;
+      emergency.mockRestore();
+    }
+  });
+
+  it('never releases the claim when the newer join is granted', async () => {
+    vi.spyOn(internals, 'connectAuthorizedJoinSession').mockResolvedValue(undefined);
+    const join = leaveThenParkedJoin();
+    await join.leaving;
+    expect(releaseClaim).not.toHaveBeenCalled();
+
+    join.answerLease({ status: 'granted' });
+    await join.joining;
+
+    expect(useVoiceStore.getState().connectionState).toBe('connected');
+    expect(releaseClaim).not.toHaveBeenCalled();
   });
 });
