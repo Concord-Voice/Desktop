@@ -157,6 +157,7 @@ function isRecipientKeyVersion(value: unknown): value is number {
 interface WrappedPendingKey {
   wrappedKey: string;
   keyFingerprint: string;
+  keyVersion: number;
 }
 
 type PendingKeyAction = 'continue' | 'stop' | 'rate-limited';
@@ -164,6 +165,8 @@ type PendingKeyAction = 'continue' | 'stop' | 'rate-limited';
 /** One conversation's upload. Every recipient's wrap must hold the same key. */
 interface PendingKeyBatch {
   keyFingerprints: Set<string>;
+  /** Epoch of the wrapped key. Unset until a wrap is added. */
+  keyVersion?: number;
   wrappedKeys: Record<string, string>;
   wrappedKeyVersions: Record<string, number>;
 }
@@ -1116,16 +1119,16 @@ class E2EEService {
     channelId: string,
     memberPublicKeyBase64: string,
     keyVersion?: number
-  ): Promise<{ wrappedKey: string; keyFingerprint: string }> {
-    // Get the unwrapped channel key
-    const channelKey =
+  ): Promise<WrappedPendingKey> {
+    // The key and its epoch are read together, so they always match.
+    const material =
       keyVersion !== undefined && keyVersion > 0
-        ? await this.getChannelKeyByVersion(channelId, keyVersion)
-        : await this.getChannelKey(channelId);
+        ? { channelKey: await this.getChannelKeyByVersion(channelId, keyVersion), keyVersion }
+        : await this.getChannelKeyMaterial(channelId);
     const memberPublicKey = await importPublicKey(memberPublicKeyBase64);
 
     // Export and re-wrap for the new member
-    const rawKey = await exportChannelKey(channelKey);
+    const rawKey = await exportChannelKey(material.channelKey);
     const tempKey = await crypto.subtle.importKey(
       'raw',
       rawKey,
@@ -1134,6 +1137,7 @@ class E2EEService {
       ['encrypt', 'decrypt']
     );
     return {
+      keyVersion: material.keyVersion,
       wrappedKey: await wrapChannelKey(tempKey, memberPublicKey),
       keyFingerprint: arrayBufferToBase64(await crypto.subtle.digest('SHA-256', rawKey)),
     };
@@ -1375,9 +1379,8 @@ class E2EEService {
     const [keyFingerprint, ...otherKeys] = batch.keyFingerprints;
     if (keyFingerprint === undefined) return result;
     if (otherKeys.length > 0) {
-      // The key changed while the wraps were made. The server stores an upload
-      // without a version under the newest epoch, so sending the older key could
-      // store it as the newest one. Send nothing and start again.
+      // The key changed while the wraps were made, and one upload carries one
+      // epoch. Send nothing and start again.
       this.schedulePendingKeyRetry(sessionGeneration);
       return result === 'rate-limited' ? result : 'stop';
     }
@@ -1426,6 +1429,7 @@ class E2EEService {
     if (wrappedKey.action !== 'process') return wrappedKey.action;
 
     batch.keyFingerprints.add(wrappedKey.data.keyFingerprint);
+    batch.keyVersion = wrappedKey.data.keyVersion;
     batch.wrappedKeys[request.user_id] = wrappedKey.data.wrappedKey;
     batch.wrappedKeyVersions[request.user_id] = recipientKey.data.key_version;
     return 'continue';
@@ -1520,7 +1524,7 @@ class E2EEService {
   }
 
   private async uploadPendingKeys(
-    { channel_id, key_version }: PendingKeyRequest,
+    { channel_id }: PendingKeyRequest,
     keyFingerprint: string,
     batch: PendingKeyBatch,
     sessionGeneration: number,
@@ -1540,7 +1544,11 @@ class E2EEService {
       key_fingerprint: keyFingerprint,
       wrapped_key_versions: batch.wrappedKeyVersions,
     };
-    if (key_version !== undefined && key_version > 0) uploadBody.key_version = key_version;
+    // The server stores an upload without a version under the newest epoch, so
+    // always name the epoch of the wrapped key: it refuses one it has replaced.
+    if (batch.keyVersion !== undefined && batch.keyVersion > 0) {
+      uploadBody.key_version = batch.keyVersion;
+    }
     const recipients = Object.keys(batch.wrappedKeys);
 
     let res: Response;

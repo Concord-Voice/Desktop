@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '../../../test-utils';
+import { act, render, screen, fireEvent } from '../../../test-utils';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
@@ -162,9 +162,9 @@ describe('CreateGroupModal', () => {
     ['10 when an older server states nothing', {}, 10],
     ['10 before the server has answered', null, 10],
   ])('limits the group to %s', (_, features, limit) => {
-    useClientConfigStore.setState({
-      serverCapabilities: features && ({ auth: { oauthProviders: [] }, features } as any),
-    });
+    useClientConfigStore
+      .getState()
+      .setServerCapabilities(features && ({ auth: { oauthProviders: [] }, features } as any));
     useFriendStore.setState({
       friends: Array.from({ length: 30 }, (_, index) => ({
         id: `f-${index}`,
@@ -183,6 +183,11 @@ describe('CreateGroupModal', () => {
 
     expect(add()).toBeDisabled();
     expect(screen.getByText(`Maximum ${limit} members reached`)).toBeInTheDocument();
-    expect(screen.getByText(`Create Group (${limit - 1} selected)`)).toBeInTheDocument();
+    expect(screen.getByText(`Create Group (${limit - 1} selected)`)).toBeEnabled();
+
+    // The server lowers its limit while the dialog is open.
+    act(() => useClientConfigStore.setState({ maxGroupDMMembers: limit - 1 }));
+    expect(screen.getByRole('status')).toHaveTextContent('Remove 1 to continue.');
+    expect(screen.getByText(`Create Group (${limit - 1} selected)`)).toBeDisabled();
   });
 });

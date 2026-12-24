@@ -31,6 +31,8 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
   const maxMembers = useClientConfigStore(selectMaxGroupDMMembers);
   // The creator holds one of the places.
   const isFull = selectedUsers.length >= maxMembers - 1;
+  // The server's limit can drop while the dialog is open.
+  const excess = Math.max(0, selectedUsers.length - (maxMembers - 1));
 
   // Reset state when modal closes
   useEffect(() => {
@@ -141,7 +143,15 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
           />
         </div>
 
-        {isFull && <div className="create-group-limit">Maximum {maxMembers} members reached</div>}
+        {/* Always mounted, so a screen reader announces the text when it appears. */}
+        <div role="status" className="create-group-status">
+          {isFull && (
+            <div className="create-group-limit">
+              Maximum {maxMembers} members reached
+              {excess > 0 && `. Remove ${excess} to continue.`}
+            </div>
+          )}
+        </div>
 
         <div className="create-group-results">
           {filteredFriends.length === 0 ? (
@@ -169,6 +179,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
                   className="create-group-add-btn"
                   onClick={() => handleAddUser(friend)}
                   disabled={isFull}
+                  aria-label={`Add ${friend.displayName || friend.username}`}
                 >
                   <UserPlus size={14} />
                 </button>
@@ -185,7 +196,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
           type="button"
           className="create-group-create-btn"
           onClick={handleCreate}
-          disabled={selectedUsers.length === 0 || isCreating}
+          disabled={selectedUsers.length === 0 || excess > 0 || isCreating}
         >
           {isCreating ? 'Creating...' : `Create Group (${selectedUsers.length} selected)`}
         </button>

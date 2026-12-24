@@ -237,8 +237,10 @@ outside the conversation is refused before any key fetch and starts no retry
 timer. All waiting recipients of one conversation and one requested version go in ONE
 upload (`processPendingKeyGroup`), but each recipient passes the member check on
 their own, and one who fails is left out while the rest are served. If the
-key changes between two wraps, the group's upload is dropped and retried: the server
-stores an upload without a version under the newest epoch.
+key changes between two wraps, the group's upload is dropped and retried. Every
+upload names the epoch of the key it wraps, read together with that key, also when
+the request names none (a DM's never does). The server stores an upload without a
+version under the newest epoch, so a stale key would be stored as the newest one.
 A channel guard taken before any list is read is asserted before every send,
 so a key change in between, such as a removal, sends nothing and retries.
 A 403 or 404 counts as outside (for the channel lookup, the DM lookup is

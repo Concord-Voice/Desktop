@@ -326,6 +326,9 @@ describe('pending key request membership', () => {
 
     await e2eeService.processPendingKeyRequests();
     expect(uploadedTo()).toEqual(['first']);
+    // The request names no version. The upload still names the key's epoch, so the
+    // server can refuse a key that has been replaced.
+    expect(uploads()[0].body.key_version).toBe(1);
     expect(count('/api/v1/users/third/public-key')).toBe(0);
 
     // Backed off: a new signal starts nothing until the timer fires.
@@ -351,7 +354,11 @@ describe('pending key request membership', () => {
       'wrapKeyForMemberWithFingerprint'
     ).mockImplementation(async () => {
       wraps += 1;
-      return { wrappedKey: `wrap-${wraps}`, keyFingerprint: wraps === 1 ? 'old' : 'new' };
+      return {
+        wrappedKey: `wrap-${wraps}`,
+        keyFingerprint: wraps === 1 ? 'old' : 'new',
+        keyVersion: 1,
+      };
     });
 
     await e2eeService.processPendingKeyRequests();

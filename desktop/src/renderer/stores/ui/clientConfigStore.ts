@@ -198,9 +198,8 @@ export function mfaEnforcementCapabilityOf(
 const LEGACY_MAX_GROUP_DM_MEMBERS = 10;
 
 /** Most participants a group DM may hold on this server, the creator included. */
-export const selectMaxGroupDMMembers = (state: {
-  serverCapabilities: ServerCapabilities | null;
-}): number => state.serverCapabilities?.features.maxGroupDMMembers ?? LEGACY_MAX_GROUP_DM_MEMBERS;
+export const selectMaxGroupDMMembers = (state: { maxGroupDMMembers?: number }): number =>
+  state.maxGroupDMMembers ?? LEGACY_MAX_GROUP_DM_MEMBERS;
 
 interface ClientConfig {
   minVersion: string;
@@ -216,6 +215,9 @@ interface ClientConfigState extends ClientConfig {
   /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
    *  but the operator's limit still holds, so only a server switch clears this. */
   customizedSettings: ServerCapabilities['customizedSettings'];
+  /** Kept through a failed poll like `customizedSettings`. Read it through
+   *  `selectMaxGroupDMMembers`. */
+  maxGroupDMMembers: number | undefined;
   activityHistoryCapability: ActivityHistoryCapabilityState;
   chunkedUploadCapability: ChunkedUploadCapabilityState;
   /** Set by the capabilities fetch on both paths, like the two above. */
@@ -241,6 +243,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaIpcContract: 0,
   serverCapabilities: null,
   customizedSettings: undefined,
+  maxGroupDMMembers: undefined,
   activityHistoryCapability: { status: 'loading' },
   chunkedUploadCapability: { status: 'loading' },
   mfaEnforcementCapability: { status: 'loading' },
@@ -257,7 +260,11 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   setServerCapabilities: (serverCapabilities) =>
     set(
       serverCapabilities
-        ? { serverCapabilities, customizedSettings: serverCapabilities.customizedSettings }
+        ? {
+            serverCapabilities,
+            customizedSettings: serverCapabilities.customizedSettings,
+            maxGroupDMMembers: serverCapabilities.features.maxGroupDMMembers,
+          }
         : { serverCapabilities }
     ),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
@@ -273,6 +280,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaIpcContract: 0,
       serverCapabilities: null,
       customizedSettings: undefined,
+      maxGroupDMMembers: undefined,
       activityHistoryCapability: { status: 'loading' },
       chunkedUploadCapability: { status: 'loading' },
       mfaEnforcementCapability: { status: 'loading' },
