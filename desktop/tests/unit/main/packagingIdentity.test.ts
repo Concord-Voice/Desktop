@@ -356,6 +356,13 @@ describe('Packaging Identity (#382)', () => {
       '/.prettierrc',
       '/forge.config.ts',
       '/vite.config.ts',
+      '/vite.web.config.ts',
+      // The web client's source and build output. verify-asar-payload.sh accepts
+      // anything under /dist, so only this rule keeps a local web build out.
+      '/web',
+      '/web/index.html',
+      '/dist/web',
+      '/dist/web/index.html',
       '/playwright.config.ts',
       '/eslint.config.mjs',
       '/tsconfig.json',
