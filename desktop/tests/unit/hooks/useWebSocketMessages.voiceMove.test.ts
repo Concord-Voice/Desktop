@@ -25,8 +25,10 @@ import { mockChannel } from '../../mocks/fixtures';
 const mockLeaveChannel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const mockLeaveRevokedChannel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const mockJoinChannel = vi.fn<(channelId: string) => Promise<void>>().mockResolvedValue(undefined);
+const mockIsLeaving = vi.fn<() => boolean>().mockReturnValue(false);
 vi.mock('@/renderer/services/voice/voiceService', () => ({
   voiceService: {
+    isLeaving: () => mockIsLeaving(),
     leaveChannel: (...args: unknown[]) => mockLeaveChannel(...(args as [])),
     leaveRevokedChannel: () => mockLeaveRevokedChannel(),
     joinChannel: (channelId: string) => mockJoinChannel(channelId),
@@ -85,6 +87,7 @@ beforeEach(() => {
   mockLeaveChannel.mockClear().mockResolvedValue(undefined);
   mockLeaveRevokedChannel.mockClear();
   mockJoinChannel.mockClear().mockResolvedValue(undefined);
+  mockIsLeaving.mockClear().mockReturnValue(false);
   mockInvalidateChannelKey.mockClear();
   mockRevokeChannelAccess.mockClear();
   useAuthStore.getState().setAccessToken('mock-token');
@@ -121,7 +124,11 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
     });
   }
 
+  const beInChannel = (channelId: string) =>
+    useVoiceStore.getState().setActiveChannel(channelId, 'voice', UUID_SERVER);
+
   it('joins the target on voice_move and does not leave first', async () => {
+    beInChannel(UUID_FROM);
     await sendVoiceMove();
 
     expect(mockJoinChannel).toHaveBeenCalledExactlyOnceWith(UUID_TO);
@@ -129,6 +136,7 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
   });
 
   it('does not throw when the join rejects (error is logged)', async () => {
+    beInChannel(UUID_FROM);
     mockJoinChannel.mockRejectedValueOnce(new Error('boom'));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -141,6 +149,7 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
   });
 
   it("logs 'voice_move_failed' when the rejection is not an Error", async () => {
+    beInChannel(UUID_FROM);
     mockJoinChannel.mockRejectedValueOnce('boom');
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -153,6 +162,29 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it('ignores voice_move when the user is in no call', async () => {
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).not.toHaveBeenCalled();
+  });
+
+  it('ignores voice_move when the user is in a different channel', async () => {
+    beInChannel(REVOKE_CHANNEL);
+
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).not.toHaveBeenCalled();
+  });
+
+  it('ignores voice_move while a leave is in progress', async () => {
+    beInChannel(UUID_FROM);
+    mockIsLeaving.mockReturnValue(true);
+
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).not.toHaveBeenCalled();
   });
 });
 

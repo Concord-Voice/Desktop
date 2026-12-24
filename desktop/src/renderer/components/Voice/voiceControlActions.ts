@@ -14,6 +14,8 @@ export async function checkPermissionOrWarn(
   permType: 'camera' | 'screen',
   errorMessage: string
 ): Promise<boolean> {
+  // Clear first, so that the same error again is a change: it is announced and timed again.
+  useVoiceStore.getState().setVideoSlotError(null);
   const permStore = useOsPermissionStore.getState();
   const status = await permStore.checkOne(permType);
   if (status === 'denied' || status === 'restricted') {
@@ -50,6 +52,7 @@ export async function getVoiceService(): Promise<VoiceService> {
   return voiceService;
 }
 
+// The toggles log a fixed text only: bug reports carry the log, and an error can hold details.
 export async function toggleMute(): Promise<void> {
   try {
     await (await getVoiceService()).toggleMute();

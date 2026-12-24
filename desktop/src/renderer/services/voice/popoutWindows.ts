@@ -134,8 +134,10 @@ function open(id: string, kind: PopoutKind, onRefused: () => void, userId?: stri
     return;
   }
 
-  // Fires when the user closes the window, when it reloads, and when main destroys it. Ours
-  // is the only listener, so a late event from a window we already replaced is ignored.
+  // Fires when the user closes the window and when it reloads. It may not fire when main
+  // destroys the window: `close(id)` at the top of `open` and the `closed` check before each
+  // use cover that. Ours is the only listener, so a late event from a window we already
+  // replaced is ignored.
   win.addEventListener('pagehide', () => {
     if (find(id)?.win === win) close(id);
   });

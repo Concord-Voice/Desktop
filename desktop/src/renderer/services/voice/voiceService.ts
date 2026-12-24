@@ -1006,7 +1006,10 @@ class VoiceService {
   private joinInFlight = false;
   /** Joins that got the capture lease. From that point a join settles the call itself. */
   private joinTakeovers = 0;
-  /** What plain leaves still owe once the newer join waiting for the lease has settled. */
+  /**
+   * Work that waits for the join in flight to settle: what plain leaves still owe, and a
+   * legacy-pipeline rebuild asked for during that join.
+   */
   private afterUndecidedJoin: (() => void)[] = [];
   /** Plain leaves still in their cleanup. No automatic rebuild may start under one. */
   private plainLeavesInFlight = 0;
@@ -4211,6 +4214,9 @@ class VoiceService {
       expectedAuthGeneration?: number;
     }
   ): Promise<void> {
+    // Refused before anything else: a join that does not start must not cancel a recovery
+    // join in flight, whose rejoin prompt would then stay on "rejoining".
+    if (this.joinInFlight) throw new Error('Another voice call is already in progress');
     if (!opts?.internalRebuild && !opts?.privacyIntent) advanceVoiceActionGeneration();
     const cleanupGeneration = this.emergencyCleanupGeneration;
     const recoveryOwner =
@@ -4226,7 +4232,6 @@ class VoiceService {
     // The rebuild's own join runs after its intent check, so clearing here is
     // harmless for it and decisive against a racing user join.
     this.legacyRebuildIntent = null;
-    if (this.joinInFlight) throw new Error('Another voice call is already in progress');
     if (!opts?.internalRebuild) {
       dismissSupersededSoftDisconnectPrompt(channelId, joinType);
     }
@@ -4316,7 +4321,7 @@ class VoiceService {
     }
   }
 
-  /** Run what leaves owed while the join that just settled was still undecided. */
+  /** Run what waited for the join that just settled. */
   private runAfterUndecidedJoin(): void {
     const owed = this.afterUndecidedJoin;
     this.afterUndecidedJoin = [];
@@ -4892,10 +4897,15 @@ class VoiceService {
     takeovers: number
   ): Promise<void> {
     if (plainLeave) this.plainLeavesInFlight += 1;
+    const cleanupGeneration = this.emergencyCleanupGeneration;
     try {
       await this.cleanup(isInternalRebuild);
     } catch (err) {
-      if (plainLeave || isInternalRebuild) {
+      // An emergency cleanup during a rebuild's leave already ended the call and decided the
+      // lease: the outage teardown keeps it for its rejoin. A plain leave still releases.
+      const rebuildStillOwnsCall =
+        isInternalRebuild && this.emergencyCleanupGeneration === cleanupGeneration;
+      if (plainLeave || rebuildStillOwnsCall) {
         this.settleLeave(takeovers, () => this.endCallAfterFailedLeave());
       }
       throw err;
@@ -4935,6 +4945,8 @@ class VoiceService {
   /** End the call locally after a leave whose cleanup failed. Never throws. */
   private endCallAfterFailedLeave(): void {
     bestEffort(() => notificationSoundService.stopAllLoops());
+    // The reset below would also clear what a join refused during this leave told the user.
+    const { joinError } = useVoiceStore.getState();
     try {
       this.emergencyCleanup();
     } catch (cleanupErr) {
@@ -4948,6 +4960,7 @@ class VoiceService {
       this.forceStopLocalMedia();
       bestEffort(() => useVoiceStore.getState().reset());
     }
+    if (joinError) bestEffort(() => useVoiceStore.getState().setJoinError(joinError));
   }
 
   /**
@@ -4963,8 +4976,25 @@ class VoiceService {
     }
     bestEffort(() => this.stopScreenAudioHost());
     bestEffort(() => this.teardownLiveSubscriptions());
+    // The teardown that threw may have stopped before these. A producer left in the map
+    // would make the next call's camera or share button do nothing.
+    for (const t of [this.sendTransport, this.recvTransportAudio, this.recvTransportVideo]) {
+      bestEffort(() => t?.close());
+    }
+    this.sendTransport = null;
+    this.recvTransportAudio = null;
+    this.recvTransportVideo = null;
+    this.producers.clear();
+    this.consumers.clear();
+    this.consumerMeta.clear();
+    this.iceServers = null;
     bestEffort(() => this.socket?.disconnect());
     this.socket = null;
+  }
+
+  /** True while a Leave the user pressed is still running. A server move must not join over it. */
+  isLeaving(): boolean {
+    return this.plainLeavesInFlight > 0;
   }
 
   /**
@@ -4994,25 +5024,23 @@ class VoiceService {
     this.legacyRebuildIntent = null;
     this.clearAuthRenewalRetry();
     this.mediaHandshake = null;
-    this.cleanupMediaAndTransports();
-    this.cleanupTimersAndE2EE();
-
-    // Disconnect socket (fire-and-forget)
     try {
-      this.socket?.disconnect();
-    } catch {
-      /* ignore */
+      this.cleanupMediaAndTransports();
+      this.cleanupTimersAndE2EE();
+    } finally {
+      // Also after a throw above: the socket and the store must not stay in the call.
+      bestEffort(() => this.socket?.disconnect());
+      this.socket = null;
+
+      // Reset device and consume queues
+      this.device = null;
+      this.consumeQueueAudio = Promise.resolve();
+      this.consumeQueueVideo = Promise.resolve();
+
+      // Reset store
+      useVoiceStore.getState().clearAvailableScreenShares();
+      useVoiceStore.getState().reset();
     }
-    this.socket = null;
-
-    // Reset device and consume queues
-    this.device = null;
-    this.consumeQueueAudio = Promise.resolve();
-    this.consumeQueueVideo = Promise.resolve();
-
-    // Reset store
-    useVoiceStore.getState().clearAvailableScreenShares();
-    useVoiceStore.getState().reset();
 
     if (!opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
   }
@@ -5294,7 +5322,12 @@ class VoiceService {
         return;
       }
       if (this.isRoomOwnershipRefusal(err)) {
-        await this.retryResumeAfterOwnershipRefusal(channelId, joinType);
+        // A failed rebuild leave ends the call itself. Only its rejection is left to handle.
+        await this.retryResumeAfterOwnershipRefusal(channelId, joinType).catch(
+          (retryErr: unknown) => {
+            console.warn('Voice resume rebuild failed:', errorMessage(retryErr));
+          }
+        );
         return;
       }
       console.warn('Voice resume after network change failed:', errorMessage(err));
@@ -8387,9 +8420,10 @@ class VoiceService {
     if (!audioProducerId) return;
     await this.consumeProducer(audioProducerId, userId, 'audio');
     if (sessionGeneration !== this.videoReproduceGeneration) return;
-    // A tune-out during that await found no sound to close, so close it now.
+    // A tune-out during that await found no sound to close, so close it now. Not when the
+    // sharer replaced the picture meanwhile and that share is tuned in: the sound is its sound.
     const state = useVoiceStore.getState();
-    if (!(producerId in state.tunedInScreenShares)) {
+    if (!(producerId in state.tunedInScreenShares) && !this.isUserScreenTunedIn(userId, state)) {
       this.closeScreenAudioConsumerForUser(userId, state);
     }
   }
@@ -8637,6 +8671,9 @@ class VoiceService {
   ): void {
     if (source === 'camera') {
       this.applyInitialVisibilityReason(consumerId, producerUserId);
+    } else if (source === 'screen') {
+      // A share tuned in while the main window is hidden and no surface shows it starts paused.
+      this.updateVisibilityReason(consumerId, producerUserId, 'screen');
     } else if (source === 'screen-audio') {
       this.applyInitialScreenMuteReason(consumerId, producerUserId);
     }
@@ -9280,12 +9317,13 @@ class VoiceService {
     this.inputVolumeUnsub = null;
     const graph = this.micGraph;
     this.micGraph = null;
-    useVoiceStore.getState().setDynamicGateStatus(null);
+    // Capture stops before the store hears of it, so a store write that throws leaks nothing.
     if (graph) this.disposeMicGraph(graph);
     if (this.localMicStream) {
       for (const t of this.localMicStream.getTracks()) t.stop();
       this.localMicStream = null;
     }
+    useVoiceStore.getState().setDynamicGateStatus(null);
   }
 
   private cleanupCameraState(): void {
@@ -12643,8 +12681,9 @@ class VoiceService {
     } catch {
       return; // stats unavailable (torn down mid-probe) — nothing to judge
     }
-    // A teardown that began during the read retired the worker. The session is ending, so
-    // there is nothing to judge, and a rebuild here would rejoin a call the user left.
+    // The worker changed during the read: a teardown began, or an init retry replaced it.
+    // The new worker never counted this consumer's frames, so asking it would read as a
+    // bypass. Nothing to judge, and a rebuild here could rejoin a call the user left.
     if (this.e2eeWorker !== sessionWorker) return;
 
     const action = decideBypassProbeAction(packetsReceived, entered, probe.phase, probe.attempt);
@@ -12748,6 +12787,19 @@ class VoiceService {
       );
       return;
     }
+    // A rebuild under a join still in flight would leave that join connected to nothing.
+    // Rebuild when it settles, unless the user is leaving: that would rejoin the call.
+    if (this.joinInFlight) {
+      this.afterUndecidedJoin.push(() => {
+        if (this.plainLeavesInFlight === 0) this.rebuildOnLegacyPipeline();
+      });
+      return;
+    }
+    this.rebuildOnLegacyPipeline();
+  }
+
+  /** Leave and rejoin the active call, so that its new transports use the legacy pipeline. */
+  private rebuildOnLegacyPipeline(): void {
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     console.error(

@@ -1,6 +1,6 @@
 // THE CALL POP-OUT WINDOW CONTRACT (frontend.md § Platform-behavior register).
 //
-// The call pop-out is a `window.open('about:blank')` child of the connection's
+// The call pop-out is a `window.open('')` child of the connection's
 // own document. Nothing about a call is rebuilt in it: the opener keeps every
 // consumer, the E2EE receive transforms and all audio, and only renders
 // `<video>` elements into the child's document. That rests on engine behaviour
@@ -178,7 +178,7 @@ const HELPERS = `(() => {
     const child = window.open(
       '',
       name,
-      'popup,width=611,height=377,left=71,top=83,nodeIntegration=yes,contextIsolation=no,sandbox=no,webviewTag=yes'
+      'popup,width=611,height=377,left=71,top=83,nodeIntegration=yes,contextIsolation=no,sandbox=no,webviewTag=yes,webSecurity=no'
     );
     if (!child) return { opened: false };
     let scriptable = false;
@@ -415,18 +415,22 @@ async function main() {
     { bounds, asked: made.fromFeatures }
   );
   const prefs = child.getLastWebPreferences();
+  const openerWebSecurity = opener.getLastWebPreferences().webSecurity;
   check(
     'a hostile features string does not weaken the child: sandboxed, isolated, no Node, no webview',
     prefs.sandbox === true &&
       prefs.contextIsolation === true &&
       prefs.nodeIntegration === false &&
       prefs.webviewTag === false &&
+      prefs.webSecurity === openerWebSecurity &&
       opened.nodeInChild === 'undefined/undefined',
     {
       sandbox: prefs.sandbox,
       contextIsolation: prefs.contextIsolation,
       nodeIntegration: prefs.nodeIntegration,
       webviewTag: prefs.webviewTag,
+      webSecurity: prefs.webSecurity,
+      openerWebSecurity,
       nodeInChild: opened.nodeInChild,
     }
   );

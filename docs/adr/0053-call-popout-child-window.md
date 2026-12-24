@@ -53,10 +53,11 @@ the connection, the decryption and all audio.**
 - **D3 — Main admits the open in the window-open handler.** Five checks run in one tick: the URL is
   `about:blank`; the name is a valid pop-out id; the opener is the bound, live primary of the
   foreground connection; its main-frame URL is permitted for its service kind; and the caps and rate
-  pass (12 windows per process, 6 per connection, 8 opens per 3 seconds per connection). Inside
-  `createWindow`, a guard then compares the opening frame with the opener's main frame, and the
-  child's session with the service's, before the window is shown or recorded. Main builds the window
-  from its own options and never spreads the ones the page's `features` string fills.
+  pass (12 windows per process, 6 per connection, 8 opens per 3 seconds per connection). Main also
+  refuses while the app is quitting. Inside `createWindow`, a guard then compares the opening frame
+  with the opener's main frame, and the child's session with the service's, before the window is shown
+  or recorded. A window that main fails to prepare is destroyed like one the guard refuses. Main builds
+  the window from its own options and never spreads the ones the page's `features` string fills.
 - **D4 — The child stays unbound.** It is never passed to `bindSender`. The existing gate for an
   unbound `webContents` refuses its navigation, `window.open` and permission requests, and the IPC
   registry refuses every call that arrives from it.
@@ -187,7 +188,8 @@ exploitable flaw.
 1. **macOS full-screen Spaces.** Whether a pinned pop-out also floats over other apps in full screen.
    Default: no, it stays on top in its own Space. Turning it on needs `setVisibleOnAllWorkspaces`,
    which Electron documents as briefly hiding the window and the Dock icon on each call. T0-13 shows
-   how that looks. The rest of the design does not depend on the answer.
+   how that looks. The rest of the design does not depend on the answer. Section 11 of the spec has
+   the decision rule, which waits for hand check T0-13.
 
 ## Consequences
 
@@ -208,6 +210,10 @@ exploitable flaw.
 - Known limits: on Wayland the compositor may ignore always-on-top; on Windows an app in exclusive
   full screen covers the pop-out; bounds do not survive an app restart; a pop-out on a sharper
   display may get a lower video layer.
+- Known limit, recorded and not fixed: a page that loops on `alert()` keeps running after main destroys
+  its pop-out, because its script runs in the opener's renderer. In one measurement the main process
+  grew from 167 MB to 807 MB in 12 s. The same page can fill memory faster with no pop-out, so the
+  pop-out adds no new reach.
 
 ## Verification
 

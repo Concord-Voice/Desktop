@@ -66,6 +66,8 @@ Main decides in the opener's existing `setWindowOpenHandler` (`src/main/connecti
 4. The opener's main-frame URL passes `isPermittedFrameUrlForKind` for its service kind.
 5. The caps and rate pass: 12 windows per process, 6 per connection, 8 opens per 3 seconds per connection (`src/main/pipOpenPolicy.ts`).
 
+Main also refuses every pop-out while the app is quitting, before it spends an open from the rate.
+
 Any other call keeps today's path unchanged: https goes to the OS browser when allowed, and the open is denied. The page sees a refusal as `null` (P10).
 
 Check 4 is needed because `mayExternalize` does not test the document's URL. `registerIpc` does, so without it this path would be weaker than the `app-global-mutate` channel it replaces.
@@ -77,7 +79,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 1. Build the `BrowserWindow` with `show: false`, from main-chosen options plus the guest `webContents` and `webPreferences` that Electron passes in. Do not spread the rest of `options`, because the page's `features` string fills it (P9). Then call `setMaximizable(false)` on the window (see "Window options" below).
 2. Apply content protection with the existing helper, `applyContentProtectionAtCreation`.
 3. Guard: `child.webContents.opener` is non-null and has the same `frameTreeNodeId` as the opener's `mainFrame`, and `child.webContents.session` is the service's session (P2, P3). This refuses a subframe (P11) and a `noopener` call. The guard also requires that the opener's connection is still the foreground one. The handler checked that a moment earlier, and a connection that was disposed or left the front in between would get a window that nothing ends.
-4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. Measured: the window is never visible and the page sees it closed (P18).
+4. If the guard fails: do not show or record the window, return the guest `webContents`, and call `destroy()` on a later tick. Leave any existing window with that id alone. Measured: the window is never visible and the page sees it closed (P18). If `setMaximizable(false)` or content protection throws, main logs the error and ends the window the same way, so no hidden, unrecorded window is left.
 5. Veto `content-bounds-updated`, so the page cannot move or size the window (P8).
 6. Record the window under `<connectionId>:<id>` with the opener's `ConnectionRef`. If that key already holds a closing window, destroy the old one. A `closed` handler removes the entry only if it still points at its own window.
 7. Show the window.
@@ -106,7 +108,7 @@ Check 4 is needed because `mayExternalize` does not test the document's URL. `re
 | Menu | Packaged Windows and Linux: `removeMenu()`, plus a main-side Ctrl+W close through `before-input-event` (precedent: `src/main/billing/billingWindow.ts:286`). macOS keeps the default menu. Its Reload and Close items reach the opener as `pagehide` (P14, P15). |
 | A close the page holds | Ctrl+W, the macOS Close item and the OS ask the page first, and the page can hold that with `beforeunload` or be too busy to answer (P16). The window has no frame, so this is the user's only way to close a pop-out that the page will not close. On the window's `close` event (P22) main waits 1000 ms and then calls `destroy()` if the window is still there. |
 | Zoom | The app's UI scale does not reach the pop-out (P6). On macOS a menu zoom affects pop-outs only. Accepted. |
-| Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Known limit: the old window is closed before the new one is requested, so if main refuses the new open at the open-rate limit (`src/main/pipOpenPolicy.ts`), the user has no pop-out and sees the refusal text. Do not add a "show" channel. |
+| Focus an open window | "Show Pop-Out" closes the open window and opens it again at the remembered bounds, in the same click. A page script cannot raise its own window: `child.focus()` from the opener does not move OS focus on Linux X11, Windows or macOS, although `BrowserWindow.focus()` from main does (P24, measured 2026-12-23). Close then open of the same name in one task gives a new live window (P21). Known limit: the old window is closed before the new one is requested, so if main refuses the new open at the open-rate limit (`src/main/pipOpenPolicy.ts`), the user has no pop-out and sees the refusal text. Known limit: when main refuses inside `createWindow` (section 3.2, step 4), the page already holds a window, which reports closed a moment later, so no refusal text shows. For the app's own click this needs the connection to leave the front or be disposed between the handler and window creation, or a preparation step to throw. The next Pop Out click asks again. Do not add a "show" channel. |
 
 ### 3.4 Bridge and IPC contract
 
@@ -147,7 +149,7 @@ A surface **shows** a source when its element intersects the viewport and its ow
 With every surface in the main window, this gives the same result as today.
 
 - `setRemoteVideoRenderState` passes `visible && focusedWindow` to the camera pause check.
-- The screen rule runs on `visibilitychange`, on a screen render-state report, and on a screen tile removal. Today it runs only on `visibilitychange`.
+- The screen rule runs on `visibilitychange`, on a screen render-state report, on a screen tile removal, and when a screen consumer is created. Today it runs only on `visibilitychange`.
 - `useRenderStateReporter` reads `visibilityState`, `visibilitychange`, `IntersectionObserver` and `ResizeObserver` from `el.ownerDocument` and its `defaultView`. It falls back to the globals when one is missing.
 - The other pause reasons (`ignis`, `stream-mute`) do not change. The `manual` reason is deleted.
 - Layer demand still uses the main window's pixel ratio. A pop-out on a sharper display may get a lower layer. This affects quality only.
@@ -224,7 +226,7 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 | | | A subframe or `noopener` caller opens one | Opener frame compared with the main frame |
 | | | A look-alike document at another URL opens one | Permitted-URL check for the service kind |
 | | | Window flood | Caps and rate limit, per connection and per process |
-| | | Hostile `features` string | Main ignores it |
+| | | Hostile `features` string | Main ignores it. It cannot set `webSecurity` either: the probe compares the child's value with the opener's (P17) |
 | | | A full-screen overlay used for phishing | Main sets size and position; the page cannot change them; not fullscreenable |
 | Child document (new) | none; unbound | It navigates to a real site | Navigation gate refuses (P7) |
 | | | It opens windows, or asks for the camera | Denied for an unbound sender |
@@ -243,6 +245,7 @@ The page is untrusted: it may be remote code or a self-hosted server's connectio
 4. Content protection is best effort. The probe shows that the flag is on for a pop-out on macOS and Windows. Whether a screenshot then hides the pop-out is NOT MEASURED (T0-10).
 5. A crash of the call's renderer also ends its pop-outs. They share a process.
 6. `pip:setAlwaysOnTop` is `connection-bound`, so a connection in the background can set `flag` to `true` on its own existing pop-out and so raise it above other windows again. It cannot open a new pop-out, touch another connection's window, or change the size or position, and the user can always close the window. The stricter alternative is to accept `flag: true` only from the connection in front. It was not taken, because the pin button in a pop-out could then not pin again while another connection is in front. This is a recorded decision for the maintainer to confirm.
+7. A page that loops on `alert()` keeps running after main destroys its pop-out, because its script runs in the opener's renderer. In one measurement the main process grew from 167 MB to 807 MB in 12 s. The same page can fill memory faster with no pop-out, so the pop-out adds no new reach. Recorded, not fixed.
 
 ### 4.4 What reviewers must check
 
@@ -314,7 +317,7 @@ The real app origins are NOT MEASURED by the probe. The e2e test runs on the dev
 | P14 | A child reload fires `pagehide` in the opener |
 | P15 | Closing the child fires `pagehide` in the opener |
 | P16 | `beforeunload` can hold `close()` but not `destroy()` |
-| P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. A `features` string that asks for Node access, no isolation, no sandbox and a `<webview>` tag changes nothing. |
+| P17 | A window built from main's own options plus only the guest `webContents` and `webPreferences` works. Main's bounds apply, not the page's. A `features` string that asks for Node access, no isolation, no sandbox, a `<webview>` tag and no web security changes nothing. The row requires the child's `webSecurity` to equal the opener's; that part, with `webSecurity=no` in the hostile string, was added after the results above. A local run on Linux x64 under Xvfb (Electron 45.7.0, Chromium 156.0.8078.129, 2026-12-24) passed, with the child's `webSecurity` equal to the opener's (`true`). The Windows and macOS results for it wait for the next CI run. |
 | P18 | A guest that main refuses inside `createWindow` is never visible and is destroyed. The page gets a window object that reports closed. |
 | P19 | Retired. The product no longer reads `input-event`. |
 | P20 | The opener's audio keeps playing when a child opens, when children close, and while the opener is out of sight. The child's video keeps playing while the shell window is hidden, while the opener's view is hidden with `setVisible(false)`, and while the shell window is minimized (the minimize row does not run under xvfb). |

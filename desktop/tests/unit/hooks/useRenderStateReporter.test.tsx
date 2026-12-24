@@ -461,6 +461,49 @@ describe('useRenderStateReporter option changes', () => {
     expect(ioBuilt).toBe(1);
   });
 
+  it('reports no role change before the observer answers, then reports the observed value', async () => {
+    const observe = vi.fn();
+    const answers: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+    Object.assign(window, {
+      IntersectionObserver: class {
+        observe = observe;
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+        constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+          answers.push(cb);
+        }
+      },
+    });
+    const elementRef = { current: document.createElement('div') as HTMLElement | null };
+    const { rerender } = renderHook((props) => useRenderStateReporter({ ...props, elementRef }), {
+      initialProps,
+    });
+    // Observing starts once the service import settled, so only the answer is missing.
+    await waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+
+    rerender({ ...initialProps, role: 'thumbnail' });
+    expect(setRemoteVideoRenderState).not.toHaveBeenCalled();
+
+    // The first answer still reports, with the role taken meanwhile.
+    answers[0]([{ isIntersecting: true }]);
+    expect(setRemoteVideoRenderState).toHaveBeenCalledExactlyOnceWith(
+      'u',
+      't',
+      expect.objectContaining({ visible: true, role: 'thumbnail' }),
+      'camera'
+    );
+
+    // Control: an answered observer lets a role change report, with the observed value.
+    setRemoteVideoRenderState.mockClear();
+    rerender({ ...initialProps, role: 'focus' });
+    expect(setRemoteVideoRenderState).toHaveBeenCalledExactlyOnceWith(
+      'u',
+      't',
+      expect.objectContaining({ visible: true, role: 'focus' }),
+      'camera'
+    );
+  });
+
   it.each<[string, Partial<typeof initialProps>]>([
     ['userId', { userId: 'u2' }],
     ['tileId', { tileId: 't2' }],

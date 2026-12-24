@@ -764,7 +764,13 @@ function handleVoiceStateUpdate(
  * during the move could not cancel it.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
-  const { to_channel_id: toChannelId } = msg.data;
+  const { from_channel_id: fromChannelId, to_channel_id: toChannelId } = msg.data;
+
+  // A stale move: the user is no longer in that channel, or pressed Leave and is on the way
+  // out. Joining the target would put them back in a call they left.
+  if (useVoiceStore.getState().activeChannelId !== fromChannelId || voiceService.isLeaving()) {
+    return;
+  }
 
   // Errors are logged, not thrown: a failed move must not crash the WS dispatch loop.
   voiceService.joinChannel(toChannelId).catch((err: unknown) => {

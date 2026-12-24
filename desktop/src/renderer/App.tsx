@@ -293,7 +293,9 @@ function AuthenticatedLayout() {
     ) {
       void import('./services/voice/voiceService')
         .then(({ voiceService }) => voiceService.leaveChannel())
-        .catch(() => {});
+        .catch((err: unknown) => {
+          console.error('[App] Failed to leave an age-restricted channel:', errorMessage(err));
+        });
     }
   }, [voiceConnectionState, voiceIsDMCall, activeVoiceChannelIsNsfw, canAccessNsfw]);
 

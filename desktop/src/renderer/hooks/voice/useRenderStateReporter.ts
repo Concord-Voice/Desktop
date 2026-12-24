@@ -83,6 +83,7 @@ export function useRenderStateReporter({
     let disposed = false;
     let svc: RenderStateReporterService | null = null;
     let lastIntersecting = false;
+    let answered = false;
 
     const report = () => {
       if (disposed || !svc) return;
@@ -106,10 +107,15 @@ export function useRenderStateReporter({
         source
       );
     };
-    reportRef.current = report;
+    // Until the observer answers, `lastIntersecting` is only a default. A role change must not
+    // report it: `visible: false` can pause a camera for a frame.
+    reportRef.current = () => {
+      if (answered) report();
+    };
 
     const observer = new IntersectionObserverCtor(
       ([entry]) => {
+        answered = true;
         lastIntersecting = entry.isIntersecting;
         report();
       },

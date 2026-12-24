@@ -11,7 +11,7 @@ paths:
 
 ## State Management
 
-- 45 Zustand stores (v5.0.16) — always use selective subscriptions: `useStore((s) => s.field)`
+- 48 Zustand stores (v5.0.16) — always use selective subscriptions: `useStore((s) => s.field)`
 - Actions live on the store — never define state-changing logic in components
 - Use `persist` middleware only for data surviving app restart
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
@@ -568,8 +568,13 @@ repository, not an observation about this bump.
   path; `localStorage['concord.forceLegacyE2EE'] = '1'` is the manual/support override. Probes arm
   only on the script-transform path — the legacy pipeline is main-thread and would always read as
   bypassed. The probe reads the E2EE worker before its stats read, and gives no verdict when the
-  worker changed during the read, because a teardown began. Without this, a probe could start a
-  rebuild during the user's leave and rejoin the call.
+  worker changed during the read, because a teardown began or an init retry replaced it
+  (`commitE2EEInit`). Without this, a probe could start a rebuild during the user's leave and rejoin
+  the call. Do not reschedule the probe onto the new worker: it never counted this consumer's frames
+  and answers 0, which reads as a bypass. Each consumer that the new session creates arms its own
+  probe. A legacy rebuild asked for while a join is in flight waits in `afterUndecidedJoin` until that join
+  settles, because a rebuild under it would leave the join connected to nothing. It does not start if
+  a plain leave is in its cleanup at that moment.
 - Every mic, camera, screen, screen-audio, and re-produce call attaches its encrypt transform in
   mediasoup-client's synchronous `onRtpSender` callback. That callback runs immediately after the
   `RTCRtpSender` is created and before offer creation or server-side `produce` signaling. An
@@ -1201,6 +1206,10 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). A `voice_move`
   is one `joinChannel` call and must not leave first, because `joinChannel` refuses a move while
   another join is in flight, and because a plain leave during the move must be able to cancel it.
+  That refusal is the first statement of `joinChannel` and changes nothing, so it cannot cancel the
+  join in flight. `handleVoiceMove` (`useWebSocketMessages.ts`) ignores a stale move: it joins only
+  when `activeChannelId` is the move's `from_channel_id` and `voiceService.isLeaving()` is false.
+  Without both checks, a move that arrives after the user pressed Leave puts them in the target channel.
   CONTROL/blocked rows are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,
@@ -1520,7 +1529,8 @@ ICE candidate when its network blocks outbound UDP, and the join times out.
   `cleanupMediaAndTransports()` (`:3251`) and `cleanup()` (`:8238`, comment: "Duplicated
   deliberately: `cleanup()` does not call `cleanupMediaAndTransports()`"). A future refactor that
   makes one call the other must keep both null-sites or verify the delegation actually reaches
-  both call graphs.
+  both call graphs. The forced stop after a teardown that threw (`forceStopLocalMedia()`) is a third
+  null-site.
 - **NC-1 — nothing derived from `ice_servers` may reach `console.*`.** No entry object, no
   `urls`/`username`/`credential` string, no object transitively containing one. `logBufferService.ts`
   captures all five console methods into the bug-report ring buffer, which reaches a PUBLIC repo.
@@ -1665,7 +1675,14 @@ duplicate window.
   unmount the portal and call `close()`. Ignore it from a window that is no longer the current one
   for its id.
 - **Check `child.closed` before each use of a stored window.** Electron does not promise `pagehide`
-  after `destroy()`.
+  after `destroy()`. `PopoutHost` filters closed windows only when it renders, so a window that main
+  destroyed with no `pagehide` leaves its portal until the next render. Its entry and style mirror
+  stay until the next Pop Out click for that window or the end of the call. It shows and plays nothing.
+  Until that render, the tiles of that window also keep their last render-state report, so a camera or
+  screen it showed can stay unpaused while the main window is hidden. This costs bandwidth and decode
+  only. The probe's information row "pagehide events the opener heard for a destroyed child" reads 1 on
+  Windows x64, macOS arm64 and Linux x64 (Electron 45.7.0), so the event arrives on all three and the
+  case is not known to happen.
 - **Mirror every attribute of `<html>`** (theme, font, contrast, motion and the inline `style`)
   **and every stylesheet in `<head>`**, and keep both live with `MutationObserver`. Without the
   mirror a theme or font change leaves the open pop-out on the old one.
@@ -1680,7 +1697,8 @@ duplicate window.
   the main window stays on "Loading {name}'s screen". A tune-in that ends with no consumer (the
   server refused it, or it failed closed during setup) records no tune-in. `tuneInToScreenShare`
   offers the share again if it is still live. Paired shared sound that arrives after a tune-out is
-  closed.
+  closed, unless another screen share of that user is tuned in (`consumePairedScreenAudio`): a sharer
+  who replaces the picture meanwhile (a codec or layer swap) keeps the sound on the replacement.
 - **No menu, tooltip component, toast or second portal inside a pop-out.** They mount on the main
   document. Use `title`.
 - **No new store.** Window state lives in the `popoutWindows` service, read through
@@ -1703,14 +1721,18 @@ nothing of its own. The fallback is in `leaveChannel()` (helpers `cleanupForLeav
 `settleLeave`, `endCallAfterFailedLeave` and `forceStopLocalMedia`). When a plain leave (not
 `internalRebuild`, not `switchingCall`) or an `internalRebuild` leave fails, it stops the sound loops
 and ends the call locally with `emergencyCleanup()`, so the camera, microphone and screen capture
-stop. Only a failed `switchingCall` leave is left to its caller, which is the join it runs in. If
-`emergencyCleanup()` throws, the fallback logs that error once. It then runs a forced stop
-(`forceStopLocalMedia`) and resets the store. The forced stop first invalidates captures that are
-still in flight, so a late `getUserMedia` result is not adopted. It then stops the tracks of the local
+stop. Only a failed `switchingCall` leave is left to its caller, which is the join it runs in.
+`emergencyCleanup()` disconnects the socket and resets the store in a `finally`, so both happen also
+when an earlier teardown step throws. The error then still propagates, and the capture lease release
+after that block does not run. If `emergencyCleanup()` throws, the fallback logs that error once. It
+then runs a forced stop (`forceStopLocalMedia`) and resets the store. The forced stop first
+invalidates captures that are still in flight, so a late `getUserMedia` result is not adopted. It then stops the tracks of the local
 microphone, camera and screen streams, stops the screen-audio capture host, removes the live settings
-subscriptions and disconnects the socket. The subscriptions must go, because one of them could capture
-the microphone again. The same
-forced stop runs when the teardown of a failed join throws (`tearDownPendingJoin`). On both paths the
+subscriptions, closes the send transport and both receive transports, clears the producer and consumer
+maps and the ICE servers, and disconnects the socket. The subscriptions must go, because one of them
+could capture the microphone again. The maps must go, because a producer left in them makes the next
+call's camera or screen button do nothing. `cleanupMicState` stops the microphone before it writes to
+the store, so a store write that throws leaks no capture. The same forced stop runs when the teardown of a failed join throws (`tearDownPendingJoin`). On both paths the
 capture lease stays held, because the rest of the teardown was skipped. No step of the fallback can
 throw, so the first error is always rethrown, and the button's handler logs it. The fallback also
 covers the tray's Leave, the leave after channel access is revoked and the leave after an age
@@ -1721,12 +1743,16 @@ those leaves). `retryResumeAfterOwnershipRefusal` returns at once then. Without 
 failure during the leave rejoined the call that the user had left. `emergencyCleanup()` also clears the
 rebuild intent (`legacyRebuildIntent`), so a rebuild that is waiting does not rejoin a call that ended.
 
-The fallback is skipped in one case only: a join took the call over since the leave began
-(`joinTakeovers` changed). That join got the capture lease and settles the call itself. Do not skip it
-for a ring with no call in the store. Such a ring does not prove that another leave ended the call: it
-is also possible while a join connects, and after a rebuild leave that kept the lease, so a skip could
+The fallback is skipped in two cases only. In the first, a join took the call over since the leave
+began (`joinTakeovers` changed). That join got the capture lease and settles the call itself. In the
+second, the leave is an `internalRebuild` leave and an emergency cleanup ran since it began
+(`emergencyCleanupGeneration` changed). That cleanup already ended the call and decided the lease: the
+sustained-outage teardown keeps it for its rejoin. A plain leave still runs the fallback then, and
+releases the lease. Do not skip the fallback for a ring with no call in the store. Such a ring does not
+prove that another leave ended the call: it is also possible while a join connects, and after a rebuild leave that kept the lease, so a skip could
 leave the lease held or the store on `connecting`. A failed leave therefore drops a ring that arrived
-during it, as a successful plain leave does. In all other cases the fallback still runs after another
+during it, as a successful plain leave does. The fallback stops every sound loop, so a late one also
+stops the ringtone of that ring. In all other cases the fallback still runs after another
 leave has ended the call. This is safe, because `emergencyCleanup()` is idempotent. It is also
 necessary: it stops capture and releases the lease when the other path did not.
 
@@ -1734,8 +1760,17 @@ A newer join that still waits for the capture lease decides first. The fallback 
 settles, and runs only if the join did not take the call over. Do not run it at once:
 `emergencyCleanup()` would cancel that join. A leave that itself cancelled the join in flight does not
 wait. A plain leave that succeeds releases the capture lease through the same rule: not when a join
-took the call over, and only after an undecided join settles. What leaves owe is kept as a list, so two
-leaves over one undecided join are both settled.
+took the call over, and only after an undecided join settles. What leaves owe is kept as a list
+(`afterUndecidedJoin`), so two leaves over one undecided join are both settled. The list also holds a
+legacy-pipeline rebuild that was asked for during a join (§ E2EE).
+
+`endCallAfterFailedLeave` keeps a `joinError` that is in the store when it runs (for example the capture
+lease text). It reads the message before `emergencyCleanup()`, whose reset clears it, and sets it again
+at its end, also after the forced stop. So the message survives in both orders: when the fallback waited
+for the join, and when the join was refused first and the leave's cleanup failed afterwards. A plain
+leave that succeeds still clears it through `reset()`. `captureDeclinedSeq` is not kept across the
+fallback's reset, so a declined lease and a failed leave cleanup in the same window can make a declined
+soft-disconnect rejoin look successful and clear its prompt. No trigger is known.
 
 A leave of any kind that a join overtook returns after its cleanup. It leaves the store, the sounds and
 the voice-member list to that join. Do not reset the store there: the reset hid a later failure of that
@@ -1746,7 +1781,9 @@ Only a `switchingCall` leave (a direct switch or a `voice_move`) marks its socke
 `emergencyCleanup()`, because that would cancel the join. The leave already ends that session, and the
 server can close the socket during the leave when it revokes a temporary channel grant. A plain leave, a
 rebuild leave and the new call's own socket are unchanged. The server still authorizes the join that
-follows.
+follows. After such a close the send transport stays open, and the leave can wait behind a `produce()`
+whose ack cannot come, until the 10 s `emitAsync` timeout. The microphone stops at once. A camera or
+screen capture can stay live for up to about 10 s, but nothing is sent, because the socket is closed.
 
 **Visibility.** A surface SHOWS a source when its element intersects the viewport and its OWN
 document is visible. Pause for `visibility` only as follows, or video freezes in a pop-out while the
@@ -1765,9 +1802,13 @@ main window is hidden:
   in a ref and calls `setRemoteVideoRenderState` again; it does not call `removeRemoteVideoTile`. Do
   not add `role` to the registering effect's dependencies. A share that starts changes a camera
   card's role from `grid` to `thumbnail`. With the main window hidden that card can be the camera's
-  only surface, so deregistering it for a moment pauses and resumes the camera.
-- The screen rule runs on `visibilitychange`, on a screen render-state report and on a screen tile
-  removal. The `ignis` and `stream-mute` pause reasons are separate and do not change.
+  only surface, so deregistering it for a moment pauses and resumes the camera. The re-report waits
+  until the `IntersectionObserver` has answered once, because a default `visible: false` can pause the
+  camera too.
+- The screen rule runs on `visibilitychange`, on a screen render-state report, on a screen tile
+  removal and when a screen consumer is created. So a share tuned in while the main document is hidden
+  and no surface shows it starts paused. The `ignis` and `stream-mute` pause reasons are separate and
+  do not change.
 - **Mount the video first, or it deadlocks.** The card mounts its laid-out `<video>` and its
   reporter as soon as the stream exists, with the avatar on top until the first frame. If it waits
   for a frame, a camera that starts while the main window is hidden is never reported as shown, so

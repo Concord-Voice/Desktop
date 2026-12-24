@@ -786,6 +786,34 @@ describe('App', () => {
     }
   });
 
+  it('logs a redacted line when leaving an age-restricted channel fails', async () => {
+    const { voiceService } = await import('@/renderer/services/voice/voiceService');
+    const leave = vi
+      .spyOn(voiceService, 'leaveChannel')
+      .mockRejectedValue(new Error('leave\nfailed\u202e'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      authenticateUser();
+      useChannelStore.setState({ channels: [{ id: 'voice-1', is_nsfw: true } as never] });
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+
+      render(<App />);
+
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          '[App] Failed to leave an age-restricted channel:',
+          'leave failed '
+        )
+      );
+      expect(leave).toHaveBeenCalled();
+    } finally {
+      leave.mockRestore();
+      log.mockRestore();
+      // The next reset would revoke access per channel through the mocked E2EE service.
+      useChannelStore.setState({ channels: [] });
+    }
+  });
+
   it.each(['connected', 'reconnecting'] as const)(
     'mounts the call pop-out host while the call is %s',
     (connectionState) => {

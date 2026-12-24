@@ -3874,6 +3874,7 @@ initCallPopouts({
   protectAtCreation: (window) =>
     applyContentProtectionAtCreation(window, readContentProtectionPref(), 'call pop-out'),
   readDeveloperModePref,
+  isQuitting: () => isQuitting,
 });
 
 registerIpc(

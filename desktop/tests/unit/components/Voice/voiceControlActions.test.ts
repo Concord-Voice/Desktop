@@ -169,6 +169,42 @@ describe('voiceControlActions', () => {
       expect(mockOpenPermissionSettings).toHaveBeenCalledExactlyOnceWith(type);
     });
 
+    it('writes null, then the message, for each of two refusals in a row', async () => {
+      mockCheckPermission.mockResolvedValue('denied');
+      useVoiceStore.setState({ videoSlotError: 'Stale' });
+      const writes: Array<string | null> = [];
+      const unsubscribe = useVoiceStore.subscribe((state, previous) => {
+        if (state.videoSlotError !== previous.videoSlotError) writes.push(state.videoSlotError);
+      });
+
+      await checkPermissionOrWarn('camera', 'No access');
+      await checkPermissionOrWarn('camera', 'No access');
+      unsubscribe();
+
+      expect(writes).toEqual([null, 'No access', null, 'No access']);
+    });
+
+    it('clears a stale message before it waits for the permission answer', async () => {
+      useVoiceStore.setState({ videoSlotError: 'Stale' });
+      let answer: (status: string) => void = () => {};
+      mockCheckPermission.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+      const pending = checkPermissionOrWarn('camera', 'No access');
+
+      expect(slotError()).toBeNull();
+      answer('denied');
+      await pending;
+      expect(slotError()).toBe('No access');
+    });
+
+    it('leaves no error behind when granted after a stale one', async () => {
+      useVoiceStore.setState({ videoSlotError: 'Stale' });
+
+      await expect(checkPermissionOrWarn('camera', 'No access')).resolves.toBe(false);
+
+      expect(slotError()).toBeNull();
+    });
+
     it('lets the action proceed when granted', async () => {
       await expect(checkPermissionOrWarn('camera', 'No access')).resolves.toBe(false);
 

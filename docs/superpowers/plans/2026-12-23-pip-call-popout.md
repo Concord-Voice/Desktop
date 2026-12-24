@@ -60,5 +60,5 @@ The paths below are relative to `desktop/` unless they start with `docs/` or `.g
 | Audio does not change when a pop-out opens or closes | Unit test that no consumer, producer or audio element changes; hands-on check |
 | The pop-out stays on top | Hands-on check on macOS; `alwaysOnTop` row of the probe |
 | Video continues when the main window is hidden or minimized | Visibility-rule unit tests; probe row; hands-on check |
-| The old mechanism is gone | No match for the old names in `src/`, `tests/` and the lint configuration |
+| The old mechanism is gone | No match for the old names in `src/` (except history notes in `ipcContract.ts`) and the lint configuration. In `tests/`, the suites for the new pop-out name the old surface to check that it is gone. Older files still use the old words in test names, comments and sample URLs for behavior that is still valid, such as refusing another `webContents` or a hash route: `audiocapIpc.test.ts`, `ipc/trayStatusIpc.test.ts`, `spaSelfHealMainFrame.test.ts`, `frameValidation.test.ts`, `ipc/lifecycleSenderAdmission.test.ts`, `spaLoader.test.ts` and `pipOpenPolicy.test.ts` (all under `tests/unit/main/`) |
 | Quality gate | New blocker and critical issues: 0. New high-confidence hotspots: 0. New-code coverage: 80% or more |

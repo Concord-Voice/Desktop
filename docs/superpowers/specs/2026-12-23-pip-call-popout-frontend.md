@@ -193,6 +193,8 @@ All are native `<button type="button">` with a 1 px transparent border, an `aria
 
 Layout: Mute, Deafen, Camera and Stop are centred with 4 px gaps, then a 12 px gap, then Leave. Five 28 px buttons need about 170 px, so they fit at 240.
 
+When a mute, deafen or camera toggle fails, the handler logs a fixed text with no reason ("Toggling mute failed"). This is intended: bug reports carry the log, and an error can hold details.
+
 `setPendingNavigation` takes `{type: 'channel', targetId: activeChannelId, serverId: activeServerId}` for a server call, or `{type: 'dm', targetId: dmConversationId}` for a direct call. `App.tsx:241-262` consumes it. That selecting the channel shows the voice view is inferred.
 
 ### Main-window entry points
@@ -220,7 +222,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 
 | Priority | Condition | Text | Source |
 |---|---|---|---|
-| 1 | `videoSlotError` set | the string as is | existing. The pop-out clears it itself after 5 s, on the pop-out window's own timer. The timer runs whenever an error is set, also while the call reconnects. The line then goes back to "Reconnecting…" if the call is still reconnecting. The main window's voice bar clears it too when it is mounted. A reconnect also clears it, as soon as the server authorizes the rejoin (`resumeAfterReconnect` calls `resetScreenShareConsumption`), so the text can show for less than 5 s. |
+| 1 | `videoSlotError` set | the string as is | existing. The pop-out clears it itself after 5 s, on the pop-out window's own timer. The timer runs whenever an error is set, also while the call reconnects. The line then goes back to "Reconnecting…" if the call is still reconnecting. The main window's voice bar clears it too when it is mounted. A reconnect also clears it, as soon as the server authorizes the rejoin (`resumeAfterReconnect` calls `resetScreenShareConsumption`), so the text can show for less than 5 s. The camera and screen permission check (`checkPermissionOrWarn`) clears the error before it asks, so the same error set again is announced again and gets a new 5 s. Known limit: when the pop-out closes before the 5 s end and no voice bar is mounted, the error stays in the store, because the unmount only cancels the timer, so the text can show when the next surface mounts. Turning on the camera or starting a share clears it (`checkPermissionOrWarn`). |
 | 2 | `connectionState === 'reconnecting'` | "Reconnecting…" | new |
 | 3 | `mediaPolicyPaused.mic` set | "Microphone paused — leave and rejoin to use it" | existing, `VoiceControls.tsx:67` |
 | 4a | `mediaPolicyPaused.camera` set | "Your camera was paused. Turn it off and on to try again." | new |
@@ -262,6 +264,8 @@ One line above the controls. The highest matching row wins. When no row matches,
 | Main entry button | n/a | hidden when unsupported | the refusal string | hidden while disconnected | existing rules |
 | `PopoutHost` | n/a | renders nothing | its ErrorBoundary closes the windows; the call and audio continue | n/a | n/a |
 
+Both pop-out video elements ignore a rejected `play()` without a log, as `VoiceStage.tsx` and `ParticipantTile.tsx` do: a normal stream swap can reject it, and the user sees the avatar or "Loading…" as above.
+
 ---
 
 ## 6. Keyboard and screen reader
@@ -269,7 +273,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 **Focus**
 - On open, focus the child window and then the root (`tabIndex={-1}`), not a button. A repeated Enter must not toggle the mic.
 - Tab order: Pin, Return, Close, Mute, Deafen, Camera, Stop Sharing, Leave. Stream pop-out: Pin, Close.
-- If Stop Sharing disappears while focused, focus the controls container (a `<fieldset>`, which has the group role, with `aria-label="Call controls"` and `tabIndex={-1}`).
+- If Stop Sharing disappears while focused, focus the controls container (a `<fieldset>`, which has the group role, with `aria-label="Call controls"` and `tabIndex={-1}`). Do this only when `isScreenSharing` changes from true to false, never on mount, where the frame focuses the root.
 - Escape does nothing.
 - Add no Ctrl/Cmd+W handler. The default menu's Close accelerator ends the window, and the `pagehide` listener cleans up (Mode 3 input, row l).
 
@@ -364,7 +368,7 @@ Use two or three clients unless a check says otherwise.
 19. Resize the call window to 240x180 with four people and a share. All controls are visible and usable, and nothing overlaps.
 20. With ten people, the "+N" cell appears. When a hidden person speaks, they become visible for at least 3 seconds.
 21. Use only the keyboard: reach every control in the order in section 6, with a visible focus ring. Escape does nothing.
-22. With NVDA and with VoiceOver, open the pop-out, trigger a reconnect and a camera error. Each is spoken. Note whether anything is spoken twice.
+22. With NVDA and with VoiceOver, open the pop-out, trigger a reconnect and a camera error. Each is spoken. Note whether anything is spoken twice. Then open a screen pop-out, and note whether the placeholder text and the video label are both spoken.
 23. Open pop-outs until one is refused. The error appears in the main window and nothing else breaks.
 24. Turn on reduced motion. No transitions play in the pop-out.
 25. Run the new app on an old desktop shell. No pop-out entry points appear.

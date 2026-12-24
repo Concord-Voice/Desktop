@@ -1,5 +1,5 @@
 // The call pop-out only displays the call: no audio, no frame loop of the opener, no
-// cross-window instanceof, and "pop-out" wording (.claude/rules/domains/frontend.md
+// cross-window instanceof, no document, timer or observer of the opener, and "pop-out" wording (.claude/rules/domains/frontend.md
 // § "Call pop-out"). A jsdom render cannot see most of this, so the sources are checked.
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -31,6 +31,20 @@ const DOM_CLASS =
 /** The one test that is right: it reads an element of the opener's own `<head>`. */
 const OPENER_INSTANCEOF: Readonly<Record<string, string>> = {
   'services/voice/popoutWindows.ts': 'source instanceof HTMLLinkElement',
+};
+
+const OPENER_TIMERS = /^(?:setTimeout|setInterval|clearTimeout|clearInterval)$/;
+const OPENER_OBSERVERS = /^(?:Intersection|Resize|Mutation)Observer$/;
+
+/** It mirrors the opener's theme and stylesheets into the child, so it reads them on purpose. */
+const OPENER_GLOBALS: Readonly<Record<string, readonly string[]>> = {
+  'services/voice/popoutWindows.ts': [
+    'document.documentElement',
+    'document.documentElement',
+    'document.head',
+    'document.head',
+    'new MutationObserver(sync)',
+  ],
 };
 
 const parse = (source: string): ts.SourceFile =>
@@ -69,6 +83,43 @@ function domInstanceofs(source: string): ts.BinaryExpression[] {
       found.push(node);
     }
   });
+  return found;
+}
+
+/** Not `view.x`; `window.x` and `globalThis.x` are still the opener's. Nor a key or a name. */
+function isBareGlobal(node: ts.Identifier): boolean {
+  const { parent } = node;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return /^(?:window|globalThis)$/.test(parent.expression.getText());
+  }
+  if (ts.isShorthandPropertyAssignment(parent)) return true;
+  if (ts.isBindingElement(parent) && parent.propertyName === node) return false;
+  if (ts.isTypeQueryNode(parent)) return false;
+  return (parent as { name?: ts.Node }).name !== node;
+}
+
+/** The opener's document, timers and observers. Comments and strings are not seen. */
+function openerGlobals(source: string, allowed: readonly string[] = []): string[] {
+  const found: string[] = [];
+  walk(parse(source), (node) => {
+    if (ts.isIdentifier(node) && isBareGlobal(node)) {
+      const { parent } = node;
+      if (node.text === 'document') {
+        const member = ts.isPropertyAccessExpression(parent) && parent.expression === node;
+        found.push(member ? parent.getText() : node.text);
+      } else if (OPENER_TIMERS.test(node.text)) {
+        found.push(node.text);
+      }
+    }
+    if (ts.isNewExpression(node)) {
+      const name = node.expression.getText().replace(/^(?:window|globalThis)\./, '');
+      if (OPENER_OBSERVERS.test(name)) found.push(node.getText());
+    }
+  });
+  for (const expression of allowed) {
+    const index = found.indexOf(expression);
+    if (index >= 0) found.splice(index, 1);
+  }
   return found;
 }
 
@@ -151,6 +202,17 @@ describe('call pop-out sources are display only', () => {
     }
   );
 
+  it.each(FILES)('%s takes no document, timer or observer from the opener', (file) => {
+    expect(openerGlobals(read(file), OPENER_GLOBALS[file])).toEqual([]);
+  });
+
+  it.each(Object.entries(OPENER_GLOBALS))(
+    '%s still holds every opener global it is excused for',
+    (file, expressions) => {
+      expect(openerGlobals(read(file)).sort()).toEqual([...expressions].sort());
+    }
+  );
+
   it.each(FILES)('%s mutes every video element', (file) => {
     expect(unmutedVideos(read(file))).toEqual([]);
   });
@@ -201,6 +263,41 @@ describe('the checkers report a bad sample', () => {
       'instanceof HTMLLinkElement',
       'instanceof Element',
     ]);
+  });
+
+  it.each([
+    ['document.body', 'document.body.focus();'],
+    ['document', 'const doc = document;'],
+    ['document', 'const value = { document };'],
+    ['document', 'const el = window.document;'],
+    ['setTimeout', 'setTimeout(close, 10);'],
+    ['setInterval', 'const id = setInterval(tick, 10);'],
+    ['clearTimeout', 'return () => clearTimeout(id);'],
+    ['clearInterval', 'globalThis.clearInterval(id);'],
+    ['new IntersectionObserver(cb)', 'new IntersectionObserver(cb);'],
+    ['new ResizeObserver(measure)', 'const o = new ResizeObserver(measure);'],
+    ['new window.MutationObserver(sync)', 'const o = new window.MutationObserver(sync);'],
+  ])('reports the opener global %s', (name, sample) => {
+    expect(openerGlobals(sample)).toEqual([name]);
+  });
+
+  it('accepts the globals of another window, comments and strings', () => {
+    const sample = [
+      '// document and setTimeout(close)',
+      "const text = 'document setTimeout new ResizeObserver()';",
+      'const doc = el.ownerDocument; x.document.body.focus();',
+      'const id = view.setTimeout(close, 10); win.clearTimeout(id);',
+      'const o = new view.ResizeObserver(measure);',
+      'const value = { document: doc };',
+    ].join('\n');
+
+    expect(openerGlobals(sample)).toEqual([]);
+  });
+
+  it('excuses each allowed opener global once', () => {
+    const sample = 'const a = document.head; const b = document.head;';
+
+    expect(openerGlobals(sample, ['document.head'])).toEqual(['document.head']);
   });
 
   it('does not take a component named audio for an <audio> element', () => {

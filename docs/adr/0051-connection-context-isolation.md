@@ -521,7 +521,8 @@ foreground. Fix, in `pipOpenPolicy.ts` and `main.ts`:
   `closed`; a `disposed` generation drops the connection's rate history
   (`releasePipOpenBudget`). Connection ids are never minted twice, so the release refills no one.
 
-`desktop/tests/unit/main/main.test.ts` § "#86 RT4/RT5" ports the red-team PoCs PIP-1 to PIP-5.
+`desktop/tests/unit/main/pipOpenPolicy.test.ts` and
+`desktop/tests/unit/main/callPopoutWindows.test.ts` cover the per-connection ids, caps and open rate.
 **Residual (RT5):** with three or more connections, two of them can fill the ceiling, and a
 refused open then tells the third that the others hold 12 PiPs. Each connection's PiPs are
 visible always-on-top windows, so this is not hidden activity. The churn bound is now per

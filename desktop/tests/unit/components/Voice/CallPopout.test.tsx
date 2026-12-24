@@ -71,6 +71,7 @@ vi.mock('@/renderer/components/Voice/PopoutScreen', () => ({
 }));
 
 import { CallPopout } from '@/renderer/components/Voice/CallPopout';
+import { checkPermissionOrWarn } from '@/renderer/components/Voice/voiceControlActions';
 
 const MIC_PAUSED = 'Microphone paused — leave and rejoin to use it';
 const CAMERA_PAUSED = 'Your camera was paused. Turn it off and on to try again.';
@@ -389,6 +390,34 @@ describe('CallPopout slot error', () => {
     expect(view.setError).toHaveBeenCalledExactlyOnceWith(null);
   });
 
+  it('restarts the 5 s when a refused permission sets the same error again', async () => {
+    globalThis.electron = {
+      ...globalThis.electron,
+      checkPermission: vi.fn().mockResolvedValue('denied'),
+      openPermissionSettings: vi.fn().mockResolvedValue(undefined),
+    } as unknown as typeof globalThis.electron;
+    const view = openWithClock();
+    const refuse = async () => {
+      let pending: Promise<boolean> | undefined;
+      // Its own act: the clear renders before the permission answer arrives.
+      act(() => {
+        pending = checkPermissionOrWarn('camera', 'No camera access');
+      });
+      await act(async () => {
+        await pending;
+      });
+    };
+
+    await refuse();
+    view.advance(3000);
+    await refuse();
+    view.advance(4999);
+
+    expect(view.status().textContent).toBe('No camera access');
+    view.advance(1);
+    expect(view.status().textContent).toBe('');
+  });
+
   it('still shows an error raised while reconnecting just under 5 s later', () => {
     useVoiceStore.setState({ connectionState: 'reconnecting' });
     const view = openWithClock();
@@ -500,6 +529,34 @@ describe('CallPopout controls', () => {
     await act(async () => resolve({ toggleScreenShare: mocks.toggleScreenShare }));
     expect(mocks.getVoiceService).toHaveBeenCalledTimes(1);
     expect(mocks.toggleScreenShare).not.toHaveBeenCalled();
+  });
+
+  /** The pop-out, with every focus() of its controls group recorded from before the mount. */
+  function renderWatchingGroupFocus() {
+    const doc = makeChild();
+    const view = doc.defaultView as Window & typeof globalThis;
+    const groupFocus = vi.spyOn(view.HTMLFieldSetElement.prototype, 'focus');
+    render(createPortal(<CallPopout id="call" />, doc.body));
+    return { doc, ui: within(doc.body), groupFocus };
+  }
+
+  it('does not focus the controls group on mount without a share', () => {
+    const { groupFocus } = renderWatchingGroupFocus();
+
+    // The frame focuses its root afterwards, so only the call itself shows a stray focus.
+    expect(groupFocus).not.toHaveBeenCalled();
+  });
+
+  it('focuses the controls group when a share ends with focus on the body', () => {
+    const { doc, ui, groupFocus } = renderWatchingGroupFocus();
+    set({ isScreenSharing: true });
+    (doc.activeElement as HTMLElement).blur();
+    expect(doc.activeElement).toBe(doc.body);
+
+    set({ isScreenSharing: false });
+
+    expect(groupFocus).toHaveBeenCalledTimes(1);
+    expect(doc.activeElement).toBe(ui.getByRole('group', { name: 'Call controls' }));
   });
 
   it('keeps focus in the controls when the focused Stop Sharing button goes away', () => {

@@ -710,6 +710,39 @@ describe('voiceService visibility rule across documents (spec 3.5)', () => {
     it.each([
       ['hidden', true],
       ['visible', false],
+    ])('registered while the main window is %s: a new screen paused is %s', (_n, hidden) => {
+      registerWith(hidden);
+      const consumer = seed('screen');
+
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+
+      expectPaused(consumer, hidden);
+    });
+
+    it('leaves a new screen running when a surface already shows it', () => {
+      registerWith(true);
+      report('screen', 'popout', SHOWING);
+      const consumer = seed('screen');
+
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+
+      expectPaused(consumer, false);
+    });
+
+    it('resumes a new screen that started paused once a surface shows it', () => {
+      registerWith(true);
+      const consumer = seed('screen');
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+      expectPaused(consumer, true);
+
+      report('screen', 'popout', SHOWING);
+
+      expectPaused(consumer, false);
+    });
+
+    it.each([
+      ['hidden', true],
+      ['visible', false],
     ])(
       'registered while the main window is %s: a screen out of view is paused is %s',
       (_n, hidden) => {

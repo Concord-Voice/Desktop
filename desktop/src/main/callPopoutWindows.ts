@@ -52,6 +52,7 @@ export interface CallPopoutDeps {
   /** Apply the stored content-protection preference to a window that is not shown yet. */
   protectAtCreation(window: BrowserWindow): void;
   readDeveloperModePref(): boolean;
+  isQuitting: () => boolean;
 }
 
 type PopoutKind = 'call' | 'screen';
@@ -160,7 +161,8 @@ export function admitCallPopout(
 ): WindowOpenHandlerResponse | null {
   const d = deps;
   const name = parsePopoutName(frameName);
-  if (!d || !name) return null;
+  // The quit hooks destroyed every pop-out already, and a new one could hold the quit.
+  if (!d || !name || d.isQuitting()) return null;
   const ref = refOf(record);
   const key = `${ref.connectionId}:${name.id}`;
   if (!withinCaps(key, ref) || !consumePipOpenToken(ref.connectionId)) return null;
@@ -224,12 +226,18 @@ function createPopout(
     show: false,
   };
   const window = new BrowserWindow(windowOptions);
-  // macOS leaves a window built with `maximizable: false` maximizable; this call takes effect.
-  window.setMaximizable(false);
   const contents = window.webContents;
-  d.protectAtCreation(window);
+  let prepared = false;
+  try {
+    // macOS leaves a window built with `maximizable: false` maximizable; this call takes effect.
+    window.setMaximizable(false);
+    d.protectAtCreation(window);
+    prepared = true;
+  } catch (err) {
+    console.error('[CallPopout] Failed to prepare the window:', (err as Error).message);
+  }
 
-  if (!isOpenedByMainFrame(contents, request)) {
+  if (!prepared || !isOpenedByMainFrame(contents, request)) {
     // Electron requires the guest back from this call, so it is destroyed after it.
     setImmediate(() => destroyWindow(window));
     return contents;

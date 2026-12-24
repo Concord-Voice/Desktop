@@ -23,6 +23,7 @@ const h = vi.hoisted(() => {
     packaged: true,
     windows: [] as any[],
     calls: [] as string[],
+    maximizableFails: false,
     primaryArea: { x: 0, y: 0, width: 1920, height: 1040 },
     shellArea: { x: 0, y: 0, width: 1920, height: 1040 },
     matched: [] as unknown[],
@@ -48,6 +49,7 @@ const h = vi.hoisted(() => {
     removeMenu = vi.fn();
     setAlwaysOnTop = vi.fn();
     setMaximizable = vi.fn((flag: boolean) => {
+      if (state.maximizableFails) throw new Error('maximizable refused');
       state.calls.push(`setMaximizable(${flag})`);
     });
     constructor(options: Record<string, any>) {
@@ -107,6 +109,7 @@ interface Connection {
 let popouts: typeof PopoutModule;
 let registry: typeof RegistryModule;
 let developerMode: boolean;
+let quitting: boolean;
 let protectAtCreation: ReturnType<typeof vi.fn>;
 let nextFrameId: number;
 const realPlatform = process.platform;
@@ -183,6 +186,7 @@ beforeEach(async () => {
     packaged: true,
     windows: [],
     calls: [],
+    maximizableFails: false,
     primaryArea: { x: 0, y: 0, width: 1920, height: 1040 },
     shellArea: { x: 0, y: 0, width: 1920, height: 1040 },
     matched: [],
@@ -199,6 +203,7 @@ beforeEach(async () => {
     return true;
   });
   developerMode = false;
+  quitting = false;
   nextFrameId = 1;
   protectAtCreation = vi.fn(() => h.state.calls.push('protect'));
   setPlatform('linux');
@@ -207,6 +212,7 @@ beforeEach(async () => {
   popouts.initCallPopouts({
     protectAtCreation: protectAtCreation as never,
     readDeveloperModePref: () => developerMode,
+    isQuitting: () => quitting,
   });
 });
 
@@ -257,6 +263,20 @@ describe('admission', () => {
     const a = connectA();
     expect(admit(a, 'concord-pip:call')).not.toBeNull();
     expect(admit(a, name)).toBeNull();
+  });
+});
+
+describe('quitting', () => {
+  it('refuses admission while quitting without spending an open-rate token', () => {
+    const a = connectA();
+    quitting = true;
+    for (let i = 0; i < 9; i++) expect(admit(a, 'concord-pip:call')).toBeNull();
+
+    quitting = false;
+
+    // All eight tokens are still there.
+    for (let i = 0; i < 8; i++) expect(admit(a, 'concord-pip:call')).not.toBeNull();
+    expect(admit(a, 'concord-pip:call')).toBeNull();
   });
 });
 
@@ -513,6 +533,67 @@ describe('window creation', () => {
       expect(popouts.callPopoutWindows()).toEqual([live]);
     }
   );
+
+  it.each([
+    [
+      'setMaximizable',
+      'maximizable refused',
+      () => {
+        h.state.maximizableFails = true;
+      },
+    ],
+    [
+      'protectAtCreation',
+      'protection refused',
+      () => {
+        protectAtCreation.mockImplementationOnce(() => {
+          throw new Error('protection refused');
+        });
+      },
+    ],
+  ])('destroys a window that cannot be prepared: %s throws', (_case, message, breakIt) => {
+    const a = connectA();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const guest = makeGuest(a);
+    breakIt();
+
+    const returned = createFrom(a, admit(a, 'concord-pip:call'), { webContents: guest });
+    h.state.maximizableFails = false;
+
+    const [failed] = h.state.windows as FakeWindow[];
+    expect(returned).toBe(guest);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      '[CallPopout] Failed to prepare the window:',
+      message
+    );
+    expect(failed.show).not.toHaveBeenCalled();
+    expect(popouts.callPopoutWindows()).toEqual([]);
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: false })).toBe(false);
+    expect(popouts.returnToCall(a.record, { id: 'call' })).toBe(false);
+    expect(failed.setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(failed.destroy).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(failed.destroy).toHaveBeenCalledTimes(1);
+
+    // The failed window holds none of the connection's six places.
+    for (let i = 0; i < 6; i++) open(a, `screen-${i}`);
+    expect(popouts.callPopoutWindows()).toHaveLength(6);
+    log.mockRestore();
+  });
+
+  it('records and shows a window that was prepared, and logs nothing', () => {
+    const a = connectA();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const window = open(a);
+    vi.runAllTimers();
+
+    expect(window.show).toHaveBeenCalledTimes(1);
+    expect(window.destroy).not.toHaveBeenCalled();
+    expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: false })).toBe(true);
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
 
   it('does not destroy a refused child twice', () => {
     const a = connectA();

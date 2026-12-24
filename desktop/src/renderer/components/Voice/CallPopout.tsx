@@ -124,12 +124,16 @@ const CallControls: React.FC = () => {
     (s) => !!localUserId && s.participants[localUserId]?.serverDeafened === true
   );
   const groupRef = useRef<HTMLFieldSetElement>(null);
+  const wasSharingRef = useRef(isScreenSharing);
 
   // When Stop Sharing goes away while it has focus, keep the keyboard user in the controls.
-  // Not on another button: a repeated key press must not toggle a device.
+  // Not on another button: a repeated key press must not toggle a device. Not on mount: the
+  // frame focuses the pop-out's root then.
   useEffect(() => {
+    const stopped = wasSharingRef.current && !isScreenSharing;
+    wasSharingRef.current = isScreenSharing;
     const group = groupRef.current;
-    if (isScreenSharing || !group) return;
+    if (!stopped || !group) return;
     const { activeElement, body } = group.ownerDocument;
     if (activeElement === body) group.focus();
   }, [isScreenSharing]);
