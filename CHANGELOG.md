@@ -34,6 +34,7 @@ A very long code block in a message or Markdown file no longer freezes the app. 
 ### Added
 
 - **Direct messages:** The conversation history now shows a call while it happens. One line says when the call started and when it was answered, and then becomes the final result without a reload. The server must send the new call events; with an older server, the line appears after the call as before.
+- **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
 
 ### Changed
 
