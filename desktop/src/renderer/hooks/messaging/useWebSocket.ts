@@ -21,7 +21,11 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
-import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
+import {
+  getWebSocketService,
+  ConnectionState,
+  fullJitter,
+} from '../../services/messaging/websocketService';
 import { e2eeService, type E2EEChannelOperationGuard } from '../../services/e2ee/e2eeService';
 import { E2EEEpochClaimStaleError } from '../../services/e2ee/e2eeErrors';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
@@ -390,7 +394,7 @@ export function useWebSocket() {
       const participants =
         useDMStore.getState().conversations.find((conversation) => conversation.id === channelId)
           ?.participants.length ?? 0;
-      const jitterMs = Math.random() * Math.max(2000, participants * 200);
+      const jitterMs = fullJitter(Math.max(2000, participants * 200));
       // eslint-disable-next-line @eslint-react/web-api-no-leaked-timeout -- Timer is tracked in the effect-local `timers` Set; cleanup at line 159-160 iterates the Set and clearTimeout()s each pending rotation on unmount. The rule doesn't recognize Set.add() as a cleanup mechanism.
       const timerId = setTimeout(() => {
         timers.delete(timerId);

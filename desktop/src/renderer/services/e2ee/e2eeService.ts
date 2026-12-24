@@ -1192,26 +1192,8 @@ class E2EEService {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
-      // One group per upload. The guards are taken before any member list is
-      // read: a list is read once per sweep, so a key change after that, such as
-      // a removal, voids the checks made with it.
-      const groups = new Map<
-        string,
-        { requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }
-      >();
-      for (const request of page.requests) {
-        const groupKey = JSON.stringify([request.channel_id, request.key_version]);
-        const group = groups.get(groupKey);
-        if (group) group.requests.push(request);
-        else {
-          groups.set(groupKey, {
-            requests: [request],
-            guard: this.createChannelOperationGuard(request.channel_id),
-          });
-        }
-      }
       let stopped = false;
-      for (const { requests, guard } of groups.values()) {
+      for (const { requests, guard } of this.groupPendingKeyRequests(page.requests)) {
         const action = await this.processPendingKeyGroup(
           requests,
           sessionGeneration,
@@ -1235,6 +1217,32 @@ class E2EEService {
       });
       this.schedulePendingKeyRetry(sessionGeneration);
     }
+  }
+
+  /**
+   * One group per upload. The guards are taken before any member list is read: a
+   * list is read once per sweep, so a key change after that, such as a removal,
+   * voids the checks made with it.
+   */
+  private groupPendingKeyRequests(
+    requests: PendingKeyRequest[]
+  ): Iterable<{ requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }> {
+    const groups = new Map<
+      string,
+      { requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }
+    >();
+    for (const request of requests) {
+      const groupKey = JSON.stringify([request.channel_id, request.key_version]);
+      const group = groups.get(groupKey);
+      if (group) group.requests.push(request);
+      else {
+        groups.set(groupKey, {
+          requests: [request],
+          guard: this.createChannelOperationGuard(request.channel_id),
+        });
+      }
+    }
+    return groups.values();
   }
 
   private finishPendingKeySweep(
