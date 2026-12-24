@@ -648,7 +648,10 @@ function availableSaveAction(canSaveImage: boolean, save: () => void): (() => vo
 const COPY_NOTE_MS = 2500;
 
 /** Copies an image and reports the result as a note that clears itself. */
-function useCopyImage(url: string | null): {
+function useCopyImage(
+  url: string | null,
+  mimeType: string
+): {
   copy: () => void;
   copying: boolean;
   note: string | null;
@@ -664,11 +667,11 @@ function useCopyImage(url: string | null): {
     if (!url || copying) return;
     setCopying(true);
     setResult(null);
-    copyImage(url)
+    copyImage(url, mimeType)
       .then(setResult)
       .catch(() => undefined) // Unreachable: copyImage reports failure as a result.
       .finally(() => setCopying(false));
-  }, [url, copying]);
+  }, [url, mimeType, copying]);
   const note = result && (result.success ? 'Image copied' : (result.error ?? null));
   return { copy, copying, note };
 }
@@ -753,7 +756,11 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     };
   }, []);
   urlRef.current = url;
-  const { copy: handleCopyImage, copying, note: copyNote } = useCopyImage(url);
+  const {
+    copy: handleCopyImage,
+    copying,
+    note: copyNote,
+  } = useCopyImage(url, attachment.mime_type);
   // A copy still reads the url after its menu closes, so it holds the bytes too.
   pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null || copying;
 

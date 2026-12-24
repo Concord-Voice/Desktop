@@ -213,9 +213,9 @@ describe('Message', () => {
     fireEvent.contextMenu(document.querySelector('.message')!, { clientX: 5, clientY: 5 });
     const menu = document.querySelector<HTMLElement>('.ctx-menu')!;
     const before = menu.style.cssText;
-    const notPrevented = fireEvent.contextMenu(menu, { clientX: 300, clientY: 300 });
-    // Still claimed, so the app-wide fallback menu stays shut too.
-    expect(notPrevented).toBe(false);
+    const unclaimed = fireEvent.contextMenu(menu, { clientX: 300, clientY: 300 });
+    // Left to ContextMenuProvider, which has the text menu for a portaled input.
+    expect(unclaimed).toBe(true);
     expect(menu.style.cssText).toBe(before);
   });
 

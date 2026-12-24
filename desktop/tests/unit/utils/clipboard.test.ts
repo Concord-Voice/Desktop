@@ -211,7 +211,8 @@ describe('clipboard', () => {
     const drawImage = vi.fn();
     const write = vi.fn();
     let toBlob: ReturnType<typeof vi.spyOn>;
-    const decode = vi.fn();
+    const createBitmap = vi.fn();
+    const close = vi.fn();
     let loadEvent: 'load' | 'error';
     let size: [number, number];
 
@@ -222,8 +223,10 @@ describe('clipboard', () => {
       write.mockImplementation(async ([item]: [{ data: Record<string, Promise<Blob>> }]) => {
         await item.data['image/png'];
       });
-      decode.mockReset();
-      decode.mockResolvedValue(undefined);
+      close.mockReset();
+      createBitmap.mockReset();
+      createBitmap.mockResolvedValue({ width: 640, height: 480, close });
+      vi.stubGlobal('createImageBitmap', createBitmap);
       loadEvent = 'load';
       size = [640, 480];
       vi.stubGlobal(
@@ -249,7 +252,6 @@ describe('clipboard', () => {
           }
           naturalWidth = size[0];
           naturalHeight = size[1];
-          decode = decode;
         }
       );
       vi.stubGlobal('navigator', { clipboard: { write } });
@@ -267,46 +269,60 @@ describe('clipboard', () => {
     });
 
     it('writes the redrawn image as PNG, and nothing else', async () => {
-      expect(await copyImage('blob:pic')).toEqual({ success: true });
+      expect(await copyImage('blob:pic', 'image/jpeg')).toEqual({ success: true });
       const [item] = write.mock.calls[0][0];
       expect(Object.keys(item.data)).toEqual(['image/png']);
       expect((await item.data['image/png']).type).toBe('image/png');
       expect(drawImage).toHaveBeenCalledOnce();
-      expect(drawImage.mock.calls[0][0].src).toBe('blob:pic');
+      expect(createBitmap.mock.calls[0][0].src).toBe('blob:pic');
+      expect(close).toHaveBeenCalledOnce();
     });
 
     it('fails with a message when the image cannot be loaded', async () => {
       loadEvent = 'error';
-      expect(await copyImage('blob:gone')).toEqual({
+      expect(await copyImage('blob:gone', 'image/jpeg')).toEqual({
         success: false,
         error: 'Could not copy the image',
       });
     });
 
     it('fails when the image cannot be decoded', async () => {
-      decode.mockRejectedValue(new Error('bad data'));
-      expect((await copyImage('blob:bad')).success).toBe(false);
+      createBitmap.mockRejectedValue(new Error('bad data'));
+      expect((await copyImage('blob:bad', 'image/jpeg')).success).toBe(false);
     });
 
     it('refuses an image over the pixel limit before it is decoded', async () => {
       size = [10_001, 10_000];
-      expect((await copyImage('blob:huge')).success).toBe(false);
-      expect(decode).not.toHaveBeenCalled();
+      expect((await copyImage('blob:huge', 'image/jpeg')).success).toBe(false);
+      expect(createBitmap).not.toHaveBeenCalled();
+    });
+
+    it('refuses an image whose resolution tags hide its true size', async () => {
+      createBitmap.mockResolvedValue({ width: 10_001, height: 10_000, close });
+      expect((await copyImage('blob:tagged', 'image/jpeg')).success).toBe(false);
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('refuses an SVG, which can draw differently at another size', async () => {
+      expect((await copyImage('blob:svg', 'image/SVG+xml')).success).toBe(false);
+      expect(write).not.toHaveBeenCalled();
     });
 
     it('fails when there is no canvas context', async () => {
       vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
-      expect((await copyImage('blob:pic')).success).toBe(false);
+      expect((await copyImage('blob:pic', 'image/jpeg')).success).toBe(false);
     });
 
     it('fails when the canvas cannot encode', async () => {
       toBlob.mockImplementation((cb: BlobCallback) => cb(null));
-      expect((await copyImage('blob:pic')).success).toBe(false);
+      expect((await copyImage('blob:pic', 'image/jpeg')).success).toBe(false);
     });
 
     it('fails when the clipboard refuses the write', async () => {
       write.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
-      expect((await copyImage('blob:pic')).success).toBe(false);
+      createBitmap.mockRejectedValue(new Error('bad data')); // Must not surface as unhandled.
+      expect((await copyImage('blob:pic', 'image/jpeg')).success).toBe(false);
     });
   });
 });

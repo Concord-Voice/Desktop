@@ -345,7 +345,7 @@ describe('AttachmentDisplay', () => {
       expect(note).toBeEmptyDOMElement();
       fireEvent.contextMenu(img);
       fireEvent.click(screen.getByText('Copy image'));
-      expect(mockCopyImage).toHaveBeenCalledWith(img.getAttribute('src'));
+      expect(mockCopyImage).toHaveBeenCalledWith(img.getAttribute('src'), 'image/png');
       await waitFor(() => expect(note).toHaveTextContent('Image copied'));
     });
 
