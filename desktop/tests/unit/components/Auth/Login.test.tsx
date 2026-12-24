@@ -134,6 +134,7 @@ describe('Login', () => {
     vi.mocked(e2eeService.wasTornDownSince).mockReturnValue(false);
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
+      features: {},
     });
   });
 
