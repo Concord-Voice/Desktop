@@ -6,6 +6,7 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkSpoiler from './plugins/remarkSpoiler';
 import remarkEmojiShortcodes from './plugins/remarkEmojiShortcodes';
 import remarkMentionTokens from './plugins/remarkMentionTokens';
+import rehypeHighlightBudget from './plugins/rehypeHighlightBudget';
 import rehypeInlineEmoji from './plugins/rehypeInlineEmoji';
 import { sanitizeSchema } from './sanitizeSchema';
 import SafeLink from './SafeLink';
@@ -118,7 +119,12 @@ const MarkdownContentInner: React.FC<MarkdownContentProps> = ({
     <div className="markdown-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkSpoiler, remarkEmojiShortcodes, remarkMentionTokens]}
-        rehypePlugins={[rehypeHighlight, rehypeInlineEmoji, [rehypeSanitize, sanitizeSchema]]}
+        rehypePlugins={[
+          rehypeHighlightBudget,
+          rehypeHighlight,
+          rehypeInlineEmoji,
+          [rehypeSanitize, sanitizeSchema],
+        ]}
         components={components}
       >
         {content}

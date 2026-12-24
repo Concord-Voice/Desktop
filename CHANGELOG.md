@@ -62,6 +62,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 ### Security
 
 - **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
+- **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Code past the first 10,240 characters is shown without syntax colors, and the code highlighter is updated to highlight.js 11.13.0.
 
 ## [0.6.0] - 2026-12-22
 
