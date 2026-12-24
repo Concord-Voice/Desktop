@@ -29,7 +29,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons.
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
 
 ### Added
 
@@ -42,6 +42,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Fixed
 
+- **Sign-in:** Security keys, Windows Hello and Touch ID now work for two-factor sign-in, setup and confirmations, on Concord Voice and on self-hosted servers that use https and are set up for security keys at the address you connect to. Before, the desktop app could refuse them with an error about HTTPS origins.
 - **Settings:** Reverting changes, or leaving Settings without applying them, no longer switches to the Custom color scheme when you have a saved custom palette. It also no longer undoes a theme, color scheme or font size that you changed on another device.
 - **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
 - **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.

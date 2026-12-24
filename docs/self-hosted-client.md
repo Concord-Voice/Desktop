@@ -104,6 +104,18 @@ connection moves on: a reload, a lost renderer, a credential change or disposal.
 listener is never shared between connections. Another connection's port, or a
 connection's own port from a listener that has since closed, is refused as unknown.
 
+## Security keys and passkeys
+
+The app opens a small window to use a security key, Windows Hello or Touch ID. The window
+names the server the key is for. Three things must be true of a self-hosted server:
+
+- Its address starts with `https://`. The app does not use security keys over plain http,
+  `http://localhost` included.
+- Its `WEBAUTHN_RP_ID` is exactly the host name you connect to. Otherwise sign-in does not
+  offer the key, and setup and confirmations fail.
+- Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
+  Otherwise the app asks for the key, and the server then refuses it.
+
 ## Voice and capture across connections
 
 Only one connection can be in a voice call at a time, because the microphone can

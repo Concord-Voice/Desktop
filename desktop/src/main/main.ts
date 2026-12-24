@@ -17,6 +17,7 @@ import { registerIpc, setRemoteSpaOriginSource } from './ipc/registry';
 import { crossCheckApiBase, type ConnectionSender } from './ipc/connectionSender';
 import { registerAudiocapIpc, revokeAudiocapShare } from './ipc/audiocap';
 import { registerBillingIpc } from './ipc/billing';
+import { registerWebAuthnIpc } from './ipc/webauthn';
 import { registerCaptureIpc } from './ipc/capture';
 import { registerWindowControlsIpc, getCachedClientBehavior } from './ipc/windowControls';
 import {
@@ -2217,6 +2218,8 @@ app.whenReady().then(async () => {
   registerCaptureIpc();
   // Billing launcher (#1305): sender-fenced, Stripe-host-validated, opens a modal sheet.
   registerBillingIpc(shellWindow);
+  // Security-key window: WebAuthn on the server's https origin (webauthnCeremony.ts).
+  registerWebAuthnIpc(shellWindow);
   // Status-aware tray (tray-status spec §4): any binding-admitted primary main frame + a
   // 20/s bucket per connection + exact shape; each connection's snapshot is kept, and the
   // tray shows trayOwner()'s or, with none, the foreground connection's (#86 B1).

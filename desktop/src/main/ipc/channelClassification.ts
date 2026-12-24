@@ -149,6 +149,11 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:focusWindow': 'app-global-mutate',
   'spa:requestSelfHeal': 'connection-bound',
   'pip:open': 'app-global-mutate',
+  // Contract v43: the security-key window is a modal child of the shared shell, so a
+  // hidden connection must not raise it over the visible one. Cancel is owner-only, so a
+  // connection that just left the foreground may still end its own.
+  'webauthn:ceremony': 'app-global-mutate',
+  'webauthn:cancel': 'connection-bound',
 
   // The PiP window and its opener.
   'pip:close': 'pip-scoped',
