@@ -138,10 +138,11 @@ Keyboard and dialog results, 2026-12-24. "By hand" means Linux X11 with a window
 
 - **Dialogs (P28, judged).** By hand, with `disableDialogs: true`, `alert()` on a pop-out returns at
   once, `confirm()` returns `false`, and no dialog opens. `prompt()` throws with or without the
-  preference. `print()` opens the system print dialog and blocks, with or without it. The Windows
-  and macOS results come from CI and are not recorded yet.
+  preference. `print()` opens the system print dialog and blocks, with or without it. In CI on Windows x64, Linux x64 and
+  macOS arm64, 2026-12-24, the row passed.
 - **`showInactive()` (P29, reported, not judged).** By hand, the window became visible and the shell
-  kept the keyboard. The Windows and macOS results come from CI and are not recorded yet. Native
+  kept the keyboard. In CI on Windows x64, Linux x64 and macOS arm64, 2026-12-24, the
+  result was the same. Native
   Wayland is NOT MEASURED (accepted risk 9).
 - **Downloads (P31, judged).** Measured on Linux with Electron 45.7.0: a page can start a download in
   its pop-out's document with no click, and the session's `will-download` names the pop-out's
@@ -149,7 +150,8 @@ Keyboard and dialog results, 2026-12-24. "By hand" means Linux X11 with a window
   cancels a download whose webContents is unbound, before any dialog. A connection view's own
   downloads are unchanged. Which window owns the Save dialog, and where the keyboard goes after it
   closes, were NOT MEASURED. A WebAuthn prompt raised from the pop-out without a click is also NOT
-  MEASURED. The CI results are pending the next CI run.
+  MEASURED. In CI on Windows x64, Linux x64 and macOS arm64, 2026-12-24, the
+  download named the pop-out on all three.
 - **A named open of a live pop-out (P24, reported, not judged).** By hand, and in CI on Windows x64,
   macOS arm64 and Linux x64, `window.open('', liveName)` moved no OS focus, with a gesture, without
   one, and from a hidden view.
