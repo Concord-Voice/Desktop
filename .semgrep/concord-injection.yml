@@ -122,7 +122,7 @@ rules:
         - "desktop/tests/**"
         - "tools/concord-bridge/tests/**"
         # Reviewed users, by exact file name. Add a file only after a review of
-        # every command that it starts.
+        # every command that it starts, and before the PR that adds its code.
         - "desktop/src/main/squirrelCleanup.ts"
         - "desktop/src/main/verifyWindowsSignature.ts"
         - "desktop/scripts/audiocap-transport-probe/main.js"
@@ -131,6 +131,7 @@ rules:
         - "desktop/scripts/media-policer-probe/probe.mjs"
         - "desktop/scripts/utility-process-probe/main.js"
         - "desktop/scripts/verify-packaged-app.lib.mts"
+        - "desktop/scripts/web-build-info.ts"
         - "desktop/spikes/capture-gate/main.mjs"
         - "desktop/spikes/connection-footprint/main.mjs"
         - "scripts/security/check-pin-exceptions.mjs"
