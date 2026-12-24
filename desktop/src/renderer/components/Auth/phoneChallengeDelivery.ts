@@ -27,8 +27,9 @@ const refusal = z.object({
 });
 const refusalMessages = {
   phone_number_unsupported:
-    'This phone number can’t receive codes. Use a different number or another method.',
-  phone_route_unavailable: 'That delivery method isn’t available right now. Choose another one.',
+    'This phone number can’t receive codes. Use another method, or set up a different number.',
+  phone_route_unavailable:
+    'That delivery method isn’t available right now. Choose another one or use another method.',
   phone_temporarily_blocked:
     'Codes to this number are blocked for now. Try again later or use another method.',
   phone_opted_out:

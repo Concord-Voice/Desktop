@@ -122,6 +122,7 @@ function PhoneAttempt({
     const controller = new AbortController();
     pendingRef.current = controller;
     setSending(true);
+    setDelivery((previous) => ({ ...previous, message: '' }));
     const result = await requestPhoneDelivery(token, selection, route, controller.signal);
     if (controller.signal.aborted) return;
     pendingRef.current = null;
@@ -147,7 +148,10 @@ function PhoneAttempt({
           <PhoneRoutePicker
             routes={offer.routes}
             value={route}
-            onChange={setRoute}
+            onChange={(next) => {
+              setRoute(next);
+              setDelivery((previous) => ({ ...previous, message: '' }));
+            }}
             disabled={busy}
           />
           <p className="phone-delivery-disclosure">

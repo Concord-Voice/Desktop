@@ -250,8 +250,18 @@ describe('phoneMfa adapter (#390)', () => {
       )
     ).rejects.toMatchObject({
       status: 422,
-      message: 'This phone number can’t receive codes. Use a different number or another method.',
+      message:
+        'This phone number can’t receive codes. Use another method, or set up a different number.',
     });
+  });
+
+  it('says what to do when the provider refuses a resend', async () => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ error: 'raw', code: 'phone_opted_out' }, 422)
+    );
+    await expect(
+      retryPhoneMfaEnrollment({ enrollmentId: ENROLLMENT_ID, route: 'whatsapp' }, context)
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('opted out') });
   });
 
   it('rejects a generic 503 with stable local copy instead of raw error data', async () => {

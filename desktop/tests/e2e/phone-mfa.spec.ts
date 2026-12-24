@@ -274,7 +274,7 @@ test.describe('phone MFA settings (#390)', () => {
     await expect(page.getByLabel('Phone number')).toBeFocused();
     await page.getByLabel('Phone number').fill('+15555550123');
     await page.getByRole('radio', { name: 'Text message (RCS when available)' }).check();
-    await page.getByRole('checkbox', { name: /Text message/i }).check();
+    await page.getByRole('checkbox', { name: /verification codes by text message from/ }).check();
     await expect(send).toBeEnabled();
 
     for (const [theme, colorScheme] of [
@@ -385,7 +385,7 @@ test.describe('phone MFA settings (#390)', () => {
     await page.waitForTimeout(120);
     await page.getByRole('button', { name: 'Didn’t receive a code?' }).click();
     await page.getByRole('radio', { name: 'Text message (RCS when available)' }).check();
-    await page.getByRole('checkbox', { name: /Text message/i }).check();
+    await page.getByRole('checkbox', { name: /verification codes by text message from/ }).check();
     await page.getByRole('button', { name: 'Send code' }).click();
     await expect(page.getByText('Please wait before requesting another code.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Didn’t receive a code?' })).toHaveCount(0);

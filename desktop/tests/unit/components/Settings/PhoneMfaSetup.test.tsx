@@ -599,6 +599,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .setup()
       .click(await screen.findByRole('button', { name: 'Set up phone verification' }));
     await userEvent.setup().type(screen.getByLabelText('Phone number'), '+15555550123');
+    expect(
+      screen.getByText(/one-time verification code from your server operator at this number/)
+    ).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('radio', { name: 'WhatsApp' }));
     await userEvent
       .setup()
@@ -630,6 +633,17 @@ describe('PhoneMfaSetup (#390)', () => {
     expect(retryPhoneMfaEnrollment).toHaveBeenCalledTimes(1);
   });
 
+  it('shows why the provider refused a resend', async () => {
+    await enterProofsAndRequestRetry();
+    retryPhoneMfaEnrollment.mockRejectedValueOnce(
+      new PhoneMfaRequestError('That delivery method isn’t available right now.', 422)
+    );
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/isn’t available right now/);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByLabelText('Phone verification code')).toHaveValue('0123');
+  });
+
   it('requires renewed consent for a changed-route retry and keeps the enrollment identity', async () => {
     const enrollment = await enterProofsAndRequestRetry();
     retryPhoneMfaEnrollment.mockResolvedValue({
@@ -641,7 +655,9 @@ describe('PhoneMfaSetup (#390)', () => {
       .setup()
       .click(screen.getByRole('radio', { name: 'Text message (RCS when available)' }));
     expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
-    await userEvent.setup().click(screen.getByRole('checkbox', { name: /by text message/ }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('checkbox', { name: /verification codes by text message from/ }));
     await userEvent.setup().click(screen.getByRole('button', { name: 'Send code' }));
     await waitFor(() =>
       expect(retryPhoneMfaEnrollment).toHaveBeenCalledWith(

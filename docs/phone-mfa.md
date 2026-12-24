@@ -23,7 +23,7 @@ If you already have phone verification enabled, the app can still show your mask
 ## Sign in or recover an account
 
 1. After entering your password or using single sign-on, choose phone verification if offered. When both email and phone are available, choose which to use. Your authenticator or security key may be the first option.
-2. Check the masked number. If you do not recognize it, use another method and contact your server operator. Only delivery options enabled for your account appear. An SMS can arrive on the first attempt, even when you select WhatsApp. Message and data rates may apply.
+2. Check the masked number. If you do not recognize it, use another method and contact your server operator. Only delivery options enabled for your account appear. If WhatsApp cannot deliver a code, you may get it by text message instead. Message and data rates may apply.
 3. Select a delivery option and choose **Send code**. Enter the six-digit code when it arrives. If your server accepts the request, delivery can still take time.
 
 For recovery, verify your email first. If the server requests more proof, complete each remaining check. A successful phone check alone may leave another step. If you cannot complete a required check, contact your server operator.

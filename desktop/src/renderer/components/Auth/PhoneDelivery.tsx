@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
+import { captureRuntimeServerSelection } from '../../services/system/runtimeServerBase';
+import { isOfficialService } from '../../utils/webauthnOptions';
 import SafeLink from '../Markdown/SafeLink';
 import './PhoneDelivery.css';
 
@@ -7,19 +9,19 @@ export function phoneRouteLabel(route: PhoneRoute): string {
   return route === 'whatsapp' ? 'WhatsApp' : 'Text message (RCS when available)';
 }
 
-// The hosted service publishes its own terms. Any other terms link belongs to a
-// self-hosted operator, who is the sender the user consents to.
-function isConcordService(capability: PhoneMfaCapability): boolean {
-  return capability.termsUrl.startsWith('https://concordvoice.com/');
+// The connected API host decides who the sender is. The server chooses its own
+// terms link, so that link cannot make an operator look like Concord Voice.
+function isConcordService(): boolean {
+  return isOfficialService(captureRuntimeServerSelection().apiBase);
 }
 
-export function phoneSender(capability: PhoneMfaCapability): string {
-  return isConcordService(capability) ? 'Concord Voice' : 'your server operator';
+export function phoneSender(): string {
+  return isConcordService() ? 'Concord Voice' : 'your server operator';
 }
 
 /** The consent the user gives for one delivery method. */
-export function phoneConsentText(route: PhoneRoute, capability: PhoneMfaCapability): string {
-  const sender = phoneSender(capability);
+export function phoneConsentText(route: PhoneRoute): string {
+  const sender = phoneSender();
   return route === 'whatsapp'
     ? `I agree to receive verification codes from ${sender} in WhatsApp at this number. If WhatsApp cannot deliver a code, ${sender} may send it by text message instead. Standard message and data rates may apply.`
     : `I agree to receive verification codes by text message from ${sender} at this number. One message per request. Standard message and data rates may apply. Reply STOP to opt out, HELP for help.`;
@@ -75,7 +77,7 @@ export function PhoneDisclosure({ capability }: Readonly<{ capability: PhoneMfaC
       </p>
       <p>
         <SafeLink href={capability.termsUrl}>
-          {isConcordService(capability) ? 'Mobile Verification Terms' : 'Terms'}
+          {isConcordService() ? 'Mobile Verification Terms' : 'Terms'}
         </SafeLink>{' '}
         · <SafeLink href={capability.privacyUrl}>Privacy Policy</SafeLink>
       </p>

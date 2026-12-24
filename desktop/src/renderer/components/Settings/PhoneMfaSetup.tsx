@@ -642,8 +642,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       <div ref={sectionRef} className="mfa-setup-wizard">
         <h3>Get verification codes on your phone</h3>
         <p>
-          {phoneSender(capability)} will send a one-time verification code to this number when you
-          choose this method to sign in, to confirm a sensitive change, or to recover your account.
+          You will get a one-time verification code from {phoneSender()} at this number when you
+          choose this method to sign in or to recover your account.
         </p>
         <div className="mfa-setup-step">
           <label htmlFor="phone-mfa-number">Phone number</label>
@@ -671,7 +671,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              {phoneConsentText(route, capability)}
+              {phoneConsentText(route)}
             </label>
           )}
           <PhoneDisclosure capability={capability} />
@@ -756,7 +756,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              {phoneConsentText(route, capability)}
+              {phoneConsentText(route)}
             </label>
           </>
         )}
