@@ -33,6 +33,40 @@ export async function copyText(text: string): Promise<ClipboardResult> {
   }
 }
 
+/** Decoding costs 4 bytes per pixel, and the sender picks the size: 100 MP is 400 MB. */
+const COPY_IMAGE_MAX_PIXELS = 100_000_000;
+
+/** Redraw an image url as PNG, the only bitmap format the web clipboard accepts. */
+async function imageUrlToPng(url: string): Promise<Blob> {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const { naturalWidth: width, naturalHeight: height } = img;
+  if (width * height > COPY_IMAGE_MAX_PIXELS) throw new Error('Image too large to copy');
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  // An animated image draws its first frame.
+  canvas.getContext('2d')?.drawImage(img, 0, 0);
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw new Error('Image could not be encoded');
+  return png;
+}
+
+/**
+ * Copy the picture at an already-decrypted blob url to the system clipboard.
+ * The redraw means the clipboard holds pixels only: no file metadata and no url.
+ */
+export async function copyImage(url: string): Promise<ClipboardResult> {
+  try {
+    // The item takes the promise, so the write starts inside the user's click.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': imageUrlToPng(url) })]);
+    return { success: true };
+  } catch {
+    return { success: false, error: 'Could not copy the image' };
+  }
+}
+
 /**
  * Read text from the system clipboard.
  */

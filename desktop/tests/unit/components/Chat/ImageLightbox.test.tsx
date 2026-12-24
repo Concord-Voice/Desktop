@@ -6,7 +6,14 @@ import { resolve } from 'node:path';
 import { openForeignModal } from '../../../helpers/foreignModal';
 
 describe('ImageLightbox', () => {
-  const baseProps = { src: 'blob:fake-url', alt: 'pic', onClose: vi.fn() };
+  const baseProps = {
+    src: 'blob:fake-url',
+    alt: 'pic',
+    onClose: vi.fn(),
+    onCopy: vi.fn(),
+    copyNote: null,
+    onImageContextMenu: vi.fn(),
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -30,6 +37,14 @@ describe('ImageLightbox', () => {
   it('focuses the close button on open (a11y)', () => {
     render(<ImageLightbox {...baseProps} />);
     expect(screen.getByLabelText('Close')).toHaveFocus();
+  });
+
+  it('has a Copy image button and shows the copy result', () => {
+    const { rerender } = render(<ImageLightbox {...baseProps} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy image' }));
+    expect(baseProps.onCopy).toHaveBeenCalledOnce();
+    rerender(<ImageLightbox {...baseProps} copyNote={<span>Image copied</span>} />);
+    expect(screen.getByText('Image copied')).toBeInTheDocument();
   });
 
   it('closes on Escape', () => {

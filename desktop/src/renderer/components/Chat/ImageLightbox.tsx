@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Pause, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Copy, Download, Pause, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import './ImageLightbox.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 
@@ -30,6 +30,11 @@ export interface ImageLightboxProps {
    * the native Save-As flow (it holds the attachment id / mime to name the file).
    */
   onSave?: () => void;
+  onCopy: () => void;
+  /** Result of the last copy, shown in the toolbar while it is set. */
+  copyNote: React.ReactNode;
+  /** Right-click on the image. The caller owns the menu. */
+  onImageContextMenu: (e: React.MouseEvent) => void;
 }
 
 const MIN_SCALE = 1;
@@ -50,7 +55,16 @@ const clampScale = (s: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE
  * document.body so the fixed overlay always covers the viewport. `open` (not
  * `showModal()`) keeps it jsdom-testable; modality is enforced by the focus trap.
  */
-const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose, onSave }) => {
+const ImageLightbox: React.FC<ImageLightboxProps> = ({
+  src,
+  alt,
+  paused,
+  onClose,
+  onSave,
+  onCopy,
+  copyNote,
+  onImageContextMenu,
+}) => {
   const overlayRef = useRef<HTMLDialogElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const [scale, setScale] = useState(MIN_SCALE);
@@ -164,6 +178,7 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
         onClick={onClose}
       />
       <div className="image-lightbox-toolbar">
+        {copyNote}
         <button
           type="button"
           className="image-lightbox-btn"
@@ -193,6 +208,14 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
           aria-label="Reset zoom"
         >
           <RotateCcw size={18} />
+        </button>
+        <button
+          type="button"
+          className="image-lightbox-btn"
+          onClick={onCopy}
+          aria-label="Copy image"
+        >
+          <Copy size={18} />
         </button>
         {onSave && (
           <button
@@ -231,6 +254,7 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
             cursor: scale > MIN_SCALE ? 'grab' : 'default',
           }}
+          onContextMenu={onImageContextMenu}
           onDoubleClick={onDoubleClick}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}

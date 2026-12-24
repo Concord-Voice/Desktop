@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
+  Copy,
   Download,
   FileText,
   Film,
@@ -37,6 +38,7 @@ import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useWindowFocus } from '../../hooks/ui/useWindowFocus';
 import { resolveGifPlayback } from '../../utils/ui/gifPlayback';
+import { copyImage, type ClipboardResult } from '../../utils/ui/clipboard';
 import { detectAnimatedImage, ANIMATION_SNIFF_BYTES } from '../../utils/ui/animatedImage';
 import OverflowMarkdownAttachment from './OverflowMarkdownAttachment';
 import ThemedMediaPlayer from './ThemedMediaPlayer';
@@ -643,6 +645,31 @@ function availableSaveAction(canSaveImage: boolean, save: () => void): (() => vo
   return canSaveImage ? save : undefined;
 }
 
+const COPY_NOTE_MS = 2500;
+
+/** Copies an image and reports the result as a note that clears itself. */
+function useCopyImage(url: string | null): { copy: () => void; note: React.ReactNode } {
+  const [result, setResult] = useState<ClipboardResult | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), COPY_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = useCallback(() => {
+    if (!url) return;
+    setResult(null);
+    copyImage(url)
+      .then(setResult)
+      .catch(() => undefined); // Unreachable: copyImage reports failure as a result.
+  }, [url]);
+  const note = result && (
+    <div className="attachment-copy-note" role={result.success ? 'status' : 'alert'}>
+      {result.success ? 'Image copied' : result.error}
+    </div>
+  );
+  return { copy, note };
+}
+
 function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
   // Declared above the focus hook, which now takes it as its `enabled` gate.
   // `file_type` is MIME-derived and PERSISTED at upload, so it is wrong for two
@@ -737,6 +764,14 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     () => saveImageAs(attachment.id, attachment.mime_type, url),
     [url, attachment.id, attachment.mime_type]
   );
+
+  const { copy: handleCopyImage, note: copyNote } = useCopyImage(url);
+  // Stops here so the message's own menu does not open on top of this one.
+  const openImageMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenuPos({ x: e.clientX, y: e.clientY });
+  }, []);
 
   const load = useCallback(async () => {
     if (loadingRef.current || urlRef.current || awaitingClickRef.current) return;
@@ -955,10 +990,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           className="attachment-image-btn"
           aria-label="Open image in viewer"
           onClick={() => setLightboxOpen(true)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuPos({ x: e.clientX, y: e.clientY });
-          }}
+          onContextMenu={openImageMenu}
         >
           {!showLiveImage && stillUrl !== null && (
             <img
@@ -994,6 +1026,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           {pausedReason === 'hover' ? 'Hover to play' : 'Paused — Concord is in the background'}
         </div>
       )}
+      {!lightboxOpen && copyNote}
       {lightboxOpen && url && (
         <ImageLightbox
           src={url}
@@ -1002,18 +1035,32 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           // hover gate, which deliberately does not reach a viewer the user
           // opened on purpose. Static photos are never paused.
           paused={isAnimated && !windowFocused}
-          onClose={() => setLightboxOpen(false)}
+          // With the menu open, Escape or a click outside closes only the menu.
+          onClose={() => (menuPos ? setMenuPos(null) : setLightboxOpen(false))}
+          onCopy={handleCopyImage}
+          copyNote={copyNote}
+          onImageContextMenu={openImageMenu}
           onSave={availableSaveAction(canSaveImage, handleSaveImage)}
         />
       )}
       {menuPos && (
         <ContextMenu position={menuPos} onClose={() => setMenuPos(null)}>
+          {!lightboxOpen && (
+            <ContextMenu.Item
+              icon={<Maximize2 size={16} />}
+              label="Open"
+              onClick={() => {
+                setMenuPos(null);
+                setLightboxOpen(true);
+              }}
+            />
+          )}
           <ContextMenu.Item
-            icon={<Maximize2 size={16} />}
-            label="Open"
+            icon={<Copy size={16} />}
+            label="Copy image"
             onClick={() => {
               setMenuPos(null);
-              setLightboxOpen(true);
+              handleCopyImage();
             }}
           />
           <ContextMenu.Item

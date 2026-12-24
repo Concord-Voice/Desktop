@@ -63,6 +63,31 @@
   color: var(--error-color);
 }
 
+/* Result of "Copy image": over the bottom of the image, or first in the viewer
+   toolbar. White on a dark fill in every theme, because it sits on a picture. */
+.attachment-copy-note {
+  position: absolute;
+  z-index: 1;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #ffffff;
+  font-size: calc(12px * var(--font-scale, 1));
+  text-align: center;
+  pointer-events: none;
+}
+
+.image-lightbox-toolbar .attachment-copy-note {
+  position: static;
+  transform: none;
+  background: transparent;
+}
+
 .attachment-media-container {
   max-width: 400px;
 }

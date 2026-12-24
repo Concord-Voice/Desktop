@@ -1,4 +1,10 @@
-import { copyText, readText, cutSelection, selectAll } from '@/renderer/utils/ui/clipboard';
+import {
+  copyImage,
+  copyText,
+  readText,
+  cutSelection,
+  selectAll,
+} from '@/renderer/utils/ui/clipboard';
 
 describe('clipboard', () => {
   beforeEach(() => {
@@ -198,6 +204,85 @@ describe('clipboard', () => {
       div.textContent = 'plain text';
       // Should not throw on a plain non-editable node
       expect(() => selectAll(div)).not.toThrow();
+    });
+  });
+
+  describe('copyImage', () => {
+    const drawImage = vi.fn();
+    const write = vi.fn();
+    let toBlob: ReturnType<typeof vi.spyOn>;
+    let decode: () => Promise<void>;
+    let size: [number, number];
+
+    beforeEach(() => {
+      drawImage.mockReset();
+      write.mockReset();
+      // Like Chromium: the write settles with the promise inside the item.
+      write.mockImplementation(async ([item]: [{ data: Record<string, Promise<Blob>> }]) => {
+        await item.data['image/png'];
+      });
+      decode = () => Promise.resolve();
+      size = [640, 480];
+      vi.stubGlobal(
+        'ClipboardItem',
+        class {
+          constructor(readonly data: Record<string, Promise<Blob>>) {}
+        }
+      );
+      vi.stubGlobal(
+        'Image',
+        class {
+          src = '';
+          naturalWidth = size[0];
+          naturalHeight = size[1];
+          decode = () => decode();
+        }
+      );
+      vi.stubGlobal('navigator', { clipboard: { write } });
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        drawImage,
+      } as unknown as CanvasRenderingContext2D);
+      toBlob = vi
+        .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+        .mockImplementation((cb, type) => cb(new Blob(['px'], { type })));
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('writes the redrawn image as PNG, and nothing else', async () => {
+      expect(await copyImage('blob:pic')).toEqual({ success: true });
+      const [item] = write.mock.calls[0][0];
+      expect(Object.keys(item.data)).toEqual(['image/png']);
+      expect((await item.data['image/png']).type).toBe('image/png');
+      expect(drawImage).toHaveBeenCalledOnce();
+      expect(drawImage.mock.calls[0][0].src).toBe('blob:pic');
+    });
+
+    it('fails with a message when the image cannot be decoded', async () => {
+      decode = () => Promise.reject(new Error('gone'));
+      expect(await copyImage('blob:gone')).toEqual({
+        success: false,
+        error: 'Could not copy the image',
+      });
+    });
+
+    it('refuses an image over the pixel limit before it is drawn', async () => {
+      size = [10_001, 10_000];
+      expect((await copyImage('blob:huge')).success).toBe(false);
+      expect(drawImage).not.toHaveBeenCalled();
+    });
+
+    it('fails when the canvas cannot encode', async () => {
+      toBlob.mockImplementation((cb: BlobCallback) => cb(null));
+      expect((await copyImage('blob:pic')).success).toBe(false);
+    });
+
+    it('fails when the clipboard refuses the write', async () => {
+      write.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+      expect((await copyImage('blob:pic')).success).toBe(false);
     });
   });
 });
