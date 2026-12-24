@@ -8,7 +8,10 @@ import {
   wrapChannelKey,
 } from '@/renderer/utils/crypto/crypto';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
+import { checkPendingKeyMembership } from '@/renderer/services/e2ee/pendingKeyMembership';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
+import type { Channel } from '@/renderer/types/chat';
+import { useMemberStore, type ServerMember } from '@/renderer/stores/chat/memberStore';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -146,6 +149,13 @@ describe('pending key request membership', () => {
         lookups[MEMBERS] = () => reply(members('someone-else'));
       },
     ],
+    [
+      'a server this account has left',
+      () => {
+        knowChannel();
+        lookups[MEMBERS] = () => reply({}, 403);
+      },
+    ],
     ['a conversation this account cannot see', () => {}],
   ])('refuses a user outside %s and does not retry', async (_, arrange) => {
     arrange();
@@ -215,6 +225,7 @@ describe('pending key request membership', () => {
 
   it.each([
     ['a server error', () => reply({}, 500)],
+    ['a rate limit', () => reply({}, 429)],
     ['no server id', () => reply({ channel: {} })],
   ])('retries when the channel lookup returns %s', async (_, failure) => {
     lookups[CHANNEL] = failure;
@@ -250,6 +261,30 @@ describe('pending key request membership', () => {
     lookups[DM] = () => reply(dm('recipient'));
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(uploadedTo()).toEqual(['recipient']));
+  });
+
+  it('ignores a loaded server member list that still names someone who left', async () => {
+    useChannelStore.setState({
+      channels: [{ id: 'conv-1', server_id: 'server-1' }] as Channel[],
+    });
+    useMemberStore.setState({
+      membersServerId: 'server-1',
+      members: [{ user_id: 'recipient' }] as ServerMember[],
+    });
+    lookups[MEMBERS] = () => reply(members('someone-else'));
+    await e2eeService.processPendingKeyRequests();
+    servedNobody();
+    expect(count(MEMBERS)).toBe(1);
+    expect(count(CHANNEL)).toBe(0);
+  });
+
+  it('sends no lookup when the session ends before the first', async () => {
+    let ended = false;
+    const isCurrent = () => !ended;
+    const check = checkPendingKeyMembership('conv-1', 'recipient', new Map(), isCurrent);
+    ended = true;
+    await expect(check).resolves.toBe('unavailable');
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 
   it('sends no second lookup when the session ends during the first', async () => {
