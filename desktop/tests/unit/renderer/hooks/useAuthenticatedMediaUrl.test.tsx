@@ -591,10 +591,11 @@ describe('useAuthenticatedMediaUrl', () => {
   it('evicts least-recently-used unmounted entries when exceeding MAX_CACHED_ENTRIES while pinning mounted ones', async () => {
     let seq = 0;
     createObjectURL.mockImplementation(() => `blob:lru-${++seq}`);
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(imageBytes.buffer as ArrayBuffer, {
-        headers: { 'Content-Type': 'image/png' },
-      })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
     );
     useAuthStore.getState().setAccessToken('image-session');
 

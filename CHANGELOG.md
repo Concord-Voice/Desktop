@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Fixed
+
+- **Media:** Server icons, user avatars, and group DM icons now cache in memory with stale-while-revalidate and initial-letter fallbacks so switching servers or navigating between servers and DMs no longer flashes broken images or refetches every icon.
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.

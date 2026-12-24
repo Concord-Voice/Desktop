@@ -64,7 +64,9 @@ describe('Identity media cache integration', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
 
     releaseResponse?.();
-    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:media-integration'));
+    await waitFor(() =>
+      expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:media-integration')
+    );
     expect(screen.queryByTestId('icon-fallback')).not.toBeInTheDocument();
   });
 
@@ -157,9 +159,7 @@ describe('Identity media cache integration', () => {
 
   it('keeps rendering img without src when AuthenticatedMediaImage has no fallback prop', () => {
     const iconPath = '/api/v1/media/server-icons/00000000-0000-4000-8000-000000000050';
-    server.use(
-      http.get(`${getApiBase()}${iconPath}`, () => new Promise(() => undefined))
-    );
+    server.use(http.get(`${getApiBase()}${iconPath}`, () => new Promise(() => undefined)));
     useAuthStore.getState().setAccessToken('session-1');
 
     render(<AuthenticatedMediaImage source={iconPath} alt="No Fallback Server" />);

@@ -238,7 +238,11 @@ function scheduleEntryRetry(entry: MediaCacheEntry, context: ApiRequestContext):
   entry.retryTimer = setTimeout(
     () => {
       entry.retryTimer = null;
-      if (entry.refs > 0 && cacheEntries.get(entry.key) === entry && isEntryContextCurrent(entry, context)) {
+      if (
+        entry.refs > 0 &&
+        cacheEntries.get(entry.key) === entry &&
+        isEntryContextCurrent(entry, context)
+      ) {
         entry.stale = true;
         startEntryFetch(entry, context);
       }
@@ -369,11 +373,7 @@ function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): vo
         return;
       }
 
-      const contentType = response.headers
-        .get('Content-Type')
-        ?.split(';')[0]
-        .trim()
-        .toLowerCase();
+      const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
       if (!contentType || !imageTypes.has(contentType)) {
         void response.body?.cancel().catch(() => undefined);
         if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
