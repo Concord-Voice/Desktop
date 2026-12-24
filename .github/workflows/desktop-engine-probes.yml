@@ -8,6 +8,7 @@ on:
       - "desktop/src/**"
       - "desktop/scripts/desktop-engine-probe/**"
       - "desktop/scripts/dialog-top-layer-probe/**"
+      - "desktop/scripts/pip-child-window-probe/**"
       - "desktop/scripts/audiocap-host-probe/**"
       - "desktop/scripts/build-native.mjs"
       - "desktop/native/**"

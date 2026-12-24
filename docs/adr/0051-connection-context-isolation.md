@@ -92,6 +92,10 @@ Main is the trusted shell and the only authority. `desktop/src/main/shellWindow.
 - **PiP windows** are `BrowserWindow`s built on their opener's session, never on a session the
   caller names. Only the foreground connection's bound primary may open one (`pip:open` is `app-global-mutate`), so a hidden view cannot raise an always-on-top window.
   Each connection has its own PiP id namespace and open budget (RT4, RT5 below).
+  **Superseded by [ADR-0053](0053-call-popout-child-window.md) (2026-12-23).** The PiP window and
+  `pip:open` are removed. The call pop-out is a child window of the opener's own renderer, admitted
+  in the opener's window-open handler. It shares the opener's session and has no binding. The
+  foreground-only rule, the per-connection namespace and the budget carry over.
 - **Content protection** is applied to the `BaseWindow` at creation, before any child view is
   added.
 - **Explicit teardown.** A child view's `webContents` is not destroyed when its `BaseWindow`
@@ -162,7 +166,7 @@ Admission is synchronous and runs before the handler:
 |---|---|---|
 | `connection-bound` | any bound primary main frame; the handler receives that connection's record and custody | `untrusted-sender` |
 | `app-global-read` | any bound primary main frame | `untrusted-sender` |
-| `pip-scoped` | a bound primary or PiP main frame | `untrusted-sender` |
+| `pip-scoped` (superseded by [ADR-0053](0053-call-popout-child-window.md): the class is removed, with the `pip` binding role) | a bound primary or PiP main frame | `untrusted-sender` |
 | `app-global-mutate` | the foreground connection's primary only | `untrusted-sender`, `not-foreground` |
 | `saas-only` | the `saas` primary only | `not-saas` |
 | `exempt-low-stakes` | the foreground primary; a refusal is a silent `undefined` | — |
@@ -408,12 +412,17 @@ Fix, in `spaOriginForSender` (`desktop/src/main/ipc/connectionSender.ts`): a PiP
 for the remote SPA only while the origin pinned when it was loaded **equals the current**
 remote-SPA origin. A current origin of `null` admits no remote SPA for anyone. An unpinned or
 mismatched PiP fails closed.
+**Superseded by [ADR-0053](0053-call-popout-child-window.md) (2026-12-23).** A pop-out loads no
+origin and has no binding, so there is no pin and no admission to revoke. The origin pin is removed.
 
 **S-3 — The S-2 fix stranded open PiPs.** A frameless PiP whose pin went stale could no longer
 call its own `pip:close`.
 Fix, in `desktop/src/main/main.ts`: `closePipsPinnedToStaleOrigin` is subscribed with
 `onSpaStateChange`, and `setRemoteSpaState` is the only writer of the remote-SPA origin. Every
 write destroys each PiP whose pin no longer equals the current origin.
+**Superseded by [ADR-0053](0053-call-popout-child-window.md) (2026-12-23).**
+`closePipsPinnedToStaleOrigin` and `pip:close` are removed. The opener closes its pop-outs, and main
+destroys them when the opener's document is replaced, crashes or is disposed.
 
 **RT1 — A sign-in from connection B cancelled connection A's in-flight Google or Apple sign-in
 (MEDIUM, Phase-4 red-team).** `googleFlow.ts` and `appleFlow.ts` each hold one process-wide
@@ -470,6 +479,9 @@ involved, so a background view could do it. Fix:
 
 **Residual (RT3):** a failed load in a saas PiP no longer triggers self-heal of the main saas
 view; the PiP's own document is not recovered by it either way.
+**The PiP parts of RT3 are superseded by [ADR-0053](0053-call-popout-child-window.md)
+(2026-12-23).** A pop-out keeps its initial empty document and loads nothing that can fail, so the
+residual no longer applies. The three fixes above stand.
 
 **RT4 — One PiP id namespace for all connections: a squat and an existence oracle (LOW/MED,
 Phase-4 red-team).** `pipWindows` in `main.ts` was one process-wide `Map` keyed by the id the
@@ -490,6 +502,12 @@ the view could tell when CVNet's controls were popped out. Fix, in `main.ts`:
 - Iterations over every PiP (quit, content protection, `closePipsPinnedToStaleOrigin`) stay
   process-wide on purpose.
 
+**The mechanism of RT4 is superseded by [ADR-0053](0053-call-popout-child-window.md)
+(2026-12-23); its rule stands.** `pipWindows`, `pip:open`, `pip:close` and `pip:session` are removed.
+Pop-outs are recorded under `<connectionId>:<id>` in `callPopoutWindows.ts`, and
+`pip:setAlwaysOnTop` and `pip:return` build the key from the sender's own connection. `pip:return` is
+`app-global-mutate`, so a background connection is refused. `isPipId` still bounds the id.
+
 **RT5 — One PiP open budget for all connections (LOW, Phase-4 red-team).** The 12-window cap
 and the 8-per-3 s token bucket were shared, so one connection's opens could leave another with
 no PiP. Foreground-only `pip:open` already narrowed this to a connection opening while it was
@@ -505,12 +523,18 @@ foreground. Fix, in `pipOpenPolicy.ts` and `main.ts`:
   `closed`; a `disposed` generation drops the connection's rate history
   (`releasePipOpenBudget`). Connection ids are never minted twice, so the release refills no one.
 
-`desktop/tests/unit/main/main.test.ts` § "#86 RT4/RT5" ports the red-team PoCs PIP-1 to PIP-5.
+`desktop/tests/unit/main/pipOpenPolicy.test.ts` and
+`desktop/tests/unit/main/callPopoutWindows.test.ts` cover the per-connection ids, caps and open rate.
 **Residual (RT5):** with three or more connections, two of them can fill the ceiling, and a
 refused open then tells the third that the others hold 12 PiPs. Each connection's PiPs are
 visible always-on-top windows, so this is not hidden activity. The churn bound is now per
 connection: the process-wide creation rate is 8 per 3 s times the number of connections that
 can be foreground in that window.
+**The mechanism of RT5 is superseded by [ADR-0053](0053-call-popout-child-window.md)
+(2026-12-23); its limits stand.** `pipOpenPolicy.ts` keeps the caps (12 per process, 6 per
+connection) and the rate (8 opens in 3 s per connection), and a `disposed` generation still drops
+the rate history. The window-open handler applies them instead of `pip:open`. The voice-controls and
+frames-grid pop-outs are gone.
 
 **RT6 — A background connection could restore and focus the window (LOW, Phase-4 red-team).**
 `app:focusWindow` was `connection-bound`, so a hidden view could restore a minimized window
@@ -580,7 +604,7 @@ Each row is a security decision taken in review. The table of record is
 | `attestation:get-token`, `attestation:clear-token` | `connection-bound`, narrowed in the handler to `saas` | the token cache is minted for the `saas` control plane; a non-`saas` connection neither reads nor clears it |
 | `permission:changed` (push) | sent to the requesting connection only | a status change is not broadcast to other connections |
 | `window:getVersionString` | `app-global-read` | primaries only |
-| `app:getVersion` | `pip-scoped` | PiP documents are admitted as well as primaries |
+| `app:getVersion` | `pip-scoped`; superseded by [ADR-0053](0053-call-popout-child-window.md): `app-global-read` | PiP documents are admitted as well as primaries; under ADR-0053 a pop-out has no app and no binding, so primaries only |
 | `spa:reloadLatest`, `spa:checkForUpdate`, `deeplink:*`, `invite:renderer-ready` | `saas-only` | first-party surfaces; none of them opens a window over the shell |
 | `billing:open` | `saas-only`, narrowed in the handler to the foreground connection; a refusal keeps the existing `untrusted sender` rejection | a first-party surface, and the billing sheet is a modal child over the shared shell window, so a hidden saas view behind a self-hosted one must not raise trusted-looking payment UI over the connection on screen (C10); a PiP stays refused (primary only) |
 | `connection:create`, `connection:activate` | `app-global-mutate` | only the foreground may open or switch a connection |
@@ -635,7 +659,8 @@ Unit and integration tests (Vitest), by file under `desktop/tests/`:
 - **Registry, generations, collision, live cap:** `unit/main/connectionRegistry.test.ts`
 - **Owner binding:** `unit/main/connectionCapability.test.ts`
 - **Sender admission matrix and the PiP origin pin (S-2):**
-  `unit/main/ipc/connectionSender.test.ts`
+  `unit/main/ipc/connectionSender.test.ts` (the pin cases are superseded by
+  [ADR-0053](0053-call-popout-child-window.md))
 - **Admission classes and the classification audit:** `unit/main/ipc/registry.test.ts`,
   `unit/main/ipc/channelClassification.test.ts`, `unit/main/eslint-no-raw-ipcmain.test.ts`
 - **Wrong-owner table:** `unit/main/ipc/wrongOwner.test.ts`, `unit/main/ipc/sso.test.ts`
@@ -666,6 +691,11 @@ in-process stub control planes return identical user ids. Seven tests run: cooki
 authenticated, a stale push after reload, the PiP session, and an outage on A that bumps no
 generation. Four are `test.fixme` (§ Known gaps, item 2). The spec was written and run on
 macOS arm64 only. Full CVNet + A + B against real control planes is #93's harness.
+**The PiP session test is superseded by [ADR-0053](0053-call-popout-child-window.md)
+(2026-12-23).** Its replacement checks that a call pop-out is on the opener's session and that a
+background connection is refused, on the dev origin. The probe covers the shared process (P1). That
+the call survives closing the pop-out is a hand check (item 18 in section 8 of the frontend
+handoff).
 
 Not automated: the visual check of the `BaseWindow` composition in every shipped theme, and
 the per-platform chrome rows in § Footprint.

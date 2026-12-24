@@ -321,6 +321,18 @@ vi.mock('../../../src/main/audiocapHost', () => ({
   wireAudiocapRendererLoss: vi.fn(),
 }));
 
+// The pop-out windows have their own test. Mocked here so a case can look, at the moment
+// main.ts destroys them, at whether the close intercept would still veto.
+const { mockDestroyAllCallPopouts } = vi.hoisted(() => ({ mockDestroyAllCallPopouts: vi.fn() }));
+vi.mock('../../../src/main/callPopoutWindows', () => ({
+  admitCallPopout: vi.fn(() => null),
+  callPopoutWindows: vi.fn(() => []),
+  destroyAllCallPopouts: mockDestroyAllCallPopouts,
+  initCallPopouts: vi.fn(),
+  returnToCall: vi.fn(() => false),
+  setCallPopoutAlwaysOnTop: vi.fn(() => false),
+}));
+
 // ── Per-platform re-import harness ─────────────────────────────────────────
 type HandlerFn = (...args: unknown[]) => unknown;
 const PLATFORMS = ['darwin', 'win32', 'linux'] as const;
@@ -336,6 +348,7 @@ async function importMainUnderPlatform(platform: (typeof PLATFORMS)[number]): Pr
   mockApp.on.mockClear();
   mockElectronAutoUpdater.on.mockClear();
   mockKillAudiocapHost.mockClear();
+  mockDestroyAllCallPopouts.mockReset();
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });
 
   // Import re-runs main.ts module init under this platform; createWindow runs
@@ -412,6 +425,28 @@ describe('quit lifecycle deadlock — regression for #1383', () => {
       '[darwin] update restart must not be intercepted as close-to-tray'
     ).not.toHaveBeenCalled();
   });
+});
+
+describe('call pop-outs are destroyed with the quit already in progress (ADR-0053)', () => {
+  for (const hookName of ['beforeQuit', 'beforeQuitForUpdate'] as const) {
+    it(`[darwin] ${hookName} sets the quit flag before it destroys the pop-outs`, async () => {
+      const main = await importMainUnderPlatform('darwin');
+      const hook = main[hookName];
+      expect(hook).toBeTypeOf('function');
+
+      // Control: outside a quit, the same close is vetoed.
+      const before = { preventDefault: vi.fn() };
+      fireClose(main.closeHandlers, before);
+      expect(before.preventDefault).toHaveBeenCalled();
+
+      const during = { preventDefault: vi.fn() };
+      mockDestroyAllCallPopouts.mockImplementation(() => fireClose(main.closeHandlers, during));
+      hook!();
+
+      expect(mockDestroyAllCallPopouts).toHaveBeenCalledOnce();
+      expect(during.preventDefault).not.toHaveBeenCalled();
+    });
+  }
 });
 
 describe('first-run close default — tray landed (#1099, supersedes the #1383 interim)', () => {

@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useRef, useCallback, useMemo } from 'react';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { createResizeKeyHandler } from '../../utils/ui/resizeKeyboard';
 import { useHasVoiceTextTarget } from '../../hooks/voice/useVoiceTextChatTarget';
@@ -13,16 +13,13 @@ const MAX_CHAT_RATIO = 0.7;
  * Persistent voice controls bar rendered at the bottom of the chat area
  * when the user is in voice but viewing a different channel.
  *
- * Includes: full VoiceControls, optional text chat drawer, pin/unpin,
- * and pop-out to Electron PiP window.
+ * Includes: full VoiceControls, optional text chat drawer and pin/unpin.
  *
  * In vertical layout mode, the text chat panel is rendered by MainView
  * as a side column instead of inside this bar.
  */
 const PersistentVoiceBar: React.FC = () => {
   const voiceControlsPinned = useVoiceStore((s) => s.voiceControlsPinned);
-  const voiceControlsPoppedOut = useVoiceStore((s) => s.voiceControlsPoppedOut);
-  const setVoiceControlsPoppedOut = useVoiceStore((s) => s.setVoiceControlsPoppedOut);
   const showVoiceTextChat = useVoiceStore((s) => s.showVoiceTextChat);
   const voiceTextChatLayout = useVoiceStore((s) => s.voiceTextChatLayout);
   const persistentTextChatHeight = useVoiceStore((s) => s.persistentTextChatHeight);
@@ -39,37 +36,6 @@ const PersistentVoiceBar: React.FC = () => {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const resizingRef = useRef(false);
-
-  // Electron PiP for pop-out controls
-  const handlePopOut = useCallback(async () => {
-    if (!globalThis.electron?.openPipWindow) return;
-
-    try {
-      await globalThis.electron.openPipWindow({
-        id: 'controls-main',
-        width: 480,
-        height: 80,
-        title: 'Concord Voice Controls',
-      });
-    } catch {
-      useVoiceStore.getState().setVideoSlotError('Could not open PiP. Close one or retry.');
-      return;
-    }
-    setVoiceControlsPoppedOut(true);
-  }, [setVoiceControlsPoppedOut]);
-
-  // Listen for PiP close to restore inline bar
-  useEffect(() => {
-    if (!voiceControlsPoppedOut) return;
-    const cleanup = globalThis.electron?.onPipClosed?.((closedId: string) => {
-      if (closedId === 'controls-main') {
-        setVoiceControlsPoppedOut(false);
-      }
-    });
-    return () => {
-      cleanup?.();
-    };
-  }, [voiceControlsPoppedOut, setVoiceControlsPoppedOut]);
 
   // Resize handler for text chat drawer (horizontal only)
   const handleChatResizeStart = useCallback(
@@ -118,11 +84,6 @@ const PersistentVoiceBar: React.FC = () => {
     [persistentTextChatHeight, setPersistentTextChatHeight]
   );
 
-  // When popped out to Electron PiP, hide the inline bar
-  if (voiceControlsPoppedOut) {
-    return null;
-  }
-
   return (
     <div
       ref={containerRef}
@@ -151,12 +112,7 @@ const PersistentVoiceBar: React.FC = () => {
       )}
 
       {/* Full controls bar */}
-      <VoiceControls
-        context="persistent"
-        onPopOut={
-          typeof globalThis.electron?.openPipWindow === 'function' ? handlePopOut : undefined
-        }
-      />
+      <VoiceControls context="persistent" />
     </div>
   );
 };

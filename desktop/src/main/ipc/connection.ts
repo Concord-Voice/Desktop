@@ -2,7 +2,7 @@
 // §3.7, §3.9).
 //
 //   connection:whoAmI      sendSync, read ONCE at preload evaluation. A synchronous map
-//                          lookup: the identity of the bound primary or PiP whose MAIN
+//                          lookup: the identity of the bound primary whose MAIN
 //                          frame asked, with a frame URL allowed for its kind; else null.
 //                          A first document whose commit is not recorded yet is checked
 //                          on its in-flight navigation's URL (D1, `admitUncommitted`).
@@ -97,7 +97,6 @@ const GENERATION_PUSH = 'connection:generation';
 const DEFAULT_VIEW_URL = 'app://concord/index.html';
 /** Longer than any origin a user types; bounds the URL parse of a hostile value. */
 const MAX_ORIGIN_LENGTH = 2048;
-const PIP_OR_PRIMARY = ['pip', 'primary'] as const;
 
 const loadView: ConnectionViewLoader = (contents, url) => contents.loadURL(url);
 
@@ -130,7 +129,7 @@ function identityFor(event: IpcMainEvent): ConnectionIdentity | null {
   // D1: the first document's sendSync can arrive before its commit is recorded.
   const sender = requireConnectionSender(
     event,
-    { roles: PIP_OR_PRIMARY, admitUncommitted: true },
+    { admitUncommitted: true },
     currentRemoteSpaOrigin()
   );
   if (!sender) return null;

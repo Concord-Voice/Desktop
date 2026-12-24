@@ -48,6 +48,12 @@
       "dep": "roarr",
       "range": "^2.15.3",
       "resolved": "3.3.0"
+    },
+    {
+      "consumer": "node_modules/lowlight",
+      "dep": "highlight.js",
+      "range": "~11.11.0",
+      "resolved": "11.13.0"
     }
   ]
 }

@@ -6,6 +6,7 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkSpoiler from './plugins/remarkSpoiler';
 import remarkEmojiShortcodes from './plugins/remarkEmojiShortcodes';
 import remarkMentionTokens from './plugins/remarkMentionTokens';
+import rehypeHighlightBudget from './plugins/rehypeHighlightBudget';
 import rehypeInlineEmoji from './plugins/rehypeInlineEmoji';
 import { sanitizeSchema } from './sanitizeSchema';
 import SafeLink from './SafeLink';
@@ -18,8 +19,8 @@ import './MarkdownContent.css';
 
 /**
  * MarkdownContent — memoized core pipeline that renders a Markdown string
- * through remark (GFM + Concord custom plugins) → rehype-sanitize → rehype-highlight
- * and then into React via react-markdown v9.
+ * through remark (GFM + Concord custom plugins) → highlight budget → rehype-highlight
+ * → inline emoji → rehype-sanitize, and then into React via react-markdown.
  *
  * Security: rehype-sanitize with our strict schema is the single XSS defense;
  * SafeLink is defense-in-depth for href protocols. No raw HTML passes through.
@@ -118,7 +119,12 @@ const MarkdownContentInner: React.FC<MarkdownContentProps> = ({
     <div className="markdown-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkSpoiler, remarkEmojiShortcodes, remarkMentionTokens]}
-        rehypePlugins={[rehypeHighlight, rehypeInlineEmoji, [rehypeSanitize, sanitizeSchema]]}
+        rehypePlugins={[
+          rehypeHighlightBudget,
+          rehypeHighlight,
+          rehypeInlineEmoji,
+          [rehypeSanitize, sanitizeSchema],
+        ]}
         components={components}
       >
         {content}

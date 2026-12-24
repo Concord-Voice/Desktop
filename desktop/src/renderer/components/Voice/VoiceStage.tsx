@@ -3,7 +3,9 @@ import { ChevronLeft, ChevronRight, PictureInPicture2, LayoutGrid, Focus } from 
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { useRenderStateReporter } from '../../hooks/voice/useRenderStateReporter';
 import type { RemoteVideoRole } from '../../services/voice/remoteVideoLayerPolicy';
+import { popoutWindows } from '../../services/voice/popoutWindows';
 import { ScreenShareAudioControls } from './ScreenShareAudioControls';
+import { openScreenPopout } from './voiceControlActions';
 import './VoiceStage.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 
@@ -233,6 +235,7 @@ const VoiceStage: React.FC = () => {
   const isDominantLocal = dominant?.isLocal ?? false;
   const dominantRemotePaused = !isDominantLocal && (dominant?.paused ?? false);
   const dominantHidden = isDominantLocal ? localStreamPaused : dominantRemotePaused;
+  const popoutSharerId = isDominantLocal ? undefined : dominant?.userId;
   return (
     <div className="voice-stage">
       <StageVideo
@@ -269,24 +272,16 @@ const VoiceStage: React.FC = () => {
         </button>
       )}
 
-      {/* PiP button (top-right) — pop out screen share to Electron PiP */}
-      {globalThis.electron?.openPipWindow && dominantScreenShareId && (
+      {/* Pop-out button (top-right) — a remote share only, never your own */}
+      {popoutSharerId && popoutWindows.isSupported() && (
         <button
+          type="button"
           className="voice-stage__pip-btn"
-          onClick={async () => {
-            try {
-              await globalThis.electron.openPipWindow({
-                id: `screen-${dominantScreenShareId}`,
-                width: 400,
-                height: 300,
-              });
-            } catch {
-              useVoiceStore.getState().setVideoSlotError('Could not open PiP. Close one or retry.');
-            }
-          }}
-          title="Pop out to PiP window"
+          onClick={() => openScreenPopout(popoutSharerId)}
+          aria-label={`Pop out ${dominantSharerName}'s screen only`}
+          title="Pop out this screen only"
         >
-          <PictureInPicture2 size={16} />
+          <PictureInPicture2 size={16} aria-hidden="true" />
         </button>
       )}
 

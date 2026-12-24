@@ -197,12 +197,12 @@ describe('hardening (guards added beyond the plan matrix)', () => {
     expect(requireOwner(event, b)).toBeNull();
   });
 
-  it('returns null for a pip of the owning connection', () => {
-    const { record } = setup(A, 1);
-    const pip = fakeWc(3);
-    bindSender(pip, record.connectionId, 'pip');
+  it('returns null for a call pop-out, while the owning primary is admitted', () => {
+    const { wc, record } = setup(A, 1);
     const b = bindOwner('audiocap', refOf(record));
-    expect(requireOwner(eventFor(pip, MAIN_FRAME), b)).toBeNull();
+    const popout = fakeWc(3);
+    expect(requireOwner(eventFor(popout, MAIN_FRAME), b)).toBeNull();
+    expect(requireOwner(eventFor(wc, MAIN_FRAME), b)).toBe(record);
   });
 
   it('returns null for a parentless frame that is not the webContents main frame', () => {

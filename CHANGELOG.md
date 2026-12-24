@@ -29,11 +29,23 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Before the app shares an encryption key with someone who is waiting for it, it now checks that they belong to the server or DM.
+A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. It also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
+
+### Removed
+
+- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
+
+### Fixed
+
+- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
+- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
+- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
+- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
 
 ### Security
 
 - **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
+- **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Up to 10,240 characters of code per message or file get syntax colors, and blocks past that are shown in full without them. The code highlighter is updated to highlight.js 11.13.0.
 
 ## [0.6.1] - 2026-12-23
 

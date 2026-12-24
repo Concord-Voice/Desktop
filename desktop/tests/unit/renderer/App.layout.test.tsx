@@ -64,8 +64,8 @@ describe('App layout — Titlebar position relative to .app', () => {
     const { resolve } = require('node:path');
     const appPath = resolve(__dirname, '../../../src/renderer/App.tsx');
     const src = readFileSync(appPath, 'utf-8');
-    // Pre-fix pattern (any whitespace between): {!isPipWindow && <Titlebar />}\s*<div className="app"
-    expect(src).not.toMatch(/\{!isPipWindow && <Titlebar \/>\}\s*<div className="app"/);
+    // Pre-fix pattern (any whitespace between): <Titlebar />\s*<div className="app"
+    expect(src).not.toMatch(/<Titlebar \/>\s*<div className="app"/);
   });
 });
 
@@ -74,20 +74,19 @@ describe('App layout — capture-moved banner placement (#87)', () => {
   const { resolve } = require('node:path');
   const src: string = readFileSync(resolve(__dirname, '../../../src/renderer/App.tsx'), 'utf-8');
 
-  it('mounts CaptureMovedBanner as the next sibling of UpdateBanner, outside the PiP window', () => {
-    expect(src).toMatch(/<UpdateBanner \/>\s*\{!isPipWindow && <CaptureMovedBanner \/>\}/);
+  it('mounts CaptureMovedBanner as the next sibling of UpdateBanner', () => {
+    expect(src).toMatch(/<UpdateBanner \/>\s*<CaptureMovedBanner \/>/);
   });
 
-  it('mounts CaptureMovedBanner exactly once, and only behind the PiP guard', () => {
+  it('mounts CaptureMovedBanner exactly once', () => {
     expect(src.match(/<CaptureMovedBanner \/>/g)).toHaveLength(1);
   });
 
-  it('mounts ServerSettingsNotice once, outside the PiP window', () => {
+  it('mounts ServerSettingsNotice once', () => {
     expect(src.match(/<ServerSettingsNotice \/>/g)).toHaveLength(1);
-    expect(src).toContain('{!isPipWindow && <ServerSettingsNotice />}');
   });
 
   it('mounts CaptureLeaseAnnouncer beside the banner', () => {
-    expect(src).toMatch(/\{!isPipWindow && <CaptureMovedBanner \/>\}\s*<CaptureLeaseAnnouncer \/>/);
+    expect(src).toMatch(/<CaptureMovedBanner \/>\s*<CaptureLeaseAnnouncer \/>/);
   });
 });

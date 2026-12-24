@@ -108,6 +108,15 @@ describe('preload sandbox contract (integration)', () => {
     expect(content).toContain('isTrayAction');
   });
 
+  it('exposes only the two call pop-out channels (IPC contract 44)', () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]pip:setAlwaysOnTop['"]/);
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]pip:return['"]/);
+    for (const removed of ['pip:open', 'pip:close', 'pip:session', 'pip:opened', 'pip:closed']) {
+      expect(content).not.toContain(removed);
+    }
+  });
+
   it('exposes only the dedicated account-erasure confirmation deep-link bridge', () => {
     const content = readFileSync(preloadPath, 'utf-8');
     expect(content).toContain('deeplink:account-erasure-confirmation');

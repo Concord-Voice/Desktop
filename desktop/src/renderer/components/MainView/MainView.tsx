@@ -1,6 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
-import { PipSignalingProxy } from '../../services/voice/pipSignalingProxy';
 import { createResizeKeyHandler } from '../../utils/ui/resizeKeyboard';
 import ChannelList from '../Channels/ChannelList';
 import ServerActionBar from '../Channels/ServerActionBar';
@@ -104,84 +103,6 @@ const MainPrimaryContent: React.FC<MainPrimaryContentProps> = ({
       <p>Privacy-first, self-hostable voice communication.</p>
     </div>
   );
-};
-
-/**
- * Owns the PiP signaling proxy lifecycle: created when the user is connected to
- * voice, disposed on disconnect/unmount. Extracted from MainView so the async
- * import + cleanup branching lives in a dedicated hook rather than inflating
- * MainView's cognitive complexity.
- */
-const usePipSignalingProxy = (isInVoice: boolean): void => {
-  useEffect(() => {
-    if (!isInVoice) return;
-    let cancelled = false;
-    let proxy: PipSignalingProxy | null = null;
-    // Capture voiceService ref synchronously for cleanup (avoids async race)
-    let capturedVoiceService:
-      (typeof import('../../services/voice/voiceService'))['voiceService'] | null = null;
-
-    // #3104 D6: subscribe to the capability push SYNCHRONOUSLY, before the
-    // dynamic import settles. The token minted at `pip:open` is what
-    // authenticates every subsequent PiP RPC, so a push that lands while the
-    // import is still in flight must be buffered rather than dropped — otherwise
-    // that PiP is indistinguishable from an arbitrary document for the rest of
-    // its life. Registering here removes the race instead of leaning on the
-    // PiP's own init retry to paper over it.
-    const pendingSessions: Array<{ id: string; token: string }> = [];
-    const removePipOpened = globalThis.electron?.onPipOpened?.((session) => {
-      if (proxy) proxy.registerSession(session.id, session.token);
-      else pendingSessions.push(session);
-    });
-    const removePipClosed = globalThis.electron?.onPipClosed?.((pipId: string) => {
-      if (proxy) {
-        proxy.onPipClosed(pipId);
-        return;
-      }
-      const pendingIndex = pendingSessions.findIndex((session) => session.id === pipId);
-      if (pendingIndex !== -1) pendingSessions.splice(pendingIndex, 1);
-    });
-
-    import('../../services/voice/voiceService')
-      .then(({ voiceService }) => {
-        if (cancelled) return;
-        capturedVoiceService = voiceService;
-        proxy = new PipSignalingProxy(voiceService);
-        for (const session of pendingSessions) proxy.registerSession(session.id, session.token);
-        pendingSessions.length = 0;
-
-        // Wire producer lifecycle events so PiP windows learn about new/removed producers
-        voiceService.onProducerAdded = (pid: string, uid: string, src: string) => {
-          proxy?.broadcastProducerAdded(pid, uid, src);
-        };
-        voiceService.onProducerClosed = (pid: string, uid: string) => {
-          proxy?.broadcastProducerClosed(pid, uid);
-        };
-        voiceService.onMediaKeyVersionChanged = (version: number) => {
-          proxy?.broadcastDecryptKeyVersion(version);
-        };
-        voiceService.onPeerDecryptKeysRemoved = (userId: string) => {
-          proxy?.broadcastPeerDecryptKeysRemoved(userId);
-        };
-      })
-      .catch(() => {
-        /* voiceService import failed — nothing to proxy */
-      });
-
-    return () => {
-      cancelled = true;
-      removePipOpened?.();
-      removePipClosed?.();
-      proxy?.dispose();
-      // Clear producer lifecycle callbacks synchronously to avoid race
-      if (capturedVoiceService) {
-        capturedVoiceService.onProducerAdded = null;
-        capturedVoiceService.onProducerClosed = null;
-        capturedVoiceService.onMediaKeyVersionChanged = null;
-        capturedVoiceService.onPeerDecryptKeysRemoved = null;
-      }
-    };
-  }, [isInVoice]);
 };
 
 const MainView: React.FC = () => {
@@ -340,18 +261,14 @@ const MainView: React.FC = () => {
   );
 
   // ─── Voice & layout detection ───
-  // Include 'reconnecting' so voice UI and PiP proxy survive transient
-  // network blips — only tear them down on an explicit disconnect/reset.
+  // Include 'reconnecting' so the voice UI survives transient network
+  // blips — only tear it down on an explicit disconnect/reset.
   const isInVoice =
     Boolean(voiceActiveChannelId) &&
     (voiceConnectionState === 'connected' || voiceConnectionState === 'reconnecting');
   const isViewingOwnVoiceChannel =
     activeChannel?.type === 'voice' && activeChannel.id === voiceActiveChannelId;
   const showPersistentBar = !!(isInVoice && !isViewingOwnVoiceChannel);
-
-  // PiP signaling proxy: create when connected to voice, dispose when disconnected.
-  // Kept at MainView level so it persists across navigation (VoiceView unmounts on nav).
-  usePipSignalingProxy(isInVoice);
 
   // Vertical voice text chat panel — rendered as a side column in MainView
   // instead of inside PersistentVoiceBar

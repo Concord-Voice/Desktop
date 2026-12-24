@@ -57,13 +57,6 @@ export function hasZoomBridge(): boolean {
   return getZoomBridge() !== null;
 }
 
-/** PiP windows (`#/pip/…`, the check `App.tsx` uses) never apply zoom: a 160 px
- *  tile at 50 % or 200 % is broken, and page zoom does not propagate between
- *  windows, so leaving it alone keeps it at 1x. */
-export function isPipWindow(): boolean {
-  return globalThis.location?.hash?.startsWith('#/pip/') ?? false;
-}
-
 /** The pre-#2367 `--ui-scale` value for a chosen scale. Total: a non-finite
  *  input is the neutral 1. */
 export function legacyUiScale(chosen: number): number {

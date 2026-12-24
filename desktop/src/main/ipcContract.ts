@@ -420,8 +420,17 @@ import type {
  *        Main derives the relying party from the sender's binding. The renderer
  *        feature-detects `electron?.webauthn`, so a shell below 43 keeps today's
  *        refusal. `SPA_MIN_CONTRACT` stays 19.
+ * - v44: Call pop-out rebuilt as a display-only child window. The renderer opens it
+ *        with `window.open('', 'concord-pip:<id>')`, which main admits or denies, so
+ *        opening needs no channel. Adds `pip:return` (`app-global-mutate`: only the
+ *        connection in front, and it never switches connections) and moves
+ *        `pip:setAlwaysOnTop` to `connection-bound` with a boolean reply; both sit
+ *        under `electron.pip`. Removes `pip:open`, `pip:close`, `pip:session`, the
+ *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer
+ *        feature-detects `electron.pip.setAlwaysOnTop`, and an older renderer finds
+ *        no `openPipWindow` and hides its pop-out buttons. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 43;
+export const IPC_CONTRACT_VERSION = 44;
 
 export type {
   LinkPreviewAspectRatio,

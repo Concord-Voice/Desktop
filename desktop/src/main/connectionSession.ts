@@ -48,8 +48,9 @@
 // 6. ONLY THE FOREGROUND PRIMARY REACHES THE OS BROWSER (C6b). The gate's `window.open`
 //    and `will-navigate` externalization admits the sender `open-external` admits: the
 //    foreground connection's bound primary, resolved at each event. A background
-//    primary or a PiP is denied without externalizing. Breaks if the check is the
-//    binding alone, since both events can be raised by script with no click.
+//    primary is denied without externalizing. Breaks if the check is the binding alone,
+//    since both events can be raised by script with no click. The one `window.open` that
+//    opens a window is the call pop-out (`callPopoutResponse`), from the same sender.
 //
 // Calls that carry NO webContents — a permission check made off-document (Electron
 // documents `notifications` checks and service-worker checks as always `null`) and
@@ -63,7 +64,15 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, net, session, shell, type Session, type WebContents } from 'electron';
+import {
+  app,
+  net,
+  session,
+  shell,
+  type Session,
+  type WebContents,
+  type WindowOpenHandlerResponse,
+} from 'electron';
 import {
   SAAS_SERVICE_ID,
   type ConnectionId,
@@ -178,6 +187,16 @@ export interface ConnectionSessionDeps {
   getService(id: ServiceId): ServiceRecord | undefined;
   /** The foreground connection, or null (connectionRegistry `foreground`). */
   foreground(): ConnectionRecord | null;
+  /**
+   * The allow response for a call pop-out, or null to refuse it (callPopoutWindows.ts).
+   * Asked only once every check on the opener has passed.
+   */
+  admitCallPopout(
+    opener: WebContents,
+    record: ConnectionRecord,
+    service: ServiceRecord,
+    frameName: string
+  ): WindowOpenHandlerResponse | null;
 }
 
 /** `saas` → `defaultSession`; a self-hosted service → its own `fromPath` session. */
@@ -213,7 +232,7 @@ const CLIPBOARD_PERMISSIONS: ReadonlySet<string> = new Set([
 /**
  * #199 re-expressed for #86: "the live main window's main frame" is the FOREGROUND
  * connection's bound primary, asking from its main frame at a URL permitted for its
- * service kind. A PiP, a background view, a subframe and an unbound webContents are
+ * service kind. A background view, a subframe and an unbound webContents are
  * denied. What breaks it: routing clipboard through the arbiter, which #87 replaces.
  */
 function clipboardAllowed(wc: WebContents, details: unknown, deps: ConnectionSessionDeps): boolean {
@@ -311,6 +330,12 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
     } else {
       callback('');
     }
+  });
+
+  // A download opens the system Save dialog over the window that started it. A call pop-out is
+  // unbound and its page can start one with no click, so only a bound view may download.
+  ses.on('will-download', (event, _item, wc) => {
+    if (wc && deps.bindingFor(wc) === undefined) event.preventDefault();
   });
 }
 
@@ -516,7 +541,7 @@ function isPermittedPackagedNavTarget(
  * #86 C6b: may `wc` hand a URL to the OS browser? Only the FOREGROUND connection's bound
  * primary, the sender `open-external` admits (`app-global-mutate`). `window.open` and
  * `will-navigate` need no click, so without this a hidden connection's script could open
- * the OS browser over the visible one. A PiP has no link of its own and is refused, as
+ * the OS browser over the visible one. A call pop-out is unbound and is refused, as
  * `open-external` refuses it. Breaks if this reads the binding alone, or reads it at install.
  */
 function mayExternalize(wc: WebContents, deps: ConnectionSessionDeps): boolean {
@@ -571,13 +596,37 @@ function gateNavigation(
 }
 
 /**
+ * The allow response for a call pop-out, or null when this open is not one (spec
+ * 2026-12-23-pip-call-popout-design §3.2). The page can call `window.open` with no click, so
+ * the opener must be the document `registerIpc` would admit as `app-global-mutate`: the
+ * foreground connection's live primary, at a URL permitted for its kind. Must stay
+ * synchronous: an `await` between a check and the answer would answer for another document.
+ */
+function callPopoutResponse(
+  contents: WebContents,
+  url: string,
+  frameName: string,
+  deps: ConnectionSessionDeps
+): WindowOpenHandlerResponse | null {
+  if (url !== 'about:blank' || !mayExternalize(contents, deps)) return null;
+  const record = boundRecord(contents, deps);
+  const service = record ? deps.getService(record.serviceId) : undefined;
+  if (!record || !service) return null;
+  const openerUrl = contents.mainFrame.url;
+  if (!isPermittedFrameUrlForKind(openerUrl, service.kind, deps.remoteSpaOrigin())) return null;
+  return deps.admitCallPopout(contents, record, service, frameName);
+}
+
+/**
  * The navigation gate for one webContents (`web-contents-created`). Every in-app
- * `window.open` is denied; the foreground primary's https: target goes to the OS
- * browser (C6b), and any other document's is dropped. `will-navigate` admits only the
- * targets of the connection's kind.
+ * `window.open` is denied except a call pop-out; the foreground primary's https: target
+ * goes to the OS browser (C6b), and any other document's is dropped. `will-navigate`
+ * admits only the targets of the connection's kind.
  */
 export function installNavigationGate(contents: WebContents, deps: ConnectionSessionDeps): void {
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url, frameName }) => {
+    const popout = callPopoutResponse(contents, url, frameName, deps);
+    if (popout) return popout;
     if (mayExternalize(contents, deps)) externalizeHttps(url);
     return { action: 'deny' };
   });
