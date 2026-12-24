@@ -19,6 +19,18 @@ describe('Atmosphere (#36)', () => {
     expect(container.querySelector('.atmosphere')).toHaveAttribute('aria-hidden', 'true');
   });
 
+  it('pauses the drift while the window is not focused', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    useSettingsStore.getState().setBackgroundAtmosphere(true);
+    const { container } = render(<Atmosphere />);
+    expect(container.querySelector('.atmosphere')).toHaveAttribute('data-paused', 'false');
+
+    hasFocus.mockReturnValue(false);
+    act(() => void globalThis.dispatchEvent(new Event('blur')));
+    expect(container.querySelector('.atmosphere')).toHaveAttribute('data-paused', 'true');
+    hasFocus.mockRestore();
+  });
+
   // jsdom does not apply stylesheets, so the rules are checked in the source.
   it('never blocks clicks, and yields to motion, contrast and video', () => {
     const css = readFileSync(
@@ -30,8 +42,9 @@ describe('Atmosphere (#36)', () => {
       /prefers-reduced-motion: no-preference\) \{\s*:root:not\(\[data-reduce-animations='true'\]\) \.atmosphere::after \{\s*animation:/
     );
     expect(css.match(/animation:/g)).toHaveLength(1);
+    expect(css).toMatch(/\[data-paused='true'\]::after \{\s*animation-play-state: paused/);
     expect(css).toMatch(
-      /\.app-layout:has\(\.voice-view video\) > \.atmosphere,\s*\[data-high-contrast='true'\] \.atmosphere \{\s*display: none/
+      /\.app-layout:has\(\.voice-view__voice-area video\) > \.atmosphere,\s*\[data-high-contrast='true'\] \.atmosphere \{\s*display: none/
     );
     expect(css).toMatch(/prefers-contrast: more\)[^{]*\{\s*\.atmosphere \{\s*display: none/);
   });

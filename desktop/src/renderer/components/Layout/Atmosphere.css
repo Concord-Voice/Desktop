@@ -35,17 +35,34 @@
   :root:not([data-reduce-animations='true']) .atmosphere::after {
     animation: atmosphere-drift 60s ease-in-out infinite;
   }
+
+  /* Same prefix as above: the shorthand there resets the play state at that specificity. */
+  :root:not([data-reduce-animations='true']) .atmosphere[data-paused='true']::after {
+    animation-play-state: paused;
+  }
 }
 
-/* A layer over the text costs a little contrast. Muted text sits close to 4.5:1 in many
-   themes, so move it toward the primary colour while the layer is on. Two steps, because
-   a custom property cannot refer to itself on the same element. */
+/* A layer over the text costs a little contrast. These four colours sit close to their
+   WCAG floor in many themes, so move them toward the primary text colour while the layer
+   is on; link-contrast.test.ts checks the result in every theme. Status and accent colours
+   stay as they are: they are also button fills, where the same move would cost contrast.
+   Two steps, because a custom property cannot refer to itself on the same element. */
 .app-layout:has(> .atmosphere) {
-  --atmosphere-text-muted: color-mix(in srgb, var(--text-muted) 88%, var(--text-primary));
+  --atmosphere-text-muted: color-mix(in srgb, var(--text-muted) 85%, var(--text-primary));
+  --atmosphere-link-color: color-mix(in srgb, var(--link-color) 85%, var(--text-primary));
+  --atmosphere-link-color-hover: color-mix(
+    in srgb,
+    var(--link-color-hover) 85%,
+    var(--text-primary)
+  );
+  --atmosphere-state-focused: color-mix(in srgb, var(--state-focused) 85%, var(--text-primary));
 }
 
 .app-layout:has(> .atmosphere) > * {
   --text-muted: var(--atmosphere-text-muted);
+  --link-color: var(--atmosphere-link-color);
+  --link-color-hover: var(--atmosphere-link-color-hover);
+  --state-focused: var(--atmosphere-state-focused);
 }
 
 @keyframes atmosphere-drift {
@@ -54,8 +71,9 @@
   }
 }
 
-/* Never tint camera video or a shared screen. */
-.app-layout:has(.voice-view video) > .atmosphere,
+/* Never tint camera video or a shared screen. The voice text chat is outside this area,
+   so a GIF there does not hide the layer. */
+.app-layout:has(.voice-view__voice-area video) > .atmosphere,
 [data-high-contrast='true'] .atmosphere {
   display: none;
 }

@@ -9,7 +9,8 @@ import './SettingsPreviewPanel.css';
  * `.message-*` / `.participant-tile-*` class names so they automatically
  * inherit theme, accent color, font size, UI scale, compact mode,
  * reduce-animations, and high-contrast through the existing CSS cascade
- * — no prop-drilling of draft values needed. The `draftSettingsStore`
+ * — no prop-drilling of draft values needed. The one exception is the
+ * `Atmosphere` layer in the chat preview, which reads the store itself. The `draftSettingsStore`
  * writes draft changes through to the real store on every keystroke (for
  * the doc-root data-attributes that drive these tokens), so what the user
  * sees in the preview is exactly what the app will render after Save.
