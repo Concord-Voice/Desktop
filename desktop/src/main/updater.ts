@@ -276,7 +276,7 @@ function revertPilotToStable(): void {
 }
 
 export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetResult {
-  if (installInFlight || downloadsInFlight > 0) {
+  if (installInFlight || downloadsInFlight > 0 || activeCheckOrigin !== null) {
     return { ok: false, reason: 'busy' };
   }
   const launchChannel = getLaunchUpdateChannel();
@@ -337,6 +337,41 @@ function sendToRenderer(channel: string, data: unknown): void {
   if (win && !win.isDestroyed()) {
     win.webContents.send(channel, data);
   }
+}
+
+function consumeFreshPilotTicketError(): PilotTicketError | null {
+  if (!lastPilotTicketError || Date.now() - lastPilotTicketError.at > PILOT_ERROR_TTL_MS) {
+    return null;
+  }
+  const err = lastPilotTicketError.error;
+  lastPilotTicketError = null;
+  return err;
+}
+
+function handlePilotTicketUpdaterError(err: PilotTicketError): void {
+  lastHandledPilotError = err;
+  if (err.kind === 'ineligible') {
+    requireLogger().info('Pilot update access denied; reverting channel to stable');
+    revertPilotToStable();
+    return;
+  }
+  if (err.kind === 'unauthenticated') {
+    if (activeCheckOrigin === 'scheduled') {
+      requireLogger().info('Skipping scheduled Pilot update check: no active SaaS session');
+      return;
+    }
+    const authMsg = 'Sign in to Concord Voice to check for Pilot updates.';
+    requireLogger().warn(authMsg);
+    updateSplashError(authMsg);
+    sendToRenderer('update:error', { message: authMsg });
+    notifyTray(settledTrayState());
+    return;
+  }
+  const transientMsg = 'Could not reach the Pilot update service. Please try again later.';
+  requireLogger().warn(`Pilot update ticket error: ${err.message}`);
+  updateSplashError(transientMsg);
+  sendToRenderer('update:error', { message: transientMsg });
+  notifyTray(settledTrayState());
 }
 
 /** Configure updater settings and register event handlers (runs exactly once). */
@@ -548,35 +583,9 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('error', (error: Error) => {
-    const freshPilotErr =
-      lastPilotTicketError && Date.now() - lastPilotTicketError.at <= PILOT_ERROR_TTL_MS
-        ? lastPilotTicketError.error
-        : null;
+    const freshPilotErr = consumeFreshPilotTicketError();
     if (freshPilotErr) {
-      lastPilotTicketError = null;
-      lastHandledPilotError = freshPilotErr;
-      if (freshPilotErr.kind === 'ineligible') {
-        requireLogger().info('Pilot update access denied; reverting channel to stable');
-        revertPilotToStable();
-        return;
-      }
-      if (freshPilotErr.kind === 'unauthenticated') {
-        if (activeCheckOrigin === 'scheduled') {
-          requireLogger().info('Skipping scheduled Pilot update check: no active SaaS session');
-          return;
-        }
-        const authMsg = 'Sign in to Concord Voice to check for Pilot updates.';
-        requireLogger().warn(authMsg);
-        updateSplashError(authMsg);
-        sendToRenderer('update:error', { message: authMsg });
-        notifyTray(settledTrayState());
-        return;
-      }
-      const transientMsg = 'Could not reach the Pilot update service. Please try again later.';
-      requireLogger().warn(`Pilot update ticket error: ${freshPilotErr.message}`);
-      updateSplashError(transientMsg);
-      sendToRenderer('update:error', { message: transientMsg });
-      notifyTray(settledTrayState());
+      handlePilotTicketUpdaterError(freshPilotErr);
       return;
     }
 
@@ -777,9 +786,18 @@ async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<Linu
   if (pendingUpdateChannel === 'pilot') {
     const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
     try {
-      return await verifyLinuxArtifact(file, sigUrl, (url) =>
-        fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) => net.request(opts))
-      );
+      return await verifyLinuxArtifact(file, sigUrl, async (url) => {
+        try {
+          return await fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) =>
+            net.request(opts)
+          );
+        } catch (err) {
+          if (err instanceof PilotTicketError && err.kind === 'ineligible') {
+            pendingPilotIneligibleRevert = true;
+          }
+          throw err;
+        }
+      });
     } catch (err) {
       if (err instanceof PilotTicketError) {
         if (err.kind === 'ineligible') {

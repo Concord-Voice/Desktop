@@ -459,8 +459,9 @@ contextBridge.exposeInMainWorld('electron', {
       ? (ipcRenderer.invoke(UPDATE_SET_CHANNEL, channel) as Promise<UpdateChannelSetResult>)
       : Promise.resolve({ ok: false, reason: 'invalid-channel' } as const),
   onUpdateChannelChanged: (callback: (event: UpdateChannelChangedEvent) => void) => {
+    let subscribed = true;
     const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
-      if (!isUpdateChannelChangedEvent(data)) return;
+      if (!subscribed || !isUpdateChannelChangedEvent(data)) return;
       callback({
         channel: data.channel,
         launchChannel: data.launchChannel,
@@ -469,6 +470,7 @@ contextBridge.exposeInMainWorld('electron', {
     };
     ipcRenderer.on(UPDATE_CHANNEL_CHANGED, handler);
     return () => {
+      subscribed = false;
       ipcRenderer.removeListener(UPDATE_CHANNEL_CHANGED, handler);
     };
   },

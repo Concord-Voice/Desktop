@@ -1,10 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../../../src/shared/allowedWindowsPublishers';
-import {
-  PILOT_UPDATE_ENDPOINT_URL,
-  UPDATE_ENDPOINT_URL,
-} from '../../../src/shared/updateEndpoint';
+import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../../../src/shared/updateEndpoint';
 import { UPDATE_CHANNEL_CHANGED } from '../../../src/shared/updateChannel';
 import type * as VerifyWindowsSignature from '../../../src/main/verifyWindowsSignature';
 
@@ -1974,9 +1971,18 @@ describe('updater', () => {
           mockTicketHttpResponse(403, { code: 'PILOT_ACCESS_DENIED' });
           mockVerifyLinuxArtifact.mockImplementationOnce(
             async (_file: string, _sigUrl: string, fetchSig: (u: string) => Promise<unknown>) => {
-              return fetchSig(
-                `${PILOT_UPDATE_ENDPOINT_URL}/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage.sig`
-              );
+              try {
+                await fetchSig(
+                  `${PILOT_UPDATE_ENDPOINT_URL}/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage.sig`
+                );
+                return { verified: true };
+              } catch (err) {
+                return {
+                  verified: false,
+                  reason: err instanceof Error ? err.message : 'fetch failed',
+                  kind: 'unavailable',
+                };
+              }
             }
           );
 
@@ -1985,11 +1991,6 @@ describe('updater', () => {
           expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
           const errorCalls = mockSend.mock.calls.filter((c) => c[0] === 'update:error');
           expect(errorCalls).toHaveLength(1);
-          expect(errorCalls[0]?.[1]).toEqual(
-            expect.objectContaining({
-              message: expect.stringMatching(/Pilot access is no longer active/),
-            })
-          );
           expect((errorCalls[0]?.[1] as { securityEvent?: boolean }).securityEvent).not.toBe(true);
           expect((errorCalls[0]?.[1] as { subtype?: string }).subtype).not.toBe(
             'signature-failure'

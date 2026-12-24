@@ -1,6 +1,6 @@
 # Update Trust Model
 
-> **Status:** Living document. Last updated 2026-12-22 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy).
+> **Status:** Living document. Last updated 2026-12-24 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy; #17 Pilot channel transport; #95 update channel picker & Model A activation).
 > **Audience:** Concord Voice contributors, security reviewers, and users who want to understand what they trust when accepting an auto-update.
 
 ## Release authority during extraction
@@ -120,8 +120,8 @@ Current Phase 1 behavior:
 
 Main can serve the signed last-known-good SPA cache at `spa-cache://concord`
 when a remote navigation fails or discovery reports a transient fetch failure.
-Before returning a cache URL, `resolveCachedSpa()` re-verifies the manifest
-signature against public keys shipped in the binary, its schema, freshness and
+Before returning a cache URL, `resolveChannelCachedSpa('prerelease')` re-verifies the v2 manifest
+signature against public keys shipped in the binary, its `channel: "prerelease"` binding, schema, freshness, and
 IPC compatibility, and every listed file's size and hash. An absent or invalid
 cache, or a failed cache navigation, falls back to the bundled `app://concord`
 renderer. Expected bundled decisions and IPC mismatches do not consult the cache.
@@ -135,11 +135,6 @@ leaves no live cache, which fails closed, and the next population restores the
 previous tree before its rollback check. Freshness checks trust the local wall
 clock; a user who turns the clock back can keep an expired cache servable, which
 is outside this threat model.
-
-The legacy cache selection does not bind a cached manifest to an expected
-update channel. The dormant channel cache foundation below adds that binding
-but is not yet wired into production; the channel discovery plumbing below does not change
-cache eligibility or verification.
 
 ### Channel discovery and activation (#95)
 

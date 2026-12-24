@@ -33,12 +33,10 @@ const ServerConfigSchema = z.object({
 
 export class ClientConfigService {
   private launchChannelPromise: Promise<UpdateChannel> | null = null;
-  private latchedLaunchChannel: UpdateChannel | null = null;
 
   // Captured once: changing binary update preferences must not switch a live renderer.
   constructor(explicitDiscoveryChannel?: UpdateChannel) {
     if (explicitDiscoveryChannel !== undefined) {
-      this.latchedLaunchChannel = explicitDiscoveryChannel;
       this.launchChannelPromise = Promise.resolve(explicitDiscoveryChannel);
     }
   }
@@ -48,11 +46,8 @@ export class ClientConfigService {
     this.launchChannelPromise = (async () => {
       try {
         const state = await globalThis.electron?.getUpdateChannel?.();
-        const ch = state && isUpdateChannel(state.launchChannel) ? state.launchChannel : 'stable';
-        this.latchedLaunchChannel = ch;
-        return ch;
+        return state && isUpdateChannel(state.launchChannel) ? state.launchChannel : 'stable';
       } catch {
-        this.latchedLaunchChannel = 'stable';
         return 'stable';
       }
     })();
@@ -188,7 +183,7 @@ export class ClientConfigService {
       // differs.
       const prevState = useClientConfigStore.getState();
       const prevSpaUrl = prevState.spaUrl;
-      const allowRemoteSpa = this.latchedLaunchChannel === 'prerelease';
+      const allowRemoteSpa = launchChannel === 'prerelease';
       const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
       const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
       const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
