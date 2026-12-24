@@ -1607,9 +1607,10 @@ describe('updater', () => {
           reason: 'user',
         });
 
-        // Announced update was on 'stable', so downloadUpdate() is blocked as stale.
-        await expect(updater.downloadUpdate()).rejects.toThrow(/channel changed/i);
-        expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+        // Stable and Pre-Release share the 'latest' feed, so a valid announcement
+        // remains downloadable without forcing a re-check.
+        await expect(updater.downloadUpdate()).resolves.toBeDefined();
+        expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
 
         // Switch back prerelease -> stable: restartRequired = false
         expect(updater.setUpdateChannel('stable')).toEqual({

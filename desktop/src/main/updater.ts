@@ -81,6 +81,7 @@ let lastHandledPilotError: PilotTicketError | null = null;
 let activeCheckOrigin: 'scheduled' | 'manual' | 'forced' | null = null;
 let pilotRevertFollowUpInFlight = false;
 let pendingPilotIneligibleRevert = false;
+let feedSwitchedRequiresCheck = false;
 
 function consumeHandledPilotError(): PilotTicketError | null {
   const err = lastHandledPilotError;
@@ -252,6 +253,7 @@ function revertPilotToStable(): void {
   if (activeUpdateChannel !== 'pilot') return;
   writeUpdateChannelPref('stable', logReadError);
   activeUpdateChannel = 'stable';
+  feedSwitchedRequiresCheck = true;
   announcedUpdateVersion = null;
   announcedUpdateChannel = null;
   lastRolloutDecision = null;
@@ -297,6 +299,7 @@ export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetRes
 
   if (feedChanged) {
     const hadStaleUpdate = announcedUpdateVersion !== null || pendingUpdateVersion !== null;
+    feedSwitchedRequiresCheck = true;
     announcedUpdateVersion = null;
     announcedUpdateChannel = null;
     lastRolloutDecision = null;
@@ -316,6 +319,10 @@ export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetRes
       sendToRenderer('update:not-available', { version: app.getVersion() });
     }
     notifyTray(settledTrayState());
+  } else if (announcedUpdateChannel !== null) {
+    // Stable and Pre-Release share the public 'latest' binary feed, so a valid
+    // announcement remains valid across Stable <-> Pre-Release switches.
+    announcedUpdateChannel = newChannel;
   }
 
   sendToRenderer(UPDATE_CHANNEL_CHANGED, {
@@ -484,6 +491,7 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
+    feedSwitchedRequiresCheck = false;
     // Defense-in-depth: suppress announcement if denied by local blocklist,
     // cached rollout decision, invalid manifest value, or manifest=0 without policy admission.
     const manifestPct = (info as UpdateInfo & { stagingPercentage?: unknown }).stagingPercentage;
@@ -530,6 +538,7 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-not-available', (info: UpdateInfo) => {
+    feedSwitchedRequiresCheck = false;
     requireLogger().info(`Up to date (v${info.version})`);
     updateSplashStatus('All systems go');
     sendToRenderer('update:not-available', { version: info.version });
@@ -583,6 +592,7 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('error', (error: Error) => {
+    feedSwitchedRequiresCheck = false;
     const freshPilotErr = consumeFreshPilotTicketError();
     if (freshPilotErr) {
       handlePilotTicketUpdaterError(freshPilotErr);
@@ -743,7 +753,10 @@ export async function downloadUpdate(): Promise<string[]> {
     notifyTray(settledTrayState());
     throw new Error('Update is no longer eligible for download.');
   }
-  if (announcedUpdateVersion !== null && announcedUpdateChannel !== activeUpdateChannel) {
+  if (
+    feedSwitchedRequiresCheck ||
+    (announcedUpdateVersion !== null && announcedUpdateChannel !== activeUpdateChannel)
+  ) {
     announcedUpdateVersion = null;
     announcedUpdateChannel = null;
     notifyTray(settledTrayState());
