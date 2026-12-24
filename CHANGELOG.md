@@ -35,6 +35,14 @@ A very long code block in a message or Markdown file no longer freezes the app. 
 
 - **DMs:** A group DM can now hold up to 25 people, when the server allows it. A server that does not state a limit still allows 10 ([Self-Hosted#118](https://github.com/Concord-Voice/Self-Hosted/issues/118)).
 
+### Added
+
+- **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
+
+### Changed
+
+- **Phone verification:** The opt-in now asks for consent to each delivery method in its own words, and says what to do when a code cannot be sent, such as using another number or replying START after an opt-out.
+
 ### Removed
 
 - **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
