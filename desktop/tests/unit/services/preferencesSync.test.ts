@@ -229,6 +229,7 @@ describe('preferencesSyncService', () => {
           fontNavigation: 'inter',
           fontMessages: 'lato',
           trayIconStyle: 'dark',
+          backgroundAtmosphere: true,
         },
       }));
       server.use(
@@ -244,6 +245,7 @@ describe('preferencesSyncService', () => {
           fontNavigation: 'inter',
           fontMessages: 'lato',
           trayIconStyle: 'dark',
+          backgroundAtmosphere: true,
         },
       });
       expect((encryptedBlob as { v: number }).v).toBe(1);
@@ -561,6 +563,7 @@ describe('preferencesSyncService', () => {
           fontNavigation: 'inter',
           fontMessages: 'lato',
           trayIconStyle: 'colour',
+          backgroundAtmosphere: true,
         },
       });
       server.use(
@@ -582,6 +585,7 @@ describe('preferencesSyncService', () => {
         'fontNavigation',
         'fontMessages',
         'trayIconStyle',
+        'backgroundAtmosphere',
       ] as const) {
         expect(after[key]).toBe(before[key]);
       }

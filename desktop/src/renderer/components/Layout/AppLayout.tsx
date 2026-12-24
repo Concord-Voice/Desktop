@@ -5,6 +5,7 @@ import {
   useLayoutStore,
 } from '../../stores/ui/layoutStore';
 import { createResizeKeyHandler } from '../../utils/ui/resizeKeyboard';
+import Atmosphere from './Atmosphere';
 import { DockOverlayProvider } from './DockShell';
 import './AppLayout.css';
 
@@ -139,6 +140,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({
         <div className="layout-member-space" data-context-area="members">
           {memberSpace}
         </div>
+        <Atmosphere />
       </div>
     </DockOverlayProvider>
   );
