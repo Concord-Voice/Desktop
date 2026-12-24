@@ -662,11 +662,15 @@ function useCopyImage(url: string | null): { copy: () => void; note: React.React
       .then(setResult)
       .catch(() => undefined); // Unreachable: copyImage reports failure as a result.
   }, [url]);
-  const note = result && (
-    <div className="attachment-copy-note" role={result.success ? 'status' : 'alert'}>
-      {result.success ? 'Image copied' : result.error}
-    </div>
-  );
+  const note =
+    result &&
+    (result.success ? (
+      <output className="attachment-copy-note">Image copied</output>
+    ) : (
+      <div className="attachment-copy-note" role="alert">
+        {result.error}
+      </div>
+    ));
   return { copy, note };
 }
 
