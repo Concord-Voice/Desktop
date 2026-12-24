@@ -29,6 +29,14 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Before the app shares an encryption key with someone who is waiting for it, it now checks that they belong to the server or DM.
+
+### Security
+
+- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
+
+## [0.6.1] - 2026-12-23
+
 When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
 
 ### Added
@@ -61,7 +69,6 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Security
 
-- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
 - **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
 
 ## [0.6.0] - 2026-12-22
