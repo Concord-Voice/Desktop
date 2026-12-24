@@ -40,6 +40,7 @@ import {
 } from './e2eeErrors';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
 import { fetchParticipantPublicKeys } from './participantPublicKeys';
+import { checkPendingKeyMembership, type PendingKeyLookups } from './pendingKeyMembership';
 
 // Session lifetime — keys cached until explicit invalidation (rotation) or logout/close.
 // Lazy fetch + hold: each channel's key is fetched on first visit and held for the session.
@@ -1179,13 +1180,25 @@ class E2EEService {
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
 
     try {
+      const lookups: PendingKeyLookups = new Map();
       const page = await this.fetchPendingKeyRequests(sessionGeneration);
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
+      // Taken before any member list is read: a list is read once per sweep, so
+      // a key change after that, such as a removal, voids the check made with it.
+      const guarded = page.requests.map((request) => ({
+        request,
+        guard: this.createChannelOperationGuard(request.channel_id),
+      }));
       let stopped = false;
-      for (const request of page.requests) {
-        const action = await this.processPendingKeyRequest(request, sessionGeneration);
+      for (const { request, guard } of guarded) {
+        const action = await this.processPendingKeyRequest(
+          request,
+          sessionGeneration,
+          lookups,
+          guard
+        );
         if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
         if (action === 'rate-limited') {
           this.pendingKeyRequestRerun = false;
@@ -1305,15 +1318,44 @@ class E2EEService {
 
   private async processPendingKeyRequest(
     request: PendingKeyRequest,
-    sessionGeneration: number
+    sessionGeneration: number,
+    lookups: PendingKeyLookups,
+    guard: E2EEChannelOperationGuard
   ): Promise<PendingKeyAction> {
+    const membership = await checkPendingKeyMembership(
+      request.channel_id,
+      request.user_id,
+      lookups,
+      () => this.isPendingKeyRequestSessionCurrent(sessionGeneration)
+    );
+    if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
+    if (membership === 'rate-limited') return 'rate-limited';
+    if (membership === 'unavailable') {
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return 'stop';
+    }
+    if (membership === 'not-member') {
+      // Terminal for this sweep: no key fetch, no wrap, no upload, no retry timer.
+      console.warn('[E2EE] Refused a pending key request for a user outside the conversation', {
+        channelId: request.channel_id,
+        userId: request.user_id,
+      });
+      return 'continue';
+    }
+
     const recipientKey = await this.fetchPendingRecipientPublicKey(request, sessionGeneration);
     if (recipientKey.action !== 'process') return recipientKey.action;
 
     const wrappedKey = await this.wrapPendingKey(request, recipientKey.data, sessionGeneration);
     if (wrappedKey.action !== 'process') return wrappedKey.action;
 
-    return this.uploadPendingKey(request, recipientKey.data, wrappedKey.data, sessionGeneration);
+    return this.uploadPendingKey(
+      request,
+      recipientKey.data,
+      wrappedKey.data,
+      sessionGeneration,
+      guard
+    );
   }
 
   private async fetchPendingRecipientPublicKey(
@@ -1408,7 +1450,8 @@ class E2EEService {
     request: PendingKeyRequest,
     recipientKey: PendingRecipientPublicKey,
     wrappedKey: WrappedPendingKey,
-    sessionGeneration: number
+    sessionGeneration: number,
+    guard: E2EEChannelOperationGuard
   ): Promise<PendingKeyAction> {
     // Echo the recipient's public-key version the CSK was wrapped against (#2420)
     // so the server can skip + self-heal a wrap that raced a concurrent key reset.
@@ -1430,11 +1473,17 @@ class E2EEService {
 
     let res: Response;
     try {
-      res = await apiFetch(`/api/v1/e2ee/keys/${request.channel_id}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(uploadBody),
-      });
+      res = await apiFetch(
+        `/api/v1/e2ee/keys/${request.channel_id}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(uploadBody),
+        },
+        // Runs right before every send, a retry included, so a key that changed
+        // since the sweep began is never sent.
+        { assertBeforeDispatch: () => guard.assertCurrent() }
+      );
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
       console.warn('[E2EE] Failed to upload pending key distribution', {

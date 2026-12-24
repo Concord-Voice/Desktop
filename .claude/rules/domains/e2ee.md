@@ -228,6 +228,20 @@ servicing (`e2eeService.processPendingKeyRequests`) leaves the request pending.
 That recipient gets the key later through a pending key request. Fetch each
 recipient id once, so a key and its version always come from one response.
 
+Pending-key servicing also checks the recipient first
+(`services/e2ee/pendingKeyMembership.ts`). It wraps only for a user in the
+channel's server member list or in the DM's participants, and it always fetches
+that list, once per sweep: the stores map a channel to its server, but their
+member lists can be stale, so never take a positive answer from them. A user
+outside the conversation is refused before any key fetch and starts no retry
+timer. A channel guard taken before any list is read is asserted before every send,
+so a key change in between, such as a removal, sends nothing and retries.
+A 403 or 404 counts as outside (for the channel lookup, the DM lookup is
+tried next). A 429 ends the sweep and retries later. Any other failure serves
+nobody who depends on that lookup and uses the normal retry. The list covers the
+whole server, not who can view a private channel. The control plane supplies it,
+so this check does not replace verified recipient keys.
+
 ### Epoch resolution fails closed on a read error
 
 `channels.resolveTargetKeyVersionDM` is the only place a DM distribution epoch is
@@ -266,7 +280,7 @@ also stay BEFORE the body parse, so a refused request never pays for a read it
 was never going to use, and it carries a 250 ms admission bound: `IsRateLimited`
 fails open on a Redis error, so without one a stalled Redis costs the ceiling AND
 holds the request for the full server timeout. It is sized
-to legitimate peer-fulfillment fan-out — `appendDMPendingRequests` shows every
+to legitimate peer-fulfillment fan-out — the pending-keys reader shows every
 holder every non-self pending row, so an N-participant conversation emits up to
 (N/2)² POSTs per sweep — and bounds the multi-account aggregate only; the route's
 own 10/min per-user limit is what bounds a single actor.
@@ -334,20 +348,22 @@ strand a peer by wrapping garbage bytes the server cannot verify — the same
 limit that lets any holder rotate garbage — so this closes the trivial self-only
 primitive, not that tail.
 
-**The ledger row is written by the successor claim, never ahead of it.** A
+**The ledger row is written by the successor claim, except on a departure.** A
 committed successor claim inserts `dm_key_revocations (previous → new)` in the
 same transaction as the wraps (`reason` `manual_rotation` from the rotate
-route, `successor_claim` from the unified route). Group-DM member add/remove
-therefore write NO ledger row: they emit `key_revocation` — the event
-clients act on, `reason` `member_added` / `member_removed` / `member_left` — as
-a CUE, and the coordinator's claim records the revocation together with the
-successor. Until that claim lands the old epoch stays readable and sendable;
-never revoke an epoch ahead of its successor. There is no `key_rotation` event
+route, `successor_claim` from the unified route). A group-DM member add therefore
+writes NO ledger row: it emits `key_revocation` — the event clients act on,
+`reason` `member_added` — as a CUE, and the coordinator's claim records the
+revocation together with the successor. Until that claim lands the old epoch
+stays readable and sendable. **A departure is the exception:** a removal, a
+leave or a block records the revocation in its own transaction, ahead of the
+successor, so a send at the old epoch is refused from that commit on. There is no `key_rotation` event
 and no `dm.RotateKey` handler. Two reads follow from this: a **versioned**
 fetch of a wrap the caller holds is served even when that epoch is revoked
 (history stays readable — only a current-key fetch answers `REVOKED_EPOCH`),
-and `appendDMPendingRequests` serves a pending row to CURRENT-epoch holders
-only, so a stale holder cannot fulfil it with a revoked key. The
+and the pending-keys reader serves a DM pending row to CURRENT-epoch holders
+only, so a stale holder cannot fulfil it with a revoked key, and only while its
+requester is still a participant. The
 `REVOKED_EPOCH` refusal carries `successor_epoch`, the ledger's replacement
 for the epoch the caller holds — disclosing nothing the caller and every
 participant's `key_revocation` push did not already have.

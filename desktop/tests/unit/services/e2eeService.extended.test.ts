@@ -26,6 +26,12 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   API_BASE: 'http://localhost:8080',
 }));
 
+// Every recipient here is in the conversation. pendingKeyMembership.test.ts
+// covers the check itself.
+vi.mock('@/renderer/services/e2ee/pendingKeyMembership', () => ({
+  checkPendingKeyMembership: async () => 'member',
+}));
+
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { deferred } from '../../helpers/deferred';
 const mockApiFetch = vi.mocked(apiFetch);
@@ -1015,7 +1021,9 @@ describe('e2eeService — extended', () => {
 
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'early-user', channel_id: 'early-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map),
+          expect.anything()
         );
         expect((e2eeService as any).pendingKeyPageCursor).toBe('page-1');
       } finally {
@@ -1104,7 +1112,9 @@ describe('e2eeService — extended', () => {
           expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'user-after-cap', channel_id: 'channel-after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1155,7 +1165,9 @@ describe('e2eeService — extended', () => {
           expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'after-cap', channel_id: 'after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1165,7 +1177,9 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenNthCalledWith(
             3,
             { user_id: 'early-user', channel_id: 'early-channel' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1226,7 +1240,9 @@ describe('e2eeService — extended', () => {
           ]);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'stale-user', channel_id: 'stale-channel', key_version: 1 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1235,7 +1251,9 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenCalledTimes(2);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'fresh-user', channel_id: 'fresh-channel', key_version: 2 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1263,7 +1281,9 @@ describe('e2eeService — extended', () => {
         expect(mockApiFetch).toHaveBeenCalledTimes(1);
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'legacy-user', channel_id: 'legacy-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map),
+          expect.anything()
         );
       } finally {
         restore();

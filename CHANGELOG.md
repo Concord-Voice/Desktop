@@ -29,7 +29,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens.
+A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
 
 ### Removed
 
@@ -44,6 +44,7 @@ A very long code block in a message or Markdown file no longer freezes the app. 
 
 ### Security
 
+- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
 - **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Up to 10,240 characters of code per message or file get syntax colors, and blocks past that are shown in full without them. The code highlighter is updated to highlight.js 11.13.0.
 
 ## [0.6.1] - 2026-12-23
