@@ -4078,6 +4078,41 @@ describe('VoiceService', () => {
           }
         }
       );
+
+      it('runs the fallback after a rebuild leave when the emergency cleanup in between threw', async () => {
+        const bridge = stubCaptureBridge();
+        const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        await joinVoiceChannel();
+        const gate = deferred();
+        const cleanup = vi
+          .spyOn(voiceService as any, 'cleanup')
+          .mockImplementationOnce(() => gate.promise);
+        const teardown = vi
+          .spyOn(voiceService as any, 'cleanupMediaAndTransports')
+          .mockImplementationOnce(() => {
+            throw new Error('teardown failed');
+          });
+        const emergency = vi.spyOn(voiceService, 'emergencyCleanup');
+        try {
+          const leave = voiceService.leaveChannel({ internalRebuild: true });
+          const rejected = expect(leave).rejects.toBe(failure);
+          expect(() => voiceService.emergencyCleanup({ keepCaptureLease: true })).toThrow(
+            'teardown failed'
+          );
+          expect(bridge.release).not.toHaveBeenCalled();
+
+          gate.reject(failure);
+          await rejected;
+
+          expect(emergency).toHaveBeenCalledTimes(2);
+          expect(bridge.release).toHaveBeenCalledTimes(1);
+        } finally {
+          cleanup.mockRestore();
+          teardown.mockRestore();
+          emergency.mockRestore();
+          logError.mockRestore();
+        }
+      });
     });
   });
 
@@ -7874,6 +7909,90 @@ describe('VoiceService', () => {
         consumerId: 'cons-test',
       });
       expect(consumer.resume).toHaveBeenCalled();
+    });
+
+    /** Join and consume `sa-1` once. The server answers each later consume with the same id. */
+    async function consumeOnceForRepeat() {
+      const { recvTransport } = await joinVoiceChannel();
+      const first = createMockConsumer('cons-held', 'audio', 'sa-1');
+      recvTransport.consume
+        .mockResolvedValueOnce(first)
+        .mockResolvedValue(createMockConsumer('cons-held', 'audio', 'sa-1'));
+      const answer = {
+        id: 'cons-held',
+        producerId: 'sa-1',
+        kind: 'audio',
+        rtpParameters: {},
+        source: 'screen-audio',
+        producerUserId: 'user-2',
+      };
+      setupEmitResponses({ consume: answer, 'resume-consumer': undefined });
+      const svc = voiceService as any;
+      await svc.consumeProducer('sa-1', 'user-2', 'audio');
+      expect(svc.consumers.get('cons-held')).toBe(first);
+      mockSocket.emit.mockClear();
+      return { svc, recvTransport, first, answer };
+    }
+
+    const heldCloses = () =>
+      mockSocket.emit.mock.calls.filter(([event]: unknown[]) => event === 'close-consumer');
+
+    it('builds nothing when a repeat consume is answered with a consumer already held', async () => {
+      const { svc, recvTransport, first } = await consumeOnceForRepeat();
+
+      await svc.consumeProducer('sa-1', 'user-2', 'audio');
+
+      expect(mockSocket.emit).toHaveBeenCalledWith(
+        'consume',
+        expect.objectContaining({ producerId: 'sa-1' }),
+        expect.any(Function)
+      );
+      expect(recvTransport.consume).toHaveBeenCalledTimes(1);
+      expect(svc.consumers.get('cons-held')).toBe(first);
+      expect(heldCloses()).toHaveLength(0);
+    });
+
+    it('does not close the held consumer when a repeat consume is cancelled in flight', async () => {
+      const { svc, recvTransport, first, answer } = await consumeOnceForRepeat();
+      let respond: ((r: unknown) => void) | undefined;
+      mockSocket.emit.mockImplementation(
+        (event: string, _data: unknown, callback?: (r: unknown) => void) => {
+          if (event === 'consume') respond = callback;
+        }
+      );
+
+      const repeat = svc.consumeProducer('sa-1', 'user-2', 'audio');
+      await vi.waitFor(() => expect(respond).toBeDefined());
+      // Cancel the request only. A producer close would also close the held consumer.
+      expect(svc.pendingConsumes.size).toBe(1);
+      for (const token of svc.pendingConsumes) token.cancelled = true;
+      respond?.(answer);
+      await repeat;
+
+      expect(heldCloses()).toHaveLength(0);
+      expect(svc.consumers.get('cons-held')).toBe(first);
+      expect(first.close).not.toHaveBeenCalled();
+      expect(recvTransport.consume).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes the server consumer of a cancelled consume that is not held', async () => {
+      const { recvTransport } = await joinVoiceChannel();
+      const svc = voiceService as any;
+      let respond: ((r: unknown) => void) | undefined;
+      mockSocket.emit.mockImplementation(
+        (event: string, _data: unknown, callback?: (r: unknown) => void) => {
+          if (event === 'consume') respond = callback;
+        }
+      );
+
+      const consume = svc.consumeProducer('sa-1', 'user-2', 'audio');
+      await vi.waitFor(() => expect(respond).toBeDefined());
+      for (const token of svc.pendingConsumes) token.cancelled = true;
+      respond?.({ id: 'cons-new', producerId: 'sa-1', kind: 'audio', rtpParameters: {} });
+      await consume;
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('close-consumer', { consumerId: 'cons-new' });
+      expect(recvTransport.consume).not.toHaveBeenCalled();
     });
 
     it('skips consume when no device', async () => {
@@ -11832,11 +11951,34 @@ describe('receive-transform bypass probe', () => {
     }
   });
 
+  // `onRecord` is what each live receive transport was built with when the join settles.
+  // false = built before the switch to the legacy pipeline.
   it.each([
-    ['rebuilds once after the join in flight settles', true, false, 1],
-    ['does not rebuild when a plain leave is running as the join settles', true, true, 0],
-    ['rebuilds at once with no join in flight', false, false, 1],
-  ])('legacy fallback %s', async (_name, joining, leaving, rebuilds) => {
+    ['rebuilds once after the join in flight settles', true, false, { audio: false }, 1],
+    [
+      'does not rebuild when a plain leave is running as the join settles',
+      true,
+      true,
+      { audio: false },
+      0,
+    ],
+    ['rebuilds at once with no join in flight', false, false, {}, 1],
+    [
+      'does not rebuild a call that joined on the legacy pipeline',
+      true,
+      false,
+      { audio: true, video: true },
+      0,
+    ],
+    ['does not rebuild with no receive transport', true, false, {}, 0],
+    [
+      'rebuilds when one transport is from before the switch',
+      true,
+      false,
+      { audio: true, video: false },
+      1,
+    ],
+  ])('legacy fallback %s', async (_name, joining, leaving, onRecord, rebuilds) => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('RTCRtpSender', { prototype: { createEncodedStreams: () => ({}) } });
     useVoiceStore.setState({ activeChannelId: 'chan-1', isDMCall: false });
@@ -11860,6 +12002,7 @@ describe('receive-transform bypass probe', () => {
       if (joining) join = svc.joinChannel('chan-2').catch(() => undefined);
       svc.leaveChannel = leave;
       svc.joinChannel = vi.fn().mockResolvedValue(undefined);
+      svc.recvInsertableStreams = onRecord;
 
       svc.engageLegacyFallback();
       expect(rebuildLeaves()).toBe(joining ? 0 : 1);
@@ -11871,6 +12014,7 @@ describe('receive-transform bypass probe', () => {
 
       expect(rebuildLeaves()).toBe(rebuilds);
     } finally {
+      svc.recvInsertableStreams = {};
       lease.resolve({ status: 'declined' });
       gate.resolve();
       await join;

@@ -574,7 +574,9 @@ repository, not an observation about this bump.
   and answers 0, which reads as a bypass. Each consumer that the new session creates arms its own
   probe. A legacy rebuild asked for while a join is in flight waits in `afterUndecidedJoin` until that join
   settles, because a rebuild under it would leave the join connected to nothing. It does not start if
-  a plain leave is in its cleanup at that moment.
+  a plain leave is in its cleanup at that moment. It starts only if a live receive transport was built
+  before the switch (`recvInsertableStreams` holds a `false`). A call that the join connected after the
+  switch is already on the legacy pipeline, and a rebuild would leave and rejoin it for nothing.
 - Every mic, camera, screen, screen-audio, and re-produce call attaches its encrypt transform in
   mediasoup-client's synchronous `onRtpSender` callback. That callback runs immediately after the
   `RTCRtpSender` is created and before offer creation or server-side `produce` signaling. An
@@ -1699,6 +1701,11 @@ duplicate window.
   offers the share again if it is still live. Paired shared sound that arrives after a tune-out is
   closed, unless another screen share of that user is tuned in (`consumePairedScreenAudio`): a sharer
   who replaces the picture meanwhile (a codec or layer swap) keeps the sound on the replacement.
+  The replacement can ask for the same paired sound while the first request is in flight. The media
+  server answers a repeat consume of one producer on one transport with the consumer it already made.
+  `consumeProducerImpl` returns when it already holds that consumer id, before its cancelled check. Do
+  not build that consumer again, because its mid would be added twice. Do not send `close-consumer` for
+  it, because that would end the first request's media.
 - **No menu, tooltip component, toast or second portal inside a pop-out.** They mount on the main
   document. Use `title`.
 - **No new store.** Window state lives in the `popoutWindows` service, read through
@@ -1745,10 +1752,16 @@ rebuild intent (`legacyRebuildIntent`), so a rebuild that is waiting does not re
 
 The fallback is skipped in two cases only. In the first, a join took the call over since the leave
 began (`joinTakeovers` changed). That join got the capture lease and settles the call itself. In the
-second, the leave is an `internalRebuild` leave and an emergency cleanup ran since it began
-(`emergencyCleanupGeneration` changed). That cleanup already ended the call and decided the lease: the
+second, the leave is an `internalRebuild` leave and an emergency cleanup ran to its end since it began
+(`emergencyCleanupsCompleted` changed). That cleanup already ended the call and decided the lease: the
 sustained-outage teardown keeps it for its rejoin. A plain leave still runs the fallback then, and
-releases the lease. Do not skip the fallback for a ring with no call in the store. Such a ring does not
+releases the lease. `emergencyCleanup()` advances `emergencyCleanupsCompleted` as its last statement,
+after the lease decision. An emergency cleanup that threw part way does not count. The fallback then
+still runs for the rebuild leave, because that cleanup may not have stopped capture or decided the
+lease. Do not use `emergencyCleanupGeneration` for this skip. `emergencyCleanup()` advances it as its
+first statement, to cancel the stages of a join in flight.
+
+Do not skip the fallback for a ring with no call in the store. Such a ring does not
 prove that another leave ended the call: it is also possible while a join connects, and after a rebuild leave that kept the lease, so a skip could
 leave the lease held or the store on `connecting`. A failed leave therefore drops a ring that arrived
 during it, as a successful plain leave does. The fallback stops every sound loop, so a late one also

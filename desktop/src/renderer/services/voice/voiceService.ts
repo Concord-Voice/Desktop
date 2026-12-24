@@ -1023,6 +1023,8 @@ class VoiceService {
   private abortConnectWait: (() => void) | null = null;
   /** A forced teardown invalidates every asynchronous stage of an active join. */
   private emergencyCleanupGeneration = 0;
+  /** Emergency cleanups that ran to their end: each ended the call and decided the lease. */
+  private emergencyCleanupsCompleted = 0;
   /** Single-flight guard for #1790 network-change media-session resume. */
   private resumeInFlight = false;
   /** Bumped on every user camera toggle; a post-resume camera restore yields to it (#4179). */
@@ -4897,14 +4899,15 @@ class VoiceService {
     takeovers: number
   ): Promise<void> {
     if (plainLeave) this.plainLeavesInFlight += 1;
-    const cleanupGeneration = this.emergencyCleanupGeneration;
+    const cleanupsCompleted = this.emergencyCleanupsCompleted;
     try {
       await this.cleanup(isInternalRebuild);
     } catch (err) {
-      // An emergency cleanup during a rebuild's leave already ended the call and decided the
-      // lease: the outage teardown keeps it for its rejoin. A plain leave still releases.
+      // An emergency cleanup that ran to its end during a rebuild's leave already ended the
+      // call and decided the lease: the outage teardown keeps it for its rejoin. One that
+      // threw part way did neither, so the fallback still runs. A plain leave still releases.
       const rebuildStillOwnsCall =
-        isInternalRebuild && this.emergencyCleanupGeneration === cleanupGeneration;
+        isInternalRebuild && this.emergencyCleanupsCompleted === cleanupsCompleted;
       if (plainLeave || rebuildStillOwnsCall) {
         this.settleLeave(takeovers, () => this.endCallAfterFailedLeave());
       }
@@ -5043,6 +5046,7 @@ class VoiceService {
     }
 
     if (!opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    this.emergencyCleanupsCompleted += 1;
   }
 
   /**
@@ -9924,6 +9928,10 @@ class VoiceService {
       // to avoid leaking server-side consumers that the client can't attach.
       const result = await this.requestConsume(producerId, senderUserId, kind);
       if (!result) return;
+      // The server answers a repeat consume of one producer with the consumer it already made.
+      // That consumer is live here: building it again would add its mid a second time, and
+      // closing it for a cancelled repeat would end the first request's media.
+      if (this.consumers.has(result.id)) return;
       if (this.isConsumeCancelled(sessionGeneration, token)) {
         socket?.emit('close-consumer', { consumerId: result.id });
         return;
@@ -12789,9 +12797,12 @@ class VoiceService {
     }
     // A rebuild under a join still in flight would leave that join connected to nothing.
     // Rebuild when it settles, unless the user is leaving: that would rejoin the call.
+    // Only a receive transport built before the switch needs it: a call that the join
+    // connected afterwards is already on the legacy pipeline.
     if (this.joinInFlight) {
       this.afterUndecidedJoin.push(() => {
-        if (this.plainLeavesInFlight === 0) this.rebuildOnLegacyPipeline();
+        const needsRebuild = Object.values(this.recvInsertableStreams).includes(false);
+        if (this.plainLeavesInFlight === 0 && needsRebuild) this.rebuildOnLegacyPipeline();
       });
       return;
     }
