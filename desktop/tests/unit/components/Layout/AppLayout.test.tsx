@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '../../../test-utils';
+import { act, fireEvent, render, screen } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import {
   SIDEBAR_COMPACT_BREAKPOINT,
@@ -6,6 +6,7 @@ import {
   selectSidebarDock,
   useLayoutStore,
 } from '@/renderer/stores/ui/layoutStore';
+import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
 import AppLayout from '@/renderer/components/Layout/AppLayout';
 import { DockOverlayProvider, DockShell } from '@/renderer/components/Layout/DockShell';
 
@@ -46,6 +47,16 @@ describe('AppLayout', () => {
     expect(screen.getByTestId('channel-panel')).toBeInTheDocument();
     expect(screen.getByTestId('chat-area')).toBeInTheDocument();
     expect(screen.getByTestId('member-space')).toBeInTheDocument();
+  });
+
+  it('mounts the background atmosphere as the last child, only when it is on (#36)', () => {
+    act(() => useSettingsStore.getState().setBackgroundAtmosphere(false));
+    const { container } = render(<AppLayout {...defaultProps} />);
+    expect(container.querySelector('.atmosphere')).toBeNull();
+
+    act(() => useSettingsStore.getState().setBackgroundAtmosphere(true));
+    expect(container.querySelector('.app-layout > .atmosphere:last-child')).not.toBeNull();
+    act(() => useSettingsStore.getState().setBackgroundAtmosphere(false));
   });
 
   it.each([
