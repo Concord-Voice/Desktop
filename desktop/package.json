@@ -13,6 +13,8 @@
     "dev:main": "npm run build:preload && tsc -p tsconfig.main.json && NODE_ENV=development electron-forge start",
     "build": "npm run build:renderer && npm run build:preload && npm run build:main",
     "build:renderer": "vite build",
+    "build:web": "vite build -c vite.web.config.ts",
+    "verify:web": "tsx scripts/verify-web-build.ts",
     "build:preload": "node scripts/build-preload.mjs",
     "build:main": "tsc -p tsconfig.main.json",
     "build:native": "node scripts/build-native.mjs",

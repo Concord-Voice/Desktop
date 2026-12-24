@@ -173,6 +173,7 @@ if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \
   'desktop/tsconfig.main.json' \
   'desktop/tsconfig.preload.json' \
   'desktop/vite.config.ts' \
+  'desktop/scripts/vite-shared.ts' \
   'desktop/src/main/**' \
   'desktop/src/preload/**' \
   'desktop/native/**' \
