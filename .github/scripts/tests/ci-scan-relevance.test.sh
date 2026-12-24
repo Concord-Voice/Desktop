@@ -14,7 +14,7 @@ trap 'rm -rf "$TASK_TMP"' EXIT
 
 mkdir -p "$CACHE_ROOT"
 if [[ ! -s "$BUNDLE" ]]; then
-  curl --fail --location --silent --show-error \
+  curl --fail --location --silent --show-error --retry 5 \
     "https://raw.githubusercontent.com/dorny/paths-filter/$BUNDLE_SHA/dist/index.js" \
     --output "$BUNDLE.tmp"
   mv "$BUNDLE.tmp" "$BUNDLE"
