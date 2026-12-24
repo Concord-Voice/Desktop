@@ -8,6 +8,8 @@
 
 **Version:** 1.0
 
+**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on December 24, 2026
+
 ---
 
 These Mobile Verification Terms apply to one-time verification codes that
