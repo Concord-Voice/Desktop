@@ -18,14 +18,19 @@ interface SignupMFASetupProps {
 }
 
 interface MfaStatusPayload {
+  mfa_enabled?: boolean;
+  methods?: string[];
   totp_enabled?: boolean;
-  webauthn_count?: number;
-  email_enabled?: boolean;
-  phone_enabled?: boolean;
+  totp_confirmed?: boolean;
+  webauthn_credentials?: number;
+  email_mfa_enabled?: boolean;
+  sms_mfa_enabled?: boolean;
 }
 
 export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) => {
   const mfaRequiredAtSignup = useMfaRequiredAtSignup();
+  const mfaSetupRequired = useAuthStore((s) => s.mfaSetupRequired);
+  const mfaRequired = mfaRequiredAtSignup || mfaSetupRequired;
   const passkeysSupported = usePasskeysSupported();
   const phoneMfa = usePhoneMfa();
 
@@ -33,16 +38,34 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
   const [hasPossessionFactor, setHasPossessionFactor] = useState(false);
   const [hasAnyFactor, setHasAnyFactor] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const refreshStatus = useCallback(async () => {
+    setStatusError(null);
     try {
       const res = await apiFetch('/api/v1/mfa/status');
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatusError('Could not check your current security status.');
+        return;
+      }
       const data = (await res.json()) as MfaStatusPayload;
-      const possession = data.totp_enabled === true || (data.webauthn_count ?? 0) > 0;
-      const any = possession || data.email_enabled === true || data.phone_enabled === true;
+      const methods = Array.isArray(data.methods) ? data.methods : [];
+      const totpActive =
+        methods.includes('totp') ||
+        (data.totp_enabled === true && data.totp_confirmed === true);
+      const webauthnActive =
+        methods.includes('webauthn') || (data.webauthn_credentials ?? 0) > 0;
+      const possession = totpActive || webauthnActive;
+      const any =
+        possession ||
+        data.mfa_enabled === true ||
+        methods.length > 0 ||
+        data.email_mfa_enabled === true ||
+        data.sms_mfa_enabled === true;
       setHasPossessionFactor(possession);
       setHasAnyFactor(any);
+    } catch {
+      setStatusError('Could not check your current security status.');
     } finally {
       setLoadingStatus(false);
     }
@@ -53,7 +76,9 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
   }, [refreshStatus]);
 
   const finishSetup = () => {
-    useAuthStore.getState().setMfaSetupRequired(false);
+    if (hasPossessionFactor || !mfaRequired) {
+      useAuthStore.getState().setMfaSetupRequired(false);
+    }
     useAuthStore.getState().setSignupMfaPromptPending(false);
     onComplete();
   };
@@ -134,7 +159,7 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
     );
   }
 
-  const canContinue = mfaRequiredAtSignup ? hasPossessionFactor : hasAnyFactor;
+  const canContinue = mfaRequired ? hasPossessionFactor : hasAnyFactor;
 
   return (
     <div className="auth-mfa-setup-pane">
@@ -142,7 +167,7 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
         <div className="auth-mfa-setup-header">
           <h2>Protect Your Account with Two-Factor Authentication</h2>
           <p>
-            {mfaRequiredAtSignup
+            {mfaRequired
               ? 'This server requires an authenticator app, passkey, or security key before you can continue.'
               : 'Add two-factor authentication now to protect your account, or skip and set it up later in Settings.'}
           </p>
@@ -176,6 +201,12 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
 
         {loadingStatus && <p className="form-hint">Checking current security status…</p>}
 
+        {statusError && (
+          <p className="error-message" role="alert">
+            {statusError}
+          </p>
+        )}
+
         {hasPossessionFactor && (
           <p className="form-success" role="status">
             ✓ Two-factor authentication is active on your account.
@@ -183,7 +214,7 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
         )}
 
         <div className="auth-mfa-setup-actions">
-          {!mfaRequiredAtSignup && (
+          {!mfaRequired && (
             <button type="button" className="btn btn-secondary" onClick={finishSetup}>
               Skip for now
             </button>

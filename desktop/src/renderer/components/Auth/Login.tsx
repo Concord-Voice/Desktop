@@ -455,12 +455,12 @@ const Login: React.FC<LoginProps> = ({
     const requestApiBase = requestSelection.apiBase;
     setPasskeyBusy(true);
     try {
-      const beginRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/login/begin`, {
+      const beginRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/begin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
       });
-      const beginData = (await beginRes.json()) as {
+      const beginData = (await beginRes.json().catch(() => ({}))) as {
         challenge_id?: string;
         options?: unknown;
         error?: string;
@@ -474,26 +474,28 @@ const Login: React.FC<LoginProps> = ({
         throw new Error('Passkey sign-in was cancelled.');
       }
       const authResp = assertion.response as AuthenticatorAssertionResponse;
-      const finishRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/login/finish`, {
+      const finishRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/finish`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           challenge_id: beginData.challenge_id,
-          id: assertion.id,
-          rawId: bufferToBase64url(assertion.rawId),
-          type: assertion.type,
-          response: {
-            authenticatorData: bufferToBase64url(authResp.authenticatorData),
-            clientDataJSON: bufferToBase64url(authResp.clientDataJSON),
-            signature: bufferToBase64url(authResp.signature),
-            ...(authResp.userHandle
-              ? { userHandle: bufferToBase64url(authResp.userHandle) }
-              : {}),
+          credential: {
+            id: assertion.id,
+            rawId: bufferToBase64url(assertion.rawId),
+            type: assertion.type,
+            response: {
+              authenticatorData: bufferToBase64url(authResp.authenticatorData),
+              clientDataJSON: bufferToBase64url(authResp.clientDataJSON),
+              signature: bufferToBase64url(authResp.signature),
+              ...(authResp.userHandle
+                ? { userHandle: bufferToBase64url(authResp.userHandle) }
+                : {}),
+            },
           },
         }),
       });
-      const finishData = (await finishRes.json()) as {
+      const finishData = (await finishRes.json().catch(() => ({}))) as {
         passkey_token?: string;
         email?: string;
         error?: string;

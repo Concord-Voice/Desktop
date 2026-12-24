@@ -272,8 +272,8 @@ function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegi
     isBoundedString(value.wrappedPrivateKey, 16_384) &&
     isBoundedString(value.keyDerivationSalt, 1024) &&
     isBoundedString(value.publicKey, 8192) &&
-    typeof value.termsAccepted === 'boolean' &&
-    typeof value.privacyAccepted === 'boolean'
+    value.termsAccepted === true &&
+    value.privacyAccepted === true
   );
 }
 

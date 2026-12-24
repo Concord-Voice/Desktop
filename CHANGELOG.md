@@ -29,6 +29,15 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+This prerelease refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy.
+
+### Added
+
+- **Auth:** Redesigned connection selector cards, atmospheric auth backdrop, iconographic SSO error screens, and post-verification MFA setup pane (`SignupMFASetup`) with a dismissable no-MFA reminder banner and Settings security badge.
+- **MFA:** Added passkey sign-in (`passkey_token`) and WebAuthn passkey enrollment in Security Settings and post-signup MFA setup when supported by the server.
+- **MFA:** Added verified backup email management, primary email change confirmation, and Email MFA delivery target selection in **Settings → Security**.
+- **Compliance:** Added explicit Terms of Service and Privacy Policy acceptance checkboxes and links to registration and SSO passphrase setup, plus Mobile Verification Policy acceptance before enabling Phone MFA.
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.

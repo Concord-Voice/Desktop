@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../services/system/apiClient';
-import { apiRequestContextIsCurrent } from '../../services/system/requestContext';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+} from '../../services/system/requestContext';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
@@ -93,14 +96,26 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   });
 
   const loadBackupEmails = useCallback(async () => {
+    const context = captureApiRequestContext();
     setLoading(true);
     try {
       const res = await apiFetch('/api/v1/mfa/backup-emails');
-      if (!res.ok) return;
+      if (!apiRequestContextIsCurrent(context)) return;
+      if (!res.ok) {
+        setError('Could not load backup emails.');
+        return;
+      }
       const data = (await res.json()) as { backup_emails?: BackupEmailItem[] };
+      if (!apiRequestContextIsCurrent(context)) return;
       setItems(Array.isArray(data.backup_emails) ? data.backup_emails : []);
+    } catch {
+      if (apiRequestContextIsCurrent(context)) {
+        setError('Could not load backup emails.');
+      }
     } finally {
-      setLoading(false);
+      if (apiRequestContextIsCurrent(context)) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -140,23 +155,31 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   );
 
   const handleVerifyBackupEmail = async (id: string) => {
+    const context = captureApiRequestContext();
     setError('');
     setNotice('');
-    const res = await apiFetch(`/api/v1/mfa/backup-emails/${id}/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: verifyCode.trim() }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setError(body.error ?? 'Verification failed');
-      return;
+    try {
+      const res = await apiFetch(`/api/v1/mfa/backup-emails/${id}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: verifyCode.trim() }),
+      });
+      if (!apiRequestContextIsCurrent(context)) return;
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? 'Verification failed');
+        return;
+      }
+      setVerifyingId(null);
+      setVerifyCode('');
+      setNotice('Backup email verified.');
+      await loadBackupEmails();
+      onChanged?.();
+    } catch {
+      if (apiRequestContextIsCurrent(context)) {
+        setError('Verification failed');
+      }
     }
-    setVerifyingId(null);
-    setVerifyCode('');
-    setNotice('Backup email verified.');
-    await loadBackupEmails();
-    onChanged?.();
   };
 
   const submitRemove: StepUpSubmit = async (mfa, context) => {
@@ -243,24 +266,32 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
 
   const handleConfirmPrimaryChange = async () => {
     if (!primaryChangeId) return;
+    const context = captureApiRequestContext();
     setError('');
-    const res = await apiFetch('/api/v1/auth/email/change/confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ change_id: primaryChangeId, code: primaryCode.trim() }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setError(body.error ?? 'Failed to confirm primary email change');
-      return;
+    try {
+      const res = await apiFetch('/api/v1/auth/email/change/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ change_id: primaryChangeId, code: primaryCode.trim() }),
+      });
+      if (!apiRequestContextIsCurrent(context)) return;
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(body.error ?? 'Failed to confirm primary email change');
+        return;
+      }
+      setChangingPrimary(false);
+      setPrimaryChangeId(null);
+      setNewPrimaryEmail('');
+      setPrimaryCode('');
+      setNotice('Primary email updated.');
+      void useUserStore.getState().fetchUser();
+      onChanged?.();
+    } catch {
+      if (apiRequestContextIsCurrent(context)) {
+        setError('Failed to confirm primary email change');
+      }
     }
-    setChangingPrimary(false);
-    setPrimaryChangeId(null);
-    setNewPrimaryEmail('');
-    setPrimaryCode('');
-    setNotice('Primary email updated.');
-    void useUserStore.getState().fetchUser();
-    onChanged?.();
   };
 
   const verifiedCount = items.filter((item) => item.verified).length;
@@ -310,7 +341,10 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
                   type="button"
                   className="btn btn-primary btn-sm"
                   aria-disabled={primaryDisabled || !newPrimaryEmail.trim() || undefined}
-                  onClick={activatePrimary}
+                  onClick={() => {
+                    if (!newPrimaryEmail.trim()) return;
+                    activatePrimary();
+                  }}
                 >
                   Send Verification Code
                 </button>
@@ -495,7 +529,10 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
               type="button"
               className="btn btn-primary btn-sm"
               aria-disabled={addDisabled || !newBackupEmail.trim() || undefined}
-              onClick={activateAdd}
+              onClick={() => {
+                if (!newBackupEmail.trim()) return;
+                activateAdd();
+              }}
             >
               Send Verification Code
             </button>

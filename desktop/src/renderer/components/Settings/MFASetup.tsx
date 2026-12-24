@@ -700,7 +700,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
   // ── WebAuthn Flow ──────────────────────────────────────────────────
 
-  const keyName = credentialName || 'Security Key';
+  const keyName = credentialName || (credentialType === 'passkey' ? 'Passkey' : 'Security Key');
 
   /**
    * The browser ceremony and the finish request, once begin accepted. Never

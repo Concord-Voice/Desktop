@@ -8,7 +8,7 @@ Phone verification requires a compatible Desktop release and a server that has e
 
 1. Open **Settings → Security**. Set up a Standard or stronger method first if prompted.
 2. Open phone verification and enter a number with its country code. Choose **WhatsApp** or **Text message (RCS when available)** from the available options. You may receive an SMS on the first attempt, even if you choose WhatsApp. Message and data rates may apply.
-3. Read the server operator’s Terms and Privacy policy and check how long it keeps your consent record. Confirm consent for your chosen route. Selecting a route alone sends nothing.
+3. Read the server operator’s Terms of Service, Privacy Policy, and Mobile Verification Policy and check how long the server keeps your consent record. Confirm consent and policy acceptance for your chosen route. Selecting a route alone sends nothing.
 4. Follow the prompts to confirm your identity and request a code. Check the masked destination. If the app also asks for an email code, use the code sent to your primary email address. Enter both codes in their labeled fields.
 5. Complete verification. When replacing a phone, your previous number remains active until the new one is verified.
 

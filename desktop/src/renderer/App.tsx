@@ -239,17 +239,23 @@ function AuthenticatedLayout() {
       .then(async (res) => {
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
+          mfa_enabled?: boolean;
+          methods?: string[];
           totp_enabled?: boolean;
-          webauthn_count?: number;
-          email_enabled?: boolean;
-          phone_enabled?: boolean;
+          totp_confirmed?: boolean;
+          webauthn_credentials?: number;
+          email_mfa_enabled?: boolean;
+          sms_mfa_enabled?: boolean;
         };
         if (!active) return;
+        const methods = Array.isArray(data.methods) ? data.methods : [];
         const enabled =
-          data.totp_enabled === true ||
-          (data.webauthn_count ?? 0) > 0 ||
-          data.email_enabled === true ||
-          data.phone_enabled === true;
+          data.mfa_enabled === true ||
+          methods.length > 0 ||
+          (data.totp_enabled === true && data.totp_confirmed === true) ||
+          (data.webauthn_credentials ?? 0) > 0 ||
+          data.email_mfa_enabled === true ||
+          data.sms_mfa_enabled === true;
         useAuthStore.getState().setHasMfaEnabled?.(enabled);
       })
       .catch(() => {

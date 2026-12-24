@@ -21,7 +21,18 @@ describe('Auth, Legal Policy, Mobile Policy, Passkey & Signup MFA UI', () => {
     useClientConfigStore.getState().resetForRuntimeServer();
     useAuthStore.getState().clearAccessToken();
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ totp_enabled: false, webauthn_count: 0 }), { status: 200 })
+      new Response(
+        JSON.stringify({
+          mfa_enabled: false,
+          methods: [],
+          totp_enabled: false,
+          totp_confirmed: false,
+          webauthn_credentials: 0,
+          email_mfa_enabled: false,
+          sms_mfa_enabled: false,
+        }),
+        { status: 200 }
+      )
     );
   });
 
