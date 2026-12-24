@@ -18,6 +18,7 @@ import {
 
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
+import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 
 // Mock apiFetch for channel key fetching
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -25,6 +26,16 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   safeJson: async (res: { json: () => Promise<unknown> }) => res.json(),
   API_BASE: 'http://localhost:8080',
 }));
+
+// The real stores need a DOM; the membership check reads only these fields.
+vi.mock('@/renderer/stores/chat/channelStore', async () => {
+  const { create } = await import('zustand');
+  return { useChannelStore: create(() => ({ channels: [], channelIdsByServer: {} })) };
+});
+vi.mock('@/renderer/stores/chat/dmStore', async () => {
+  const { create } = await import('zustand');
+  return { useDMStore: create(() => ({ conversations: [] })) };
+});
 
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { deferred } from '../../helpers/deferred';
@@ -739,6 +750,22 @@ describe('e2eeService — extended', () => {
   });
 
   describe('processPendingKeyRequests', () => {
+    // Every recipient below is in the conversation, so the membership check
+    // passes without a request. pendingKeyMembership.test.ts covers the check.
+    beforeEach(() => {
+      const participant = (userId: string) => ({ userId, username: userId, role: 'member' });
+      useDMStore.setState({
+        conversations: [
+          {
+            id: 'ch-pending',
+            participants: ['user-new', 'user-invalid', 'user-valid'].map(participant),
+          },
+          { id: 'ch-later', participants: ['user-later'].map(participant) },
+        ] as unknown as DMConversation[],
+      });
+    });
+    afterEach(() => useDMStore.setState({ conversations: [] }));
+
     function pendingKeysPage(
       pending_requests: Array<{ user_id: string; channel_id: string; key_version?: number }>,
       next_cursor?: string | null

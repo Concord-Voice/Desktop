@@ -40,6 +40,7 @@ import {
 } from './e2eeErrors';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
 import { fetchParticipantPublicKeys } from './participantPublicKeys';
+import { checkPendingKeyMembership, type PendingKeyLookups } from './pendingKeyMembership';
 
 // Session lifetime — keys cached until explicit invalidation (rotation) or logout/close.
 // Lazy fetch + hold: each channel's key is fetched on first visit and held for the session.
@@ -224,6 +225,7 @@ class E2EEService {
   private pendingKeyRequestRerun = false;
   private pendingKeyPageCursor: string | null = null;
   private pendingKeyRetryFromStart = false;
+  private pendingKeyLookups: PendingKeyLookups = new Map();
   private keySessionGeneration: number = 0;
   // Bumped ONLY by clearKeys() (actual key destruction: logout, nuclearReset/
   // gracefulReset teardown, account switch). The init-commit fence keys on THIS
@@ -1179,6 +1181,7 @@ class E2EEService {
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
 
     try {
+      this.pendingKeyLookups = new Map();
       const page = await this.fetchPendingKeyRequests(sessionGeneration);
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
@@ -1307,6 +1310,26 @@ class E2EEService {
     request: PendingKeyRequest,
     sessionGeneration: number
   ): Promise<PendingKeyAction> {
+    const membership = await checkPendingKeyMembership(
+      request.channel_id,
+      request.user_id,
+      this.pendingKeyLookups
+    );
+    if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
+    if (membership === 'rate-limited') return 'rate-limited';
+    if (membership === 'unavailable') {
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return 'stop';
+    }
+    if (membership === 'not-member') {
+      // Terminal for this sweep: no key fetch, no wrap, no upload, no retry timer.
+      console.warn('[E2EE] Refused a pending key request for a user outside the conversation', {
+        channelId: request.channel_id,
+        userId: request.user_id,
+      });
+      return 'continue';
+    }
+
     const recipientKey = await this.fetchPendingRecipientPublicKey(request, sessionGeneration);
     if (recipientKey.action !== 'process') return recipientKey.action;
 

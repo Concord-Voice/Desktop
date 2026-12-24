@@ -61,6 +61,7 @@ When a self-hosted server sets its own file size limit, Concord now tells you an
 
 ### Security
 
+- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
 - **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
 
 ## [0.6.0] - 2026-12-22

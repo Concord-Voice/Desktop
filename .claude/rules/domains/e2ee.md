@@ -228,6 +228,14 @@ servicing (`e2eeService.processPendingKeyRequests`) leaves the request pending.
 That recipient gets the key later through a pending key request. Fetch each
 recipient id once, so a key and its version always come from one response.
 
+Pending-key servicing also checks the recipient first
+(`services/e2ee/pendingKeyMembership.ts`). It wraps only for a user in the
+channel's server member list or in the DM's participants. It reads the stores
+first, then looks a miss up once per sweep. A user outside the conversation is
+refused before any key fetch and starts no retry timer. A failed lookup serves
+nobody and uses the normal retry. The control plane supplies those lists, so
+this check does not replace verified recipient keys.
+
 ### Epoch resolution fails closed on a read error
 
 `channels.resolveTargetKeyVersionDM` is the only place a DM distribution epoch is
