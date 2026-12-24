@@ -3289,7 +3289,8 @@ are kept.") or put attribution first.
   resets the dialog. MFASetup's first recovery-key store, after the TOTP confirm, also captures
   before it reads the keys and sends under that capture. #10's preparation takes an
   `AbortController` that its effect aborts on unmount, and it zeroes the exported PKCS8 bytes,
-  each plaintext share and each share's raw AES key once they are used.
+  each plaintext share and each share's raw AES key once they are used. #10 cannot be opened
+  while Recovery Circle setup is paused: `MFATierSelector` shows the pause text instead.
 - **`focusOnReady`** is for a dialog that opens straight onto step-up: when the opening read first
   lands `ready`, focus goes to the password field if one is shown, else to the active panel. It
   fires once per instance, only while focus is still unclaimed (the dialog, the heading or
