@@ -6,7 +6,6 @@ import { SPA_CACHE_MAX_STALENESS_MS, SPA_MANIFEST_MAX_BYTES } from '@/main/spaCa
 // the genuine values here asserts the committed trust-root state.
 import {
   SPA_MANIFEST_PUBLIC_KEYS_PEM,
-  SPA_MANIFEST_PUBLIC_KEY_V1_PEM,
   SPA_MANIFEST_PUBLIC_KEY_V2_PEM,
   isSpaManifestKeyConfigured,
 } from '@/main/spaCache/spaManifestPublicKey';
@@ -240,53 +239,20 @@ describe('verifyManifest (#1870 trust root)', () => {
 // ── Shipped trust-root state (#1870 / activation #1907 / rotation #2958) ────
 // Asserts the COMMITTED state of the public-key module. After the operator key
 // ceremony (#1907) a real SPKI public key is configured and the verifier treats
-// it as the trust anchor; #2958 added a SECOND (incoming) key for the rotation
-// window. Still the genuine module values — no vi.mock — so any future change to
-// the committed trust root (adding a key, retiring V1, or reverting to dormant)
-// is a DELIBERATE, reviewed edit to this test; a silent trust-root flip cannot
-// land green.
-describe('spaManifestPublicKey shipped trust root (#1870, dual-trust #2958)', () => {
-  it('ships exactly two trusted keys during the rotation window', () => {
-    // The COUNT is asserted, not just ">= 1". Retiring V1 (#2958 step 3) or
-    // adding a third signer must come here first and be argued for.
-    expect(SPA_MANIFEST_PUBLIC_KEYS_PEM).toHaveLength(2);
-    for (const pem of SPA_MANIFEST_PUBLIC_KEYS_PEM) {
-      expect(pem).toContain('BEGIN PUBLIC KEY');
-    }
+// it as the trust anchor; #2958 rotated it and retired the first key. Still the
+// genuine module values — no vi.mock — so any future change to the committed
+// trust root (adding a key, retiring this one, or reverting to dormant) is a
+// DELIBERATE, reviewed edit to this test; a silent trust-root flip cannot land
+// green.
+describe('spaManifestPublicKey shipped trust root (#1870, rotated #2958)', () => {
+  it('trusts only the V2 key', () => {
+    expect(SPA_MANIFEST_PUBLIC_KEYS_PEM).toEqual([SPA_MANIFEST_PUBLIC_KEY_V2_PEM]);
   });
 
-  it('ships DISTINCT keys — asserted over the ARRAY, not the named constants', () => {
-    // The single highest-probability failure of the dual-trust change is a
-    // copy-paste that puts the same key in both slots: the build looks
-    // dual-trusted, every other test passes, and the rotation silently bricks
-    // every client at switchover.
-    //
-    // Assert over SPA_MANIFEST_PUBLIC_KEYS_PEM, because THAT is what the
-    // verifier consumes. An earlier draft compared only V1 against V2 and was
-    // proven vacuous by mutation: duplicating V1 inside the array left both
-    // named constants distinct and the test green on a build that is
-    // single-trust in practice. Do not narrow this back to the two constants.
-    //
-    // Compare canonical DER, not PEM text, so whitespace or line-ending
-    // differences cannot fake distinctness.
-    const der = (pem: string) =>
-      createPublicKey(pem).export({ type: 'spki', format: 'der' }).toString('hex');
-    const shipped = SPA_MANIFEST_PUBLIC_KEYS_PEM.map(der);
-    expect(new Set(shipped).size).toBe(shipped.length);
-
-    // ...and the array really is built from the two named constants, so the
-    // pairwise check above cannot be satisfied by an array of unrelated keys.
-    expect(new Set(shipped)).toEqual(
-      new Set([der(SPA_MANIFEST_PUBLIC_KEY_V1_PEM), der(SPA_MANIFEST_PUBLIC_KEY_V2_PEM)])
-    );
-  });
-
-  it('ships both keys as parseable RSA-4096', () => {
-    for (const pem of [SPA_MANIFEST_PUBLIC_KEY_V1_PEM, SPA_MANIFEST_PUBLIC_KEY_V2_PEM]) {
-      const key = createPublicKey(pem);
-      expect(key.asymmetricKeyType).toBe('rsa');
-      expect(key.asymmetricKeyDetails?.modulusLength).toBe(4096);
-    }
+  it('ships a parseable RSA-4096 key', () => {
+    const key = createPublicKey(SPA_MANIFEST_PUBLIC_KEY_V2_PEM);
+    expect(key.asymmetricKeyType).toBe('rsa');
+    expect(key.asymmetricKeyDetails?.modulusLength).toBe(4096);
   });
 
   it('reports the trust list as configured', () => {
@@ -295,8 +261,7 @@ describe('spaManifestPublicKey shipped trust root (#1870, dual-trust #2958)', ()
 
   it('verifyManifest rejects a manifest signed by a key other than the committed ones', () => {
     // End-to-end: a manifest signed by some OTHER (ephemeral) key cannot verify
-    // against EITHER committed key — confirms the shipped list is the anchor and
-    // that a second entry did not turn the verifier permissive.
+    // against the committed key — confirms the shipped list is the anchor.
     const kp = makeKeypair();
     const { manifestBytes, signatureBase64 } = buildSignedManifest(kp, { entry: entryFixture() });
     const result = verifyManifest({
@@ -312,10 +277,10 @@ describe('spaManifestPublicKey shipped trust root (#1870, dual-trust #2958)', ()
 });
 
 // ── Dual-trust verification behavior (#2958) ────────────────────────────────
-// The shipped keys' PRIVATE halves are not available to a test (V1 is a GitHub
-// secret, V2 is in Infisical, and neither may be committed), so the behavior of
-// the multi-key loop is proven with EPHEMERAL keypairs. The suite above covers
-// the committed keys' structure; this one covers the logic that consumes them.
+// The verifier takes a list so that a rotation can trust two keys at once. The
+// shipped key's PRIVATE half is not available to a test, so the behavior of the
+// multi-key loop is proven with EPHEMERAL keypairs. The suite above covers the
+// committed key; this one covers the logic that consumes the list.
 describe('verifyManifest dual trust (#2958)', () => {
   const build = (kp: ReturnType<typeof makeKeypair>) =>
     buildSignedManifest(kp, { entry: entryFixture() });

@@ -3,7 +3,6 @@ import ToggleSwitch from './ToggleSwitch';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import RecoveryApprovalModal from '../Auth/RecoveryApprovalModal';
-import RecoveryCircle from './RecoveryCircle';
 import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
 import { useUserStore } from '../../stores/auth/userStore';
@@ -720,8 +719,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 
   // Recovery circle state
   const [circleConfig, setCircleConfig] = useState<RecoveryCircleConfig | null>(null);
-  const [showCircleSetup, setShowCircleSetup] = useState(false);
-  const closeCircleSetup = useCallback(() => setShowCircleSetup(false), []);
   const refreshCircleConfig = useCallback(() => {
     void readOkJson<RecoveryCircleConfig>('/api/v1/mfa/recovery-circle').then((data) => {
       if (data) setCircleConfig(data);
@@ -1382,7 +1379,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         </div>
       )}
 
-      {/* Recovery Circle Section */}
+      {/* Recovery Circle Section. Setup is paused with recovery: the server refuses
+          the save, so ./RecoveryCircle is not offered until it reopens. */}
       {hasRealMFA && (
         <div
           className="mfa-tier-section"
@@ -1395,8 +1393,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <h4 style={{ color: 'var(--text-primary)', margin: '0 0 8px' }}>Recovery Circle</h4>
           <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
             {circleConfig?.has_circle
-              ? 'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
-              : 'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'}
+              ? "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now."
+              : "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."}
           </p>
           {circleConfig?.has_circle && (
             <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
@@ -1416,29 +1414,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               ))}
             </div>
           )}
-          <button className="btn btn-secondary" onClick={() => setShowCircleSetup(true)}>
-            {circleConfig?.has_circle ? 'Reconfigure' : 'Set Up Recovery Circle'}
-          </button>
         </div>
       )}
-
-      {/* No-rot (handoff §3, X6): this overlay had the same missing-dialog
-          defect (no role, no trap, no Escape) as the action modal below. */}
-      <Modal
-        isOpen={showCircleSetup}
-        onClose={closeCircleSetup}
-        title="Recovery Circle"
-        width="medium"
-        dismissable
-      >
-        <RecoveryCircle
-          onComplete={() => {
-            setShowCircleSetup(false);
-            refreshCircleConfig();
-          }}
-          onCancel={closeCircleSetup}
-        />
-      </Modal>
 
       {/* Recovery Approval Modal */}
       {activeRecoveryRequest && (

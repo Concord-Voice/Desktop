@@ -48,10 +48,6 @@ vi.mock('@/renderer/components/Auth/RecoveryApprovalModal', () => ({
   default: () => <div data-testid="recovery-approval-modal" />,
 }));
 
-vi.mock('@/renderer/components/Settings/RecoveryCircle', () => ({
-  default: () => <div data-testid="recovery-circle" />,
-}));
-
 vi.mock('@/renderer/components/Settings/MFA.css', () => ({}));
 
 import MFATierSelector from '@/renderer/components/Settings/MFATierSelector';
@@ -438,12 +434,7 @@ describe('MFATierSelector', () => {
     await vi.waitFor(() => expect(screen.getByText('Recovery Circle')).toBeInTheDocument());
   });
 
-  it('shows Set Up Recovery Circle button by default', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await vi.waitFor(() => expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument());
-  });
-
-  it('#3676 describes a saved circle truthfully while retaining management', async () => {
+  it('#3676 shows a saved circle but does not offer to change it while paused', async () => {
     vi.mocked(apiFetch).mockImplementation(async (path) =>
       path === '/api/v1/mfa/recovery-circle'
         ? json({
@@ -455,31 +446,29 @@ describe('MFATierSelector', () => {
         : json({})
     );
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Reconfigure' });
+    expect(await screen.findByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(screen.getByText('@alice')).toBeInTheDocument();
     expect(screen.getByText('@bob')).toBeInTheDocument();
     expect(screen.getByText('@charlie')).toBeInTheDocument();
-    expect(screen.getByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
+        "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Reconfigure' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconfigure' })).not.toBeInTheDocument();
   });
 
-  it('#3676 permits saving an unconfigured circle while explaining paused recovery', async () => {
+  it('#3676 does not offer to set up a circle while paused', async () => {
     vi.mocked(apiFetch).mockResolvedValue(json({ has_circle: false }));
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Set Up Recovery Circle' });
     expect(
-      screen.getByText(
-        'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'
+      await screen.findByText(
+        "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Set Up Recovery Circle' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Set Up Recovery Circle' })
+    ).not.toBeInTheDocument();
   });
 
   // ── Sole MFA protection ──────────────────────────────────────────────────
@@ -1597,7 +1586,7 @@ describe('MFATierSelector', () => {
         expect(apiFetch).toHaveBeenCalledWith('/api/v1/mfa/recovery-requests')
       );
       expect(screen.getByText(/^No recovery key configured/)).toBeInTheDocument();
-      expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument();
+      expect(screen.getByText(/^Recovery Circle is temporarily paused, so/)).toBeInTheDocument();
     });
   });
   describe('phone-aware last-resort controls (#390)', () => {
