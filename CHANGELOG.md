@@ -34,6 +34,11 @@ A very long code block in a message or Markdown file no longer freezes the app. 
 ### Added
 
 - **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
+- **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
+
+### Changed
+
+- **Phone verification:** The opt-in now asks for consent to each delivery method in its own words, and says what to do when a code cannot be sent, such as using another number or replying START after an opt-out.
 
 ### Removed
 

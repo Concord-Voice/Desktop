@@ -5,6 +5,7 @@ import {
   type ApiRequestContext,
 } from '../../services/system/requestContext';
 import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
+import { phoneRefusalMessage } from '../Auth/phoneChallengeDelivery';
 import { classifyStepUpRefusal, type StepUpRefusal } from '../../services/system/stepUpRefusal';
 
 const routeSchema = z.enum(['text', 'whatsapp']);
@@ -177,7 +178,11 @@ async function requestOperation(
     (action === '/retry' && parsed.data.enrollment_id !== body.enrollment_id) ||
     parsed.data.route !== body.route
   ) {
-    throw responseError(response, payload, 'Phone verification could not be started.');
+    throw responseError(
+      response,
+      payload,
+      phoneRefusalMessage(response.status, payload) ?? 'Phone verification could not be started.'
+    );
   }
   const data = parsed.data;
   return {

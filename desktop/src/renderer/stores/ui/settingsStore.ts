@@ -101,6 +101,8 @@ export interface AppearanceSettings {
    * blob literal fails to compile if the key is forgotten.
    */
   trayIconStyle: TrayIconStyle;
+  /** Decorative grain and accent glow over the main layout (#36). Off unless chosen. */
+  backgroundAtmosphere: boolean;
 }
 
 /** Lower + upper bound for the STORED uiScale — the zoom-bridge slider range.
@@ -176,6 +178,7 @@ interface SettingsState {
   setFontNavigation: (id: AppFontId) => void;
   setFontMessages: (id: AppFontId) => void;
   setTrayIconStyle: (style: TrayIconStyle) => void;
+  setBackgroundAtmosphere: (enabled: boolean) => void;
   setClientBehavior: (value: ClientBehavior) => void;
   setSubscriptionResetAcknowledged: (acknowledged: boolean) => void;
   setAllowNsfwContent: (allowed: boolean) => void;
@@ -198,6 +201,7 @@ const defaultAppearance: AppearanceSettings = {
   fontNavigation: 'default',
   fontMessages: 'default',
   trayIconStyle: 'auto',
+  backgroundAtmosphere: false,
 };
 
 /**
@@ -421,6 +425,11 @@ export const useSettingsStore = wrapStore(
         setUiScale: (uiScale) =>
           set((state) => ({
             appearance: { ...state.appearance, uiScale: clampUiScale(uiScale) },
+          })),
+
+        setBackgroundAtmosphere: (backgroundAtmosphere) =>
+          set((state) => ({
+            appearance: { ...state.appearance, backgroundAtmosphere },
           })),
 
         setHighContrast: (highContrast) =>

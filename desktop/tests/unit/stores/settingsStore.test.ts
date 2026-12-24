@@ -454,6 +454,27 @@ describe('settingsStore', () => {
       expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
     });
   });
+  describe('backgroundAtmosphere (#36)', () => {
+    it('is off by default and in a snapshot saved before the setting existed', async () => {
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(false);
+      localStorage.setItem(
+        'concord-settings',
+        JSON.stringify({ state: { appearance: { theme: 'light' } }, version: 1 })
+      );
+      await useSettingsStore.persist.rehydrate();
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(false);
+    });
+
+    it('persists and survives a rehydrate', async () => {
+      useSettingsStore.getState().setBackgroundAtmosphere(true);
+      const saved = localStorage.getItem('concord-settings') as string;
+      useSettingsStore.getState().setBackgroundAtmosphere(false);
+      localStorage.setItem('concord-settings', saved);
+      await useSettingsStore.persist.rehydrate();
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(true);
+      useSettingsStore.getState().setBackgroundAtmosphere(false);
+    });
+  });
   describe('trayIconStyle (tray status, Task 8)', () => {
     it('defaults to auto', () => {
       expect(useSettingsStore.getState().appearance.trayIconStyle).toBe('auto');

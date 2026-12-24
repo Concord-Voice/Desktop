@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { readPhoneDelivery } from '@/renderer/components/Auth/phoneChallengeDelivery';
+import {
+  phoneRefusalMessage,
+  readPhoneDelivery,
+} from '@/renderer/components/Auth/phoneChallengeDelivery';
 
 const retry = '2026-12-14T12:00:30Z';
 const expiry = '2026-12-14T12:05:00Z';
@@ -44,6 +47,26 @@ describe('challenge-bound delivery deadlines', () => {
     expect(await readPhoneDelivery(new Response('opaque', { status: 401 }), now)).toEqual({
       kind: 'expired',
     });
+  });
+
+  it('explains a refused send with local copy only', async () => {
+    const read = (body: unknown, status = 422) =>
+      readPhoneDelivery(Response.json(body, { status }), now);
+    for (const [code, message] of [
+      ['phone_number_unsupported', /different number/],
+      ['phone_route_unavailable', /Choose another one/],
+      ['phone_temporarily_blocked', /Try again later/],
+      ['phone_opted_out', /Reply START/],
+    ] as const) {
+      expect(await read({ error: 'raw +15555550123', code })).toEqual({
+        kind: 'refused',
+        message: expect.stringMatching(message),
+      });
+    }
+    for (const body of [{ error: 'raw' }, { code: 'new_code' }, { code: 'toString' }, null]) {
+      expect(await read(body)).toEqual({ kind: 'unconfirmed' });
+    }
+    expect(phoneRefusalMessage(503, { code: 'phone_opted_out' })).toBeNull();
   });
 });
 
