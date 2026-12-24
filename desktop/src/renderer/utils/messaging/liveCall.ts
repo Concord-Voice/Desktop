@@ -92,6 +92,19 @@ export function callEventMessage(
   };
 }
 
+/** Puts a call's row at its place in the timeline. A finished call's row can arrive
+ *  after a message that was sent later than the call ended. */
+export function insertByTime(
+  messages: MessageWithStatus[],
+  row: MessageWithStatus
+): MessageWithStatus[] {
+  const createdAt = Date.parse(row.created_at);
+  const next = messages.findIndex((m) => Date.parse(m.created_at) > createdAt);
+  return next === -1
+    ? [...messages, row]
+    : [...messages.slice(0, next), row, ...messages.slice(next)];
+}
+
 /** Adds the live call's row at its place in the timeline, unless its stored row is there. */
 export function withLiveCall(
   messages: MessageWithStatus[],
@@ -102,9 +115,5 @@ export function withLiveCall(
   if (messages.some((m) => m.id === row.id || m.call_event_payload?.ring_id === row.id)) {
     return messages;
   }
-  const createdAt = Date.parse(row.createdAt);
-  const next = messages.findIndex((m) => Date.parse(m.created_at) > createdAt);
-  const at = next === -1 ? messages.length : next;
-  const live = callEventMessage(conversation.id, row, conversation);
-  return [...messages.slice(0, at), live, ...messages.slice(at)];
+  return insertByTime(messages, callEventMessage(conversation.id, row, conversation));
 }

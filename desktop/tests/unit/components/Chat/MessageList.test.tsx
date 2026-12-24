@@ -1845,6 +1845,32 @@ describe('MessageList', () => {
       expect(onUnseenOnLeave).toHaveBeenCalledWith(2);
     });
 
+    it.each([
+      ['its live row is replaced in one step', false],
+      ['its live row goes away first', true],
+    ])('counts a call as one unread message when %s (#98)', (_name, goesAwayFirst) => {
+      const onUnseenOnLeave = vi.fn();
+      const props = { currentUserId: 'user-1', onUnseenOnLeave };
+      const call = (status: 'started' | 'answered' | 'missed') => ({
+        ...arrival('call-1'),
+        type: 'call_event',
+        call_event_payload: { started_at: rows[9].created_at, status, duration_seconds: 0 },
+      });
+      const { rerender, unmount } = render(<MessageList messages={rows} {...props} />);
+      const list = getList();
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      const badge = () => screen.getByRole('button', { name: /return to latest/i });
+      rerender(<MessageList messages={[...rows, call('started')]} {...props} />);
+      rerender(<MessageList messages={[...rows, call('answered')]} {...props} />);
+      expect(badge()).not.toHaveTextContent('1'); // no stored row yet
+      if (goesAwayFirst) rerender(<MessageList messages={rows} {...props} />);
+      rerender(<MessageList messages={[...rows, call('missed')]} {...props} />);
+      expect(badge()).toHaveTextContent('1');
+      unmount();
+      expect(onUnseenOnLeave).toHaveBeenCalledExactlyOnceWith(1);
+    });
+
     it('stands on the first of a batch appended at once when it overflows, instead of pinning and marking', () => {
       // A reconnect backfill commits every missed message in one store update.
       const onLatestSeen = vi.fn();

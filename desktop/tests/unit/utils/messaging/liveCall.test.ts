@@ -1,3 +1,4 @@
+import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import type { DMConversation } from '@/renderer/stores/chat/dmStore';
 import type { CallEventStatus, MessageWithStatus } from '@/renderer/types/chat';
 import {
@@ -134,5 +135,19 @@ it('callEventMessage copes with a caller who is no longer a participant', () => 
     channel_id: 'conv-1',
     user_id: 'user-1',
     username: '',
+  });
+});
+
+describe('a stored call row that arrives late', () => {
+  it('goes before a message sent after the call ended', () => {
+    const ended = callEventMessage('conv-1', row('call-1', 'completed', T0, T0), conversation);
+    const store = useChatStore.getState();
+    store.addMessage('conv-1', message('later', T1));
+    store.addMessage('conv-1', ended);
+    const ids = useChatStore
+      .getState()
+      .messagesByChannel.get('conv-1')
+      ?.map((m) => m.id);
+    expect(ids).toEqual(['call-1', 'later']);
   });
 });
