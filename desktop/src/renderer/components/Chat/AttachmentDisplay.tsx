@@ -1031,8 +1031,8 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
         </div>
       )}
       {/* Mounted before it has text: a live region that appears with its text is not spoken. */}
-      {url !== null && (
-        <output className="attachment-copy-note">{lightboxOpen ? null : copyNote}</output>
+      {url !== null && !lightboxOpen && (
+        <output className="attachment-copy-note">{copyNote}</output>
       )}
     </div>
   );
