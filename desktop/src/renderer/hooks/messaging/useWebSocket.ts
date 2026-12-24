@@ -384,8 +384,13 @@ export function useWebSocket() {
       const onRotationError = (error: unknown) =>
         console.debug('[E2EE] Key rotation failed', { channelId, newEpoch, error });
 
-      // Jitter: 0-2s random delay to avoid N clients racing simultaneously
-      const jitterMs = Math.random() * 2000;
+      // Jitter: 0-2s random delay to avoid N clients racing simultaneously. A
+      // group DM gets 200 ms per participant, so a full one races no more claims
+      // at a time than a small one: its claims share one per-conversation limit.
+      const participants =
+        useDMStore.getState().conversations.find((conversation) => conversation.id === channelId)
+          ?.participants.length ?? 0;
+      const jitterMs = Math.random() * Math.max(2000, participants * 200);
       // eslint-disable-next-line @eslint-react/web-api-no-leaked-timeout -- Timer is tracked in the effect-local `timers` Set; cleanup at line 159-160 iterates the Set and clearTimeout()s each pending rotation on unmount. The rule doesn't recognize Set.add() as a cleanup mechanism.
       const timerId = setTimeout(() => {
         timers.delete(timerId);

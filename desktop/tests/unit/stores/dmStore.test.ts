@@ -2696,9 +2696,9 @@ describe('dmStore', () => {
       const pkAfterFirst = pkCalls;
       expect(pkAfterFirst).toBeGreaterThan(0);
 
-      // GET /users/:id/public-key carries its own RateLimitByUser(30, 1m).
+      // GET /users/:id/public-key carries its own per-user limit.
       // Asserting only on the POST count would pass even while each suppressed
-      // reopen burned N of those 30 — which is what made three retries able to
+      // reopen burned N of those reads — which is what made three retries able to
       // exhaust the budget that key wrapping needs once distribution reopens.
       await useDMStore.getState().openDM('user-2');
       expect(postedConvIds).toHaveLength(1);

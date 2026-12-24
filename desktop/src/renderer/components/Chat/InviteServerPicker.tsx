@@ -74,8 +74,8 @@ export function InviteServerPicker({
   const conversation = useDMStore((s) => s.conversations.find((c) => c.id === conversationId));
   const myUserId = useUserStore((s) => s.user?.id);
 
-  // Everyone in the conversation except the sender. A group DM holds up to ten
-  // participants, so this is bounded at nine by the product, not by a guess.
+  // Everyone in the conversation except the sender. The server's group DM
+  // limit bounds this.
   const recipientIds = useMemo(
     () =>
       (conversation?.participants ?? [])

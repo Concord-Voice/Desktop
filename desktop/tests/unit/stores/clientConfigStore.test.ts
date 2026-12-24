@@ -7,6 +7,7 @@ import {
   usePhoneMfa,
   isVanityInvitesUnsupported,
   isAirspaceUnsupported,
+  selectMaxGroupDMMembers,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -389,5 +390,21 @@ describe('customizedSettings', () => {
     store.setServerCapabilities(parse(settings));
     store.resetForRuntimeServer();
     expect(current()).toBeUndefined();
+  });
+
+  it('reads the group DM limit, and ignores one it cannot use', () => {
+    const limitOf = (features: object) =>
+      selectMaxGroupDMMembers({
+        serverCapabilities: ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features,
+        }),
+      });
+
+    expect(limitOf({ maxGroupDMMembers: 25 })).toBe(25);
+    expect(limitOf({})).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 0 })).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 'many' })).toBe(10);
+    expect(selectMaxGroupDMMembers({ serverCapabilities: null })).toBe(10);
   });
 });

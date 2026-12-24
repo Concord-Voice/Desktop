@@ -2,6 +2,7 @@ import { render, screen, fireEvent } from '../../../test-utils';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { vi } from 'vitest';
 
@@ -154,5 +155,34 @@ describe('CreateGroupModal', () => {
       expect(mockCreate).toHaveBeenCalledWith(['user-2'], 'My Group');
       expect(mockOnClose).toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['25 when the server states it', { maxGroupDMMembers: 25 }, 25],
+    ['10 when an older server states nothing', {}, 10],
+    ['10 before the server has answered', null, 10],
+  ])('limits the group to %s', (_, features, limit) => {
+    useClientConfigStore.setState({
+      serverCapabilities: features && ({ auth: { oauthProviders: [] }, features } as any),
+    });
+    useFriendStore.setState({
+      friends: Array.from({ length: 30 }, (_, index) => ({
+        id: `f-${index}`,
+        userId: `friend-${index}`,
+        username: `friend${index}`,
+        status: 'online',
+      })) as any,
+    });
+    render(<CreateGroupModal isOpen={true} onClose={mockOnClose} />);
+
+    const add = () => document.querySelectorAll<HTMLButtonElement>('.create-group-add-btn')[0];
+    for (let added = 0; added < limit - 1; added++) {
+      expect(add()).toBeEnabled();
+      fireEvent.click(add());
+    }
+
+    expect(add()).toBeDisabled();
+    expect(screen.getByText(`Maximum ${limit} members reached`)).toBeInTheDocument();
+    expect(screen.getByText(`Create Group (${limit - 1} selected)`)).toBeInTheDocument();
   });
 });

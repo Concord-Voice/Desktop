@@ -122,6 +122,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
+    /** Most participants one group DM may hold, the creator included. Absent on
+     *  older servers, which hold 10: read it through `selectMaxGroupDMMembers`. */
+    maxGroupDMMembers: z.number().int().positive().optional().catch(undefined),
   }),
   /** User-visible settings a self-hosted operator changed from their defaults.
    *  Absent when there are none. An entry this build cannot read becomes null, so
@@ -190,6 +193,14 @@ export function mfaEnforcementCapabilityOf(
     ? { status: 'supported' }
     : { status: 'confirmed-unsupported' };
 }
+
+/** Group DM limit of a server that does not state one. */
+const LEGACY_MAX_GROUP_DM_MEMBERS = 10;
+
+/** Most participants a group DM may hold on this server, the creator included. */
+export const selectMaxGroupDMMembers = (state: {
+  serverCapabilities: ServerCapabilities | null;
+}): number => state.serverCapabilities?.features.maxGroupDMMembers ?? LEGACY_MAX_GROUP_DM_MEMBERS;
 
 interface ClientConfig {
   minVersion: string;

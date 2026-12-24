@@ -160,6 +160,13 @@ interface WrappedPendingKey {
 }
 
 type PendingKeyAction = 'continue' | 'stop' | 'rate-limited';
+
+/** One conversation's upload. Every recipient's wrap must hold the same key. */
+interface PendingKeyBatch {
+  keyFingerprints: Set<string>;
+  wrappedKeys: Record<string, string>;
+  wrappedKeyVersions: Record<string, number>;
+}
 type PendingKeyStepResult<T> = { action: 'process'; data: T } | { action: PendingKeyAction };
 
 function pendingKeyResponseIsRetryable(res: Response): boolean {
@@ -1185,16 +1192,28 @@ class E2EEService {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
-      // Taken before any member list is read: a list is read once per sweep, so
-      // a key change after that, such as a removal, voids the check made with it.
-      const guarded = page.requests.map((request) => ({
-        request,
-        guard: this.createChannelOperationGuard(request.channel_id),
-      }));
+      // One group per upload. The guards are taken before any member list is
+      // read: a list is read once per sweep, so a key change after that, such as
+      // a removal, voids the checks made with it.
+      const groups = new Map<
+        string,
+        { requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }
+      >();
+      for (const request of page.requests) {
+        const groupKey = JSON.stringify([request.channel_id, request.key_version]);
+        const group = groups.get(groupKey);
+        if (group) group.requests.push(request);
+        else {
+          groups.set(groupKey, {
+            requests: [request],
+            guard: this.createChannelOperationGuard(request.channel_id),
+          });
+        }
+      }
       let stopped = false;
-      for (const { request, guard } of guarded) {
-        const action = await this.processPendingKeyRequest(
-          request,
+      for (const { requests, guard } of groups.values()) {
+        const action = await this.processPendingKeyGroup(
+          requests,
           sessionGeneration,
           lookups,
           guard
@@ -1316,11 +1335,60 @@ class E2EEService {
     }
   }
 
+  /**
+   * Serves every waiting recipient of one conversation with one upload. A
+   * recipient who fails a step is left out and the rest are still served. A rate
+   * limit ends the checks, and the recipients who already passed them are sent.
+   */
+  private async processPendingKeyGroup(
+    requests: PendingKeyRequest[],
+    sessionGeneration: number,
+    lookups: PendingKeyLookups,
+    guard: E2EEChannelOperationGuard
+  ): Promise<PendingKeyAction> {
+    const batch: PendingKeyBatch = {
+      keyFingerprints: new Set(),
+      wrappedKeys: {},
+      wrappedKeyVersions: {},
+    };
+    let result: PendingKeyAction = 'continue';
+    for (const request of requests) {
+      const action = await this.processPendingKeyRequest(
+        request,
+        sessionGeneration,
+        lookups,
+        batch
+      );
+      if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
+      if (action !== 'continue') result = action;
+      if (action === 'rate-limited') break;
+    }
+
+    const [keyFingerprint, ...otherKeys] = batch.keyFingerprints;
+    if (keyFingerprint === undefined) return result;
+    if (otherKeys.length > 0) {
+      // The key changed while the wraps were made. The server stores an upload
+      // without a version under the newest epoch, so sending the older key could
+      // store it as the newest one. Send nothing and start again.
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return result === 'rate-limited' ? result : 'stop';
+    }
+    const action = await this.uploadPendingKeys(
+      requests[0],
+      keyFingerprint,
+      batch,
+      sessionGeneration,
+      guard
+    );
+    return result === 'rate-limited' || action === 'continue' ? result : action;
+  }
+
+  /** Checks one recipient, wraps the key for them and adds it to `batch`. */
   private async processPendingKeyRequest(
     request: PendingKeyRequest,
     sessionGeneration: number,
     lookups: PendingKeyLookups,
-    guard: E2EEChannelOperationGuard
+    batch: PendingKeyBatch
   ): Promise<PendingKeyAction> {
     const membership = await checkPendingKeyMembership(
       request.channel_id,
@@ -1349,13 +1417,10 @@ class E2EEService {
     const wrappedKey = await this.wrapPendingKey(request, recipientKey.data, sessionGeneration);
     if (wrappedKey.action !== 'process') return wrappedKey.action;
 
-    return this.uploadPendingKey(
-      request,
-      recipientKey.data,
-      wrappedKey.data,
-      sessionGeneration,
-      guard
-    );
+    batch.keyFingerprints.add(wrappedKey.data.keyFingerprint);
+    batch.wrappedKeys[request.user_id] = wrappedKey.data.wrappedKey;
+    batch.wrappedKeyVersions[request.user_id] = recipientKey.data.key_version;
+    return 'continue';
   }
 
   private async fetchPendingRecipientPublicKey(
@@ -1446,14 +1511,14 @@ class E2EEService {
     }
   }
 
-  private async uploadPendingKey(
-    request: PendingKeyRequest,
-    recipientKey: PendingRecipientPublicKey,
-    wrappedKey: WrappedPendingKey,
+  private async uploadPendingKeys(
+    { channel_id, key_version }: PendingKeyRequest,
+    keyFingerprint: string,
+    batch: PendingKeyBatch,
     sessionGeneration: number,
     guard: E2EEChannelOperationGuard
   ): Promise<PendingKeyAction> {
-    // Echo the recipient's public-key version the CSK was wrapped against (#2420)
+    // Echo each recipient's public-key version the CSK was wrapped against (#2420)
     // so the server can skip + self-heal a wrap that raced a concurrent key reset.
     // fetchPendingRecipientPublicKey admits only a positive version, and the
     // server requires one for every wrapped recipient.
@@ -1463,18 +1528,17 @@ class E2EEService {
       key_version?: number;
       wrapped_key_versions: Record<string, number>;
     } = {
-      wrapped_keys: { [request.user_id]: wrappedKey.wrappedKey },
-      key_fingerprint: wrappedKey.keyFingerprint,
-      wrapped_key_versions: { [request.user_id]: recipientKey.key_version },
+      wrapped_keys: batch.wrappedKeys,
+      key_fingerprint: keyFingerprint,
+      wrapped_key_versions: batch.wrappedKeyVersions,
     };
-    if (request.key_version !== undefined && request.key_version > 0) {
-      uploadBody.key_version = request.key_version;
-    }
+    if (key_version !== undefined && key_version > 0) uploadBody.key_version = key_version;
+    const recipients = Object.keys(batch.wrappedKeys);
 
     let res: Response;
     try {
       res = await apiFetch(
-        `/api/v1/e2ee/keys/${request.channel_id}`,
+        `/api/v1/e2ee/keys/${channel_id}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1487,21 +1551,15 @@ class E2EEService {
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
       console.warn('[E2EE] Failed to upload pending key distribution', {
-        channelId: request.channel_id,
-        userId: request.user_id,
+        channelId: channel_id,
+        recipients,
         error: (err as Error).message,
       });
       this.schedulePendingKeyRetry(sessionGeneration);
       return 'stop';
     }
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
-    console.debug(
-      '[E2EE] Key distributed for',
-      request.user_id,
-      'channel',
-      request.channel_id,
-      res.status
-    );
+    console.debug('[E2EE] Key distributed for', recipients, 'channel', channel_id, res.status);
     if (res.status === 429) return 'rate-limited';
     if (!res.ok && pendingKeyResponseIsRetryable(res)) {
       this.schedulePendingKeyRetry(sessionGeneration);

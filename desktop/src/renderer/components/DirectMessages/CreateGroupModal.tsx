@@ -3,6 +3,7 @@ import { X, Search, UserPlus } from 'lucide-react';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore, type Friend } from '../../stores/chat/friendStore';
 import { useUserStore } from '../../stores/auth/userStore';
+import { selectMaxGroupDMMembers, useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import Modal from '../ui/Modal';
 import './DirectMessages.css';
 
@@ -17,8 +18,6 @@ interface SelectedUser {
   displayName?: string;
 }
 
-const MAX_GROUP_MEMBERS = 9; // 10 total including creator
-
 const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) => {
   const [groupName, setGroupName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -29,6 +28,9 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
 
   const friends = useFriendStore((s) => s.friends);
   const currentUserId = useUserStore((s) => s.user?.id) || '';
+  const maxMembers = useClientConfigStore(selectMaxGroupDMMembers);
+  // The creator holds one of the places.
+  const isFull = selectedUsers.length >= maxMembers - 1;
 
   // Reset state when modal closes
   useEffect(() => {
@@ -61,7 +63,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
 
   const handleAddUser = useCallback(
     (friend: Friend) => {
-      if (selectedUsers.length >= MAX_GROUP_MEMBERS) return;
+      if (isFull) return;
       setSelectedUsers((prev) => [
         ...prev,
         { userId: friend.userId, username: friend.username, displayName: friend.displayName },
@@ -69,7 +71,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
       setSearchQuery('');
       searchInputRef.current?.focus();
     },
-    [selectedUsers.length]
+    [isFull]
   );
 
   const handleRemoveUser = useCallback((userId: string) => {
@@ -139,9 +141,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
           />
         </div>
 
-        {selectedUsers.length >= MAX_GROUP_MEMBERS && (
-          <div className="create-group-limit">Maximum {MAX_GROUP_MEMBERS + 1} members reached</div>
-        )}
+        {isFull && <div className="create-group-limit">Maximum {maxMembers} members reached</div>}
 
         <div className="create-group-results">
           {filteredFriends.length === 0 ? (
@@ -168,7 +168,7 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
                   type="button"
                   className="create-group-add-btn"
                   onClick={() => handleAddUser(friend)}
-                  disabled={selectedUsers.length >= MAX_GROUP_MEMBERS}
+                  disabled={isFull}
                 >
                   <UserPlus size={14} />
                 </button>
