@@ -34,7 +34,7 @@ export function onModalChange(listener: (inFlight: boolean) => void): () => void
 
 /** Runs inside acquire and release, so a listener that throws must not break either. */
 function notify(inFlight: boolean): void {
-  for (const listener of [...listeners]) {
+  for (const listener of listeners) {
     try {
       listener(inFlight);
     } catch {
