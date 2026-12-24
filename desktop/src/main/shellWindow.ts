@@ -36,7 +36,7 @@
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. A view is checked with
 //    `assertDefaultSessionIsSaas` over every live connection's contents (primaries and
-//    PiPs, never the unbound splash) after it is bound and before anything is wired or
+//    PiPs, never the unbound splash or security-key window) after it is bound and before anything is wired or
 //    loaded. A breach disposes the new connection and closes its view. A PiP is built on
 //    its opener's session, never on a session named by the caller.
 //

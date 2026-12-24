@@ -16,6 +16,7 @@ import { ipcMain } from 'electron';
 import { openBillingWindow } from '@/main/billing/billingWindow';
 import { bindSender, setForeground } from '@/main/connectionRegistry';
 import { registerBillingIpc } from '@/main/ipc/billing';
+import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
 
 const mockIpcMain = ipcMain as unknown as { handle: ReturnType<typeof vi.fn> };
@@ -37,6 +38,7 @@ describe('billing:open IPC handler', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetModalMutexForTesting();
     mockOpen.mockResolvedValue('success');
     fx = bindTestSender();
     registerBillingIpc(() => MAIN_WINDOW as never);
@@ -133,6 +135,29 @@ describe('billing:open IPC handler', () => {
     expect(warn).toHaveBeenCalled();
     expect(warn.mock.calls.flat().join(' ')).not.toContain('FAKE');
     warn.mockRestore();
+  });
+
+  it('answers busy while the security-key window is open, and holds the slot while it is', async () => {
+    const release = tryAcquireModal('security-key');
+    await expect(handler(trusted(), { kind: 'checkout', url: CHECKOUT })).resolves.toEqual({
+      result: 'busy',
+    });
+    expect(mockOpen).not.toHaveBeenCalled();
+    release?.();
+
+    let end: (result: string) => void = () => undefined;
+    mockOpen.mockReturnValueOnce(new Promise((resolve) => (end = resolve)));
+    const first = handler(trusted(), { kind: 'checkout', url: CHECKOUT });
+    expect(tryAcquireModal('security-key')).toBeNull();
+    // A second launch still reaches the sheet, which focuses it.
+    mockOpen.mockResolvedValueOnce('busy');
+    await expect(handler(trusted(), { kind: 'checkout', url: CHECKOUT })).resolves.toEqual({
+      result: 'busy',
+    });
+    expect(modalInFlight()).toBe('billing');
+    end('success');
+    await first;
+    expect(modalInFlight()).toBeNull();
   });
 
   it('opens a valid Checkout URL over the main window and returns its result', async () => {

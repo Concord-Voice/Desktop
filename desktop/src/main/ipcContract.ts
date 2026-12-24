@@ -413,8 +413,15 @@ import type {
  *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
  *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
+ * - v43: Security-key window: `webauthn:ceremony` (`app-global-mutate`, foreground
+ *        primary) runs one WebAuthn ceremony in a small modal window on the server's
+ *        https origin, because Chromium refuses WebAuthn on `app://` and
+ *        `spa-cache://`; `webauthn:cancel` (`connection-bound`, owner only) closes it.
+ *        Main derives the relying party from the sender's binding. The renderer
+ *        feature-detects `electron?.webauthn`, so a shell below 43 keeps today's
+ *        refusal. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 42;
+export const IPC_CONTRACT_VERSION = 43;
 
 export type {
   LinkPreviewAspectRatio,

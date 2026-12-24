@@ -14,6 +14,9 @@
  * read in the same tick as admission and `openBillingWindow` builds its window
  * synchronously, so nothing can switch the foreground between the check and the
  * modal. Do not put an `await` above `openBillingWindow`.
+ *
+ * The sheet takes the one-modal slot (`modalMutex.ts`), so no renderer-closable window
+ * can cover it and pass the user's click to a payment button.
  */
 import type { BaseWindow } from 'electron';
 
@@ -24,6 +27,7 @@ import {
 } from '../billing/billingWindow';
 
 import { foreground } from '../connectionRegistry';
+import { modalInFlight, tryAcquireModal } from '../modalMutex';
 
 import { CHANNEL_CLASSES } from './channelClassification';
 import { registerIpc } from './registry';
@@ -50,7 +54,14 @@ export function registerBillingIpc(getMainWindow: () => BaseWindow | null): void
         console.warn(`billing:open rejected an invalid url for kind ${kind}`);
         throw new Error('billing:open rejected: invalid url');
       }
-      return { result: await openBillingWindow(getMainWindow(), url) };
+      const releaseModal = tryAcquireModal('billing');
+      // A second launch still reaches the open sheet, which takes focus and answers `busy`.
+      if (!releaseModal && modalInFlight() !== 'billing') return { result: 'busy' };
+      try {
+        return { result: await openBillingWindow(getMainWindow(), url) };
+      } finally {
+        releaseModal?.();
+      }
     },
     {
       refusal: () => {
