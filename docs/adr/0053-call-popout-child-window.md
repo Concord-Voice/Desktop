@@ -196,8 +196,8 @@ While another modal is open, an image save is answered as cancelled and raises n
 
 **Measured** (P32, reported, not judged), Linux X11 with a window manager, Electron 45.7.0: a pinned
 window was not visible while hidden. After `showInactive()` it was visible and not focused, the shell
-kept the keyboard, the window was still always on top, and its bounds had not changed. Windows and
-macOS probe results are not recorded yet.
+kept the keyboard, the window was still always on top, and its bounds had not changed. In CI on Windows x64 and macOS arm64, 2026-12-24, the
+result was the same.
 
 **Not covered:** accepted risks 10 to 12.
 
