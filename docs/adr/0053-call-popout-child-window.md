@@ -255,8 +255,9 @@ on), T0-11 (menu keys and the DevTools gate) and T0-13 (another app's full-scree
    raises it above other windows. It cannot open a new pop-out, touch another connection's window, or
    change the size or position, and the user can always close the window. The stricter alternative is
    to accept `flag: true` only from the connection in front. It was not taken, because the pin button
-   in a pop-out could then not pin again while another connection is in front. This is a recorded
-   decision for the maintainer to confirm.
+   in a pop-out could then not pin again while another connection is in front. The maintainer
+   confirmed this decision on 2026-12-24, together with Return to call working only for the
+   connection in front.
 7. **A subframe can spend the open-rate budget.** A subframe of the opener's page can use up the
    opener's 8 opens per 3 seconds, although it can never get a window. The app creates no frames, so
    this needs a page that is already compromised. The only effect is that the user's own Pop Out
