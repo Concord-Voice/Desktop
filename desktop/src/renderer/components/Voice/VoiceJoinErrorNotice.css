@@ -67,8 +67,9 @@
 
 .voice-join-error-notice__action--primary {
   border-color: transparent;
-  background: var(--accent-primary);
-  color: var(--on-accent);
+  background: var(--accent-secondary);
+  color: var(--on-accent-secondary);
+  font-weight: 600;
 }
 
 .voice-join-error-notice__action:hover,

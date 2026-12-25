@@ -52,8 +52,6 @@ interface MediaCacheEntry {
 
 const MAX_CONCURRENT_MEDIA_FETCHES = 6;
 const MAX_RETRY_AFTER_MS = 60_000;
-const BASE_RETRY_DELAY_MS = 500;
-const MAX_BACKOFF_DELAY_MS = 4_000;
 let activeMediaFetchCount = 0;
 const pendingMediaQueue: Array<{ entry: MediaCacheEntry; context: ApiRequestContext }> = [];
 
@@ -272,9 +270,8 @@ function scheduleEntryRetry(
     entry.retryTimer = null;
   }
   retryAttempts.set(entry.key, attempts + 1);
-  const backoff = Math.min(BASE_RETRY_DELAY_MS * 2 ** attempts, MAX_BACKOFF_DELAY_MS);
-  const jitter = Math.floor(Math.random() * 250);
-  const delayMs = retryAfterMs != null ? Math.max(retryAfterMs, backoff) : backoff + jitter;
+  const backoff = 250 * (attempts + 1);
+  const delayMs = retryAfterMs != null ? Math.max(retryAfterMs, backoff) : backoff;
   entry.retryTimer = setTimeout(() => {
     entry.retryTimer = null;
     if (
