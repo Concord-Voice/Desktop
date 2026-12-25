@@ -18,7 +18,7 @@ import { bufferToBase64url } from '../../utils/crypto/base64url';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
 import { beginPostLoginHydrationGuard } from '../../services/system/postLoginHydrationLifecycle';
 import { useAuthStore } from '../../stores/auth/authStore';
-import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
+import { useClientConfigStore, usePasskeysSupported } from '../../stores/ui/clientConfigStore';
 import {
   apiFetch,
   ensureMachineId,
@@ -43,6 +43,27 @@ import MFAMethodPicker, {
   MFAMethodCategory,
 } from './MFAMethodPicker';
 import { EmailPhoneContinuationSchema, useSignInEmailCode } from './signInEmailCode';
+
+function buildLoginRequestInit(
+  formData: { email: string; password: string; rememberMe: boolean },
+  machineId: string | null,
+  passkeyToken: string | null
+): RequestInit {
+  return {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(machineId ? { 'X-Machine-Id': machineId } : {}),
+    },
+    credentials: 'include', // Include cookies for refresh token
+    body: JSON.stringify({
+      email: formData.email,
+      password: formData.password,
+      remember_me: formData.rememberMe,
+      ...(passkeyToken ? { passkey_token: passkeyToken } : {}),
+    }),
+  };
+}
 import { useChallengePhoneOffer, PhoneChallenge } from './PhoneChallenge';
 import { parsePhoneMfaOffer, type PhoneMfaOffer } from '../../../shared/phoneMfaOffer';
 import SendNewCodeButton from './SendNewCodeButton';
@@ -53,7 +74,12 @@ import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { useSSOStore } from '../../stores/auth/ssoStore';
 import KeyRecoveryPrompt from './KeyRecoveryPrompt';
 import { Eye, EyeOff } from 'lucide-react';
-import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
+import {
+  getAssertion,
+  methodsForOptions,
+  parseWebAuthnOptions,
+  webauthnOptionsOrNull,
+} from '../../utils/webauthnOptions';
 import './Login.css';
 import './TOTPInput.css';
 import ConcordWordmark from './ConcordWordmark';
@@ -64,6 +90,7 @@ const UserProfileSchema = z
     username: z.string(),
     email: z.string().optional(),
     email_verified: z.boolean().optional(),
+    mfa_setup_required: z.boolean().optional(),
     display_name: z.string().optional(),
     bio: z.string().optional(),
     avatar_url: z.string().optional(),
@@ -352,7 +379,11 @@ const Login: React.FC<LoginProps> = ({
   const [ssoOnlyProviders, setSsoOnlyProviders] = useState<string[] | null>(null);
   const { begin: beginSSO } = useSSOFlow();
   const ssoAuthenticating = useSSOStore((state) => state.state.phase === 'authenticating');
-  const authBusy = isSubmitting || ssoAuthenticating;
+  const passkeysSupported = usePasskeysSupported();
+  const [passkeyToken, setPasskeyToken] = useState<string | null>(null);
+  const [passkeyEmail, setPasskeyEmail] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const authBusy = isSubmitting || ssoAuthenticating || passkeyBusy;
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
   );
@@ -442,6 +473,78 @@ const Login: React.FC<LoginProps> = ({
     return Object.keys(newErrors).length === 0;
   };
 
+  const handlePasskeyLogin = async () => {
+    if (authBusy) return;
+    setErrors({});
+    const requestSelection = captureRuntimeServerSelection();
+    const requestApiBase = requestSelection.apiBase;
+    setPasskeyBusy(true);
+    try {
+      const beginRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/begin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+      });
+      const beginData = (await beginRes.json().catch(() => ({}))) as {
+        challenge_id?: string;
+        options?: unknown;
+        error?: string;
+      };
+      if (!beginRes.ok || !beginData.challenge_id) {
+        throw new Error(beginData.error ?? 'Could not start passkey sign-in.');
+      }
+      const pkOptions = parseWebAuthnOptions(beginData.options ?? beginData, requestApiBase);
+      const assertion = (await getAssertion(pkOptions)) as PublicKeyCredential | null;
+      if (!assertion) {
+        throw new Error('Passkey sign-in was cancelled.');
+      }
+      const authResp = assertion.response as AuthenticatorAssertionResponse;
+      const finishRes = await fetch(`${requestApiBase}/api/v1/auth/passkey/finish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          challenge_id: beginData.challenge_id,
+          credential: {
+            id: assertion.id,
+            rawId: bufferToBase64url(assertion.rawId),
+            type: assertion.type,
+            response: {
+              authenticatorData: bufferToBase64url(authResp.authenticatorData),
+              clientDataJSON: bufferToBase64url(authResp.clientDataJSON),
+              signature: bufferToBase64url(authResp.signature),
+              ...(authResp.userHandle
+                ? { userHandle: bufferToBase64url(authResp.userHandle) }
+                : {}),
+            },
+          },
+        }),
+      });
+      const finishData = (await finishRes.json().catch(() => ({}))) as {
+        passkey_token?: string;
+        email?: string;
+        error?: string;
+      };
+      if (!finishRes.ok || !finishData.passkey_token) {
+        throw new Error(finishData.error ?? 'Passkey verification failed.');
+      }
+      if (!runtimeServerSelectionIsCurrent(requestSelection)) return;
+      setPasskeyToken(finishData.passkey_token);
+      if (finishData.email) {
+        setPasskeyEmail(finishData.email);
+        setFormData((prev) => ({ ...prev, email: finishData.email ?? prev.email }));
+      }
+    } catch (err) {
+      if (runtimeServerSelectionIsCurrent(requestSelection)) {
+        setErrors({
+          general: err instanceof Error ? err.message : 'Passkey sign-in failed.',
+        });
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ssoAuthenticating) return;
@@ -479,19 +582,10 @@ const Login: React.FC<LoginProps> = ({
       }
 
       // Login with backend
-      const response = await fetch(`${requestApiBase}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(machineId ? { 'X-Machine-Id': machineId } : {}),
-        },
-        credentials: 'include', // Include cookies for refresh token
-        body: JSON.stringify({
-          email: formData.email,
-          password: formData.password,
-          remember_me: formData.rememberMe,
-        }),
-      });
+      const response = await fetch(
+        `${requestApiBase}/api/v1/auth/login`,
+        buildLoginRequestInit(formData, machineId, passkeyToken)
+      );
 
       const data = await parseLoginResponseJson(response, requestApiBase);
       if (!runtimeServerSelectionIsCurrent(requestSelection)) {
@@ -1692,6 +1786,12 @@ const Login: React.FC<LoginProps> = ({
         )}
 
         <form className="login-form" onSubmit={handleSubmit}>
+          {passkeyToken && (
+            <output className="form-success" style={{ display: 'block' }}>
+              Passkey verified{passkeyEmail ? ` for ${passkeyEmail}` : ''}. Enter your password to
+              unlock your encrypted messages.
+            </output>
+          )}
           {/* Email */}
           <div className="form-group">
             <label htmlFor="login-email" className="form-label">
@@ -1757,6 +1857,17 @@ const Login: React.FC<LoginProps> = ({
               'Sign In'
             )}
           </button>
+
+          {passkeysSupported && !passkeyToken && (
+            <button
+              type="button"
+              className="login-back-btn"
+              onClick={() => void handlePasskeyLogin()}
+              disabled={authBusy}
+            >
+              {passkeyBusy ? 'Waiting for passkey...' : 'Sign in with a passkey'}
+            </button>
+          )}
 
           {/* Back Button */}
           <button type="button" className="login-back-btn" onClick={onBack} disabled={authBusy}>

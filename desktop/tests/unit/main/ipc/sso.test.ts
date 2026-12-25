@@ -290,6 +290,8 @@ const registrationPayload = {
   wrappedPrivateKey: 'wrapped-key', // pragma: allowlist secret
   keyDerivationSalt: 'salt',
   publicKey: 'public-key',
+  termsAccepted: true,
+  privacyAccepted: true,
 };
 
 const linkPayload = {
@@ -857,6 +859,8 @@ describe('sso IPC handlers', () => {
             wrapped_private_key: registrationPayload.wrappedPrivateKey,
             key_derivation_salt: registrationPayload.keyDerivationSalt,
             public_key: registrationPayload.publicKey,
+            terms_accepted: registrationPayload.termsAccepted,
+            privacy_accepted: registrationPayload.privacyAccepted,
           }),
         }
       );

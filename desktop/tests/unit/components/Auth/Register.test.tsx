@@ -220,6 +220,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
@@ -260,6 +262,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     // Mocked crypto returns wrappedPrivateKey/salt='mock', alg='argon2id'; the
@@ -316,6 +320,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     // A failed E2EE pre-init must NOT break an otherwise-successful registration
@@ -361,6 +367,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
@@ -390,6 +398,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
@@ -532,6 +542,8 @@ describe('Register', () => {
       );
       await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
       await user.click(screen.getByText(/at least 16 years old/));
+      await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+      await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     }
 
     const submitButton = () => screen.getByRole('button', { name: 'Create Account' });

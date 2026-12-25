@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
+import {
+  DEFAULT_MOBILE_POLICY_URL,
+  type PhoneMfaCapability,
+  type PhoneRoute,
+} from '../../stores/ui/clientConfigStore';
+import SafeLink from '../Markdown/SafeLink';
 import { usePhoneMfaOwner } from './usePhoneMfaOwner';
 import {
   apiRequestContextIsCurrent,
@@ -671,7 +676,11 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              {phoneConsentText(route)}
+              {phoneConsentText(route)} I also accept the{' '}
+              <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
+                Mobile Verification Policy
+              </SafeLink>
+              .
             </label>
           )}
           <PhoneDisclosure capability={capability} />
@@ -756,7 +765,11 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              {phoneConsentText(route)}
+              {phoneConsentText(route)} I also accept the{' '}
+              <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
+                Mobile Verification Policy
+              </SafeLink>
+              .
             </label>
           </>
         )}

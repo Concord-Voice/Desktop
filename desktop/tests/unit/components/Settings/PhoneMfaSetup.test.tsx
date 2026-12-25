@@ -140,7 +140,7 @@ describe('PhoneMfaSetup (#390)', () => {
     expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled();
     await userEvent.setup().click(
       screen.getByRole('checkbox', {
-        name: /I agree to receive verification codes from your server operator in WhatsApp/,
+        name: /I agree to receive verification codes from your server operator in WhatsApp/i,
       })
     );
     expect(startPhoneMfaEnrollment).not.toHaveBeenCalled();

@@ -291,7 +291,9 @@ function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegi
     isBoundedString(value.passphrase, 1024) &&
     isBoundedString(value.wrappedPrivateKey, 16_384) &&
     isBoundedString(value.keyDerivationSalt, 1024) &&
-    isBoundedString(value.publicKey, 8192)
+    isBoundedString(value.publicKey, 8192) &&
+    value.termsAccepted === true &&
+    value.privacyAccepted === true
   );
 }
 
@@ -778,7 +780,7 @@ export function registerSSOIPC(): void {
     sender: ConnectionSender,
     completion: PendingSSOCompletion,
     endpoint: 'complete-registration' | 'complete-link',
-    requestBody: Record<string, string>
+    requestBody: Record<string, unknown>
   ): Promise<SSOCompletionResult> => {
     const id = sender.ref.connectionId;
     const { custody } = sender;
@@ -1122,6 +1124,8 @@ export function registerSSOIPC(): void {
         wrapped_private_key: payload.wrappedPrivateKey,
         key_derivation_salt: payload.keyDerivationSalt,
         public_key: payload.publicKey,
+        terms_accepted: payload.termsAccepted,
+        privacy_accepted: payload.privacyAccepted,
       });
     },
     { refusal: rejectUntrusted('sso:completeRegistration') }

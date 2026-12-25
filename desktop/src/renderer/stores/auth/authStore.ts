@@ -13,6 +13,9 @@ interface AuthState {
   authGeneration: number;
   rememberMe: boolean;
   emailVerified: boolean;
+  mfaSetupRequired: boolean;
+  signupMfaPromptPending: boolean;
+  hasMfaEnabled: boolean | null;
   /**
    * One-shot login-screen notice staged by a flow that ends after its Login
    * instance has already unmounted (e.g. a mid-login E2EE teardown abort,
@@ -76,6 +79,9 @@ interface AuthState {
   setSessionId: (sessionId: string | null) => void;
   setRememberMe: (rememberMe: boolean) => void;
   setEmailVerified: (verified: boolean) => void;
+  setMfaSetupRequired: (required: boolean) => void;
+  setSignupMfaPromptPending: (pending: boolean) => void;
+  setHasMfaEnabled: (enabled: boolean | null) => void;
   setLoginNotice: (notice: string | null) => void;
   setPendingE2EEUnlockGeneration: (generation: number | null) => void;
   clearPendingE2EEUnlockGenerationIfCurrent: (generation: number) => void;
@@ -88,6 +94,9 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   authGeneration: 0,
   rememberMe: true,
   emailVerified: true, // Default true for backward compat (existing sessions)
+  mfaSetupRequired: false,
+  signupMfaPromptPending: false,
+  hasMfaEnabled: null,
   loginNotice: null,
   pendingE2EEUnlockGeneration: null,
   beginAuthLifecycle: (accessToken, sessionId) => {
@@ -129,6 +138,9 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   setSessionId: (sessionId) => set({ sessionId }),
   setRememberMe: (rememberMe) => set({ rememberMe }),
   setEmailVerified: (emailVerified) => set({ emailVerified }),
+  setMfaSetupRequired: (mfaSetupRequired) => set({ mfaSetupRequired }),
+  setSignupMfaPromptPending: (signupMfaPromptPending) => set({ signupMfaPromptPending }),
+  setHasMfaEnabled: (hasMfaEnabled) => set({ hasMfaEnabled }),
   setLoginNotice: (loginNotice) => set({ loginNotice }),
   setPendingE2EEUnlockGeneration: (pendingE2EEUnlockGeneration) =>
     set({ pendingE2EEUnlockGeneration }),
@@ -150,5 +162,8 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
       sessionId: null,
       authGeneration: state.authGeneration + 1,
       emailVerified: true,
+      mfaSetupRequired: false,
+      signupMfaPromptPending: false,
+      hasMfaEnabled: null,
     })),
 }));

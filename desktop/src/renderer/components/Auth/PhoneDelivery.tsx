@@ -1,5 +1,9 @@
 import { useEffect, useId, useState } from 'react';
-import type { PhoneMfaCapability, PhoneRoute } from '../../stores/ui/clientConfigStore';
+import {
+  DEFAULT_MOBILE_POLICY_URL,
+  type PhoneMfaCapability,
+  type PhoneRoute,
+} from '../../stores/ui/clientConfigStore';
 import { captureRuntimeServerSelection } from '../../services/system/runtimeServerBase';
 import { isOfficialService } from '../../utils/webauthnOptions';
 import SafeLink from '../Markdown/SafeLink';
@@ -65,6 +69,7 @@ export function PhoneRoutePicker({
 
 export function PhoneDisclosure({ capability }: Readonly<{ capability: PhoneMfaCapability }>) {
   const days = capability.consentRetentionDays;
+  const mobilePolicyUrl = capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL;
   return (
     <div className="phone-delivery-disclosure">
       <p>
@@ -76,6 +81,7 @@ export function PhoneDisclosure({ capability }: Readonly<{ capability: PhoneMfaC
         for {days} {days === 1 ? 'day' : 'days'} after withdrawal.
       </p>
       <p>
+        <SafeLink href={mobilePolicyUrl}>Mobile Verification Policy</SafeLink> ·{' '}
         <SafeLink href={capability.termsUrl}>
           {isConcordService() ? 'Mobile Verification Terms' : 'Terms'}
         </SafeLink>{' '}

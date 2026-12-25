@@ -16,14 +16,14 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: 100%;
-  padding: 40px;
-  background: var(--bg-primary);
+  min-height: 100%;
+  padding: 40px 24px;
+  background: transparent;
 }
 
 .connection-content {
   width: 100%;
-  max-width: 640px;
+  max-width: 680px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -34,13 +34,22 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .connection-logo {
   height: 64px;
   width: auto;
   margin-bottom: 4px;
+}
+
+.connection-heading {
+  margin: 0;
+  font-family: var(--font-display-stack);
+  font-size: var(--text-display-xl, calc(28px * var(--font-scale, 1)));
+  color: var(--text-primary);
+  letter-spacing: 0.4px;
+  text-align: center;
 }
 
 /* Connection Options - Grid Layout */
@@ -54,17 +63,32 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 16px 14px;
+  gap: 10px;
+  padding: 22px 18px;
   background: var(--bg-secondary);
   border: 2px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: 14px;
   cursor: pointer;
-  transition-property: background, border-color, box-shadow, padding, gap;
+  transition-property: background, border-color, box-shadow, transform;
   transition-duration: 0.2s;
   transition-timing-function: ease;
   text-align: center;
-  min-height: 170px;
+  min-height: 280px;
+}
+
+.option-icon {
+  display: inline-block;
+  width: 48px;
+  height: 48px;
+  background-color: currentColor;
+  color: var(--accent-primary);
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  flex-shrink: 0;
 }
 
 /* Make the third option (self-hosted) span both columns */

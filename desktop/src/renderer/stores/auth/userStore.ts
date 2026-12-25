@@ -56,6 +56,7 @@ export interface UserProfile {
   username: string;
   email?: string;
   email_verified?: boolean;
+  mfa_setup_required?: boolean;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
@@ -919,6 +920,16 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
+function syncUserAuthFlags(user: UserProfile | undefined): void {
+  if (!user) return;
+  if (typeof user.email_verified === 'boolean') {
+    useAuthStore.getState().setEmailVerified(user.email_verified);
+  }
+  if (typeof user.mfa_setup_required === 'boolean') {
+    useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);
+  }
+}
+
 export const useUserStore = wrapStore(
   create<UserState>()(
     devtools(
@@ -962,10 +973,8 @@ export const useUserStore = wrapStore(
             }
             set({ user: data.user, isLoading: false });
 
-            // Sync email_verified to authStore so route guards reflect DB state
-            if (data.user && typeof data.user.email_verified === 'boolean') {
-              useAuthStore.getState().setEmailVerified(data.user.email_verified);
-            }
+            // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
+            syncUserAuthFlags(data.user);
           } catch (error) {
             if (!isCurrent()) return;
             set({

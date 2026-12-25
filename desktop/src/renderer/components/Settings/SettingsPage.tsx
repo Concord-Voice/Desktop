@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useTransition, useMemo } from 'reac
 import { useDraftSettingsLifecycle, useDraftActions } from '../../hooks/ui/useDraftSettings';
 import { useSectionObserver } from '../../hooks/ui/useSectionObserver';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/settingsNavStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import AppearanceSection from './AppearanceSection';
@@ -238,6 +239,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   // React commit; conditional targets can arrive later with their server response.
   const focusRequest = useSettingsNavStore((s) => s.focusRequest);
   const clearFocusRequest = useSettingsNavStore((s) => s.clearFocusRequest);
+  const hasMfaEnabled = useAuthStore((s) => s.hasMfaEnabled);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -417,6 +419,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         >
                           <span className="settings-nav-item-icon">{item.icon}</span>
                           {item.label}
+                          {item.id === 'security' && hasMfaEnabled === false && (
+                            <span
+                              className="settings-nav-badge settings-nav-badge--warning"
+                              title="Two-factor authentication is not enabled"
+                              aria-hidden="true"
+                            >
+                              !
+                            </span>
+                          )}
                           {!item.enabled && <span className="settings-nav-badge">Soon</span>}
                         </button>
 

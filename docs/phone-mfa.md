@@ -8,7 +8,7 @@ Phone verification requires a compatible Desktop release and a server that has e
 
 1. Open **Settings → Security**. Set up a Standard or stronger method first if prompted.
 2. Open phone verification and enter a number with its country code. Choose **WhatsApp** or **Text message (RCS when available)** from the available options.
-3. Read the terms and Privacy Policy linked on the screen and check how long the server keeps your consent record. Then select the consent box for your chosen option. The box names who sends the codes: Concord Voice on the hosted service, or your server operator on a self-hosted server. If WhatsApp cannot deliver a code, it may arrive as a text message instead. Standard message and data rates may apply. Selecting a route alone sends nothing.
+3. Read the Terms of Service, Privacy Policy, and Mobile Verification Policy linked on the screen and check how long the server keeps your consent record. Then select the consent box for your chosen option to confirm policy acceptance. The box names who sends the codes: Concord Voice on the hosted service, or your server operator on a self-hosted server. If WhatsApp cannot deliver a code, it may arrive as a text message instead. Standard message and data rates may apply. Selecting a route alone sends nothing.
 4. Follow the prompts to confirm your identity and request a code. Check the masked destination. If the app also asks for an email code, use the code sent to your primary email address. Enter both codes in their labeled fields.
 5. Complete verification. When replacing a phone, your previous number remains active until the new one is verified.
 
