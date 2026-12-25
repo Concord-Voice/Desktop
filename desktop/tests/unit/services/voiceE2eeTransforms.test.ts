@@ -7,7 +7,9 @@ import {
 } from '../../../src/renderer/services/e2ee/mediaEncryption';
 import {
   applyLegacyDecryptPipeline,
+  clearLegacyRecoveryState,
   type DecryptRecoveryCallbacks,
+  type FrameKeyBudgetState,
   type InsertableStreamsReceiver,
   shouldRequestFrameKey,
 } from '../../../src/renderer/services/e2ee/voiceE2eeTransforms';
@@ -27,7 +29,6 @@ function mockCallbacks(): DecryptRecoveryCallbacks {
   return {
     getActiveChannelId: vi.fn().mockReturnValue('channel-1'),
     addDecryptKeyForUser: vi.fn().mockResolvedValue(true),
-    invalidateChannelKey: vi.fn(),
     requestKeyframe: vi.fn(),
   };
 }
@@ -185,8 +186,8 @@ describe('applyLegacyDecryptPipeline', () => {
       await requireCapturedTransformFn()(frame, controller);
     }
 
-    expect(callbacks.invalidateChannelKey).toHaveBeenCalledWith('channel-1');
     expect(callbacks.addDecryptKeyForUser).toHaveBeenCalledWith('channel-1', 'user-1');
+    expect(callbacks).not.toHaveProperty('invalidateChannelKey');
   });
 
   it('logs verbose metadata without dumping trailer or IV bytes', async () => {
@@ -555,7 +556,6 @@ function makeCallbacks(): DecryptRecoveryCallbacks {
   return {
     getActiveChannelId: () => 'chan',
     addDecryptKeyForUser: async () => true,
-    invalidateChannelKey: () => {},
     requestKeyframe: () => {},
     requestFrameKey: () => {},
   };
@@ -705,63 +705,169 @@ describe('#1895 diagnostics removed (rig out of pass-through)', () => {
 // least-recently-TOUCHED. These lock both halves.
 
 describe('shouldRequestFrameKey — request budget parity with the Worker', () => {
-  const miss = (keyId: number, keyVersion = 1) => ({
-    senderUserId: 'user-1',
+  const miss = (keyId: number, keyVersion = 1, senderUserId = 'user-1') => ({
+    senderUserId,
     keyVersion,
     keyId,
   });
 
   it('bounds the tracked map when a sender churns unique keys', () => {
     const requests = new Map<string, { lastAttempt: number; attempts: number }>();
+    const budgets = new Map<string, FrameKeyBudgetState>();
 
-    // 600 distinct keys — more than the 512 cap.
-    for (let i = 0; i < 600; i++) {
-      shouldRequestFrameKey(requests, miss(i));
+    // Seed at capacity so eviction is exercised directly (sender/global budget caps
+    // stop fresh churn well before 512 entries).
+    for (let i = 0; i < 512; i++) {
+      requests.set(`stale:${i}:0`, { lastAttempt: Date.now() - 400, attempts: 1 });
     }
-
-    expect(requests.size).toBeLessThanOrEqual(512);
+    expect(shouldRequestFrameKey(requests, miss(99, 1, 'user-1'), budgets)).toBe(true);
+    expect(requests.size).toBe(512);
+    expect(requests.has('stale:0:0')).toBe(false);
+    expect(requests.has('user-1:1:99')).toBe(true);
   });
 
   it('evicts the least-recently-touched key, not the actively-requested one', () => {
     const requests = new Map<string, { lastAttempt: number; attempts: number }>();
-    const hot = miss(0);
-
-    // Seed the hot key first so FIFO-oldest-inserted would evict it.
-    shouldRequestFrameKey(requests, hot);
-
-    // Fill past the cap, touching the hot key along the way. Each touch must
-    // re-insert it at the most-recent position (delete-then-set) — a plain
-    // `set` on an existing key does not reorder a JS Map, which is exactly the
-    // trap this asserts against.
-    for (let i = 1; i < 600; i++) {
-      shouldRequestFrameKey(requests, miss(i));
-      if (i % 50 === 0) {
-        const entry = requests.get('user-1:1:0');
-        if (entry) entry.lastAttempt = 0; // clear the backoff so the touch admits
-        shouldRequestFrameKey(requests, hot);
-      }
+    const budgets = new Map<string, FrameKeyBudgetState>();
+    const keepAlive = 'user-1:1:0';
+    requests.set(keepAlive, { lastAttempt: Date.now() - 400, attempts: 1 });
+    for (let i = 0; i < 510; i++) {
+      requests.set(`stale:${i}:0`, { lastAttempt: Date.now() - 400, attempts: 1 });
     }
 
-    expect(requests.size).toBeLessThanOrEqual(512);
-    expect(requests.has('user-1:1:0')).toBe(true);
+    expect(shouldRequestFrameKey(requests, miss(0, 1, 'user-1'), budgets)).toBe(true);
+    expect(shouldRequestFrameKey(requests, miss(1, 1, 'user-2'), budgets)).toBe(true);
+    expect(shouldRequestFrameKey(requests, miss(1, 1, 'user-3'), budgets)).toBe(true);
+    expect(requests.has(keepAlive)).toBe(true);
+    expect(requests.has('stale:0:0')).toBe(false);
+    expect(requests.size).toBe(512);
+  });
+
+  it('caps distinct keyVersion/keyId churn per sender and globally', () => {
+    const requests = new Map<string, { lastAttempt: number; attempts: number }>();
+    const budgets = new Map<string, FrameKeyBudgetState>();
+    let senderAdmitted = 0;
+    for (let v = 1; v <= 30; v++) {
+      if (shouldRequestFrameKey(requests, miss(0, v, 'churner'), budgets)) {
+        senderAdmitted++;
+      }
+    }
+    expect(senderAdmitted).toBe(8);
+
+    let totalAdmitted = senderAdmitted;
+    for (let s = 0; s < 100; s++) {
+      if (shouldRequestFrameKey(requests, miss(0, 1, `sender-${s}`), budgets)) {
+        totalAdmitted++;
+      }
+    }
+    expect(totalAdmitted).toBe(64);
   });
 
   it('resets the burst after the idle window and drops the stale entry', () => {
     const requests = new Map<string, { lastAttempt: number; attempts: number }>();
+    const budgets = new Map<string, FrameKeyBudgetState>();
 
     // Exhaust the burst for one key.
     for (let i = 0; i < 20; i++) {
       const entry = requests.get('user-1:1:7');
       if (entry) entry.lastAttempt = Date.now() - 400; // past the 350ms backoff
-      shouldRequestFrameKey(requests, miss(7));
+      shouldRequestFrameKey(requests, miss(7), budgets);
     }
     expect(requests.get('user-1:1:7')?.attempts).toBe(8); // capped at the burst
-    expect(shouldRequestFrameKey(requests, miss(7))).toBe(false);
+    expect(shouldRequestFrameKey(requests, miss(7), budgets)).toBe(false);
 
-    // Age it past the 15s idle window: the burst resets from scratch.
+    // Age it past the 15s idle window: both key and sender budget reset from scratch.
     const stale = requests.get('user-1:1:7');
     if (stale) stale.lastAttempt = Date.now() - 16_000;
-    expect(shouldRequestFrameKey(requests, miss(7))).toBe(true);
+    const staleBudget = budgets.get('user-1');
+    if (staleBudget) staleBudget.windowStart = Date.now() - 16_000;
+    expect(shouldRequestFrameKey(requests, miss(7), budgets)).toBe(true);
     expect(requests.get('user-1:1:7')?.attempts).toBe(1);
+  });
+});
+
+describe('applyLegacyDecryptPipeline — budget parity and recovery backoff', () => {
+  const origTransformStream = globalThis.TransformStream;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    capturedTransformFn = null;
+    globalThis.TransformStream = class MockTransformStream {
+      readable = new ReadableStream();
+      writable = new WritableStream();
+      constructor(opts: { transform: TransformFn }) {
+        capturedTransformFn = opts.transform;
+      }
+    } as typeof TransformStream;
+  });
+
+  afterEach(() => {
+    globalThis.TransformStream = origTransformStream;
+    vi.restoreAllMocks();
+  });
+
+  it('caps distinct keyVersion FrameKeyMiss callbacks per sender at 8 per window', async () => {
+    let seq = 0;
+    const enc = {
+      decryptFrame: vi.fn().mockImplementation(async () => {
+        seq++;
+        throw new FrameKeyMissError('peer-1', seq, 0, 'missing key');
+      }),
+      getCurrentKeyId: vi.fn().mockReturnValue(0),
+    } as unknown as MediaEncryption;
+    const requestFrameKey = vi.fn();
+    applyLegacyDecryptPipeline(
+      mockReceiver(),
+      'peer-1',
+      enc,
+      { ...mockCallbacks(), requestFrameKey },
+      false
+    );
+    const controller = { enqueue: vi.fn() };
+    for (let i = 0; i < 60; i++) {
+      await requireCapturedTransformFn()({ data: new ArrayBuffer(64) }, controller);
+    }
+    expect(requestFrameKey).toHaveBeenCalledTimes(8);
+  });
+
+  it('throttles alternating 1 good + 50 bad frames via exponential recovery backoff', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let call = 0;
+    const enc = {
+      decryptFrame: vi.fn().mockImplementation(async () => {
+        call++;
+        if (call % 51 === 1) return; // 1 valid frame resets dropCount only
+        throw new Error('bad gcm tag');
+      }),
+      getCurrentKeyId: vi.fn().mockReturnValue(0),
+    } as unknown as MediaEncryption;
+    const callbacks = mockCallbacks();
+    applyLegacyDecryptPipeline(mockReceiver(), 'peer-1', enc, callbacks, false);
+    const controller = { enqueue: vi.fn() };
+
+    for (let cycle = 0; cycle < 6; cycle++) {
+      for (let i = 0; i < 51; i++) {
+        await requireCapturedTransformFn()({ data: new ArrayBuffer(64) }, controller);
+      }
+      await Promise.resolve();
+      now += 5_001;
+    }
+
+    // Over ~30s of 5s cycles, exponential backoff (5s, 10s, 20s) + window cap
+    // allows far fewer than 6 recovery attempts (at most 3).
+    expect(vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length).toBeLessThanOrEqual(3);
+
+    // Clearing legacy recovery state allows immediate admission again on rejoin.
+    const beforeClear = vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length;
+    clearLegacyRecoveryState(enc, 'peer-1');
+    for (let i = 0; i < 51; i++) {
+      await requireCapturedTransformFn()({ data: new ArrayBuffer(64) }, controller);
+    }
+    await Promise.resolve();
+    expect(vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length).toBe(beforeClear + 1);
   });
 });
