@@ -7,8 +7,7 @@
 // Classes (ipc/registry.ts): connection-bound → any bound primary, custody from its
 // own binding; app-global-read → any bound primary, grants nothing per connection;
 // app-global-mutate → the foreground primary only; saas-only → the `saas` primary;
-// pip-scoped → a bound PiP or its primary; exempt-low-stakes → the foreground
-// primary, a silent no-op otherwise.
+// exempt-low-stakes → the foreground primary, a silent no-op otherwise.
 //
 // Changing a row is a security decision: a wider class lets a background or
 // self-hosted connection reach the channel. Record the reason in electron.md
@@ -19,18 +18,15 @@ import type { AdmissionClass } from './registry';
 export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.freeze({
   // connection:* (contract v35). `connection:whoAmI` is the one `ipcMain.on` +
   // `returnValue` channel in ipc/connection.ts; it never goes through registerIpc,
-  // and its row records who may read an identity (a bound PiP or primary).
-  'connection:whoAmI': 'pip-scoped',
+  // and its row records who may read an identity (a bound primary).
+  'connection:whoAmI': 'connection-bound',
   'connection:create': 'app-global-mutate',
   'connection:activate': 'app-global-mutate',
-  // #86 T9: each primary reads only its own scope, so any bound primary may ask; a
-  // PiP has no preferences of its own.
+  // #86 T9: each primary reads only its own scope, so any bound primary may ask.
   'connection:preferenceScope': 'connection-bound',
 
   // App facts.
-  // #86 Task 7B pass 2: pip-scoped because the PiP window renders App's main tree and
-  // ChangelogModalHost asks for the version on mount there. A PiP has the same read.
-  'app:getVersion': 'pip-scoped',
+  'app:getVersion': 'app-global-read',
   'app:getPlatform': 'app-global-read',
   'app:getIpcContract': 'app-global-read',
   'app:getBuildTag': 'app-global-read',
@@ -101,7 +97,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'tray:setStatus': 'connection-bound',
   // #87 (contract v36): the capture lease. Connection-bound so a background primary can
   // release, and a holder re-acquire, from where it is; a FRESH acquire and the consent
-  // ceremony are foreground-only inside captureLease.ts. A PiP is refused at admission.
+  // ceremony are foreground-only inside captureLease.ts.
   'capture:acquire': 'connection-bound',
   'capture:release': 'connection-bound',
 
@@ -136,7 +132,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'audiocap:stop': 'connection-bound',
   // #86 (C6, accepted security finding): the OS browser opens over every connection, so a
   // hidden view must not launch one behind the visible connection; the foreground primary
-  // only, like image:saveAs. A PiP stays refused, as it was under connection-bound.
+  // only, like image:saveAs.
   'open-external': 'app-global-mutate',
   'image:saveAs': 'app-global-mutate',
   // Desktop #15 (contract v41): direct-device link preview fetch contacts third-party
@@ -148,12 +144,20 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:flashFrame': 'connection-bound',
   'app:focusWindow': 'app-global-mutate',
   'spa:requestSelfHeal': 'connection-bound',
-  'pip:open': 'app-global-mutate',
+  // Contract v43: the security-key window is a modal child of the shared shell, so a
+  // hidden connection must not raise it over the visible one. Cancel is owner-only, so a
+  // connection that just left the foreground may still end its own.
+  'webauthn:ceremony': 'app-global-mutate',
+  'webauthn:cancel': 'connection-bound',
 
-  // The PiP window and its opener.
-  'pip:close': 'pip-scoped',
-  'pip:setAlwaysOnTop': 'pip-scoped',
-  'pip:session': 'pip-scoped',
+  // A connection's own call pop-outs (contract v44). pip:setAlwaysOnTop is connection-bound
+  // because a call goes on in the background: main looks the window up under the sender's
+  // connection, so another connection's pop-out is an absent one. pip:return shows and focuses
+  // the shell, so only the connection in front may call it, as with app:focusWindow. Unlike
+  // that channel it also shows a shell hidden to the tray, which Return to call needs. It never
+  // switches connections: being in front grants the other app-global-mutate rows.
+  'pip:setAlwaysOnTop': 'connection-bound',
+  'pip:return': 'app-global-mutate',
 
   // saas only: deep links, the remote-SPA cache and billing.
   'deeplink:forget': 'saas-only',
@@ -164,6 +168,6 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'spa:checkForUpdate': 'saas-only',
   // #86 (C10, accepted security finding): the billing sheet is a modal child over the
   // shared shell, so ipc/billing.ts also narrows this row to the FOREGROUND connection; a
-  // hidden saas view behind a self-hosted one is refused. A PiP stays refused (primary only).
+  // hidden saas view behind a self-hosted one is refused.
   'billing:open': 'saas-only',
 });

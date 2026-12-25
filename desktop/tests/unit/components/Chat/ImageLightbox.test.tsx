@@ -6,7 +6,14 @@ import { resolve } from 'node:path';
 import { openForeignModal } from '../../../helpers/foreignModal';
 
 describe('ImageLightbox', () => {
-  const baseProps = { src: 'blob:fake-url', alt: 'pic', onClose: vi.fn() };
+  const baseProps = {
+    src: 'blob:fake-url',
+    alt: 'pic',
+    onClose: vi.fn(),
+    onCopy: vi.fn(),
+    copyNote: null,
+    onImageContextMenu: vi.fn(),
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -30,6 +37,16 @@ describe('ImageLightbox', () => {
   it('focuses the close button on open (a11y)', () => {
     render(<ImageLightbox {...baseProps} />);
     expect(screen.getByLabelText('Close')).toHaveFocus();
+  });
+
+  it('has a Copy image button and shows the copy result', () => {
+    const { rerender } = render(<ImageLightbox {...baseProps} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy image' }));
+    expect(baseProps.onCopy).toHaveBeenCalledOnce();
+    const region = screen.getByRole('status');
+    expect(region).toBeEmptyDOMElement();
+    rerender(<ImageLightbox {...baseProps} copyNote="Image copied" />);
+    expect(region).toHaveTextContent('Image copied');
   });
 
   it('closes on Escape', () => {
@@ -146,6 +163,21 @@ describe('ImageLightbox', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Tab' });
     // Zoom-out/Reset are disabled at 1×, so the first enabled control is Zoom in.
     expect(screen.getByLabelText('Zoom in')).toHaveFocus();
+  });
+
+  it('pulls Tab back in from <body>, unless a dialog in front owns the key', () => {
+    render(<ImageLightbox {...baseProps} />);
+    (document.activeElement as HTMLElement).blur();
+    const { dialog } = openForeignModal();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(document.body).toHaveFocus();
+    dialog.close();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(screen.getByLabelText('Zoom in')).toHaveFocus();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Tab', shiftKey: true });
+    expect(screen.getByLabelText('Close')).toHaveFocus();
   });
 
   // ---------- paused prop (#2369 review fix, fb529eb5d) ----------

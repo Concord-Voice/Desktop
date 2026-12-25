@@ -4,21 +4,22 @@ import userEvent from '@testing-library/user-event';
 import PremiumChip from '@/renderer/components/common/PremiumChip';
 
 describe('PremiumChip', () => {
-  it('renders the 🔒 glyph with its accessible name', () => {
+  it('renders the Concord emblem SVG with its accessible name', () => {
     render(<PremiumChip />);
-    const glyph = screen.getByLabelText('Premium feature');
+    const glyph = screen.getByLabelText('Supersonic feature');
     expect(glyph).toBeInTheDocument();
-    expect(glyph.textContent).toBe('\u{1F512}');
+    expect(glyph.querySelector('svg')).toBeInTheDocument();
+    expect(glyph.textContent).toBe('');
   });
 
-  it('renders the literal word "Premium" (a11y P2)', () => {
+  it('renders the literal word "Supersonic" (a11y P2)', () => {
     render(<PremiumChip />);
-    expect(screen.getByText('Premium')).toBeInTheDocument();
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
   });
 
   it('renders an optional trailing label', () => {
-    render(<PremiumChip label="High/Hi-Fi/Studio" />);
-    expect(screen.getByText('High/Hi-Fi/Studio')).toBeInTheDocument();
+    render(<PremiumChip label="High / Hi-Fi / Studio" />);
+    expect(screen.getByText('High / Hi-Fi / Studio')).toBeInTheDocument();
   });
 
   it('is a static span (no button role) when onActivate is omitted', () => {
@@ -53,9 +54,9 @@ describe('PremiumChip', () => {
 
   it('omits the glyph when locked={false}', () => {
     render(<PremiumChip locked={false} />);
-    expect(screen.queryByLabelText('Premium feature')).not.toBeInTheDocument();
-    // The word "Premium" still renders (P2 conveys state by word, not glyph alone).
-    expect(screen.getByText('Premium')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Supersonic feature')).not.toBeInTheDocument();
+    // The word "Supersonic" still renders (P2 conveys state by word, not glyph alone).
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
   });
 
   it('forwards id (for aria-describedby wiring)', () => {

@@ -38,8 +38,7 @@ const BUNDLED_APP_HOST = 'concord';
 
 /** True if the frame URL is the post-#830 bundled renderer (`app://concord`).
  *
- * Mirrors `isValidPipOpenSender` (pipUrl.ts): parse and compare
- * protocol + host, NOT origin. Per the WHATWG URL spec, `URL.origin` returns
+ * Parse and compare protocol + host, NOT origin. Per the WHATWG URL spec, `URL.origin` returns
  * the literal string "null" for non-special schemes like `app:`, so an
  * origin comparison would never match. Exact `host === 'concord'` rejects
  * look-alikes (`app://concord.evil.com`, `app://concordX`); non-special

@@ -101,7 +101,6 @@ describe('voiceService screen-audio teardown choke point (#3195 section 6c)', ()
     delete svc.switchScreenSourceQueued;
     svc.publishScreenAudioCapability = vi.fn().mockResolvedValue(undefined);
     svc.closeConsumerAndNotify = vi.fn();
-    svc.onProducerClosed = undefined;
     // Every screen mutation is serialized on the per-source reproduce tail, and
     // enqueueVideoReproduce discards the operation when no session is live. Without
     // this the local cases would pass for the wrong reason: the body never runs.

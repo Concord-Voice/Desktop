@@ -17,6 +17,7 @@ const mockSwitchScreenSource = vi.fn().mockResolvedValue(undefined);
 const mockGetCurrentScreenSourceId = vi.fn(() => 'screen:live');
 const mockSetScreenAudioEnabled = vi.fn().mockResolvedValue(undefined);
 const mockLeaveChannel = vi.fn().mockResolvedValue(undefined);
+const mockEmergencyCleanup = vi.fn();
 const mockTuneInAll = vi.fn().mockResolvedValue(undefined);
 const mockTuneOutAll = vi.fn().mockResolvedValue(undefined);
 
@@ -30,6 +31,7 @@ vi.mock('@/renderer/services/voice/voiceService', () => ({
     getCurrentScreenSourceId: mockGetCurrentScreenSourceId,
     setScreenAudioEnabled: mockSetScreenAudioEnabled,
     leaveChannel: mockLeaveChannel,
+    emergencyCleanup: mockEmergencyCleanup,
     tuneInAllScreenShares: (...args: unknown[]) => mockTuneInAll(...args),
     tuneOutAllScreenShares: (...args: unknown[]) => mockTuneOutAll(...args),
   },
@@ -255,6 +257,31 @@ describe('VoiceControls', () => {
       fireEvent.click(screen.getByTitle('Leave Voice'));
     });
     expect(mockLeaveChannel).toHaveBeenCalled();
+    expect(mockEmergencyCleanup).not.toHaveBeenCalled();
+  });
+
+  it('logs a rejected leave once and leaves no unhandled rejection', async () => {
+    mockLeaveChannel.mockRejectedValueOnce(new Error('transport gone'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      setVoiceState();
+      render(<VoiceControls />);
+      await act(async () => {
+        fireEvent.click(screen.getByTitle('Leave Voice'));
+      });
+      await waitFor(() => expect(errorSpy).toHaveBeenCalled());
+      // Node reports an unhandled rejection after the microtask queue drains.
+      await new Promise((done) => setTimeout(done, 0));
+      expect(errorSpy).toHaveBeenCalledExactlyOnceWith('Failed to leave voice:', 'transport gone');
+      // The voice service ends the call locally; the UI layer only reports.
+      expect(mockEmergencyCleanup).not.toHaveBeenCalled();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      errorSpy.mockRestore();
+    }
   });
 
   // ── Text chat toggle ─────────────────────────────────────────────────────
@@ -379,10 +406,9 @@ describe('VoiceControls', () => {
     expect(screen.getByTitle('More controls')).not.toHaveAttribute('aria-haspopup');
   });
 
-  it('keeps the utility menu reachable while sharing with no Electron PiP', () => {
-    // The trigger's gate is `hasElectronPip || isScreenSharing`. With `&&` -- its
-    // shape before this control moved into the menu -- the preference would be
-    // unreachable on any build without pop-out windows.
+  it('keeps the utility menu reachable while sharing with no pop-out support', () => {
+    // The trigger shows for `isScreenSharing` alone. If it also needed pop-out support,
+    // the preference would be unreachable on any build without pop-out windows.
     const origElectron = globalThis.electron;
     globalThis.electron = undefined as unknown as typeof globalThis.electron;
 
@@ -392,7 +418,7 @@ describe('VoiceControls', () => {
 
     expect(screen.getByRole('button', { name: KEEP_ACTIVE_ITEM })).toBeInTheDocument();
     // ...and the pop-out targets, which genuinely need Electron, stay absent.
-    expect(screen.queryByText('Pop Out User Frames')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pop Out/)).not.toBeInTheDocument();
 
     globalThis.electron = origElectron;
   });
@@ -432,23 +458,6 @@ describe('VoiceControls', () => {
     setVoiceState({ voiceControlsPinned: true });
     render(<VoiceControls context="persistent" />);
     expect(screen.getByTitle('Unpin controls')).toBeInTheDocument();
-  });
-
-  it('shows Pop Out button in persistent context with onPopOut', () => {
-    setVoiceState();
-    const onPopOut = vi.fn();
-    render(<VoiceControls context="persistent" onPopOut={onPopOut} />);
-    expect(screen.getByTitle('Pop out controls')).toBeInTheDocument();
-  });
-
-  it('calls onPopOut when pop out button clicked', async () => {
-    setVoiceState();
-    const onPopOut = vi.fn();
-    render(<VoiceControls context="persistent" onPopOut={onPopOut} />);
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('Pop out controls'));
-    });
-    expect(onPopOut).toHaveBeenCalled();
   });
 
   // ── Active class toggling ────────────────────────────────────────────────
@@ -733,198 +742,42 @@ describe('VoiceControls', () => {
     expect(mockSetKeepActive).toHaveBeenCalledWith(true);
   });
 
-  // ── PiP menu ────────────────────────────────────────────────────────────
+  // ── More menu ───────────────────────────────────────────────────────────
 
-  it('shows PiP button when electron.openPipWindow is available', () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: vi.fn(),
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState();
-    render(<VoiceControls />);
-    expect(screen.getByTitle('More controls')).toBeInTheDocument();
-
-    globalThis.electron = origElectron;
-  });
-
-  it('does not show PiP button when electron.openPipWindow is not available', () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = undefined as unknown as typeof globalThis.electron;
-
+  it('hides the More menu when it would be empty', () => {
     setVoiceState();
     render(<VoiceControls />);
     expect(screen.queryByTitle('More controls')).not.toBeInTheDocument();
-
-    globalThis.electron = origElectron;
   });
 
-  it('opens PiP menu when PiP button clicked', async () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: vi.fn(),
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({
-      tunedInScreenShares: { 'producer-1': 'consumer-1' },
-      participants: {
-        u1: { isScreenSharing: true, displayName: 'Alice', username: 'alice' },
-      },
-    });
-    // Owner metadata always accompanies availability/tune-in in production (#2088)
-    useVoiceStore.getState().registerActiveScreenShare({
-      producerId: 'producer-1',
-      userId: 'u1',
-      username: 'alice',
-      displayName: 'Alice',
-      isLocal: false,
-    });
+  it('closes the More menu when Escape is pressed', async () => {
+    setVoiceState({ isScreenSharing: true });
     render(<VoiceControls />);
 
     await act(async () => {
       fireEvent.click(screen.getByTitle('More controls'));
     });
-
-    expect(screen.getByText('Pop Out User Frames')).toBeInTheDocument();
-    expect(screen.getByText(/Pop Out Alice.s Screen/)).toBeInTheDocument();
-
-    globalThis.electron = origElectron;
-  });
-
-  it('calls electron.openPipWindow with frames options when Pop Out User Frames clicked', async () => {
-    const mockOpenPip = vi.fn().mockResolvedValue(undefined);
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: mockOpenPip,
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({ tunedInScreenShares: {} });
-    render(<VoiceControls />);
-
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('More controls'));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText('Pop Out User Frames'));
-    });
-
-    expect(mockOpenPip).toHaveBeenCalledWith({
-      id: 'frames-main',
-      width: 320,
-      height: 240,
-    });
-
-    globalThis.electron = origElectron;
-  });
-
-  it('shows a refused PiP request instead of hiding the controls', async () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: vi.fn().mockRejectedValue(new Error('PiP unavailable')),
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({
-      tunedInScreenShares: {},
-      setVideoSlotError: (message: string | null) =>
-        useVoiceStore.setState({ videoSlotError: message }),
-    });
-    render(<VoiceControls />);
-    await act(async () => fireEvent.click(screen.getByTitle('More controls')));
-    await act(async () => fireEvent.click(screen.getByText('Pop Out User Frames')));
-
-    expect(useVoiceStore.getState().videoSlotError).toContain('Could not open PiP');
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not open PiP');
-    globalThis.electron = origElectron;
-  });
-
-  it('calls electron.openPipWindow with screen options when Pop Out screen clicked', async () => {
-    const mockOpenPip = vi.fn().mockResolvedValue(undefined);
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: mockOpenPip,
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({
-      tunedInScreenShares: { 'producer-1': 'consumer-1' },
-      participants: {
-        u1: { isScreenSharing: true, displayName: 'Bob', username: 'bob' },
-      },
-    });
-    // Owner metadata always accompanies availability/tune-in in production (#2088)
-    useVoiceStore.getState().registerActiveScreenShare({
-      producerId: 'producer-1',
-      userId: 'u1',
-      username: 'bob',
-      displayName: 'Bob',
-      isLocal: false,
-    });
-    render(<VoiceControls />);
-
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('More controls'));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText(/Pop Out Bob.s Screen/));
-    });
-
-    expect(mockOpenPip).toHaveBeenCalledWith({
-      id: 'screen-producer-1',
-      width: 400,
-      height: 300,
-    });
-
-    globalThis.electron = origElectron;
-  });
-
-  it('closes PiP menu when Escape is pressed', async () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: vi.fn(),
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({ tunedInScreenShares: {} });
-    render(<VoiceControls />);
-
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('More controls'));
-    });
-    expect(screen.getByText('Pop Out User Frames')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: KEEP_ACTIVE_ITEM })).toBeInTheDocument();
 
     await act(async () => {
       fireEvent.keyDown(document, { key: 'Escape' });
     });
-    expect(screen.queryByText('Pop Out User Frames')).not.toBeInTheDocument();
-
-    globalThis.electron = origElectron;
+    expect(screen.queryByRole('button', { name: KEEP_ACTIVE_ITEM })).not.toBeInTheDocument();
   });
 
-  it('closes PiP menu when clicking outside', async () => {
-    const origElectron = globalThis.electron;
-    globalThis.electron = {
-      ...globalThis.electron,
-      openPipWindow: vi.fn(),
-    } as unknown as typeof globalThis.electron;
-
-    setVoiceState({ tunedInScreenShares: {} });
+  it('closes the More menu when clicking outside', async () => {
+    setVoiceState({ isScreenSharing: true });
     render(<VoiceControls />);
 
     await act(async () => {
       fireEvent.click(screen.getByTitle('More controls'));
     });
-    expect(screen.getByText('Pop Out User Frames')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: KEEP_ACTIVE_ITEM })).toBeInTheDocument();
 
     await act(async () => {
       fireEvent.mouseDown(document.body);
     });
-    expect(screen.queryByText('Pop Out User Frames')).not.toBeInTheDocument();
-
-    globalThis.electron = origElectron;
+    expect(screen.queryByRole('button', { name: KEEP_ACTIVE_ITEM })).not.toBeInTheDocument();
   });
 
   // ── Video slot error auto-dismiss ───────────────────────────────────────
@@ -961,11 +814,11 @@ describe('VoiceControls', () => {
 
   // ── Multi-sharer owner labels (#2088) ───────────────────────────────────
 
-  it('lists each tuned-in share with its own owner in the PiP menu when two users share (#2088)', async () => {
+  it('lists each tuned-in share with its own owner in the More menu when two users share (#2088)', async () => {
     const origElectron = globalThis.electron;
     globalThis.electron = {
       ...globalThis.electron,
-      openPipWindow: vi.fn(),
+      pip: { setAlwaysOnTop: vi.fn(), returnToCall: vi.fn() },
     } as unknown as typeof globalThis.electron;
 
     setVoiceState({
@@ -1322,13 +1175,15 @@ describe('VoiceControls — live screen switching and audio toggle (R5/R6)', () 
       isScreenAudioOn: true,
       screenAudioVerdict: 'system-loopback',
     });
-    // `persistent` + onPopOut is what puts a button in the UTILITY cluster. Without
-    // it Utility renders empty here -- StreamControls returns null outside
-    // voiceView, and this fixture has no linked text channel and no Electron PiP --
-    // and the "Leave sits alone" assertion below passes for the wrong reason:
-    // merging an EMPTY neighbour into Danger still leaves exactly one button.
-    // Verified by mutation: that merge survived until this render gained Pop Out.
-    render(<VoiceControls context="persistent" onPopOut={vi.fn()} />);
+    // Pop-out support puts Pop Out beside More in the UTILITY cluster. An empty Utility
+    // would let the "Leave sits alone" assertion below pass for the wrong reason: merging
+    // an EMPTY neighbour into Danger still leaves exactly one button.
+    const origElectron = globalThis.electron;
+    globalThis.electron = {
+      ...globalThis.electron,
+      pip: { setAlwaysOnTop: vi.fn(), returnToCall: vi.fn() },
+    } as unknown as typeof globalThis.electron;
+    render(<VoiceControls context="persistent" />);
 
     const clusterOf = (el: Element | null) => el?.closest('.voice-controls__cluster') ?? null;
 
@@ -1342,7 +1197,7 @@ describe('VoiceControls — live screen switching and audio toggle (R5/R6)', () 
     // Leave is the only irreversible action in the bar, so it never shares a
     // cluster with a toggle someone meant to press -- Pop Out included.
     expect(clusterOf(leave)?.querySelectorAll('button')).toHaveLength(1);
-    expect(clusterOf(screen.getByTitle('Pop out controls'))).not.toBe(clusterOf(leave));
+    expect(clusterOf(screen.getByTitle('Pop out call'))).not.toBe(clusterOf(leave));
 
     // Both act on the outgoing share, and both are gated on isScreenSharing.
     // Chat used to render between them.
@@ -1350,6 +1205,7 @@ describe('VoiceControls — live screen switching and audio toggle (R5/R6)', () 
 
     // ...and neither belongs with the self-controls.
     expect(clusterOf(mute)).not.toBe(clusterOf(stop));
+    globalThis.electron = origElectron;
   });
 });
 

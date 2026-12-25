@@ -9,4 +9,9 @@
 // electron-updater's generic provider consumes by appending latest*.yml and the
 // artifact paths advertised by those manifests.
 
-export { UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+export {
+  UPDATE_ENDPOINT_URL,
+  PILOT_UPDATE_ENDPOINT_URL,
+  PILOT_TICKET_ENDPOINT_URL,
+  PILOT_TICKET_HEADER,
+} from '../shared/updateEndpoint';

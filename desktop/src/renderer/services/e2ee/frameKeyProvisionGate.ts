@@ -1,7 +1,7 @@
 /**
  * Shared admission for frame-triggered exact-key provisioning. The Worker and
- * legacy transforms both reach VoiceService; PiP exact-key requests use the
- * same instance. A frame stamp cannot authorize a new version or epoch.
+ * legacy transforms both reach VoiceService and use the same instance. A frame
+ * stamp cannot authorize a new version or epoch.
  */
 const WINDOW_MS = 15_000;
 const SENDER_REQUESTS = 8;

@@ -5,7 +5,7 @@ import { setDraftAppearanceSetting } from '@/renderer/hooks/ui/useDraftSettings'
 import { resetAllStores } from '../../helpers/store-helpers';
 
 // Integration: the draft layer write-throughs via callSetter → setAppFont, and Revert
-// restores via restoreAppearanceFromSnapshot → setAppFont. This exercises the
+// restores the appearance snapshot. This exercises the
 // LOAD-BEARING setter through the REAL draft machinery (no mocks) — the path that
 // silently breaks if `setAppFont` is missing or renamed.
 beforeEach(() => {
@@ -22,7 +22,7 @@ describe('draft font preview + revert', () => {
     expect(useSettingsStore.getState().appearance.appFont).toBe('inter');
     expect(document.documentElement.dataset.appfont).toBe('inter');
 
-    useDraftSettingsStore.getState().revert(); // restoreAppearanceFromSnapshot → setAppFont('default')
+    useDraftSettingsStore.getState().revert(); // restores the snapshot: appFont='default'
     expect(useSettingsStore.getState().appearance.appFont).toBe('default');
     expect(document.documentElement.dataset.appfont).toBe('default');
   });

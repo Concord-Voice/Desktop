@@ -7,17 +7,12 @@ import type * as NodeFsModule from 'node:fs';
 
 // #86 Task 4: the main window is a `BaseWindow` (`mockMainWindow`) whose `saas`
 // connection is one `WebContentsView` (`mockView`, contents `mockWebContents`).
-// `BrowserWindow` now builds PiP windows only; each gets its OWN webContents
-// (`makePipContents`), because a PiP is bound 'pip' and the registry refuses to
-// bind another connection's primary. The window-level spies a PiP test asserts on
-// are shared across every PiP (`mockPipWindow`), so the per-test deltas still read.
+// The call pop-out windows are callPopoutWindows.ts's own concern (its test owns them), so
+// that module is mocked here and this file pins only what main.ts does with it.
 const {
   mockMainWindow,
   mockWebContents,
   mockView,
-  mockPipWindow,
-  pipFrame,
-  makePipContents,
   MockBrowserWindow,
   MockBaseWindow,
   MockWebContentsView,
@@ -64,39 +59,8 @@ const {
     getContentBounds: vi.fn(() => ({ x: 0, y: 0, width: 1280, height: 720 })),
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
   };
-  // The PiP's own main frame. A getter on each PiP's contents reads it, so a test
-  // can move the PiP's document (an SPA transition) after the window exists.
-  const pipFrame = {
-    current: { url: 'http://localhost:3001/', frameTreeNodeId: 88, parent: null as null },
-  };
-  function makePipContents(): Record<string, unknown> {
-    return {
-      on: vi.fn(),
-      once: vi.fn(),
-      send: vi.fn(),
-      isDestroyed: vi.fn(() => false),
-      setWindowOpenHandler: vi.fn(),
-      getURL: vi.fn(() => ''),
-      get mainFrame() {
-        return pipFrame.current;
-      },
-    };
-  }
-  const mockPipWindow = {
-    loadURL: vi.fn().mockResolvedValue(undefined),
-    on: vi.fn(),
-    once: vi.fn(),
-    destroy: vi.fn(),
-    close: vi.fn(),
-    focus: vi.fn(),
-    isDestroyed: vi.fn(() => false),
-    setAlwaysOnTop: vi.fn(),
-    setContentProtection: vi.fn(),
-  };
   // Use mockImplementation (not mockReturnValue) — Vitest requires this for `new` calls
-  const bw = vi.fn().mockImplementation(function () {
-    return { ...mockPipWindow, webContents: makePipContents() };
-  });
+  const bw = vi.fn();
   // Static method used by activate handler
   (bw as Record<string, unknown>).getAllWindows = vi.fn(() => [mockMainWindow]);
   const base = vi.fn().mockImplementation(function () {
@@ -110,35 +74,22 @@ const {
     mockMainWindow,
     mockWebContents,
     mockView,
-    mockPipWindow,
-    pipFrame,
-    makePipContents,
     MockBrowserWindow: bw,
     MockBaseWindow: base,
     MockWebContentsView: wcv,
   };
 });
 
-// #86 adaptation of main's #178 PiP fixtures: a PiP child must own a webContents
-// distinct from the saas primary's, or createPipWindow's 'pip' binding refuses it.
-let nextPipChildContents = 7000;
-function pipChildContents(): unknown {
-  const id = (nextPipChildContents += 1);
-  return {
-    ...mockWebContents,
-    id,
-    send: vi.fn(),
-    on: vi.fn(),
-    once: vi.fn(),
-    mainFrame: { url: 'http://localhost:3001/', frameTreeNodeId: id, parent: null },
-  };
-}
-
-/** The webContents of the PiP window `pip:open` built most recently. */
-function lastPipContents(): { mainFrame: { url: string; frameTreeNodeId: number } } {
-  const results = (MockBrowserWindow as Mock).mock.results;
-  return results[results.length - 1].value.webContents;
-}
+// ── Call pop-out module seam ───────────────────────────────────────────
+const callPopoutMocks = vi.hoisted(() => ({
+  admitCallPopout: vi.fn((): unknown => null),
+  callPopoutWindows: vi.fn((): unknown[] => []),
+  destroyAllCallPopouts: vi.fn(),
+  initCallPopouts: vi.fn(),
+  returnToCall: vi.fn(() => true),
+  setCallPopoutAlwaysOnTop: vi.fn(() => true),
+}));
+vi.mock('../../../src/main/callPopoutWindows', () => callPopoutMocks);
 
 // ── SSO flow teardown spies (#975: window-close tears down BOTH flows) ──
 const { mockCancelAppleFlow, mockCancelGoogleFlow } = vi.hoisted(() => ({
@@ -469,6 +420,11 @@ vi.mock('../../../src/main/updateSafety', () => ({
   finalizeUpdate: vi.fn(() => Promise.resolve()),
   finalizeRollback: vi.fn(() => Promise.resolve()),
   runDeferredCleanup: vi.fn(() => Promise.resolve()),
+  beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
+  scheduleUpdateStabilityConfirmation: vi.fn(),
+  recordEarlyCrash: vi.fn(),
+  markStabilityGracefulQuit: vi.fn(),
+  isVersionLocallyBlocked: vi.fn(() => false),
 }));
 
 vi.mock('../../../src/main/userDataMigration', () => ({
@@ -547,9 +503,6 @@ const trustedIpcEvent = {
 // the first-party API base. This fixture is unpackaged with no CONCORD_DEV_API_BASE, so
 // saas is the dev control plane; production is just another origin here.
 const SAAS_DEV_API_BASE = 'http://localhost:8080';
-// #86 R8: pip:open admits only a bound connection PRIMARY, and the saas view's
-// contents is the one this file's window opens. Same trusted frame as above.
-const pipOpenerEvent = { sender: mockWebContents, senderFrame: trustedIpcEvent.senderFrame };
 // The same saas main frame on the bundled document (packaged builds admit app://concord,
 // never a localhost dev server).
 const saasAppFrameEvent = {
@@ -619,13 +572,14 @@ let klipyInterceptor: {
 } | null = null;
 
 // Fake `contents` passed to the `web-contents-created` callback. Every window's
-// contents now gets a window-open handler registered on it (the PiP-gap fix —
-// see externalizeWindowOpen in main.ts), so a fake missing setWindowOpenHandler
-// throws the instant the callback under test runs.
+// contents now gets a window-open handler registered on it (see
+// installNavigationGate), so a fake missing setWindowOpenHandler throws the instant
+// the callback under test runs.
 //
 // #86: the navigation gate admits nothing for an UNBOUND contents (fail closed;
 // connectionSession.test.ts pins that). Every fake here stands for a document of
-// the live saas connection, so it is bound as one of its PiPs.
+// the live saas connection, so it is bound to it. It is not the connection's live
+// primary, so it externalizes nothing.
 let connectionRegistry: typeof import('../../../src/main/connectionRegistry');
 let mediaRouteModule: typeof import('../../../src/main/selfHostedSessionRoute');
 let mediaProbeModule: typeof import('../../../src/main/selfHostedProbe');
@@ -636,14 +590,14 @@ function createMockContents(): { on: Mock; setWindowOpenHandler: Mock } {
   const contents = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
   const live = connectionRegistry.liveConnections().find((r) => r.serviceId === saasServiceId);
   if (!live) throw new Error('createMockContents: no live saas connection');
-  connectionRegistry.bindSender(contents as never, live.connectionId, 'pip');
+  connectionRegistry.bindSender(contents as never, live.connectionId, 'primary');
   return contents;
 }
 
 /**
  * The saas primary's own contents, made the foreground (#86 C6b): the only document the
- * navigation gate externalizes for. A `createMockContents()` fake is a PiP and opens
- * nothing. Its handlers are re-installed, so read the LAST registration.
+ * navigation gate externalizes for. A `createMockContents()` fake is not that document
+ * and opens nothing. Its handlers are re-installed, so read the LAST registration.
  */
 function foregroundSaasContents(): { on: Mock; setWindowOpenHandler: Mock } {
   const live = connectionRegistry.liveConnections().find((r) => r.serviceId === saasServiceId);
@@ -661,6 +615,10 @@ const lastWillNavigate = (contents: { on: Mock }) =>
 // #2354: dialog calls attributable to main.ts's module load + init, captured before
 // any test can add its own. Order-independent, unlike reading the mock later.
 let dialogCallsAfterImport = -1;
+// The same for the pop-out module's wiring: the resetModules suites re-import main.ts
+// and would add calls of their own.
+let initCallPopoutsCalls: unknown[][] = [];
+let registeredClasses: ReadonlyMap<string, string>;
 
 // #2354: the approval-prompt bucket is module-level state in the real (unmocked)
 // selfHostedCeremonyBudget, so without this every ceremony in this file spends from
@@ -686,8 +644,6 @@ beforeEach(async () => {
   const { _resetCeremonyBudgetForTesting } =
     await import('../../../src/main/selfHostedCeremonyBudget');
   _resetCeremonyBudgetForTesting();
-  const { _resetPipOpenBudgetForTesting } = await import('../../../src/main/pipOpenPolicy');
-  _resetPipOpenBudgetForTesting();
 });
 
 afterEach(() => {
@@ -708,6 +664,9 @@ beforeAll(async () => {
   if (!saasRecord) throw new Error('beforeAll: createWindow did not open the saas view');
   saasServiceId = saasRecord.serviceId;
   dialogCallsAfterImport = mockShowMessageBox.mock.calls.length;
+  initCallPopoutsCalls = [...callPopoutMocks.initCallPopouts.mock.calls];
+  const { registeredChannels } = await import('../../../src/main/ipc/registry');
+  registeredClasses = registeredChannels();
 
   // Allow async operations to settle (createWindow, whenReady callback)
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -747,6 +706,17 @@ beforeAll(async () => {
     };
   }
 });
+
+type PopoutDeps = {
+  protectAtCreation: (window: unknown) => void;
+  readDeveloperModePref: () => boolean;
+};
+/** What main.ts handed `initCallPopouts` when it loaded. */
+function popoutDeps(): PopoutDeps {
+  const deps = initCallPopoutsCalls[0]?.[0] as PopoutDeps | undefined;
+  if (!deps) throw new Error('main.ts did not call initCallPopouts');
+  return deps;
+}
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
@@ -948,26 +918,18 @@ describe('main.ts', () => {
       }
     });
 
+    const makePopoutWindow = (destroyed = false) => ({
+      isDestroyed: vi.fn(() => destroyed),
+      setContentProtection: vi.fn(),
+    });
+
     it('persists a trusted boolean before updating live windows', async () => {
       const fs = (await import('node:fs')).default;
-      const pip = {
-        isDestroyed: vi.fn(() => false),
-        setContentProtection: vi.fn(),
-        webContents: makePipContents(),
-      };
-      Object.assign(pip, {
-        loadURL: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
-        focus: vi.fn(),
-        destroy: vi.fn(),
-      });
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return pip;
-      });
-      await handlers.get('pip:open')!(pipOpenerEvent, { id: 'content-protection-pip' });
+      const popout = makePopoutWindow();
+      const gone = makePopoutWindow(true);
+      callPopoutMocks.callPopoutWindows.mockReturnValue([popout, gone]);
       (fs.writeFileSync as Mock).mockClear();
       mockMainWindow.setContentProtection.mockClear();
-      pip.setContentProtection.mockClear();
       const result = await handlers.get('app:setContentProtection')!(trustedIpcEvent, true);
       expect(result).toBe(true);
       expect(fs.writeFileSync).toHaveBeenNthCalledWith(
@@ -988,16 +950,15 @@ describe('main.ts', () => {
         'utf-8'
       );
       expect(mockMainWindow.setContentProtection).toHaveBeenCalledWith(true);
-      expect(pip.setContentProtection).toHaveBeenCalledWith(true);
+      expect(popout.setContentProtection).toHaveBeenCalledWith(true);
       expect(fs.renameSync.mock.invocationCallOrder[0]).toBeLessThan(
         mockMainWindow.setContentProtection.mock.invocationCallOrder[0]
       );
       expect(fs.renameSync.mock.invocationCallOrder[0]).toBeLessThan(
-        pip.setContentProtection.mock.invocationCallOrder[0]
+        popout.setContentProtection.mock.invocationCallOrder[0]
       );
-      // #86 RT5: close it, so this PiP does not hold a slot of the saas connection's cap
-      // for the rest of the file.
-      for (const [event, listener] of pip.on.mock.calls) if (event === 'closed') listener();
+      expect(gone.setContentProtection).not.toHaveBeenCalled();
+      callPopoutMocks.callPopoutWindows.mockReturnValue([]);
     });
 
     it('canonicalizes the target value only after every live window accepts it', async () => {
@@ -1031,23 +992,11 @@ describe('main.ts', () => {
 
     it('keeps the staged previous value durable when a native content-protection call fails', async () => {
       const fs = (await import('node:fs')).default;
-      const pip = {
-        isDestroyed: vi.fn(() => false),
-        setContentProtection: vi.fn(),
-        webContents: makePipContents(),
-        loadURL: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
-        focus: vi.fn(),
-        destroy: vi.fn(),
-      };
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return pip;
-      });
-      await handlers.get('pip:open')!(pipOpenerEvent, { id: 'content-protection-rollback-pip' });
+      const popout = makePopoutWindow();
+      callPopoutMocks.callPopoutWindows.mockReturnValue([popout]);
       (fs.writeFileSync as Mock).mockImplementation(() => undefined);
       mockMainWindow.setContentProtection.mockReset();
-      pip.setContentProtection.mockReset();
-      pip.setContentProtection.mockImplementation(() => {
+      popout.setContentProtection.mockImplementation(() => {
         throw new Error('native failure');
       });
       const result = await handlers.get('app:setContentProtection')!(trustedIpcEvent, true);
@@ -1058,9 +1007,9 @@ describe('main.ts', () => {
         JSON.stringify({ enabled: true, previousEnabled: false, staged: true }),
         'utf-8'
       );
-      // #86 RT5: close it, so this PiP does not hold a slot of the saas connection's cap
-      // for the rest of the file.
-      for (const [event, listener] of pip.on.mock.calls) if (event === 'closed') listener();
+      expect(popout.setContentProtection).toHaveBeenCalledWith(true);
+      callPopoutMocks.callPopoutWindows.mockReturnValue([]);
+      mockMainWindow.setContentProtection.mockReset();
     });
 
     it('reads the old value from a staged record after native failure in either direction', async () => {
@@ -1284,31 +1233,14 @@ describe('main.ts', () => {
       }
     );
 
-    it('applies a persisted enabled value to a new PiP before loading it', async () => {
+    it('applies a persisted enabled value to a new pop-out at creation', async () => {
       const fs = (await import('node:fs')).default;
-      (fs.readFileSync as Mock).mockImplementation((filePath: string) =>
-        filePath.includes('content-protection.json') ? '{"enabled":true}' : '{"enabled":true}'
-      );
-      const pip = {
-        isDestroyed: vi.fn(() => false),
-        setContentProtection: vi.fn(),
-        webContents: makePipContents(),
-        loadURL: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
-        focus: vi.fn(),
-        destroy: vi.fn(),
-      };
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return pip;
-      });
-      await handlers.get('pip:open')!(pipOpenerEvent, { id: 'content-protection-persisted-pip' });
-      expect(pip.setContentProtection).toHaveBeenCalledWith(true);
-      expect(pip.setContentProtection.mock.invocationCallOrder[0]).toBeLessThan(
-        pip.loadURL.mock.invocationCallOrder[0]
-      );
-      // #86 RT5: close it, so this PiP does not hold a slot of the saas connection's cap
-      // for the rest of the file.
-      for (const [event, listener] of pip.on.mock.calls) if (event === 'closed') listener();
+      (fs.readFileSync as Mock).mockImplementation(() => '{"enabled":true}');
+      const popout = makePopoutWindow();
+
+      popoutDeps().protectAtCreation(popout);
+
+      expect(popout.setContentProtection).toHaveBeenCalledExactlyOnceWith(true);
     });
 
     it('rejects an untrusted sender and non-boolean payload without side effects', async () => {
@@ -1341,6 +1273,22 @@ describe('main.ts', () => {
     it('app:getVersion returns version', async () => {
       const result = await handlers.get('app:getVersion')!(trustedIpcEvent);
       expect(result).toBe('1.0.0-test');
+    });
+
+    it("app:getVersion is app-global-read and answers '' to an unbound webContents, such as a call pop-out", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(registeredClasses.get('app:getVersion')).toBe('app-global-read');
+        // Control and refusal differ only in the sender.
+        await expect(
+          Promise.resolve(handlers.get('app:getVersion')!(trustedIpcEvent))
+        ).resolves.toBe('1.0.0-test');
+        await expect(
+          Promise.resolve(handlers.get('app:getVersion')!({ ...trustedIpcEvent, sender: {} }))
+        ).resolves.toBe('');
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('app:getPlatform returns platform', async () => {
@@ -1390,7 +1338,7 @@ describe('main.ts', () => {
     });
 
     it.each(['app:quit', 'app:relaunch'])(
-      '%s refuses a same-origin PiP sender',
+      '%s refuses an unbound webContents, such as a call pop-out',
       async (channel) => {
         const { app } = await import('electron');
         (app.quit as Mock).mockClear();
@@ -1570,7 +1518,7 @@ describe('main.ts', () => {
       expect(desktopCapturer.getSources).not.toHaveBeenCalled();
     });
 
-    it('clipboard:writeText refuses a same-origin PiP sender', async () => {
+    it('clipboard:writeText refuses an unbound webContents, such as a call pop-out', async () => {
       const { clipboard } = await import('electron');
       (clipboard.writeText as Mock).mockClear();
       await expect(
@@ -2964,7 +2912,7 @@ describe('main.ts', () => {
       expect(downloadUpdate).toHaveBeenCalled();
     });
 
-    it('update:install rejects PiP and same-origin subframes', async () => {
+    it('update:install rejects an unbound webContents, such as a call pop-out, and subframes', async () => {
       const { safeQuitAndInstall } = await import('../../../src/main/updater');
       (safeQuitAndInstall as Mock).mockClear();
       await handlers.get('update:install')!({
@@ -3201,1107 +3149,8 @@ describe('main.ts', () => {
     });
   });
 
-  describe('IPC: PiP window management', () => {
-    it('rejects a same-origin PiP renderer attempting to create another window', async () => {
-      const { BrowserWindow } = await import('electron');
-      const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-      const firstNewCall = mockMainWindow.on.mock.calls.length;
-      await expect(
-        handlers.get('pip:open')!(
-          {
-            sender: { id: 999 },
-            senderFrame: { url: 'http://localhost:3001/#/pip/other', frameTreeNodeId: 999 },
-          },
-          { id: 'pip-escape-repro' }
-        )
-      ).rejects.toThrow('PiP could not be opened');
-      const closed = mockMainWindow.on.mock.calls
-        .slice(firstNewCall)
-        .find((call) => call[0] === 'closed')?.[1] as (() => void) | undefined;
-      closed?.();
-      expect((BrowserWindow as unknown as Mock).mock.calls).toHaveLength(before);
-    });
-    it('refuses pip:open from a BACKGROUND connection primary and builds no window (#86, foreground-only PiP)', async () => {
-      const { BrowserWindow } = await import('electron');
-      const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-      // Another connection takes the foreground; the saas view is now a hidden primary.
-      const other = bindSelfHostedPrimary('https://pip-foreground.lan', { foreground: true });
-      try {
-        await expect(
-          handlers.get('pip:open')!(
-            {
-              sender: mockWebContents,
-              senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
-            },
-            { id: 'background-opener-pip' }
-          )
-        ).rejects.toThrow();
-        expect((BrowserWindow as unknown as Mock).mock.calls).toHaveLength(before);
-      } finally {
-        other.dispose();
-      }
-    });
-    // pip:open requires a valid senderFrame URL post-#815 (isValidPipOpenSender
-    // defense-in-depth). In this test environment isPackaged=false, so a
-    // localhost URL satisfies the validator.
-    //
-    // #86 R8: the opener must also be a bound connection primary — both frames
-    // below live in the saas view's contents. A PiP has its own contents, so its
-    // main-frame events are built from `lastPipContents()`, never from the opener.
-    const pipOwnerEvent = {
-      sender: mockWebContents,
-      senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
-    };
-    const otherPermittedPipEvent = {
-      sender: mockWebContents,
-      senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 99 },
-    };
-    function pipMainFrame(): { sender: unknown; senderFrame: unknown } {
-      const contents = lastPipContents();
-      return { sender: contents, senderFrame: contents.mainFrame };
-    }
-
-    // Electron runs EVERY 'closed' listener; shellWindow.ts and main.ts each add one.
-    async function openPip(id: string, event = pipOwnerEvent): Promise<() => void> {
-      const firstNewCall = mockPipWindow.on.mock.calls.length;
-      await handlers.get('pip:open')!(event, { id });
-      const closedListeners = mockPipWindow.on.mock.calls
-        .slice(firstNewCall)
-        .filter((call) => call[0] === 'closed')
-        .map((call) => call[1] as () => void);
-      expect(closedListeners.length).toBeGreaterThan(0);
-      return () => {
-        for (const listener of closedListeners) listener();
-      };
-    }
-
-    it('rejects a same-origin subframe in the main web contents', async () => {
-      const before = (MockBrowserWindow as Mock).mock.calls.length;
-      await expect(
-        handlers.get('pip:open')!(
-          {
-            sender: mockWebContents,
-            senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 99 },
-          },
-          { id: 'subframe-test' }
-        )
-      ).rejects.toThrow('PiP could not be opened');
-      expect((MockBrowserWindow as Mock).mock.calls).toHaveLength(before);
-    });
-
-    it('does not let a legacy caller hide controls after a refused pop-out', async () => {
-      let hidden = false;
-      try {
-        await handlers.get('pip:open')!(pipOwnerEvent, { id: 'bad/id' });
-        hidden = true;
-      } catch {
-        // Older renderers stop before setting the popped-out state on rejection.
-      }
-      expect(hidden).toBe(false);
-    });
-
-    it.each([false, true])(
-      'revokes and untracks a PiP whose load rejects (closed event: %s)',
-      async (emitClosed) => {
-        const failedLoad = Promise.reject(new Error('load failed'));
-        failedLoad.catch(() => undefined);
-        const child = {
-          ...mockMainWindow,
-          webContents: pipChildContents(),
-          destroy: vi.fn(),
-          on: vi.fn(),
-          loadURL: vi.fn(() => failedLoad),
-        };
-        if (emitClosed) {
-          child.destroy.mockImplementation(() => {
-            const closed = child.on.mock.calls.find((call) => call[0] === 'closed')?.[1] as
-              (() => void) | undefined;
-            closed?.();
-          });
-        }
-        (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-          return child;
-        });
-        mockWebContents.send.mockClear();
-        await expect(
-          handlers.get('pip:open')!(pipOwnerEvent, { id: 'async-load-failure' })
-        ).rejects.toThrow();
-        expect(child.destroy).toHaveBeenCalledOnce();
-        expect(
-          mockWebContents.send.mock.calls
-            .filter((call) => call[0] === 'pip:opened' || call[0] === 'pip:closed')
-            .map((call) => call[0])
-        ).toEqual(['pip:opened', 'pip:closed']);
-        const reopened = await openPip('async-load-failure');
-        reopened();
-      }
-    );
-
-    it('charges failed loads against the window-creation budget', async () => {
-      const before = (MockBrowserWindow as Mock).mock.calls.length;
-      for (let n = 0; n < 8; n++) {
-        (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-          return {
-            ...mockMainWindow,
-            webContents: pipChildContents(),
-            on: vi.fn(),
-            destroy: vi.fn(),
-            loadURL: vi.fn().mockRejectedValue(new Error('load failed')),
-          };
-        });
-        await expect(
-          handlers.get('pip:open')!(pipOwnerEvent, { id: `failed-load-${n}` })
-        ).rejects.toThrow();
-      }
-      expect((MockBrowserWindow as Mock).mock.calls).toHaveLength(before + 8);
-      await expect(
-        handlers.get('pip:open')!(pipOwnerEvent, { id: 'failed-load-ninth' })
-      ).rejects.toThrow();
-      expect((MockBrowserWindow as Mock).mock.calls).toHaveLength(before + 8);
-    });
-
-    it('settles duplicate opens while the first PiP is still loading', async () => {
-      const gate = deferred();
-      const child = {
-        ...mockMainWindow,
-        webContents: pipChildContents(),
-        on: vi.fn(),
-        focus: vi.fn(),
-        loadURL: vi.fn(() => gate.promise),
-      };
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return child;
-      });
-      mockWebContents.send.mockClear();
-      const first = handlers.get('pip:open')!(pipOwnerEvent, {
-        id: 'pending-pip',
-      }) as Promise<void>;
-      const duplicates = Array.from(
-        { length: 64 },
-        () => handlers.get('pip:open')!(pipOwnerEvent, { id: 'pending-pip' }) as Promise<void>
-      );
-      let settled = 0;
-      for (const duplicate of duplicates) {
-        void duplicate.then(
-          () => {
-            settled += 1;
-          },
-          () => {
-            settled += 1;
-          }
-        );
-      }
-      try {
-        await vi.waitFor(() => expect(settled).toBe(duplicates.length), { timeout: 500 });
-        expect(child.focus).toHaveBeenCalledTimes(duplicates.length);
-        expect(mockWebContents.send).toHaveBeenCalledWith(
-          'pip:opened',
-          expect.objectContaining({ id: 'pending-pip' })
-        );
-      } finally {
-        gate.resolve();
-        await Promise.allSettled([first, ...duplicates]);
-        // shellWindow.ts and main.ts each add a 'closed' listener; run them all, or main's
-        // entry outlives the window and holds a slot of the saas cap (#86 RT5).
-        for (const [event, listener] of child.on.mock.calls) if (event === 'closed') listener();
-      }
-    });
-
-    it('destroys a newly created PiP if loading throws synchronously', async () => {
-      const child = {
-        ...mockMainWindow,
-        webContents: pipChildContents(),
-        destroy: vi.fn(),
-        loadURL: vi.fn(() => {
-          throw new Error('load failed');
-        }),
-      };
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return child;
-      });
-      await expect(
-        handlers.get('pip:open')!(pipOwnerEvent, { id: 'load-failure' })
-      ).rejects.toThrow();
-      expect(child.destroy).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      undefined,
-      null,
-      {},
-      { id: 'x'.repeat(129) },
-      { id: 'valid', width: 999999 },
-      { id: 'valid', title: 'x'.repeat(129) },
-    ])('rejects invalid PiP options before creating a window', async (opts) => {
-      const before = (MockBrowserWindow as Mock).mock.calls.length;
-      await expect(handlers.get('pip:open')!(pipOwnerEvent, opts)).rejects.toThrow();
-      expect((MockBrowserWindow as Mock).mock.calls).toHaveLength(before);
-    });
-
-    it('limits simultaneous PiPs, still focuses an existing one, and reuses a closed slot', async () => {
-      const { MAX_PIP_WINDOWS, MAX_PIP_WINDOWS_PER_CONNECTION, _resetPipOpenBudgetForTesting } =
-        await import('../../../src/main/pipOpenPolicy');
-      const opened: Array<{ id: string; close: () => void }> = [];
-      try {
-        for (let n = 0; n <= MAX_PIP_WINDOWS; n++) {
-          _resetPipOpenBudgetForTesting();
-          const before = mockPipWindow.on.mock.calls.length;
-          const id = `cap-test-${n}`;
-          try {
-            await handlers.get('pip:open')!(pipOwnerEvent, { id });
-          } catch {
-            break;
-          }
-          // #86: shellWindow.ts and main.ts each add a 'closed' listener; run them all.
-          const closeListeners = mockPipWindow.on.mock.calls
-            .slice(before)
-            .filter((call) => call[0] === 'closed')
-            .map((call) => call[1] as () => void);
-          const close = (
-            closeListeners.length > 0
-              ? () => closeListeners.forEach((listener) => listener())
-              : undefined
-          ) as () => void;
-          expect(close).toBeDefined();
-          opened.push({ id, close });
-        }
-        // #86 RT5: one connection alone stops at its own cap, below the process-wide ceiling.
-        expect(opened).toHaveLength(MAX_PIP_WINDOWS_PER_CONNECTION);
-        _resetPipOpenBudgetForTesting();
-        await expect(
-          handlers.get('pip:open')!(pipOwnerEvent, { id: 'over-cap' })
-        ).rejects.toThrow();
-        mockPipWindow.focus.mockClear();
-        await expect(
-          handlers.get('pip:open')!(pipOwnerEvent, { id: opened[0].id })
-        ).resolves.toBeUndefined();
-        expect(mockPipWindow.focus).toHaveBeenCalledOnce();
-        await handlers.get('pip:close')!(pipOwnerEvent, { id: opened[0].id });
-        await expect(
-          handlers.get('pip:open')!(pipOwnerEvent, { id: 'still-at-cap' })
-        ).rejects.toThrow();
-        opened.shift()!.close();
-        const closeNew = await openPip('reused-cap-slot');
-        closeNew();
-      } finally {
-        for (const entry of opened) entry.close();
-      }
-    });
-
-    it('limits repeated create-and-close churn', async () => {
-      for (let n = 0; n < 8; n++) {
-        const close = await openPip(`burst-${n}`);
-        close();
-      }
-      await expect(
-        handlers.get('pip:open')!(pipOwnerEvent, { id: 'burst-ninth' })
-      ).rejects.toThrow();
-    });
-
-    it('creates the PiP window sandboxed with contextIsolation and no Node integration', async () => {
-      const { BrowserWindow } = await import('electron');
-      const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-      const closed = await openPip('sandbox-lock-pip');
-      const pipCall = (BrowserWindow as unknown as Mock).mock.calls[before];
-      expect(pipCall[0].webPreferences.sandbox).toBe(true);
-      expect(pipCall[0].webPreferences.contextIsolation).toBe(true);
-      expect(pipCall[0].webPreferences.nodeIntegration).toBe(false);
-      closed();
-    });
-
-    it('allows the main frame to open PiP from the signed SPA cache', async () => {
-      const { app } = await import('electron');
-      const { setRemoteSpaState } = await import('../../../src/main/spaState');
-      const originalMainFrame = mockWebContents.mainFrame;
-      const testApp = app as unknown as { isPackaged: boolean };
-      testApp.isPackaged = true;
-      setRemoteSpaState(null);
-      mockWebContents.mainFrame = { url: 'spa-cache://concord/index.html', frameTreeNodeId: 77 };
-      mockWebContents.getURL.mockReturnValue('spa-cache://concord/index.html');
-      try {
-        // #86: the bound saas primary's main frame (parent === null) on the cache origin.
-        const closed = await openPip('cache-main', {
-          sender: mockWebContents,
-          senderFrame: { url: 'spa-cache://concord/index.html', frameTreeNodeId: 77, parent: null },
-        });
-        expect(mockPipWindow.loadURL).toHaveBeenCalledWith(
-          'spa-cache://concord/index.html#/pip/cache-main'
-        );
-        closed();
-      } finally {
-        mockWebContents.getURL.mockReturnValue('');
-        mockWebContents.mainFrame = originalMainFrame;
-        testApp.isPackaged = false;
-      }
-    });
-
-    it('lets the opener focus, update, and close its PiP window', async () => {
-      const { BrowserWindow } = await import('electron');
-      const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-      const closed = await openPip('owner-controls-pip');
-      expect(BrowserWindow as unknown as Mock).toHaveBeenCalledTimes(before + 1);
-
-      mockPipWindow.focus.mockClear();
-      mockPipWindow.setAlwaysOnTop.mockClear();
-      mockPipWindow.close.mockClear();
-      await handlers.get('pip:open')!(pipOwnerEvent, { id: 'owner-controls-pip' });
-      expect(BrowserWindow as unknown as Mock).toHaveBeenCalledTimes(before + 1);
-      await handlers.get('pip:setAlwaysOnTop')!(pipOwnerEvent, {
-        id: 'owner-controls-pip',
-        flag: false,
-      });
-      await handlers.get('pip:close')!(pipOwnerEvent, { id: 'owner-controls-pip' });
-      expect(mockPipWindow.focus).toHaveBeenCalled();
-      expect(mockPipWindow.setAlwaysOnTop).toHaveBeenCalledWith(false);
-      expect(mockPipWindow.close).toHaveBeenCalled();
-      closed();
-    });
-
-    it('lets the PiP window main frame update and close itself', async () => {
-      const closed = await openPip('child-controls-pip');
-      const pipMainFrameEvent = pipMainFrame();
-      mockPipWindow.setAlwaysOnTop.mockClear();
-      mockPipWindow.close.mockClear();
-
-      await handlers.get('pip:setAlwaysOnTop')!(pipMainFrameEvent, {
-        id: 'child-controls-pip',
-        flag: false,
-      });
-      await handlers.get('pip:close')!(pipMainFrameEvent, { id: 'child-controls-pip' });
-
-      expect(mockPipWindow.setAlwaysOnTop).toHaveBeenCalledWith(false);
-      expect(mockPipWindow.close).toHaveBeenCalled();
-      closed();
-    });
-
-    it.each([foreignIpcEvent, { senderFrame: null }])(
-      'rejects an untrusted or missing sender for every PiP mutation',
-      async (event) => {
-        // Use call-count delta (not mockClear) so the BrowserWindow mock's
-        // history remains intact for downstream tests (e.g. createWindow's
-        // "called during module init" assertion).
-        const { BrowserWindow } = await import('electron');
-        const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-        mockPipWindow.close.mockClear();
-        mockPipWindow.setAlwaysOnTop.mockClear();
-        await expect(handlers.get('pip:open')!(event, { id: 'rejected-pip' })).rejects.toThrow();
-        await handlers.get('pip:close')!(event, { id: 'rejected-pip' });
-        await handlers.get('pip:setAlwaysOnTop')!(event, { id: 'rejected-pip', flag: false });
-        const after = (BrowserWindow as unknown as Mock).mock.calls.length;
-        expect(after).toBe(before);
-        expect(mockPipWindow.close).not.toHaveBeenCalled();
-        expect(mockPipWindow.setAlwaysOnTop).not.toHaveBeenCalled();
-      }
-    );
-
-    it('rejects another permitted frame with a different frameTreeNodeId', async () => {
-      const { BrowserWindow } = await import('electron');
-      const before = (BrowserWindow as unknown as Mock).mock.calls.length;
-      const closed = await openPip('frame-owned-pip');
-      expect(BrowserWindow as unknown as Mock).toHaveBeenCalledTimes(before + 1);
-      mockPipWindow.focus.mockClear();
-      mockPipWindow.close.mockClear();
-      mockPipWindow.setAlwaysOnTop.mockClear();
-
-      await expect(
-        handlers.get('pip:open')!(otherPermittedPipEvent, { id: 'frame-owned-pip' })
-      ).rejects.toThrow();
-      expect(BrowserWindow as unknown as Mock).toHaveBeenCalledTimes(before + 1);
-      await handlers.get('pip:close')!(otherPermittedPipEvent, { id: 'frame-owned-pip' });
-      await handlers.get('pip:setAlwaysOnTop')!(otherPermittedPipEvent, {
-        id: 'frame-owned-pip',
-        flag: false,
-      });
-
-      expect(mockPipWindow.focus).not.toHaveBeenCalled();
-      expect(mockPipWindow.close).not.toHaveBeenCalled();
-      expect(mockPipWindow.setAlwaysOnTop).not.toHaveBeenCalled();
-      closed();
-    });
-
-    // ── #3104 D6: the per-window PiP session capability ──────────────
-    //
-    // `pip:session` is the ONLY disclosure path for the token that authenticates
-    // the `concord-pip` RPC channel. Everything below is a negative control on
-    // that disclosure: a frame that is not the PiP's own main frame must get
-    // `null`, not a token, because a token is a working capability.
-
-    it('pushes pip:opened with a per-window token to the main window', async () => {
-      mockWebContents.send.mockClear();
-      const closedA = await openPip('token-push-a');
-      const closedB = await openPip('token-push-b');
-
-      const opened = mockWebContents.send.mock.calls.filter((c) => c[0] === 'pip:opened');
-      expect(opened).toHaveLength(2);
-      expect(opened[0][1].id).toBe('token-push-a');
-      expect(opened[1][1].id).toBe('token-push-b');
-      expect(typeof opened[0][1].token).toBe('string');
-      expect(opened[0][1].token.length).toBeGreaterThanOrEqual(32);
-      // Distinct windows never share a capability.
-      expect(opened[0][1].token).not.toBe(opened[1][1].token);
-
-      closedA();
-      closedB();
-    });
-
-    it('returns the token ONLY to the PiP window own main frame', async () => {
-      mockWebContents.send.mockClear();
-      const closed = await openPip('session-token-pip');
-      const pushed = mockWebContents.send.mock.calls.find((c) => c[0] === 'pip:opened')?.[1] as {
-        id: string;
-        token: string;
-      };
-
-      const pipMainFrameEvent = pipMainFrame();
-      const granted = await handlers.get('pip:session')!(pipMainFrameEvent, {
-        id: 'session-token-pip',
-      });
-      expect(granted).toEqual({ token: pushed.token });
-      closed();
-    });
-
-    it.each([
-      ['the opener frame', () => pipOwnerEvent],
-      ['another permitted frame', () => otherPermittedPipEvent],
-      ['an untrusted origin', () => foreignIpcEvent],
-      ['a frameless sender', () => ({ senderFrame: null })],
-    ])('refuses pip:session to %s', async (_label, makeEvent) => {
-      const child = {
-        ...mockMainWindow,
-        // #86: the shell is a BaseWindow without loadURL; a PiP is a BrowserWindow.
-        loadURL: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
-        webContents: {
-          ...mockWebContents,
-          // #86: its own identity, or the 'pip' binding collides with the saas primary.
-          id: 900,
-          mainFrame: {
-            url: 'http://localhost:3001/#/pip/session-denied-pip',
-            frameTreeNodeId: 900,
-          },
-        },
-      };
-      (MockBrowserWindow as Mock).mockImplementationOnce(function () {
-        return child;
-      });
-      await handlers.get('pip:open')!(pipOwnerEvent, { id: 'session-denied-pip' });
-      // #86: shellWindow.ts and main.ts each add a 'closed' listener; run them all.
-      const closedListeners = child.on.mock.calls
-        .filter((call) => call[0] === 'closed')
-        .map((call) => call[1] as () => void);
-      const closed = (
-        closedListeners.length > 0
-          ? () => closedListeners.forEach((listener) => listener())
-          : undefined
-      ) as () => void;
-      expect(closed).toBeDefined();
-      const result = await handlers.get('pip:session')!(makeEvent(), {
-        id: 'session-denied-pip',
-      });
-      expect(result).toBeNull();
-      closed();
-    });
-
-    it('refuses pip:session for an unknown or already-closed PiP id', async () => {
-      expect(
-        await handlers.get('pip:session')!(
-          { sender: mockWebContents, senderFrame: trustedIpcEvent.senderFrame },
-          { id: 'never-opened-pip' }
-        )
-      ).toBeNull();
-
-      const closed = await openPip('transient-session-pip');
-      // The closed PiP's OWN main frame: the one sender that held the token.
-      const pipMainFrameEvent = pipMainFrame();
-      closed();
-      expect(
-        await handlers.get('pip:session')!(pipMainFrameEvent, { id: 'transient-session-pip' })
-      ).toBeNull();
-    });
-
-    it('refuses pip:session for a malformed id payload', async () => {
-      const closed = await openPip('malformed-session-pip');
-      const pipMainFrameEvent = pipMainFrame();
-      for (const payload of [undefined, null, {}, { id: 42 }, { id: '' }]) {
-        expect(await handlers.get('pip:session')!(pipMainFrameEvent, payload)).toBeNull();
-      }
-      closed();
-    });
-
-    // A remote-SPA PiP keeps its own controls only while the origin main loaded it
-    // from is still the current one: turning the remote SPA off, or moving it to
-    // another origin, revokes them. A bundled PiP's app:// frame needs no remote
-    // origin, so it keeps them when the remote SPA comes up.
-    it.each([
-      {
-        name: 'remote to bundled',
-        initialRemoteSpaUrl: 'https://spa.example.test/spa/a/index.html',
-        nextRemoteSpaUrl: null,
-        senderFrameUrl: 'https://spa.example.test/spa/a/index.html#/pip/transition-pip',
-        admitted: false,
-      },
-      {
-        name: 'remote to another remote origin',
-        initialRemoteSpaUrl: 'https://spa.example.test/spa/a/index.html',
-        nextRemoteSpaUrl: 'https://spa-b.example.test/index.html',
-        senderFrameUrl: 'https://spa.example.test/spa/a/index.html#/pip/transition-pip',
-        admitted: false,
-      },
-      {
-        name: 'bundled to remote',
-        initialRemoteSpaUrl: null,
-        nextRemoteSpaUrl: 'https://spa.example.test/spa/b/index.html',
-        senderFrameUrl: 'app://concord/index.html#/pip/transition-pip',
-        admitted: true,
-      },
-    ])(
-      'PiP self controls across a $name SPA transition (admitted: $admitted)',
-      async (transition) => {
-        const { app } = await import('electron');
-        const { setRemoteSpaState } = await import('../../../src/main/spaState');
-        const originalPipFrame = pipFrame.current;
-        const testApp = app as unknown as { isPackaged: boolean };
-        testApp.isPackaged = true;
-        setRemoteSpaState(transition.initialRemoteSpaUrl);
-        pipFrame.current = {
-          url: transition.senderFrameUrl,
-          frameTreeNodeId: 88,
-          parent: null,
-        };
-
-        let closed: (() => void) | undefined;
-        try {
-          closed = await openPip('transition-pip', {
-            sender: mockWebContents,
-            senderFrame: {
-              url: transition.senderFrameUrl,
-              frameTreeNodeId: 77,
-              parent: null,
-            },
-          });
-          const pipMainFrameEvent = pipMainFrame();
-          setRemoteSpaState(transition.nextRemoteSpaUrl);
-          mockPipWindow.setAlwaysOnTop.mockClear();
-          mockPipWindow.close.mockClear();
-
-          await handlers.get('pip:setAlwaysOnTop')!(pipMainFrameEvent, {
-            id: 'transition-pip',
-            flag: false,
-          });
-          await handlers.get('pip:close')!(pipMainFrameEvent, { id: 'transition-pip' });
-
-          expect(mockPipWindow.setAlwaysOnTop.mock.calls).toEqual(
-            transition.admitted ? [[false]] : []
-          );
-          expect(mockPipWindow.close).toHaveBeenCalledTimes(transition.admitted ? 1 : 0);
-        } finally {
-          closed?.();
-          setRemoteSpaState(null);
-          testApp.isPackaged = false;
-          pipFrame.current = originalPipFrame;
-        }
-      }
-    );
-
-    // A remote-SPA PiP whose pinned origin stops being current is refused on every
-    // pip-scoped channel, its own pip:close included, and it is frameless, so main
-    // tears it down at the transition rather than strand it until quit. A PiP whose
-    // pin is still the current origin (same origin, new hash) stays open.
-    it.each([
-      {
-        name: 'remote to bundled',
-        initialRemoteSpaUrl: 'https://spa.example.test/spa/a/index.html',
-        nextRemoteSpaUrl: null,
-        senderFrameUrl: 'https://spa.example.test/spa/a/index.html#/pip/stale-pin-pip',
-        closesPip: true,
-      },
-      {
-        name: 'remote to another remote origin',
-        initialRemoteSpaUrl: 'https://spa.example.test/spa/a/index.html',
-        nextRemoteSpaUrl: 'https://spa-b.example.test/index.html',
-        senderFrameUrl: 'https://spa.example.test/spa/a/index.html#/pip/stale-pin-pip',
-        closesPip: true,
-      },
-      {
-        name: 'remote to the same origin at a new hash',
-        initialRemoteSpaUrl: 'https://spa.example.test/spa/a/index.html',
-        nextRemoteSpaUrl: 'https://spa.example.test/spa/b/index.html',
-        senderFrameUrl: 'https://spa.example.test/spa/a/index.html#/pip/stale-pin-pip',
-        closesPip: false,
-      },
-      {
-        name: 'bundled to remote',
-        initialRemoteSpaUrl: null,
-        nextRemoteSpaUrl: 'https://spa.example.test/spa/b/index.html',
-        senderFrameUrl: 'app://concord/index.html#/pip/stale-pin-pip',
-        closesPip: false,
-      },
-    ])(
-      'a $name SPA transition closes the PiP only if its pin went stale (closes: $closesPip)',
-      async (transition) => {
-        const { app } = await import('electron');
-        const { setRemoteSpaState } = await import('../../../src/main/spaState');
-        const originalPipFrame = pipFrame.current;
-        const testApp = app as unknown as { isPackaged: boolean };
-        testApp.isPackaged = true;
-        setRemoteSpaState(transition.initialRemoteSpaUrl);
-        pipFrame.current = { url: transition.senderFrameUrl, frameTreeNodeId: 88, parent: null };
-
-        let closed: (() => void) | undefined;
-        try {
-          closed = await openPip('stale-pin-pip', {
-            sender: mockWebContents,
-            senderFrame: { url: transition.senderFrameUrl, frameTreeNodeId: 77, parent: null },
-          });
-          mockPipWindow.destroy.mockClear();
-          mockPipWindow.close.mockClear();
-          const pushesBefore = mockWebContents.send.mock.calls.length;
-
-          setRemoteSpaState(transition.nextRemoteSpaUrl);
-          // The same state written again (a re-entered fallback) before Electron
-          // emits 'closed' must not tear the window down a second time.
-          setRemoteSpaState(transition.nextRemoteSpaUrl);
-
-          expect(mockPipWindow.destroy).toHaveBeenCalledTimes(transition.closesPip ? 1 : 0);
-          // Not close(): a renderer beforeunload guard must not be able to veto it.
-          expect(mockPipWindow.close).not.toHaveBeenCalled();
-
-          // Electron guarantees 'closed' after destroy(); its handling runs once.
-          closed();
-          closed = undefined;
-          const closedPushes = mockWebContents.send.mock.calls
-            .slice(pushesBefore)
-            .filter((call) => call[0] === 'pip:closed');
-          expect(closedPushes).toEqual([['pip:closed', { id: 'stale-pin-pip' }]]);
-        } finally {
-          closed?.();
-          setRemoteSpaState(null);
-          testApp.isPackaged = false;
-          pipFrame.current = originalPipFrame;
-        }
-      }
-    );
-
-    it('leaves a PiP that pinned no remote origin open across every SPA transition', async () => {
-      const { app } = await import('electron');
-      const { setRemoteSpaState } = await import('../../../src/main/spaState');
-      const originalPipFrame = pipFrame.current;
-      const testApp = app as unknown as { isPackaged: boolean };
-      testApp.isPackaged = true;
-      setRemoteSpaState(null);
-      const frameUrl = 'app://concord/index.html#/pip/unpinned-pip';
-      pipFrame.current = { url: frameUrl, frameTreeNodeId: 88, parent: null };
-
-      let closed: (() => void) | undefined;
-      try {
-        closed = await openPip('unpinned-pip', {
-          sender: mockWebContents,
-          senderFrame: { url: frameUrl, frameTreeNodeId: 77, parent: null },
-        });
-        mockPipWindow.destroy.mockClear();
-        mockPipWindow.close.mockClear();
-        for (const url of [
-          'https://spa.example.test/spa/a/index.html',
-          'https://spa.example.test/spa/b/index.html',
-          'https://spa-b.example.test/index.html',
-          null,
-          null,
-        ]) {
-          setRemoteSpaState(url);
-        }
-        expect(mockPipWindow.destroy).not.toHaveBeenCalled();
-        expect(mockPipWindow.close).not.toHaveBeenCalled();
-      } finally {
-        closed?.();
-        setRemoteSpaState(null);
-        testApp.isPackaged = false;
-        pipFrame.current = originalPipFrame;
-      }
-    });
-
-    // #86 R8: only a bound primary's MAIN frame may open a PiP, so the second
-    // opener is another connection's primary rather than a second frame of the
-    // saas view (which senderMainFrame now refuses before any PiP logic runs).
-    it('assigns a fresh owner when a closed PiP ID is reused', async () => {
-      const svc = connectionRegistry.registerService('https://pip-reuse.example', {
-        makeSession: () => ({}) as never,
-        makeCustody: () => ({}) as never,
-        isValidatedSelfHostedApiBase: () => true,
-      });
-      if (!svc.ok) throw new Error(svc.reason);
-      const otherFrame = { url: 'http://localhost:3001/', frameTreeNodeId: 8801, parent: null };
-      const otherWc = {
-        id: 8801,
-        send: vi.fn(),
-        on: vi.fn(),
-        once: vi.fn(),
-        isDestroyed: vi.fn(() => false),
-        getURL: vi.fn(() => otherFrame.url),
-        mainFrame: otherFrame,
-      };
-      const opened = connectionRegistry.openConnection(
-        svc.service.serviceId,
-        otherWc as never,
-        null
-      );
-      if (!opened.ok) throw new Error(opened.reason);
-      connectionRegistry.bindSender(otherWc as never, opened.record.connectionId, 'primary');
-      const otherOwnerEvent = { sender: otherWc, senderFrame: otherFrame };
-
-      try {
-        const closeFirst = await openPip('reused-pip');
-        closeFirst();
-        // pip:open is foreground-only (#86): the other connection must be foreground to open.
-        const priorForeground = connectionRegistry.foreground()?.connectionId ?? null;
-        connectionRegistry.setForeground(opened.record.connectionId);
-        const closeSecond = await openPip('reused-pip', otherOwnerEvent as never);
-        if (priorForeground) connectionRegistry.setForeground(priorForeground);
-        mockPipWindow.setAlwaysOnTop.mockClear();
-
-        await handlers.get('pip:setAlwaysOnTop')!(pipOwnerEvent, {
-          id: 'reused-pip',
-          flag: false,
-        });
-        expect(mockPipWindow.setAlwaysOnTop).not.toHaveBeenCalled();
-        await handlers.get('pip:setAlwaysOnTop')!(otherOwnerEvent, {
-          id: 'reused-pip',
-          flag: false,
-        });
-        expect(mockPipWindow.setAlwaysOnTop).toHaveBeenCalledWith(false);
-        closeSecond();
-      } finally {
-        connectionRegistry.disposeConnection(opened.record.connectionId);
-        connectionRegistry.unregisterService(svc.service.serviceId);
-      }
-    });
-
-    // #178 (merged from main): the opener's main frame may reopen a closed PiP ID; the
-    // reopened window is its own, and a second permitted frame still cannot mutate it.
-    it('allows the main frame to reopen a closed PiP ID', async () => {
-      const closeFirst = await openPip('reused-pip');
-      closeFirst();
-      const closeSecond = await openPip('reused-pip');
-      mockPipWindow.setAlwaysOnTop.mockClear();
-
-      await handlers.get('pip:setAlwaysOnTop')!(pipOwnerEvent, {
-        id: 'reused-pip',
-        flag: false,
-      });
-      expect(mockPipWindow.setAlwaysOnTop).toHaveBeenCalledWith(false);
-      mockPipWindow.setAlwaysOnTop.mockClear();
-      await handlers.get('pip:setAlwaysOnTop')!(otherPermittedPipEvent, {
-        id: 'reused-pip',
-        flag: false,
-      });
-      expect(mockPipWindow.setAlwaysOnTop).not.toHaveBeenCalled();
-      closeSecond();
-    });
-
-    // #86 Phase-4 red team, RT4 and RT5 (PoCs PIP-1 to PIP-5): the PiP id namespace and the
-    // open budget are per connection, under the process-wide ceiling. pip:open is
-    // foreground-only, so every opener below is made foreground for its own opens.
-    describe('#86 RT4/RT5: PiP ids and open budgets are per connection', () => {
-      let nextRtOrigin = 0;
-      let nextRtFrame = 9400;
-      const windowsBuilt = (): number => (MockBrowserWindow as Mock).mock.calls.length;
-      function saasConnectionId(): string {
-        const id = connectionRegistry.bindingFor(mockWebContents as never)?.connectionId;
-        if (!id) throw new Error('the saas view is not bound');
-        return id;
-      }
-      // A bound self-hosted primary on a localhost frame, which the unpackaged
-      // isValidPipOpenSender admits exactly as it would app://concord in a packaged build.
-      function selfHostedOpener(frameUrl = 'http://localhost:3001/') {
-        const svc = connectionRegistry.registerService(
-          `https://pip-rt-${(nextRtOrigin += 1)}.example`,
-          {
-            makeSession: () => ({}) as never,
-            makeCustody: () => ({}) as never,
-            isValidatedSelfHostedApiBase: () => true,
-          }
-        );
-        if (!svc.ok) throw new Error(svc.reason);
-        const frameTreeNodeId = (nextRtFrame += 1);
-        const frame = { url: frameUrl, frameTreeNodeId, parent: null };
-        const wc = {
-          id: frameTreeNodeId,
-          send: vi.fn(),
-          on: vi.fn(),
-          once: vi.fn(),
-          isDestroyed: vi.fn(() => false),
-          getURL: vi.fn(() => frame.url),
-          mainFrame: frame,
-        };
-        const opened = connectionRegistry.openConnection(svc.service.serviceId, wc as never, null);
-        if (!opened.ok) throw new Error(opened.reason);
-        connectionRegistry.bindSender(wc as never, opened.record.connectionId, 'primary');
-        return {
-          wc,
-          connectionId: opened.record.connectionId as string,
-          event: { sender: wc, senderFrame: frame },
-          dispose: () => {
-            connectionRegistry.disposeConnection(opened.record.connectionId);
-            connectionRegistry.unregisterService(svc.service.serviceId);
-          },
-        };
-      }
-      const closers: Array<() => void> = [];
-      async function openAs(
-        connectionId: string,
-        event: unknown,
-        id: string
-      ): Promise<'opened' | 'refused'> {
-        connectionRegistry.setForeground(connectionId as never);
-        try {
-          closers.push(await openPip(id, event as never));
-          return 'opened';
-        } catch {
-          return 'refused';
-        } finally {
-          connectionRegistry.setForeground(saasConnectionId() as never);
-        }
-      }
-      function tokenPushed(send: Mock, id: string): string | undefined {
-        const push = send.mock.calls.filter((c) => c[0] === 'pip:opened').at(-1)?.[1] as
-          { id: string; token: string } | undefined;
-        return push?.id === id ? push.token : undefined;
-      }
-      afterEach(() => {
-        while (closers.length > 0) closers.pop()?.();
-        connectionRegistry.setForeground(saasConnectionId() as never);
-      });
-
-      // Codex C3: a packaged self-hosted primary runs on app://concord whatever the saas
-      // remote-SPA state is, so its PiP must be validated without the saas remote origin.
-      describe('C3: a packaged self-hosted opener with the saas remote SPA active', () => {
-        const REMOTE = 'https://spa.example.test/spa/a/index.html';
-        async function packaged() {
-          const { app } = await import('electron');
-          const { setRemoteSpaState } = await import('../../../src/main/spaState');
-          const testApp = app as unknown as { isPackaged: boolean };
-          testApp.isPackaged = true;
-          return {
-            setRemoteSpaState,
-            restore: () => {
-              setRemoteSpaState(null);
-              testApp.isPackaged = false;
-            },
-          };
-        }
-
-        it('opens its PiP on the bundled renderer', async () => {
-          const env = await packaged();
-          const opener = selfHostedOpener('app://concord/index.html');
-          try {
-            env.setRemoteSpaState(REMOTE);
-            mockPipWindow.loadURL.mockClear();
-            expect(await openAs(opener.connectionId, opener.event, 'sh-pip')).toBe('opened');
-            expect(mockPipWindow.loadURL).toHaveBeenLastCalledWith(
-              'app://concord/index.html#/pip/sh-pip'
-            );
-          } finally {
-            while (closers.length > 0) closers.pop()?.();
-            opener.dispose();
-            env.restore();
-          }
-        });
-
-        it('its owner frame can still close the PiP after remote mode turns on', async () => {
-          const env = await packaged();
-          const opener = selfHostedOpener('app://concord/index.html');
-          try {
-            expect(await openAs(opener.connectionId, opener.event, 'sh-close')).toBe('opened');
-            env.setRemoteSpaState(REMOTE);
-            mockPipWindow.close.mockClear();
-            await handlers.get('pip:close')!(opener.event, { id: 'sh-close' });
-            expect(mockPipWindow.close).toHaveBeenCalledTimes(1);
-          } finally {
-            while (closers.length > 0) closers.pop()?.();
-            opener.dispose();
-            env.restore();
-          }
-        });
-
-        it('control: a saas primary on app://concord is still refused while remote mode is on', async () => {
-          const env = await packaged();
-          try {
-            env.setRemoteSpaState(REMOTE);
-            expect(await openAs(saasConnectionId(), saasAppFrameEvent, 'saas-app')).toBe('refused');
-          } finally {
-            while (closers.length > 0) closers.pop()?.();
-            env.restore();
-          }
-        });
-      });
-
-      it("RT4 (PIP-1): another connection cannot squat the saas pop-out id 'controls-main'", async () => {
-        const evil = selfHostedOpener();
-        try {
-          expect(await openAs(evil.connectionId, evil.event, 'controls-main')).toBe('opened');
-          const before = windowsBuilt();
-          // The user pops out the saas voice controls (PersistentVoiceBar.tsx's fixed id).
-          expect(await openAs(saasConnectionId(), pipOwnerEvent, 'controls-main')).toBe('opened');
-          expect(windowsBuilt() - before).toBe(1);
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          evil.dispose();
-        }
-      });
-
-      it("RT4 (PIP-2): another connection's live PiP id looks exactly like an absent one", async () => {
-        const evil = selfHostedOpener();
-        try {
-          expect(await openAs(saasConnectionId(), pipOwnerEvent, 'controls-main')).toBe('opened');
-          mockPipWindow.focus.mockClear();
-          const before = windowsBuilt();
-          const probeLiveId = await openAs(evil.connectionId, evil.event, 'controls-main');
-          const probeIdleId = await openAs(evil.connectionId, evil.event, 'never-used-id');
-          expect({ probeLiveId, built: windowsBuilt() - before }).toEqual({
-            probeLiveId: probeIdleId,
-            built: 2,
-          });
-          // The saas PiP was neither focused nor otherwise touched by the probe.
-          expect(mockPipWindow.focus).not.toHaveBeenCalled();
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          evil.dispose();
-        }
-      });
-
-      it('RT4 (PIP-4): with colliding ids each connection reaches only its own PiP', async () => {
-        const evil = selfHostedOpener();
-        const results = (MockBrowserWindow as Mock).mock.results;
-        try {
-          expect(await openAs(saasConnectionId(), pipOwnerEvent, 'controls-main')).toBe('opened');
-          const saasWindow = results[results.length - 1].value;
-          const saasToken = tokenPushed(mockWebContents.send, 'controls-main');
-          expect(await openAs(evil.connectionId, evil.event, 'controls-main')).toBe('opened');
-          const evilWindow = results[results.length - 1].value;
-          const evilToken = tokenPushed(evil.wc.send, 'controls-main');
-          expect(typeof saasToken).toBe('string');
-          expect(evilToken).not.toBe(saasToken);
-          const evilPipEvent = {
-            sender: evilWindow.webContents,
-            senderFrame: evilWindow.webContents.mainFrame,
-          };
-          const saasPipEvent = {
-            sender: saasWindow.webContents,
-            senderFrame: saasWindow.webContents.mainFrame,
-          };
-          // The attacker's own PiP frame gets ITS token for the shared id, never the saas one.
-          expect(
-            await handlers.get('pip:session')!(evilPipEvent as never, { id: 'controls-main' })
-          ).toEqual({ token: evilToken });
-          mockPipWindow.setAlwaysOnTop.mockClear();
-          mockPipWindow.close.mockClear();
-          await handlers.get('pip:setAlwaysOnTop')!(evil.event as never, {
-            id: 'controls-main',
-            flag: false,
-          });
-          await handlers.get('pip:close')!(evil.event as never, { id: 'controls-main' });
-          expect(mockPipWindow.setAlwaysOnTop.mock.contexts).toEqual([evilWindow]);
-          expect(mockPipWindow.close.mock.contexts).toEqual([evilWindow]);
-          // The attacker's PiP closes (its 'closed' listeners run); the saas entry survives it.
-          closers.pop()?.();
-          expect(
-            await handlers.get('pip:session')!(saasPipEvent as never, { id: 'controls-main' })
-          ).toEqual({ token: saasToken });
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          evil.dispose();
-        }
-      });
-
-      it('RT5 (PIP-3): another connection cannot exhaust the saas PiP window budget', async () => {
-        const { MAX_PIP_WINDOWS_PER_CONNECTION } = await import('../../../src/main/pipOpenPolicy');
-        const evil = selfHostedOpener();
-        try {
-          let attackerOpened = 0;
-          for (let n = 0; n < 12; n++) {
-            if ((await openAs(evil.connectionId, evil.event, `flood-${n}`)) !== 'opened') break;
-            attackerOpened += 1;
-          }
-          const saasResult = await openAs(saasConnectionId(), pipOwnerEvent, 'controls-main');
-          expect(saasResult).toBe('opened');
-          expect(attackerOpened).toBe(MAX_PIP_WINDOWS_PER_CONNECTION);
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          evil.dispose();
-        }
-      });
-
-      it("RT5: another connection's open-and-close churn spends none of the saas tokens", async () => {
-        const evil = selfHostedOpener();
-        try {
-          for (let n = 0; n < 8; n++) {
-            expect(await openAs(evil.connectionId, evil.event, `churn-${n}`)).toBe('opened');
-            closers.pop()?.();
-          }
-          // The attacker's own bucket is spent...
-          expect(await openAs(evil.connectionId, evil.event, 'churn-ninth')).toBe('refused');
-          // ...and the saas connection's is untouched.
-          expect(await openAs(saasConnectionId(), pipOwnerEvent, 'controls-main')).toBe('opened');
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          evil.dispose();
-        }
-      });
-
-      it('RT5: the process-wide ceiling still bounds every connection together', async () => {
-        const { MAX_PIP_WINDOWS, MAX_PIP_WINDOWS_PER_CONNECTION } =
-          await import('../../../src/main/pipOpenPolicy');
-        const first = selfHostedOpener();
-        const second = selfHostedOpener();
-        try {
-          const openUntilRefused = async (
-            connectionId: string,
-            event: unknown,
-            prefix: string
-          ): Promise<number> => {
-            let opened = 0;
-            while ((await openAs(connectionId, event, `${prefix}-${opened}`)) === 'opened') {
-              opened += 1;
-            }
-            return opened;
-          };
-          const perConnection = [
-            await openUntilRefused(saasConnectionId(), pipOwnerEvent, 'ceiling-saas'),
-            await openUntilRefused(first.connectionId, first.event, 'ceiling-first'),
-          ];
-          expect(perConnection).toEqual([
-            MAX_PIP_WINDOWS_PER_CONNECTION,
-            MAX_PIP_WINDOWS - MAX_PIP_WINDOWS_PER_CONNECTION,
-          ]);
-          const before = windowsBuilt();
-          expect(await openAs(second.connectionId, second.event, 'over-ceiling')).toBe('refused');
-          expect(windowsBuilt()).toBe(before);
-          // A freed slot is reusable by a connection under its own cap.
-          closers.pop()?.();
-          expect(await openAs(second.connectionId, second.event, 'freed-slot')).toBe('opened');
-        } finally {
-          while (closers.length > 0) closers.pop()?.();
-          first.dispose();
-          second.dispose();
-        }
-      });
-
-      it('RT5: disposing a connection releases its open budget', async () => {
-        const { _pipOpenBudgetHeldForTesting } = await import('../../../src/main/pipOpenPolicy');
-        const evil = selfHostedOpener();
-        try {
-          expect(await openAs(evil.connectionId, evil.event, 'budget-held')).toBe('opened');
-          closers.pop()?.();
-          expect(_pipOpenBudgetHeldForTesting(evil.connectionId as never)).toBe(true);
-        } finally {
-          evil.dispose();
-        }
-        expect(_pipOpenBudgetHeldForTesting(evil.connectionId as never)).toBe(false);
-      });
-    });
-  });
-
   describe('permission handlers', () => {
-    it('denies web clipboard write permissions to PiP and subframes', () => {
+    it('denies web clipboard write permissions to an unbound webContents, such as a call pop-out, and subframes', () => {
       const callback = vi.fn();
       sessionHandlers.permissionRequest!({}, 'clipboard-sanitized-write', callback, {
         isMainFrame: true,
@@ -4460,98 +3309,309 @@ describe('main.ts', () => {
     });
   });
 
+  describe('call pop-out wiring', () => {
+    const PAYLOAD_CHANNELS = [
+      ['pip:setAlwaysOnTop', 'setCallPopoutAlwaysOnTop', 'connection-bound'],
+      ['pip:return', 'returnToCall', 'app-global-mutate'],
+    ] as const;
+
+    let warn: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      warn.mockRestore();
+    });
+
+    const saasRecordNow = () => {
+      const binding = connectionRegistry.bindingFor(mockWebContents as never);
+      return connectionRegistry.recordFor(binding!.connectionId)!;
+    };
+
+    describe.each(PAYLOAD_CHANNELS)('%s', (channel, mockName, admissionClass) => {
+      it('has its admission class and hands the sender record and the raw payload on', async () => {
+        const target = callPopoutMocks[mockName];
+        target.mockClear();
+        const payload = { id: 'call', flag: true, extra: 'passed-through' };
+
+        const result = await handlers.get(channel)!(trustedIpcEvent, payload);
+
+        expect(registeredClasses.get(channel)).toBe(admissionClass);
+        expect(result).toBe(true);
+        expect(target).toHaveBeenCalledTimes(1);
+        const [record, passed] = target.mock.calls[0] as unknown[];
+        expect(record).toBe(saasRecordNow());
+        expect(passed).toBe(payload);
+      });
+
+      it('passes a malformed payload through untouched and returns the refusal of the callee', async () => {
+        const target = callPopoutMocks[mockName];
+        target.mockClear();
+        target.mockReturnValueOnce(false);
+
+        expect(await handlers.get(channel)!(trustedIpcEvent, 'not-an-object')).toBe(false);
+
+        expect(target).toHaveBeenCalledWith(saasRecordNow(), 'not-an-object');
+      });
+
+      it.each([
+        ['an unbound webContents, such as a call pop-out', { sender: {} }],
+        ['a subframe', { senderFrame: { ...trustedIpcEvent.senderFrame, frameTreeNodeId: 999 } }],
+        [
+          'a foreign document',
+          { senderFrame: { ...trustedIpcEvent.senderFrame, url: 'https://evil.example/' } },
+        ],
+        ['a missing sender frame', { senderFrame: null }],
+      ])('answers false to %s and calls nothing', async (_name, change) => {
+        const target = callPopoutMocks[mockName];
+        const payload = { id: 'call', flag: true };
+        target.mockClear();
+        // Control: the unchanged event reaches the callee.
+        expect(await handlers.get(channel)!(trustedIpcEvent, payload)).toBe(true);
+        expect(target).toHaveBeenCalledTimes(1);
+        target.mockClear();
+
+        const result = await handlers.get(channel)!({ ...trustedIpcEvent, ...change }, payload);
+
+        expect(result).toBe(false);
+        expect(target).not.toHaveBeenCalled();
+      });
+    });
+
+    it('pip:setAlwaysOnTop admits a background connection with its own record', async () => {
+      const target = callPopoutMocks.setCallPopoutAlwaysOnTop;
+      const other = bindSelfHostedPrimary('https://popout-pin.lan');
+      try {
+        target.mockClear();
+        expect(connectionRegistry.foreground()).toBe(saasRecordNow());
+
+        expect(await handlers.get('pip:setAlwaysOnTop')!(other.event, { id: 'call' })).toBe(true);
+
+        const [record] = target.mock.calls[0] as unknown[];
+        expect(record).toBe(
+          connectionRegistry.recordFor(
+            connectionRegistry.bindingFor(other.event.sender as never)!.connectionId
+          )
+        );
+      } finally {
+        other.dispose();
+      }
+    });
+
+    it('pip:return refuses a background primary and admits it once it is in front', async () => {
+      const target = callPopoutMocks.returnToCall;
+      const other = bindSelfHostedPrimary('https://popout-return.lan');
+      const invoke = () => handlers.get('pip:return')!(other.event, { id: 'call' });
+      try {
+        target.mockClear();
+        const front = saasRecordNow();
+        expect(connectionRegistry.foreground()).toBe(front);
+
+        expect(await invoke()).toBe(false);
+        expect(target).not.toHaveBeenCalled();
+        expect(connectionRegistry.foreground()).toBe(front);
+
+        other.makeForeground();
+        expect(await invoke()).toBe(true);
+        const binding = connectionRegistry.bindingFor(other.event.sender as never)!;
+        expect(target).toHaveBeenCalledExactlyOnceWith(
+          connectionRegistry.recordFor(binding.connectionId),
+          { id: 'call' }
+        );
+      } finally {
+        other.dispose();
+      }
+    });
+
+    it.each(['pip:open', 'pip:close', 'pip:session'])('no longer registers %s', (channel) => {
+      // Control: the same map does hold the surviving pop-out channel.
+      expect(handlers.has('pip:return')).toBe(true);
+      expect(handlers.has(channel)).toBe(false);
+    });
+
+    it('initialises the pop-out module once', () => {
+      expect(initCallPopoutsCalls).toHaveLength(1);
+    });
+
+    it.each([true, false])(
+      'protectAtCreation applies a stored content-protection preference of %s',
+      async (enabled) => {
+        const fs = (await import('node:fs')).default;
+        (fs.readFileSync as Mock).mockImplementation(() => JSON.stringify({ enabled }));
+        const popout = { setContentProtection: vi.fn() };
+
+        popoutDeps().protectAtCreation(popout);
+
+        expect(popout.setContentProtection).toHaveBeenCalledExactlyOnceWith(enabled);
+      }
+    );
+
+    it('protectAtCreation leaves the window alone where content protection is unsupported', async () => {
+      const fs = (await import('node:fs')).default;
+      (fs.readFileSync as Mock).mockImplementation(() => '{"enabled":true}');
+      setPlatform('linux');
+      const popout = { setContentProtection: vi.fn() };
+
+      popoutDeps().protectAtCreation(popout);
+
+      expect(popout.setContentProtection).not.toHaveBeenCalled();
+    });
+
+    it('protectAtCreation reports a failed native call instead of throwing', async () => {
+      const fs = (await import('node:fs')).default;
+      (fs.readFileSync as Mock).mockImplementation(() => '{"enabled":true}');
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const popout = {
+        setContentProtection: vi.fn(() => {
+          throw new Error('native failure');
+        }),
+      };
+      try {
+        expect(() => popoutDeps().protectAtCreation(popout)).not.toThrow();
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining('call pop-out is UNPROTECTED'),
+          'native failure'
+        );
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it('hands the pop-out module the developer-mode preference reader', async () => {
+      const fs = (await import('node:fs')).default;
+      const stored = (contents: string) =>
+        (fs.readFileSync as Mock).mockImplementation((filePath: string) => {
+          if (!filePath.includes('developer-mode.json')) return '{"enabled":false}';
+          return contents;
+        });
+
+      stored('{"enabled":true}');
+      expect(popoutDeps().readDeveloperModePref()).toBe(true);
+      stored('{"enabled":false}');
+      expect(popoutDeps().readDeveloperModePref()).toBe(false);
+      stored('not json');
+      expect(popoutDeps().readDeveloperModePref()).toBe(false);
+    });
+
+    describe('window-open admission', () => {
+      type OpenHandler = (details: { url: string; frameName: string }) => unknown;
+      const POPOUT_OPEN = { url: 'about:blank', frameName: 'concord-pip:call' };
+
+      function openHandlerOf(contents: { setWindowOpenHandler: Mock }): OpenHandler {
+        appOnCallbacks.get('web-contents-created')!({}, contents);
+        return contents.setWindowOpenHandler.mock.calls.at(-1)![0] as OpenHandler;
+      }
+
+      it('asks admitCallPopout for the foreground primary and returns its answer', () => {
+        const contents = foregroundSaasContents();
+        const allow = { action: 'allow' };
+        callPopoutMocks.admitCallPopout.mockClear();
+        callPopoutMocks.admitCallPopout.mockReturnValueOnce(allow);
+
+        expect(openHandlerOf(contents)(POPOUT_OPEN)).toBe(allow);
+
+        const record = saasRecordNow();
+        expect(callPopoutMocks.admitCallPopout).toHaveBeenCalledExactlyOnceWith(
+          contents,
+          record,
+          connectionRegistry.getService(record.serviceId),
+          'concord-pip:call'
+        );
+      });
+
+      it('denies the open when admitCallPopout refuses it', () => {
+        callPopoutMocks.admitCallPopout.mockClear();
+
+        expect(openHandlerOf(foregroundSaasContents())(POPOUT_OPEN)).toEqual({ action: 'deny' });
+
+        expect(callPopoutMocks.admitCallPopout).toHaveBeenCalledTimes(1);
+      });
+
+      it('never asks it for an unbound webContents, such as a call pop-out', () => {
+        const unbound = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+        callPopoutMocks.admitCallPopout.mockClear();
+
+        expect(openHandlerOf(unbound)(POPOUT_OPEN)).toEqual({ action: 'deny' });
+
+        expect(callPopoutMocks.admitCallPopout).not.toHaveBeenCalled();
+      });
+    });
+  });
+
   describe('app lifecycle callbacks', () => {
-    it('before-quit stops auto-updater and force-destroys PiP windows', async () => {
+    async function beforeQuitForUpdateHook(): Promise<() => void> {
+      const { autoUpdater } = await import('electron');
+      const hook = (autoUpdater.on as Mock).mock.calls.find(
+        (call) => call[0] === 'before-quit-for-update'
+      )?.[1] as (() => void) | undefined;
+      if (hook === undefined) throw new Error('no before-quit-for-update handler');
+      return hook;
+    }
+
+    it('before-quit stops auto-updater and destroys every call pop-out', async () => {
       const { stopAutoUpdater } = await import('../../../src/main/updater');
       const beforeQuit = appOnCallbacks.get('before-quit');
       expect(beforeQuit).toBeDefined();
-      // #86 R8: the opener must be the bound saas view's MAIN frame (parent null,
-      // its frameTreeNodeId); a bare-url frame is refused and opens no PiP.
-      await handlers.get('pip:open')!(
-        {
-          sender: mockWebContents,
-          senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
-        },
-        { id: 'before-quit-pip' }
-      );
-      mockPipWindow.destroy.mockClear();
+      callPopoutMocks.destroyAllCallPopouts.mockClear();
 
       beforeQuit!();
 
       expect(stopAutoUpdater).toHaveBeenCalled();
-      expect(mockPipWindow.destroy).toHaveBeenCalled();
+      expect(callPopoutMocks.destroyAllCallPopouts).toHaveBeenCalledOnce();
     });
 
-    it('before-quit-for-update force-destroys PiP windows', async () => {
-      const { autoUpdater } = await import('electron');
-      const beforeQuitForUpdate = (autoUpdater.on as Mock).mock.calls.find(
-        (call) => call[0] === 'before-quit-for-update'
-      )?.[1] as (() => void) | undefined;
-      expect(beforeQuitForUpdate).toBeDefined();
-      // #86 R8: the opener must be the bound saas view's MAIN frame (parent null,
-      // its frameTreeNodeId); a bare-url frame is refused and opens no PiP.
-      await handlers.get('pip:open')!(
-        {
-          sender: mockWebContents,
-          senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
-        },
-        { id: 'before-update-quit-pip' }
-      );
-      mockPipWindow.destroy.mockClear();
+    it('before-quit-for-update destroys every call pop-out', async () => {
+      const hook = await beforeQuitForUpdateHook();
+      callPopoutMocks.destroyAllCallPopouts.mockClear();
 
-      beforeQuitForUpdate!();
+      hook();
 
-      expect(mockPipWindow.destroy).toHaveBeenCalled();
+      expect(callPopoutMocks.destroyAllCallPopouts).toHaveBeenCalledOnce();
     });
 
     // #87 RC-10: both quit hooks abort an open capture ceremony and disarm the handoff
-    // crash timer, right after the PiPs are destroyed and before the capture child is
+    // crash timer, after the pop-outs are destroyed and before the capture child is
     // reaped, so no renderer is crashed during shutdown. `will-quit` is not a lease hook.
     // The shutdown is stubbed: its own behaviour is captureLease.test.ts's, and a real
     // call would leave the lease shut for every later test in this file.
-    async function expectLeaseShutdownAfterPipDestroy(
-      hook: () => void,
-      pipId: string
-    ): Promise<void> {
+    // That `isQuitting` is already set when the pop-outs go is pinned in
+    // quitLifecycle.deadlock.test.ts, which has a fresh flag per case.
+    async function expectQuitOrder(hook: () => void): Promise<void> {
       const lease = await import('../../../src/main/captureLease');
       const host = await import('../../../src/main/audiocapHost');
-      await handlers.get('pip:open')!(
-        {
-          sender: mockWebContents,
-          senderFrame: { url: 'http://localhost:3001/', frameTreeNodeId: 77, parent: null },
-        },
-        { id: pipId }
-      );
-      mockPipWindow.destroy.mockClear();
+      const { markStabilityGracefulQuit } = await import('../../../src/main/updateSafety');
+      callPopoutMocks.destroyAllCallPopouts.mockClear();
+      (markStabilityGracefulQuit as Mock).mockClear();
       const shutdown = vi.spyOn(lease, 'shutdownCaptureLeaseForQuit').mockImplementation(() => {});
       const kill = vi.spyOn(host, 'killAudiocapHost');
       try {
         hook();
+        expect(callPopoutMocks.destroyAllCallPopouts).toHaveBeenCalledOnce();
+        expect(markStabilityGracefulQuit).toHaveBeenCalledOnce();
         expect(shutdown).toHaveBeenCalledOnce();
-        const destroyOrder = mockPipWindow.destroy.mock.invocationCallOrder[0] ?? Number.NaN;
-        const shutdownOrder = shutdown.mock.invocationCallOrder[0] ?? Number.NaN;
-        const killOrder = kill.mock.invocationCallOrder[0] ?? Number.NaN;
-        expect(destroyOrder).toBeLessThan(shutdownOrder);
-        expect(shutdownOrder).toBeLessThan(killOrder);
+        const order = [
+          callPopoutMocks.destroyAllCallPopouts,
+          markStabilityGracefulQuit as Mock,
+          shutdown,
+          kill,
+        ].map((spy) => spy.mock.invocationCallOrder[0] ?? Number.NaN);
+        expect(order[0]).toBeLessThan(order[1]);
+        expect(order[1]).toBeLessThan(order[2]);
+        expect(order[2]).toBeLessThan(order[3]);
       } finally {
         shutdown.mockRestore();
         kill.mockRestore();
       }
     }
 
-    it('before-quit shuts the capture lease down right after destroying PiP windows', async () => {
+    it('before-quit destroys pop-outs before the stability mark and the capture lease', async () => {
       const beforeQuit = appOnCallbacks.get('before-quit');
       if (beforeQuit === undefined) throw new Error('no before-quit handler');
-      await expectLeaseShutdownAfterPipDestroy(beforeQuit, 'lease-quit-pip');
+      await expectQuitOrder(beforeQuit);
     });
 
-    it('before-quit-for-update shuts the capture lease down right after destroying PiP windows', async () => {
-      const { autoUpdater } = await import('electron');
-      const hook = (autoUpdater.on as Mock).mock.calls.find(
-        (call) => call[0] === 'before-quit-for-update'
-      )?.[1] as (() => void) | undefined;
-      if (hook === undefined) throw new Error('no before-quit-for-update handler');
-      await expectLeaseShutdownAfterPipDestroy(hook, 'lease-update-quit-pip');
+    it('before-quit-for-update destroys pop-outs before the stability mark and the capture lease', async () => {
+      await expectQuitOrder(await beforeQuitForUpdateHook());
     });
 
     it('will-quit does not touch the capture lease', async () => {
@@ -6053,7 +5113,7 @@ describe('main.ts', () => {
       // Codex P2, main.ts:713, and a fair hit on the delivery-bind test above:
       // that test mints the owner BEFORE signalling readiness, which is not the
       // order a cold start uses. App.tsx signals invite-readiness from a mount
-      // effect keyed on [isPipWindow] -- unconditionally, before anyone signs in
+      // effect -- unconditionally, before anyone signs in
       // -- and the authenticated replay that opens the modal is renderer-local
       // and never calls back into main. So the real startup order delivers the
       // code while the owner is still null, noteDeepLinkOwner declines to write,
@@ -6590,14 +5650,14 @@ describe('main.ts', () => {
       expect(shell.openExternal).toHaveBeenCalledWith('https://example.com');
       expect(result1.action).toBe('deny');
 
-      // #86 C6b: a PiP (not the foreground primary) is denied and opens nothing.
-      const pip = createMockContents();
-      webContentsCreated![1]({}, pip);
-      const pipHandler = pip.setWindowOpenHandler.mock.calls[0][0] as (details: {
+      // #86 C6b: an unbound webContents, such as a call pop-out, is denied and opens nothing.
+      const popout = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+      webContentsCreated![1]({}, popout);
+      const popoutHandler = popout.setWindowOpenHandler.mock.calls[0][0] as (details: {
         url: string;
       }) => { action: string };
       (shell.openExternal as Mock).mockClear();
-      expect(pipHandler({ url: 'https://example.com' }).action).toBe('deny');
+      expect(popoutHandler({ url: 'https://example.com' }).action).toBe('deny');
       expect(shell.openExternal).not.toHaveBeenCalled();
 
       // Invalid URL is ignored
@@ -6625,9 +5685,9 @@ describe('main.ts', () => {
       expect(result5.action).toBe('deny');
     });
 
-    // Regression for the PiP gap: the window-open handler is registered on
-    // EVERY web contents via `web-contents-created`, not only the main
-    // window's — a PiP window (or any other window) must get the same policy.
+    // The window-open handler is registered on EVERY web contents via
+    // `web-contents-created`, not only the main window's, so a call pop-out
+    // (or any other window) gets the same policy.
     it('registers a window open handler on every window, not only the main window', async () => {
       const { app } = await import('electron');
       const webContentsCreated = (app.on as Mock).mock.calls.find(
@@ -6635,12 +5695,12 @@ describe('main.ts', () => {
       );
       expect(webContentsCreated).toBeDefined();
 
-      // A fresh fake contents standing in for a non-main window (e.g. PiP).
-      const pipContents = createMockContents();
-      webContentsCreated![1]({}, pipContents);
+      // A fresh unbound contents standing in for a call pop-out.
+      const popoutContents = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+      webContentsCreated![1]({}, popoutContents);
 
-      expect(pipContents.setWindowOpenHandler).toHaveBeenCalled();
-      const handler = pipContents.setWindowOpenHandler.mock.calls[0][0] as (details: {
+      expect(popoutContents.setWindowOpenHandler).toHaveBeenCalled();
+      const handler = popoutContents.setWindowOpenHandler.mock.calls[0][0] as (details: {
         url: string;
       }) => { action: string };
       expect(handler({ url: 'https://example.com' })).toEqual({ action: 'deny' });
@@ -6648,6 +5708,24 @@ describe('main.ts', () => {
   });
 
   describe('navigation guard', () => {
+    it('blocks all navigation of an unbound webContents, such as a call pop-out', () => {
+      const bound = createMockContents();
+      const unbound = { on: vi.fn(), setWindowOpenHandler: vi.fn() };
+      const created = appOnCallbacks.get('web-contents-created')!;
+      created({}, bound);
+      created({}, unbound);
+      const target = 'http://localhost:3001/some/path';
+
+      // Control: a bound contents may go there.
+      const allowed = { preventDefault: vi.fn() };
+      lastWillNavigate(bound)(allowed, target);
+      expect(allowed.preventDefault).not.toHaveBeenCalled();
+
+      const refused = { preventDefault: vi.fn() };
+      lastWillNavigate(unbound)(refused, target);
+      expect(refused.preventDefault).toHaveBeenCalled();
+    });
+
     it('blocks external navigation in dev mode', async () => {
       const { app } = await import('electron');
       const webContentsCreated = (app.on as Mock).mock.calls.find(
@@ -7011,9 +6089,8 @@ describe('main.ts', () => {
         'update:getAllowPrerelease',
         'update:setAllowPrerelease',
         'update:getLogPath',
-        'pip:open',
-        'pip:close',
         'pip:setAlwaysOnTop',
+        'pip:return',
         'tray:setStatus',
         'app:setBadgeCount',
         'app:flashFrame',
@@ -8497,8 +7574,8 @@ describe('#86 connection-isolated main semantics', () => {
   });
 
   // #86 RT3 (Phase-4 red-team HEAL-1). Self-heal reloads the saas view and, on its second
-  // trigger, drops it to bundled and clears the app-wide remote-SPA origin (which destroys
-  // CVNet's pinned PiPs). A did-fail-load is evidence about its OWN contents only, so a
+  // trigger, drops it to bundled and clears the app-wide remote-SPA origin (so CVNet's
+  // own view is re-homed). A did-fail-load is evidence about its OWN contents only, so a
   // self-hosted view framing an SPA asset must not reach it.
   describe('RT3: SPA self-heal acts only on a failed load in the saas view', () => {
     const SPA_URL = 'https://spa.concordvoice.chat/index.html';
@@ -8524,7 +7601,7 @@ describe('#86 connection-isolated main semantics', () => {
       __resetSelfHealState();
       setRemoteSpaState(SPA_URL); // CVNet is on the remote SPA (the packaged saas default)
       try {
-        // isPackaged gates the bundled fallback; the body sets it once its PiP is open.
+        // isPackaged gates the bundled fallback; the body sets it once its setup is done.
         await body(() => {
           testApp.isPackaged = true;
         });
@@ -8542,20 +7619,11 @@ describe('#86 connection-isolated main semantics', () => {
       Object.assign(evil.wc, { setWindowOpenHandler: vi.fn() });
       expect(connectionRegistry.foreground()?.connectionId).not.toBe(evil.record.connectionId);
       const warn = vi.spyOn(console, 'warn');
-      const closers: Array<() => void> = [];
       try {
         await withSelfHealState(async (markPackaged) => {
-          // CVNet's own pop-out, pinned to the SPA origin.
-          const firstPipOn = mockPipWindow.on.mock.calls.length;
-          await handlers.get('pip:open')!(saasEvent() as never, { id: 'controls-main' });
-          for (const call of mockPipWindow.on.mock.calls.slice(firstPipOn)) {
-            if (call[0] === 'closed') closers.push(call[1] as () => void);
-          }
-          expect(closers.length).toBeGreaterThan(0);
           markPackaged();
           const didFailLoad = didFailLoadOf(evil.wc);
           mockWebContents.loadURL.mockClear();
-          mockPipWindow.destroy.mockClear();
           warn.mockClear();
           // No *Once fixture: a refused trigger never reads one, and it would leak.
           const resolveCallsBefore = (resolveSpaSource as Mock).mock.calls.length;
@@ -8576,7 +7644,6 @@ describe('#86 connection-isolated main semantics', () => {
           expect({
             cvnetViewLoads: mockWebContents.loadURL.mock.calls.map((call) => call[0]),
             remoteSpaOrigin: getRemoteSpaBaseUrl(),
-            cvnetPipsDestroyed: mockPipWindow.destroy.mock.calls.length,
             resolveSpaSourceCalls:
               (resolveSpaSource as Mock).mock.calls.length - resolveCallsBefore,
             // The main.ts gate refuses before self-heal is reached at all.
@@ -8584,14 +7651,12 @@ describe('#86 connection-isolated main semantics', () => {
           }).toEqual({
             cvnetViewLoads: [],
             remoteSpaOrigin: SPA_ORIGIN,
-            cvnetPipsDestroyed: 0,
             resolveSpaSourceCalls: 0,
             selfHealLogs: [],
           });
         });
       } finally {
         warn.mockRestore();
-        for (const close of closers) close();
         connectionRegistry.disposeConnection(evil.record.connectionId);
       }
     });
@@ -8680,48 +7745,6 @@ describe('#86 S2: E2EE keys staged by one connection reach only its own custody'
     } finally {
       connectionRegistry.disposeConnection(A.record.connectionId);
       connectionRegistry.disposeConnection(B.record.connectionId);
-    }
-  });
-});
-
-// #86 Task 7B pass 2: the PiP window renders App's main tree, and ChangelogModalHost
-// (rendered there unconditionally) asks for app:getVersion on mount. A primary-only row
-// answered the PiP with the refusal ''. The row is pip-scoped, so a PiP bound to a live
-// connection gets the real version and an unbound sender still gets ''.
-describe('#86 app:getVersion is pip-scoped (the PiP SPA calls it)', () => {
-  const PIP_FRAME = 'app://concord/index.html#/pip/1';
-
-  it("a bound PiP gets the app version; an unbound sender gets ''", async () => {
-    const { app } = await import('electron');
-    const svc = connectionRegistry.registerService('https://pip-version.lan', {
-      makeSession: () => ({}) as never,
-      makeCustody: () => ({}) as never,
-      isValidatedSelfHostedApiBase: () => true,
-    });
-    if (!svc.ok) throw new Error('registerService refused');
-    const primary = { id: 9701, mainFrame: { url: PIP_FRAME, frameTreeNodeId: 9701 } };
-    const opened = connectionRegistry.openConnection(svc.service.serviceId, primary as never, null);
-    if (!opened.ok) throw new Error('openConnection refused');
-    connectionRegistry.bindSender(primary as never, opened.record.connectionId, 'primary');
-    const pip = { id: 9702, mainFrame: { url: PIP_FRAME, frameTreeNodeId: 9702 } };
-    connectionRegistry.bindSender(pip as never, opened.record.connectionId, 'pip');
-    const frame = (id: number) => ({ url: PIP_FRAME, frameTreeNodeId: id, parent: null });
-    try {
-      const version = app.getVersion();
-      expect(version).not.toBe('');
-      const fromPip = await handlers.get('app:getVersion')!({
-        sender: pip,
-        senderFrame: frame(9702),
-      });
-      expect(fromPip).toBe(version);
-      const stranger = { id: 9703, mainFrame: { url: PIP_FRAME, frameTreeNodeId: 9703 } };
-      const fromStranger = await handlers.get('app:getVersion')!({
-        sender: stranger,
-        senderFrame: frame(9703),
-      });
-      expect(fromStranger).toBe('');
-    } finally {
-      connectionRegistry.disposeConnection(opened.record.connectionId);
     }
   });
 });

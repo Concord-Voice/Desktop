@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { base64urlToBuffer } from './crypto/base64url';
+import { getCredential, refusalElapsedMs } from './webauthnCeremony';
 
 // The server's `webauthn_options` for an MFA challenge. Sign-in, session
 // refresh and SSO all send the same shape, so every screen that offers a
@@ -49,6 +50,16 @@ const WebAuthnServerOptionsSchema = z.union([
 // no security key until a server can prove such a mapping.
 const OFFICIAL_RP_IDS = new Map([['api.concordvoice.chat', 'concordvoice.chat']]);
 
+/** Whether `apiBase` is the official service. */
+export function isOfficialService(apiBase: string): boolean {
+  try {
+    const { protocol, host } = new URL(apiBase);
+    return protocol === 'https:' && OFFICIAL_RP_IDS.has(host);
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `rpId` is the relying party of `apiBase`: its host, or the official mapping. */
 export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
   let host: string;
@@ -57,8 +68,8 @@ export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
   } catch {
     return false;
   }
-  const id = rpId.toLowerCase();
-  return id === host || OFFICIAL_RP_IDS.get(host) === id;
+  // Exact, as in main (ipc/webauthn.ts): Chromium treats another spelling as another party.
+  return rpId === host || OFFICIAL_RP_IDS.get(host) === rpId;
 }
 
 /** `apiBase` is the server the assertion will be sent to. */
@@ -150,7 +161,7 @@ function mayReachTouchId(cred: PublicKeyCredentialDescriptor): boolean {
 }
 
 /**
- * `navigator.credentials.get` for every assertion ceremony. With Touch ID
+ * Runs every assertion ceremony. With Touch ID
  * enabled (`platformAuthenticator.ts`), Electron dispatches to it at once, and
  * when it holds no matching credential it fails the whole request within
  * milliseconds, before a security key can even blink. A refusal that fast is
@@ -168,12 +179,12 @@ export async function getAssertion(
 ): Promise<Credential | null> {
   const started = Date.now();
   try {
-    return await navigator.credentials.get({ publicKey, signal });
+    return await getCredential(publicKey, signal);
   } catch (err) {
     const fastRefusal =
       err instanceof DOMException &&
       err.name === 'NotAllowedError' &&
-      Date.now() - started < TOUCH_ID_MISS_MS;
+      refusalElapsedMs(err, Date.now() - started) < TOUCH_ID_MISS_MS;
     const creds = publicKey.allowCredentials ?? [];
     if (!fastRefusal || !creds.some(mayReachTouchId)) throw err;
     const roaming = creds
@@ -183,9 +194,6 @@ export async function getAssertion(
         return { ...cred, transports: kept.length > 0 ? kept : ROAMING_TRANSPORTS };
       });
     if (roaming.length === 0) throw err;
-    return navigator.credentials.get({
-      publicKey: { ...publicKey, allowCredentials: roaming },
-      signal,
-    });
+    return getCredential({ ...publicKey, allowCredentials: roaming }, signal);
   }
 }

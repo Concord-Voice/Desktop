@@ -14,9 +14,9 @@ export interface MakerNsisConfig {
  * The published `electron-forge-maker-nsis` package CANNOT be used: it exports the
  * Forge-5 interface (module-level `isSupportedOnCurrentPlatform` + a default-export
  * function) and throws under Forge 7 and 8, which discriminate class makers on
- * `__isElectronForgeMaker` (@electron-forge/core@8.0.1 dist/api/make.js:31) and then do
- * `new MakerClass(...)` at :94 — applying `new` to a function that returns a Promise,
- * leaving `maker.platforms` undefined and throwing TypeError at :95.
+ * `__isElectronForgeMaker` (@electron-forge/core dist/api/make.js) and then do
+ * `new MakerClass(...)` — applying `new` to a function that returns a Promise, leaving
+ * `maker.platforms` undefined and throwing TypeError on the next read.
  *
  * We also do NOT use app-builder-lib's `buildForge()` helper: it spreads caller options
  * AFTER setting `config.directories.output` (out/forge-maker.js:12-21), so passing our
@@ -34,11 +34,10 @@ export class MakerNsis extends MakerBase<MakerNsisConfig> {
   }
 
   async make(opts: MakerOptions): Promise<string[]> {
-    // MakerBase stores the constructor argument on a PRIVATE `configOrConfigFetcher`
-    // and only populates the public `this.config` inside `prepareConfig()`
-    // (@electron-forge/maker-base/dist/Maker.js:33-40). Forge calls that itself at
-    // core/dist/api/make.js:185, one line before make() at :186 — but calling it here
-    // makes make() self-sufficient rather than order-dependent on an external caller.
+    // MakerBase only guarantees the public `this.config` after `prepareConfig()`; where it
+    // keeps the constructor argument before that is private and changed in Forge 8.1.
+    // Forge calls prepareConfig() itself just before make(), but calling it here makes
+    // make() self-sufficient rather than order-dependent on an external caller.
     // Re-preparing is benign: for an object config it is a plain re-assignment, and
     // our own registration in forge.config.ts passes an object, never a fetcher fn.
     await this.prepareConfig(opts.targetArch);

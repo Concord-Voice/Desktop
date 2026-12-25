@@ -17,7 +17,8 @@ import {
   PhoneDisclosure,
   PhoneRetry,
   PhoneRoutePicker,
-  phoneRouteLabel,
+  phoneConsentText,
+  phoneSender,
 } from '../Auth/PhoneDelivery';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import ErrorBanner from './ErrorBanner';
@@ -39,6 +40,7 @@ type Stage =
 export interface PhoneMfaSetupProps {
   capability: PhoneMfaCapability;
   hasStandardFactor: boolean;
+  emailPhoneHardened?: boolean;
   onChanged: () => void;
   onEnrollmentStatus?: (enabled: boolean | null) => void;
 }
@@ -85,6 +87,7 @@ interface PendingEnrollment {
 const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   capability,
   hasStandardFactor,
+  emailPhoneHardened,
   onEnrollmentStatus,
   onChanged,
 }) => {
@@ -492,25 +495,7 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
     }
   };
 
-  if (!hasStandardFactor) {
-    return (
-      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
-        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
-          Phone verification
-        </h4>
-        <p className="mfa-backup-email-hint">Enable a Standard or higher MFA method first.</p>
-      </section>
-    );
-  }
-
-  if (statusLoading)
-    return (
-      <p className="settings-section-description">
-        <output>Loading phone verification…</output>
-      </p>
-    );
-
-  if (stage === 'status') {
+  function renderPhoneStatus() {
     return (
       <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
         <h4
@@ -549,6 +534,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
           {status?.enabled && status.withdrawalAvailable && (
             <button
               ref={removeButtonRef}
+              disabled={emailPhoneHardened}
+              aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
               type="button"
               className="btn btn-xs btn-danger"
               onClick={() => setStage('remove-confirm')}
@@ -573,6 +560,26 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
       </section>
     );
   }
+
+  if (!hasStandardFactor) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="phone-verification-heading">
+        <h4 id="phone-verification-heading" className="mfa-backup-email-label">
+          Phone verification
+        </h4>
+        <p className="mfa-backup-email-hint">Enable a Standard or higher MFA method first.</p>
+      </section>
+    );
+  }
+
+  if (statusLoading)
+    return (
+      <p className="settings-section-description">
+        <output>Loading phone verification…</output>
+      </p>
+    );
+
+  if (stage === 'status') return renderPhoneStatus();
 
   if (stage === 'remove-confirm') {
     return (
@@ -638,7 +645,11 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
   if (stage === 'enroll') {
     return (
       <div ref={sectionRef} className="mfa-setup-wizard">
-        <h3>Set up phone verification</h3>
+        <h3>Get verification codes on your phone</h3>
+        <p>
+          You will get a one-time verification code from {phoneSender()} at this number when you
+          choose this method to sign in or to recover your account.
+        </p>
         <div className="mfa-setup-step">
           <label htmlFor="phone-mfa-number">Phone number</label>
           <p id="phone-mfa-number-hint">
@@ -665,10 +676,10 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              I agree to use this number for {phoneRouteLabel(route)} verification and accept the{' '}
+              {phoneConsentText(route)} I also accept the{' '}
               <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
                 Mobile Verification Policy
-              </SafeLink>
+              </SafeLink>.
             </label>
           )}
           <PhoneDisclosure capability={capability} />
@@ -753,10 +764,10 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
                 checked={consented}
                 onChange={(event) => setConsented(event.target.checked)}
               />{' '}
-              I agree to use this number for {phoneRouteLabel(route)} verification and accept the{' '}
+              {phoneConsentText(route)} I also accept the{' '}
               <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
                 Mobile Verification Policy
-              </SafeLink>
+              </SafeLink>.
             </label>
           </>
         )}

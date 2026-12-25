@@ -35,8 +35,39 @@ interface CleanupManifest {
 
 const SENTINEL_FILENAME = 'update-sentinel.json';
 const CLEANUP_FILENAME = 'update-cleanup.json';
+const STABILITY_FILENAME = 'update-stability.json';
 /** Sentinel older than 1 hour is considered stale (update likely crashed). */
 const STALE_THRESHOLD_MS = 60 * 60 * 1000;
+/** Post-update runtime stability window before deleting sentinel/backup (#45). */
+export const STABILITY_WINDOW_MS = 60_000;
+/** Early crashes within the stability window before tripping local blocklist (#45). */
+export const CRASH_LOOP_THRESHOLD = 2;
+/** Maximum number of locally blocked versions retained in update-stability.json. */
+export const MAX_BLOCKED_VERSIONS = 10;
+
+export interface PendingFinalization {
+  fromVersion: string;
+  toVersion: string;
+  backupPath: string;
+}
+
+export interface UpdateStabilityState {
+  pendingFinalization: PendingFinalization | null;
+  earlyCrashes: number;
+  bootInProgress: boolean;
+  confirmed: boolean;
+  blockedVersions: string[];
+}
+
+export type StabilityWindowResult =
+  | { status: 'idle' }
+  | { status: 'monitoring'; pendingFinalization: PendingFinalization }
+  | { status: 'crash-loop'; crashLoopResult: SentinelResult };
+
+let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
+let stabilityMonitoringActive = false;
+let cachedBlockedVersions: string[] | null = null;
+let cachedBlockedDir: string | null = null;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -46,6 +77,73 @@ function sentinelPath(): string {
 
 function cleanupPath(): string {
   return path.join(app.getPath('userData'), CLEANUP_FILENAME);
+}
+
+function stabilityPath(): string {
+  return path.join(app.getPath('userData'), STABILITY_FILENAME);
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
+function defaultStabilityState(): UpdateStabilityState {
+  return {
+    pendingFinalization: null,
+    earlyCrashes: 0,
+    bootInProgress: false,
+    confirmed: false,
+    blockedVersions: [],
+  };
+}
+
+function readStabilityState(): UpdateStabilityState {
+  const parsed = safeReadJson<Partial<UpdateStabilityState>>(stabilityPath());
+  if (!parsed) return defaultStabilityState();
+  const pf = parsed.pendingFinalization;
+  const pendingFinalization =
+    pf &&
+    typeof pf.fromVersion === 'string' &&
+    typeof pf.toVersion === 'string' &&
+    typeof pf.backupPath === 'string'
+      ? { fromVersion: pf.fromVersion, toVersion: pf.toVersion, backupPath: pf.backupPath }
+      : null;
+  const blockedVersions = Array.isArray(parsed.blockedVersions)
+    ? parsed.blockedVersions
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .slice(-MAX_BLOCKED_VERSIONS)
+    : [];
+  return {
+    pendingFinalization,
+    earlyCrashes:
+      typeof parsed.earlyCrashes === 'number' &&
+      Number.isInteger(parsed.earlyCrashes) &&
+      parsed.earlyCrashes >= 0
+        ? parsed.earlyCrashes
+        : 0,
+    bootInProgress: parsed.bootInProgress === true,
+    confirmed: parsed.confirmed === true,
+    blockedVersions,
+  };
+}
+
+function writeStabilityState(state: UpdateStabilityState): void {
+  const bounded: UpdateStabilityState = {
+    ...state,
+    blockedVersions: state.blockedVersions.slice(-MAX_BLOCKED_VERSIONS),
+  };
+  writeJsonAtomic(stabilityPath(), bounded);
+  cachedBlockedVersions = bounded.blockedVersions;
+  cachedBlockedDir = app.getPath('userData');
+}
+
+function appendBlockedVersion(existing: string[], version: string): string[] {
+  const deduped = existing.filter((v) => v !== version);
+  deduped.push(version);
+  return deduped.slice(-MAX_BLOCKED_VERSIONS);
 }
 
 function safeUnlink(filePath: string): boolean {
@@ -313,14 +411,18 @@ export async function prepareForUpdate(
  */
 export async function finalizeUpdate(
   logger: UpdateLogger,
-  sentinel: SentinelResult
+  sentinel: SentinelResult,
+  options?: { purgePendingCache?: boolean; removeSentinel?: boolean; removeBackup?: boolean }
 ): Promise<void> {
+  const purgePendingCache = options?.purgePendingCache ?? true;
+  const removeSentinel = options?.removeSentinel ?? true;
+  const removeBackup = options?.removeBackup ?? true;
   logger.info(`Finalizing successful update: v${sentinel.fromVersion} → v${sentinel.toVersion}`);
 
   // Write deferred cleanup manifest as safety net (in case we crash mid-cleanup)
   const logDir = logger.getLogDir();
   const manifest: CleanupManifest = {
-    backupPath: sentinel.backupPath || '',
+    backupPath: removeBackup ? sentinel.backupPath || '' : '',
     logDir,
     timestamp: Date.now(),
   };
@@ -330,26 +432,29 @@ export async function finalizeUpdate(
     // Non-fatal — cleanup will still proceed
   }
 
-  // 1. Delete sentinel file
-  if (safeUnlink(sentinelPath())) {
+  // 1. Delete sentinel file (skipped when deferred past startup update checks)
+  if (removeSentinel && safeUnlink(sentinelPath())) {
     logger.info('Removed update sentinel');
   }
 
-  // 2. Delete backup (Linux AppImage)
-  if (sentinel.backupPath) {
+  // 2. Delete backup (Linux AppImage; skipped if a newer install is preparing)
+  if (removeBackup && sentinel.backupPath) {
     if (safeUnlink(sentinel.backupPath)) {
       logger.info(`Removed backup: ${sentinel.backupPath}`);
     }
   }
 
-  // 3. Purge electron-updater download cache
-  const cacheOutcome = purgePendingUpdateCache(logger);
+  // 3. Purge electron-updater download cache (skipped on deferred confirmation so
+  //    newer updates downloaded during the 60s window are never deleted)
+  const cacheOutcome = purgePendingCache ? purgePendingUpdateCache(logger) : 'skipped';
 
   // 4. Purge empty/trivial log files
   pruneTrivialLogs(logDir, logger);
 
   // 5. Remove stale electron-updater metadata from userData
-  purgeUpdaterMetadata(logger);
+  if (purgePendingCache) {
+    purgeUpdaterMetadata(logger);
+  }
 
   // 6. Remove cleanup manifest (cleanup completed successfully)
   if (cacheOutcome === 'failed') {
@@ -365,20 +470,28 @@ export async function finalizeUpdate(
  */
 export async function finalizeRollback(
   logger: UpdateLogger,
-  sentinel: SentinelResult
+  sentinel: SentinelResult,
+  options?: { purgePendingCache?: boolean; removeSentinel?: boolean }
 ): Promise<void> {
+  const purgePendingCache = options?.purgePendingCache ?? true;
+  const removeSentinel = options?.removeSentinel ?? true;
   logger.warn(
     `Update to v${sentinel.toVersion} failed, cleaning up (preserving logs for forensics)`
   );
 
-  // 1. Delete sentinel file
-  safeUnlink(sentinelPath());
+  // 1. Delete sentinel file (skipped when deferred past startup update checks)
+  if (removeSentinel) {
+    safeUnlink(sentinelPath());
+  }
 
-  // 2. Purge download cache (the downloaded update was bad)
-  const cacheOutcome = purgePendingUpdateCache(logger);
+  // 2. Purge download cache (the downloaded update was bad; skipped during deferred
+  //    stability check so a newer fixed update in pending/ is preserved)
+  const cacheOutcome = purgePendingCache ? purgePendingUpdateCache(logger) : 'skipped';
 
   // 3. Remove stale electron-updater metadata
-  purgeUpdaterMetadata(logger);
+  if (purgePendingCache) {
+    purgeUpdaterMetadata(logger);
+  }
 
   // Do NOT delete logs — they're the forensic trail
   // Do NOT delete backup — may still be needed for manual recovery
@@ -433,4 +546,251 @@ function pruneTrivialLogs(logDir: string, logger: UpdateLogger): void {
   } catch {
     // Best effort — log directory may not exist
   }
+}
+
+// ─── Post-Update Stability Window & Crash-Loop Guard (#45) ───────────────
+
+/** Returns true if `version` previously crash-looped on this installation. */
+export function isVersionLocallyBlocked(version: string): boolean {
+  if (!version) return false;
+  const userDataDir = app.getPath('userData');
+  if (cachedBlockedVersions !== null && cachedBlockedDir === userDataDir) {
+    return cachedBlockedVersions.includes(version);
+  }
+  const state = readStabilityState();
+  cachedBlockedVersions = state.blockedVersions;
+  cachedBlockedDir = userDataDir;
+  return state.blockedVersions.includes(version);
+}
+
+function updateStabilityFromSentinel(
+  state: UpdateStabilityState,
+  sentinel: SentinelResult,
+  currentVersion: string
+): boolean {
+  if (sentinel.type === 'success') {
+    safeUnlink(sentinelPath());
+    const toVersion = sentinel.toVersion ?? currentVersion;
+    const fromVersion = sentinel.fromVersion ?? '';
+    const backupPath = sentinel.backupPath ?? '';
+
+    if (state.pendingFinalization?.toVersion === toVersion && !state.confirmed) {
+      if (state.bootInProgress) state.earlyCrashes += 1;
+    } else {
+      state.pendingFinalization = { fromVersion, toVersion, backupPath };
+      state.earlyCrashes = 0;
+      state.confirmed = false;
+    }
+    state.bootInProgress = true;
+    return true;
+  }
+
+  const resumingPending =
+    (sentinel.type === 'none' || sentinel.type === 'stale') &&
+    state.pendingFinalization?.toVersion === currentVersion &&
+    !state.confirmed;
+  if (!resumingPending) return false;
+
+  if (state.bootInProgress) state.earlyCrashes += 1;
+  state.bootInProgress = true;
+  return true;
+}
+
+/**
+ * Begin or resume the post-update startup stability window.
+ * Consumes `update-sentinel.json` once on `sentinel.type === 'success'` and
+ * defers `finalizeUpdate()` until `confirmUpdateStability()` runs after 60s.
+ */
+export function beginUpdateStabilityWindow(
+  sentinel: SentinelResult,
+  currentVersion: string,
+  logger: UpdateLogger
+): StabilityWindowResult {
+  const state = readStabilityState();
+  if (!updateStabilityFromSentinel(state, sentinel, currentVersion) || !state.pendingFinalization) {
+    stabilityMonitoringActive = false;
+    return { status: 'idle' };
+  }
+
+  const pending = state.pendingFinalization;
+  if (state.earlyCrashes >= CRASH_LOOP_THRESHOLD) {
+    stabilityMonitoringActive = false;
+    logger.error(
+      `Post-update crash loop detected for v${pending.toVersion} (${state.earlyCrashes} early crashes); blocking version locally`
+    );
+    const crashLoopResult: SentinelResult = {
+      type: 'rollback',
+      fromVersion: pending.fromVersion,
+      toVersion: pending.toVersion,
+      backupPath: pending.backupPath,
+    };
+    state.blockedVersions = appendBlockedVersion(state.blockedVersions, pending.toVersion);
+    state.pendingFinalization = null;
+    state.bootInProgress = false;
+    state.confirmed = false;
+    try {
+      writeStabilityState(state);
+    } catch (err) {
+      logger.warn(`Failed to persist crash-loop blocklist: ${(err as Error).message}`);
+    }
+    return { status: 'crash-loop', crashLoopResult };
+  }
+
+  stabilityMonitoringActive = true;
+  try {
+    writeStabilityState(state);
+  } catch (err) {
+    logger.warn(`Failed to persist update stability state: ${(err as Error).message}`);
+  }
+  return { status: 'monitoring', pendingFinalization: pending };
+}
+
+/**
+ * Confirm post-update stability after the runtime window elapses and run
+ * deferred `finalizeUpdate()` cleanup.
+ */
+export async function confirmUpdateStability(logger: UpdateLogger): Promise<void> {
+  if (stabilityTimer) {
+    clearTimeout(stabilityTimer);
+    stabilityTimer = null;
+  }
+  stabilityMonitoringActive = false;
+  const state = readStabilityState();
+  const pending = state.pendingFinalization;
+  if (pending && state.earlyCrashes >= CRASH_LOOP_THRESHOLD) {
+    logger.error(
+      `Post-update crash loop detected at stability check for v${pending.toVersion} (${state.earlyCrashes} early crashes); blocking version locally`
+    );
+    state.blockedVersions = appendBlockedVersion(state.blockedVersions, pending.toVersion);
+    state.pendingFinalization = null;
+    state.bootInProgress = false;
+    state.confirmed = false;
+    try {
+      writeStabilityState(state);
+    } catch (err) {
+      logger.warn(`Failed to persist crash-loop blocklist: ${(err as Error).message}`);
+    }
+    await finalizeRollback(
+      logger,
+      {
+        type: 'rollback',
+        fromVersion: pending.fromVersion,
+        toVersion: pending.toVersion,
+        backupPath: pending.backupPath,
+      },
+      { purgePendingCache: false, removeSentinel: false }
+    );
+    return;
+  }
+  state.confirmed = true;
+  state.pendingFinalization = null;
+  state.bootInProgress = false;
+  try {
+    writeStabilityState(state);
+  } catch (err) {
+    logger.warn(`Failed to persist stability confirmation: ${(err as Error).message}`);
+  }
+  if (pending) {
+    const newerInstallInProgress = fs.existsSync(sentinelPath());
+    await finalizeUpdate(
+      logger,
+      {
+        type: 'success',
+        fromVersion: pending.fromVersion,
+        toVersion: pending.toVersion,
+        backupPath: pending.backupPath,
+      },
+      { purgePendingCache: false, removeSentinel: false, removeBackup: !newerInstallInProgress }
+    );
+  }
+}
+
+/** Schedule `confirmUpdateStability` after `delayMs` (unref'd timer). */
+export function scheduleUpdateStabilityConfirmation(
+  logger: UpdateLogger,
+  delayMs: number = STABILITY_WINDOW_MS
+): void {
+  if (stabilityTimer) {
+    clearTimeout(stabilityTimer);
+    stabilityTimer = null;
+  }
+  stabilityTimer = setTimeout(() => {
+    stabilityTimer = null;
+    confirmUpdateStability(logger).catch((err) => {
+      logger.error(`Deferred update finalization failed: ${(err as Error).message}`);
+    });
+  }, delayMs);
+  stabilityTimer.unref?.();
+}
+
+/**
+ * Synchronously record an early crash during the post-update stability window.
+ * Must remain synchronous (safe for `uncaughtException` and `render-process-gone`).
+ */
+export function recordEarlyCrash(
+  reason: 'uncaught-exception' | 'renderer-gone',
+  logger: UpdateLogger | null
+): void {
+  try {
+    const currentVersion = app.getVersion();
+    const state = readStabilityState();
+    if (
+      !state.pendingFinalization ||
+      state.pendingFinalization.toVersion !== currentVersion ||
+      state.confirmed
+    ) {
+      return;
+    }
+    state.earlyCrashes += 1;
+    // Prevent next boot from double-counting an uncaughtException as an unclean native crash.
+    if (reason === 'uncaught-exception') {
+      state.bootInProgress = false;
+    }
+    writeStabilityState(state);
+    logger?.warn(
+      `Recorded early crash (${reason}) for v${currentVersion} (${state.earlyCrashes}/${CRASH_LOOP_THRESHOLD})`
+    );
+  } catch {
+    // Never throw from crash hooks
+  }
+}
+
+/**
+ * Synchronously mark a graceful quit so exiting before the stability window
+ * expires is not counted as an unclean crash on next launch. Zero awaits.
+ */
+export function markStabilityGracefulQuit(): void {
+  if (stabilityTimer) {
+    clearTimeout(stabilityTimer);
+    stabilityTimer = null;
+  }
+  if (!stabilityMonitoringActive) {
+    return;
+  }
+  stabilityMonitoringActive = false;
+  try {
+    const currentVersion = app.getVersion();
+    const state = readStabilityState();
+    if (
+      !state.pendingFinalization ||
+      state.pendingFinalization.toVersion !== currentVersion ||
+      state.confirmed
+    ) {
+      return;
+    }
+    state.bootInProgress = false;
+    writeStabilityState(state);
+  } catch {
+    // Never throw or block quit hooks
+  }
+}
+
+export function _resetStabilityStateForTesting(): void {
+  if (stabilityTimer) {
+    clearTimeout(stabilityTimer);
+    stabilityTimer = null;
+  }
+  stabilityMonitoringActive = false;
+  cachedBlockedVersions = null;
+  cachedBlockedDir = null;
 }

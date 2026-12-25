@@ -72,7 +72,7 @@ describe('rpIdBelongsTo', () => {
     ['the API host', 'localhost', BASE],
     ['the API host, by full name', 'api.concordvoice.chat', 'https://api.concordvoice.chat'],
     ["the official service's relying party", 'concordvoice.chat', 'https://api.concordvoice.chat'],
-    ['any letter case', 'ConcordVoice.Chat', 'https://API.concordvoice.chat'],
+    ['an API host in any letter case', 'concordvoice.chat', 'https://API.concordvoice.chat'],
     ['an IP host, exactly', '127.0.0.1', 'http://127.0.0.1:8080'],
   ])('accepts %s', (_name, rpId, apiBase) => {
     expect(rpIdBelongsTo(rpId, apiBase)).toBe(true);
@@ -82,6 +82,7 @@ describe('rpIdBelongsTo', () => {
   // official mapping. Mutants: a suffix rule (the delegated-subdomain rows),
   // the mapping keyed on anything but the exact host, and no URL guard.
   it.each([
+    ['another letter case', 'ConcordVoice.Chat', 'https://api.concordvoice.chat'],
     ["another server's domain", 'concordvoice.chat', 'https://evil-selfhost.example'],
     ["a delegated subdomain claiming its parent's", 'example.com', 'https://evil.example.com'],
     [

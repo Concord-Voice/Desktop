@@ -7,6 +7,10 @@ import { mockServer, mockServer2 } from '../../../mocks/fixtures';
 import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import type { Role } from '@/renderer/types/server';
 import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
+import {
   MANAGE_SERVER,
   ADMIN_PERMISSIONS,
   BASE_PERMISSIONS,
@@ -766,5 +770,32 @@ describe('ServerSettingsPage — Airspace tab & content-filter 400 routing (#442
     expect(
       await screen.findByText('Server name is not allowed for Airspace listing.')
     ).toBeInTheDocument();
+  });
+
+  it('removes the Airspace tab and its open section when the server lacks airspaceSupported', async () => {
+    const setFeatures = (features: object) =>
+      act(() =>
+        useClientConfigStore.setState({
+          serverCapabilities: ServerCapabilitiesSchema.parse({
+            auth: { oauthProviders: [] },
+            features,
+          }),
+        })
+      );
+    mockApiFetch.mockImplementation(() => new Promise(() => {}));
+    setFeatures({ airspaceSupported: true });
+    try {
+      render(<ServerSettingsPage serverId="server-1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Airspace' }));
+      expect(screen.getByText('Loading Airspace directory settings…')).toBeInTheDocument();
+
+      setFeatures({});
+
+      expect(screen.queryByRole('button', { name: 'Airspace' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Loading Airspace directory settings…')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'General' })).toBeInTheDocument();
+    } finally {
+      act(() => useClientConfigStore.setState({ serverCapabilities: null }));
+    }
   });
 });

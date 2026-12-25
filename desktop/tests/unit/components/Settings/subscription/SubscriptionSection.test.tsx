@@ -36,6 +36,7 @@ describe('SubscriptionSection compact Account summary', () => {
     expect(sections[0]).not.toHaveAttribute('open');
     await openSubscription();
     expect(await screen.findByText('Sonic')).toBeInTheDocument();
+    expect(screen.getByText('Compare included features')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Code' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Redeem' })).toBeDisabled();
     expect(screen.getByRole('link', { name: 'Compare planned options' })).toHaveAttribute(
@@ -175,7 +176,7 @@ describe('SubscriptionSection compact Account summary', () => {
   });
 });
 
-describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
+describe('SubscriptionSection paid plans', () => {
   const PLANS_PATH = `${API_BASE}/billing/plans`;
   const CHECKOUT_PATH = `${API_BASE}/billing/checkout-session`;
   const catalog = (purchase: boolean) => ({
@@ -238,7 +239,11 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     serve({ tier: 'free', status: 'none', billing: 'available' });
     render(<SubscriptionSection />);
     await openSubscription();
-    expect(await screen.findByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Subscribe to Supersonic' })
+    ).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Group' }));
+    expect(screen.getByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
     expect(screen.queryByText(/Paid subscriptions are planned/)).not.toBeInTheDocument();
   });
 
@@ -249,8 +254,9 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     expect(
       await screen.findByRole('button', { name: 'Start 30-day free trial of Supersonic' })
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
     expect(screen.getByText(/Supersonic comes with a 30-day free trial/)).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Group' }));
+    expect(screen.getByRole('button', { name: 'Subscribe to Wing' })).toBeInTheDocument();
   });
 
   it('shows a catalog failure as an inline alert with Retry, not the footer', async () => {
@@ -310,7 +316,7 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     expect(screen.queryByRole('button', { name: /subscribe/i })).not.toBeInTheDocument();
   });
 
-  it('a Wing +1 sees Leave Wing, not the picker (#2033 PR-5)', async () => {
+  it('a Wing +1 sees Leave Wing, not the picker', async () => {
     serve({
       tier: 'premium',
       status: 'active',
@@ -324,7 +330,7 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     expect(screen.queryByRole('button', { name: /subscribe/i })).not.toBeInTheDocument();
   });
 
-  it('shows an open Wing invite above the plan card (#2033 PR-5)', async () => {
+  it('shows an open Wing invite above the plan card', async () => {
     serve({
       tier: 'free',
       status: 'none',
@@ -338,7 +344,7 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     expect(within(region).getByRole('button', { name: 'Accept' })).toBeInTheDocument();
   });
 
-  it('shows the seat_member notice when Checkout refuses a +1 (#2033 PR-5)', async () => {
+  it('shows the seat_member notice when Checkout refuses a +1', async () => {
     serve({ tier: 'free', status: 'none', billing: 'available' });
     server.use(
       http.post(`${API_BASE}/billing/checkout-session`, () =>
@@ -347,7 +353,9 @@ describe('SubscriptionSection paid plans (#2033 PR-4)', () => {
     );
     render(<SubscriptionSection />);
     await openSubscription();
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Subscribe to Wing' }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: 'Group' }));
+    await user.click(screen.getByRole('button', { name: 'Subscribe to Wing' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Leave Wing to buy your own plan/);
   });
 

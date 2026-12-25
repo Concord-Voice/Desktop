@@ -4,7 +4,7 @@
 |---|---|
 | Repository | Concord-Voice/Desktop |
 | Visibility | Public |
-| Last reviewed | 2026-11-23 at commit `89ce877c` |
+| Last reviewed | 2026-12-23 (#517) |
 | Owner | Concord Voice maintainers |
 | Review when | A change to authentication, a trust boundary, or exposed surface; and at each release |
 
@@ -38,6 +38,8 @@ hosted renderer origin, chosen by `desktop/src/main/spaLoader.ts`, with a signed
 and the bundled renderer as fallbacks. (2) Self-hosted server: the view always runs the
 bundled renderer, in its own session and profile directory
 (`docs/self-hosted-client.md`). (3) Development: a local dev server on `http://localhost:*`.
+(4) Web client build: `npm run build:web` writes a browser build to `desktop/dist/web`. It
+still shows the desktop-app notice, and nothing deploys it (#493).
 
 **Build and release workflows.** `.github/workflows/build-desktop.yml` and
 `.github/workflows/release.yml` build unsigned artifacts. The release workflow attests each
@@ -75,7 +77,7 @@ Ranked by value to an attacker.
 6. **Connection isolation.** One server must not read or act for another: separate
    sessions, custody and capture ownership per connection.
 7. **Trust anchors in the binary.** The Linux update public key
-   (`desktop/src/main/linuxUpdatePublicKey.ts`), the renderer-cache manifest keys
+   (`desktop/src/main/linuxUpdatePublicKey.ts`), the renderer-cache manifest key
    (`desktop/src/main/spaCache/spaManifestPublicKey.ts`), the Windows publisher list
    (`desktop/src/shared/allowedWindowsPublishers.ts`).
 8. **Personal data on the device.** Server list (`connections.json`), approvals, window
@@ -104,13 +106,13 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (82 classified, contract v37) and the one raw listener, `connection:whoAmI` | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the PiP, clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view or PiP | Every argument; sender frame state | |
+| S1 | IPC channels (86 classified, contract v44) and the one raw listener, `connection:whoAmI` | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |
 | S5 | Bundled renderer (`app:` scheme) | `desktop/src/main/appProtocol.ts` | Any script in a view | Request URL | |
 | S6 | Frame-origin allowlist entries for `file:` and `http://localhost:*` | `desktop/src/main/ipc/frameValidation.ts` | Unreachable while the navigation gate holds | Frame URL | Yes: legacy and dev origins stay accepted in packaged builds |
-| S7 | Navigation and `window.open` | `desktop/src/main/connectionSession.ts` | Any script in a view | Target URL | |
+| S7 | Navigation and `window.open`. Exactly one `window.open` shape is allowed: the call pop-out, `about:blank` with a `concord-pip:<id>` name | `desktop/src/main/connectionSession.ts`, `desktop/src/main/callPopoutWindows.ts`, `desktop/src/main/pipOpenPolicy.ts` | Any script in a view | Target URL; window name; the `features` string, which main ignores | |
 | S8 | Message rendering (markdown, mentions, emoji, code highlight) | `desktop/src/renderer/components/Markdown/MarkdownContent.tsx`, `desktop/src/renderer/components/Markdown/sanitizeSchema.ts` | Authenticated users; server | Message text | |
 | S9 | Embeds, GIFs, attachments, remote media | `desktop/src/renderer/utils/messaging/messageSanitizer.ts`, `desktop/src/renderer/utils/crypto/attachmentChunkedCrypto.ts`, `desktop/src/renderer/utils/ui/resolveMediaUrl.ts` | Authenticated users; server | URLs, ciphertext, media bytes | |
 | S10 | Encrypted media frames | `desktop/src/renderer/services/e2ee/mediaEncryption.ts`, which calls the parsers in `desktop/src/renderer/services/e2ee/av1ObuParser.ts` and `desktop/src/renderer/services/e2ee/h264NalUnit.ts` | Call participants; media plane | Encoded frames | |
@@ -120,25 +122,26 @@ Ranked by value to an attacker.
 | S14 | OAuth loopback listener on 127.0.0.1 | `desktop/src/main/ssoLoopback.ts` | Any local process; any page in the user's browser | Query and POST body | |
 | S15 | `concord:` deep links (invite, friend, account erasure) | `desktop/src/main/deepLink.ts` | Unauthenticated: any page or local process | URL | |
 | S16 | Self-hosted server probe and approval | `desktop/src/main/selfHostedProbe.ts`, `desktop/src/main/guardedRequest.ts`, `desktop/src/main/egressPolicy.ts`, `desktop/src/main/selfHostedApprovals.ts` | User-entered origin; that server | Origin, DNS answers, redirects, discovery JSON | |
-| S17 | Update feed and artifacts | `desktop/src/main/updater.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/shared/updateEndpoint.ts` | Feed host: one public release address fixed in the binary at build time, the same for every connection, so a self-hosted server cannot be the feed host for its users; network; local cache writer | Manifest, installer, detached signature | |
+| S17 | Update feed, rollout policy, and artifacts | `desktop/src/main/updater.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/shared/updateEndpoint.ts` | Feed host and `ROLLOUT_POLICY_URL`: fixed public release and policy addresses baked in at build time, never steered by self-hosted servers; network; local cache writer | Manifest, rollout policy, installer, detached signature | |
 | S18 | Permission requests (media, display capture, clipboard, HID) | `desktop/src/main/connectionSession.ts`, `desktop/src/main/capturePolicy.ts` | Any script in a view | Permission name, frame details | |
 | S19 | Native audio capture and its port relay | `desktop/src/main/audiocapHost.ts`, `desktop/src/preload/audiocapRelay.ts` | Foreground view; the child process | Source id; PCM quanta; child messages | |
 | S20 | Billing sheet | `desktop/src/main/billing/billingWindow.ts` | Hosted view; payment provider pages | URL; third-party page content | |
-| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/tokenManager.ts` | Local file writer | JSON, ciphertext | |
+| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/tokenManager.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/main/spaCrashGuard.ts` | Local file writer | JSON, ciphertext | |
 | S22 | Developer mode (opens DevTools) | `desktop/src/main/main.ts` | Foreground view | Boolean | Yes: convenience in release builds |
 | S23 | Dependencies, lockfiles, Actions | `desktop/package.json`, `.github/workflows/`, `.github/dependabot.yml` | Build-time | Package and action code | |
 | S24 | Workflows on `pull_request_target` | `.github/workflows/labeler.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/classify-release-comment.yml` | Build-time: any fork pull request | PR metadata | |
 | S25 | Agent tooling sync, local agent bridge, spikes | `.github/workflows/sync-tooling.yml`, `tools/concord-bridge/README.md`, `desktop/spikes/connection-footprint/README.md` | Build-time; developer machine | Tooling repository content; worker output | Yes: developer convenience and experiments kept beside production code. Control on the sync: the workflow limits the change to `.claude/` and one script, refuses symlinks and opens a draft pull request; `CODEOWNERS` names the security team as owner of both paths; otherwise ordinary pull-request review only |
+| S26 | Web client build: its response headers and static files | `desktop/vite.web.config.ts`, `desktop/scripts/web-headers.ts`, `desktop/scripts/web-build-checks.ts` | Build-time today; any browser once a host serves it | Host configuration; files in `desktop/public`, which all ship | |
 
 ## Trust boundaries
 
 | # | Boundary | Actors | What crosses | Control | Proof path |
 |---|---|---|---|---|---|
 | B1 | Renderer to main | View script, main process | Requests for privileged actions | Every channel has an admission class. The registry admits the sender synchronously: main frame, bound view, role, frame URL allowed for the service kind | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/connectionSender.ts`, `desktop/src/main/ipc/frameValidation.ts` |
-| B2 | Renderer process to OS | Renderer, Chromium sandbox | Node and OS access | `sandbox`, `contextIsolation`, no `nodeIntegration` on every window and view constructor; on connection views they are pinned last so no caller can loosen them | `desktop/src/main/shellWindow.ts`, `desktop/src/main/browserWindowConfig.ts`, `desktop/src/main/splashWindow.ts`, `desktop/src/main/billing/billingWindow.ts` |
+| B2 | Renderer process to OS | Renderer, Chromium sandbox | Node and OS access | `sandbox`, `contextIsolation`, no `nodeIntegration` on every window and view constructor; on connection views they are pinned last so no caller can loosen them | `desktop/src/main/shellWindow.ts`, `desktop/src/main/browserWindowConfig.ts`, `desktop/src/main/splashWindow.ts`, `desktop/src/main/billing/billingWindow.ts`, `desktop/src/main/callPopoutWindows.ts` |
 | B3 | Connection to connection | Hosted view, self-hosted views | Cookies, credentials, capture, tray, OS browser | One session and one custody per service; custody is taken from the main-held binding, never from a renderer argument; foreground-only classes | `desktop/src/main/connectionSession.ts`, `desktop/src/main/connectionRegistry.ts` |
 | B4 | Remote content to DOM | Peers, server, renderer | Text, links, media | Sanitizer schema with no raw HTML; link protocol allowlist checked three times; meta CSP | `desktop/src/renderer/components/Markdown/sanitizeSchema.ts`, `desktop/src/renderer/components/Markdown/SafeLink.tsx`, `desktop/src/main/ipc/openExternal.ts`, `desktop/index.html` |
-| B5 | View to other origins | View script | Top-level navigation, new windows | For navigation the renderer starts: an origin allowlist per service kind. Every `window.open` is denied. Only https goes to the OS browser, and only from the foreground view. This gate is the only layer for navigation (W8) | `desktop/src/main/connectionSession.ts` |
+| B5 | View to other origins | View script | Top-level navigation, new windows | For navigation the renderer starts: an origin allowlist per service kind. Every `window.open` is denied except one shape, the call pop-out. Main allows that one only for the foreground view's main frame, at a URL permitted for its service kind, under window caps and a rate limit, and checks the opening frame and the session before it shows the window. The pop-out never loads a document from the network or from disk and never navigates to another URL; it keeps its initial empty document, which the opener fills (its URL reads `about:blank`; in the adversarial test run on Linux (2026-12-23) it read empty after a page opened the pop-out with a `javascript:` URL, which main sees as `about:blank`, and which runs in the opener's own origin, unbound and with no bridge). It has no IPC authority, and cannot navigate, open a window or move itself. Of the denied opens, only https goes to the OS browser, and only from the foreground view. This gate is the only layer for navigation (W8) | `desktop/src/main/connectionSession.ts`, `desktop/src/main/callPopoutWindows.ts` |
 | B6 | Server to plaintext | Server operator, client | Ciphertext and wrapped keys only | Encryption and key unwrap on the device; server holds no key | `desktop/src/renderer/services/e2ee/e2eeService.ts`, `desktop/src/renderer/utils/crypto/crypto.ts` |
 | B7 | Main to disk | Main, local file system | Refresh token, E2EE session keys | OS keychain encryption; on Linux only keyring-backed ciphertext is written or read; atomic 0o600 writes | `desktop/src/main/secureStorage.ts`, `desktop/src/main/tokenManager.ts` |
 | B8 | Renderer origin to shell | Hosted service, shell | Renderer code | HTTPS, exact origin pin, IPC contract check; the cache needs a valid manifest signature, hashes and freshness | `desktop/src/main/spaLoader.ts`, `desktop/src/main/spaCache/verifyManifest.ts` |
@@ -156,9 +159,9 @@ A change must keep each of these true. Each is written so a reviewer can test it
 
 1. Every `ipcMain` registration goes through `registerIpc` with a row in `CHANNEL_CLASSES`;
    the only exception is `connection:whoAmI`. Admission contains no `await`.
-2. No window or view (connection views, PiP, splash, billing) is created without
+2. No window or view (connection views, call pop-outs, splash, billing) is created without
    `sandbox: true`, `contextIsolation: true` and `nodeIntegration: false`. No build flag
-   turns these off.
+   turns these off, and neither does the `features` string a page passes to `window.open`.
 3. A handler takes custody, service and connection from the admitted sender only. A
    renderer-supplied origin is a cross-check, never a selector.
 4. A self-hosted view never loads the remote renderer or its cache, and never runs on the
@@ -238,7 +241,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract has moved through 37
+4. **W4. IPC surface that each release widens.** The contract has moved through 43
    versions. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.
@@ -247,7 +250,12 @@ Ranked. Scans start here. These describe where the design is thin, not present d
 6. **W6. Update trust has no freshness and no atomic install.** A feed controller can hold
    users on an old signed build. Verification and execution are separate steps on a
    user-writable cache. macOS has no app-level check and relies on the OS. All three are
-   documented residuals.
+   documented residuals. `rollout-policy.json` (#45) is likewise unsigned and relies on
+   HTTPS Web PKI plus GitHub branch ruleset restriction to the Publisher App; compromising
+   it can freeze updates or accelerate a signed canary to 100%, never execute untrusted code
+   or downgrade binaries. Local `userData` state (`rollout-cohort.json`, `update-stability.json`,
+   `spa-crash-guard.json`) is writable by same-user processes and can at most suppress updates
+   or latch bundled SPA on that device.
 7. **W7. Long-lived secrets at rest under one OS control.** Remember Me keeps the refresh
    token and E2EE session keys on disk, protected only by the OS keychain. On Windows and
    Linux any process running as the user can ask it; on macOS the item is bound to the
@@ -299,6 +307,9 @@ Ranked. Each names the weakest-ground item it answers.
   server repositories. This model treats every server as untrusted input.
 - **Prerequisite.** A self-hosted server needs a certificate the OS trusts
   (`docs/self-hosted-client.md`).
+- **Prerequisite.** A host that serves the web client applies `dist/web/_headers` or sends the
+  same headers itself. The page carries no meta CSP, so a host that ignores the file serves none
+  (`docs/architecture.md`). `version.json` is information, not proof of what a host served.
 - **Exclusion.** A user who changes the local clock, or who has physical access to an
   unlocked signed-in session, is outside the update and cache freshness guarantees
   (`docs/policies/update-trust-model.md`).

@@ -14,8 +14,9 @@ vi.mock('@/main/billing/billingWindow', async (importActual) => {
 
 import { ipcMain } from 'electron';
 import { openBillingWindow } from '@/main/billing/billingWindow';
-import { bindSender, setForeground } from '@/main/connectionRegistry';
+import { setForeground } from '@/main/connectionRegistry';
 import { registerBillingIpc } from '@/main/ipc/billing';
+import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
 
 const mockIpcMain = ipcMain as unknown as { handle: ReturnType<typeof vi.fn> };
@@ -37,6 +38,7 @@ describe('billing:open IPC handler', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetModalMutexForTesting();
     mockOpen.mockResolvedValue('success');
     fx = bindTestSender();
     registerBillingIpc(() => MAIN_WINDOW as never);
@@ -94,11 +96,9 @@ describe('billing:open IPC handler', () => {
     expect(mockOpen).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses the saas connection's PiP even while saas is in front", async () => {
-    const pipWc = { id: 11, mainFrame: { frameTreeNodeId: 11 } } as never;
-    bindSender(pipWc, fx.connectionId, 'pip');
-    const pipEvent = {
-      sender: pipWc,
+  it('refuses a call pop-out while saas is in front, then serves the saas primary', async () => {
+    const popoutEvent = {
+      sender: { id: 11, mainFrame: { frameTreeNodeId: 11 } },
       senderFrame: {
         url: 'app://concord/index.html',
         parent: null,
@@ -107,10 +107,15 @@ describe('billing:open IPC handler', () => {
       },
     } as never;
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    await expect(handler(pipEvent, { kind: 'checkout', url: CHECKOUT })).rejects.toThrow(
+    await expect(handler(popoutEvent, { kind: 'checkout', url: CHECKOUT })).rejects.toThrow(
       'billing:open rejected: untrusted sender'
     );
     expect(mockOpen).not.toHaveBeenCalled();
+
+    await expect(
+      handler(fx.event('app://concord/index.html'), { kind: 'checkout', url: CHECKOUT })
+    ).resolves.toEqual({ result: 'success' });
+    expect(mockOpen).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a missing sender frame and opens nothing', async () => {
@@ -133,6 +138,29 @@ describe('billing:open IPC handler', () => {
     expect(warn).toHaveBeenCalled();
     expect(warn.mock.calls.flat().join(' ')).not.toContain('FAKE');
     warn.mockRestore();
+  });
+
+  it('answers busy while the security-key window is open, and holds the slot while it is', async () => {
+    const release = tryAcquireModal('security-key');
+    await expect(handler(trusted(), { kind: 'checkout', url: CHECKOUT })).resolves.toEqual({
+      result: 'busy',
+    });
+    expect(mockOpen).not.toHaveBeenCalled();
+    release?.();
+
+    let end: (result: string) => void = () => undefined;
+    mockOpen.mockReturnValueOnce(new Promise((resolve) => (end = resolve)));
+    const first = handler(trusted(), { kind: 'checkout', url: CHECKOUT });
+    expect(tryAcquireModal('security-key')).toBeNull();
+    // A second launch still reaches the sheet, which focuses it.
+    mockOpen.mockResolvedValueOnce('busy');
+    await expect(handler(trusted(), { kind: 'checkout', url: CHECKOUT })).resolves.toEqual({
+      result: 'busy',
+    });
+    expect(modalInFlight()).toBe('billing');
+    end('success');
+    await first;
+    expect(modalInFlight()).toBeNull();
   });
 
   it('opens a valid Checkout URL over the main window and returns its result', async () => {

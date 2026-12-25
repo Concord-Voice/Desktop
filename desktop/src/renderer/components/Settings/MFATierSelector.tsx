@@ -3,7 +3,6 @@ import ToggleSwitch from './ToggleSwitch';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import RecoveryApprovalModal from '../Auth/RecoveryApprovalModal';
-import RecoveryCircle from './RecoveryCircle';
 import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
 import { useUserStore } from '../../stores/auth/userStore';
@@ -105,7 +104,7 @@ const tiers: MFATier[] = [
     // provider is integrated (mfa validateEmailSmsMethods).
     comingSoon: ['SMS code'],
     description:
-      'Better than nothing, but phone numbers get SIM-swapped and emails get phished. Requires a real MFA method first.',
+      'Use email or phone codes as additional sign-in options. Set up an authenticator app or security key first.',
     locked: true,
     lockReason: 'Enable a Standard or higher MFA method first',
     recoveryOnlyEligible: true,
@@ -186,8 +185,8 @@ function getActionDesc(modal: ActionModalState | null): string {
         : 'This method will be usable for login and sensitive actions again.';
     case 'toggle-hardened':
       return modal.toggleValue
-        ? 'Recovery will require BOTH email and SMS codes simultaneously.'
-        : 'Recovery will accept either an email code or an SMS code individually.';
+        ? 'When you choose Email + phone at sign-in, enter the email code first, then the phone code. Other sign-in methods stay available. Recovery also requires both codes.'
+        : 'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.';
     case 'disable-emailsms':
       switch (modal.disableTarget) {
         case 'both':
@@ -609,6 +608,8 @@ interface MFATierSelectorProps extends ActionHandlers {
   phoneMfaSetup?: React.ReactNode;
   /** An SMS method can be a legacy marker even on a phone-capable server. */
   phoneEnrolled?: boolean | null;
+  emailPhoneHardened?: boolean;
+  recoveryHardened?: boolean;
 }
 
 const MFATierSelector: React.FC<MFATierSelectorProps> = ({
@@ -622,6 +623,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   onSetupEmailSms,
   phoneMfaSetup,
   phoneEnrolled,
+  emailPhoneHardened,
+  recoveryHardened,
   onToggleRecoveryOnly,
   onToggleRecoveryHardened,
   onResetTOTP,
@@ -636,6 +639,27 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   const hasSms = activeMethods.includes('sms');
   const hasEmailOrSms = hasEmail || hasSms;
   const hasRealMFA = hasTotp || hasWebauthn;
+  const independent = emailPhoneHardened !== undefined;
+  const pairReady =
+    independent &&
+    hasRealMFA &&
+    hasEmail &&
+    phoneEnrolled === true &&
+    !!phoneMfaSetup &&
+    !recoveryOnlyMethods.includes('email') &&
+    !recoveryOnlyMethods.includes('sms');
+  function hardenedHint() {
+    if (emailPhoneHardened)
+      return 'Enter your email code, then your phone code. Other sign-in options stay available. Turn off Hardened Mode before removing either method or using it for recovery only.';
+    if (pairReady)
+      return 'Combine email and phone into one sign-in option. Enter the email code first, then the phone code. Other methods stay available. Recovery requires both codes.';
+    if (!independent) return 'This server does not support paired sign-in.';
+    if (!phoneMfaSetup) return 'Enable both email and phone verification to use Hardened Mode.';
+    if (!hasRealMFA) return 'Enable a Standard or higher MFA method first.';
+    if (!hasEmail) return 'Set up email verification first.';
+    if (phoneEnrolled !== true) return 'Set up phone verification first.';
+    return 'Turn off recovery only for email and phone to use them together at sign-in.';
+  }
   // Count distinct "real" MFA types (not email/sms)
   const realMFATypeCount = (hasTotp ? 1 : 0) + (hasWebauthn ? 1 : 0);
   // Sole-MFA protection: if only one real MFA type and Email/SMS is also on,
@@ -658,12 +682,15 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     );
     const cardClass = `mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`;
     // A phone alone can make the combined tier active. Email remains independently available.
-    const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
+    const isPhoneTier = tier.level === 'last-resort' && (independent || Boolean(phoneMfaSetup));
     const canAddEmail = isPhoneTier && !hasEmail;
     // Keep legacy removal available only after a successful status read
     // has ruled out a modern phone, or on servers without phone controls.
     const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
-    const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
+    const disableTarget =
+      independent && hasEmail
+        ? ('email' as const)
+        : disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
     const canDisableEmailSms = hasEmail || legacySms;
     const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
     const recoveryMethods = tier.recoveryOnlyEligible
@@ -698,8 +725,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 
   // Recovery circle state
   const [circleConfig, setCircleConfig] = useState<RecoveryCircleConfig | null>(null);
-  const [showCircleSetup, setShowCircleSetup] = useState(false);
-  const closeCircleSetup = useCallback(() => setShowCircleSetup(false), []);
   const refreshCircleConfig = useCallback(() => {
     void readOkJson<RecoveryCircleConfig>('/api/v1/mfa/recovery-circle').then((data) => {
       if (data) setCircleConfig(data);
@@ -863,6 +888,37 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     setActionModal({ type: 'set-backup-email', pendingBackupEmail: trimmed });
   };
 
+  function renderEmailSettings(isLocked: boolean | undefined) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="mfa-email-heading">
+        <h4 id="mfa-email-heading" className="mfa-backup-email-label">
+          Email verification
+        </h4>
+        <p className="mfa-backup-email-hint">
+          {hasEmail
+            ? 'Email verification is enabled.'
+            : 'Add email verification for sign-in and recovery.'}
+        </p>
+        {!hasEmail && !isLocked && onSetupEmailSms && (
+          <button type="button" className="btn btn-xs btn-secondary" onClick={onSetupEmailSms}>
+            Set up email verification
+          </button>
+        )}
+        {hasEmail && onDisableEmailSms && (
+          <button
+            type="button"
+            className="btn btn-xs btn-danger"
+            disabled={emailPhoneHardened}
+            aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
+            onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget: 'email' })}
+          >
+            Disable email verification
+          </button>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="mfa-tier-selector">
       {tiers.map((tier) => {
@@ -1007,9 +1063,12 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               </div>
             )}
 
-            {/* The legacy route still owns legacy SMS. Modern phone removal is
-                dedicated; only an active phone makes this a combined action. */}
+            {tier.level === 'last-resort' && independent && renderEmailSettings(isLocked)}
+
+            {/* On newer servers only a confirmed legacy SMS-only entry needs this action.
+                Email and enrolled phones have their own removal controls. */}
             {tier.level === 'last-resort' &&
+              (!independent || (disableTarget === 'sms' && !emailPhoneHardened)) &&
               isActive &&
               onDisableEmailSms &&
               canDisableEmailSms && (
@@ -1024,21 +1083,35 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 </div>
               )}
 
-            {tier.level === 'last-resort' && phoneMfaSetup}
+            {tier.level === 'last-resort' &&
+              (phoneMfaSetup ?? (
+                <section className="mfa-backup-email-section" aria-labelledby="mfa-phone-heading">
+                  <h4 id="mfa-phone-heading" className="mfa-backup-email-label">
+                    Phone verification
+                  </h4>
+                  <p className="mfa-backup-email-hint">
+                    Phone verification is unavailable on this server. Ask an administrator to enable
+                    it.
+                  </p>
+                </section>
+              ))}
 
             {onToggleRecoveryOnly &&
+              !emailPhoneHardened &&
               recoveryMethods.map((method) => {
                 const label = recoveryLabel(isPhoneTier, method);
+                const hintId = `mfa-recovery-hint-${method}`;
                 return (
                   <div className="mfa-toggle-row" key={method}>
                     <div className="mfa-toggle-text">
                       <span className="mfa-recovery-only-label">{label}</span>
-                      <span className="mfa-recovery-only-hint">
+                      <span id={hintId} className="mfa-recovery-only-hint">
                         Use this method for account recovery and exclude it from sign-in.
                       </span>
                     </div>
                     <ToggleSwitch
                       label={label}
+                      aria-describedby={hintId}
                       checked={recoveryOnlyMethods.includes(method)}
                       onChange={(checked) =>
                         setActionModal({
@@ -1052,30 +1125,26 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 );
               })}
 
-            {/* Keep the existing hardened-mode configuration control dormant. */}
-            {tier.level === 'last-resort' && isActive && onToggleRecoveryHardened && (
+            {tier.level === 'last-resort' && onToggleRecoveryHardened && (
               <div className="mfa-toggle-row mfa-hardened-toggle">
                 <div className="mfa-toggle-text">
-                  <span className="mfa-recovery-only-label">
-                    Hardened mode{' '}
-                    <span id="mfa-hardened-coming-soon" className="mfa-coming-soon">
-                      Coming soon
-                    </span>
-                  </span>
-                  <span className="mfa-recovery-only-hint">
-                    {isPhoneTier
-                      ? 'Require email and phone verification for recovery. Changing this setting is unavailable.'
-                      : 'Require BOTH an email code AND an SMS code for recovery. Available once SMS verification launches.'}
+                  <span className="mfa-recovery-only-label">Hardened Mode</span>
+                  <span id="mfa-hardened-hint" className="mfa-recovery-only-hint">
+                    {hardenedHint()}
+                    {recoveryHardened &&
+                      !emailPhoneHardened &&
+                      phoneEnrolled === true &&
+                      ' Your existing recovery policy still requires both codes.'}
                   </span>
                 </div>
                 <ToggleSwitch
-                  checked={false}
-                  onChange={() => {
-                    // Changing hardened mode is unavailable.
-                  }}
-                  label="Hardened mode"
-                  aria-disabled
-                  aria-describedby="mfa-hardened-coming-soon"
+                  checked={emailPhoneHardened === true}
+                  disabled={!emailPhoneHardened && !pairReady}
+                  onChange={(checked) =>
+                    setActionModal({ type: 'toggle-hardened', toggleValue: checked })
+                  }
+                  label="Hardened Mode"
+                  aria-describedby="mfa-hardened-hint"
                 />
               </div>
             )}
@@ -1198,7 +1267,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     )}
                   </>
                 )}
-                {tier.level === 'last-resort' && onSetupEmailSms && (
+                {tier.level === 'last-resort' && !independent && onSetupEmailSms && (
                   <button
                     type="button"
                     className="btn btn-uniform btn-primary"
@@ -1336,7 +1405,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         </div>
       )}
 
-      {/* Recovery Circle Section */}
+      {/* Recovery Circle Section. Setup is paused with recovery: the server refuses
+          the save, so ./RecoveryCircle is not offered until it reopens. */}
       {hasRealMFA && (
         <div
           className="mfa-tier-section"
@@ -1349,8 +1419,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <h4 style={{ color: 'var(--text-primary)', margin: '0 0 8px' }}>Recovery Circle</h4>
           <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
             {circleConfig?.has_circle
-              ? 'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
-              : 'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'}
+              ? "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
+              : "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."}
           </p>
           {circleConfig?.has_circle && (
             <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
@@ -1370,29 +1440,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               ))}
             </div>
           )}
-          <button className="btn btn-secondary" onClick={() => setShowCircleSetup(true)}>
-            {circleConfig?.has_circle ? 'Reconfigure' : 'Set Up Recovery Circle'}
-          </button>
         </div>
       )}
-
-      {/* No-rot (handoff §3, X6): this overlay had the same missing-dialog
-          defect (no role, no trap, no Escape) as the action modal below. */}
-      <Modal
-        isOpen={showCircleSetup}
-        onClose={closeCircleSetup}
-        title="Recovery Circle"
-        width="medium"
-        dismissable
-      >
-        <RecoveryCircle
-          onComplete={() => {
-            setShowCircleSetup(false);
-            refreshCircleConfig();
-          }}
-          onCancel={closeCircleSetup}
-        />
-      </Modal>
 
       {/* Recovery Approval Modal */}
       {activeRecoveryRequest && (

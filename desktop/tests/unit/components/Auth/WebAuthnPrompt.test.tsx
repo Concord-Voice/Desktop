@@ -348,6 +348,21 @@ describe('WebAuthnPrompt', () => {
     expect(screen.queryByText('Try another method')).not.toBeInTheDocument();
   });
 
+  it('runs the ceremony again on "Try again"', async () => {
+    const credential = { id: 'cred', type: 'public-key' };
+    mockGet.mockRejectedValueOnce(new DOMException('refused', 'NotAllowedError'));
+    mockGet.mockResolvedValueOnce(credential);
+    const requestOptions = { challenge: new ArrayBuffer(32), rpId: 'localhost' };
+
+    render(
+      <WebAuthnPrompt requestOptions={requestOptions} onSuccess={onSuccess} onError={onError} />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(credential));
+    expect(mockGet).toHaveBeenCalledTimes(2);
+  });
+
   // ── WebAuthn Not Supported ─────────────────────────────────────────────
 
   it('shows unsupported error when navigator.credentials is absent', async () => {
@@ -369,8 +384,9 @@ describe('WebAuthnPrompt', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('WebAuthn is not supported in this browser.')).toBeInTheDocument();
+      expect(screen.getByText('WebAuthn is not supported here.')).toBeInTheDocument();
       expect(onError).toHaveBeenCalledWith('WebAuthn not supported');
+      expect(screen.queryByText('Try again')).not.toBeInTheDocument();
     });
   });
 

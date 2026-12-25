@@ -7,10 +7,28 @@ import {
 import { app, net, type WebContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
+import { isPilotDesktopVersion } from '../shared/stableDesktopVersion';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
+import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
+import { getApiBaseUrl } from './apiBaseUrl';
+import { getAttestationSession } from './attestationService';
+import { getMachineId } from './machineId';
+import { custodyFor } from './tokenManager';
+import {
+  fetchPilotSig,
+  installPilotTicketInterceptor,
+  mintPilotUpdateTicket,
+  type PilotNetSession,
+} from './pilotUpdateTicket';
 import { createUpdateLogger, type UpdateLogger } from './updateLogger';
-import { prepareForUpdate, discardPreparedUpdate } from './updateSafety';
+import { prepareForUpdate, discardPreparedUpdate, isVersionLocallyBlocked } from './updateSafety';
+import {
+  evaluateRolloutAdmission,
+  fetchRolloutPolicy,
+  getOrCreateRolloutSalt,
+  type RolloutDecision,
+} from './stagedRollout';
 import { updateSplashStatus, showSplashProgress, updateSplashError } from './splashWindow';
 import { extractChain, verifyChain } from './verifyWindowsSignature';
 import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignature';
@@ -83,13 +101,20 @@ let getWindow: (() => RendererPushTarget | null) | null = null;
 let releaseQuitVetoForUpdate: (() => void) | null = null;
 let handlersRegistered = false;
 let logger: UpdateLogger | null = null;
+export type UpdateChannel = 'stable' | 'pilot';
+
 let pendingUpdateVersion: string | null = null;
 // Captured artifact selection for the Windows and Linux install gates.
 // Every downloaded event advances its identity, including same-path reuse.
 let pendingDownloadedFile: string | null = null;
 let pendingGeneration = 0;
+let activeUpdateChannel: UpdateChannel = 'stable';
+let pendingUpdateChannel: UpdateChannel = 'stable';
+let downloadStartChannel: UpdateChannel | null = null;
 let installInFlight = false;
 let downloadsInFlight = 0;
+let lastRolloutDecision: { version: string; decision: RolloutDecision } | null = null;
+const haltedVersions = new Set<string>();
 // Status-aware tray (tray-status spec §4): the update phase is main-owned and reaches
 // the tray through this callback, injected by main.ts at init. `announcedUpdateVersion`
 // remembers an `update-available` that has not been downloaded yet, so an unrelated
@@ -98,6 +123,22 @@ let downloadsInFlight = 0;
 export type TrayUpdateState = 'none' | 'available' | 'downloading' | 'ready';
 let onTrayUpdateState: ((state: TrayUpdateState, percent?: number) => void) | null = null;
 let announcedUpdateVersion: string | null = null;
+
+/** Clear pending update state when a version is halted or locally blocked. */
+function clearRevokedPendingUpdate(version: string): void {
+  if (announcedUpdateVersion === version) {
+    announcedUpdateVersion = null;
+  }
+  if (pendingUpdateVersion === version && !installInFlight && downloadsInFlight === 0) {
+    pendingUpdateVersion = null;
+    pendingDownloadedFile = null;
+    pendingGeneration += 1;
+    discardPreparedUpdate(requireLogger(), true);
+    notifyTray(settledTrayState());
+  } else if (!pendingUpdateVersion && downloadsInFlight === 0) {
+    notifyTray(settledTrayState());
+  }
+}
 
 function notifyTray(state: TrayUpdateState, percent?: number): void {
   if (onTrayUpdateState === null) return;
@@ -161,7 +202,46 @@ function logPublisherVerificationPosture(): void {
   }
 }
 
-function configureUpdateFeed(): void {
+function mintSaaSPilotTicket(): Promise<string> {
+  return mintPilotUpdateTicket(
+    net.fetch,
+    () => custodyFor(SAAS_SERVICE_ID, getApiBaseUrl()).getCachedAccessToken(),
+    () => {
+      const att = getAttestationSession();
+      if (!att) return {};
+      const headers: Record<string, string> = {
+        'X-Attestation-Token': att.token,
+        'X-Session-ID': att.sessionId,
+      };
+      const machineId = getMachineId();
+      if (machineId) {
+        headers['X-Machine-Id'] = machineId;
+      }
+      return headers;
+    }
+  );
+}
+
+function applyFeedConfig(channel: UpdateChannel): void {
+  if (channel === 'pilot') {
+    autoUpdater.channel = 'pilot';
+    // Setting channel in electron-updater flips allowDowngrade = true; re-assert immediately.
+    autoUpdater.allowDowngrade = false;
+    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.setFeedURL({
+      provider: 'generic',
+      url: PILOT_UPDATE_ENDPOINT_URL,
+      channel: 'pilot',
+      publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+    });
+    logPublisherVerificationPosture();
+    requireLogger().info(`Feed URL set to ${PILOT_UPDATE_ENDPOINT_URL} (channel=pilot)`);
+    return;
+  }
+
+  autoUpdater.channel = 'latest';
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.disableDifferentialDownload = false;
   autoUpdater.setFeedURL({
     provider: 'generic',
     url: UPDATE_ENDPOINT_URL,
@@ -169,6 +249,21 @@ function configureUpdateFeed(): void {
   });
   logPublisherVerificationPosture();
   requireLogger().info(`Feed URL set to ${UPDATE_ENDPOINT_URL}`);
+}
+
+function configureUpdateFeed(): void {
+  applyFeedConfig(activeUpdateChannel);
+}
+
+export function configureUpdateChannel(channel: UpdateChannel): void {
+  activeUpdateChannel = channel;
+  if (handlersRegistered) {
+    applyFeedConfig(channel);
+  }
+}
+
+export function getUpdateChannel(): UpdateChannel {
+  return activeUpdateChannel;
 }
 
 /** Send an IPC event to the renderer (if the window exists). */
@@ -184,6 +279,10 @@ function ensureUpdaterReady(): void {
   if (handlersRegistered) return;
   handlersRegistered = true;
 
+  if (isPilotDesktopVersion(app.getVersion())) {
+    activeUpdateChannel = 'pilot';
+  }
+
   // Initialize structured file logger (#383)
   logger = createUpdateLogger();
   autoUpdater.logger = logger;
@@ -192,9 +291,63 @@ function ensureUpdaterReady(): void {
   // autoInstallOnAppQuit is false so updates always go through safeQuitAndInstall (#384).
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  // No-downgrade invariant (#45): never allow downgrades across feeds or channels.
+  autoUpdater.allowDowngrade = false;
 
   // Read persisted preference (defaults to true for 0.x pre-release cycle)
   autoUpdater.allowPrerelease = readUpdatePrefs().allowPrerelease;
+
+  installPilotTicketInterceptor(
+    (autoUpdater as typeof autoUpdater & { netSession?: PilotNetSession }).netSession,
+    () => activeUpdateChannel,
+    mintSaaSPilotTicket
+  );
+
+  // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
+  // isUpdateAvailable() before update-available is emitted.
+  autoUpdater.isUserWithinRollout = async (info: UpdateInfo): Promise<boolean> => {
+    if (activeUpdateChannel === 'pilot') {
+      const blocked = isVersionLocallyBlocked(info.version);
+      lastRolloutDecision = {
+        version: info.version,
+        decision: { admit: !blocked, reason: blocked ? 'local-blocklist' : 'unrestricted' },
+      };
+      if (blocked) {
+        clearRevokedPendingUpdate(info.version);
+      }
+      return !blocked;
+    }
+    const policyFetch = await fetchRolloutPolicy(net.fetch);
+    const salt = getOrCreateRolloutSalt(app.getPath('userData'), logger);
+    const manifestStagingPercentage = (info as UpdateInfo & { stagingPercentage?: unknown })
+      .stagingPercentage;
+    const decision = evaluateRolloutAdmission({
+      version: info.version,
+      manifestStagingPercentage,
+      policyFetch,
+      salt,
+      isLocallyBlocked: isVersionLocallyBlocked,
+    });
+    lastRolloutDecision = { version: info.version, decision };
+    if (decision.admit) {
+      haltedVersions.delete(info.version);
+    } else if (decision.reason === 'halted') {
+      haltedVersions.add(info.version);
+    }
+    const safeVersion = typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
+    const pctSuffix =
+      decision.effectivePercentage !== undefined ? `, pct=${decision.effectivePercentage}` : '';
+    requireLogger().info(
+      `Rollout admission for v${safeVersion}: ${decision.admit ? 'admitted' : 'denied'} (${decision.reason}${pctSuffix})`
+    );
+    if (
+      !decision.admit &&
+      (decision.reason === 'halted' || decision.reason === 'local-blocklist')
+    ) {
+      clearRevokedPendingUpdate(info.version);
+    }
+    return decision.admit;
+  };
 
   // Windows-only runtime cert-chain verification. Defeats MITM scenarios
   // where an attacker obtains a CN-matching cert from a different CA —
@@ -232,6 +385,36 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
+    // Defense-in-depth: suppress announcement if denied by local blocklist,
+    // cached rollout decision, invalid manifest value, or manifest=0 without policy admission.
+    const manifestPct = (info as UpdateInfo & { stagingPercentage?: unknown }).stagingPercentage;
+    const cachedMatches = lastRolloutDecision?.version === info.version;
+    const cachedAdmitted = cachedMatches && lastRolloutDecision?.decision.admit === true;
+    const cachedDenied = cachedMatches && lastRolloutDecision?.decision.admit === false;
+    const invalidManifestPct =
+      manifestPct !== undefined &&
+      (typeof manifestPct !== 'number' ||
+        !Number.isInteger(manifestPct) ||
+        manifestPct < 0 ||
+        manifestPct > 100);
+    const manifestHalted = manifestPct === 0;
+    if (
+      isVersionLocallyBlocked(info.version) ||
+      cachedDenied ||
+      invalidManifestPct ||
+      (manifestHalted && !cachedAdmitted)
+    ) {
+      const safeVersion =
+        typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
+      requireLogger().info(`Update announcement suppressed for v${safeVersion} by rollout guard`);
+      if (announcedUpdateVersion === info.version) {
+        announcedUpdateVersion = null;
+      }
+      updateSplashStatus('All systems go');
+      sendToRenderer('update:not-available', { version: app.getVersion() });
+      notifyTray(settledTrayState());
+      return;
+    }
     requireLogger().info(
       `Update available: v${app.getVersion()} → v${info.version} (released ${info.releaseDate ?? 'unknown'})`
     );
@@ -270,9 +453,25 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-downloaded', (event: UpdateDownloadedEvent) => {
+    if (isVersionLocallyBlocked(event.version) || haltedVersions.has(event.version)) {
+      const safeVersion =
+        typeof event.version === 'string' ? event.version.replace(/[\r\n]/g, '') : '';
+      requireLogger().warn(
+        `Discarding downloaded update v${safeVersion}: revoked by rollout guard`
+      );
+      if (announcedUpdateVersion === event.version) {
+        announcedUpdateVersion = null;
+      }
+      discardPreparedUpdate(requireLogger(), true);
+      notifyTray(settledTrayState());
+      sendToRenderer('update:not-available', { version: app.getVersion() });
+      return;
+    }
     pendingGeneration += 1;
     pendingUpdateVersion = event.version;
     pendingDownloadedFile = event.downloadedFile;
+    pendingUpdateChannel = downloadStartChannel ?? activeUpdateChannel;
+    downloadStartChannel = null;
     requireLogger().info(`Downloaded v${event.version} — ready to install`);
     showSplashProgress(100);
     updateSplashStatus('Ready for liftoff');
@@ -384,12 +583,28 @@ export async function forceCheckForUpdates(
 
 export async function downloadUpdate(): Promise<string[]> {
   if (installInFlight) throw new Error('Update installation in progress. Please try again later.');
+  const targetRevoked =
+    announcedUpdateVersion !== null
+      ? isVersionLocallyBlocked(announcedUpdateVersion) ||
+        haltedVersions.has(announcedUpdateVersion) ||
+        (lastRolloutDecision?.version === announcedUpdateVersion &&
+          !lastRolloutDecision.decision.admit)
+      : lastRolloutDecision !== null && !lastRolloutDecision.decision.admit;
+  if (targetRevoked) {
+    announcedUpdateVersion = null;
+    notifyTray(settledTrayState());
+    throw new Error('Update is no longer eligible for download.');
+  }
   // Upstream changes its installer selection before emitting update-downloaded.
   downloadsInFlight += 1;
+  downloadStartChannel = activeUpdateChannel;
   try {
     return await autoUpdater.downloadUpdate();
   } finally {
     downloadsInFlight -= 1;
+    if (downloadsInFlight === 0) {
+      downloadStartChannel = null;
+    }
   }
 }
 
@@ -404,6 +619,12 @@ export async function downloadUpdate(): Promise<string[]> {
 async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<LinuxVerifyResult> {
   if (!file) {
     return { verified: false, reason: 'no downloaded artifact path captured', kind: 'unavailable' };
+  }
+  if (pendingUpdateChannel === 'pilot') {
+    const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
+    return verifyLinuxArtifact(file, sigUrl, (url) =>
+      fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) => net.request(opts))
+    );
   }
   const sigUrl = `${UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
   return verifyLinuxArtifact(file, sigUrl, net.fetch);
@@ -488,6 +709,25 @@ async function passesPlatformInstallGate(
   return true;
 }
 
+function refuseRevokedInstall(targetVersion: string, locallyBlocked: boolean): void {
+  logger?.warn(
+    `Refusing install of ${locallyBlocked ? 'locally blocked' : 'remotely halted'} version v${targetVersion}`
+  );
+  pendingUpdateVersion = null;
+  pendingDownloadedFile = null;
+  pendingGeneration += 1;
+  if (announcedUpdateVersion === targetVersion) {
+    announcedUpdateVersion = null;
+  }
+  discardPreparedUpdate(requireLogger(), true);
+  notifyTray(settledTrayState());
+  sendToRenderer('update:error', {
+    message: locallyBlocked
+      ? 'This update version previously crashed on startup and has been blocked. A newer fixed release is required.'
+      : 'This update release has been paused. A newer release is required.',
+  });
+}
+
 /**
  * Safe quit-and-install: creates a backup + sentinel before handing off
  * to electron-updater's quitAndInstall(). If backup creation fails the
@@ -509,6 +749,11 @@ export async function safeQuitAndInstall(): Promise<void> {
     sendToRenderer('update:error', { message: 'No update downloaded.' });
     return;
   }
+  const locallyBlocked = isVersionLocallyBlocked(targetVersion);
+  if (locallyBlocked || haltedVersions.has(targetVersion)) {
+    refuseRevokedInstall(targetVersion, locallyBlocked);
+    return;
+  }
   // Own the install before the first await; public downloads cannot overlap it.
   installInFlight = true;
   const selectionIsCurrent = (): boolean =>
@@ -516,13 +761,20 @@ export async function safeQuitAndInstall(): Promise<void> {
     pendingUpdateVersion === targetVersion &&
     pendingDownloadedFile === downloadedFile;
   const abandonStaleSelection = (): boolean => {
-    if (selectionIsCurrent()) return false;
-    discardPreparedUpdate(requireLogger(), false);
-    logger?.warn('Update selection changed; install aborted');
-    sendToRenderer('update:error', {
-      message: 'The downloaded update changed. Please try installing again.',
-    });
-    return true;
+    if (!selectionIsCurrent()) {
+      discardPreparedUpdate(requireLogger(), false);
+      logger?.warn('Update selection changed; install aborted');
+      sendToRenderer('update:error', {
+        message: 'The downloaded update changed. Please try installing again.',
+      });
+      return true;
+    }
+    const blockedNow = isVersionLocallyBlocked(targetVersion);
+    if (blockedNow || haltedVersions.has(targetVersion)) {
+      refuseRevokedInstall(targetVersion, blockedNow);
+      return true;
+    }
+    return false;
   };
   try {
     logger?.info(`Preparing safe update: v${currentVersion} → v${targetVersion}`);

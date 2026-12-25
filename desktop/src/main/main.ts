@@ -17,6 +17,7 @@ import { registerIpc, setRemoteSpaOriginSource } from './ipc/registry';
 import { crossCheckApiBase, type ConnectionSender } from './ipc/connectionSender';
 import { registerAudiocapIpc, revokeAudiocapShare } from './ipc/audiocap';
 import { registerBillingIpc } from './ipc/billing';
+import { registerWebAuthnIpc } from './ipc/webauthn';
 import { registerCaptureIpc } from './ipc/capture';
 import { registerWindowControlsIpc, getCachedClientBehavior } from './ipc/windowControls';
 import {
@@ -63,8 +64,6 @@ import {
   protocol,
   screen,
   type BaseWindow,
-  type BrowserWindow,
-  type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
 import path from 'node:path';
@@ -120,11 +119,15 @@ import {
 import { getBuildTag } from './buildInfo';
 import {
   checkUpdateSentinel,
-  finalizeUpdate,
   finalizeRollback,
   runDeferredCleanup,
+  beginUpdateStabilityWindow,
+  scheduleUpdateStabilityConfirmation,
+  recordEarlyCrash,
+  markStabilityGracefulQuit,
   type SentinelResult,
 } from './updateSafety';
+import { clearRemoteSpaLatch, recordRemoteSpaCrash, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
 import {
   resolveSpaSource,
   isUnexpectedBundled,
@@ -139,18 +142,16 @@ import { CONFIG_TIMEOUT_MS, SPA_RETRY_DELAYS_MS } from './spaTiming';
 import { getLiveDir } from './spaCache/cacheStore';
 import { populateCacheFromRemote } from './spaCache/populateCache';
 import { resolveCachedSpa } from './spaCache/resolveCachedSpa';
-import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import { SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
 import { handleDidFailLoad, handleSpaRequestSelfHeal } from './spaSelfHealMainFrame';
-import { buildRemotePipUrl, isValidPipOpenSender } from './pipUrl';
 import {
-  consumePipOpenToken,
-  isPipId,
-  isPipOpenOptions,
-  MAX_PIP_WINDOWS,
-  MAX_PIP_WINDOWS_PER_CONNECTION,
-  releasePipOpenBudget,
-} from './pipOpenPolicy';
-import { mintPipSessionToken } from './pipSession';
+  admitCallPopout,
+  callPopoutWindows,
+  destroyAllCallPopouts,
+  initCallPopouts,
+  returnToCall,
+  setCallPopoutAlwaysOnTop,
+} from './callPopoutWindows';
 import {
   extractInviteDeepLinkFromArgv,
   normalizeAccountErasureDeepLink,
@@ -162,7 +163,6 @@ import {
   getRemoteSpaBaseUrl,
   getRemoteSpaUrl,
   getSpaHash,
-  onSpaStateChange,
   setRemoteSpaState,
 } from './spaState';
 import {
@@ -172,7 +172,6 @@ import {
   getService,
   liveConnections,
   onGenerationAdvanced,
-  pipSpaOriginFor,
   recordFor,
   refOf,
   registerService,
@@ -190,9 +189,7 @@ import {
 import {
   activateConnection,
   broadcastToPrimaries,
-  createPipWindow,
   createShellWindow,
-  destroyPip,
   foregroundWebContents,
   installDevConnectionMenu,
   openConnectionView,
@@ -206,12 +203,7 @@ import {
 } from './shellWindow';
 import { runConnectionMigration } from './connectionMigration';
 import { readApprovalsFile } from './selfHostedApprovals';
-import {
-  SAAS_SERVICE_ID,
-  type ConnectionId,
-  type ConnectionRef,
-  type ServiceId,
-} from '../shared/connectionIdentity';
+import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/connectionIdentity';
 import {
   IPC_CONTRACT_VERSION,
   type CredentialOwner,
@@ -220,6 +212,7 @@ import {
 } from './ipcContract';
 import { registerIpcHandlers as registerPermissionHandlers } from './permissionManager';
 import {
+  consumeIntentionalRendererCrash,
   holderRef,
   initCaptureLease,
   isHolder,
@@ -382,7 +375,7 @@ function applyContentProtectionAtCreation(
 function getContentProtectionWindows(): BaseWindow[] {
   const shell = shellWindow();
   const windows: BaseWindow[] = shell ? [shell] : [];
-  for (const { window } of pipWindows.values()) windows.push(window);
+  windows.push(...callPopoutWindows());
   return windows.filter((window) => !window.isDestroyed());
 }
 
@@ -1363,8 +1356,8 @@ type SpaLoadOutcome = 'remote' | 'cache' | 'bundled';
  * surface it to the splash error overlay. Always clears remote-SPA state first.
  */
 async function loadBundledFallback(contents: WebContents): Promise<'bundled'> {
-  // Clear state so PiP and origin-only consumers see a consistent "not in
-  // remote-SPA mode" signal even on re-entry.
+  // Clear state so its consumers see a consistent "not in remote-SPA mode" signal even
+  // on re-entry.
   setRemoteSpaState(null);
   try {
     await contents.loadURL('app://concord/index.html');
@@ -1405,8 +1398,8 @@ async function tryCacheLoad(contents: WebContents): Promise<'cache' | null> {
 
 /**
  * Apply a resolved SPA decision to a live window. Sets the remote-SPA state
- * BEFORE loadURL — load-bearing so the will-navigate gate, PiP, openExternal,
- * SSO, and versionInfo origin consumers key on the ACTUAL loaded origin — then
+ * BEFORE loadURL — load-bearing so the will-navigate gate, openExternal, SSO,
+ * and versionInfo origin consumers key on the ACTUAL loaded origin — then
  * navigates and best-effort-captures the entry HTML hash.
  *
  * Fallback order on a remote failure:
@@ -1564,7 +1557,10 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
     }, 2000);
     // Self-heal the cold-start race: retry on a warm network and switch to
     // remote if it becomes reachable (#1742 follow-up launch-time retry).
-    scheduleSpaSourceRetry(contents);
+    // Skip retry timers while the local SPA crash-loop latch is active (#45).
+    if (decision.reason !== SPA_CRASH_LOOP_REASON) {
+      scheduleSpaSourceRetry(contents);
+    }
   }
 }
 
@@ -1584,6 +1580,7 @@ const connectionSessionDeps: ConnectionSessionDeps = {
   recordFor,
   getService,
   foreground,
+  admitCallPopout,
 };
 
 /** `saas` keeps `defaultSession`; a self-hosted service gets its own `fromPath` session. */
@@ -1744,6 +1741,38 @@ function wireConnectionView(contents: WebContents, service: ServiceRecord): void
       forgetErasureConfirmations();
     }
     console.error('[MAIN] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
+    handleRendererCrash(service, contents, details.reason);
+  });
+}
+
+function handleRendererCrash(service: ServiceRecord, contents: WebContents, reason: string): void {
+  const intentional = consumeIntentionalRendererCrash(contents);
+  if (intentional || reason === 'clean-exit') return;
+
+  recordEarlyCrash('renderer-gone', getUpdateLogger());
+
+  if (service.kind !== 'saas' || !app.isPackaged || getRemoteSpaUrl() === null) return;
+
+  const { tripped } = recordRemoteSpaCrash(app.getVersion());
+  if (!tripped) return;
+
+  if (contents.isDestroyed()) {
+    setRemoteSpaState(null);
+    return;
+  }
+  void loadBundledFallback(contents).then(() => {
+    setTimeout(() => {
+      if (contents.isDestroyed()) return;
+      const binding = bindingFor(contents);
+      const record = binding ? recordFor(binding.connectionId) : undefined;
+      const ref = record ? refOf(record) : null;
+      if (ref !== null) {
+        sendToConnection(ref, 'app:configFetchFailed', {
+          reason: SPA_FALLBACK_MESSAGE.rejected,
+          kind: 'rejected',
+        });
+      }
+    }, 2000);
   });
 }
 
@@ -1799,7 +1828,7 @@ const broadcastPushTarget = {
   webContents: { send: broadcastToPrimaries },
 };
 
-const createWindow = async (): Promise<void> => {
+const createWindow = async (): Promise<boolean> => {
   // Build the per-platform window config (#806). Pure factory so
   // each platform gets the correct titleBarStyle / titleBarOverlay shape:
   //   - darwin → hiddenInset (preserves traffic-light controls)
@@ -1927,12 +1956,12 @@ const createWindow = async (): Promise<void> => {
   if (!opened?.ok) {
     console.error('[MAIN] the saas connection could not be opened');
     revealLoadFailure(win, 'Could not load application — please reinstall');
-    return;
+    return false;
   }
   const contents = opened.record.webContents;
   // A quit during the saas load closed the window under it: there is nothing left to
   // restore views into, and its contents can no longer take DevTools.
-  if (shellWindow() === null || contents.isDestroyed()) return;
+  if (shellWindow() === null || contents.isDestroyed()) return false;
 
   // One view per other persisted connection, then the last-foreground one is shown.
   void restorePersistedConnections(
@@ -1951,10 +1980,12 @@ const createWindow = async (): Promise<void> => {
   if (readDeveloperModePref() && !contents.isDevToolsOpened()) {
     contents.openDevTools({ mode: 'detach' });
   }
+  return true;
 };
 
-// Track rollback result so we can notify the renderer after window creation
+// Track rollback / crash-loop result so we can notify the renderer after window creation
 let rollbackResult: SentinelResult | null = null;
+let rollbackIsCrashLoop = false;
 
 /** The service a connection belongs to, or undefined once either is gone. */
 function serviceOfConnection(ref: ConnectionRef): ServiceRecord | undefined {
@@ -1980,6 +2011,51 @@ function runCaptureLeaseCeremony(
     return Promise.resolve('stay');
   }
   return runCaptureCeremony(win, fromService, toService, signal);
+}
+
+function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger>): {
+  monitoringUpdateStability: boolean;
+  startupRollback: SentinelResult | null;
+  startupCrashLoop: boolean;
+} {
+  if (!updateLogger) {
+    return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
+  }
+  runDeferredCleanup(updateLogger).catch(() => {});
+
+  const sentinelResult = checkUpdateSentinel(updateLogger);
+  if (sentinelResult.type === 'rollback') {
+    updateLogger.warn(
+      `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
+    );
+    finalizeRollback(updateLogger, sentinelResult).catch((err) => {
+      updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: sentinelResult,
+      startupCrashLoop: false,
+    };
+  }
+
+  const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
+  if (stability.status === 'monitoring') {
+    updateLogger.info(
+      `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
+    );
+    return { monitoringUpdateStability: true, startupRollback: null, startupCrashLoop: false };
+  }
+  if (stability.status === 'crash-loop') {
+    finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
+      updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: stability.crashLoopResult,
+      startupCrashLoop: true,
+    };
+  }
+  return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
 }
 
 // App lifecycle handlers
@@ -2105,7 +2181,7 @@ app.whenReady().then(async () => {
   // stubbable in tests rather than reached through a module import.
   //
   // The window provider (#3394 PR 1, R5) narrows admission from "a permitted origin" to
-  // "the main window's own main frame" -- a PiP shares the origin. Late-bound like
+  // "the main window's own main frame". Late-bound like
   // `registerWindowControlsIpc(() => mainWindow)`: `createWindow` has not run yet here, and
   // the `closed` handler nulls the variable. #86 Task 4: "the main window" is the saas
   // view until Task 7B binds the share's owner connection.
@@ -2130,6 +2206,8 @@ app.whenReady().then(async () => {
   registerCaptureIpc();
   // Billing launcher (#1305): sender-fenced, Stripe-host-validated, opens a modal sheet.
   registerBillingIpc(shellWindow);
+  // Security-key window: WebAuthn on the server's https origin (webauthnCeremony.ts).
+  registerWebAuthnIpc(shellWindow);
   // Status-aware tray (tray-status spec §4): any binding-admitted primary main frame + a
   // 20/s bucket per connection + exact shape; each connection's snapshot is kept, and the
   // tray shows trayOwner()'s or, with none, the foreground connection's (#86 B1).
@@ -2169,27 +2247,11 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
-  if (updateLogger) {
-    // Check for deferred cleanup from a previous incomplete finalization
-    runDeferredCleanup(updateLogger).catch(() => {});
-
-    const sentinelResult = checkUpdateSentinel(updateLogger);
-    if (sentinelResult.type === 'success') {
-      updateLogger.info(
-        `Update validated: v${sentinelResult.fromVersion} → v${sentinelResult.toVersion}`
-      );
-      finalizeUpdate(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Post-update cleanup failed: ${(err as Error).message}`);
-      });
-    } else if (sentinelResult.type === 'rollback') {
-      updateLogger.warn(
-        `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
-      );
-      finalizeRollback(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
-      });
-      rollbackResult = sentinelResult;
-    }
+  const { monitoringUpdateStability, startupRollback, startupCrashLoop } =
+    initStartupUpdateSafety(updateLogger);
+  if (startupRollback) {
+    rollbackResult = startupRollback;
+    rollbackIsCrashLoop = startupCrashLoop;
   }
 
   // Show branded splash while the main window loads (#387)
@@ -2198,15 +2260,20 @@ app.whenReady().then(async () => {
     const icon = nativeImage.createFromPath(iconPath);
     showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
 
-    // If a rollback was detected, show error state on the splash while main window loads
+    // If a rollback or crash-loop was detected, show error state on the splash while main window loads
     if (rollbackResult) {
       updateSplashError(
-        `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
+        rollbackIsCrashLoop
+          ? `v${rollbackResult.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+          : `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
       );
     }
   }
 
-  void createWindow().then(() => {
+  void createWindow().then((loaded) => {
+    if (loaded && monitoringUpdateStability && updateLogger) {
+      scheduleUpdateStabilityConfirmation(updateLogger);
+    }
     drainPendingDeepLinks();
     setTimeout(drainPendingDeepLinks, 1000);
 
@@ -2262,16 +2329,19 @@ app.whenReady().then(async () => {
     installUpdate: safeQuitAndInstall,
   });
 
-  // Notify renderer of rollback after window is created (#384)
+  // Notify renderer of rollback or crash-loop block after window is created (#384, #45)
   if (rollbackResult) {
     // Capture to local const so TypeScript narrows through the setTimeout closure.
     const rollback = rollbackResult;
+    const isCrashLoop = rollbackIsCrashLoop;
     // Delay slightly to ensure renderer IPC listeners are registered
     setTimeout(() => {
       broadcastToPrimaries('update:rollback', {
         fromVersion: rollback.fromVersion,
         toVersion: rollback.toVersion,
-        message: `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
+        message: isCrashLoop
+          ? `Concord Voice v${rollback.toVersion} crashed repeatedly after updating and has been blocked from reinstalling. Please wait for a newer fixed release or reinstall v${rollback.fromVersion} manually.`
+          : `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
       });
     }, 2000);
   }
@@ -2348,7 +2418,8 @@ app.on('window-all-closed', () => {
 // event, so release the close-to-tray veto at the update-specific hook too (#1897).
 electronAutoUpdater.on('before-quit-for-update', () => {
   isQuitting = true;
-  destroyPipWindowsForQuit();
+  destroyAllCallPopouts();
+  markStabilityGracefulQuit();
   // #87: abort an open capture-move dialog and disarm the handoff crash timer, so no
   // renderer is crashed during shutdown. Synchronous, like everything on this path.
   shutdownCaptureLeaseForQuit();
@@ -2363,7 +2434,8 @@ app.on('before-quit', () => {
   // Release the [X] close intercept's veto so the window can actually close and
   // the quit can complete — without this, app.quit() deadlocks (#1383).
   isQuitting = true;
-  destroyPipWindowsForQuit();
+  destroyAllCallPopouts();
+  markStabilityGracefulQuit();
   // #87: same as the update hook above.
   shutdownCaptureLeaseForQuit();
   // Reap the concord-audiocap capture child (#3195), on the same no-await terms
@@ -2393,6 +2465,7 @@ app.on('will-quit', () => {
 // Registering this listener disables Node's default crash behavior, so we must exit explicitly.
 process.on('uncaughtException', (error) => {
   const ul = getUpdateLogger();
+  recordEarlyCrash('uncaught-exception', ul);
   ul?.error(`Uncaught exception: ${error.message}\n${error.stack ?? ''}`);
   ul?.flush();
   // THE LOAD-BEARING HOOK (#3195). app.exit() fires NEITHER 'before-quit' NOR
@@ -2406,7 +2479,7 @@ process.on('uncaughtException', (error) => {
 // IPC Handlers. #86: every channel goes through registerIpc (ipc/registry.ts), which
 // admits the sender by its CHANNEL_CLASSES class before the handler runs. A refused
 // call answers the channel's own fail-closed value, never the payload it asked for.
-registerIpc('app:getVersion', 'pip-scoped', () => app.getVersion(), {
+registerIpc('app:getVersion', 'app-global-read', () => app.getVersion(), {
   refusal: () => '',
 });
 
@@ -2459,7 +2532,7 @@ registerIpc(
 
 // #199: a denied write must REJECT — cutSelection deletes text only after a successful
 // copy. app-global-mutate: only the foreground connection's bound primary main frame;
-// a PiP, a background view and a subframe are refused, and so is a non-string payload.
+// a background view and a subframe are refused, and so is a non-string payload.
 registerIpc(
   'clipboard:writeText',
   'app-global-mutate',
@@ -2611,6 +2684,7 @@ registerIpc(
     if (!saasContents || saasContents.isDestroyed() || !app.isPackaged) {
       return { mode: 'bundled', changed: false };
     }
+    clearRemoteSpaLatch();
     const before = getSpaHash();
     const decision = await resolveSpaSource();
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
@@ -3114,8 +3188,8 @@ function probeRejected(): SelfHostedProbeResult {
 }
 
 // #195 re-expressed for #86: "the active main window's main frame" is the FOREGROUND
-// connection's bound primary main frame (app-global-mutate). A background connection,
-// a PiP or a subframe is refused before any side effect: a probe can raise the native
+// connection's bound primary main frame (app-global-mutate). A background connection
+// or a subframe is refused before any side effect: a probe can raise the native
 // approval ceremony and open + activate another connection.
 registerIpc(
   'selfHosted:probeServer',
@@ -3797,367 +3871,27 @@ registerIpc(
   { refusal: () => '' }
 );
 
-// ─── PiP (Picture-in-Picture) Window Management ──────────────────────
-type PipWindowEntry = {
-  window: BrowserWindow;
-  /** The opener's document when the PiP opened; its pushes go there or nowhere. */
-  ownerRef: ConnectionRef;
-  ownerFrameTreeNodeId: number;
-  remoteSpaUrl: string | null;
-  /**
-   * #3104 D6 — the per-window capability that authenticates this PiP on the
-   * renderer-side `concord-pip` RPC channel. Minted here because the main
-   * process is the only out-of-band path between two renderers, and disclosed
-   * only by `pip:opened` (to the main window) and `pip:session` (to this PiP's
-   * own main frame). Never log it: the private reply channel is NAMED from it.
-   */
-  sessionToken: string;
-};
-/**
- * #86 RT4: the PiP namespace is per connection. Invariant: every entry is keyed
- * `<owner connectionId>:<renderer id>`, and every lookup builds its key from the
- * SENDER's own connectionId (`pipKey`), so a connection can neither collide with,
- * address nor observe another connection's PiP: a foreign id is exactly an absent
- * one. The key is injective because neither half can contain ':' (connection ids
- * are base64url; a PiP id must pass `isPipId`), and an id that fails `isPipId`
- * names no PiP at all. Iterating `values()` (quit, content protection, stale-origin
- * teardown) is process-wide on purpose.
- */
-const pipWindows = new Map<string, PipWindowEntry>();
-let lastPipOpenRejectionLog = -Infinity;
+// ─── Call pop-out windows (callPopoutWindows.ts) ──────────────────────
 
-function pipKey(connectionId: ConnectionId, id: unknown): string | null {
-  return isPipId(id) ? `${connectionId}:${id}` : null;
-}
-
-/** #86 RT5: the live PiPs one connection holds, counted against its own cap. */
-function livePipCountFor(connectionId: ConnectionId): number {
-  let count = 0;
-  for (const entry of pipWindows.values()) {
-    if (entry.ownerRef.connectionId === connectionId) count += 1;
-  }
-  return count;
-}
-
-// #86 RT5: a disposed connection's PiPs are destroyed by its teardown, whose 'closed'
-// runs forgetWindow; its open-rate history is dropped here.
-onGenerationAdvanced((id, _from, _to, reason) => {
-  if (reason === 'disposed') releasePipOpenBudget(id);
+initCallPopouts({
+  protectAtCreation: (window) =>
+    applyContentProtectionAtCreation(window, readContentProtectionPref(), 'call pop-out'),
+  readDeveloperModePref,
+  isQuitting: () => isQuitting,
 });
-
-/** Force-close PiP children during full-app shutdown so renderer unload guards cannot veto quit. */
-function destroyPipWindowsForQuit(): void {
-  for (const { window: pip } of pipWindows.values()) {
-    if (!pip.isDestroyed()) pip.destroy();
-  }
-}
-
-/**
- * Invariant: after every remote-SPA state write, no open PiP is pinned to a remote
- * origin other than the current one. Admission refuses such a PiP on every
- * pip-scoped channel, its own `pip:close` included, and the window is frameless,
- * so leaving it open would strand it until quit. The predicate is admission's own
- * (`pipSpaOriginFor` against the current origin), so a PiP is torn down exactly
- * when it would be refused: one that pinned nothing (bundled, cached, self-hosted)
- * is never touched, and one whose pin is still current (same origin, new hash)
- * stays open. Teardown is `destroyPip`, the path `disposeConnectionView` uses:
- * destroy() cannot be vetoed by a renderer beforeunload guard, and the 'closed'
- * it guarantees pushes `pip:closed` and drops the registry membership once.
- */
-function closePipsPinnedToStaleOrigin(): void {
-  const current = getRemoteSpaBaseUrl();
-  for (const { window: pip } of pipWindows.values()) {
-    if (pip.isDestroyed()) continue;
-    const pinned = pipSpaOriginFor(pip.webContents);
-    if (pinned !== null && pinned !== current) destroyPip(pip.webContents);
-  }
-}
-// setRemoteSpaState is the only writer of the remote-SPA origin, and runs this.
-onSpaStateChange(closePipsPinnedToStaleOrigin);
-
-/**
- * Resolve the PiP `id` names together with WHICH of the two permitted
- * relationships the sender holds. `pip:close` / `pip:setAlwaysOnTop` accept
- * either; `pip:session` accepts only the PiP's own main frame, because the
- * token it returns is a working capability rather than a window mutation.
- */
-type PipIpcEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
-
-/**
- * The remote-SPA URL a PiP opener of `serviceId` runs on: the current one for `saas`,
- * and null for any other service, which never loads the remote SPA (C7). An unknown
- * service gets null, which admits only the bundled and cached documents.
- */
-function remoteSpaUrlForService(serviceId: ServiceId | undefined): string | null {
-  return serviceId === SAAS_SERVICE_ID ? getRemoteSpaUrl() : null;
-}
-
-function resolvePipSender(
-  event: PipIpcEvent,
-  connectionId: ConnectionId,
-  id: unknown
-): { entry: PipWindowEntry; isPipMainFrame: boolean } | null {
-  const key = pipKey(connectionId, id);
-  if (key === null) return null;
-  const senderFrame = event.senderFrame;
-  if (!senderFrame) return null;
-  const entry = pipWindows.get(key);
-  if (!entry || entry.window.isDestroyed()) return null;
-  const isPipMainFrame =
-    event.sender === entry.window.webContents &&
-    senderFrame.frameTreeNodeId === entry.window.webContents.mainFrame.frameTreeNodeId;
-  // An owner frame is checked against its OWN service's remote origin, as at pip:open: a
-  // self-hosted owner stays on app://concord when the saas remote SPA turns on.
-  const ownerService = recordFor(entry.ownerRef.connectionId)?.serviceId;
-  if (
-    !isValidPipOpenSender(
-      senderFrame.url,
-      app.isPackaged,
-      isPipMainFrame ? entry.remoteSpaUrl : remoteSpaUrlForService(ownerService)
-    )
-  ) {
-    return null;
-  }
-  const isOwnerFrame = entry.ownerFrameTreeNodeId === senderFrame.frameTreeNodeId;
-  if (!isOwnerFrame && !isPipMainFrame) return null;
-  return { entry, isPipMainFrame };
-}
-
-/**
- * #86: the PiP `id` names, looked up in the sender's own connection's namespace
- * (RT4) and resolved as above. The binding is main-held, so a document of
- * connection B can never reach a PiP connection A opened, whatever ids or frame
- * ids the two happen to share. The owner re-check is defence in depth.
- */
-function resolveOwnedPip(
-  sender: ConnectionSender,
-  event: PipIpcEvent,
-  id: unknown
-): { entry: PipWindowEntry; isPipMainFrame: boolean } | null {
-  const resolved = resolvePipSender(event, sender.ref.connectionId, id);
-  if (resolved?.entry.ownerRef.connectionId !== sender.ref.connectionId) return null;
-  return resolved;
-}
-
-/** The origin of the remote-SPA URL a PiP loads, or null (none, unparseable, opaque). */
-function pipSpaOriginOf(url: string | null): string | null {
-  if (url === null) return null;
-  try {
-    const { origin } = new URL(url);
-    return origin === 'null' ? null : origin;
-  } catch {
-    return null;
-  }
-}
-
-/** Log a refused pip:open at most once per 5 s, then reject (#178). */
-function rejectPipOpen(): never {
-  const now = performance.now();
-  if (now - lastPipOpenRejectionLog >= 5_000) {
-    lastPipOpenRejectionLog = now;
-    console.warn('[pip:open] rejected — sender or options validation failed');
-  }
-  throw new Error('PiP could not be opened');
-}
-
-function getPipLoadUrl(id: string, pipRemoteUrl: string | null, openerOnCache: boolean): string {
-  if (!app.isPackaged) return `http://localhost:3001#/pip/${id}`;
-  // Tier 3: keep the remote SPA's `/spa/<sha>/` path; origin-only URLs fall through to
-  // nginx's catch-all and can reach the marketing site (#802).
-  if (pipRemoteUrl) return buildRemotePipUrl(pipRemoteUrl, id);
-  // #1870: a saas opener serving from the signed last-known-good cache needs a child on
-  // the SAME cache origin, not the possibly-older bundled asset. Derived from the live
-  // opener URL (stateless) so it cannot drift from the effective mode.
-  if (openerOnCache) return `${SPA_CACHE_SCHEME}://${SPA_CACHE_HOST}/index.html#/pip/${id}`;
-  // #830: PiP bundled mode loads via app:// for consistent origin.
-  return `app://concord/index.html#/pip/${id}`;
-}
-
-/** Re-focus an existing PiP only for the frame (and connection) that opened it (#178). */
-function focusExistingPip(
-  existing: PipWindowEntry,
-  ownerRef: ConnectionRef,
-  senderFrameId: number
-): void {
-  if (
-    existing.ownerFrameTreeNodeId !== senderFrameId ||
-    existing.ownerRef.connectionId !== ownerRef.connectionId ||
-    existing.window.isDestroyed()
-  )
-    throw new Error('PiP could not be opened');
-  existing.window.focus();
-}
-
-registerIpc(
-  'pip:open',
-  'app-global-mutate',
-  async (sender, event, opts: unknown): Promise<void> => {
-    // #178 re-expressed for #86: registerIpc admitted only the FOREGROUND connection's
-    // bound primary main frame (never a PiP, a subframe or a hidden view, which must
-    // not raise an always-on-top window); the PiP belongs to that opener connection.
-    // Defense-in-depth on top: the frame must also be a PiP-opener document and the
-    // options must match the closed schema.
-    const senderFrame = sender.frame;
-    const opener = sender.record;
-    // The remote SPA and its LKG cache are saas-only (C7): a self-hosted opener runs on
-    // app://concord whatever the remote-SPA state says, so it is validated, and its PiP
-    // loaded, with no remote origin. Checking it against the saas origin refused it.
-    const remoteUrl = remoteSpaUrlForService(opener.serviceId);
-    if (
-      !isValidPipOpenSender(senderFrame.url, app.isPackaged, remoteUrl) ||
-      !isPipOpenOptions(opts)
-    )
-      return rejectPipOpen();
-
-    const ownerRef = refOf(opener);
-    // #86 RT4: the opener's own namespace, so another connection's PiP of the same id
-    // is invisible here: no refusal, no focus, a fresh window.
-    const key = pipKey(ownerRef.connectionId, opts.id);
-    if (key === null) return rejectPipOpen();
-    const existing = pipWindows.get(key);
-    if (existing) return focusExistingPip(existing, ownerRef, senderFrame.frameTreeNodeId);
-
-    // Failed loads spend a token so retries cannot bypass the window-churn limit.
-    // #86 RT5: the token bucket and a window cap are per connection, so one connection
-    // cannot spend another's budget; the 12-window ceiling stays process-wide.
-    if (
-      pipWindows.size >= MAX_PIP_WINDOWS ||
-      livePipCountFor(ownerRef.connectionId) >= MAX_PIP_WINDOWS_PER_CONNECTION ||
-      !consumePipOpenToken(ownerRef.connectionId)
-    )
-      throw new Error('PiP could not be opened');
-
-    // Already null for a self-hosted opener (above): its PiP loads the bundled renderer.
-    const pipRemoteUrl = remoteUrl;
-    const openerOnCache =
-      opener.serviceId === SAAS_SERVICE_ID &&
-      opener.webContents.getURL().startsWith(`${SPA_CACHE_SCHEME}://${SPA_CACHE_HOST}/`);
-    const contentProtectionEnabled = readContentProtectionPref();
-    const sessionToken = mintPipSessionToken();
-    // #86 R8: built by shellWindow on the OPENER's session and bound 'pip' to its
-    // connection.
-    const pip = createPipWindow(
-      event.sender,
-      {
-        width: opts.width || 320,
-        height: opts.height || 240,
-        minWidth: 160,
-        minHeight: 120,
-        frame: false,
-        // #806: opt out of the OS-drawn drop shadow so the lightweight chrome
-        // visually reads as "floating glass" rather than "compact app window".
-        // On macOS this drops the standard window shadow; on Wayland and X11
-        // the compositor decides regardless. Safe on Windows (no-op).
-        hasShadow: false,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        resizable: true,
-        title: opts.title || 'Concord Voice PiP',
-        webPreferences: {
-          preload: path.join(__dirname, '../preload/preload.js'),
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-        },
-        backgroundColor: '#000',
-      },
-      // Pinned on the PiP's binding: its own frame keeps pip-scoped admission for
-      // the remote SPA only while this is still the current origin.
-      pipSpaOriginOf(pipRemoteUrl)
-    );
-    if (!pip) throw new Error('PiP could not be opened');
-    applyContentProtectionAtCreation(pip, contentProtectionEnabled, 'PiP window');
-
-    // A synchronous load failure must not leave an untracked native window.
-    let ready: Promise<void>;
-    try {
-      ready = pip.loadURL(getPipLoadUrl(opts.id, pipRemoteUrl, openerOnCache));
-    } catch {
-      if (!pip.isDestroyed()) pip.destroy();
-      throw new Error('PiP could not be opened');
-    }
-
-    pipWindows.set(key, {
-      window: pip,
-      ownerRef,
-      ownerFrameTreeNodeId: senderFrame.frameTreeNodeId,
-      remoteSpaUrl: pipRemoteUrl,
-      sessionToken,
-    });
-
-    const forgetWindow = () => {
-      if (pipWindows.get(key)?.window !== pip) return;
-      pipWindows.delete(key);
-      sendToConnection(ownerRef, 'pip:closed', { id: opts.id });
-    };
-    pip.on('closed', forgetWindow);
-
-    // #3104 D6 — deliberately a PUSH, symmetric with 'pip:closed' above. The
-    // opener's signaling proxy must already know the capability when the
-    // PiP's own renderer finishes booting and issues its first RPC; a pull would
-    // race that boot. The PiP window gets its copy by pulling 'pip:session'.
-    try {
-      sendToConnection(ownerRef, 'pip:opened', { id: opts.id, token: sessionToken });
-      await ready;
-      if (pip.isDestroyed()) throw new Error('PiP closed during load');
-    } catch {
-      if (!pip.isDestroyed()) pip.destroy();
-      forgetWindow();
-      throw new Error('PiP could not be opened');
-    }
-  },
-  // A refused sender rejects like every other refused open (#178): never a silent resolve.
-  { refusal: () => Promise.reject(new Error('PiP could not be opened')) }
-);
-
-registerIpc(
-  'pip:close',
-  'pip-scoped',
-  (sender, event, opts: { id: string }) => {
-    resolveOwnedPip(sender, event, opts.id)?.entry.window.close();
-  },
-  { refusal: () => undefined }
-);
 
 registerIpc(
   'pip:setAlwaysOnTop',
-  'pip-scoped',
-  (sender, event, opts: { id: string; flag: boolean }) => {
-    resolveOwnedPip(sender, event, opts.id)?.entry.window.setAlwaysOnTop(opts.flag);
-  },
-  { refusal: () => undefined }
+  'connection-bound',
+  (sender, _event, payload: unknown) => setCallPopoutAlwaysOnTop(sender.record, payload),
+  { refusal: () => false }
 );
 
-/**
- * #3104 D6 — disclose one PiP's session capability to that PiP alone.
- *
- * This is the whole trust boundary for the renderer-side `concord-pip` RPC
- * channel: `BroadcastChannel` reaches every same-origin document, so the proxy
- * in the main renderer can only distinguish a real PiP by a secret the PiP
- * could not have obtained on its own. `resolvePipSender` proves the caller is
- * this window's main frame (same `webContents`, same `frameTreeNodeId` as its
- * `mainFrame`, and a permitted frame URL), which no other document can forge.
- *
- * The OPENER frame is refused even though it passes the ownership check used by
- * `pip:close`: it already received the token on the `pip:opened` push, so a
- * second disclosure path would widen the surface for nothing.
- *
- * Fails closed to `null` on every other input. The renderer treats `null` as
- * "this window gets no PiP voice", never as "proceed unauthenticated".
- *
- * The token is never logged — the private reply channel is NAMED from it, so
- * printing it is equivalent to publishing it.
- */
 registerIpc(
-  'pip:session',
-  'pip-scoped',
-  (sender, event, opts: unknown): { token: string } | null => {
-    const id = (opts as { id?: unknown } | null | undefined)?.id;
-    const resolved = resolveOwnedPip(sender, event, id);
-    if (!resolved?.isPipMainFrame) return null;
-    return { token: resolved.entry.sessionToken };
-  },
-  { refusal: () => null }
+  'pip:return',
+  'app-global-mutate',
+  (sender, _event, payload: unknown) => returnToCall(sender.record, payload),
+  { refusal: () => false }
 );
 
 registerIpc(
@@ -4260,7 +3994,7 @@ if (gotTheLock) {
  * Whether `contents` is the live saas connection's own primary view (#86 RT3). A
  * did-fail-load is evidence about its own contents only, and self-heal reloads the
  * saas view and can clear the app-wide remote-SPA origin, so a self-hosted view, a
- * PiP or an unbound contents must not reach it. Resolved at each event.
+ * call pop-out or any other unbound contents must not reach it. Resolved at each event.
  */
 function isLiveSaasPrimary(contents: WebContents): boolean {
   const bound = boundRecordFor(contents);
@@ -4272,8 +4006,8 @@ function isLiveSaasPrimary(contents: WebContents): boolean {
 // a bound view may navigate only to the targets of its connection kind (packaged:
 // `app://concord` for every kind, the remote SPA origin and `spa-cache://concord`
 // for `saas` only; dev: any localhost), an https: target goes to the OS browser,
-// every in-app window.open is denied, and an unbound contents fails closed. The
-// billing sheet's own Stripe-only gate stays first (billing/billingWindow.ts).
+// every in-app window.open but a call pop-out is denied, and an unbound contents (a
+// call pop-out included) fails closed. The billing sheet's own Stripe-only gate stays first (billing/billingWindow.ts).
 app.on('web-contents-created', (_, contents) => {
   installNavigationGate(contents, connectionSessionDeps);
 

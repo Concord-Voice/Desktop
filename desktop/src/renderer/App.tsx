@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, Outlet, useNavigate } from 'react-router';
 import { Titlebar } from './components/Titlebar/Titlebar';
 import AuthFlow from './components/Auth/AuthFlow';
@@ -11,9 +11,9 @@ import ConnectionLostOverlay from './components/ui/ConnectionLostOverlay';
 import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
 import { SpaFallbackOverlay } from './components/SpaFallbackOverlay/SpaFallbackOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
-const PipWindow = lazy(() => import('./components/Voice/PipWindow'));
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
 import UpdateBanner from './components/ui/UpdateBanner';
+import ServerSettingsNotice from './components/ui/ServerSettingsNotice';
 import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
@@ -23,6 +23,7 @@ import VoiceRejoinPrompt from './components/Voice/VoiceRejoinPrompt';
 import { IncomingCallBanner } from './components/Voice/IncomingCallBanner';
 import { OutgoingCallModal } from './components/Voice/OutgoingCallModal';
 import { AudioOutputs } from './components/Voice/ParticipantGrid';
+import PopoutHost from './components/Voice/PopoutHost';
 import { useUpdateErrorListener } from './hooks/ui/useUpdateErrorListener';
 import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
@@ -41,6 +42,7 @@ import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
 import { useVideoSettingsStore, type GpuReadOutcome } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
+import { useVoiceShortcuts } from './hooks/ui/useKeyboardShortcuts';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
 import { e2eeService } from './services/e2ee/e2eeService';
@@ -98,15 +100,6 @@ export function SettingsFallback() {
     <div className="error-boundary-fallback">
       <h2>Settings failed to load</h2>
       <p>Close and reopen settings to try again.</p>
-    </div>
-  );
-}
-
-export function PipFallback() {
-  return (
-    <div className="error-boundary-fallback">
-      <h2>Voice UI crashed</h2>
-      <p>Your call is still active. Close this window and rejoin from the main app.</p>
     </div>
   );
 }
@@ -280,6 +273,7 @@ function AuthenticatedLayout() {
 
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
+  useVoiceShortcuts();
 
   // Handle notification click navigation (#175) — must live here (not MainView)
   // so it works regardless of which authenticated route is active.
@@ -345,7 +339,9 @@ function AuthenticatedLayout() {
     ) {
       void import('./services/voice/voiceService')
         .then(({ voiceService }) => voiceService.leaveChannel())
-        .catch(() => {});
+        .catch((err: unknown) => {
+          console.error('[App] Failed to leave an age-restricted channel:', errorMessage(err));
+        });
     }
   }, [voiceConnectionState, voiceIsDMCall, activeVoiceChannelIsNsfw, canAccessNsfw]);
 
@@ -461,6 +457,11 @@ function AuthenticatedLayout() {
           <AudioOutputs />
         </ErrorBoundary>
       )}
+      {isInVoice && (
+        <ErrorBoundary fallback={null}>
+          <PopoutHost />
+        </ErrorBoundary>
+      )}
       <ErrorBoundary fallback={<AuthenticatedViewFallback />}>
         <Outlet />
       </ErrorBoundary>
@@ -482,10 +483,7 @@ export function __resetRestoreSessionCalledForTesting(): void {
 }
 
 function App() {
-  // PiP windows don't need auth — they communicate via BroadcastChannel.
-  // Skip session restore entirely to avoid unnecessary token rotations.
-  const isPipWindow = globalThis.location.hash.startsWith('#/pip/');
-  const [isRestoring, setIsRestoring] = useState(!isPipWindow);
+  const [isRestoring, setIsRestoring] = useState(true);
   const [deepLinkInviteCode, setDeepLinkInviteCode] = useState<string | null>(null);
   const [isDeepLinkInviteOpen, setIsDeepLinkInviteOpen] = useState(false);
   const [deepLinkFriendCode, setDeepLinkFriendCode] = useState<string | null>(null);
@@ -533,7 +531,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const subscribe = globalThis.electron?.onInviteReceived;
     if (typeof subscribe !== 'function') return undefined;
     const unsubscribe = subscribe(({ code }) => {
@@ -544,7 +541,7 @@ function App() {
     });
     globalThis.electron?.inviteRendererReady?.();
     return unsubscribe;
-  }, [isPipWindow]);
+  }, []);
 
   // The replay predicate below is account-blind, so a code held across a session
   // teardown would open for whoever signs in next (#2363). gracefulReset announces
@@ -573,9 +570,9 @@ function App() {
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.
   useEffect(() => {
-    if (isPipWindow || !accessToken) return;
+    if (!accessToken) return;
     void useDMStore.getState().fetchConversations();
-  }, [isPipWindow, accessToken]);
+  }, [accessToken]);
 
   // #2403: the badge is DERIVED from unread state, so it is subscribed for the
   // session's lifetime rather than pushed at notification time. Starting it here
@@ -583,29 +580,25 @@ function App() {
   // whatever it was last told, and a reload alone never tells it anything — which
   // is why the stale count survived a reload and died only on a restart.
   useEffect(() => {
-    if (isPipWindow || !accessToken) return;
+    if (!accessToken) return;
     return startBadgeSync();
-  }, [isPipWindow, accessToken]);
+  }, [accessToken]);
 
   // Tray icon/menu status. Not gated on accessToken: signed-out is itself a
-  // tray state and the sync must observe the logout to report it. The PiP
-  // window never owns the tray.
+  // tray state and the sync must observe the logout to report it.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const stopSync = startTraySync();
     const stopActions = startTrayActionDispatcher();
     return () => {
       stopSync();
       stopActions();
     };
-  }, [isPipWindow]);
+  }, []);
 
-  // #87: mirror capture-lease pushes into voiceStore and act on revocations. The PiP
-  // window never holds the lease.
+  // #87: mirror capture-lease pushes into voiceStore and act on revocations.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     return installCaptureRevocationHandler();
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     if (deepLinkInviteCode && deepLinkSessionReady) {
@@ -621,7 +614,6 @@ function App() {
   // login-screen notice, since announcing whom the machine is about to friend
   // is a disclosure on a possibly-shared logged-out desktop.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const subscribe = globalThis.electron?.onFriendCodeReceived;
     if (typeof subscribe !== 'function') return undefined;
     const unsubscribe = subscribe(({ code }) => {
@@ -634,7 +626,7 @@ function App() {
     // readiness channel, and must not throw on the missing method.
     globalThis.electron?.friendRendererReady?.();
     return unsubscribe;
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     if (deepLinkFriendCode && deepLinkSessionReady) {
@@ -676,7 +668,6 @@ function App() {
   // Note: the IPC handler is also deduplicated in main.ts, but we guard
   // here as well to avoid even making a redundant IPC call.
   useEffect(() => {
-    if (isPipWindow) return; // PiP windows skip session restore
     // Already authenticated (login succeeded, or HMR re-mounted the component)
     // — no need to hit restoreSession again.
     if (useAuthStore.getState().accessToken) {
@@ -750,7 +741,7 @@ function App() {
       setIsRestoring(false);
     };
     void restore();
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     // Initialize OS permission state (non-blocking) and subscribe to changes (#197)
@@ -780,7 +771,7 @@ function App() {
     return (
       <ContextMenuProvider>
         <div className="app">
-          {!isPipWindow && <Titlebar />}
+          <Titlebar />
           {/* Restore waits on post-login hydration, and a hydration request
               can raise a challenge and wait on it, so it must render here too
               (#3423). */}
@@ -795,13 +786,14 @@ function App() {
       <ContextMenuProvider>
         <SpaFallbackOverlay />
         <div className="app">
-          {!isPipWindow && <Titlebar />}
+          <Titlebar />
           <UpdateSecurityBanner />
           {/* #2153: outlives the voice UI teardown an eviction causes. */}
           <MediaPolicyDialog />
-          {!isPipWindow && <VoiceJoinErrorNotice />}
+          <VoiceJoinErrorNotice />
+          <ServerSettingsNotice />
           <UpdateBanner />
-          {!isPipWindow && <CaptureMovedBanner />}
+          <CaptureMovedBanner />
           <CaptureLeaseAnnouncer />
           {/* DM voice call ring UI (#1209). IncomingCallBanner: corner banner
               for callee. OutgoingCallModal: bottom-right non-modal prompt for
@@ -838,7 +830,7 @@ function App() {
               setDeepLinkFriendCode(null);
             }}
           />
-          {!isPipWindow && accessToken && !e2eeUnlockPending && !needsSSOUnlock && (
+          {accessToken && !e2eeUnlockPending && !needsSSOUnlock && (
             <>
               <ErrorBoundary fallback={<SettingsFallback />}>
                 <SettingsOverlayHost key={authGeneration} />
@@ -871,15 +863,6 @@ function App() {
                 <Route path="/app/dms" element={<DirectMessagesView />} />
                 <Route path="/app/airspace" element={<AirspacePage />} />
               </Route>
-              {/* PiP windows — separate Electron BrowserWindows, state synced via BroadcastChannel */}
-              <Route
-                path="/pip/:pipId"
-                element={
-                  <ErrorBoundary fallback={<PipFallback />}>
-                    <PipWindow />
-                  </ErrorBoundary>
-                }
-              />
             </Routes>
           </Suspense>
         </div>

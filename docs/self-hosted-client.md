@@ -11,6 +11,15 @@ Desktop reads the public phone-MFA capability before it displays phone controls.
 
 Existing phone factors remain visible when the authenticated status permits them, and authorized removal stays available independently of new enrollment. **Retry phone status** only refreshes this status. It does not send a verification message. Compatible older servers that omit both policy fields keep the established phone setup behavior.
 
+## Settings the operator changed
+
+A self-hosted operator can change defaults that people notice. The server lists those in
+`customizedSettings` on `/api/v1/server/capabilities`. Desktop knows one so far:
+
+- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down. Images still stop at 128 MiB, because Desktop needs the whole image in memory to remove its location and camera data.
+
+Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** shows it after that too. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
@@ -94,6 +103,18 @@ sign-in, its previous listener is closed. The listener also closes whenever its
 connection moves on: a reload, a lost renderer, a credential change or disposal. A
 listener is never shared between connections. Another connection's port, or a
 connection's own port from a listener that has since closed, is refused as unknown.
+
+## Security keys and passkeys
+
+The app opens a small window to use a security key, Windows Hello or Touch ID. The window
+names the server the key is for. Three things must be true of a self-hosted server:
+
+- Its address starts with `https://`. The app does not use security keys over plain http,
+  `http://localhost` included.
+- Its `WEBAUTHN_RP_ID` is exactly the host name you connect to. Otherwise sign-in does not
+  offer the key, and setup and confirmations fail.
+- Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
+  Otherwise the app asks for the key, and the server then refuses it.
 
 ## Voice and capture across connections
 

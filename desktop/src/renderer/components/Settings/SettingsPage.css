@@ -1267,14 +1267,15 @@
 }
 
 .settings-quality-premium-badge {
-  font-size: calc(10px * var(--font-scale, 1));
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--accent-secondary, var(--accent-primary));
-  color: var(--on-accent-secondary);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: calc(11px * var(--font-scale, 1));
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
 }
 
 /* ─── Disabled row (Music Mode) ────────────────────────────────────── */
@@ -2568,7 +2569,7 @@
   width: 40px;
   height: 6px;
   border-radius: 3px;
-  background: linear-gradient(90deg, var(--accent-secondary, var(--accent-primary)), transparent);
+  background: linear-gradient(90deg, var(--border-color), transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

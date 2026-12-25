@@ -48,10 +48,6 @@ vi.mock('@/renderer/components/Auth/RecoveryApprovalModal', () => ({
   default: () => <div data-testid="recovery-approval-modal" />,
 }));
 
-vi.mock('@/renderer/components/Settings/RecoveryCircle', () => ({
-  default: () => <div data-testid="recovery-circle" />,
-}));
-
 vi.mock('@/renderer/components/Settings/MFA.css', () => ({}));
 
 import MFATierSelector from '@/renderer/components/Settings/MFATierSelector';
@@ -165,7 +161,7 @@ describe('MFATierSelector', () => {
     expect(screen.getByText(/Fort Knox mode/)).toBeInTheDocument();
     expect(screen.getByText(/Your device IS the key/)).toBeInTheDocument();
     expect(screen.getByText(/The classic\. 6 digits/)).toBeInTheDocument();
-    expect(screen.getByText(/Better than nothing/)).toBeInTheDocument();
+    expect(screen.getByText(/Use email or phone codes/)).toBeInTheDocument();
   });
 
   it('renders method tags for each tier', () => {
@@ -438,12 +434,7 @@ describe('MFATierSelector', () => {
     await vi.waitFor(() => expect(screen.getByText('Recovery Circle')).toBeInTheDocument());
   });
 
-  it('shows Set Up Recovery Circle button by default', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await vi.waitFor(() => expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument());
-  });
-
-  it('#3676 describes a saved circle truthfully while retaining management', async () => {
+  it('#3676 shows a saved circle but does not offer to change it while paused', async () => {
     vi.mocked(apiFetch).mockImplementation(async (path) =>
       path === '/api/v1/mfa/recovery-circle'
         ? json({
@@ -455,31 +446,29 @@ describe('MFATierSelector', () => {
         : json({})
     );
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Reconfigure' });
+    expect(await screen.findByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(screen.getByText('@alice')).toBeInTheDocument();
     expect(screen.getByText('@bob')).toBeInTheDocument();
     expect(screen.getByText('@charlie')).toBeInTheDocument();
-    expect(screen.getByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
+        "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Reconfigure' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconfigure' })).not.toBeInTheDocument();
   });
 
-  it('#3676 permits saving an unconfigured circle while explaining paused recovery', async () => {
+  it('#3676 does not offer to set up a circle while paused', async () => {
     vi.mocked(apiFetch).mockResolvedValue(json({ has_circle: false }));
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Set Up Recovery Circle' });
     expect(
-      screen.getByText(
-        'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'
+      await screen.findByText(
+        "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Set Up Recovery Circle' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Set Up Recovery Circle' })
+    ).not.toBeInTheDocument();
   });
 
   // ── Sole MFA protection ──────────────────────────────────────────────────
@@ -600,7 +589,7 @@ describe('MFATierSelector', () => {
 
   it('shows hardened mode toggle for active last-resort tier', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} />);
-    expect(screen.getByText(/Hardened mode/)).toBeInTheDocument();
+    expect(screen.getByText(/Hardened Mode/)).toBeInTheDocument();
   });
 
   // SMS is not offered yet: the server refuses SMS enrolment outside dev/test.
@@ -611,27 +600,54 @@ describe('MFATierSelector', () => {
     expect(screen.getByText('Email code')).not.toHaveTextContent('Coming soon');
   });
 
-  // Hardened mode needs an SMS code, so its toggle is dormant: focusable,
-  // aria-disabled, described by its tag, never checked, and inert on click.
-  it('keeps the hardened toggle dormant until SMS ships', () => {
-    const onToggleRecoveryHardened = vi.fn();
+  it('leaves pairing off when the server has no explicit pairing policy', () => {
+    render(
+      <MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} recoveryHardened />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText(/Phone verification is unavailable on this server/)
+    ).toBeInTheDocument();
+  });
+
+  it('offers independent email setup with phone enrolled and requires both before pairing', () => {
+    const props = {
+      ...defaultProps,
+      phoneMfaSetup: <div>Phone verification</div>,
+      phoneEnrolled: true,
+      emailPhoneHardened: false,
+    };
+    const view = render(<MFATierSelector {...props} activeMethods={['totp', 'sms']} />);
+    expect(screen.getByRole('button', { name: 'Set up email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeDisabled();
+    view.rerender(<MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} />);
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeEnabled();
+    view.rerender(
+      <MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} emailPhoneHardened />
+    );
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeEnabled();
+  });
+
+  it('explains that unpairing restores the previous recovery setting', () => {
     render(
       <MFATierSelector
         {...defaultProps}
-        activeMethods={['totp', 'email']}
-        onToggleRecoveryHardened={onToggleRecoveryHardened}
+        activeMethods={['totp', 'email', 'sms']}
+        phoneMfaSetup={<div>Phone verification</div>}
+        phoneEnrolled
+        emailPhoneHardened
+        recoveryHardened
       />
     );
-    const toggle = screen.getAllByTestId('toggle-switch')[1];
-    expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAttribute('aria-disabled', 'true');
-    expect(toggle).not.toBeDisabled();
-    const describedBy = toggle.getAttribute('aria-describedby');
-    expect(describedBy && document.getElementById(describedBy)).toHaveTextContent('Coming soon');
-
-    fireEvent.click(toggle);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(onToggleRecoveryHardened).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hardened Mode' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.'
+    );
   });
 
   it('shows recovery-only preview text for eligible but inactive tiers', () => {
@@ -1570,7 +1586,7 @@ describe('MFATierSelector', () => {
         expect(apiFetch).toHaveBeenCalledWith('/api/v1/mfa/recovery-requests')
       );
       expect(screen.getByText(/^No recovery key configured/)).toBeInTheDocument();
-      expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument();
+      expect(screen.getByText(/^Recovery Circle is temporarily paused, so/)).toBeInTheDocument();
     });
   });
   describe('phone-aware last-resort controls (#390)', () => {
@@ -1593,16 +1609,47 @@ describe('MFATierSelector', () => {
       ).toBeInTheDocument();
     });
 
-    it('distinguishes an old SMS marker from a verified phone on the same capable server', () => {
-      const props = { ...defaultProps, activeMethods: ['totp', 'sms'], phoneMfaSetup: phone };
-      const { rerender } = render(<MFATierSelector {...props} />);
+    it.each([undefined, false])(
+      'distinguishes a legacy SMS marker from an enrolled phone with pairing flag %s',
+      (emailPhoneHardened) => {
+        const props = {
+          ...defaultProps,
+          activeMethods: ['totp', 'sms'],
+          phoneMfaSetup: phone,
+          emailPhoneHardened,
+        };
+        const { rerender } = render(<MFATierSelector {...props} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={null} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
+        expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
+        expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled />);
+        expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      }
+    );
+
+    it('keeps targeted email removal separate from legacy SMS cleanup', () => {
+      const props = {
+        ...defaultProps,
+        phoneMfaSetup: phone,
+        phoneEnrolled: false,
+        emailPhoneHardened: false,
+      };
+      const { rerender } = render(
+        <MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} />
+      );
+      expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
-      expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
-      expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled />);
-      expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Disable email and phone' })).toBeNull();
+      rerender(<MFATierSelector {...props} activeMethods={['totp', 'sms']} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable SMS' }));
+      expect(screen.getByRole('dialog', { name: 'Disable SMS verification' })).toBeInTheDocument();
+      expect(
+        screen.getByText('This removes SMS verification from your account.')
+      ).toBeInTheDocument();
     });
 
     it('uses email-only removal copy when modern controls exist without an active phone', () => {

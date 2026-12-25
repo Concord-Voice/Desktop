@@ -17,6 +17,7 @@ import { getVoiceActionGeneration } from './voiceActionGeneration';
 import { releaseVoiceJoinWhenCapturesSettle } from './captureLeaseClient';
 import { dismissSoftPresence } from './softPresenceApi';
 import { voiceService } from './voiceService';
+import { VoiceJoinCancelledError } from './voiceJoinCancelledError';
 
 const COLD_START_PRIVACY_INTENT = { isMuted: true, isDeafened: false } as const;
 
@@ -160,6 +161,17 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
 
     afterJoin.clearSoftDisconnectPrompt();
   } catch (err: unknown) {
+    // Leave during the rejoin: the prompt would stay on "rejoining" with nothing behind it.
+    const current = useVoiceStore.getState().softDisconnectPrompt;
+    if (
+      err instanceof VoiceJoinCancelledError &&
+      isSameAuthLifecycle(authSnapshot) &&
+      current?.mode === 'rejoining'
+    ) {
+      useVoiceStore.getState().clearSoftDisconnectPrompt();
+      return;
+    }
+
     if (isRejoinFenceStale(authSnapshot, voiceActionGeneration)) {
       return;
     }

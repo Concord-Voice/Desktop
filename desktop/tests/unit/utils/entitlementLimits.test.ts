@@ -3,31 +3,31 @@ import {
   FREE_ATTACHMENT_BYTES,
   PREMIUM_ATTACHMENT_BYTES,
   LEGACY_UPLOAD_PATH_CEILING_BYTES,
+  MAX_STREAMED_ATTACHMENT_BYTES,
   MAX_DECRYPTABLE_ATTACHMENT_BYTES,
   resolveAttachmentLimit,
   formatLimitBytes,
 } from '@/renderer/utils/policy/entitlementLimits';
+import { serverEntitlementsFor } from '@/renderer/utils/policy/serverEntitlements';
 
 describe('attachment limit constants', () => {
   it('free mirrors the Go free floor (entitlements.go:111)', () => {
     expect(FREE_ATTACHMENT_BYTES).toBe(33_554_432);
   });
 
-  // Regression for the wrong-axis bug (#2157): 536_870_912 is the Mach 3
-  // SERVER-wide number, not the personal premium ceiling. Using it made the
-  // composer promise free users that Premium raises their limit to 512 MB.
-  it('premium mirrors the Go premium user axis, not the Mach 3 server axis', () => {
-    expect(PREMIUM_ATTACHMENT_BYTES).toBe(268_435_456);
-    expect(PREMIUM_ATTACHMENT_BYTES).not.toBe(536_870_912);
+  it('premium mirrors the Go premium user axis (1 GiB Supersonic)', () => {
+    expect(PREMIUM_ATTACHMENT_BYTES).toBe(1_073_741_824);
+    expect(PREMIUM_ATTACHMENT_BYTES).toBeLessThan(MAX_STREAMED_ATTACHMENT_BYTES);
+    expect(PREMIUM_ATTACHMENT_BYTES).not.toBe(268_435_456);
   });
 
   it('the download guard is derived from the largest readable envelope, not a multipart guess', () => {
     // Was PREMIUM + 4096, with a comment claiming the 4096 mirrored the server's
     // multipart-header allowance. That derivation is wrong for this format: the
     // guard must admit a maximum-size v3 blob, whose overhead is the 28-byte
-    // header plus 28 bytes for each of its 129 chunks (1 GiB streaming ceiling).
-    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(1_073_741_824 + 28 + 28 * 129);
-    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(1_073_745_464);
+    // header plus 28 bytes for each of its 513 chunks (4 GiB streaming ceiling).
+    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(4_294_967_296 + 28 + 28 * 513);
+    expect(MAX_DECRYPTABLE_ATTACHMENT_BYTES).toBe(4_294_981_688);
   });
 
   it('still admits a maximum-size LEGACY blob', () => {
@@ -205,6 +205,45 @@ describe('resolveAttachmentLimit', () => {
       expect(r.limitBytes).toBe(FREE_ATTACHMENT_BYTES);
     });
   });
+
+  describe('max(user, serverAxis) composition for 1 GiB Supersonic and Mach 1-3', () => {
+    it.each([
+      { tier: 'groundspeed', expectedBytes: FREE_ATTACHMENT_BYTES },
+      { tier: 'mach1', expectedBytes: 268_435_456 },
+      { tier: 'mach2', expectedBytes: 536_870_912 },
+      { tier: 'mach3', expectedBytes: 1_073_741_824 },
+    ])(
+      'lifts a free user to the $tier server limit when chunked upload is supported',
+      ({ tier, expectedBytes }) => {
+        const r = resolveAttachmentLimit({
+          chunkedUploadSupported: true,
+          userMaxAttachmentBytes: FREE_ATTACHMENT_BYTES,
+          serverMaxUploadBytes: serverEntitlementsFor(tier).maxUploadBytes,
+        });
+        expect(r).toEqual({
+          limitBytes: expectedBytes,
+          source: 'entitlement',
+          entitlementBytes: expectedBytes,
+        });
+      }
+    );
+
+    it.each(['groundspeed', 'mach1', 'mach2', 'mach3'] as const)(
+      'keeps the 1 GiB Supersonic user axis on a %s server via max(user, serverAxis)',
+      (tier) => {
+        const r = resolveAttachmentLimit({
+          chunkedUploadSupported: true,
+          userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
+          serverMaxUploadBytes: serverEntitlementsFor(tier).maxUploadBytes,
+        });
+        expect(r).toEqual({
+          limitBytes: 1_073_741_824,
+          source: 'entitlement',
+          entitlementBytes: 1_073_741_824,
+        });
+      }
+    );
+  });
 });
 
 describe('formatLimitBytes', () => {
@@ -214,8 +253,15 @@ describe('formatLimitBytes', () => {
     expect(formatLimitBytes(134_217_728)).toBe('128 MB');
   });
 
+  it('writes a whole gigabyte as GB', () => {
+    expect(formatLimitBytes(1_073_741_824)).toBe('1 GB');
+    expect(formatLimitBytes(4_294_967_296)).toBe('4 GB');
+  });
+
   it('leaves a fractional size alone', () => {
-    expect(formatLimitBytes(189_267_148)).toBe('180.5 MB');
+    expect(formatLimitBytes(189_267_148)).toBe('180.49 MB');
+    // 1.863 GiB: "1.9 GB" would promise more than the server takes.
+    expect(formatLimitBytes(2_000_000_000)).toBe('1.86 GB');
   });
 
   it('does not mangle sub-megabyte units', () => {
@@ -265,21 +311,13 @@ describe('resolveAttachmentLimit — three capability states, not two', () => {
 });
 
 describe('the desktop never offers an upload it cannot open', () => {
-  // The server-wide Mach grant lifts a member to 512 MiB, but
-  // MAX_DECRYPTABLE_ATTACHMENT_BYTES is derived from the 256 MiB premium
-  // entitlement -- and that constant is where MEASUREMENT put the renderer's
-  // memory ceiling, not a guess. So a 512 MiB attachment would upload and then
-  // open for nobody, its own author included.
-  //
-  // The mismatch was latent while the legacy ceiling capped uploads at 128 MiB.
-  // The chunked path is what makes 512 MiB reachable, which is why it is this
-  // change's job to hold the invariant the constant already claims.
-  const MACH3_SERVER_BYTES = 536_870_912; // 512 MiB
-  const OVERSIZE_GRANT_BYTES = 2_147_483_648; // 2 GiB, above the streaming ceiling
+  // MAX_DECRYPTABLE_ATTACHMENT_BYTES is the 4 GiB streaming ceiling plus v3 envelope
+  // overhead: the most a self-hosted operator can set. Every plan stops at 1 GiB.
+  const MACH3_SERVER_BYTES = 1_073_741_824; // 1 GiB
+  const OVERSIZE_GRANT_BYTES = 8_589_934_592; // 8 GiB, above the streaming ceiling
 
-  it('clamps a server grant above 1 GiB to what this build can decrypt', () => {
+  it('clamps a server grant above 4 GiB to what this build can decrypt', () => {
     const limit = resolveAttachmentLimit({
-      tier: 'premium',
       userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
       serverMaxUploadBytes: OVERSIZE_GRANT_BYTES,
       chunkedUploadSupported: true,
@@ -295,10 +333,32 @@ describe('the desktop never offers an upload it cannot open', () => {
     expect(limit.entitlementBytes).toBe(OVERSIZE_GRANT_BYTES);
   });
 
-  it('a 512 MiB Mach 3 grant is no longer clamped now that downloads stream', () => {
+  it.each([
+    ['below the plan limit', 52_428_800],
+    ['above the plan limit', 4_294_967_296],
+  ])("uses the self-hosted operator's own limit %s, whatever the plan axes say", (_, limit) => {
+    expect(
+      resolveAttachmentLimit({
+        userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
+        serverMaxUploadBytes: PREMIUM_ATTACHMENT_BYTES,
+        instanceMaxBytes: limit,
+        chunkedUploadSupported: true,
+      })
+    ).toEqual({ limitBytes: limit, source: 'server-setting', entitlementBytes: limit });
+  });
+
+  it('ignores an unusable or inherited operator limit', () => {
+    const base = { userMaxAttachmentBytes: FREE_ATTACHMENT_BYTES, chunkedUploadSupported: true };
+    for (const instanceMaxBytes of [0, -1, Number.NaN]) {
+      expect(resolveAttachmentLimit({ ...base, instanceMaxBytes }).source).toBe('entitlement');
+    }
+    const polluted = Object.assign(Object.create({ instanceMaxBytes: 4_294_967_296 }), base);
+    expect(resolveAttachmentLimit(polluted).limitBytes).toBe(FREE_ATTACHMENT_BYTES);
+  });
+
+  it('a 1 GiB Mach 3 grant is no longer clamped now that downloads stream', () => {
     const limit = resolveAttachmentLimit({
-      tier: 'premium',
-      userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
+      userMaxAttachmentBytes: FREE_ATTACHMENT_BYTES,
       serverMaxUploadBytes: MACH3_SERVER_BYTES,
       chunkedUploadSupported: true,
     });
@@ -306,11 +366,10 @@ describe('the desktop never offers an upload it cannot open', () => {
     expect(limit.source).toBe('entitlement');
   });
 
-  it('POSITIVE CONTROL: a 256 MiB grant is NOT clamped', () => {
+  it('POSITIVE CONTROL: a 1 GiB Supersonic grant is NOT clamped', () => {
     // Without this, a clamp that fired on everything would pass the test above
     // while capping every premium user below what they bought.
     const limit = resolveAttachmentLimit({
-      tier: 'premium',
       userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
       serverMaxUploadBytes: PREMIUM_ATTACHMENT_BYTES,
       chunkedUploadSupported: true,
@@ -325,7 +384,6 @@ describe('the desktop never offers an upload it cannot open', () => {
     // the one reported -- naming the decryptable ceiling here would tell the
     // user to blame the wrong thing.
     const limit = resolveAttachmentLimit({
-      tier: 'premium',
       userMaxAttachmentBytes: PREMIUM_ATTACHMENT_BYTES,
       serverMaxUploadBytes: MACH3_SERVER_BYTES,
       chunkedUploadSupported: false,

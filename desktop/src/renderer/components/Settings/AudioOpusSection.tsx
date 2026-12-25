@@ -157,7 +157,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           // their label. The select stays usable; selecting one snaps back.
           options={frameSizeOptions.map((o) => ({
             value: o.value,
-            label: o.premium ? `${o.label} \u{1F512} Premium` : o.label,
+            label: o.premium ? `${o.label} · Supersonic` : o.label,
           }))}
           value={String(adaptivePtime ? 0 : frameSize)}
           onChange={handleFrameSizeChange}

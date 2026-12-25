@@ -85,6 +85,12 @@ describe('preload sandbox contract (integration)', () => {
     expect(content).not.toMatch(/exposeInMainWorld\([^,]+,\s*ipcRenderer\s*\)/);
   });
 
+  it('exposes the security-key window channels', () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]webauthn:ceremony['"]/);
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]webauthn:cancel['"]/);
+  });
+
   it('exposes the billing launcher channel (#1305)', () => {
     const content = readFileSync(preloadPath, 'utf-8');
     expect(content).toContain('billing:open');
@@ -100,6 +106,15 @@ describe('preload sandbox contract (integration)', () => {
     // The `tray:action` push is re-validated in the preload, so the closed-enum
     // guard must ship inside the bundle rather than be required.
     expect(content).toContain('isTrayAction');
+  });
+
+  it('exposes only the two call pop-out channels (IPC contract 44)', () => {
+    const content = readFileSync(preloadPath, 'utf-8');
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]pip:setAlwaysOnTop['"]/);
+    expect(content).toMatch(/ipcRenderer\.invoke\(['"]pip:return['"]/);
+    for (const removed of ['pip:open', 'pip:close', 'pip:session', 'pip:opened', 'pip:closed']) {
+      expect(content).not.toContain(removed);
+    }
   });
 
   it('exposes only the dedicated account-erasure confirmation deep-link bridge', () => {

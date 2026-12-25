@@ -6,7 +6,7 @@ import {
   deriveThemeVariables,
   applyCustomThemeVariables,
   clearCustomThemeVariables,
-  isValidHex,
+  isValidPalette,
 } from '../../utils/ui/colorUtils';
 import { DEFAULT_CLIENT_BEHAVIOR, type ClientBehavior } from '../../../shared/clientBehavior';
 import { deriveOverlayColors } from '../../utils/ui/overlayColors';
@@ -35,7 +35,6 @@ import {
   computeAppliedZoom,
   cssUiScaleFor,
   getZoomBridge,
-  isPipWindow,
 } from '../../utils/ui/uiZoom';
 
 export interface AppearanceSettings {
@@ -102,6 +101,8 @@ export interface AppearanceSettings {
    * blob literal fails to compile if the key is forgotten.
    */
   trayIconStyle: TrayIconStyle;
+  /** Decorative grain and accent glow over the main layout (#36). Off unless chosen. */
+  backgroundAtmosphere: boolean;
 }
 
 /** Lower + upper bound for the STORED uiScale — the zoom-bridge slider range.
@@ -155,7 +156,7 @@ interface SettingsState {
   allowNsfwContent: boolean;
   /**
    * The page zoom factor last handed to the zoom bridge, or `null` when none has
-   * been (a shell without the bridge, a PiP window, or not yet applied). Runtime
+   * been (a shell without the bridge, or not yet applied). Runtime
    * only — excluded from persistence by `partialize`, because it describes this
    * window at its current width, not a preference. Read by the UI Scale slider
    * to say when the choice is being limited. Written only by `applyUiZoom`.
@@ -177,6 +178,7 @@ interface SettingsState {
   setFontNavigation: (id: AppFontId) => void;
   setFontMessages: (id: AppFontId) => void;
   setTrayIconStyle: (style: TrayIconStyle) => void;
+  setBackgroundAtmosphere: (enabled: boolean) => void;
   setClientBehavior: (value: ClientBehavior) => void;
   setSubscriptionResetAcknowledged: (acknowledged: boolean) => void;
   setAllowNsfwContent: (allowed: boolean) => void;
@@ -199,6 +201,7 @@ const defaultAppearance: AppearanceSettings = {
   fontNavigation: 'default',
   fontMessages: 'default',
   trayIconStyle: 'auto',
+  backgroundAtmosphere: false,
 };
 
 /**
@@ -209,14 +212,7 @@ const defaultAppearance: AppearanceSettings = {
 function sanitizeCustomColors(appearance: AppearanceSettings): AppearanceSettings {
   const c: unknown = appearance.customColors;
   if (c === null || c === undefined) return appearance;
-  const valid =
-    typeof c === 'object' &&
-    [
-      (c as Partial<CustomColors>).background,
-      (c as Partial<CustomColors>).accentPrimary,
-      (c as Partial<CustomColors>).accentSecondary,
-    ].every((v) => typeof v === 'string' && isValidHex(v));
-  if (valid) return appearance;
+  if (isValidPalette(c)) return appearance;
   return {
     ...appearance,
     customColors: null,
@@ -294,10 +290,9 @@ function applyUiScale(chosen: number) {
  *  - A zero-width window (minimised, or not yet laid out). Its width says
  *    nothing about the layout, so the last factor is kept; the resize that
  *    restores it recomputes.
- *  - PiP windows share this module and this store, but must stay at 1x.
  */
 function applyUiZoom(chosen: number, setZoom: SetZoomFactor | null): void {
-  if (setZoom === null || isPipWindow()) return;
+  if (setZoom === null) return;
   const innerWidth = globalThis.innerWidth;
   if (!Number.isFinite(innerWidth) || innerWidth <= 0) return;
   const current = useSettingsStore.getState().appliedUiZoom;
@@ -432,6 +427,11 @@ export const useSettingsStore = wrapStore(
             appearance: { ...state.appearance, uiScale: clampUiScale(uiScale) },
           })),
 
+        setBackgroundAtmosphere: (backgroundAtmosphere) =>
+          set((state) => ({
+            appearance: { ...state.appearance, backgroundAtmosphere },
+          })),
+
         setHighContrast: (highContrast) =>
           set((state) => ({
             appearance: { ...state.appearance, highContrast },
@@ -443,16 +443,14 @@ export const useSettingsStore = wrapStore(
           })),
 
         // LOAD-BEARING setter names: the draft layer write-throughs via
-        // callSetter → set<Key> (draftSettingsStore.ts) and Revert restores by
-        // iterating appearance keys → set<Key>. Renaming breaks live-preview/revert
-        // (the regression documented at draftSettingsStore.ts restoreAppearanceFromSnapshot).
+        // callSetter → set<Key> (draftSettingsStore.ts). Renaming breaks live preview.
         setAppFont: (appFont) => set((state) => ({ appearance: { ...state.appearance, appFont } })),
 
         setDyslexicSupport: (dyslexicSupport) =>
           set((state) => ({ appearance: { ...state.appearance, dyslexicSupport } })),
 
         // Name is load-bearing: draftSettingsStore derives `set${Key}` at runtime,
-        // so a mismatch fails live-preview/revert SILENTLY. See the note above setAppFont.
+        // so a mismatch fails live preview SILENTLY. See the note above setAppFont.
         setGifPlayback: (gifPlayback) =>
           set((state) => ({ appearance: { ...state.appearance, gifPlayback } })),
 
@@ -615,7 +613,7 @@ useSettingsStore.subscribe(
 
 // Re-evaluate the width cap when the window resizes (#2367 part 2). Registered
 // unconditionally and cheap when it has nothing to do: `applyUiZoom` returns at
-// once without the zoom bridge or in a PiP window.
+// once without the zoom bridge.
 globalThis.addEventListener?.('resize', () => {
   applyUiZoom(useSettingsStore.getState().appearance.uiScale, getZoomBridge());
 });

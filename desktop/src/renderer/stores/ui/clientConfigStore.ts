@@ -121,10 +121,30 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane supports Mach 2+ custom vanity invite links.
      *  Absent on older self-hosted servers. */
     vanityInvitesSupported: z.boolean().optional(),
+    /** Whether this control plane serves the Airspace public server directory.
+     *  Absent on older self-hosted servers, which have no directory routes. */
+    airspaceSupported: z.boolean().optional(),
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
   }),
+  /** User-visible settings a self-hosted operator changed from their defaults.
+   *  Absent when there are none. An entry this build cannot read becomes null, so
+   *  a newer server's setting never hides one it does know. The server enforces
+   *  every setting, so this only drives limits and copy. */
+  customizedSettings: z
+    .array(
+      z
+        .object({
+          setting: z.string(),
+          value: z.number().int().positive(),
+          default: z.number().int().positive(),
+        })
+        .nullable()
+        .catch(null)
+    )
+    .optional()
+    .catch(undefined),
 });
 
 export type ServerCapabilities = z.infer<typeof ServerCapabilitiesSchema>;
@@ -187,6 +207,9 @@ interface ClientConfig {
 
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
+  /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
+   *  but the operator's limit still holds, so only a server switch clears this. */
+  customizedSettings: ServerCapabilities['customizedSettings'];
   activityHistoryCapability: ActivityHistoryCapabilityState;
   chunkedUploadCapability: ChunkedUploadCapabilityState;
   /** Set by the capabilities fetch on both paths, like the two above. */
@@ -211,6 +234,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaUrl: '',
   spaIpcContract: 0,
   serverCapabilities: null,
+  customizedSettings: undefined,
   activityHistoryCapability: { status: 'loading' },
   chunkedUploadCapability: { status: 'loading' },
   mfaEnforcementCapability: { status: 'loading' },
@@ -224,7 +248,12 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
-  setServerCapabilities: (serverCapabilities) => set({ serverCapabilities }),
+  setServerCapabilities: (serverCapabilities) =>
+    set(
+      serverCapabilities
+        ? { serverCapabilities, customizedSettings: serverCapabilities.customizedSettings }
+        : { serverCapabilities }
+    ),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
   setChunkedUploadCapability: (chunkedUploadCapability) => set({ chunkedUploadCapability }),
   setMfaEnforcementCapability: (mfaEnforcementCapability) => set({ mfaEnforcementCapability }),
@@ -237,6 +266,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaUrl: '',
       spaIpcContract: 0,
       serverCapabilities: null,
+      customizedSettings: undefined,
       activityHistoryCapability: { status: 'loading' },
       chunkedUploadCapability: { status: 'loading' },
       mfaEnforcementCapability: { status: 'loading' },
@@ -299,6 +329,16 @@ export function useVanityInvitesUnsupported(): boolean {
   return useClientConfigStore((s) => isVanityInvitesUnsupported(s.serverCapabilities));
 }
 
+/** Whether the connected server is CONFIRMED not to serve Airspace. Fails open
+ *  while capabilities are loading, like `isVanityInvitesUnsupported`. */
+export function isAirspaceUnsupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities !== null && capabilities.features.airspaceSupported !== true;
+}
+
+export function useAirspaceUnsupported(): boolean {
+  return useClientConfigStore((s) => isAirspaceUnsupported(s.serverCapabilities));
+}
+
 export function usePhoneMfa(): PhoneMfaCapability | undefined {
   return useClientConfigStore((s) => s.serverCapabilities?.auth.phoneMfa);
 }
@@ -330,4 +370,14 @@ export function useLegalUrls(): {
     privacyPolicyUrl: privacyPolicyUrl ?? DEFAULT_PRIVACY_POLICY_URL,
     mobilePolicyUrl: mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL,
   };
+}
+
+/** The per-file attachment limit a self-hosted operator set for everyone, or
+ *  undefined when the server uses the default. */
+export function useAttachmentLimitSetting(): { value: number; default: number } | undefined {
+  return (
+    useClientConfigStore((s) =>
+      s.customizedSettings?.find((c) => c?.setting === 'attachmentMaxBytes')
+    ) ?? undefined
+  );
 }

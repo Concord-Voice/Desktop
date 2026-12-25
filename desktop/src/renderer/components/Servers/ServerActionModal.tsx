@@ -1,6 +1,7 @@
 import React from 'react';
 import { Compass } from 'lucide-react';
 import Modal from '../ui/Modal';
+import { useAirspaceUnsupported } from '../../stores/ui/clientConfigStore';
 import './ServerActionModal.css';
 
 interface ServerActionModalProps {
@@ -18,6 +19,7 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
   onJoinServer,
   onExploreAirspace,
 }) => {
+  const airspaceUnsupported = useAirspaceUnsupported();
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Add a Server" width="small">
       <div className="server-action-choices">
@@ -102,7 +104,7 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
           </svg>
         </button>
 
-        {onExploreAirspace && (
+        {onExploreAirspace && !airspaceUnsupported && (
           <button
             className="server-action-choice"
             onClick={() => {
