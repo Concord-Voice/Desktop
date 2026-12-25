@@ -234,10 +234,18 @@ channel's server member list or in the DM's participants, and it always fetches
 that list, once per sweep: the stores map a channel to its server, but their
 member lists can be stale, so never take a positive answer from them. A user
 outside the conversation is refused before any key fetch and starts no retry
-timer. A channel guard taken before any list is read is asserted before every send,
+timer. All waiting recipients of one conversation and one requested version go in ONE
+upload (`processPendingKeyGroup`), but each recipient passes the member check on
+their own, and one who fails is left out while the rest are served. If the
+key changes between two wraps, the group's upload is dropped and retried. Every
+upload names the epoch of the key it wraps, read together with that key, also when
+the request names none (a DM's never does). The server stores an upload without a
+version under the newest epoch, so a stale key would be stored as the newest one.
+A channel guard taken before any list is read is asserted before every send,
 so a key change in between, such as a removal, sends nothing and retries.
 A 403 or 404 counts as outside (for the channel lookup, the DM lookup is
-tried next). A 429 ends the sweep and retries later. Any other failure serves
+tried next). A 429 ends the sweep, sends the recipients already checked, and retries later.
+A 429 on the upload itself sends nothing more. Any other failure serves
 nobody who depends on that lookup and uses the normal retry. The list covers the
 whole server, not who can view a private channel. The control plane supplies it,
 so this check does not replace verified recipient keys.
@@ -280,9 +288,12 @@ also stay BEFORE the body parse, so a refused request never pays for a read it
 was never going to use, and it carries a 250 ms admission bound: `IsRateLimited`
 fails open on a Redis error, so without one a stalled Redis costs the ceiling AND
 holds the request for the full server timeout. It is sized
-to legitimate peer-fulfillment fan-out — the pending-keys reader shows every
-holder every non-self pending row, so an N-participant conversation emits up to
-(N/2)² POSTs per sweep — and bounds the multi-account aggregate only; the route's
+to legitimate peer-fulfillment fan-out: the pending-keys reader shows every
+holder every non-self pending row, and each holder sends one POST per sweep for
+each requested version, so an N-participant conversation waiting for one version
+emits at most N-1 POSTs per sweep (24 for a full group of 25). Rotation claims
+share the bucket, so the rotation coordinator spreads them over 200 ms per
+participant (`useWebSocket.ts`). It bounds the multi-account aggregate only; the route's
 own 10/min per-user limit is what bounds a single actor.
 
 ### DM rotation is one atomic successor claim
@@ -309,7 +320,7 @@ not on role, so a current-epoch holder can establish a successor there directly
 without a `key_revocation` cue — the documented self-heal path
 (`performDMKeyRotation`), which the completeness fence forces to cover every
 keyed participant, so it is a benign re-key every key holder receives, never a lockout
-(accepted in security review). Its per-conversation budget (10 per 24 h) is READ
+(accepted in security review). Its per-conversation budget (25 per 24 h) is READ
 before the transaction and SPENT only by a committed rotation, because every
 participant shares it and the route refuses several request shapes: if
 refusals spent it, one member (or one old client still posting bodyless)

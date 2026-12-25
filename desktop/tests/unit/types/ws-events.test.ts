@@ -32,6 +32,7 @@ import {
   DMParticipantRemovedSchema,
   DMRoleChangedSchema,
   DMGroupDeletedSchema,
+  DMConversationUpdatedSchema,
   DMSubscribedSchema,
   DMConversationHiddenSchema,
   DMConversationClearedSchema,
@@ -40,7 +41,7 @@ import {
   FriendRequestAcceptedSchema,
   FriendRemovedSchema,
   FriendCodeClaimedSchema,
-  // Voice (9)
+  // Voice (10)
   VoiceStateUpdateSchema,
   VoiceMoveSchema,
   ChannelAccessRevokedSchema,
@@ -49,6 +50,7 @@ import {
   DMVoiceCallCanceledSchema,
   DMVoiceCallDeclinedSchema,
   DMVoiceCallTimedOutSchema,
+  DMCallEventSchema,
   VoiceRosterSnapshotSchema,
   // Presence (5)
   PresenceSchema,
@@ -450,6 +452,49 @@ describe('ws-events schemas — happy path (one per event)', () => {
     expect(result.success).toBe(true);
   });
 
+  it('DMConversationUpdatedSchema accepts full, null, and partial envelopes and rejects invalid inputs', () => {
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: {
+          conversation_id: UUID_A,
+          name: 'Night Crew',
+          icon_url: `/api/v1/media/dm-icons/${UUID_A}`,
+        },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, name: null, icon_url: null },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: 'not-a-uuid' },
+      }).success
+    ).toBe(false);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, icon_url: '' },
+      }).success
+    ).toBe(false);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, icon_url: 'javascript:alert(1)' },
+      }).success
+    ).toBe(false);
+  });
+
   it('DMSubscribedSchema accepts a canonical dm-subscribed envelope', () => {
     const result = DMSubscribedSchema.safeParse({
       type: 'dm_subscribed',
@@ -796,6 +841,33 @@ describe('ws-events schemas — happy path (one per event)', () => {
       },
     });
     expect(result.success).toBe(true);
+  });
+
+  it('DMCallEventSchema accepts live and stored call rows and rejects an unknown status', () => {
+    const envelope = (payload: Record<string, unknown>) => ({
+      type: 'dm_call_event',
+      data: {
+        conversation_id: UUID_A,
+        message_id: UUID_C,
+        created_at: '2026-12-24T12:00:00Z',
+        call_event_payload: {
+          ring_id: UUID_C,
+          caller_user_id: UUID_B,
+          participant_user_ids: [UUID_B],
+          started_at: '2026-12-24T12:00:00.123456789Z',
+          duration_seconds: 0,
+          ...payload,
+        },
+      },
+    });
+    const parses = (payload: Record<string, unknown>) =>
+      DMCallEventSchema.safeParse(envelope(payload)).success;
+    expect(parses({ status: 'started' })).toBe(true);
+    expect(parses({ status: 'answered', answered_at: '2026-12-24T12:00:05Z' })).toBe(true);
+    expect(parses({ status: 'missed', ended_at: '2026-12-24T12:00:45Z' })).toBe(true);
+    expect(parses({ status: 'missed', participant_user_ids: null })).toBe(true);
+    expect(parses({ status: 'ringing' })).toBe(false);
+    expect(parses({ status: 'started', started_at: 'yesterday' })).toBe(false);
   });
 
   // ──────────── Presence (5) ───────────────────────────────────────────
@@ -2712,10 +2784,10 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 92 members', () => {
+  it('WebSocketEventSchema has exactly 94 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(92);
+    expect(WebSocketEventSchema.options).toHaveLength(94);
   });
 
   it('WebSocketEventSchema accepts server_boost_updated and rejects malformed server_id', () => {

@@ -46,6 +46,7 @@ const mockWsService = {
 
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => mockWsService,
+  fullJitter: (base: number) => Math.random() * base,
   ConnectionState: {
     DISCONNECTED: 'disconnected',
     CONNECTING: 'connecting',

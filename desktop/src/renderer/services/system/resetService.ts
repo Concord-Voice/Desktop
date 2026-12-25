@@ -66,6 +66,7 @@ import { resetPostLoginHydrationLifecycle } from './postLoginHydrationLifecycle'
 import { clearIndex } from '../messaging/searchService';
 import { bulkRequestPacer } from '../messaging/searchChunk';
 import { e2eeService } from '../e2ee/e2eeService';
+import { clearAuthenticatedMediaCache } from '../../hooks/ui/useAuthenticatedMediaUrl';
 
 /**
  * Same-account recovery fence — the narrowest tier.
@@ -153,6 +154,9 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // memberships — and tell them, by omission, which servers the previous user
   // was in.
   clearMutualServersCache();
+  // CWE-212: revoke all cached identity-media Blob URLs and abort in-flight
+  // media requests so no avatar, server icon, or DM icon survives logout.
+  clearAuthenticatedMediaCache();
   useMemberStore.getState().clearMembers();
   // #3406: roles, effective permissions, overrides and the record of override
   // writes in flight all belong to the account that is ending. The in-flight

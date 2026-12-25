@@ -111,11 +111,28 @@ import {
   forceCheckForUpdates,
   downloadUpdate,
   safeQuitAndInstall,
-  getAllowPrerelease,
-  setAllowPrerelease,
+  getUpdateChannelState,
+  setUpdateChannel,
+  getAutoUpdateState,
+  setAutoUpdateEnabled,
+  fetchRemoteReleaseNotes,
+  runStartupSplashAutoUpdate,
+  startScheduledUpdateChecks,
   getUpdateLogger,
   getUpdateLogPath,
 } from './updater';
+import { consumePendingVoiceRejoin, savePendingVoiceRejoin } from './pendingVoiceRejoin';
+import { getLaunchUpdateChannel, initLaunchUpdateChannel } from './updateChannelPrefs';
+import {
+  isUpdateChannel,
+  UPDATE_GET_AUTO_UPDATE,
+  UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
+  UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
+  type UpdateChannelSetResult,
+} from '../shared/updateChannel';
 import { getBuildTag } from './buildInfo';
 import {
   checkUpdateSentinel,
@@ -140,8 +157,8 @@ import {
 } from './spaLoader';
 import { CONFIG_TIMEOUT_MS, SPA_RETRY_DELAYS_MS } from './spaTiming';
 import { getLiveDir } from './spaCache/cacheStore';
-import { populateCacheFromRemote } from './spaCache/populateCache';
-import { resolveCachedSpa } from './spaCache/resolveCachedSpa';
+import { populateChannelCacheFromRemote } from './spaCache/populateCache';
+import { resolveChannelCachedSpa } from './spaCache/resolveCachedSpa';
 import { SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
 import { handleDidFailLoad, handleSpaRequestSelfHeal } from './spaSelfHealMainFrame';
 import {
@@ -239,6 +256,10 @@ import { summarizeGpuInfo } from './gpuInfo';
 // never data loss (#1314 review, Gitar). Acquiring the lock this early would
 // reorder unrelated startup and isn't worth the risk.
 migrateUserData();
+
+// Latch the immutable SPA/updater launch channel once before protocol registration,
+// updater initialization, or window creation (#95).
+initLaunchUpdateChannel();
 
 // Hydrate the in-memory validated-origin set from the durable approval store (#2354).
 // Trust is minted only by the native ceremony below; this replays prior decisions.
@@ -1380,7 +1401,10 @@ async function loadBundledFallback(contents: WebContents): Promise<'bundled'> {
  * fetches the cache's index.html via the protocol handler, which serves it).
  */
 async function tryCacheLoad(contents: WebContents): Promise<'cache' | null> {
-  const cached = resolveCachedSpa();
+  if (getLaunchUpdateChannel() !== 'prerelease') {
+    return null;
+  }
+  const cached = resolveChannelCachedSpa('prerelease');
   if (!cached) {
     return null;
   }
@@ -1427,13 +1451,14 @@ async function applySpaDecision(
       // Capture the entry HTML hash for client attestation (#677). Best-effort:
       // captureSpaHash never throws, so this cannot break the load path.
       await captureSpaHash('remote', decision.url);
-      // #1870: best-effort refresh the signed LKG cache from the live origin.
-      // Fire-and-forget — must NOT delay the visible load; swallow rejections.
-      try {
-        const origin = new URL(decision.url).origin + '/';
-        void populateCacheFromRemote(origin).catch(() => {});
-      } catch {
-        // Malformed decision.url — already loaded fine; just skip the refresh.
+      // #1870 / #95: best-effort refresh the signed v2 LKG cache for prerelease only.
+      if (getLaunchUpdateChannel() === 'prerelease') {
+        try {
+          const origin = new URL(decision.url).origin + '/';
+          void populateChannelCacheFromRemote(origin, 'prerelease').catch(() => {});
+        } catch {
+          // Malformed decision.url — already loaded fine; just skip the refresh.
+        }
       }
       return 'remote';
     } catch {
@@ -1542,7 +1567,11 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
   // it had received — so it could not know whether proof of reachability
   // falsified the claim. The class decides both the copy and whether the
   // banner may be retracted; see SpaFallbackKind in shared/spaIpcTypes.ts.
-  if (decision.mode === 'bundled' && isUnexpectedBundled(decision.reason)) {
+  if (
+    getLaunchUpdateChannel() === 'prerelease' &&
+    decision.mode === 'bundled' &&
+    isUnexpectedBundled(decision.reason)
+  ) {
     const kind = classifyFallbackReason(decision.reason);
     // The document this load produced; a push to a successor is dropped (#86 §3.7).
     const binding = bindingFor(contents);
@@ -1574,6 +1603,9 @@ const connectionSessionDeps: ConnectionSessionDeps = {
     return app.isPackaged;
   },
   bundleRoot: path.resolve(__dirname, '../renderer'),
+  get launchChannel() {
+    return getLaunchUpdateChannel();
+  },
   getLiveDir,
   remoteSpaOrigin: getRemoteSpaBaseUrl,
   bindingFor,
@@ -2243,7 +2275,8 @@ app.whenReady().then(async () => {
     () => {
       isQuitting = true;
     },
-    notifyTrayUpdate
+    notifyTrayUpdate,
+    { deferScheduledChecks: true }
   );
 
   const updateLogger = getUpdateLogger();
@@ -2254,7 +2287,7 @@ app.whenReady().then(async () => {
     rollbackIsCrashLoop = startupCrashLoop;
   }
 
-  // Show branded splash while the main window loads (#387)
+  // Show branded splash while checking for startup updates and loading the window (#387)
   if (app.isPackaged) {
     const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
     const icon = nativeImage.createFromPath(iconPath);
@@ -2269,6 +2302,16 @@ app.whenReady().then(async () => {
       );
     }
   }
+
+  const startupUpdateOutcome = await runStartupSplashAutoUpdate({
+    skipDueToRollbackOrCrashLoop: rollbackResult !== null,
+  });
+  if (startupUpdateOutcome === 'installing') {
+    return;
+  }
+  startScheduledUpdateChecks({
+    skipInitialDelayCheck: startupUpdateOutcome === 'checked',
+  });
 
   void createWindow().then((loaded) => {
     if (loaded && monitoringUpdateStability && updateLogger) {
@@ -2680,13 +2723,17 @@ registerIpc(
   // refused regardless of state. Its document set spans both states this feature
   // covers: app://concord (the stranded bundled state) and the active remote origin.
   async (): Promise<SpaReloadResult> => {
+    const launchChannel = getLaunchUpdateChannel();
+    if (launchChannel !== 'prerelease') {
+      return { mode: 'bundled', changed: false };
+    }
     const saasContents = saasPrimary()?.webContents;
     if (!saasContents || saasContents.isDestroyed() || !app.isPackaged) {
       return { mode: 'bundled', changed: false };
     }
     clearRemoteSpaLatch();
     const before = getSpaHash();
-    const decision = await resolveSpaSource();
+    const decision = await resolveSpaSource(launchChannel);
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
     // Main initiated this swap (the renderer only TRIGGERED it), so a code already
     // delivered to the outgoing document is carried into its successor (#2363).
@@ -2738,8 +2785,17 @@ registerIpc(
         reason: 'dev mode',
       };
     }
+    const launchChannel = getLaunchUpdateChannel();
+    if (launchChannel !== 'prerelease') {
+      return {
+        currentMode: 'bundled',
+        remoteAvailable: false,
+        newerBytesAvailable: null,
+        reason: `${launchChannel} channel uses bundled renderer`,
+      };
+    }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const decision = await resolveSpaSource();
+    const decision = await resolveSpaSource(launchChannel);
     const remoteAvailable = decision.mode === 'remote' && !!decision.url;
     let newerBytesAvailable: boolean | null = null;
     if (remoteAvailable && decision.url) {
@@ -2868,14 +2924,71 @@ const NO_RESULT = { refusal: () => undefined };
 registerIpc('update:check', 'app-global-mutate', () => checkForUpdates(), NO_RESULT);
 registerIpc('update:download', 'app-global-mutate', () => downloadUpdate(), NO_RESULT);
 registerIpc('update:install', 'app-global-mutate', () => safeQuitAndInstall(), NO_RESULT);
-registerIpc('update:getAllowPrerelease', 'app-global-read', () => getAllowPrerelease(), {
-  refusal: () => false,
+registerIpc(UPDATE_GET_CHANNEL, 'app-global-read', () => getUpdateChannelState(), {
+  refusal: () => ({ channel: 'stable', launchChannel: 'stable' }),
 });
 registerIpc(
-  'update:setAllowPrerelease',
+  UPDATE_SET_CHANNEL,
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => setAllowPrerelease(enabled),
-  NO_RESULT
+  (sender, _event, channel: unknown): UpdateChannelSetResult => {
+    if (!isUpdateChannel(channel)) {
+      return { ok: false, reason: 'invalid-channel' };
+    }
+    if (channel === 'pilot' && sender.service.kind !== 'saas') {
+      return { ok: false, reason: 'not-saas' };
+    }
+    return setUpdateChannel(channel);
+  },
+  {
+    refusal: (reason): UpdateChannelSetResult => ({
+      ok: false,
+      reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
+    }),
+  }
+);
+registerIpc(UPDATE_GET_AUTO_UPDATE, 'app-global-read', () => getAutoUpdateState(), {
+  refusal: () => ({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable' as const,
+  }),
+});
+registerIpc(
+  UPDATE_SET_AUTO_UPDATE,
+  'app-global-mutate',
+  (_sender, _event, enabled: unknown): AutoUpdateSetResult => setAutoUpdateEnabled(enabled),
+  {
+    refusal: (reason): AutoUpdateSetResult => ({
+      ok: false,
+      reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
+    }),
+  }
+);
+registerIpc(
+  UPDATE_GET_RELEASE_NOTES,
+  'app-global-read',
+  (_sender, _event, version: unknown) => fetchRemoteReleaseNotes(version),
+  {
+    refusal: async () => ({
+      version: '',
+      summary: '',
+      body: '',
+      source: 'unavailable' as const,
+    }),
+  }
+);
+registerIpc(
+  'voice:savePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, payload: unknown) => savePendingVoiceRejoin(sender.service.serviceId, payload),
+  { refusal: () => false }
+);
+registerIpc(
+  'voice:consumePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, userId: unknown) => consumePendingVoiceRejoin(sender.service.serviceId, userId),
+  { refusal: () => null }
 );
 registerIpc('update:getLogPath', 'app-global-read', () => getUpdateLogPath(), {
   refusal: () => null,

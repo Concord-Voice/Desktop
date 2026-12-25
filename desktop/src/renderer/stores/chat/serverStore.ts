@@ -10,6 +10,7 @@ import {
 import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -71,6 +72,8 @@ function purgeMissingServerState(
   const fetchedServerIds = new Set(fetchedServers.map((server) => server.id));
   for (const server of currentServers) {
     if (fetchedServerIds.has(server.id)) continue;
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${server.id}`);
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${server.id}`);
     useChannelStore.getState().removeServerChannels(server.id);
     useVoiceStore.getState().pruneServerVoiceState(server.id);
     useUnreadStore.getState().clearServerUnread(server.id);
@@ -262,6 +265,8 @@ const serverStore = create<ServerState>()(
 
         removeServer: (serverId: string) => {
           for (const journal of serverFetchJournals) journal.removedIds.add(serverId);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${serverId}`);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${serverId}`);
           const { activeServerId } = get();
           useChannelStore.getState().removeServerChannels(serverId);
           useVoiceStore.getState().pruneServerVoiceState(serverId);

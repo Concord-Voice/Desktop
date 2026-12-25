@@ -155,7 +155,13 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
 
     const afterJoin = useVoiceStore.getState();
     if (afterJoin.captureDeclinedSeq !== declinedSeqBefore) {
-      afterJoin.updateSoftDisconnectPrompt({ mode: 'countdown', errorMessage: undefined });
+      afterJoin.updateSoftDisconnectPrompt({
+        mode:
+          prompt.fromUpdateRecovery || prompt.mode === 'update_recovery'
+            ? 'update_recovery'
+            : 'countdown',
+        errorMessage: undefined,
+      });
       return;
     }
 
@@ -212,4 +218,14 @@ export async function dismissSoftDisconnectSlot(): Promise<void> {
           expectedAuthGeneration: prompt.authGeneration,
         }
   );
+}
+
+/**
+ * Clear a post-update recovery prompt locally without calling the server-side
+ * `dismissSoftPresence` endpoint (the grace slot may already have expired).
+ */
+export function dismissUpdateRecoveryPrompt(): void {
+  const prompt = useVoiceStore.getState().softDisconnectPrompt;
+  if (!prompt?.fromUpdateRecovery && prompt?.mode !== 'update_recovery') return;
+  useVoiceStore.getState().clearSoftDisconnectPrompt();
 }

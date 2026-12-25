@@ -1590,6 +1590,9 @@ describe('ConversationList', () => {
       expect(container.innerHTML).not.toContain('test-attestation-2626');
       expect(container.innerHTML).not.toContain('untrusted.example');
       unmount();
+      // Retained in session cache across unmount; cleared on logout/reset.
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-ready')).toHaveLength(1);
     });
 
@@ -1606,6 +1609,8 @@ describe('ConversationList', () => {
         await ready(container);
         expect(create.mock.calls[0]?.[0]).toMatchObject({ type, size: pngBytes.byteLength });
         unmount();
+        expect(revoke).not.toHaveBeenCalled();
+        act(() => useAuthStore.getState().clearAccessToken());
         expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
       }
     );
@@ -1805,6 +1810,8 @@ describe('ConversationList', () => {
         expect(requests).toHaveLength(2);
         expect(create).toHaveBeenCalledTimes(1);
         unmount();
+        expect(revoke).not.toHaveBeenCalled();
+        act(() => useAuthStore.getState().clearAccessToken());
         expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
       }
     );
@@ -1899,14 +1906,19 @@ describe('ConversationList', () => {
           if (mutate) mutate();
           else view.unmount();
         });
-        expect(iconFetchInit()?.signal?.aborted).toBe(true);
         await settleSuccessor(name, 2);
-        expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
-        expect(create).toHaveBeenCalledTimes(1);
-        if (mutate) expectFallback(view.container);
-        else expect(view.container).toBeEmptyDOMElement();
-        view.unmount();
-        expect(revoke).toHaveBeenCalledTimes(1);
+        if (mutate) {
+          expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
+          expect(create).toHaveBeenCalledTimes(1);
+          expectFallback(view.container);
+          view.unmount();
+          expect(revoke).toHaveBeenCalledTimes(1);
+        } else {
+          expect(revoke).not.toHaveBeenCalled();
+          expect(view.container).toBeEmptyDOMElement();
+          act(() => useAuthStore.getState().clearAccessToken());
+          expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
+        }
       }
     );
 
@@ -1940,6 +1952,8 @@ describe('ConversationList', () => {
       expect(successor).toHaveAttribute('src', 'blob:2626-2');
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(0);
       unmount();
+      expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(0);
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(1);
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-1')).toHaveLength(1);
     });
@@ -2009,6 +2023,8 @@ describe('ConversationList', () => {
       );
       expect(revoke).not.toHaveBeenCalled();
       unmount();
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
     });
     const stableUpdates: Array<[string, () => void]> = [
@@ -2226,11 +2242,13 @@ describe('ConversationList', () => {
       unmount();
       const acquiredUrls = create.mock.results.map((result) => result.value as string);
       expect(acquiredUrls.length).toBeGreaterThanOrEqual(1);
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       for (const url of acquiredUrls) {
         expect(revoke.mock.calls.filter(([released]) => released === url)).toHaveLength(1);
       }
       expect(revoke.mock.calls).toHaveLength(acquiredUrls.length);
-      for (const tracked of [auth, user, dm]) {
+      for (const tracked of [dm]) {
         expect(tracked.releases.length).toBeGreaterThan(0);
         expect(tracked.releases).toHaveLength(tracked.subscribe.mock.calls.length);
         for (const release of tracked.releases) expect(release).toHaveBeenCalledTimes(1);

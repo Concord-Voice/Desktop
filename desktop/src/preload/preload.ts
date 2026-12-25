@@ -68,6 +68,25 @@ import {
   type TrayAction,
   type TrayStatusSnapshot,
 } from '../shared/trayStatus';
+import {
+  isAutoUpdateState,
+  isUpdateChannel,
+  isUpdateChannelChangedEvent,
+  UPDATE_AUTO_UPDATE_CHANGED,
+  UPDATE_CHANNEL_CHANGED,
+  UPDATE_GET_AUTO_UPDATE,
+  UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
+  UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
+  type AutoUpdateState,
+  type ReleaseNotesResult,
+  type UpdateChannel,
+  type UpdateChannelChangedEvent,
+  type UpdateChannelSetResult,
+  type UpdateChannelState,
+} from '../shared/updateChannel';
 // `captureLease` has no imports of its own. It supplies the channel constants and the
 // exact-key guards, so the `capture:lease` and `capture:leaseRevoked` pushes narrow
 // against the same anchor main and the renderer use (#87 §3.9).
@@ -438,13 +457,69 @@ contextBridge.exposeInMainWorld('electron', {
   setDeveloperMode: (enabled: boolean) =>
     ipcRenderer.invoke('app:setDeveloperMode', enabled) as Promise<void>,
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
-  getAllowPrerelease: () => ipcRenderer.invoke('update:getAllowPrerelease') as Promise<boolean>,
-  setAllowPrerelease: (enabled: boolean) =>
-    ipcRenderer.invoke('update:setAllowPrerelease', enabled),
+  getUpdateChannel: () => ipcRenderer.invoke(UPDATE_GET_CHANNEL) as Promise<UpdateChannelState>,
+  setUpdateChannel: (channel: UpdateChannel) =>
+    isUpdateChannel(channel)
+      ? (ipcRenderer.invoke(UPDATE_SET_CHANNEL, channel) as Promise<UpdateChannelSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-channel' } as const),
+  onUpdateChannelChanged: (callback: (event: UpdateChannelChangedEvent) => void) => {
+    let subscribed = true;
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!subscribed || !isUpdateChannelChangedEvent(data)) return;
+      callback({
+        channel: data.channel,
+        launchChannel: data.launchChannel,
+        reason: data.reason,
+      });
+    };
+    ipcRenderer.on(UPDATE_CHANNEL_CHANGED, handler);
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener(UPDATE_CHANNEL_CHANGED, handler);
+    };
+  },
+  getAutoUpdate: () => ipcRenderer.invoke(UPDATE_GET_AUTO_UPDATE) as Promise<AutoUpdateState>,
+  setAutoUpdate: (enabled: boolean) =>
+    typeof enabled === 'boolean'
+      ? (ipcRenderer.invoke(UPDATE_SET_AUTO_UPDATE, enabled) as Promise<AutoUpdateSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-value' } as const),
+  onUpdateAutoUpdateChanged: (callback: (state: AutoUpdateState) => void) => {
+    let subscribed = true;
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!subscribed || !isAutoUpdateState(data)) return;
+      callback({
+        enabled: data.enabled,
+        effective: data.effective,
+        lockedByChannel: data.lockedByChannel,
+        channel: data.channel,
+      });
+    };
+    ipcRenderer.on(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    };
+  },
+  getReleaseNotes: (version: string) =>
+    typeof version === 'string'
+      ? (ipcRenderer.invoke(UPDATE_GET_RELEASE_NOTES, version) as Promise<ReleaseNotesResult>)
+      : Promise.resolve({
+          version: '',
+          summary: '',
+          body: '',
+          source: 'unavailable' as const,
+        }),
+  savePendingUpdateRejoin: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('voice:savePendingUpdateRejoin', payload) as Promise<boolean>,
+  consumePendingUpdateRejoin: (userId: string) =>
+    ipcRenderer.invoke('voice:consumePendingUpdateRejoin', userId) as Promise<Record<
+      string,
+      unknown
+    > | null>,
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => {
@@ -1113,12 +1188,19 @@ export interface ElectronAPI {
   getDeveloperMode: () => Promise<boolean>;
   setDeveloperMode: (enabled: boolean) => Promise<void>;
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<string[]>;
   installUpdate: () => Promise<void>;
-  getAllowPrerelease: () => Promise<boolean>;
-  setAllowPrerelease: (enabled: boolean) => Promise<void>;
+  getUpdateChannel?: () => Promise<UpdateChannelState>;
+  setUpdateChannel?: (channel: UpdateChannel) => Promise<UpdateChannelSetResult>;
+  onUpdateChannelChanged?: (callback: (event: UpdateChannelChangedEvent) => void) => () => void;
+  getAutoUpdate?: () => Promise<AutoUpdateState>;
+  setAutoUpdate?: (enabled: boolean) => Promise<AutoUpdateSetResult>;
+  onUpdateAutoUpdateChanged?: (callback: (state: AutoUpdateState) => void) => () => void;
+  getReleaseNotes?: (version: string) => Promise<ReleaseNotesResult>;
+  savePendingUpdateRejoin?: (payload: Record<string, unknown>) => Promise<boolean>;
+  consumePendingUpdateRejoin?: (userId: string) => Promise<Record<string, unknown> | null>;
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => () => void;

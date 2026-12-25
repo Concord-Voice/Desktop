@@ -237,9 +237,34 @@ vi.mock('../../../src/main/updater', () => ({
   checkForUpdates: vi.fn(() => Promise.resolve({ updateAvailable: false })),
   downloadUpdate: vi.fn(() => Promise.resolve()),
   safeQuitAndInstall: vi.fn(() => Promise.resolve()),
-  getAllowPrerelease: vi.fn(() => false),
-  setAllowPrerelease: vi.fn(),
+  getUpdateChannelState: vi.fn(() => ({ channel: 'stable', launchChannel: 'stable' })),
+  setUpdateChannel: vi.fn(() => ({
+    ok: true,
+    channel: 'stable',
+    launchChannel: 'stable',
+    restartRequired: false,
+  })),
   getUpdateLogger: vi.fn(() => null),
+  runStartupSplashAutoUpdate: vi.fn(() => Promise.resolve('checked' as const)),
+  startScheduledUpdateChecks: vi.fn(),
+  getAutoUpdateState: vi.fn(() => ({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable' as const,
+  })),
+  setAutoUpdateEnabled: vi.fn(() => ({
+    ok: true as const,
+    state: {
+      enabled: true,
+      effective: true,
+      lockedByChannel: false,
+      channel: 'stable' as const,
+    },
+  })),
+  fetchRemoteReleaseNotes: vi.fn(() =>
+    Promise.resolve({ version: '', summary: '', body: '', source: 'unavailable' as const })
+  ),
   getUpdateLogPath: vi.fn(() => '/tmp/test-logs/update.log'),
 }));
 vi.mock('../../../src/main/updateSafety', () => ({

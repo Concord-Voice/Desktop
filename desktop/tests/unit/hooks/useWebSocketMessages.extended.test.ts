@@ -28,10 +28,14 @@ const mockProcessPendingKeyRequests = vi.fn().mockResolvedValue(undefined);
 const mockDecryptForChannel = vi.fn();
 const mockDecryptForChannelWithVersion = vi.fn();
 const mockInvalidateAuthenticatedMediaUrl = vi.fn();
+const mockEvictAuthenticatedMediaUrl = vi.fn();
+const mockClearAuthenticatedMediaCache = vi.fn();
 
 vi.mock('@/renderer/hooks/ui/useAuthenticatedMediaUrl', () => ({
   invalidateAuthenticatedMediaUrl: (...args: unknown[]) =>
     mockInvalidateAuthenticatedMediaUrl(...args),
+  evictAuthenticatedMediaUrl: (...args: unknown[]) => mockEvictAuthenticatedMediaUrl(...args),
+  clearAuthenticatedMediaCache: (...args: unknown[]) => mockClearAuthenticatedMediaCache(...args),
 }));
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
@@ -1739,6 +1743,124 @@ describe('useWebSocketMessages — extended handlers', () => {
       for (const type of expectedHandlers) {
         expect(ws.handlers.has(type)).toBe(true);
       }
+    });
+
+    it('evicts cached avatars, banners, and server icons when WS updates carry null URLs', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      mockEvictAuthenticatedMediaUrl.mockClear();
+
+      const profileHandler = ws.handlers.get('profile_updated');
+      const serverHandler = ws.handlers.get('server_updated');
+      expect(profileHandler).toBeDefined();
+      expect(serverHandler).toBeDefined();
+
+      act(() => {
+        profileHandler?.({
+          type: 'profile_updated',
+          data: {
+            user_id: '00000000-0000-4000-8000-000000000001',
+            username: 'alice',
+            avatar_url: null,
+            header_image_url: null,
+          },
+        });
+        serverHandler?.({
+          type: 'server_updated',
+          data: {
+            server_id: '00000000-0000-4000-8000-000000000002',
+            name: 'Test',
+            icon_url: null,
+            banner_url: null,
+          },
+        });
+      });
+
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/avatars/00000000-0000-4000-8000-000000000001'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/banners/00000000-0000-4000-8000-000000000001'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/server-icons/00000000-0000-4000-8000-000000000002'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/server-banners/00000000-0000-4000-8000-000000000002'
+      );
+    });
+
+    it('updates dmStore and invalidates or evicts cached DM icon on dm_conversation_updated', () => {
+      const ws = createMockWsService();
+      const convId = '00000000-0000-4000-8000-000000000003';
+      const iconPath = `/api/v1/media/dm-icons/${convId}`;
+      useDMStore.getState().addConversation({
+        id: convId,
+        isGroup: true,
+        isPersonal: false,
+        name: 'Original Name',
+        iconUrl: undefined,
+        participants: [],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+
+      const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+      mockInvalidateAuthenticatedMediaUrl.mockClear();
+      mockEvictAuthenticatedMediaUrl.mockClear();
+
+      const handler = ws.handlers.get('dm_conversation_updated');
+      expect(handler).toBeDefined();
+
+      // Update with a non-canonical/crafted icon_url still invalidates only the canonical DM icon path.
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: {
+            conversation_id: convId,
+            name: 'Night Crew',
+            icon_url: '/api/v1/media/dm-icons/00000000-0000-4000-8000-999999999999',
+          },
+        });
+      });
+      expect(mockInvalidateAuthenticatedMediaUrl).toHaveBeenCalledWith(iconPath);
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: 'Night Crew',
+        iconUrl: '/api/v1/media/dm-icons/00000000-0000-4000-8000-999999999999',
+      });
+
+      // Partial update omitting icon_url preserves existing iconUrl.
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: { conversation_id: convId, name: 'Renamed Crew' },
+        });
+      });
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: 'Renamed Crew',
+        iconUrl: '/api/v1/media/dm-icons/00000000-0000-4000-8000-999999999999',
+      });
+
+      // Explicit null icon_url and name evict cached DM icon and clear both fields without invalidating.
+      mockInvalidateAuthenticatedMediaUrl.mockClear();
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: { conversation_id: convId, name: null, icon_url: null },
+        });
+      });
+      expect(mockInvalidateAuthenticatedMediaUrl).not.toHaveBeenCalled();
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(iconPath);
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: null,
+        iconUrl: undefined,
+      });
+
+      // Unmount removes the handler subscription.
+      unmount();
+      expect(ws.handlers.has('dm_conversation_updated')).toBe(false);
     });
   });
 });

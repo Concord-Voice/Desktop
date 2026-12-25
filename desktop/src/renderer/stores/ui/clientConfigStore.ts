@@ -127,6 +127,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
+    /** Most participants one group DM may hold, the creator included. Absent on
+     *  older servers, which hold 10: read it through `selectMaxGroupDMMembers`. */
+    maxGroupDMMembers: z.number().int().positive().optional().catch(undefined),
   }),
   /** User-visible settings a self-hosted operator changed from their defaults.
    *  Absent when there are none. An entry this build cannot read becomes null, so
@@ -196,6 +199,13 @@ export function mfaEnforcementCapabilityOf(
     : { status: 'confirmed-unsupported' };
 }
 
+/** Group DM limit of a server that does not state one. */
+const LEGACY_MAX_GROUP_DM_MEMBERS = 10;
+
+/** Most participants a group DM may hold on this server, the creator included. */
+export const selectMaxGroupDMMembers = (state: { maxGroupDMMembers?: number }): number =>
+  state.maxGroupDMMembers ?? LEGACY_MAX_GROUP_DM_MEMBERS;
+
 interface ClientConfig {
   minVersion: string;
   featureFlags: FeatureFlags;
@@ -210,6 +220,9 @@ interface ClientConfigState extends ClientConfig {
   /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
    *  but the operator's limit still holds, so only a server switch clears this. */
   customizedSettings: ServerCapabilities['customizedSettings'];
+  /** Kept through a failed poll like `customizedSettings`. Read it through
+   *  `selectMaxGroupDMMembers`. */
+  maxGroupDMMembers: number | undefined;
   activityHistoryCapability: ActivityHistoryCapabilityState;
   chunkedUploadCapability: ChunkedUploadCapabilityState;
   /** Set by the capabilities fetch on both paths, like the two above. */
@@ -235,6 +248,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaIpcContract: 0,
   serverCapabilities: null,
   customizedSettings: undefined,
+  maxGroupDMMembers: undefined,
   activityHistoryCapability: { status: 'loading' },
   chunkedUploadCapability: { status: 'loading' },
   mfaEnforcementCapability: { status: 'loading' },
@@ -251,7 +265,11 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   setServerCapabilities: (serverCapabilities) =>
     set(
       serverCapabilities
-        ? { serverCapabilities, customizedSettings: serverCapabilities.customizedSettings }
+        ? {
+            serverCapabilities,
+            customizedSettings: serverCapabilities.customizedSettings,
+            maxGroupDMMembers: serverCapabilities.features.maxGroupDMMembers,
+          }
         : { serverCapabilities }
     ),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
@@ -267,6 +285,7 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaIpcContract: 0,
       serverCapabilities: null,
       customizedSettings: undefined,
+      maxGroupDMMembers: undefined,
       activityHistoryCapability: { status: 'loading' },
       chunkedUploadCapability: { status: 'loading' },
       mfaEnforcementCapability: { status: 'loading' },

@@ -12,11 +12,12 @@ import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
 import { SpaFallbackOverlay } from './components/SpaFallbackOverlay/SpaFallbackOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
-import UpdateBanner from './components/ui/UpdateBanner';
 import ServerSettingsNotice from './components/ui/ServerSettingsNotice';
 import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
+import UpdateModal from './components/Updates/UpdateModal';
+import VoiceRestartConfirmDialog from './components/Updates/VoiceRestartConfirmDialog';
 import MediaPolicyDialog from './components/Voice/MediaPolicyDialog';
 import VoiceJoinErrorNotice from './components/Voice/VoiceJoinErrorNotice';
 import VoiceRejoinPrompt from './components/Voice/VoiceRejoinPrompt';
@@ -25,6 +26,11 @@ import { OutgoingCallModal } from './components/Voice/OutgoingCallModal';
 import { AudioOutputs } from './components/Voice/ParticipantGrid';
 import PopoutHost from './components/Voice/PopoutHost';
 import { useUpdateErrorListener } from './hooks/ui/useUpdateErrorListener';
+import { useUpdateLifecycleListener } from './hooks/ui/useUpdateLifecycleListener';
+import {
+  captureAuthLifecycle,
+  isSameAuthLifecycle,
+} from './services/system/postLoginHydrationLifecycle';
 import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
@@ -47,7 +53,10 @@ import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
 import { e2eeService } from './services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
-import { hydratePostLogin } from './services/system/postLoginHydration';
+import {
+  hydratePostLogin,
+  maybeSeedUpdateRecoveryPrompt,
+} from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
@@ -274,6 +283,16 @@ function AuthenticatedLayout() {
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
   useVoiceShortcuts();
+
+  // Seed post-update voice recovery once user.id is populated (covers session
+  // restore, password/MFA login, and SSO where hydratePostLogin runs before fetchUser).
+  useEffect(() => {
+    if (!user?.id || needsSSOUnlock) return;
+    const authSnapshot = captureAuthLifecycle();
+    void maybeSeedUpdateRecoveryPrompt({
+      isCurrent: () => isSameAuthLifecycle(authSnapshot),
+    });
+  }, [user?.id, needsSSOUnlock]);
 
   // Handle notification click navigation (#175) — must live here (not MainView)
   // so it works regardless of which authenticated route is active.
@@ -520,6 +539,7 @@ function App() {
   // Route cert-pin / publisher-signature failures into useUpdateStatusStore
   // so UpdateSecurityBanner can surface them. #658
   useUpdateErrorListener();
+  useUpdateLifecycleListener();
 
   // Clear any expired pending registration on startup so stale sessionStorage
   // state doesn't route the user to an unreachable verification screen.
@@ -792,7 +812,6 @@ function App() {
           <MediaPolicyDialog />
           <VoiceJoinErrorNotice />
           <ServerSettingsNotice />
-          <UpdateBanner />
           <CaptureMovedBanner />
           <CaptureLeaseAnnouncer />
           {/* DM voice call ring UI (#1209). IncomingCallBanner: corner banner
@@ -802,6 +821,8 @@ function App() {
           <OutgoingCallModal />
 
           <ForceUpdateOverlay />
+          <UpdateModal />
+          <VoiceRestartConfirmDialog />
           <MFAChallengeModal />
           <AttestationFailedModalHost />
           <ChangelogModalHost />

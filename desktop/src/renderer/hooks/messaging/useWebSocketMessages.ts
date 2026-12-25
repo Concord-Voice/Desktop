@@ -39,7 +39,10 @@ import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
 import { linkPreviewPolicySyncService } from '../../services/system/linkPreviewPolicySync';
 import { apiFetch } from '../../services/system/apiClient';
-import { invalidateAuthenticatedMediaUrl } from '../ui/useAuthenticatedMediaUrl';
+import {
+  evictAuthenticatedMediaUrl,
+  invalidateAuthenticatedMediaUrl,
+} from '../ui/useAuthenticatedMediaUrl';
 import {
   useVoiceStore,
   channelVoiceMemberFromApi,
@@ -85,6 +88,7 @@ function isDoNotDisturb(): boolean {
 }
 import { indexMessage, removeMessage, removeScope } from '../../services/messaging/searchService';
 import { unwrapGifEnvelope } from '../../utils/messaging/gifEnvelope';
+import { callEventMessage, isLiveCallStatus } from '../../utils/messaging/liveCall';
 import { formatMessagePreview } from '../../utils/messaging/messagePreview';
 import { summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import {
@@ -1548,6 +1552,7 @@ function handleDMVoiceStateUpdate(
   // room_empty is broadcast only after the completed call-event row is
   // persisted, so this refetch safely advances the sidebar preview.
   if (action === 'room_empty') {
+    useDMStore.getState().endCall(conversationId, callId ?? undefined);
     refreshDMConversationPreviews();
   }
 }
@@ -2175,8 +2180,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubProfileUpdated = wsService.on('profile_updated', (msg) => {
       const data = msg.data;
       const userId = data.user_id;
-      invalidateAuthenticatedMediaUrl(data.avatar_url ?? '');
-      invalidateAuthenticatedMediaUrl(data.header_image_url ?? '');
+      if (data.avatar_url) {
+        invalidateAuthenticatedMediaUrl(data.avatar_url);
+      } else if (data.avatar_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/avatars/${userId}`);
+      }
+      if (data.header_image_url) {
+        invalidateAuthenticatedMediaUrl(data.header_image_url);
+      } else if (data.header_image_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/banners/${userId}`);
+      }
 
       const serverTagUpdate = data.server_tag !== undefined ? { server_tag: data.server_tag } : {};
       const camelServerTagUpdate =
@@ -2282,8 +2295,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // emit variants per schema comment).
     const unsubServerUpdated = wsService.on('server_updated', (msg) => {
       const data = msg.data;
-      invalidateAuthenticatedMediaUrl(data.icon_url ?? '');
-      invalidateAuthenticatedMediaUrl(data.banner_url ?? '');
+      if (data.icon_url) {
+        invalidateAuthenticatedMediaUrl(data.icon_url);
+      } else if (data.icon_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${data.server_id}`);
+      }
+      if (data.banner_url) {
+        invalidateAuthenticatedMediaUrl(data.banner_url);
+      } else if (data.banner_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${data.server_id}`);
+      }
 
       // Only include `allow_embedded_content` when the payload supplies a
       // boolean. One `server_updated` variant (services/control-plane/internal/
@@ -2773,6 +2794,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
     // Voice roster bootstrap snapshot handler (v2-only)
     const unsubVoiceRosterSnapshot = wsService.on('voice_roster_snapshot', (msg) => {
+      if (msg.data.self_soft_disconnect) {
+        const uid = useUserStore.getState().user?.id;
+        if (uid) void globalThis.electron?.consumePendingUpdateRejoin?.(uid);
+      }
       useVoiceStore
         .getState()
         .applyVoiceRosterSnapshot(msg.data, captureAuthLifecycle().authGeneration);
@@ -3110,6 +3135,23 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
     });
 
+    // Group DM name/icon updated — msg.data narrowed to DMConversationUpdatedPayload.
+    // Always target the canonical route derived from the validated UUID so a
+    // crafted icon_url cannot invalidate unrelated media cache entries.
+    const unsubDMConvUpdated = wsService.on('dm_conversation_updated', (msg) => {
+      const data = msg.data;
+      const iconPath = `/api/v1/media/dm-icons/${data.conversation_id}`;
+      if (data.icon_url) {
+        invalidateAuthenticatedMediaUrl(iconPath);
+      } else if (data.icon_url === null) {
+        evictAuthenticatedMediaUrl(iconPath);
+      }
+      useDMStore.getState().updateConversation(data.conversation_id, {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.icon_url !== undefined ? { iconUrl: data.icon_url ?? undefined } : {}),
+      });
+    });
+
     // DM subscribed confirmation
     const unsubDMSubscribed = wsService.on('dm_subscribed', (msg) => {
       // msg.data is narrowed to DMSubscribedPayload via generic on()
@@ -3331,6 +3373,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubDMVoiceCallCanceled = wsService.on('dm_voice_call_canceled', (msg) => {
       handleCallCanceled(msg.data);
       if (msg.data.canceled_by !== 'someone_accepted') {
+        useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
         refreshDMConversationPreviews();
       }
     });
@@ -3339,7 +3382,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     });
     const unsubDMVoiceCallTimedOut = wsService.on('dm_voice_call_timed_out', (msg) => {
       handleCallTimedOut(msg.data);
+      useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
       refreshDMConversationPreviews();
+    });
+
+    // One timeline row per call (#98). A terminal event carries the stored row,
+    // which takes the live row's place under the same ID.
+    const unsubDMCallEvent = wsService.on('dm_call_event', (msg) => {
+      const { conversation_id: conversationId, message_id, created_at } = msg.data;
+      const row = { id: message_id, createdAt: created_at, payload: msg.data.call_event_payload };
+      const dmStore = useDMStore.getState();
+      if (!isLiveCallStatus(row.payload.status)) {
+        const conversation = dmStore.conversations.find((c) => c.id === conversationId);
+        addMessage(conversationId, callEventMessage(conversationId, row, conversation));
+      }
+      dmStore.applyCallEvent(conversationId, row);
     });
 
     // ── Rich presence — custom text status (#1233) ──────────────────────
@@ -3464,6 +3521,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMParticipantRemoved();
       unsubDMRoleChanged();
       unsubDMGroupDeleted();
+      unsubDMConvUpdated();
       unsubDMSubscribed();
       unsubFriendRequestReceived();
       unsubFriendRequestAccepted();
@@ -3474,6 +3532,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMVoiceCallCanceled();
       unsubDMVoiceCallDeclined();
       unsubDMVoiceCallTimedOut();
+      unsubDMCallEvent();
       unsubRichPresenceUpdate();
       unsubRichPresenceClear();
       unsubSubscribed();

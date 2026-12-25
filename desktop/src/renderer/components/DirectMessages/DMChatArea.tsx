@@ -30,6 +30,7 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { useDMSubscription } from '../../hooks/messaging/useDMSubscription';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
+import { useCallTimeline } from '../../hooks/messaging/useLiveCall';
 import { isJumpFailure, useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
 import { focusComposerIfLost } from '../Chat/chatSurface';
 import { useChatController } from '../../hooks/messaging/useChatController';
@@ -527,6 +528,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // so focus and an open edit never cross into another panel showing messages.
   const surfaceId = useId();
   const editLastMessage = useEditLastMessage(messages, currentUserId, surfaceId);
+  const timeline = useCallTimeline(activeConv, messages, isHistoryReady);
   // Pins and reply quotes jump through the same hook as a channel; a DM has no
   // other conversation to cross into, so it passes no `switchChannel`.
   const { jump, notice } = useJumpToMessage({
@@ -769,7 +771,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
             surfaceId={surfaceId}
             ref={messageListRef}
             key={selectedThreadId}
-            messages={messages}
+            messages={timeline}
             currentUserId={currentUserId}
             chatContext={chatContext}
             channelName={threadName}

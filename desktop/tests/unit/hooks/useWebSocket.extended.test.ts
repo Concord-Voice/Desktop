@@ -61,6 +61,7 @@ const mockWsService = {
 
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => mockWsService,
+  fullJitter: (base: number) => Math.random() * base,
   ConnectionState: {
     DISCONNECTED: 'disconnected',
     CONNECTING: 'connecting',
@@ -808,6 +809,49 @@ describe('useWebSocket — extended', () => {
       expect(mockApiFetch).toHaveBeenCalled();
 
       vi.useRealTimers();
+    });
+
+    it.each([
+      ['a small DM within two seconds', 2, 1800],
+      ['a full group DM over five seconds', 25, 4500],
+    ])('spreads the rotation of %s', async (_, size, delay) => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.9);
+      try {
+        useDMStore.setState({
+          conversations: [
+            {
+              id: 'dm-rotate',
+              participants: Array.from({ length: size }, (_unused, index) => ({
+                userId: `user-${index}`,
+              })),
+            },
+          ] as any,
+        });
+        renderHook(() => useWebSocket());
+        const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
+        (e2eeService as any).isInitialized = true;
+        mockApiFetch.mockClear();
+        mockApiFetch.mockResolvedValue({
+          ok: true,
+          json: () => Promise.resolve({ key: { key_version: 2 } }),
+        });
+        globalThis.dispatchEvent(
+          new CustomEvent('e2ee-key-rotation', {
+            detail: { channelId: 'dm-rotate', newEpoch: 2 },
+          })
+        );
+
+        const checks = () =>
+          mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/e2ee/keys/dm-rotate');
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(checks()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(checks()).toHaveLength(1);
+      } finally {
+        random.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('coalesces member public key lookups during a server rotation burst', async () => {

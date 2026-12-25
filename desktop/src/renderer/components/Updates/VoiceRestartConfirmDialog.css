@@ -1,0 +1,95 @@
+.voice-restart-dialog-overlay {
+  display: contents;
+}
+
+.voice-restart-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+}
+
+.voice-restart-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.voice-restart-dialog__header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.voice-restart-dialog__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--error-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.voice-restart-dialog__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.voice-restart-dialog__body {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.voice-restart-dialog__body strong {
+  color: var(--text-primary);
+}
+
+.voice-restart-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.voice-restart-dialog__btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voice-restart-dialog__btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.voice-restart-dialog__btn.secondary {
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.voice-restart-dialog__btn.secondary:hover {
+  background: var(--bg-hover);
+}
+
+.voice-restart-dialog__btn.primary {
+  border: 1px solid transparent;
+  background: var(--accent-secondary);
+  color: var(--on-accent-secondary);
+}
+
+.voice-restart-dialog__btn.primary:hover {
+  filter: brightness(1.06);
+}

@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 86 rows, each in one of the five admission classes', () => {
+  it('has exactly 91 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(86);
+    expect(rows).toHaveLength(91);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',
@@ -118,5 +118,12 @@ describe('IPC channel classification audit', () => {
 
   it('classifies the v39 media-endpoint check connection-bound', () => {
     expect(CHANNEL_CLASSES['selfHosted:mediaEndpoint']).toBe('connection-bound');
+  });
+
+  it('classifies update:getChannel as app-global-read and update:setChannel as app-global-mutate (#95)', () => {
+    expect(CHANNEL_CLASSES['update:getChannel']).toBe('app-global-read');
+    expect(CHANNEL_CLASSES['update:setChannel']).toBe('app-global-mutate');
+    expect(Object.hasOwn(CHANNEL_CLASSES, 'update:getAllowPrerelease')).toBe(false);
+    expect(Object.hasOwn(CHANNEL_CLASSES, 'update:setAllowPrerelease')).toBe(false);
   });
 });

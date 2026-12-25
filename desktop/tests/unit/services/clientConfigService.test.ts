@@ -91,6 +91,7 @@ beforeEach(() => {
   mockSpaReloadLatest.mockResolvedValue({ mode: 'remote', changed: true });
   globalThis.electron = {
     ...(globalThis.electron ?? {}),
+    getUpdateChannel: undefined,
     spaUpdate: {
       checkForUpdate: mockSpaCheckForUpdate,
       reloadLatest: mockSpaReloadLatest,
@@ -129,37 +130,39 @@ describe('clientConfigService', () => {
     });
 
     it('fetches server capabilities and stores OAuth provider availability', async () => {
-      mockApiFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              minVersion: '0.2.0',
-              featureFlags: {},
-              mediaPlaneUrl: '',
-              turn: {},
-              spaUrl: '',
-              spaIpcContract: 0,
-            }),
-        } as Response)
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              auth: { oauthProviders: ['google'] },
-              features: {},
-            }),
-        } as Response);
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          path === '/api/v1/server/capabilities'
+            ? ({
+                ok: true,
+                json: () =>
+                  Promise.resolve({
+                    auth: { oauthProviders: ['google'] },
+                    features: {},
+                  }),
+              } as Response)
+            : ({
+                ok: true,
+                json: () =>
+                  Promise.resolve({
+                    minVersion: '0.2.0',
+                    featureFlags: {},
+                    mediaPlaneUrl: '',
+                    turn: {},
+                    spaUrl: '',
+                    spaIpcContract: 0,
+                  }),
+              } as Response)
+        )
+      );
 
       await clientConfigService.fetch();
 
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        1,
+      expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/client/config?channel=stable',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        2,
+      expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/server/capabilities',
         expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) })
       );
@@ -176,20 +179,24 @@ describe('clientConfigService', () => {
           features: {},
         },
       });
-      mockApiFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              minVersion: '0.2.0',
-              featureFlags: {},
-              mediaPlaneUrl: '',
-              turn: {},
-              spaUrl: '',
-              spaIpcContract: 0,
-            }),
-        } as Response)
-        .mockResolvedValueOnce({ ok: false } as Response);
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          path === '/api/v1/server/capabilities'
+            ? ({ ok: false } as Response)
+            : ({
+                ok: true,
+                json: () =>
+                  Promise.resolve({
+                    minVersion: '0.2.0',
+                    featureFlags: {},
+                    mediaPlaneUrl: '',
+                    turn: {},
+                    spaUrl: '',
+                    spaIpcContract: 0,
+                  }),
+              } as Response)
+        )
+      );
 
       await clientConfigService.fetch();
 
@@ -247,7 +254,8 @@ describe('clientConfigService', () => {
       expect(useClientConfigStore.getState().featureFlags).toEqual({ gifsEnabled: true });
       expect(useClientConfigStore.getState().turn).toEqual(validConfig.turn);
       expect('futureRoot' in useClientConfigStore.getState()).toBe(false);
-      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
+      // On the stable launchChannel, spaUpdate polling is skipped.
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -625,9 +633,11 @@ describe('clientConfigService', () => {
     });
 
     it('discovers capability support even when client config fails', async () => {
-      mockApiFetch
-        .mockRejectedValueOnce(new Error('client config unavailable'))
-        .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(true)));
+      mockApiFetch.mockImplementation((path) =>
+        path === '/api/v1/server/capabilities'
+          ? Promise.resolve(jsonResponse(serverCapabilitiesPayload(true)))
+          : Promise.reject(new Error('client config unavailable'))
+      );
 
       await clientConfigService.fetch();
 
@@ -691,16 +701,28 @@ describe('clientConfigService', () => {
       const oldCapabilities = deferred<Response>();
       const newConfig = deferred<Response>();
       const newCapabilities = deferred<Response>();
-      mockApiFetch
-        .mockReturnValueOnce(oldConfig.promise)
-        .mockReturnValueOnce(oldCapabilities.promise)
-        .mockReturnValueOnce(newConfig.promise)
-        .mockReturnValueOnce(newCapabilities.promise);
+      let configCalls = 0;
+      let capabilityCalls = 0;
+      mockApiFetch.mockImplementation((path) => {
+        if (path === '/api/v1/server/capabilities') {
+          capabilityCalls += 1;
+          return capabilityCalls === 1 ? oldCapabilities.promise : newCapabilities.promise;
+        }
+        configCalls += 1;
+        return configCalls === 1 ? oldConfig.promise : newConfig.promise;
+      });
 
       const oldFetch = clientConfigService.fetch();
-      const oldConfigSignal = (mockApiFetch.mock.calls[0]?.[1] as RequestInit | undefined)?.signal;
-      const oldCapabilitySignal = (mockApiFetch.mock.calls[1]?.[1] as RequestInit | undefined)
-        ?.signal;
+      await flushFetchPath();
+      const oldConfigSignal = (
+        mockApiFetch.mock.calls.find(
+          ([path]) => path === '/api/v1/client/config?channel=stable'
+        )?.[1] as RequestInit | undefined
+      )?.signal;
+      const oldCapabilitySignal = (
+        mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/server/capabilities')?.[1] as
+          RequestInit | undefined
+      )?.signal;
       const oldRequestRevision = useClientConfigStore.getState().configRequestRevision;
 
       useClientConfigStore.setState({
@@ -714,6 +736,7 @@ describe('clientConfigService', () => {
       });
 
       const switchedRefresh = clientConfigService.resetAndRefreshRuntimeServer();
+      await flushFetchPath();
 
       expect(oldConfigSignal?.aborted).toBe(true);
       expect(oldCapabilitySignal?.aborted).toBe(true);
@@ -727,16 +750,12 @@ describe('clientConfigService', () => {
         lastFetchedAt: null,
         acceptedConfigRevision: 0,
       });
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        3,
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
-      );
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        4,
-        '/api/v1/server/capabilities',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
-      );
+      expect(
+        mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/client/config?channel=stable')
+      ).toHaveLength(2);
+      expect(
+        mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/server/capabilities')
+      ).toHaveLength(2);
 
       newConfig.resolve(
         jsonResponse({
@@ -776,43 +795,55 @@ describe('clientConfigService', () => {
     });
 
     it('ignores an old config body that finishes parsing after a server switch', async () => {
+      const service = new ClientConfigService('prerelease');
       const oldBody = deferred<unknown>();
       const oldJson = vi.fn(() => oldBody.promise);
-      mockApiFetch
-        .mockResolvedValueOnce({ ok: true, json: oldJson } as Response)
-        .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(false)))
-        .mockResolvedValueOnce(
-          jsonResponse({
-            ...validConfig,
-            mediaPlaneUrl: 'https://new-media.test',
-            spaUrl: 'https://new-spa.test',
-          })
-        )
-        .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(true)));
-
-      const oldFetch = clientConfigService.fetch();
-      await flushFetchPath();
-      expect(oldJson).toHaveBeenCalledOnce();
-
-      await clientConfigService.resetAndRefreshRuntimeServer();
-      const acceptedRevision = useClientConfigStore.getState().acceptedConfigRevision;
-      const spaChecks = mockSpaCheckForUpdate.mock.calls.length;
-      expect(spaChecks).toBe(1);
-
-      oldBody.resolve({
-        ...validConfig,
-        mediaPlaneUrl: 'https://old-media.test',
-        spaUrl: 'https://old-spa.test',
+      let configCalls = 0;
+      let capabilityCalls = 0;
+      mockApiFetch.mockImplementation((path) => {
+        if (path === '/api/v1/server/capabilities') {
+          capabilityCalls += 1;
+          return Promise.resolve(jsonResponse(serverCapabilitiesPayload(capabilityCalls > 1)));
+        }
+        configCalls += 1;
+        return Promise.resolve(
+          configCalls === 1
+            ? ({ ok: true, json: oldJson } as Response)
+            : jsonResponse({
+                ...validConfig,
+                mediaPlaneUrl: 'https://new-media.test',
+                spaUrl: 'https://new-spa.test',
+              })
+        );
       });
-      await oldFetch;
 
-      expect(useClientConfigStore.getState()).toMatchObject({
-        mediaPlaneUrl: 'https://new-media.test',
-        spaUrl: 'https://new-spa.test',
-        acceptedConfigRevision: acceptedRevision,
-        activityHistoryCapability: { status: 'supported' },
-      });
-      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(spaChecks);
+      try {
+        const oldFetch = service.fetch();
+        await flushFetchPath();
+        expect(oldJson).toHaveBeenCalledOnce();
+
+        await service.resetAndRefreshRuntimeServer();
+        const acceptedRevision = useClientConfigStore.getState().acceptedConfigRevision;
+        const spaChecks = mockSpaCheckForUpdate.mock.calls.length;
+        expect(spaChecks).toBe(1);
+
+        oldBody.resolve({
+          ...validConfig,
+          mediaPlaneUrl: 'https://old-media.test',
+          spaUrl: 'https://old-spa.test',
+        });
+        await oldFetch;
+
+        expect(useClientConfigStore.getState()).toMatchObject({
+          mediaPlaneUrl: 'https://new-media.test',
+          spaUrl: 'https://new-spa.test',
+          acceptedConfigRevision: acceptedRevision,
+          activityHistoryCapability: { status: 'supported' },
+        });
+        expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(spaChecks);
+      } finally {
+        service.stop();
+      }
     });
   });
 
@@ -871,23 +902,22 @@ describe('clientConfigService', () => {
 
     it('logs Updated config when a tracked field changes between fetches', async () => {
       const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-
-      mockApiFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(baseResponse),
-      } as Response);
+      let configPayload = baseResponse;
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          jsonResponse(
+            path === '/api/v1/server/capabilities' ? serverCapabilitiesPayload() : configPayload
+          )
+        )
+      );
       await clientConfigService.fetch(); // first
 
       debugSpy.mockClear();
 
-      mockApiFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () =>
-          Promise.resolve({
-            ...baseResponse,
-            featureFlags: { ...baseResponse.featureFlags, gifsEnabled: false }, // changed
-          }),
-      } as Response);
+      configPayload = {
+        ...baseResponse,
+        featureFlags: { ...baseResponse.featureFlags, gifsEnabled: false }, // changed
+      };
       await clientConfigService.fetch(); // changed — should log
 
       const updateLogs = debugSpy.mock.calls.filter(
@@ -903,6 +933,7 @@ describe('clientConfigService', () => {
     // 'Updated config' must NOT fire if a reload is applied.
     it('does not log Updated config when SPA reload is applied', async () => {
       const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+      const service = new ClientConfigService('prerelease');
 
       // Seed store with a prior spaUrl so the reload branch is reachable
       useClientConfigStore.setState({ spaUrl: 'https://old.app.test/', lastFetchedAt: Date.now() });
@@ -913,19 +944,28 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      mockApiFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ ...baseResponse, spaUrl: 'https://new.app.test/' }),
-      } as Response);
-
-      await clientConfigService.fetch();
-
-      expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
-      const updateLogs = debugSpy.mock.calls.filter(
-        (c) => c[0] === '[ClientConfig] Updated config'
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          jsonResponse(
+            path === '/api/v1/server/capabilities'
+              ? serverCapabilitiesPayload()
+              : { ...baseResponse, spaUrl: 'https://new.app.test/' }
+          )
+        )
       );
-      expect(updateLogs).toHaveLength(0);
-      debugSpy.mockRestore();
+
+      try {
+        await service.fetch();
+
+        expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+        const updateLogs = debugSpy.mock.calls.filter(
+          (c) => c[0] === '[ClientConfig] Updated config'
+        );
+        expect(updateLogs).toHaveLength(0);
+      } finally {
+        service.stop();
+        debugSpy.mockRestore();
+      }
     });
 
     // The `turn` object is compared via JSON.stringify. The other tracked
@@ -935,23 +975,22 @@ describe('clientConfigService', () => {
     // still preserves the contract.
     it('logs Updated config when turn.host changes between fetches', async () => {
       const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-
-      mockApiFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(baseResponse),
-      } as Response);
+      let configPayload = baseResponse;
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          jsonResponse(
+            path === '/api/v1/server/capabilities' ? serverCapabilitiesPayload() : configPayload
+          )
+        )
+      );
       await clientConfigService.fetch();
 
       debugSpy.mockClear();
 
-      mockApiFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () =>
-          Promise.resolve({
-            ...baseResponse,
-            turn: { host: 'turn.other.test', realm: baseResponse.turn.realm },
-          }),
-      } as Response);
+      configPayload = {
+        ...baseResponse,
+        turn: { host: 'turn.other.test', realm: baseResponse.turn.realm },
+      };
       await clientConfigService.fetch();
 
       const updateLogs = debugSpy.mock.calls.filter(
@@ -989,26 +1028,68 @@ describe('clientConfigService', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       await flushFetchPath();
       expect(mockApiFetch).toHaveBeenCalledTimes(2);
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        1,
+      expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/client/config?channel=stable',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
-      expect(mockApiFetch).toHaveBeenNthCalledWith(
-        2,
+      expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/server/capabilities',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
-      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       await flushFetchPath();
       expect(mockApiFetch).toHaveBeenCalledTimes(4);
-      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    });
+
+    it('polls spaUpdate on startup and periodic fetches when launchChannel is prerelease', async () => {
+      const service = new ClientConfigService('prerelease');
+      mockApiFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            minVersion: '0.2.0',
+            featureFlags: {},
+            mediaPlaneUrl: '',
+            turn: {},
+            spaUrl: 'https://preview.example.test/',
+            spaIpcContract: 1,
+          }),
+      } as Response);
+
+      try {
+        service.start();
+        await vi.advanceTimersByTimeAsync(2_000);
+        await flushFetchPath();
+        expect(mockApiFetch).toHaveBeenCalledWith(
+          '/api/v1/client/config?channel=prerelease',
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        );
+        expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+        await flushFetchPath();
+        expect(mockApiFetch).toHaveBeenCalledTimes(4);
+        expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
+      } finally {
+        service.stop();
+      }
     });
   });
 
   describe('SPA update checks', () => {
+    let service: ClientConfigService;
+
+    beforeEach(() => {
+      service = new ClientConfigService('prerelease');
+    });
+
+    afterEach(() => {
+      service.stop();
+    });
+
     const baseResponse = {
       minVersion: '0.2.0',
       featureFlags: { gifsEnabled: true },
@@ -1034,7 +1115,7 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
       expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
@@ -1049,8 +1130,8 @@ describe('clientConfigService', () => {
         })
       );
 
-      const a = clientConfigService.fetch();
-      const b = clientConfigService.fetch();
+      const a = service.fetch();
+      const b = service.fetch();
       await flushFetchPath();
 
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
@@ -1066,8 +1147,8 @@ describe('clientConfigService', () => {
     it('rate-limits consecutive completed SPA checks', async () => {
       mockConfigFetch();
 
-      await clientConfigService.fetch();
-      await clientConfigService.fetch();
+      await service.fetch();
+      await service.fetch();
 
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
     });
@@ -1075,15 +1156,15 @@ describe('clientConfigService', () => {
     it('allows SPA checks after the rate-limit interval', async () => {
       mockConfigFetch();
 
-      await clientConfigService.fetch();
+      await service.fetch();
       await vi.advanceTimersByTimeAsync(60_001);
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
     });
 
     it('checks on focus and rate-limits repeated focus events', async () => {
-      clientConfigService.start();
+      service.start();
 
       globalThis.dispatchEvent(new Event('focus'));
       await flushFetchPath();
@@ -1101,7 +1182,7 @@ describe('clientConfigService', () => {
       });
 
       try {
-        clientConfigService.start();
+        service.start();
         document.dispatchEvent(new Event('visibilitychange'));
         await flushFetchPath();
 
@@ -1124,11 +1205,11 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
 
       useVoiceStore.setState({ connectionState: 'disconnected' });
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
     });
@@ -1145,7 +1226,7 @@ describe('clientConfigService', () => {
           reason: 'remote SPA compatible',
         });
 
-        await clientConfigService.fetch();
+        await service.fetch();
 
         expect(mockSpaReloadLatest).not.toHaveBeenCalled();
       }
@@ -1161,7 +1242,7 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
     });
@@ -1176,9 +1257,9 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
       useVoiceStore.setState({ isScreenSharing: false });
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
     });
@@ -1202,7 +1283,7 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
     });
@@ -1231,7 +1312,7 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
     });
@@ -1246,9 +1327,9 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      await service.fetch();
       useVoiceStore.setState({ callState: { kind: 'idle' } });
-      await clientConfigService.fetch();
+      await service.fetch();
 
       expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
     });
@@ -1263,7 +1344,7 @@ describe('clientConfigService', () => {
         newerBytesAvailable: true,
         reason: 'remote SPA compatible',
       });
-      await clientConfigService.fetch();
+      await service.fetch();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
 
       // 2. Remote goes unavailable while still deferred → the intent must clear.
@@ -1273,7 +1354,7 @@ describe('clientConfigService', () => {
         newerBytesAvailable: false,
         reason: 'remote unreachable',
       });
-      await clientConfigService.fetch();
+      await service.fetch();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
 
       // 3. Later, safe + remote back but with AMBIGUOUS bytes (undefined). A
@@ -1289,7 +1370,7 @@ describe('clientConfigService', () => {
         newerBytesAvailable: undefined,
         reason: 'remote SPA compatible',
       });
-      await clientConfigService.fetch();
+      await service.fetch();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
     });
   });
@@ -1298,6 +1379,7 @@ describe('clientConfigService', () => {
     it('does not log server-returned SPA URL when SPA update triggers reload', async () => {
       const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const service = new ClientConfigService('prerelease');
 
       // Seed store with a previous spaUrl so the update-reload branch triggers
       useClientConfigStore.setState({ spaUrl: 'https://old.app.test/' });
@@ -1322,27 +1404,30 @@ describe('clientConfigService', () => {
         reason: 'remote SPA compatible',
       });
 
-      await clientConfigService.fetch();
+      try {
+        await service.fetch();
 
-      // Sanity check: prove the SPA-update-reload branch was actually entered.
-      expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+        // Sanity check: prove the SPA-update-reload branch was actually entered.
+        expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
 
-      // Assert NO log call contains the server-returned URL substrings
-      for (const call of debugSpy.mock.calls) {
-        for (const arg of call) {
-          expect(String(arg)).not.toContain('new.app.test');
-          expect(String(arg)).not.toContain('secret-subdomain');
-          expect(String(arg)).not.toContain('0.3.0');
+        // Assert NO log call contains the server-returned URL substrings
+        for (const call of debugSpy.mock.calls) {
+          for (const arg of call) {
+            expect(String(arg)).not.toContain('new.app.test');
+            expect(String(arg)).not.toContain('secret-subdomain');
+            expect(String(arg)).not.toContain('0.3.0');
+          }
         }
-      }
-      for (const call of warnSpy.mock.calls) {
-        for (const arg of call) {
-          expect(String(arg)).not.toContain('new.app.test');
+        for (const call of warnSpy.mock.calls) {
+          for (const arg of call) {
+            expect(String(arg)).not.toContain('new.app.test');
+          }
         }
+      } finally {
+        service.stop();
+        debugSpy.mockRestore();
+        warnSpy.mockRestore();
       }
-
-      debugSpy.mockRestore();
-      warnSpy.mockRestore();
     });
 
     it('does not pass raw Error object to console.warn on fetch error', async () => {
@@ -1576,10 +1661,318 @@ describe('captured renderer discovery channel', () => {
     } finally {
       service.stop();
     }
-    // The same response/IPC fixture does apply an update through the held Stable singleton.
+    // Under Model A, Stable also keeps its bundled renderer and skips SPA updates.
     await clientConfigService.fetch();
-    expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
-    expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+    expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    expect(mockSpaReloadLatest).not.toHaveBeenCalled();
+
+    // The same response/IPC fixture DOES apply an update on a Pre-Release instance.
+    const prereleaseService = new ClientConfigService('prerelease');
+    try {
+      await prereleaseService.fetch();
+      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
+      expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+    } finally {
+      prereleaseService.stop();
+    }
+  });
+
+  it('latches launchChannel once via globalThis.electron.getUpdateChannel()', async () => {
+    const getUpdateChannel = vi
+      .fn()
+      .mockResolvedValueOnce({ channel: 'prerelease', launchChannel: 'prerelease' })
+      .mockResolvedValue({ channel: 'stable', launchChannel: 'stable' });
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 9,
+              }
+        )
+      )
+    );
+    mockSpaCheckForUpdate.mockResolvedValue({
+      currentMode: 'remote',
+      remoteAvailable: true,
+      newerBytesAvailable: false,
+      reason: 'remote SPA compatible',
+    });
+
+    try {
+      await service.fetch();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await service.fetch();
+
+      expect(getUpdateChannel).toHaveBeenCalledTimes(1);
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: 'https://preview.example.test/',
+        spaIpcContract: 9,
+      });
+      const configPaths = mockApiFetch.mock.calls
+        .map(([path]) => path)
+        .filter((path) => path !== '/api/v1/server/capabilities');
+      expect(configPaths).toEqual([
+        '/api/v1/client/config?channel=prerelease',
+        '/api/v1/client/config?channel=prerelease',
+      ]);
+      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('follows launchChannel rather than mutable channel when querying config and polling spaUpdate', async () => {
+    const getUpdateChannel = vi
+      .fn()
+      .mockResolvedValue({ channel: 'prerelease', launchChannel: 'stable' });
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 9,
+              }
+        )
+      )
+    );
+    mockSpaCheckForUpdate.mockResolvedValue({
+      currentMode: 'bundled',
+      remoteAvailable: true,
+      newerBytesAvailable: true,
+      reason: 'test',
+    });
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(2_000);
+      globalThis.dispatchEvent(new Event('focus'));
+      await flushFetchPath();
+
+      expect(getUpdateChannel).toHaveBeenCalledTimes(1);
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config?channel=stable',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: '',
+        spaIpcContract: 0,
+      });
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+      expect(mockSpaReloadLatest).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('uses ?channel=prerelease and polls spaUpdate when launchChannel is prerelease even if channel is pilot', async () => {
+    const getUpdateChannel = vi
+      .fn()
+      .mockResolvedValue({ channel: 'pilot', launchChannel: 'prerelease' });
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 5,
+              }
+        )
+      )
+    );
+    mockSpaCheckForUpdate.mockResolvedValue({
+      currentMode: 'remote',
+      remoteAvailable: true,
+      newerBytesAvailable: true,
+      reason: 'remote SPA compatible',
+    });
+
+    try {
+      await service.fetch();
+
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config?channel=prerelease',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: 'https://preview.example.test/',
+        spaIpcContract: 5,
+      });
+      expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
+      expect(mockSpaReloadLatest).toHaveBeenCalledTimes(1);
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('queries /api/v1/client/config without channel and skips spaUpdate when launchChannel is pilot via IPC', async () => {
+    const getUpdateChannel = vi
+      .fn()
+      .mockResolvedValue({ channel: 'pilot', launchChannel: 'pilot' });
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 5,
+              }
+        )
+      )
+    );
+
+    try {
+      await service.fetch();
+
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: '',
+        spaIpcContract: 0,
+      });
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('degrades to stable when getUpdateChannel is absent (pre-45 shell)', async () => {
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel: undefined,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 3,
+              }
+        )
+      )
+    );
+
+    try {
+      await service.fetch();
+
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config?channel=stable',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: '',
+        spaIpcContract: 0,
+      });
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('degrades to stable and latches when getUpdateChannel throws', async () => {
+    const getUpdateChannel = vi.fn().mockRejectedValue(new Error('IPC unavailable'));
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities'
+            ? serverCapabilitiesPayload()
+            : {
+                ...genericConfig,
+                spaUrl: 'https://preview.example.test/',
+                spaIpcContract: 3,
+              }
+        )
+      )
+    );
+
+    try {
+      await expect(service.fetch()).resolves.not.toThrow();
+      await service.fetch();
+
+      expect(getUpdateChannel).toHaveBeenCalledTimes(1);
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config?channel=stable',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(useClientConfigStore.getState()).toMatchObject({
+        spaUrl: '',
+        spaIpcContract: 0,
+      });
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
+  });
+
+  it('degrades to stable when getUpdateChannel returns an invalid launchChannel', async () => {
+    const getUpdateChannel = vi
+      .fn()
+      .mockResolvedValue({ channel: 'nightly', launchChannel: 'nightly' });
+    globalThis.electron = {
+      ...(globalThis.electron ?? {}),
+      getUpdateChannel,
+    };
+    const service = new ClientConfigService();
+    mockApiFetch.mockImplementation((path) =>
+      Promise.resolve(
+        jsonResponse(
+          path === '/api/v1/server/capabilities' ? serverCapabilitiesPayload() : genericConfig
+        )
+      )
+    );
+
+    try {
+      await service.fetch();
+
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/v1/client/config?channel=stable',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
   });
 });
 

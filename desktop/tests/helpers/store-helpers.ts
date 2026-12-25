@@ -46,6 +46,7 @@ import { useVideoSettingsStore } from '../../src/renderer/stores/voice/videoSett
 import { useTotpAcceptedStore } from '../../src/renderer/stores/auth/totpAcceptedStore';
 import { useAgeStatusStore } from '../../src/renderer/stores/auth/ageStatusStore';
 import { useAirspaceStore } from '../../src/renderer/stores/directory/airspaceStore';
+import { clearAuthenticatedMediaCache } from '../../src/renderer/hooks/ui/useAuthenticatedMediaUrl';
 
 interface InitialStateStore<State> {
   getInitialState(): State;
@@ -148,6 +149,7 @@ export function resetAllStores(): void {
   resetToInitialState(useTTSSettingsStore);
   resetToInitialState(useVideoSettingsStore);
   useTotpAcceptedStore.getState().reset();
+  clearAuthenticatedMediaCache();
 
   // Clear persisted state from localStorage AND sessionStorage
   // (pendingRegistrationStore persists to sessionStorage)

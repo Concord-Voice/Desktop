@@ -36,6 +36,7 @@ export const TRAY_ACTION_KINDS = Object.freeze([
   'stop-share',
   'set-presence',
   'open-unread',
+  'confirm-update-restart',
 ] as const);
 
 /** Upper bound of `unread`; the renderer clamps `computeBadgeTotal()` to it. */
@@ -68,7 +69,8 @@ export type TrayAction =
   | { kind: 'leave-voice' }
   | { kind: 'stop-share' }
   | { kind: 'set-presence'; value: (typeof TRAY_SETTABLE_PRESENCES)[number] }
-  | { kind: 'open-unread' };
+  | { kind: 'open-unread' }
+  | { kind: 'confirm-update-restart' };
 
 export type TraySnapshotField = keyof TrayStatusSnapshot;
 
@@ -177,6 +179,7 @@ export function isTrayAction(v: unknown): v is TrayAction {
     case 'leave-voice':
     case 'stop-share':
     case 'open-unread':
+    case 'confirm-update-restart':
       return hasExactDataKeys(v, KIND_ONLY);
   }
 }

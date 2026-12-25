@@ -10,7 +10,9 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import type { CallEventPayload } from '../../types/chat';
+import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
 import type { ServerTag } from '../../types/server';
 import {
   hasMalformedExpirationPolicyListRow,
@@ -35,6 +37,7 @@ import {
  * without installing the terminal NOT_MEMBER revocation marker.
  */
 function discardConversationViewState(conversationId: string): void {
+  evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`);
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
   // Do NOT prune activeDMCalls or voiceEventCursor on a nonterminal Hide (DS-2):
@@ -249,9 +252,9 @@ const DM_KEY_DISTRIBUTE_LIMIT_HEADER = '40';
  *
  * Exposed to the callers deliberately. The check inside distributeChannelKeys
  * runs AFTER they have already fetched every participant's public key, and that
- * fetch has its own separate budget (RateLimitByUser 30/min on
- * GET /users/:id/public-key). A 10-member group therefore spent 10 of those 30
- * on each suppressed attempt, so three suppressed reopens exhausted the budget
+ * fetch has its own separate per-user budget (RateLimitByUser on
+ * GET /users/:id/public-key). It covers three full groups a minute, so three
+ * suppressed reopens of a full group exhausted the budget
  * that key wrapping needs once the distribution window reopens — a suppression
  * that made the recovery it was protecting harder.
  */
@@ -518,6 +521,10 @@ interface DMState {
   isLoading: boolean;
   error: string | null;
   invalidExpirationPolicyIds: Record<string, true>;
+  /** The newest call per conversation, from server call events (#98). */
+  liveCalls: Record<string, CallEventRow>;
+  /** Calls known to have ended. In memory only, so one ID per call this session. */
+  endedCallIds: Record<string, true>;
 
   // Removed in #1209: dmCallActive / dmCallConversationId / setDMCallActive
   // were never read by any component. DM call state lives on voiceStore
@@ -558,6 +565,12 @@ interface DMState {
   ) => void;
 
   clearDMs: () => void;
+
+  applyCallEvent: (conversationId: string, row: CallEventRow) => void;
+  /** Ends a call. Without a call ID, ends the answered call (an older media plane sends none). */
+  endCall: (conversationId: string, callId?: string) => void;
+  /** Drops a live row when a snapshot confirms no call, unless it changed since `seen`. */
+  confirmNoLiveCall: (conversationId: string, seen: CallEventRow | undefined) => void;
 
   // Group management actions
   addGroupMember: (conversationId: string, userId: string) => Promise<void>;
@@ -808,6 +821,8 @@ export const useDMStore = wrapStore(
           isLoading: false,
           error: null,
           invalidExpirationPolicyIds: {},
+          liveCalls: {},
+          endedCallIds: {},
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
@@ -1003,6 +1018,7 @@ export const useDMStore = wrapStore(
 
           removeConversation: (id: string) => {
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
+            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             // Fence pending decrypts first, then purge every plaintext-bearing
             // in-memory representation for this conversation.
             purgeConversationAccessState(id);
@@ -1110,8 +1126,28 @@ export const useDMStore = wrapStore(
               activeConversationId: null,
               isLoading: false,
               invalidExpirationPolicyIds: {},
+              liveCalls: {},
+              endedCallIds: {},
             });
           },
+
+          applyCallEvent: (conversationId, row) =>
+            set((state) => advanceLiveCall(state, conversationId, row)),
+
+          endCall: (conversationId, callId) =>
+            set((state) => {
+              const current = state.liveCalls[conversationId];
+              const id =
+                callId ?? (current?.payload.status === 'answered' ? current.id : undefined);
+              return id ? endLiveCall(state, conversationId, id) : {};
+            }),
+
+          confirmNoLiveCall: (conversationId, seen) =>
+            set((state) => {
+              if (!seen || state.liveCalls[conversationId] !== seen) return {};
+              const { [conversationId]: _dropped, ...liveCalls } = state.liveCalls;
+              return { liveCalls };
+            }),
 
           addGroupMember: async (conversationId: string, userId: string) => {
             const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}/members`, {

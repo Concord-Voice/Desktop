@@ -74,8 +74,8 @@ describe('App layout — capture-moved banner placement (#87)', () => {
   const { resolve } = require('node:path');
   const src: string = readFileSync(resolve(__dirname, '../../../src/renderer/App.tsx'), 'utf-8');
 
-  it('mounts CaptureMovedBanner as the next sibling of UpdateBanner', () => {
-    expect(src).toMatch(/<UpdateBanner \/>\s*<CaptureMovedBanner \/>/);
+  it('mounts CaptureMovedBanner as the next sibling of ServerSettingsNotice', () => {
+    expect(src).toMatch(/<ServerSettingsNotice \/>\s*<CaptureMovedBanner \/>/);
   });
 
   it('mounts CaptureMovedBanner exactly once', () => {

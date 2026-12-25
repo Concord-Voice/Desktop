@@ -11,9 +11,13 @@
 //
 // Per spec §6.4 (post-pivot 2026-05-28): payload is stored as plaintext
 // JSONB. No client-side decryption needed.
+//
+// A live call (#98) uses the same row: `started` and `answered` come from
+// dm_call_event and are never stored.
 
 import './CallEventMessage.css';
 import type { CallEventPayload } from '../../types/chat';
+import { isLiveCallStatus } from '../../utils/messaging/liveCall';
 import { formatCallEventPreview } from '../../utils/messaging/messagePreview';
 
 // Re-export the centralized types (#1219) via `export...from` so existing
@@ -23,8 +27,9 @@ export type { CallEventPayload, CallEventStatus } from '../../types/chat';
 
 interface CallEventMessageProps {
   payload: CallEventPayload;
-  /** Render group-call wording ("Group voice call — M:SS") + joiner tooltip
-   *  for completed calls. Defaults to the 1:1 wording. (#1219) */
+  /** Render group-call wording: "Group voice call — M:SS" for completed calls and
+   *  "Group voice call started/answered" for live ones (#98). Ended calls also get
+   *  the joiner tooltip. Defaults to the 1:1 wording. (#1219) */
   isGroup?: boolean;
   /** Authenticated viewer, used to distinguish inbound and outbound calls. */
   currentUserId?: string;
@@ -52,7 +57,7 @@ export function CallEventMessage({
   isGroup,
   currentUserId,
 }: Readonly<CallEventMessageProps>) {
-  const { status, duration_seconds, started_at, participant_user_ids } = payload;
+  const { status, duration_seconds, started_at, answered_at, participant_user_ids } = payload;
 
   let text = formatCallEventPreview(payload, currentUserId);
   if (status === 'completed') {
@@ -60,14 +65,17 @@ export function CallEventMessage({
     text = `${label} — ${formatDuration(duration_seconds)}`;
   }
 
+  if (isGroup && isLiveCallStatus(status)) text = `Group voice call ${status}`;
+
   // Group joiner tooltip is sourced from participant_user_ids (a first-joiner
   // approximation per spec C2), NOT caller_user_id. Undefined for 1:1 / empty.
   const joinerTooltip =
-    isGroup && participant_user_ids && participant_user_ids.length > 0
+    isGroup && !isLiveCallStatus(status) && participant_user_ids && participant_user_ids.length > 0
       ? participant_user_ids.join(', ')
       : undefined;
 
-  const iconColor = status === 'completed' ? 'var(--success, #22c55e)' : 'var(--text-muted, #aab)';
+  const connected = status === 'completed' || status === 'answered';
+  const iconColor = connected ? 'var(--success, #22c55e)' : 'var(--text-muted, #aab)';
 
   return (
     <li className="call-event-message">
@@ -91,7 +99,7 @@ export function CallEventMessage({
       <span className="call-event-message__text" title={joinerTooltip}>
         {text}
       </span>
-      <span className="call-event-message__time">{formatTime(started_at)}</span>
+      <span className="call-event-message__time">{formatTime(answered_at ?? started_at)}</span>
     </li>
   );
 }
