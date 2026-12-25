@@ -152,6 +152,40 @@ function extractGitHubReleaseFilename(pathname: string): string | null {
   return null;
 }
 
+function isAllowedFilenameForChannel(
+  name: string,
+  channel: UpdateChannel,
+  platform: NodeJS.Platform
+): boolean {
+  return (
+    isAllowedChannelManifestFilename(name, channel, platform) ||
+    isAllowedPlatformArtifactFilename(name, platform)
+  );
+}
+
+function isAllowedPilotRequestUrl(
+  rawUrl: string,
+  pathname: string,
+  platform: NodeJS.Platform
+): boolean {
+  if (isAllowedR2PresignedUrl(rawUrl)) return true;
+  if (!isPilotAssetUrl(rawUrl)) return false;
+  const lastSlash = pathname.lastIndexOf('/');
+  const name = extractSafeDecodedFilename(pathname.slice(lastSlash + 1));
+  return name !== null && isAllowedFilenameForChannel(name, 'pilot', platform);
+}
+
+function hasUnsafeUrlShape(rawUrl: string, parsed: URL): boolean {
+  if (parsed.protocol !== 'https:') return true;
+  if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return true;
+  const rawPath = rawUrl.split(/[?#]/, 1)[0] ?? '';
+  return (
+    RAW_TRAVERSAL_RE.test(rawPath) ||
+    ENCODED_SEPARATOR_OR_NUL_RE.test(parsed.pathname) ||
+    parsed.pathname.split('/').includes('..')
+  );
+}
+
 /**
  * Channel-scoped host, path, and hop-1 filename allow-list for requests made
  * through electron-updater's dedicated netSession.
@@ -171,40 +205,19 @@ export function isAllowedUpdateRequestUrl(
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'https:') return false;
-  if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return false;
-  const rawPath = rawUrl.split(/[?#]/, 1)[0] ?? '';
-  if (RAW_TRAVERSAL_RE.test(rawPath)) return false;
-  if (ENCODED_SEPARATOR_OR_NUL_RE.test(parsed.pathname)) return false;
-  if (parsed.pathname.split('/').includes('..')) return false;
+  if (hasUnsafeUrlShape(rawUrl, parsed)) return false;
 
   if (channel === 'pilot') {
-    if (isAllowedR2PresignedUrl(rawUrl)) return true;
-    if (isPilotAssetUrl(rawUrl)) {
-      const lastSlash = parsed.pathname.lastIndexOf('/');
-      const name = extractSafeDecodedFilename(parsed.pathname.slice(lastSlash + 1));
-      if (!name) return false;
-      return (
-        isAllowedChannelManifestFilename(name, 'pilot', platform) ||
-        isAllowedPlatformArtifactFilename(name, platform)
-      );
-    }
-    return false;
+    return isAllowedPilotRequestUrl(rawUrl, parsed.pathname, platform);
   }
 
   const host = parsed.hostname.toLowerCase();
   if ((ALLOWED_GITHUB_RELEASE_CDN_HOSTS as readonly string[]).includes(host)) {
     return true;
   }
-  if (host === GITHUB_RELEASE_DOWNLOAD_HOST) {
-    const name = extractGitHubReleaseFilename(parsed.pathname);
-    if (!name) return false;
-    return (
-      isAllowedChannelManifestFilename(name, channel, platform) ||
-      isAllowedPlatformArtifactFilename(name, platform)
-    );
-  }
-  return false;
+  if (host !== GITHUB_RELEASE_DOWNLOAD_HOST) return false;
+  const name = extractGitHubReleaseFilename(parsed.pathname);
+  return name !== null && isAllowedFilenameForChannel(name, channel, platform);
 }
 
 /**

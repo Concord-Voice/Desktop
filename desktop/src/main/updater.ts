@@ -580,24 +580,32 @@ function ensureUpdaterReady(): void {
     updateSplashStatus('Checking the airwaves...');
   });
 
+  const suppressUpdateAnnouncement = (version: string): void => {
+    if (announcedUpdateVersion === version) {
+      announcedUpdateVersion = null;
+      announcedUpdateChannel = null;
+    }
+    updateSplashStatus('All systems go');
+    sendToRenderer('update:not-available', { version: app.getVersion() });
+    notifyTray(settledTrayState());
+  };
+
+  const hasInvalidManifestFiles = (info: UpdateInfo): boolean => {
+    const rawInfo = info as UpdateInfo & { files?: unknown; path?: unknown };
+    return (
+      (rawInfo.files !== undefined || rawInfo.path !== undefined) &&
+      !validateUpdateManifestFiles(rawInfo, process.platform)
+    );
+  };
+
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     feedSwitchedRequiresCheck = false;
     // Defense-in-depth: reject unsafe manifest artifact entries if present.
-    const rawInfo = info as UpdateInfo & { files?: unknown; path?: unknown };
-    if (
-      (rawInfo.files !== undefined || rawInfo.path !== undefined) &&
-      !validateUpdateManifestFiles(rawInfo, process.platform)
-    ) {
+    if (hasInvalidManifestFiles(info)) {
       requireLogger().error(
         'SECURITY: Update announcement suppressed by platform artifact filename allow-list'
       );
-      if (announcedUpdateVersion === info.version) {
-        announcedUpdateVersion = null;
-        announcedUpdateChannel = null;
-      }
-      updateSplashStatus('All systems go');
-      sendToRenderer('update:not-available', { version: app.getVersion() });
-      notifyTray(settledTrayState());
+      suppressUpdateAnnouncement(info.version);
       return;
     }
     // Defense-in-depth: suppress announcement if denied by local blocklist,
@@ -622,13 +630,7 @@ function ensureUpdaterReady(): void {
       const safeVersion =
         typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
       requireLogger().info(`Update announcement suppressed for v${safeVersion} by rollout guard`);
-      if (announcedUpdateVersion === info.version) {
-        announcedUpdateVersion = null;
-        announcedUpdateChannel = null;
-      }
-      updateSplashStatus('All systems go');
-      sendToRenderer('update:not-available', { version: app.getVersion() });
-      notifyTray(settledTrayState());
+      suppressUpdateAnnouncement(info.version);
       return;
     }
     requireLogger().info(
