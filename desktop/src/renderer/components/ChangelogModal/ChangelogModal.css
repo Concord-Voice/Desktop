@@ -56,6 +56,63 @@
   font-style: italic;
 }
 
+.changelog-modal__summary-header {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.changelog-modal__summary-header p {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.changelog-modal__highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85em;
+  color: var(--text-secondary);
+}
+
+.changelog-modal__disclosure {
+  margin: 14px 0 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.changelog-modal__disclosure-summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.changelog-modal__disclosure-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.92em;
+}
+
+.changelog-modal__disclosure-body h2 {
+  margin: 16px 0 6px;
+  font-size: 1.05em;
+}
+
+.changelog-modal__disclosure-body h3 {
+  margin: 12px 0 4px;
+  font-size: 0.85em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
 /* Sticky so "Got it" stays reachable while the dialog scrolls. The negative
    bottom margin and matching padding cancel the dialog's own 24px pad, so the
    bar sits flush against the bottom edge rather than floating above a gap. */

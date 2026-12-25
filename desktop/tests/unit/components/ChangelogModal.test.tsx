@@ -148,7 +148,7 @@ describe('ChangelogModal (presentational)', () => {
         onDismiss={() => {}}
       />
     );
-    expect(screen.getByText('Short brand summary.')).toBeInTheDocument();
+    expect(screen.getAllByText('Short brand summary.').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Full STE detail bullet text.')).not.toBeInTheDocument();
   });
 
@@ -178,11 +178,35 @@ describe('ChangelogModal (presentational)', () => {
         onDismiss={() => {}}
       />
     );
-    expect(screen.getByText('Summary for 41.')).toBeInTheDocument();
+    expect(screen.getAllByText('Summary for 41.').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Summary for 40.')).toBeInTheDocument();
     expect(screen.getByText('Legacy detail for 39.')).toBeInTheDocument();
     expect(screen.queryByText('Detail for 41.')).not.toBeInTheDocument();
     expect(screen.queryByText('Detail for 40.')).not.toBeInTheDocument();
+  });
+
+  it('toggles View Full Changelog dropdown and links to CHANGELOG.md', () => {
+    render(
+      <ChangelogModal
+        currentVersion="0.6.2"
+        sections={[]}
+        onDismiss={() => {}}
+      />
+    );
+    const link = screen.getByRole('link', { name: /view full changelog/i });
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md'
+    );
+    const details = document.querySelector('.changelog-modal__disclosure') as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    const body = document.querySelector('.changelog-modal__disclosure-body');
+    expect(body).not.toBeNull();
+    const headings = Array.from(body!.querySelectorAll('h2')).map((h) => h.textContent ?? '');
+    expect(headings.length).toBeGreaterThan(0);
+    expect(headings.some((h) => /prerelease|unreleased/i.test(h))).toBe(false);
   });
 });
 

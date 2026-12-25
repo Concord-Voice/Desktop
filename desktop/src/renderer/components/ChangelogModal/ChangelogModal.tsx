@@ -6,8 +6,10 @@ import changelogRaw from 'virtual:concord-changelog';
 import { sanitizeSchema } from '../Markdown/sanitizeSchema';
 import SafeLink from '../Markdown/SafeLink';
 import {
+  buildReleaseSummary,
   parseChangelog,
   sectionsBetween,
+  stripUnreleasedSections,
   compareSemver,
   decideChangelogAction,
   type ChangelogSection,
@@ -19,8 +21,8 @@ import { useAttestationFailureStore } from '../../stores/auth/attestationFailure
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import './ChangelogModal.css';
 
-/** Public releases page (same public-repo target as UpdateSecurityBanner). */
-const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/releases';
+/** Dedicated public CHANGELOG.md file on GitHub. */
+const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
 
 /**
  * Newest sections rendered in full; the rest collapse to an "earlier versions" line.
@@ -55,7 +57,7 @@ const ChangelogA: React.FC<ChangelogAProps> = ({ href, title, children }) => (
 // changelog prose like "@mention routing" is never tokenized into MentionChips.
 // rehype-sanitize with the shared strict schema remains the XSS defense; no raw
 // HTML passes through.
-function ChangelogMarkdown({ content }: Readonly<{ content: string }>) {
+export function ChangelogMarkdown({ content }: Readonly<{ content: string }>) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -104,11 +106,13 @@ export function ChangelogModal({
 
   const visible = sections.slice(0, MAX_RENDERED_SECTIONS);
   const earlierCount = sections.length - visible.length;
-  const releaseWord = sections.length === 1 ? 'release' : 'releases';
-  const summary =
-    sections.length > 0
-      ? `Highlights from ${sections.length} ${releaseWord} since your previous version.`
-      : `You've been updated to v${currentVersion}. Detailed notes for this range aren't available here — see the full release notes.`;
+  const releasedChangelog = useMemo(() => stripUnreleasedSections(changelogRaw), []);
+  const fallbackSections = useMemo(() => parseChangelog(releasedChangelog), [releasedChangelog]);
+  const summaryInfo = useMemo(
+    () => buildReleaseSummary(sections, currentVersion, fallbackSections),
+    [sections, currentVersion, fallbackSections]
+  );
+  const [fullChangelogOpen, setFullChangelogOpen] = useState(false);
 
   return (
     <div className="changelog-modal-overlay">
@@ -119,15 +123,41 @@ export function ChangelogModal({
         className="changelog-modal"
       >
         <h2 id="changelog-modal-title">What&apos;s new in v{currentVersion}</h2>
-        <p id="changelog-modal-summary">{summary}</p>
+        <section className="changelog-modal__summary-header" aria-label="Release summary">
+          <p id="changelog-modal-summary">{summaryInfo.headline}</p>
+          {(summaryInfo.counts.added > 0 ||
+            summaryInfo.counts.changed > 0 ||
+            summaryInfo.counts.fixed > 0 ||
+            summaryInfo.counts.security > 0) && (
+            <ul className="changelog-modal__highlights">
+              {summaryInfo.counts.added > 0 && (
+                <li>
+                  {summaryInfo.counts.added} new{' '}
+                  {summaryInfo.counts.added === 1 ? 'feature' : 'features'}
+                </li>
+              )}
+              {summaryInfo.counts.changed > 0 && (
+                <li>
+                  {summaryInfo.counts.changed}{' '}
+                  {summaryInfo.counts.changed === 1 ? 'change' : 'changes'}
+                </li>
+              )}
+              {summaryInfo.counts.fixed > 0 && (
+                <li>
+                  {summaryInfo.counts.fixed} bug{' '}
+                  {summaryInfo.counts.fixed === 1 ? 'fix' : 'fixes'}
+                </li>
+              )}
+              {summaryInfo.counts.security > 0 && (
+                <li>
+                  {summaryInfo.counts.security} security{' '}
+                  {summaryInfo.counts.security === 1 ? 'update' : 'updates'}
+                </li>
+              )}
+            </ul>
+          )}
+        </section>
         {visible.length > 0 && (
-          // Native <section aria-label> carries the implicit region role, so no
-          // role prop is needed (Sonar S6819/S6845) — and deliberately no
-          // tabIndex either. Overflow lives on the DIALOG, not here, so the
-          // scroll container already contains the focused close button and arrow
-          // keys scroll it (WCAG 2.1.1). See ChangelogModal.css: moving the
-          // overflow back onto this region would leave it outside the focus path,
-          // because a preamble carries no links to tab to.
           <section className="changelog-modal__notes" aria-label="Release notes">
             {visible.map((s) => (
               <section key={s.version} className="changelog-modal__section">
@@ -136,16 +166,6 @@ export function ChangelogModal({
                   {s.date && <span className="changelog-modal__date"> — {s.date}</span>}
                 </h3>
                 <div className="changelog-modal__section-body">
-                  {/*
-                    Preamble-first: the modal is a notification, not the record.
-                    `preamble` is the short brand-voice summary above the first
-                    `### ` category; `body` is the full STE-flavored detail that
-                    CHANGELOG.md keeps for the public archive. Falling back to
-                    `body` keeps every entry predating the convention rendering
-                    exactly as it did before — and matters most here, because
-                    sectionsBetween() concatenates EVERY version the user
-                    skipped, so full bodies stack into an unreadable wall.
-                  */}
                   <ChangelogMarkdown content={s.preamble || s.body} />
                 </div>
               </section>
@@ -157,9 +177,21 @@ export function ChangelogModal({
             )}
           </section>
         )}
+        <details
+          className="changelog-modal__disclosure"
+          open={fullChangelogOpen}
+          onToggle={(event) => setFullChangelogOpen(event.currentTarget.open)}
+        >
+          <summary className="changelog-modal__disclosure-summary">View Full Changelog</summary>
+          {fullChangelogOpen && (
+            <div className="changelog-modal__disclosure-body">
+              <ChangelogMarkdown content={releasedChangelog} />
+            </div>
+          )}
+        </details>
         <div className="changelog-modal__actions">
-          <SafeLink href={FULL_NOTES_URL} title="View full release notes">
-            View full release notes
+          <SafeLink href={FULL_NOTES_URL} title="View full changelog">
+            View full changelog
           </SafeLink>
           <button
             ref={closeButtonRef}
