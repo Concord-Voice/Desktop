@@ -100,30 +100,42 @@ function skipJsonString(text: string, quoteIdx: number): number {
   return text.length;
 }
 
+const TOP_LEVEL_KEY_RE = /"(?:\\.|[^"\\])*"\s*:/y;
+
+function matchTopLevelKey(
+  jsonText: string,
+  index: number
+): { key: string; nextIndex: number } | null {
+  TOP_LEVEL_KEY_RE.lastIndex = index;
+  const match = TOP_LEVEL_KEY_RE.exec(jsonText);
+  if (!match) return null;
+  const keyToken = match[0].slice(0, match[0].lastIndexOf('"') + 1);
+  return { key: JSON.parse(keyToken) as string, nextIndex: TOP_LEVEL_KEY_RE.lastIndex };
+}
+
 function hasTopLevelDuplicateKeys(jsonText: string): boolean {
   const seen = new Set<string>();
-  const keyRe = /"(?:\\.|[^"\\])*"\s*:/g;
   let depth = 0;
-  for (let i = 0; i < jsonText.length; i += 1) {
+  let i = 0;
+  while (i < jsonText.length) {
     const ch = jsonText[i];
     if (ch === '{' || ch === '[') {
       depth += 1;
+      i += 1;
     } else if (ch === '}' || ch === ']') {
       depth -= 1;
-    } else if (ch === '"' && depth === 1) {
-      keyRe.lastIndex = i;
-      const m = keyRe.exec(jsonText);
-      if (m && m.index === i) {
-        const keyToken = m[0].slice(0, m[0].lastIndexOf('"') + 1);
-        const key = JSON.parse(keyToken) as string;
-        if (seen.has(key)) return true;
-        seen.add(key);
-        i = keyRe.lastIndex - 1;
-      } else {
-        i = skipJsonString(jsonText, i);
-      }
+      i += 1;
     } else if (ch === '"') {
-      i = skipJsonString(jsonText, i);
+      const matched = depth === 1 ? matchTopLevelKey(jsonText, i) : null;
+      if (matched) {
+        if (seen.has(matched.key)) return true;
+        seen.add(matched.key);
+        i = matched.nextIndex;
+      } else {
+        i = skipJsonString(jsonText, i) + 1;
+      }
+    } else {
+      i += 1;
     }
   }
   return false;

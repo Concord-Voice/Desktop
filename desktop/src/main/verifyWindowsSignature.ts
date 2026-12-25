@@ -107,11 +107,14 @@ function parseInspectionPayload(stdout: string): WindowsSignatureInspection {
   if (typeof parsed.chainBuildOk !== 'boolean' || typeof parsed.hasTimestamp !== 'boolean') {
     throw new Error('extractWindowsSignatureInspection: missing chain status flags');
   }
-  const rawChain = Array.isArray(parsed.chain)
-    ? parsed.chain
-    : parsed.chain != null
-      ? [parsed.chain]
-      : [];
+  let rawChain: unknown[];
+  if (Array.isArray(parsed.chain)) {
+    rawChain = parsed.chain;
+  } else if (parsed.chain != null) {
+    rawChain = [parsed.chain];
+  } else {
+    rawChain = [];
+  }
   const chain: CertInfo[] = [];
   for (const item of rawChain) {
     const normalized = normalizeCertInfo(item);

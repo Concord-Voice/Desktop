@@ -2119,6 +2119,19 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
   };
 }
 
+function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
+  if (!app.isPackaged) return;
+  const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
+  const icon = nativeImage.createFromPath(iconPath);
+  showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
+  if (!rollback) return;
+  updateSplashError(
+    isCrashLoop
+      ? `v${rollback.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+      : `Update to v${rollback.toVersion} failed — rolled back to v${rollback.fromVersion}`
+  );
+}
+
 // Acquire single-instance lock before app.whenReady() so a losing process
 // never runs startup update safety or rollback cleanup.
 const gotTheLock = app.requestSingleInstanceLock();
@@ -2325,20 +2338,7 @@ app.whenReady().then(async () => {
   }
 
   // Show branded splash while checking for startup updates and loading the window (#387)
-  if (app.isPackaged) {
-    const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
-    const icon = nativeImage.createFromPath(iconPath);
-    showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
-
-    // If a rollback or crash-loop was detected, show error state on the splash while main window loads
-    if (rollbackResult) {
-      updateSplashError(
-        rollbackIsCrashLoop
-          ? `v${rollbackResult.toVersion} crashed repeatedly on startup — blocked from reinstalling`
-          : `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
-      );
-    }
-  }
+  showPackagedStartupSplash(rollbackResult, rollbackIsCrashLoop);
 
   const startupUpdateOutcome = await runStartupSplashAutoUpdate({
     skipDueToRollbackOrCrashLoop: rollbackResult !== null || updateInProgress,
