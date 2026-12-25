@@ -295,6 +295,120 @@ function commitFetchedBlob(
   enforceCacheBudget();
 }
 
+function disposeNonRetryingEntry(entry: MediaCacheEntry, controller: AbortController): void {
+  if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
+    controller.abort();
+    deleteEntry(entry);
+  }
+}
+
+function handleNotModifiedResponse(
+  entry: MediaCacheEntry,
+  response: Response,
+  context: ApiRequestContext,
+  controller: AbortController
+): void {
+  void response.body?.cancel().catch(() => undefined);
+  if (
+    controller.signal.aborted ||
+    !isEntryContextCurrent(entry, context) ||
+    cacheEntries.get(entry.key) !== entry ||
+    entry.url === null
+  ) {
+    return;
+  }
+  const now = Date.now();
+  entry.fetchedAt = now;
+  entry.lastAccessedAt = now;
+  entry.stale = false;
+  entry.exhausted = false;
+  retryAttempts.delete(entry.key);
+  notifyMedia();
+}
+
+function handleErrorStatusResponse(
+  entry: MediaCacheEntry,
+  response: Response,
+  context: ApiRequestContext,
+  controller: AbortController
+): void {
+  void response.body?.cancel().catch(() => undefined);
+  if (response.status === 404 || response.status === 403) {
+    if (cacheEntries.get(entry.key) === entry) {
+      controller.abort();
+      deleteEntry(entry);
+      notifyMedia();
+    }
+    return;
+  }
+  const retryableStatus = response.status === 429 || response.status >= 500;
+  if (
+    retryableStatus &&
+    entry.allowRetry &&
+    !controller.signal.aborted &&
+    isEntryContextCurrent(entry, context) &&
+    cacheEntries.get(entry.key) === entry
+  ) {
+    scheduleEntryRetry(entry, context);
+    return;
+  }
+  disposeNonRetryingEntry(entry, controller);
+}
+
+async function handleEntryResponse(
+  entry: MediaCacheEntry,
+  response: Response,
+  context: ApiRequestContext,
+  controller: AbortController
+): Promise<void> {
+  if (response.status === 304) {
+    handleNotModifiedResponse(entry, response, context, controller);
+    return;
+  }
+  if (!response.ok) {
+    handleErrorStatusResponse(entry, response, context, controller);
+    return;
+  }
+  if (controller.signal.aborted || !isEntryContextCurrent(entry, context)) {
+    controller.abort();
+    return;
+  }
+  const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (!contentType || !imageTypes.has(contentType)) {
+    void response.body?.cancel().catch(() => undefined);
+    disposeNonRetryingEntry(entry, controller);
+    return;
+  }
+  const blob = await readIdentityMedia(response, contentType);
+  const etag = response.headers.get('ETag') ?? undefined;
+  const invalidBlob = blob.size === 0 || !imageTypes.has(blob.type.toLowerCase());
+  if (invalidBlob && !controller.signal.aborted && isEntryContextCurrent(entry, context)) {
+    disposeNonRetryingEntry(entry, controller);
+    return;
+  }
+  commitFetchedBlob(entry, blob, etag, context, controller);
+}
+
+function handleEntryFetchError(
+  entry: MediaCacheEntry,
+  error: unknown,
+  context: ApiRequestContext,
+  controller: AbortController
+): void {
+  if (controller.signal.aborted || cacheEntries.get(entry.key) !== entry) return;
+  if (error instanceof AttachmentTooLargeError) {
+    entry.exhausted = true;
+    controller.abort();
+    return;
+  }
+  if (entry.allowRetry) {
+    scheduleEntryRetry(entry, context);
+    return;
+  }
+  controller.abort();
+  deleteEntry(entry);
+}
+
 function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
   if (entry.inFlight) return;
   const controller = new AbortController();
@@ -321,93 +435,9 @@ function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): vo
 
     try {
       const response = await apiFetch(entry.path, init, fetchOptions);
-
-      if (response.status === 304) {
-        void response.body?.cancel().catch(() => undefined);
-        if (
-          !controller.signal.aborted &&
-          isEntryContextCurrent(entry, context) &&
-          cacheEntries.get(entry.key) === entry &&
-          entry.url !== null
-        ) {
-          const now = Date.now();
-          entry.fetchedAt = now;
-          entry.lastAccessedAt = now;
-          entry.stale = false;
-          entry.exhausted = false;
-          retryAttempts.delete(entry.key);
-          notifyMedia();
-        }
-        return;
-      }
-
-      if (response.status === 404 || response.status === 403) {
-        void response.body?.cancel().catch(() => undefined);
-        if (cacheEntries.get(entry.key) === entry) {
-          controller.abort();
-          deleteEntry(entry);
-          notifyMedia();
-        }
-        return;
-      }
-
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => undefined);
-        if (
-          (response.status === 429 || response.status >= 500) &&
-          entry.allowRetry &&
-          !controller.signal.aborted &&
-          isEntryContextCurrent(entry, context) &&
-          cacheEntries.get(entry.key) === entry
-        ) {
-          scheduleEntryRetry(entry, context);
-        } else if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
-          controller.abort();
-          deleteEntry(entry);
-        }
-        return;
-      }
-
-      if (controller.signal.aborted || !isEntryContextCurrent(entry, context)) {
-        controller.abort();
-        return;
-      }
-
-      const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-      if (!contentType || !imageTypes.has(contentType)) {
-        void response.body?.cancel().catch(() => undefined);
-        if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
-          controller.abort();
-          deleteEntry(entry);
-        }
-        return;
-      }
-
-      const blob = await readIdentityMedia(response, contentType);
-      const etag = response.headers.get('ETag') ?? undefined;
-      if (
-        !controller.signal.aborted &&
-        isEntryContextCurrent(entry, context) &&
-        cacheEntries.get(entry.key) === entry &&
-        (blob.size === 0 || !imageTypes.has(blob.type.toLowerCase())) &&
-        !entry.allowRetry
-      ) {
-        controller.abort();
-        deleteEntry(entry);
-        return;
-      }
-      commitFetchedBlob(entry, blob, etag, context, controller);
+      await handleEntryResponse(entry, response, context, controller);
     } catch (error) {
-      if (controller.signal.aborted || cacheEntries.get(entry.key) !== entry) return;
-      if (error instanceof AttachmentTooLargeError) {
-        entry.exhausted = true;
-        controller.abort();
-      } else if (entry.allowRetry) {
-        scheduleEntryRetry(entry, context);
-      } else {
-        controller.abort();
-        deleteEntry(entry);
-      }
+      handleEntryFetchError(entry, error, context, controller);
     } finally {
       if (entry.inFlight === controller) entry.inFlight = null;
       clearTimeout(timeout);
@@ -627,7 +657,7 @@ export function useAuthenticatedGroupDmIconUrl(
     const unsubscribeDM = useDMStore.subscribe((state) => {
       if (retired) return;
       const row = state.conversations.find((c) => c.id === conversationId);
-      if (!row || !row.isGroup || !row.iconUrl) {
+      if (!row?.isGroup || !row.iconUrl) {
         retired = true;
         evictAuthenticatedMediaUrl(path);
         setSourceRevision((rev) => rev + 1);
