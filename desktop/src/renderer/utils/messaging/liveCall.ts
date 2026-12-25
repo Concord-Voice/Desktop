@@ -93,16 +93,17 @@ export function callEventMessage(
 }
 
 /** Puts a call's row at its place in the timeline. A finished call's row can arrive
- *  after a message that was sent later than the call ended. */
+ *  after a message that was sent later than the call ended. The search starts at the
+ *  end because the user's own rows carry this device's clock: a fast one must not
+ *  pull the call above the rows that follow it. */
 export function insertByTime(
   messages: MessageWithStatus[],
   row: MessageWithStatus
 ): MessageWithStatus[] {
   const createdAt = Date.parse(row.created_at);
-  const next = messages.findIndex((m) => Date.parse(m.created_at) > createdAt);
-  return next === -1
-    ? [...messages, row]
-    : [...messages.slice(0, next), row, ...messages.slice(next)];
+  let at = messages.length;
+  while (at > 0 && Date.parse(messages[at - 1].created_at) > createdAt) at--;
+  return [...messages.slice(0, at), row, ...messages.slice(at)];
 }
 
 /** Adds the live call's row at its place in the timeline, unless its stored row is there. */

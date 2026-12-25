@@ -5,6 +5,7 @@ import {
   advanceLiveCall,
   callEventMessage,
   endLiveCall,
+  insertByTime,
   withLiveCall,
   type CallEventRow,
   type LiveCallState,
@@ -149,5 +150,11 @@ describe('a stored call row that arrives late', () => {
       .messagesByChannel.get('conv-1')
       ?.map((m) => m.id);
     expect(ids).toEqual(['call-1', 'later']);
+  });
+
+  it('stays below earlier rows when an own row carries a fast device clock', () => {
+    const rows = [message('own-fast', '2026-12-24T12:09:00Z'), message('before', T0)];
+    const ended = callEventMessage('conv-1', row('call-1', 'completed', T0, T1), conversation);
+    expect(insertByTime(rows, ended).map((m) => m.id)).toEqual(['own-fast', 'before', 'call-1']);
   });
 });
