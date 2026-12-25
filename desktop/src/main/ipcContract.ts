@@ -435,8 +435,16 @@ import type {
  *        push event. The renderer feature-detects `electron?.getUpdateChannel`,
  *        `setUpdateChannel`, and `onUpdateChannelChanged`, so pre-45 shells degrade
  *        cleanly. `SPA_MIN_CONTRACT` stays 19.
+ * - v46: Splash-screen auto-update & hybrid post-update voice recovery: adds
+ *        `update:getAutoUpdate` (`app-global-read`), `update:setAutoUpdate`
+ *        (`app-global-mutate`), `update:autoUpdateChanged` push event,
+ *        `update:getReleaseNotes` (`app-global-read`),
+ *        `voice:savePendingUpdateRejoin` (`connection-bound`),
+ *        `voice:consumePendingUpdateRejoin` (`connection-bound`), and closed-enum
+ *        `tray:action` kind `'confirm-update-restart'`. Remote/older SPAs degrade
+ *        cleanly with optional chaining. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 45;
+export const IPC_CONTRACT_VERSION = 46;
 
 export type {
   LinkPreviewAspectRatio,
