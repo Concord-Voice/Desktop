@@ -206,30 +206,6 @@ export function useExpirationPolicy(
     []
   );
 
-  const onRefresh = useCallback(async (): Promise<ExpirationPolicyReadResult> => {
-    const captured: View = {
-      scope: scopeKind && scopeId ? { kind: scopeKind, id: scopeId } : null,
-      serverId,
-      accountId,
-      authGeneration,
-      mounted: true,
-    };
-    if (
-      !captured.scope ||
-      !captured.accountId ||
-      !isCurrent(captured) ||
-      !eligible(captured.scope, captured.serverId)
-    )
-      return { kind: 'superseded' };
-    const lifecycle = captureAuthLifecycle();
-    const operation = ++operationRef.current;
-    const capturedKey = keyFor(
-      captured.scope,
-      captured.serverId,
-      captured.accountId,
-      captured.authGeneration
-    );
-    if (isCurrent(captured, lifecycle)) setRead({ key: capturedKey, state: 'loading' });
   const runRefresh = useCallback(
     async (coalesceInitialMount: boolean): Promise<ExpirationPolicyReadResult> => {
       const captured: View = {

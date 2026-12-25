@@ -1739,7 +1739,10 @@ class E2EEService {
         return channelKey;
       }
       const refreshedVersioned = this.versionedKeyCache.get(channelId)?.get(version);
-      if (refreshedVersioned?.wrappedKey && Date.now() - refreshedVersioned.lastUsed < CHANNEL_KEY_CACHE_TTL) {
+      if (
+        refreshedVersioned?.wrappedKey &&
+        Date.now() - refreshedVersioned.lastUsed < CHANNEL_KEY_CACHE_TTL
+      ) {
         const wrappedKey = refreshedVersioned.wrappedKey;
         refreshedVersioned.lastUsed = Date.now();
         const privateKey = await this.derivePrivateKey();

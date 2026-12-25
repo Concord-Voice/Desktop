@@ -131,6 +131,7 @@ import {
   UPDATE_SET_AUTO_UPDATE,
   UPDATE_SET_CHANNEL,
   type AutoUpdateSetResult,
+  type UpdateChannel,
   type UpdateChannelSetResult,
 } from '../shared/updateChannel';
 import { getBuildTag } from './buildInfo';
@@ -1522,15 +1523,15 @@ const SPA_DECISION_CACHE_MS = 15_000;
 let cachedSpaDecision: {
   channel: UpdateChannel;
   apiBase: string;
-  decision: SpaSourceDecision;
+  decision: SpaLoadDecision;
   resolvedAt: number;
 } | null = null;
 
-function cacheSpaDecisionIfStable(channel: UpdateChannel, decision: SpaSourceDecision): void {
+function cacheSpaDecisionIfStable(channel: UpdateChannel, decision: SpaLoadDecision): void {
   if (decision.mode === 'remote' || !isUnexpectedBundled(decision.reason)) {
     cachedSpaDecision = {
       channel,
-      apiBase: getPersistedApiBase() ?? '',
+      apiBase: getService(SAAS_SERVICE_ID)?.custody.getCredentialApiBase() ?? '',
       decision,
       resolvedAt: Date.now(),
     };
@@ -2818,15 +2819,14 @@ registerIpc(
       };
     }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const currentApiBase = getPersistedApiBase() ?? '';
+    const currentApiBase = getService(SAAS_SERVICE_ID)?.custody.getCredentialApiBase() ?? '';
+    const cached = cachedSpaDecision;
     const useCached =
-      cachedSpaDecision !== null &&
-      cachedSpaDecision.channel === launchChannel &&
-      cachedSpaDecision.apiBase === currentApiBase &&
-      Date.now() - cachedSpaDecision.resolvedAt < SPA_DECISION_CACHE_MS;
-    const decision = useCached
-      ? cachedSpaDecision.decision
-      : await resolveSpaSource(launchChannel);
+      cached !== null &&
+      cached.channel === launchChannel &&
+      cached.apiBase === currentApiBase &&
+      Date.now() - cached.resolvedAt < SPA_DECISION_CACHE_MS;
+    const decision = useCached ? cached.decision : await resolveSpaSource(launchChannel);
     if (!useCached) {
       cacheSpaDecisionIfStable(launchChannel, decision);
     }

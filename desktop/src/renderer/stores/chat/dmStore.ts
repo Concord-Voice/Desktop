@@ -873,7 +873,9 @@ export const useDMStore = wrapStore(
               Date.now() - lastAuthoritativeConversationFetch.fetchedAt < CONVERSATIONS_FRESH_MS &&
               lastAuthoritativeConversationFetch.validExpirationIds.has(read.targetId)
             ) {
-              const policy = get().conversations.find((c) => c.id === read.targetId)?.expirationPolicy;
+              const policy = get().conversations.find(
+                (c) => c.id === read.targetId
+              )?.expirationPolicy;
               if (policy) return { kind: 'fresh', policy };
             }
             const queued = queueConversationFetch(read, get().isLoading);

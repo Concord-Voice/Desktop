@@ -44,10 +44,7 @@ import {
   type VoiceJoinErrorRecovery,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
-import {
-  microphoneCaptureConstraint,
-  waitForExactMicrophoneToAppear,
-} from './microphoneCapture';
+import { microphoneCaptureConstraint, waitForExactMicrophoneToAppear } from './microphoneCapture';
 import { dismissSupersededSoftDisconnectPrompt } from './softPresenceApi';
 import {
   effectiveMicLevelPercent,
@@ -4793,7 +4790,8 @@ class VoiceService {
     store.reset();
     store.setConnectionState('error');
     const microphoneGuidance = this.microphoneJoinGuidance(err);
-    if (microphoneGuidance) store.setJoinError(microphoneGuidance, this.microphoneJoinRecovery(err));
+    if (microphoneGuidance)
+      store.setJoinError(microphoneGuidance, this.microphoneJoinRecovery(err));
     const mediaEndpointGuidance = this.mediaEndpointJoinGuidance(err);
     if (mediaEndpointGuidance) store.setJoinError(mediaEndpointGuidance);
     // Older media planes return this generic ack for an unsupported frame

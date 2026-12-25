@@ -16,11 +16,17 @@ function device(kind: MediaDeviceKind, deviceId: string): MediaDeviceInfo {
 
 describe('microphoneCaptureConstraint', () => {
   it('returns allowlisted W3C constraint tokens', () => {
-    expect(microphoneCaptureConstraint({ name: 'OverconstrainedError', constraint: 'deviceId' })).toBe('deviceId');
+    expect(
+      microphoneCaptureConstraint({ name: 'OverconstrainedError', constraint: 'deviceId' })
+    ).toBe('deviceId');
     expect(microphoneCaptureConstraint({ constraint: 'sampleRate' })).toBe('sampleRate');
     expect(microphoneCaptureConstraint({ constraint: 'channelCount' })).toBe('channelCount');
-    expect(microphoneCaptureConstraint({ constraint: 'echoCancellation' })).toBe('echoCancellation');
-    expect(microphoneCaptureConstraint({ constraint: 'noiseSuppression' })).toBe('noiseSuppression');
+    expect(microphoneCaptureConstraint({ constraint: 'echoCancellation' })).toBe(
+      'echoCancellation'
+    );
+    expect(microphoneCaptureConstraint({ constraint: 'noiseSuppression' })).toBe(
+      'noiseSuppression'
+    );
     expect(microphoneCaptureConstraint({ constraint: 'autoGainControl' })).toBe('autoGainControl');
   });
 

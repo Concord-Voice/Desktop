@@ -256,10 +256,7 @@ export class ClientConfigService {
     ) {
       return;
     }
-    if (
-      this.inFlightCapabilities !== null &&
-      this.inFlightCapabilities.generation === generation
-    ) {
+    if (this.inFlightCapabilities !== null && this.inFlightCapabilities.generation === generation) {
       return this.inFlightCapabilities.promise;
     }
 

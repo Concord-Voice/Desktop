@@ -24,9 +24,7 @@ export const MIC_REENUMERATION_WAIT_MS = 500;
  * Return the failing W3C constraint keyword ONLY when it matches the closed
  * allowlist. Raw error messages and hardware device IDs are never returned.
  */
-export function microphoneCaptureConstraint(
-  err: unknown
-): MicrophoneCaptureConstraint | undefined {
+export function microphoneCaptureConstraint(err: unknown): MicrophoneCaptureConstraint | undefined {
   if (typeof err !== 'object' || err === null || !('constraint' in err)) return undefined;
   const value = (err as { constraint?: unknown }).constraint;
   if (typeof value !== 'string' || !ALLOWED_MIC_CONSTRAINT_SET.has(value)) return undefined;
