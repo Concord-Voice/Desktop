@@ -7,7 +7,12 @@
 
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
-import { MESSAGE_STORAGE_CAPACITY_ERROR, type Channel, type ChannelGroup } from '../../types/chat';
+import {
+  MESSAGE_STORAGE_CAPACITY_ERROR,
+  type Channel,
+  type ChannelGroup,
+  type MessageWithStatus,
+} from '../../types/chat';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
@@ -1015,6 +1020,17 @@ interface MessageContentOperation {
   token: number;
 }
 
+function findStoredMessage(scopeId: string, messageId: string): MessageWithStatus | undefined {
+  return useChatStore
+    .getState()
+    .messagesByChannel.get(scopeId)
+    ?.find((message) => message.id === messageId);
+}
+
+function isEditableUserMessage(message: MessageWithStatus | undefined): boolean {
+  return message !== undefined && (!message.type || message.type === 'user');
+}
+
 function createMessageContentOperationOwner(): MessageContentOperationOwner {
   return { active: true, nextToken: 0, latestOperations: new Map() };
 }
@@ -1684,13 +1700,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const userId = data.user_id;
       if (!channelId || !userId) return;
 
+      const messageId = data.id || crypto.randomUUID();
+      // Treat a 'message' event for an already-stored id as a duplicate no-op.
+      // Legitimate edits arrive via 'message_update'; ignoring duplicate 'message'
+      // frames prevents re-decrypting or overwriting an existing row (including
+      // optimistic acked rows, REST-fetched history, in-flight placeholders, and
+      // system rows) and suppresses duplicate sounds/notifications.
+      if (findStoredMessage(channelId, messageId)) return;
+
       const keyVersion = data.key_version;
       // Wire types allow `string | null` on nullable fields (e.g.
       // display_name) where downstream Zustand types use `string | undefined`.
       // Normalize null → undefined at this boundary so the store stays
       // null-free.
       const baseMessage = {
-        id: data.id || crypto.randomUUID(),
+        id: messageId,
         channel_id: channelId,
         user_id: userId,
         username: data.username || 'Unknown',
@@ -1724,25 +1748,17 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
       // Insert a fail-closed row before decrypting so an edit received while the
       // original decrypt is pending has an existing message to update.
-      const hasExistingMessage = useChatStore
-        .getState()
-        .messagesByChannel.get(channelId)
-        ?.some((message) => message.id === baseMessage.id);
-      if (!hasExistingMessage) {
-        addMessage(channelId, {
-          ...baseMessage,
-          content: '',
-          replied_to: baseMessage.replied_to
-            ? { ...baseMessage.replied_to, content: '' }
-            : undefined,
-          decryptFailed: false,
-          pendingKeys: false,
-        });
-        pendingMessagePlaceholders.set(messageContentPlaceholderKey(channelId, baseMessage.id), {
-          channelId,
-          messageId: baseMessage.id,
-        });
-      }
+      addMessage(channelId, {
+        ...baseMessage,
+        content: '',
+        replied_to: baseMessage.replied_to ? { ...baseMessage.replied_to, content: '' } : undefined,
+        decryptFailed: false,
+        pendingKeys: false,
+      });
+      pendingMessagePlaceholders.set(messageContentPlaceholderKey(channelId, baseMessage.id), {
+        channelId,
+        messageId: baseMessage.id,
+      });
       decryptAndStoreMessageContent({
         channelId,
         messageId: baseMessage.id,
@@ -1802,6 +1818,19 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // wants `string | undefined`, so normalize at this boundary.
     const unsubUpdate = wsService.on('message_update', (msg) => {
       const data = msg.data;
+      if (!data.channel_id || !data.id) return;
+      const existingMessage = findStoredMessage(data.channel_id, data.id);
+      if (!existingMessage) {
+        // Keep search-index tombstoning for unloaded channels so stale indexed
+        // plaintext is evicted even when the channel is not currently hydrated.
+        if (data.content !== undefined) {
+          removeMessage(data.id);
+        }
+        return;
+      }
+      if (!isEditableUserMessage(existingMessage)) {
+        return;
+      }
       const metadata = {
         ...(data.edited_at !== undefined && { edited_at: data.edited_at ?? undefined }),
         updated_at: data.updated_at || data.edited_at || new Date().toISOString(),
@@ -2835,9 +2864,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const conversationId = data.conversation_id;
       if (!conversationId) return;
 
+      const messageId = data.id || crypto.randomUUID();
+      if (findStoredMessage(conversationId, messageId)) return;
+
       const dmKeyVersion = data.key_version;
       const baseMessage = {
-        id: data.id || crypto.randomUUID(),
+        id: messageId,
         channel_id: conversationId,
         user_id: data.user_id,
         username: data.username || 'Unknown',
@@ -2876,22 +2908,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
       // Keep the row present while decrypting so a newer edit can supersede
       // this operation without being dropped by updateMessage.
-      const hasExistingMessage = useChatStore
-        .getState()
-        .messagesByChannel.get(conversationId)
-        ?.some((message) => message.id === baseMessage.id);
-      if (!hasExistingMessage) {
-        addMessage(conversationId, {
-          ...baseMessage,
-          content: '',
-          decryptFailed: false,
-          pendingKeys: false,
-        });
-        pendingMessagePlaceholders.set(
-          messageContentPlaceholderKey(conversationId, baseMessage.id),
-          { channelId: conversationId, messageId: baseMessage.id }
-        );
-      }
+      addMessage(conversationId, {
+        ...baseMessage,
+        content: '',
+        decryptFailed: false,
+        pendingKeys: false,
+      });
+      pendingMessagePlaceholders.set(messageContentPlaceholderKey(conversationId, baseMessage.id), {
+        channelId: conversationId,
+        messageId: baseMessage.id,
+      });
       decryptAndStoreMessageContent({
         channelId: conversationId,
         messageId: baseMessage.id,
@@ -2929,6 +2955,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // DM message update handler — msg.data narrowed to DMMessageUpdatePayload.
     const unsubDMUpdate = wsService.on('dm_message_update', (msg) => {
       const data = msg.data;
+      if (!data.conversation_id || !data.id) return;
+      const existingMessage = findStoredMessage(data.conversation_id, data.id);
+      if (!existingMessage) {
+        removeMessage(data.id);
+        return;
+      }
+      if (!isEditableUserMessage(existingMessage)) {
+        return;
+      }
       const metadata = {
         ...(data.edited_at !== undefined && { edited_at: data.edited_at }),
         updated_at: data.updated_at || data.edited_at || new Date().toISOString(),
