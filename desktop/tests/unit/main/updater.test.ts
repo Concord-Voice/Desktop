@@ -446,7 +446,9 @@ describe('updater', () => {
           chain: [],
           versionInfo: { productVersion: '2.0.0', fileVersion: '2.0.0.0' },
         }),
-        verifyWindowsSignatureInspection: vi.fn().mockReturnValue('unauthorized publisher: Evil Co'),
+        verifyWindowsSignatureInspection: vi
+          .fn()
+          .mockReturnValue('unauthorized publisher: Evil Co'),
       }));
       const { initAutoUpdater } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
@@ -2427,15 +2429,26 @@ describe('updater', () => {
           deferScheduledChecks: true,
         });
 
-        const isSupported = mockAutoUpdater.isUpdateSupported as (info: unknown) => Promise<boolean>;
+        const isSupported = mockAutoUpdater.isUpdateSupported as (
+          info: unknown
+        ) => Promise<boolean>;
         await expect(
-          isSupported({ version: '1.9.9', files: [{ url: 'ConcordVoice-1.9.9-linux-x64.AppImage' }] })
+          isSupported({
+            version: '1.9.9',
+            files: [{ url: 'ConcordVoice-1.9.9-linux-x64.AppImage' }],
+          })
         ).resolves.toBe(false);
         await expect(
-          isSupported({ version: '2.0.0', files: [{ url: 'ConcordVoice-2.0.0-linux-x64.AppImage' }] })
+          isSupported({
+            version: '2.0.0',
+            files: [{ url: 'ConcordVoice-2.0.0-linux-x64.AppImage' }],
+          })
         ).resolves.toBe(false);
         await expect(
-          isSupported({ version: '2.0.1', files: [{ url: 'ConcordVoice-2.0.1-linux-x64.AppImage' }] })
+          isSupported({
+            version: '2.0.1',
+            files: [{ url: 'ConcordVoice-2.0.1-linux-x64.AppImage' }],
+          })
         ).resolves.toBe(true);
 
         send.mockClear();

@@ -49,7 +49,11 @@ export function parseUpdateVersion(raw: unknown): ParsedUpdateVersion | null {
   const major = Number(coreMatch[1]);
   const minor = Number(coreMatch[2]);
   const patch = Number(coreMatch[3]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
     return null;
   }
   const prerelease = parsePrereleaseIdentifiers(prePart);
@@ -120,7 +124,10 @@ export function maxUpdateVersion(
   return cmp !== null && cmp >= 0 ? pa.raw : pb.raw;
 }
 
-export function matchesPeProductVersion(peProductVersion: string, expectedVersion: string): boolean {
+export function matchesPeProductVersion(
+  peProductVersion: string,
+  expectedVersion: string
+): boolean {
   if (!parseUpdateVersion(expectedVersion)) return false;
   return peProductVersion.trim() === expectedVersion;
 }

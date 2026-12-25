@@ -19,12 +19,7 @@ export interface UpdateSentinel {
 }
 
 export type SentinelResultType =
-  | 'none'
-  | 'success'
-  | 'rollback'
-  | 'stale'
-  | 'unknown'
-  | 'in-progress';
+  'none' | 'success' | 'rollback' | 'stale' | 'unknown' | 'in-progress';
 
 export interface SentinelResult {
   type: SentinelResultType;
@@ -204,7 +199,10 @@ function isSentinelLockStale(lockFile: string): boolean {
   const parsed = safeReadJson<{ pid?: unknown; timestamp?: unknown }>(lockFile);
   if (parsed) {
     if (!isProcessAlive(parsed.pid)) return true;
-    if (typeof parsed.timestamp === 'number' && Date.now() - parsed.timestamp > SENTINEL_LOCK_STALE_MS) {
+    if (
+      typeof parsed.timestamp === 'number' &&
+      Date.now() - parsed.timestamp > SENTINEL_LOCK_STALE_MS
+    ) {
       return true;
     }
     return false;
@@ -234,7 +232,11 @@ function acquireSentinelLockFd(lockFile: string): { token: string } | 'busy' | E
     try {
       fs.mkdirSync(path.dirname(lockFile), { recursive: true });
       fd = fs.openSync(lockFile, flags, 0o600);
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, timestamp: Date.now(), token }), 'utf-8');
+      fs.writeFileSync(
+        fd,
+        JSON.stringify({ pid: process.pid, timestamp: Date.now(), token }),
+        'utf-8'
+      );
       fs.closeSync(fd);
       fd = null;
       return { token };
@@ -537,7 +539,9 @@ export async function prepareForUpdate(
       writeJsonAtomic(sentinelPath(), sentinel);
     });
     if (locked.status === 'busy') {
-      logger.error('Failed to write update sentinel: update sentinel lock is held by another process');
+      logger.error(
+        'Failed to write update sentinel: update sentinel lock is held by another process'
+      );
       if (backupPath) safeUnlink(backupPath);
       return false;
     }
@@ -742,9 +746,7 @@ export function recordInstalledVersion(
 }
 
 /** Return the effective monotonic version floor: max(currentVersion, persisted floor). */
-export function getMonotonicVersionFloor(
-  currentVersion: string = app.getVersion()
-): string | null {
+export function getMonotonicVersionFloor(currentVersion: string = app.getVersion()): string | null {
   return maxUpdateVersion(currentVersion, getHighestInstalledVersion());
 }
 

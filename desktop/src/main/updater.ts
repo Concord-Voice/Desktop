@@ -254,7 +254,9 @@ async function verifyWindowsUpdateSignature(
         expectedVersion,
       }) !== null
     ) {
-      logger?.error('SECURITY: Windows update signature rejected by publisher/chain/version policy');
+      logger?.error(
+        'SECURITY: Windows update signature rejected by publisher/chain/version policy'
+      );
       return 'rejected';
     }
     logger?.info('Runtime chain verification passed');
@@ -579,9 +581,7 @@ function ensureUpdaterReady(): void {
       return false;
     }
     if (isBlockedByVersionFloor(info.version)) {
-      requireLogger().error(
-        'SECURITY: Update manifest rejected by monotonic version floor'
-      );
+      requireLogger().error('SECURITY: Update manifest rejected by monotonic version floor');
       return false;
     }
     if (previousIsUpdateSupported) {
@@ -704,9 +704,7 @@ function ensureUpdaterReady(): void {
       return;
     }
     if (isBlockedByVersionFloor(info.version)) {
-      requireLogger().error(
-        'SECURITY: Update announcement suppressed by monotonic version floor'
-      );
+      requireLogger().error('SECURITY: Update announcement suppressed by monotonic version floor');
       suppressUpdateAnnouncement(info.version);
       return;
     }

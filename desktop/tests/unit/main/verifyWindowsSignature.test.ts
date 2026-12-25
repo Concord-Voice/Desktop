@@ -91,7 +91,8 @@ function buildTestChain(
     leafEku?: string;
   } = {}
 ): GeneratedChain {
-  const leafDn = opts.leafDn ?? '/C=US/ST=Virginia/L=Richmond/O=Concord Voice LLC/CN=Concord Voice LLC';
+  const leafDn =
+    opts.leafDn ?? '/C=US/ST=Virginia/L=Richmond/O=Concord Voice LLC/CN=Concord Voice LLC';
   const issuerCn = opts.issuerCn ?? 'Microsoft ID Verified CS AOC CA 04';
   const leafEku = opts.leafEku ?? 'codeSigning';
 
@@ -105,28 +106,81 @@ function buildTestChain(
   );
   execFileSync(
     'openssl',
-    ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', rootKey, '-out', rootPem, '-days', '7', '-config', rootCfg],
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-keyout',
+      rootKey,
+      '-out',
+      rootPem,
+      '-days',
+      '7',
+      '-config',
+      rootCfg,
+    ],
     { stdio: 'pipe' }
   );
-  execFileSync('openssl', ['x509', '-in', rootPem, '-outform', 'DER', '-out', rootDer], { stdio: 'pipe' });
+  execFileSync('openssl', ['x509', '-in', rootPem, '-outform', 'DER', '-out', rootDer], {
+    stdio: 'pipe',
+  });
 
   const pcaKey = path.join(dir, `${prefix}-pca.key`);
   const pcaCsr = path.join(dir, `${prefix}-pca.csr`);
   const pcaPem = path.join(dir, `${prefix}-pca.pem`);
   const pcaDer = path.join(dir, `${prefix}-pca.der`);
   const caExt = path.join(dir, `${prefix}-ca.ext`);
-  fs.writeFileSync(caExt, 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n');
+  fs.writeFileSync(
+    caExt,
+    'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n'
+  );
   execFileSync(
     'openssl',
-    ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', pcaKey, '-out', pcaCsr, '-subj', '/CN=Microsoft ID Verified Code Signing PCA 2021'],
+    [
+      'req',
+      '-new',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-keyout',
+      pcaKey,
+      '-out',
+      pcaCsr,
+      '-subj',
+      '/CN=Microsoft ID Verified Code Signing PCA 2021',
+    ],
     { stdio: 'pipe' }
   );
   execFileSync(
     'openssl',
-    ['x509', '-req', '-in', pcaCsr, '-CA', rootPem, '-CAkey', rootKey, '-CAcreateserial', '-out', pcaPem, '-days', '7', '-extfile', caExt],
+    [
+      'x509',
+      '-req',
+      '-in',
+      pcaCsr,
+      '-CA',
+      rootPem,
+      '-CAkey',
+      rootKey,
+      '-CAcreateserial',
+      '-out',
+      pcaPem,
+      '-days',
+      '7',
+      '-extfile',
+      caExt,
+    ],
     { stdio: 'pipe' }
   );
-  execFileSync('openssl', ['x509', '-in', pcaPem, '-outform', 'DER', '-out', pcaDer], { stdio: 'pipe' });
+  execFileSync('openssl', ['x509', '-in', pcaPem, '-outform', 'DER', '-out', pcaDer], {
+    stdio: 'pipe',
+  });
 
   const issKey = path.join(dir, `${prefix}-iss.key`);
   const issCsr = path.join(dir, `${prefix}-iss.csr`);
@@ -134,15 +188,47 @@ function buildTestChain(
   const issDer = path.join(dir, `${prefix}-iss.der`);
   execFileSync(
     'openssl',
-    ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', issKey, '-out', issCsr, '-subj', `/CN=${issuerCn}`],
+    [
+      'req',
+      '-new',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-keyout',
+      issKey,
+      '-out',
+      issCsr,
+      '-subj',
+      `/CN=${issuerCn}`,
+    ],
     { stdio: 'pipe' }
   );
   execFileSync(
     'openssl',
-    ['x509', '-req', '-in', issCsr, '-CA', pcaPem, '-CAkey', pcaKey, '-CAcreateserial', '-out', issPem, '-days', '7', '-extfile', caExt],
+    [
+      'x509',
+      '-req',
+      '-in',
+      issCsr,
+      '-CA',
+      pcaPem,
+      '-CAkey',
+      pcaKey,
+      '-CAcreateserial',
+      '-out',
+      issPem,
+      '-days',
+      '7',
+      '-extfile',
+      caExt,
+    ],
     { stdio: 'pipe' }
   );
-  execFileSync('openssl', ['x509', '-in', issPem, '-outform', 'DER', '-out', issDer], { stdio: 'pipe' });
+  execFileSync('openssl', ['x509', '-in', issPem, '-outform', 'DER', '-out', issDer], {
+    stdio: 'pipe',
+  });
 
   const leafKey = path.join(dir, `${prefix}-leaf.key`);
   const leafCsr = path.join(dir, `${prefix}-leaf.csr`);
@@ -155,15 +241,47 @@ function buildTestChain(
   );
   execFileSync(
     'openssl',
-    ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', leafKey, '-out', leafCsr, '-subj', leafDn],
+    [
+      'req',
+      '-new',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:P-256',
+      '-nodes',
+      '-keyout',
+      leafKey,
+      '-out',
+      leafCsr,
+      '-subj',
+      leafDn,
+    ],
     { stdio: 'pipe' }
   );
   execFileSync(
     'openssl',
-    ['x509', '-req', '-in', leafCsr, '-CA', issPem, '-CAkey', issKey, '-CAcreateserial', '-out', leafPem, '-days', '7', '-extfile', leafExt],
+    [
+      'x509',
+      '-req',
+      '-in',
+      leafCsr,
+      '-CA',
+      issPem,
+      '-CAkey',
+      issKey,
+      '-CAcreateserial',
+      '-out',
+      leafPem,
+      '-days',
+      '7',
+      '-extfile',
+      leafExt,
+    ],
     { stdio: 'pipe' }
   );
-  execFileSync('openssl', ['x509', '-in', leafPem, '-outform', 'DER', '-out', leafDer], { stdio: 'pipe' });
+  execFileSync('openssl', ['x509', '-in', leafPem, '-outform', 'DER', '-out', leafDer], {
+    stdio: 'pipe',
+  });
 
   const rootDerBuf = fs.readFileSync(rootDer);
   const rootCert = new X509Certificate(rootDerBuf);
@@ -279,7 +397,12 @@ describe('verifyWindowsSignatureInspection', () => {
   });
 
   it('rejects a broken parent-child signature link in the chain', () => {
-    const spliced = [validChain.certs[0], rogueChain.certs[1], rogueChain.certs[2], rogueChain.certs[3]];
+    const spliced = [
+      validChain.certs[0],
+      rogueChain.certs[1],
+      rogueChain.certs[2],
+      rogueChain.certs[3],
+    ];
     expect(
       verifyWindowsSignatureInspection(makeInspection(spliced), {
         allowedPublishers: ALLOWED_WINDOWS_PUBLISHERS,
@@ -413,13 +536,17 @@ describe('extractWindowsSignatureInspection', () => {
     const file = 'C:\\pending\\ConcordVoice-1.0.0-windows-x64-Setup.exe';
 
     spawnState.behavior = { kind: 'error', message: 'ENOENT' };
-    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/spawn powershell failed/);
+    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(
+      /spawn powershell failed/
+    );
 
     spawnState.behavior = { kind: 'exit', code: 1, stderr: 'bad signature' };
     await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/exit 1/);
 
     spawnState.behavior = { kind: 'exit', code: 0, stdout: '   ' };
-    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/empty PowerShell output/);
+    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(
+      /empty PowerShell output/
+    );
 
     spawnState.behavior = { kind: 'exit', code: 0, stdout: 'null' };
     await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/null inspection/);
@@ -430,7 +557,10 @@ describe('extractWindowsSignatureInspection', () => {
     spawnState.behavior = {
       kind: 'exit',
       code: 0,
-      stdout: JSON.stringify({ chainBuildOk: true, versionInfo: { productVersion: '0.6.2', fileVersion: '0.6.2' } }),
+      stdout: JSON.stringify({
+        chainBuildOk: true,
+        versionInfo: { productVersion: '0.6.2', fileVersion: '0.6.2' },
+      }),
     };
     await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/chain status flags/);
 

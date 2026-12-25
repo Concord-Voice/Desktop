@@ -152,7 +152,9 @@ function handlePowerShellClose(
     return;
   }
   if (code !== 0) {
-    reject(new Error(`extractWindowsSignatureInspection failed (exit ${code}): ${stderr || stdout}`));
+    reject(
+      new Error(`extractWindowsSignatureInspection failed (exit ${code}): ${stderr || stdout}`)
+    );
     return;
   }
   if (!stdout.trim()) {

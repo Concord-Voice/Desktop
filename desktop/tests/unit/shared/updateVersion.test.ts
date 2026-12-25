@@ -96,7 +96,9 @@ describe('updateVersion', () => {
   });
 
   it('extracts versions from canonical Windows installer filenames', () => {
-    expect(extractWindowsInstallerVersion('ConcordVoice-0.6.2-windows-x64-Setup.exe')).toBe('0.6.2');
+    expect(extractWindowsInstallerVersion('ConcordVoice-0.6.2-windows-x64-Setup.exe')).toBe(
+      '0.6.2'
+    );
     expect(
       extractWindowsInstallerVersion('ConcordVoice-0.7.0-pilot.2-windows-arm64-Setup.exe')
     ).toBe('0.7.0-pilot.2');

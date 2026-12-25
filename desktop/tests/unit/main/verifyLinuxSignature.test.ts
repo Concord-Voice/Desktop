@@ -81,7 +81,12 @@ describe('verifyLinuxArtifact', () => {
       sha512: sha512Base64(bytes),
     });
     expect(
-      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(envelope), DEFAULT_EXPECTED)
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(envelope),
+        DEFAULT_EXPECTED
+      )
     ).toEqual({ verified: true });
   });
 
@@ -116,7 +121,11 @@ describe('verifyLinuxArtifact', () => {
       bufFetch(envelope),
       DEFAULT_EXPECTED
     );
-    expect(r).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest version mismatch' });
+    expect(r).toMatchObject({
+      verified: false,
+      kind: 'tampered',
+      reason: 'manifest version mismatch',
+    });
   });
 
   it('rejects a validly signed envelope for a different package type', async () => {
@@ -155,8 +164,17 @@ describe('verifyLinuxArtifact', () => {
       sha512: sha512Base64(bytes),
     });
     expect(
-      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(wrongArch), DEFAULT_EXPECTED)
-    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest architecture mismatch' });
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(wrongArch),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({
+      verified: false,
+      kind: 'tampered',
+      reason: 'manifest architecture mismatch',
+    });
 
     const wrongName = buildEnvelope({
       name: 'ConcordVoice-1.2.3-linux-arm64.AppImage',
@@ -166,7 +184,12 @@ describe('verifyLinuxArtifact', () => {
       sha512: sha512Base64(bytes),
     });
     expect(
-      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(wrongName), DEFAULT_EXPECTED)
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(wrongName),
+        DEFAULT_EXPECTED
+      )
     ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest filename mismatch' });
   });
 
@@ -181,7 +204,12 @@ describe('verifyLinuxArtifact', () => {
       sha512: sha512Base64(Buffer.from('original bytes')),
     });
     expect(
-      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(envelope), DEFAULT_EXPECTED)
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(envelope),
+        DEFAULT_EXPECTED
+      )
     ).toMatchObject({ verified: false, kind: 'tampered', reason: 'artifact digest mismatch' });
 
     const otherKey = generateKeyPairSync('ed25519').privateKey;
@@ -202,7 +230,11 @@ describe('verifyLinuxArtifact', () => {
         bufFetch(wrongKeyEnv),
         DEFAULT_EXPECTED
       )
-    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest signature does not verify' });
+    ).toMatchObject({
+      verified: false,
+      kind: 'tampered',
+      reason: 'manifest signature does not verify',
+    });
   });
 
   it('treats non-2xx, thrown fetch, oversized, bad schemaVersion, and non-canonical base64 as kind:unavailable', async () => {
@@ -247,7 +279,12 @@ describe('verifyLinuxArtifact', () => {
       2
     );
     expect(
-      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(badSchema), DEFAULT_EXPECTED)
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(badSchema),
+        DEFAULT_EXPECTED
+      )
     ).toMatchObject({ verified: false, kind: 'unavailable' });
 
     const nonCanonical = Buffer.from(
@@ -280,7 +317,11 @@ describe('verifyLinuxArtifact', () => {
         bufFetch(duplicateKey),
         DEFAULT_EXPECTED
       )
-    ).toMatchObject({ verified: false, kind: 'unavailable', reason: 'manifest envelope has duplicate JSON keys' });
+    ).toMatchObject({
+      verified: false,
+      kind: 'unavailable',
+      reason: 'manifest envelope has duplicate JSON keys',
+    });
 
     let cancelled = false;
     const oversizedStreamFetch = vi.fn(async () => ({
@@ -306,7 +347,11 @@ describe('verifyLinuxArtifact', () => {
         oversizedStreamFetch,
         DEFAULT_EXPECTED
       )
-    ).toMatchObject({ verified: false, kind: 'unavailable', reason: 'manifest envelope size out of bounds' });
+    ).toMatchObject({
+      verified: false,
+      kind: 'unavailable',
+      reason: 'manifest envelope size out of bounds',
+    });
     expect(cancelled).toBe(true);
   });
 });

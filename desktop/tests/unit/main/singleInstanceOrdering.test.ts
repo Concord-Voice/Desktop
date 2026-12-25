@@ -3,10 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const MAIN_TS = fs.readFileSync(
-  path.resolve(__dirname, '../../../src/main/main.ts'),
-  'utf-8'
-);
+const MAIN_TS = fs.readFileSync(path.resolve(__dirname, '../../../src/main/main.ts'), 'utf-8');
 
 describe('single-instance lock ordering in main.ts', () => {
   it('acquires requestSingleInstanceLock before registering app.whenReady', () => {

@@ -54,8 +54,7 @@ export type SigFetch = (url: string, options?: { cache?: 'no-store' }) => Promis
  *                     parsed (non-2xx / IO / network / schema error).
  */
 export type LinuxVerifyResult =
-  | { verified: true }
-  | { verified: false; reason: string; kind: 'tampered' | 'unavailable' };
+  { verified: true } | { verified: false; reason: string; kind: 'tampered' | 'unavailable' };
 
 interface ParsedEnvelope {
   payloadBytes: Buffer;
