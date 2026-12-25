@@ -266,5 +266,47 @@ describe('verifyLinuxArtifact', () => {
         DEFAULT_EXPECTED
       )
     ).toMatchObject({ verified: false, kind: 'unavailable' });
+
+    const duplicateKey = Buffer.from(
+      '{"schemaVersion":2,"schemaVersion":1,"payload":"e30=","signature":"' +
+        Buffer.alloc(64).toString('base64') +
+        '"}',
+      'utf-8'
+    );
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(duplicateKey),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'unavailable', reason: 'manifest envelope has duplicate JSON keys' });
+
+    let cancelled = false;
+    const oversizedStreamFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      body: {
+        getReader() {
+          return {
+            read: async () => ({ done: false, value: new Uint8Array(20_000) }),
+            cancel: async () => {
+              cancelled = true;
+            },
+            releaseLock: () => undefined,
+          };
+        },
+      },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        oversizedStreamFetch,
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'unavailable', reason: 'manifest envelope size out of bounds' });
+    expect(cancelled).toBe(true);
   });
 });

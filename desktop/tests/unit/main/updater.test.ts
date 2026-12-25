@@ -2469,5 +2469,67 @@ describe('updater', () => {
         if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
       }
     });
+
+    it('derives Linux expectedType from runtime markers rather than the downloaded filename', async () => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      const originalAppImage = process.env.APPIMAGE;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      const fs = await import('node:fs');
+      try {
+        mockGetMonotonicVersionFloor.mockReturnValue('1.0.0');
+        mockVerifyLinuxArtifact.mockResolvedValue({ verified: true });
+
+        // APPIMAGE set -> even a .deb filename must expect 'appimage'
+        process.env.APPIMAGE = '/opt/ConcordVoice.AppImage';
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => null, undefined, undefined, { deferScheduledChecks: true });
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/concord-voice_2.0.0_linux-x64.deb',
+        });
+        await updater.safeQuitAndInstall();
+        expect(mockVerifyLinuxArtifact).toHaveBeenLastCalledWith(
+          '/tmp/concord-voice_2.0.0_linux-x64.deb',
+          expect.any(String),
+          expect.any(Function),
+          expect.objectContaining({ expectedType: 'appimage' })
+        );
+
+        // APPIMAGE unset + package-type='deb' -> expects 'deb'
+        delete process.env.APPIMAGE;
+        const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+        Object.defineProperty(process, 'resourcesPath', {
+          value: '/fake/resources',
+          configurable: true,
+        });
+        try {
+          vi.mocked(fs.default.readFileSync).mockImplementation((p) => {
+            if (String(p).endsWith('package-type')) return 'deb\n';
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          });
+          getEventHandler('update-downloaded')({
+            version: '2.0.1',
+            downloadedFile: '/tmp/concord-voice_2.0.1_linux-x64.deb',
+          });
+          await updater.safeQuitAndInstall();
+          expect(mockVerifyLinuxArtifact).toHaveBeenLastCalledWith(
+            '/tmp/concord-voice_2.0.1_linux-x64.deb',
+            expect.any(String),
+            expect.any(Function),
+            expect.objectContaining({ expectedType: 'deb' })
+          );
+        } finally {
+          if (originalResourcesPath) {
+            Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
+          } else {
+            delete (process as { resourcesPath?: string }).resourcesPath;
+          }
+        }
+      } finally {
+        if (originalAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = originalAppImage;
+        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+      }
+    });
   });
 });

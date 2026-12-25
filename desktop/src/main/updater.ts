@@ -5,6 +5,7 @@ import {
   type ProgressInfo,
 } from 'electron-updater';
 import { app, net, type WebContents } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
 import {
@@ -69,6 +70,7 @@ import {
   verifyLinuxArtifact,
   type LinuxArtifactExpectation,
   type LinuxPackageArch,
+  type LinuxPackageType,
   type LinuxVerifyResult,
 } from './verifyLinuxSignature';
 
@@ -184,10 +186,50 @@ function isBlockedByVersionFloor(candidateVersion: unknown): boolean {
   return !isStrictlyNewerVersion(candidateVersion, floor);
 }
 
-function resolveLinuxExpectedArch(): LinuxPackageArch | undefined {
+function resolveLinuxExpectedArch(): LinuxPackageArch | null {
   if (process.arch === 'arm64') return 'arm64';
   if (process.arch === 'x64') return 'x64';
-  return undefined;
+  return null;
+}
+
+function resolveRuntimeLinuxPackageType(): LinuxPackageType {
+  if (process.env.APPIMAGE) return 'appimage';
+  if (process.resourcesPath) {
+    try {
+      const raw = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf-8').trim();
+      if (raw === 'deb' || raw === 'rpm' || raw === 'appimage') return raw;
+    } catch {
+      // Fall through to appimage default when package-type marker is absent.
+    }
+  }
+  return 'appimage';
+}
+
+function discardUpdateForFloor(version: string): void {
+  if (announcedUpdateVersion === version) {
+    announcedUpdateVersion = null;
+    announcedUpdateChannel = null;
+  }
+  discardPreparedUpdate(requireLogger(), true);
+  notifyTray(settledTrayState());
+  sendToRenderer('update:not-available', { version: app.getVersion() });
+}
+
+function rejectInstallForVersionFloor(targetVersion: string): void {
+  logger?.error('SECURITY: Refusing install rejected by monotonic version floor');
+  pendingUpdateVersion = null;
+  pendingDownloadedFile = null;
+  pendingGeneration += 1;
+  if (announcedUpdateVersion === targetVersion) {
+    announcedUpdateVersion = null;
+    announcedUpdateChannel = null;
+  }
+  discardPreparedUpdate(requireLogger(), true);
+  notifyTray(settledTrayState());
+  sendToRenderer('update:error', {
+    message: 'Update blocked: version is not newer than the installed version.',
+    securityEvent: true,
+  });
 }
 
 /** Shared extraction, chain pinning, and PE version binding for download and install gates. */
@@ -742,13 +784,7 @@ function ensureUpdaterReady(): void {
       requireLogger().error(
         'SECURITY: Discarding downloaded update rejected by monotonic version floor'
       );
-      if (announcedUpdateVersion === event.version) {
-        announcedUpdateVersion = null;
-        announcedUpdateChannel = null;
-      }
-      discardPreparedUpdate(requireLogger(), true);
-      notifyTray(settledTrayState());
-      sendToRenderer('update:not-available', { version: app.getVersion() });
+      discardUpdateForFloor(event.version);
       return;
     }
     if (isVersionLocallyBlocked(event.version) || haltedVersions.has(event.version)) {
@@ -1215,11 +1251,20 @@ async function verifyLinuxUpdateBeforeInstall(
     return { verified: false, reason: 'no downloaded artifact path captured', kind: 'unavailable' };
   }
   const fileName = path.basename(file);
+  const expectedType = resolveRuntimeLinuxPackageType();
+  const expectedArch = resolveLinuxExpectedArch();
+  if (!expectedArch) {
+    return {
+      verified: false,
+      reason: 'unsupported Linux update architecture',
+      kind: 'unavailable',
+    };
+  }
   const expected: LinuxArtifactExpectation = {
     expectedName: fileName,
     expectedVersion: targetVersion,
-    expectedType: 'appimage',
-    expectedArch: resolveLinuxExpectedArch(),
+    expectedType,
+    expectedArch,
   };
   if (pendingUpdateChannel === 'pilot') {
     const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${fileName}.sig.json`;
@@ -1389,20 +1434,7 @@ export async function safeQuitAndInstall(): Promise<boolean> {
     return false;
   }
   if (isBlockedByVersionFloor(targetVersion)) {
-    logger?.error('SECURITY: Refusing install rejected by monotonic version floor');
-    pendingUpdateVersion = null;
-    pendingDownloadedFile = null;
-    pendingGeneration += 1;
-    if (announcedUpdateVersion === targetVersion) {
-      announcedUpdateVersion = null;
-      announcedUpdateChannel = null;
-    }
-    discardPreparedUpdate(requireLogger(), true);
-    notifyTray(settledTrayState());
-    sendToRenderer('update:error', {
-      message: 'Update blocked: version is not newer than the installed version.',
-      securityEvent: true,
-    });
+    rejectInstallForVersionFloor(targetVersion);
     return false;
   }
   const locallyBlocked = isVersionLocallyBlocked(targetVersion);

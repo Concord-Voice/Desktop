@@ -3,9 +3,9 @@
  * matching helpers shared across main-process update checks.
  */
 
-const STRICT_UPDATE_VERSION_RE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
-
+const MAX_UPDATE_VERSION_LENGTH = 128;
+const CORE_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const PRERELEASE_ID_RE = /^[0-9A-Za-z-]+$/;
 const NUMERIC_ID_RE = /^(0|[1-9]\d*)$/;
 
 const WINDOWS_INSTALLER_VERSION_RE =
@@ -19,27 +19,41 @@ export interface ParsedUpdateVersion {
   readonly raw: string;
 }
 
-function parsePrereleaseIdentifiers(raw: string | undefined): readonly (number | string)[] {
-  if (!raw) return [];
-  return raw.split('.').map((part) => (NUMERIC_ID_RE.test(part) ? Number(part) : part));
+function parsePrereleaseIdentifiers(raw: string | undefined): readonly (number | string)[] | null {
+  if (raw === undefined) return [];
+  if (raw.length === 0) return null;
+  const result: (number | string)[] = [];
+  for (const part of raw.split('.')) {
+    if (!part || !PRERELEASE_ID_RE.test(part)) return null;
+    if (/^\d+$/.test(part)) {
+      if (!NUMERIC_ID_RE.test(part)) return null;
+      const num = Number(part);
+      if (!Number.isSafeInteger(num)) return null;
+      result.push(num);
+    } else {
+      result.push(part);
+    }
+  }
+  return result;
 }
 
 export function parseUpdateVersion(raw: unknown): ParsedUpdateVersion | null {
-  if (typeof raw !== 'string') return null;
-  const match = STRICT_UPDATE_VERSION_RE.exec(raw);
-  if (!match) return null;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_UPDATE_VERSION_LENGTH) {
+    return null;
+  }
+  const dashIdx = raw.indexOf('-');
+  const corePart = dashIdx === -1 ? raw : raw.slice(0, dashIdx);
+  const prePart = dashIdx === -1 ? undefined : raw.slice(dashIdx + 1);
+  const coreMatch = CORE_VERSION_RE.exec(corePart);
+  if (!coreMatch) return null;
+  const major = Number(coreMatch[1]);
+  const minor = Number(coreMatch[2]);
+  const patch = Number(coreMatch[3]);
   if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
     return null;
   }
-  const prerelease = parsePrereleaseIdentifiers(match[4]);
-  for (const id of prerelease) {
-    if (typeof id === 'number' && !Number.isSafeInteger(id)) {
-      return null;
-    }
-  }
+  const prerelease = parsePrereleaseIdentifiers(prePart);
+  if (!prerelease) return null;
   return { major, minor, patch, prerelease, raw };
 }
 
@@ -115,6 +129,8 @@ export function matchesPeFileVersion(peFileVersion: string, expectedVersion: str
   const parsed = parseUpdateVersion(expectedVersion);
   if (!parsed) return false;
   const trimmed = peFileVersion.trim();
+  // Pilot/prerelease NSIS builds embed the full SemVer string as FileVersion.
+  if (trimmed === expectedVersion) return true;
   const baseTriple = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
   if (trimmed === baseTriple) return true;
   if (!trimmed.startsWith(`${baseTriple}.`)) return false;

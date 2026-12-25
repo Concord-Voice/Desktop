@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -215,15 +216,30 @@ function isSentinelLockStale(lockFile: string): boolean {
   }
 }
 
-function acquireSentinelLockFd(lockFile: string): number | 'busy' | Error {
+function cleanupFailedLockFd(fd: number | null, lockFile: string): void {
+  if (fd === null) return;
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Best effort
+  }
+  safeUnlink(lockFile);
+}
+
+function acquireSentinelLockFd(lockFile: string): { token: string } | 'busy' | Error {
   const flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const token = randomUUID();
+    let fd: number | null = null;
     try {
       fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-      const fd = fs.openSync(lockFile, flags, 0o600);
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, timestamp: Date.now() }), 'utf-8');
-      return fd;
+      fd = fs.openSync(lockFile, flags, 0o600);
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, timestamp: Date.now(), token }), 'utf-8');
+      fs.closeSync(fd);
+      fd = null;
+      return { token };
     } catch (err) {
+      cleanupFailedLockFd(fd, lockFile);
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST') return err as Error;
       if (attempt === 0 && isSentinelLockStale(lockFile)) {
@@ -236,6 +252,13 @@ function acquireSentinelLockFd(lockFile: string): number | 'busy' | Error {
   return 'busy';
 }
 
+function releaseSentinelLock(lockFile: string, token: string): void {
+  const parsed = safeReadJson<{ token?: unknown }>(lockFile);
+  if (parsed?.token === token) {
+    safeUnlink(lockFile);
+  }
+}
+
 function withSentinelLock<T>(
   fn: () => T
 ): { status: 'ok'; value: T } | { status: 'busy' } | { status: 'error'; error: Error } {
@@ -244,10 +267,9 @@ function withSentinelLock<T>(
   if (acquired === 'busy') return { status: 'busy' };
   if (acquired instanceof Error) return { status: 'error', error: acquired };
   try {
-    fs.closeSync(acquired);
     return { status: 'ok', value: fn() };
   } finally {
-    safeUnlink(lockFile);
+    releaseSentinelLock(lockFile, acquired.token);
   }
 }
 
@@ -469,6 +491,7 @@ export function checkUpdateSentinel(logger: UpdateLogger): SentinelResult {
     return { type: 'in-progress' };
   }
   if (locked.status === 'error') {
+    logger.warn(`Failed to acquire update sentinel lock: ${locked.error.message}`);
     return { type: 'none' };
   }
   return locked.value;

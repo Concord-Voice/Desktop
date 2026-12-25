@@ -178,25 +178,21 @@ function buildTestChain(
         subjectCN: 'Concord Voice LLC',
         issuerCN: issuerCn,
         rawDerBase64: fs.readFileSync(leafDer).toString('base64'),
-        ekuOids: leafEku === 'codeSigning' ? ['1.3.6.1.5.5.7.3.3'] : ['1.3.6.1.5.5.7.3.2'],
       },
       {
         subjectCN: issuerCn,
         issuerCN: 'Microsoft ID Verified Code Signing PCA 2021',
         rawDerBase64: fs.readFileSync(issDer).toString('base64'),
-        ekuOids: [],
       },
       {
         subjectCN: 'Microsoft ID Verified Code Signing PCA 2021',
         issuerCN: 'Test Identity Root CA 2020',
         rawDerBase64: fs.readFileSync(pcaDer).toString('base64'),
-        ekuOids: [],
       },
       {
         subjectCN: 'Test Identity Root CA 2020',
         issuerCN: 'Test Identity Root CA 2020',
         rawDerBase64: rootDerBuf.toString('base64'),
-        ekuOids: [],
       },
     ],
   };
@@ -430,6 +426,49 @@ describe('extractWindowsSignatureInspection', () => {
 
     spawnState.behavior = { kind: 'exit', code: 0, stdout: '{not json' };
     await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/invalid JSON/);
+
+    spawnState.behavior = {
+      kind: 'exit',
+      code: 0,
+      stdout: JSON.stringify({ chainBuildOk: true, versionInfo: { productVersion: '0.6.2', fileVersion: '0.6.2' } }),
+    };
+    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/chain status flags/);
+
+    spawnState.behavior = {
+      kind: 'exit',
+      code: 0,
+      stdout: JSON.stringify({ chainBuildOk: true, hasTimestamp: true, chain: [] }),
+    };
+    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/versionInfo/);
+
+    spawnState.behavior = {
+      kind: 'exit',
+      code: 0,
+      stdout: JSON.stringify({
+        chainBuildOk: true,
+        hasTimestamp: true,
+        chain: [{ bad: true }],
+        versionInfo: { productVersion: '0.6.2', fileVersion: '0.6.2' },
+      }),
+    };
+    await expect(extractWindowsSignatureInspection(file)).rejects.toThrow(/malformed certificate/);
+  });
+
+  it('sets IgnoreNotTimeValid in EXTRACT_CHAIN_SCRIPT for timestamped short-lived leaves and normalizes single-object chain', async () => {
+    expect(EXTRACT_CHAIN_SCRIPT).toContain('IgnoreNotTimeValid');
+    const file = 'C:\\pending\\ConcordVoice-1.0.0-windows-x64-Setup.exe';
+    spawnState.behavior = {
+      kind: 'exit',
+      code: 0,
+      stdout: JSON.stringify({
+        chainBuildOk: true,
+        hasTimestamp: true,
+        chain: validChain.certs[0],
+        versionInfo: { productVersion: '0.6.2', fileVersion: '0.6.2' },
+      }),
+    };
+    const parsed = await extractWindowsSignatureInspection(file);
+    expect(parsed?.chain).toEqual([validChain.certs[0]]);
   });
 
   it.skipIf(!HAS_PWSH)(

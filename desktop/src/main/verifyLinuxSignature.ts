@@ -30,6 +30,14 @@ export interface LinuxArtifactExpectation {
 export interface SigFetchResponse {
   readonly ok: boolean;
   readonly status: number;
+  readonly headers?: { get(name: string): string | null };
+  readonly body?: {
+    getReader(): {
+      read(): Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel(): Promise<void>;
+      releaseLock(): void;
+    };
+  } | null;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 export type SigFetch = (url: string, options?: { cache?: 'no-store' }) => Promise<SigFetchResponse>;
@@ -77,10 +85,60 @@ function decodeCanonicalBase64(value: unknown): Buffer | null {
   return buf;
 }
 
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function skipJsonString(text: string, quoteIdx: number): number {
+  let i = quoteIdx + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') return i;
+    i += 1;
+  }
+  return text.length;
+}
+
+function hasTopLevelDuplicateKeys(jsonText: string): boolean {
+  const seen = new Set<string>();
+  const keyRe = /"(?:\\.|[^"\\])*"\s*:/g;
+  let depth = 0;
+  for (let i = 0; i < jsonText.length; i += 1) {
+    const ch = jsonText[i];
+    if (ch === '{' || ch === '[') {
+      depth += 1;
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1;
+    } else if (ch === '"' && depth === 1) {
+      keyRe.lastIndex = i;
+      const m = keyRe.exec(jsonText);
+      if (m && m.index === i) {
+        const keyToken = m[0].slice(0, m[0].lastIndexOf('"') + 1);
+        const key = JSON.parse(keyToken) as string;
+        if (seen.has(key)) return true;
+        seen.add(key);
+        i = keyRe.lastIndex - 1;
+      } else {
+        i = skipJsonString(jsonText, i);
+      }
+    } else if (ch === '"') {
+      i = skipJsonString(jsonText, i);
+    }
+  }
+  return false;
+}
+
 function parseEnvelope(rawBytes: Buffer): ParsedEnvelope | string {
+  let text: string;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawBytes.toString('utf-8'));
+    text = UTF8_DECODER.decode(rawBytes);
+    if (hasTopLevelDuplicateKeys(text)) {
+      return 'manifest envelope has duplicate JSON keys';
+    }
+    parsed = JSON.parse(text);
   } catch {
     return 'manifest envelope is not valid JSON';
   }
@@ -171,6 +229,51 @@ function hashFileSha512Base64(filePath: string): Promise<string> {
   });
 }
 
+type EnvelopeReader = {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel(): Promise<void>;
+  releaseLock(): void;
+};
+
+async function readStreamWithLimit(
+  reader: EnvelopeReader,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return total === 0 ? null : Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
+async function readBoundedEnvelope(res: SigFetchResponse): Promise<Buffer | null> {
+  const contentLength = res.headers?.get?.('content-length');
+  if (contentLength) {
+    const parsedLen = Number(contentLength);
+    if (Number.isFinite(parsedLen) && parsedLen > MAX_MANIFEST_ENVELOPE_BYTES) {
+      return null;
+    }
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const raw = Buffer.from(await res.arrayBuffer());
+    return raw.length > 0 && raw.length <= MAX_MANIFEST_ENVELOPE_BYTES ? raw : null;
+  }
+  return readStreamWithLimit(res.body.getReader(), MAX_MANIFEST_ENVELOPE_BYTES);
+}
+
 async function fetchEnvelopeBytes(
   sigUrl: string,
   fetchFn: SigFetch
@@ -184,11 +287,11 @@ async function fetchEnvelopeBytes(
         kind: 'unavailable',
       };
     }
-    const raw = Buffer.from(await res.arrayBuffer());
-    if (raw.length === 0 || raw.length > MAX_MANIFEST_ENVELOPE_BYTES) {
+    const raw = await readBoundedEnvelope(res);
+    if (!raw) {
       return {
         verified: false,
-        reason: `manifest envelope size out of bounds: ${raw.length}`,
+        reason: 'manifest envelope size out of bounds',
         kind: 'unavailable',
       };
     }

@@ -10,6 +10,7 @@ import { matchesPeFileVersion, matchesPeProductVersion } from '../shared/updateV
 import { isAllowedWindowsInstallerFilename } from './updateDownloadGuard';
 
 const ALLOWED_INTERMEDIATE_CN_PREFIX = 'Microsoft ID Verified CS ';
+const MAX_POWERSHELL_OUTPUT_BYTES = 262_144;
 export const CONCORD_UPDATE_PATH_ENV = 'CONCORD_UPDATE_PATH' as const;
 
 export const EXTRACT_CHAIN_SCRIPT = `
@@ -18,24 +19,18 @@ if ([string]::IsNullOrEmpty($env:CONCORD_UPDATE_PATH)) { throw 'Missing CONCORD_
 $sig = Get-AuthenticodeSignature -LiteralPath $env:CONCORD_UPDATE_PATH
 if ($sig.Status -ne 'Valid') { throw "Authenticode status: $($sig.Status)" }
 $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+# Trusted Signing leaves are 72-hour short-lived; Get-AuthenticodeSignature
+# already validated the signature lifetime at the RFC 3161 timestamp time.
+$chain.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid
 $chainBuildOk = $chain.Build($sig.SignerCertificate)
 $hasTimestamp = ($null -ne $sig.TimeStamperCertificate)
 $nameType = [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName
 $elements = @($chain.ChainElements | ForEach-Object {
   $cert = $_.Certificate
-  $ekuOids = @()
-  foreach ($ext in $cert.Extensions) {
-    if ($ext -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
-      foreach ($oid in $ext.EnhancedKeyUsages) {
-        if ($oid.Value) { $ekuOids += [string]$oid.Value }
-      }
-    }
-  }
   [PSCustomObject]@{
     subjectCN    = $cert.GetNameInfo($nameType, $false)
     issuerCN     = $cert.GetNameInfo($nameType, $true)
     rawDerBase64 = [Convert]::ToBase64String($cert.RawData)
-    ekuOids      = $ekuOids
   }
 })
 $ver = (Get-Item -LiteralPath $env:CONCORD_UPDATE_PATH).VersionInfo
@@ -54,7 +49,6 @@ export interface CertInfo {
   subjectCN: string;
   issuerCN: string;
   rawDerBase64: string;
-  ekuOids?: string[];
 }
 
 export interface WindowsVersionInfo {
@@ -88,13 +82,6 @@ const WINDOWS_POWERSHELL_PATH = path.join(
   'powershell.exe'
 );
 
-function normalizeStringArray(raw: unknown): string[] {
-  if (Array.isArray(raw)) {
-    return raw.filter((v): v is string => typeof v === 'string');
-  }
-  return typeof raw === 'string' ? [raw] : [];
-}
-
 function normalizeCertInfo(raw: unknown): CertInfo | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const record = raw as Record<string, unknown>;
@@ -109,7 +96,6 @@ function normalizeCertInfo(raw: unknown): CertInfo | null {
     subjectCN: record.subjectCN,
     issuerCN: record.issuerCN,
     rawDerBase64: record.rawDerBase64,
-    ekuOids: normalizeStringArray(record.ekuOids),
   };
 }
 
@@ -153,6 +139,64 @@ function parseInspectionPayload(stdout: string): WindowsSignatureInspection {
   };
 }
 
+function handlePowerShellClose(
+  code: number | null,
+  overflowed: boolean,
+  stdout: string,
+  stderr: string,
+  resolve: (out: string) => void,
+  reject: (err: Error) => void
+): void {
+  if (overflowed) {
+    reject(new Error('extractWindowsSignatureInspection: PowerShell output exceeded limit'));
+    return;
+  }
+  if (code !== 0) {
+    reject(new Error(`extractWindowsSignatureInspection failed (exit ${code}): ${stderr || stdout}`));
+    return;
+  }
+  if (!stdout.trim()) {
+    reject(new Error('extractWindowsSignatureInspection: empty PowerShell output'));
+    return;
+  }
+  resolve(stdout);
+}
+
+function runPowerShellInspection(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      WINDOWS_POWERSHELL_PATH,
+      ['-NoProfile', '-NonInteractive', '-Command', EXTRACT_CHAIN_SCRIPT],
+      {
+        timeout: 30_000,
+        env: { ...process.env, [CONCORD_UPDATE_PATH_ENV]: filePath },
+      }
+    );
+    let stdout = '';
+    let stderr = '';
+    let totalBytes = 0;
+    let overflowed = false;
+    const appendBounded = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > MAX_POWERSHELL_OUTPUT_BYTES) {
+        overflowed = true;
+        proc.kill?.();
+        return;
+      }
+      if (target === 'stdout') stdout += chunk.toString('utf-8');
+      else stderr += chunk.toString('utf-8');
+    };
+    proc.stdout.on('data', (d: Buffer) => appendBounded('stdout', d));
+    proc.stderr.on('data', (d: Buffer) => appendBounded('stderr', d));
+    proc.on('error', (err) => {
+      reject(new Error(`spawn powershell failed: ${err.message}`));
+    });
+    proc.on('close', (code) =>
+      handlePowerShellClose(code, overflowed, stdout, stderr, resolve, reject)
+    );
+  });
+}
+
 /**
  * Extract the full Authenticode certificate chain (DER-encoded), chain build
  * status, timestamp presence, and PE version resources from a signed installer
@@ -170,45 +214,12 @@ export async function extractWindowsSignatureInspection(
   if (!isAllowedWindowsInstallerFilename(baseName)) {
     throw new Error('extractWindowsSignatureInspection: invalid Windows installer filename');
   }
-
-  return new Promise((resolve, reject) => {
-    const proc = spawn(
-      WINDOWS_POWERSHELL_PATH,
-      ['-NoProfile', '-NonInteractive', '-Command', EXTRACT_CHAIN_SCRIPT],
-      {
-        timeout: 30_000,
-        env: { ...process.env, [CONCORD_UPDATE_PATH_ENV]: filePath },
-      }
-    );
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => {
-      stdout += d.toString('utf-8');
-    });
-    proc.stderr.on('data', (d) => {
-      stderr += d.toString('utf-8');
-    });
-    proc.on('error', (err) => {
-      reject(new Error(`spawn powershell failed: ${err.message}`));
-    });
-    proc.on('close', (code) => {
-      if (code !== 0) {
-        reject(
-          new Error(`extractWindowsSignatureInspection failed (exit ${code}): ${stderr || stdout}`)
-        );
-        return;
-      }
-      if (!stdout.trim()) {
-        reject(new Error('extractWindowsSignatureInspection: empty PowerShell output'));
-        return;
-      }
-      try {
-        resolve(parseInspectionPayload(stdout));
-      } catch (e) {
-        reject(new Error(`extractWindowsSignatureInspection: invalid JSON — ${(e as Error).message}`));
-      }
-    });
-  });
+  const stdout = await runPowerShellInspection(filePath);
+  try {
+    return parseInspectionPayload(stdout);
+  } catch (e) {
+    throw new Error(`extractWindowsSignatureInspection: invalid JSON — ${(e as Error).message}`);
+  }
 }
 
 function decodeCanonicalDerBase64(value: string): Buffer | null {

@@ -89,6 +89,7 @@ describe('updateVersion', () => {
     expect(matchesPeFileVersion('0.6.2', '0.6.2')).toBe(true);
     expect(matchesPeFileVersion('0.6.2.0', '0.6.2')).toBe(true);
     expect(matchesPeFileVersion('0.7.0.0', '0.7.0-pilot.1')).toBe(true);
+    expect(matchesPeFileVersion('0.7.0-pilot.1', '0.7.0-pilot.1')).toBe(true);
     expect(matchesPeFileVersion('0.6.1.0', '0.6.2')).toBe(false);
     expect(matchesPeFileVersion('0.6.2.01', '0.6.2')).toBe(false);
     expect(matchesPeFileVersion('', '0.6.2')).toBe(false);
