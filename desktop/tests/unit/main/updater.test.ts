@@ -7,6 +7,7 @@ import type * as VerifyWindowsSignature from '../../../src/main/verifyWindowsSig
 
 // ── Hoisted mocks ────────────────────────────────────────────────────────
 
+const mockOnBeforeRequest = vi.hoisted(() => vi.fn());
 const mockOnBeforeSendHeaders = vi.hoisted(() => vi.fn());
 
 const mockAutoUpdater = vi.hoisted(() => ({
@@ -19,9 +20,11 @@ const mockAutoUpdater = vi.hoisted(() => ({
   disableDifferentialDownload: false,
   netSession: {
     webRequest: {
+      onBeforeRequest: mockOnBeforeRequest,
       onBeforeSendHeaders: mockOnBeforeSendHeaders,
     },
   },
+  isUpdateSupported: undefined as unknown,
   isUserWithinRollout: undefined as unknown,
   on: vi.fn(),
   setFeedURL: vi.fn(),
@@ -158,6 +161,7 @@ describe('updater', () => {
     mockAutoUpdater.allowDowngrade = true;
     mockAutoUpdater.allowPrerelease = true;
     mockAutoUpdater.disableDifferentialDownload = false;
+    mockAutoUpdater.isUpdateSupported = undefined;
     mockAutoUpdater.isUserWithinRollout = undefined;
     const { _resetUpdateChannelPrefsForTesting } =
       await import('../../../src/main/updateChannelPrefs');
@@ -2281,6 +2285,82 @@ describe('updater', () => {
       });
       const oversized = await updater.fetchRemoteReleaseNotes('0.8.1');
       expect(oversized.source).toBe('unavailable');
+    });
+  });
+
+  describe('update download guard and manifest filename validation', () => {
+    let originalPlatform: PropertyDescriptor | undefined;
+
+    beforeEach(() => {
+      originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    });
+
+    afterEach(() => {
+      if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+    });
+
+    it('registers both onBeforeRequest and onBeforeSendHeaders without overwriting either slot', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => null, undefined, undefined, { deferScheduledChecks: true });
+
+      expect(mockOnBeforeRequest).toHaveBeenCalledOnce();
+      expect(mockOnBeforeSendHeaders).toHaveBeenCalledOnce();
+    });
+
+    it('rejects unsafe manifests in isUpdateSupported and chains to any prior hook', async () => {
+      const priorHook = vi.fn().mockResolvedValue(true);
+      mockAutoUpdater.isUpdateSupported = priorHook;
+
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => null, undefined, undefined, { deferScheduledChecks: true });
+      const hook = mockAutoUpdater.isUpdateSupported as (info: unknown) => Promise<boolean>;
+
+      await expect(
+        hook({ version: '2.0.0', files: [{ url: 'Concord\u2019$(calc)\u2019.exe' }] })
+      ).resolves.toBe(false);
+      await expect(
+        hook({ version: '2.0.0', files: [{ url: 'https://evil.example/ConcordVoice.exe' }] })
+      ).resolves.toBe(false);
+      expect(priorHook).not.toHaveBeenCalled();
+
+      await expect(
+        hook({ version: '2.0.0', files: [{ url: 'ConcordVoice-2.0.0-windows-x64-Setup.exe' }] })
+      ).resolves.toBe(true);
+      expect(priorHook).toHaveBeenCalledOnce();
+    });
+
+    it('suppresses update-available when files contain an unsafe filename', async () => {
+      const send = vi.fn();
+      const win = {
+        isDestroyed: () => false,
+        webContents: { send },
+      } as unknown as import('electron').BrowserWindow;
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => win, undefined, undefined, { deferScheduledChecks: true });
+
+      getEventHandler('update-available')({
+        version: '2.0.0',
+        files: [{ url: 'Concord\u2019Setup.exe' }],
+      });
+
+      expect(send).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.stringMatching(/SECURITY/));
+    });
+
+    it('fails closed in downloadUpdate when onBeforeRequest is unavailable on netSession', async () => {
+      const originalOnBeforeRequest = mockAutoUpdater.netSession.webRequest.onBeforeRequest;
+      (mockAutoUpdater.netSession.webRequest as { onBeforeRequest?: unknown }).onBeforeRequest =
+        undefined;
+      try {
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => null, undefined, undefined, { deferScheduledChecks: true });
+
+        await expect(updater.downloadUpdate()).rejects.toThrow(/request guard unavailable/i);
+        expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+      } finally {
+        mockAutoUpdater.netSession.webRequest.onBeforeRequest = originalOnBeforeRequest;
+      }
     });
   });
 });

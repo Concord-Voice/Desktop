@@ -49,6 +49,11 @@ import {
   type RolloutDecision,
 } from './stagedRollout';
 import { updateSplashStatus, showSplashProgress, updateSplashError } from './splashWindow';
+import {
+  installUpdateDownloadGuard,
+  validateUpdateManifestFiles,
+  type UpdaterNetSession,
+} from './updateDownloadGuard';
 import { extractChain, verifyChain } from './verifyWindowsSignature';
 import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignature';
 
@@ -79,6 +84,7 @@ type RendererPushTarget = {
 let getWindow: (() => RendererPushTarget | null) | null = null;
 let releaseQuitVetoForUpdate: (() => void) | null = null;
 let handlersRegistered = false;
+let downloadGuardInstalled = false;
 let logger: UpdateLogger | null = null;
 
 const PILOT_ERROR_TTL_MS = 15_000;
@@ -450,14 +456,48 @@ function ensureUpdaterReady(): void {
   autoUpdater.allowDowngrade = false;
   autoUpdater.allowPrerelease = false;
 
+  const updaterNetSession = (
+    autoUpdater as typeof autoUpdater & { netSession?: PilotNetSession & UpdaterNetSession }
+  ).netSession;
+  downloadGuardInstalled = installUpdateDownloadGuard(
+    updaterNetSession,
+    () => activeUpdateChannel,
+    process.platform,
+    (reason) => {
+      requireLogger().error(`SECURITY: Blocked update request (${reason})`);
+    }
+  );
+  if (!downloadGuardInstalled) {
+    requireLogger().error('SECURITY: Update download guard unavailable on updater netSession');
+  }
+
   installPilotTicketInterceptor(
-    (autoUpdater as typeof autoUpdater & { netSession?: PilotNetSession }).netSession,
+    updaterNetSession,
     () => activeUpdateChannel,
     mintSaaSPilotTicket,
     (err) => {
       lastPilotTicketError = { error: err, at: Date.now() };
     }
   );
+
+  // Reject manifests whose artifact filenames fail the platform allow-list before
+  // rollout admission, update-available emission, or any download write to disk.
+  const previousIsUpdateSupported =
+    typeof autoUpdater.isUpdateSupported === 'function'
+      ? autoUpdater.isUpdateSupported.bind(autoUpdater)
+      : null;
+  autoUpdater.isUpdateSupported = async (info: UpdateInfo): Promise<boolean> => {
+    if (!validateUpdateManifestFiles(info, process.platform)) {
+      requireLogger().error(
+        'SECURITY: Update manifest rejected by platform artifact filename allow-list'
+      );
+      return false;
+    }
+    if (previousIsUpdateSupported) {
+      return await Promise.resolve(previousIsUpdateSupported(info));
+    }
+    return true;
+  };
 
   // Staged rollout cohort & halt gate (#45): runs inside electron-updater's
   // isUpdateAvailable() before update-available is emitted.
@@ -540,8 +580,34 @@ function ensureUpdaterReady(): void {
     updateSplashStatus('Checking the airwaves...');
   });
 
+  const suppressUpdateAnnouncement = (version: string): void => {
+    if (announcedUpdateVersion === version) {
+      announcedUpdateVersion = null;
+      announcedUpdateChannel = null;
+    }
+    updateSplashStatus('All systems go');
+    sendToRenderer('update:not-available', { version: app.getVersion() });
+    notifyTray(settledTrayState());
+  };
+
+  const hasInvalidManifestFiles = (info: UpdateInfo): boolean => {
+    const rawInfo = info as UpdateInfo & { files?: unknown; path?: unknown };
+    return (
+      (rawInfo.files !== undefined || rawInfo.path !== undefined) &&
+      !validateUpdateManifestFiles(rawInfo, process.platform)
+    );
+  };
+
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     feedSwitchedRequiresCheck = false;
+    // Defense-in-depth: reject unsafe manifest artifact entries if present.
+    if (hasInvalidManifestFiles(info)) {
+      requireLogger().error(
+        'SECURITY: Update announcement suppressed by platform artifact filename allow-list'
+      );
+      suppressUpdateAnnouncement(info.version);
+      return;
+    }
     // Defense-in-depth: suppress announcement if denied by local blocklist,
     // cached rollout decision, invalid manifest value, or manifest=0 without policy admission.
     const manifestPct = (info as UpdateInfo & { stagingPercentage?: unknown }).stagingPercentage;
@@ -564,13 +630,7 @@ function ensureUpdaterReady(): void {
       const safeVersion =
         typeof info.version === 'string' ? info.version.replace(/[\r\n]/g, '') : '';
       requireLogger().info(`Update announcement suppressed for v${safeVersion} by rollout guard`);
-      if (announcedUpdateVersion === info.version) {
-        announcedUpdateVersion = null;
-        announcedUpdateChannel = null;
-      }
-      updateSplashStatus('All systems go');
-      sendToRenderer('update:not-available', { version: app.getVersion() });
-      notifyTray(settledTrayState());
+      suppressUpdateAnnouncement(info.version);
       return;
     }
     requireLogger().info(
@@ -1018,6 +1078,9 @@ export async function forceCheckForUpdates(
 }
 
 export async function downloadUpdate(): Promise<string[]> {
+  if (handlersRegistered && !downloadGuardInstalled) {
+    throw new Error('Update download blocked: request guard unavailable');
+  }
   if (installInFlight) throw new Error('Update installation in progress. Please try again later.');
   const targetRevoked =
     announcedUpdateVersion !== null

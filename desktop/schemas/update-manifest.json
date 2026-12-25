@@ -24,7 +24,9 @@
           "url": {
             "type": "string",
             "description": "Artifact filename (relative to the manifest location on the release server).",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._ -]*\\.(?:exe|zip|AppImage|deb|rpm)$"
           },
           "sha512": {
             "type": "string",
