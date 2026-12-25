@@ -691,6 +691,9 @@ const Message: React.FC<MessageProps> = ({
   const usernameColor = senderRoleColor ?? friendCatColor;
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
+    // Events from a menu, viewer or picker portaled out of this row bubble here through React.
+    // They go on to ContextMenuProvider, which has the text menu for a picker's search box.
+    if (!e.currentTarget.contains(e.target as Node)) return;
     e.preventDefault();
     e.stopPropagation();
     setContextMenu({ x: e.clientX, y: e.clientY });

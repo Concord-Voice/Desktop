@@ -433,8 +433,9 @@ The rule applies to any overlay mounted from `App` that another request or flow 
    `preventDefault()` on Escape takes the close request from the dialog in front, and its Tab trap
    pulls focus back behind it. Every such listener in the renderer is gated, with two exceptions
    that need no gate: `ui/Modal`, whose stack check already stands down under the challenge, and
-   a Tab trap that acts only while focus is on its own first or last control (`ImageLightbox`),
-   since a key in a dialog in front never has focus there. The challenge also puts focus back on
+   a Tab trap branch that acts only while focus is on its own first or last control, since a key
+   in a dialog in front never has focus there (`ImageLightbox`, which does gate its branch for
+   focus on `<body>`). The challenge also puts focus back on
    a code input when a proof fails.
 9. **Render the overlay on every path that can await it.** A request can raise the challenge and
    then wait on it. `App`'s session-restore branch awaits post-login hydration, so it renders
