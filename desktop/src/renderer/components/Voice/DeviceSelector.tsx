@@ -75,17 +75,20 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
     };
   }, [kind]);
 
+  const normalizedDeviceId =
+    kind !== 'videoinput' && currentDeviceId === 'default' ? '' : currentDeviceId || '';
+
   const missingPersistedDevice =
     hasEnumerated &&
-    Boolean(currentDeviceId) &&
-    !devices.some((d) => d.deviceId === currentDeviceId);
+    Boolean(normalizedDeviceId) &&
+    !devices.some((d) => d.deviceId === normalizedDeviceId);
 
   const options = [
     { value: '', label: 'Default' },
-    ...(missingPersistedDevice && currentDeviceId
+    ...(missingPersistedDevice
       ? [
           {
-            value: currentDeviceId,
+            value: normalizedDeviceId,
             label: `Unavailable ${LABELS[kind].toLowerCase()} (disconnected)`,
             disabled: true,
           },
@@ -107,7 +110,7 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
         id={`device-${kind}`}
         className="device-selector__select"
         options={options}
-        value={currentDeviceId || ''}
+        value={normalizedDeviceId}
         onChange={(v) => setDevice(v)}
       />
     </div>

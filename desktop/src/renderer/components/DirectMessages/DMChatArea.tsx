@@ -428,13 +428,14 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
           }
         } catch {
           // best-effort; live deltas still populate the roster
-        } finally {
-          if (pendingVoiceParticipantProbes.get(probeKey) === probe) {
-            pendingVoiceParticipantProbes.delete(probeKey);
-          }
         }
       })();
       pendingVoiceParticipantProbes.set(probeKey, probe);
+      void probe.finally(() => {
+        if (pendingVoiceParticipantProbes.get(probeKey) === probe) {
+          pendingVoiceParticipantProbes.delete(probeKey);
+        }
+      });
     };
 
     const wsState = getWebSocketService().getState();

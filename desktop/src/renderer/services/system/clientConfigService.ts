@@ -234,13 +234,15 @@ export class ClientConfigService {
         if (this.configAbortController === controller) {
           this.configAbortController = null;
         }
-        if (this.inFlightConfig?.promise === promise) {
-          this.inFlightConfig = null;
-        }
       }
     })();
 
     this.inFlightConfig = { generation, promise };
+    void promise.finally(() => {
+      if (this.inFlightConfig?.promise === promise) {
+        this.inFlightConfig = null;
+      }
+    });
     return promise;
   }
 
@@ -307,13 +309,15 @@ export class ClientConfigService {
         if (this.capabilityAbortController === controller) {
           this.capabilityAbortController = null;
         }
-        if (this.inFlightCapabilities?.promise === promise) {
-          this.inFlightCapabilities = null;
-        }
       }
     })();
 
     this.inFlightCapabilities = { generation, promise };
+    void promise.finally(() => {
+      if (this.inFlightCapabilities?.promise === promise) {
+        this.inFlightCapabilities = null;
+      }
+    });
     return promise;
   }
 

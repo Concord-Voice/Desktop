@@ -5716,7 +5716,7 @@ class VoiceService {
     try {
       await this.ensureOsPermission('microphone');
     } catch (err) {
-      throw this.tagMicrophoneCaptureError(err, { hadExplicitDeviceId: Boolean(selectedDeviceId) });
+      throw this.tagMicrophoneCaptureError(err, { hadExplicitDeviceId: false });
     }
     this.requireCurrentMicCapture(captureGeneration, sendTransport);
   }
