@@ -202,17 +202,20 @@ export const UpdateModal: React.FC = () => {
               )}
               {!hasNotes && remoteNotesStatus !== 'loading' && (
                 <p className="update-modal__notes-muted">
-                  Release notes are unavailable right now. You can review the full history on GitHub.
+                  Release notes are unavailable right now. You can review the full history on
+                  GitHub.
                 </p>
               )}
             </div>
           )}
 
           <div className="update-modal__link-row">
-            <SafeLink href={FULL_NOTES_URL} className="update-modal__link">
-              View full changelog
-              <ExternalLink size={12} aria-hidden="true" />
-            </SafeLink>
+            <span className="update-modal__link">
+              <SafeLink href={FULL_NOTES_URL}>
+                View full changelog
+                <ExternalLink size={12} aria-hidden="true" />
+              </SafeLink>
+            </span>
           </div>
         </div>
 

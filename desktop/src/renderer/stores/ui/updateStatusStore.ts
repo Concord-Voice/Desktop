@@ -228,8 +228,7 @@ export const useUpdateStatusStore = createStore<UpdateStatusState>()((set) => ({
       // An install attempt starts from `downloaded`, and a refused install may
       // discard the downloaded selection, so offer Download again rather than
       // a Restart Now that can only fail.
-      phase:
-        state.phase === 'downloading' || state.phase === 'downloaded' ? 'available' : 'error',
+      phase: state.phase === 'downloading' || state.phase === 'downloaded' ? 'available' : 'error',
       progress: null,
       errorMessage: message,
       manualCheckPending: false,

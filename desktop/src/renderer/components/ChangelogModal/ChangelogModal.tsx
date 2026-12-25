@@ -144,8 +144,7 @@ export function ChangelogModal({
               )}
               {summaryInfo.counts.fixed > 0 && (
                 <li>
-                  {summaryInfo.counts.fixed} bug{' '}
-                  {summaryInfo.counts.fixed === 1 ? 'fix' : 'fixes'}
+                  {summaryInfo.counts.fixed} bug {summaryInfo.counts.fixed === 1 ? 'fix' : 'fixes'}
                 </li>
               )}
               {summaryInfo.counts.security > 0 && (

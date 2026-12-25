@@ -183,7 +183,7 @@
   align-items: center;
 }
 
-.update-modal__link {
+.update-modal__link a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -192,11 +192,11 @@
   text-decoration: none;
 }
 
-.update-modal__link:hover {
+.update-modal__link a:hover {
   text-decoration: underline;
 }
 
-.update-modal__link:focus-visible {
+.update-modal__link a:focus-visible {
   text-decoration: underline;
   outline: 2px solid var(--state-focused);
   outline-offset: 2px;

@@ -102,6 +102,7 @@ let feedSwitchedRequiresCheck = false;
 let startupAvailableVersion: string | null = null;
 let announcedReleaseNotes: string | null = null;
 const releaseNotesCache = new Map<string, ReleaseNotesResult>();
+const RELEASE_NOTES_CACHE_MAX_ENTRIES = 16;
 
 function consumeHandledPilotError(): PilotTicketError | null {
   const err = lastHandledPilotError;
@@ -778,7 +779,10 @@ async function runUpdateCheck(
   }
 }
 
-async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     return await Promise.race([
@@ -873,6 +877,14 @@ export async function runStartupSplashAutoUpdate(opts: {
 }
 
 function buildFallbackReleaseNotes(version: string): ReleaseNotesResult {
+  if (!STRICT_SEMVER_RE.test(version)) {
+    return {
+      version: '',
+      summary: 'Release notes are available on GitHub.',
+      body: '',
+      source: 'unavailable',
+    };
+  }
   if (announcedUpdateVersion === version && announcedReleaseNotes && announcedReleaseNotes.trim()) {
     return {
       version,
@@ -960,6 +972,10 @@ export async function fetchRemoteReleaseNotes(rawVersion: unknown): Promise<Rele
       body: match.body,
       source: 'remote',
     };
+    if (releaseNotesCache.size >= RELEASE_NOTES_CACHE_MAX_ENTRIES) {
+      const oldestKey = releaseNotesCache.keys().next().value;
+      if (oldestKey !== undefined) releaseNotesCache.delete(oldestKey);
+    }
     releaseNotesCache.set(rawVersion, result);
     return result;
   } catch {

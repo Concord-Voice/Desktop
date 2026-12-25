@@ -101,7 +101,11 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
   const isRejoining = prompt.mode === 'rejoining';
   const isError = prompt.mode === 'error';
   const isPaused =
-    !isUpdateRecovery && !isPassiveNotice && !isRejoining && !isError && (isFocusWithin || acquirePending);
+    !isUpdateRecovery &&
+    !isPassiveNotice &&
+    !isRejoining &&
+    !isError &&
+    (isFocusWithin || acquirePending);
 
   const pausedRef = useRef(isPaused);
   const focusWithinRef = useRef(isFocusWithin);

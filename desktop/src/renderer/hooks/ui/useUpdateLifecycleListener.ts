@@ -18,8 +18,7 @@ export function useUpdateLifecycleListener(): void {
         useUpdateStatusStore.getState().setAvailable({
           version: info.version,
           releaseDate: info.releaseDate ?? null,
-          releaseNotes:
-            typeof info.releaseNotes === 'string' ? info.releaseNotes : null,
+          releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : null,
         });
       })
     );
@@ -52,7 +51,10 @@ export function useUpdateLifecycleListener(): void {
       cleanups.push(
         electron.onUpdateError((err) => {
           const message =
-            typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+            typeof err === 'object' &&
+            err !== null &&
+            'message' in err &&
+            typeof err.message === 'string'
               ? err.message
               : 'Update error';
           useUpdateStatusStore.getState().setError(message);

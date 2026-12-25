@@ -98,4 +98,16 @@ describe('pendingVoiceRejoin', () => {
     clearPendingVoiceRejoin();
     expect(consumePendingVoiceRejoin(SAAS_SERVICE_ID, 'user-1', 1500)).toBeNull();
   });
+
+  it('isolates records across distinct serviceIds without clobbering', () => {
+    const otherService = 'self-hosted-1' as typeof SAAS_SERVICE_ID;
+    expect(savePendingVoiceRejoin(SAAS_SERVICE_ID, serverInput, 1000)).toBe(true);
+    expect(savePendingVoiceRejoin(otherService, { ...serverInput, channelId: 'ch-2' }, 1100)).toBe(
+      true
+    );
+
+    expect(consumePendingVoiceRejoin(SAAS_SERVICE_ID, 'user-1', 1500)?.channelId).toBe('ch-1');
+    expect(consumePendingVoiceRejoin(otherService, 'user-1', 1600)?.channelId).toBe('ch-2');
+    expect(fs.existsSync(path.join(tmpDir, 'pending-voice-rejoin.json'))).toBe(false);
+  });
 });

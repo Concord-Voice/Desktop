@@ -24,8 +24,10 @@ import { useServerStore } from '../../stores/chat/serverStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { adoptSyncedAppearance, savedAppearance } from '../../stores/ui/draftSettingsStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
+import type { PendingVoiceRejoinRecord } from '../../../main/pendingVoiceRejoin';
 import {
   beginPostLoginHydrationGuard,
+  captureAuthLifecycle,
   type HydrationLifecycleGuard,
 } from './postLoginHydrationLifecycle';
 
@@ -103,6 +105,37 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
 
 const UPDATE_RECOVERY_TTL_MS = 10 * 60 * 1000;
 
+function parsePendingUpdateRejoin(raw: unknown): PendingVoiceRejoinRecord | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.savedAt !== 'number' || !Number.isFinite(r.savedAt)) return null;
+  if (typeof r.userId !== 'string' || typeof r.targetVersion !== 'string') return null;
+  if (typeof r.serviceId !== 'string') return null;
+  if (r.scope === 'server_channel') {
+    if (
+      typeof r.serverId !== 'string' ||
+      typeof r.serverName !== 'string' ||
+      typeof r.channelId !== 'string' ||
+      typeof r.channelName !== 'string'
+    ) {
+      return null;
+    }
+    return r as unknown as PendingVoiceRejoinRecord;
+  }
+  if (r.scope === 'dm_call') {
+    if (
+      typeof r.conversationId !== 'string' ||
+      !(r.conversationName === null || typeof r.conversationName === 'string') ||
+      typeof r.isGroup !== 'boolean' ||
+      !(r.callId === null || typeof r.callId === 'string')
+    ) {
+      return null;
+    }
+    return r as unknown as PendingVoiceRejoinRecord;
+  }
+  return null;
+}
+
 async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Promise<void> {
   const consume = globalThis.electron?.consumePendingUpdateRejoin;
   if (typeof consume !== 'function') return;
@@ -117,12 +150,13 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
     return;
   }
 
-  let record;
+  let rawRecord: unknown;
   try {
-    record = await consume(userId);
+    rawRecord = await consume(userId);
   } catch {
     return;
   }
+  const record = parsePendingUpdateRejoin(rawRecord);
   if (!record || !guard.isCurrent()) return;
 
   const voice = useVoiceStore.getState();
@@ -134,6 +168,7 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
     return;
   }
 
+  const authGeneration = captureAuthLifecycle().authGeneration;
   const disconnectedAt = new Date(record.savedAt).toISOString();
   const disconnectExpiresAt = new Date(record.savedAt + UPDATE_RECOVERY_TTL_MS).toISOString();
 
@@ -151,8 +186,8 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
       disconnectedAt,
       disconnectExpiresAt,
       coldStart: true,
-      privacyIntent: { isMuted: true, isDeafened: false },
-      authGeneration: guard.authGeneration,
+      privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
+      authGeneration,
       mode: 'update_recovery',
     });
     return;
@@ -170,8 +205,8 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
     disconnectedAt,
     disconnectExpiresAt,
     coldStart: true,
-    privacyIntent: { isMuted: true, isDeafened: false },
-    authGeneration: guard.authGeneration,
+    privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: false },
+    authGeneration,
     mode: 'update_recovery',
   });
 }

@@ -22,9 +22,9 @@ function buildPendingVoiceRejoinPayload(): PendingVoiceRejoinInput | null {
       userId,
       scope: 'dm_call',
       conversationId: activeChannelId,
-      conversationName: conv?.name ?? activeCall?.peer_display_name ?? null,
-      isGroup: conv?.type === 'group' || Boolean(activeCall?.is_group),
-      callId: activeCall?.call_id ?? null,
+      conversationName: conv?.name ?? null,
+      isGroup: Boolean(conv?.isGroup || activeCall?.isGroup),
+      callId: activeCall?.callId ?? null,
       targetVersion,
     };
   }

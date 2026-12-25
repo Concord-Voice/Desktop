@@ -16,7 +16,7 @@ function resolveActiveCallName(): string {
   if (voice.isDMCall) {
     const conv = useDMStore.getState().conversations.find((c) => c.id === activeChannelId);
     const activeCall = voice.activeDMCalls[activeChannelId];
-    return conv?.name ?? activeCall?.peer_display_name ?? 'your DM voice call';
+    return conv?.name ?? (activeCall?.isGroup ? 'your group voice call' : 'your DM voice call');
   }
   const channel = useChannelStore.getState().channels.find((c) => c.id === activeChannelId);
   const serverId = channel?.server_id ?? voice.channelServerById[activeChannelId] ?? '';

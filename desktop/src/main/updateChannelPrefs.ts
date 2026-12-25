@@ -125,10 +125,7 @@ function readExistingChannelSilent(prefsPath: string): UpdateChannel {
   return 'stable';
 }
 
-function writeUpdatePrefsAtomic(
-  prefs: UpdatePrefsFile,
-  logError?: (msg: string) => void
-): boolean {
+function writeUpdatePrefsAtomic(prefs: UpdatePrefsFile, logError?: (msg: string) => void): boolean {
   const prefsPath = getUpdatePrefsPath();
   const tmpPath = `${prefsPath}.${process.pid}.tmp`;
   try {
@@ -168,10 +165,7 @@ export function readAutoUpdatePref(logError?: (msg: string) => void): boolean {
 }
 
 /** Atomically persist { channel, autoUpdate } preserving the existing channel. */
-export function writeAutoUpdatePref(
-  enabled: boolean,
-  logError?: (msg: string) => void
-): boolean {
+export function writeAutoUpdatePref(enabled: boolean, logError?: (msg: string) => void): boolean {
   if (typeof enabled !== 'boolean') {
     return false;
   }

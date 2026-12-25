@@ -5,6 +5,8 @@ import type { ServiceId } from '../shared/connectionIdentity';
 
 export const PENDING_VOICE_REJOIN_TTL_MS = 10 * 60 * 1000;
 const FILENAME = 'pending-voice-rejoin.json';
+const STORE_VERSION = 1;
+const MAX_SERVICES = 16;
 
 const MAX_ID_LEN = 128;
 const MAX_NAME_LEN = 256;
@@ -34,6 +36,11 @@ export type PendingVoiceRejoinRecord = PendingVoiceRejoinInput & {
   serviceId: ServiceId;
   savedAt: number;
 };
+
+interface PendingVoiceRejoinStore {
+  version: typeof STORE_VERSION;
+  byService: Record<string, PendingVoiceRejoinRecord>;
+}
 
 function filePath(): string {
   return path.join(app.getPath('userData'), FILENAME);
@@ -113,6 +120,10 @@ function validateStoredRecord(raw: unknown): PendingVoiceRejoinRecord | null {
   };
 }
 
+function isExpired(record: PendingVoiceRejoinRecord, now: number): boolean {
+  return now - record.savedAt > PENDING_VOICE_REJOIN_TTL_MS || record.savedAt > now + 60_000;
+}
+
 function safeUnlink(target: string): void {
   try {
     fs.unlinkSync(target);
@@ -121,8 +132,103 @@ function safeUnlink(target: string): void {
   }
 }
 
+function readPrunedMap(now: number): {
+  map: Record<string, PendingVoiceRejoinRecord>;
+  changed: boolean;
+  hadFile: boolean;
+} {
+  const target = filePath();
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(target, 'utf-8');
+  } catch {
+    return { map: {}, changed: false, hadFile: false };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    safeUnlink(target);
+    return { map: {}, changed: false, hadFile: false };
+  }
+
+  const map: Record<string, PendingVoiceRejoinRecord> = {};
+  let changed = false;
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    safeUnlink(target);
+    return { map: {}, changed: false, hadFile: false };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (
+    obj.version === STORE_VERSION &&
+    typeof obj.byService === 'object' &&
+    obj.byService !== null &&
+    !Array.isArray(obj.byService)
+  ) {
+    const entries = obj.byService as Record<string, unknown>;
+    for (const [key, value] of Object.entries(entries)) {
+      const record = validateStoredRecord(value);
+      if (!record || record.serviceId !== key || isExpired(record, now)) {
+        changed = true;
+        continue;
+      }
+      map[key] = record;
+    }
+    return { map, changed, hadFile: true };
+  }
+
+  // Legacy single-record migration: validate and migrate into keyed map.
+  const legacy = validateStoredRecord(parsed);
+  if (legacy && !isExpired(legacy, now)) {
+    map[legacy.serviceId] = legacy;
+    return { map, changed: true, hadFile: true };
+  }
+
+  safeUnlink(target);
+  return { map: {}, changed: false, hadFile: false };
+}
+
+function writeMapAtomic(map: Record<string, PendingVoiceRejoinRecord>): boolean {
+  const target = filePath();
+  const keys = Object.keys(map);
+  if (keys.length === 0) {
+    safeUnlink(target);
+    return true;
+  }
+
+  // Enforce MAX_SERVICES by evicting the oldest entries.
+  if (keys.length > MAX_SERVICES) {
+    const sorted = keys.sort((a, b) => map[a].savedAt - map[b].savedAt);
+    const toDrop = sorted.length - MAX_SERVICES;
+    for (let i = 0; i < toDrop; i++) {
+      delete map[sorted[i]];
+    }
+  }
+
+  const payload: PendingVoiceRejoinStore = {
+    version: STORE_VERSION,
+    byService: map,
+  };
+  const tmpPath = `${target}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    safeUnlink(tmpPath);
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf-8', mode: 0o600 });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, target);
+    return true;
+  } catch {
+    safeUnlink(tmpPath);
+    return false;
+  }
+}
+
 /**
- * Persist a single-use, TTL-bounded voice rejoin intent for post-update recovery.
+ * Persist a single-use, TTL-bounded voice rejoin intent for post-update recovery,
+ * keyed by `serviceId` so background connections cannot clobber another service's slot.
  * `serviceId` is always supplied authoritatively by the main process from the sender's binding.
  */
 export function savePendingVoiceRejoin(
@@ -134,28 +240,20 @@ export function savePendingVoiceRejoin(
   const validated = validateInput(rawInput);
   if (!validated) return false;
 
-  const record: PendingVoiceRejoinRecord = {
+  const { map } = readPrunedMap(now);
+  map[serviceId] = {
     ...validated,
     serviceId,
     savedAt: now,
   };
-  const target = filePath();
-  const tmpPath = `${target}.${process.pid}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(tmpPath, JSON.stringify(record), { encoding: 'utf-8', mode: 0o600 });
-    fs.renameSync(tmpPath, target);
-    return true;
-  } catch {
-    safeUnlink(tmpPath);
-    return false;
-  }
+  return writeMapAtomic(map);
 }
 
 /**
- * Consume and delete a matching unexpired pending voice rejoin intent.
- * - Expired or corrupt records are deleted and return `null`.
- * - Valid records belonging to a different `serviceId` or `userId` are left untouched and return `null`.
+ * Consume and delete a matching unexpired pending voice rejoin intent for `serviceId`.
+ * - Expired or corrupt entries are pruned.
+ * - Valid entries belonging to other `serviceId`s (or a different `userId` on the same
+ *   `serviceId`) are left untouched.
  */
 export function consumePendingVoiceRejoin(
   serviceId: ServiceId,
@@ -165,39 +263,19 @@ export function consumePendingVoiceRejoin(
   if (!isNonEmptyBounded(serviceId, MAX_ID_LEN) || !isNonEmptyBounded(userId, MAX_ID_LEN)) {
     return null;
   }
-  const target = filePath();
-  let rawText: string;
-  try {
-    rawText = fs.readFileSync(target, 'utf-8');
-  } catch {
+
+  const { map, changed, hadFile } = readPrunedMap(now);
+  if (!hadFile) return null;
+
+  const candidate = map[serviceId];
+  if (!candidate || candidate.userId !== userId) {
+    if (changed) writeMapAtomic(map);
     return null;
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    safeUnlink(target);
-    return null;
-  }
-
-  const record = validateStoredRecord(parsed);
-  if (!record) {
-    safeUnlink(target);
-    return null;
-  }
-
-  if (now - record.savedAt > PENDING_VOICE_REJOIN_TTL_MS || record.savedAt > now + 60_000) {
-    safeUnlink(target);
-    return null;
-  }
-
-  if (record.serviceId !== serviceId || record.userId !== userId) {
-    return null;
-  }
-
-  safeUnlink(target);
-  return record;
+  delete map[serviceId];
+  writeMapAtomic(map);
+  return candidate;
 }
 
 export function clearPendingVoiceRejoin(): void {

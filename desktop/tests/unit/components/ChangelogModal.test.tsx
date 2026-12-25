@@ -186,13 +186,7 @@ describe('ChangelogModal (presentational)', () => {
   });
 
   it('toggles View Full Changelog dropdown and links to CHANGELOG.md', () => {
-    render(
-      <ChangelogModal
-        currentVersion="0.6.2"
-        sections={[]}
-        onDismiss={() => {}}
-      />
-    );
+    render(<ChangelogModal currentVersion="0.6.2" sections={[]} onDismiss={() => {}} />);
     const link = screen.getByRole('link', { name: /view full changelog/i });
     expect(link).toHaveAttribute(
       'href',

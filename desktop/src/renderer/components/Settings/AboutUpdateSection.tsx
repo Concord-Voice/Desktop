@@ -92,13 +92,6 @@ export function resolveSpaSignal(
   return null;
 }
 
-interface DownloadProgress {
-  percent: number;
-  transferred: number;
-  total: number;
-  bytesPerSecond: number;
-}
-
 interface SystemInfo {
   platform: string;
   arch: string;

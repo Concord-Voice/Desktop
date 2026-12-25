@@ -85,11 +85,7 @@ export interface AutoUpdateState {
 }
 
 export type AutoUpdateSetFailureReason =
-  | 'locked-by-channel'
-  | 'invalid-value'
-  | 'persist-failed'
-  | 'untrusted-sender'
-  | 'not-foreground';
+  'locked-by-channel' | 'invalid-value' | 'persist-failed' | 'untrusted-sender' | 'not-foreground';
 
 export type AutoUpdateSetResult =
   { ok: true; state: AutoUpdateState } | { ok: false; reason: AutoUpdateSetFailureReason };
