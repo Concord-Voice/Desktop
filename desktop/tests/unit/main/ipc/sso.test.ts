@@ -2189,7 +2189,8 @@ describe('sso IPC handlers', () => {
         if (prevEnv.appleCallback === undefined)
           delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
         else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
-        if (prevEnv.googleSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        if (prevEnv.googleSecret === undefined)
+          delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
         else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
       }
     });
@@ -2258,15 +2259,16 @@ describe('sso IPC handlers', () => {
         if (prevEnv.appleCallback === undefined)
           delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
         else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
-        if (prevEnv.googleSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        if (prevEnv.googleSecret === undefined)
+          delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
         else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
       }
     });
 
     it('keeps HOSTED_API_ORIGIN aligned with PRODUCTION_API_BASE', async () => {
-      const actualApiBaseUrl = await vi.importActual<typeof import('../../../../src/main/apiBaseUrl')>(
-        '../../../../src/main/apiBaseUrl'
-      );
+      const actualApiBaseUrl = await vi.importActual<
+        typeof import('../../../../src/main/apiBaseUrl')
+      >('../../../../src/main/apiBaseUrl');
       expect(HOSTED_API_ORIGIN).toBe(new URL(actualApiBaseUrl.PRODUCTION_API_BASE).origin);
     });
   });

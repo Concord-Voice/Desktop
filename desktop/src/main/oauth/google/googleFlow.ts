@@ -262,7 +262,8 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       codeVerifier: verifier,
       clientId,
       // Defense in depth: never forward Concord's hosted secret for non-hosted origins.
-      clientSecret: policy.allowHostedClientSecret && deps.clientSecret ? deps.clientSecret : undefined,
+      clientSecret:
+        policy.allowHostedClientSecret && deps.clientSecret ? deps.clientSecret : undefined,
       redirectUri: loopback.redirectURI,
       fetchFn: deps.googleFetch,
       signal: abort.signal,

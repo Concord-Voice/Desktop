@@ -123,7 +123,11 @@ export async function verifyAppleIDToken(opts: {
     }
   }
 
-  if (typeof payload.aud !== 'string' || payload.aud !== opts.clientId || isDisallowed(payload.aud)) {
+  if (
+    typeof payload.aud !== 'string' ||
+    payload.aud !== opts.clientId ||
+    isDisallowed(payload.aud)
+  ) {
     throw new AppleFlowError('apple_id_token_invalid', 'verify');
   }
   if (

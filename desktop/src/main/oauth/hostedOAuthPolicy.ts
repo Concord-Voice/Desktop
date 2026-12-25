@@ -15,8 +15,7 @@ export const HOSTED_API_ORIGIN = 'https://api.concordvoice.chat';
 export const HOSTED_APPLE_CLIENT_ID = 'chat.concordvoice.signin';
 export const HOSTED_GOOGLE_CLIENT_ID =
   '378150529055-vug1qh2v85t74d5b7gfg0pv69oqmgqmb.apps.googleusercontent.com';
-export const HOSTED_APPLE_BRIDGE_CALLBACK =
-  'https://api.concordvoice.chat/auth/sso/apple/callback';
+export const HOSTED_APPLE_BRIDGE_CALLBACK = 'https://api.concordvoice.chat/auth/sso/apple/callback';
 
 export interface OAuthRuntimePolicy {
   /** True in packaged builds (and when omitted). Ignores all dev overrides. */
@@ -209,7 +208,9 @@ export function resolveGoogleOAuthPolicy(
   if (classified.kind === 'dev_first_party') {
     const devClientId = (runtime.devGoogleClientId ?? '').trim();
     if (!isValidClientId(devClientId)) {
-      console.warn('[oauth] CONCORD_DEV_GOOGLE_CLIENT_ID is required for unpackaged dev Google SSO');
+      console.warn(
+        '[oauth] CONCORD_DEV_GOOGLE_CLIENT_ID is required for unpackaged dev Google SSO'
+      );
       return null;
     }
     if (matchesForbidden([HOSTED_GOOGLE_CLIENT_ID], devClientId)) {

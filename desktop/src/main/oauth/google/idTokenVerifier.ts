@@ -50,7 +50,11 @@ export async function verifyGoogleIDToken(opts: {
     }
     throw new GoogleFlowError('google_id_token_invalid', 'verify');
   }
-  if (typeof payload.aud !== 'string' || payload.aud !== opts.clientId || isDisallowed(payload.aud)) {
+  if (
+    typeof payload.aud !== 'string' ||
+    payload.aud !== opts.clientId ||
+    isDisallowed(payload.aud)
+  ) {
     throw new GoogleFlowError('google_id_token_invalid', 'verify-aud');
   }
   if (

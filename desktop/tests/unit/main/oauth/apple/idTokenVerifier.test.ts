@@ -188,9 +188,9 @@ describe('verifyAppleIDToken', () => {
   });
 
   it('accepts azp matching clientId or absent, and rejects mismatched or non-string azp', async () => {
-    await expect(
-      verify(await mint({ extraClaims: { azp: CLIENT_ID } }))
-    ).resolves.toMatchObject({ sub: '001234.aabbccddeeff.1234' });
+    await expect(verify(await mint({ extraClaims: { azp: CLIENT_ID } }))).resolves.toMatchObject({
+      sub: '001234.aabbccddeeff.1234',
+    });
     await expect(verify(await mint())).resolves.toMatchObject({
       sub: '001234.aabbccddeeff.1234',
     });

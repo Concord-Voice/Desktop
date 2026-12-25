@@ -493,7 +493,12 @@ describe('runAppleSignIn — origin-to-audience binding', () => {
     expect(lo.closeCalls()).toBe(1);
   });
 
-  it.each(['', 'https://169.254.169.254', 'https://voice.example/subpath', 'http://localhost:8080'])(
+  it.each([
+    '',
+    'https://169.254.169.254',
+    'https://voice.example/subpath',
+    'http://localhost:8080',
+  ])(
     'rejects invalid or packaged loopback apiBase (%j) before startLoopback and controlPlaneFetch',
     async (apiBase) => {
       const lo = makeLoopback();

@@ -334,13 +334,16 @@ describe('resolveAppleOAuthPolicy and resolveGoogleOAuthPolicy', () => {
     expect(resolveAppleOAuthPolicy(DEV_ORIGIN, runtime)).toBeNull();
   });
 
-  it.each(['', 'not a url', 'javascript:alert(1)', 'https://169.254.169.254', 'http://voice.example'])(
-    'returns null from both policy resolvers for invalid apiBase: %j',
-    (apiBase) => {
-      expect(resolveAppleOAuthPolicy(apiBase)).toBeNull();
-      expect(resolveGoogleOAuthPolicy(apiBase)).toBeNull();
-    }
-  );
+  it.each([
+    '',
+    'not a url',
+    'javascript:alert(1)',
+    'https://169.254.169.254',
+    'http://voice.example',
+  ])('returns null from both policy resolvers for invalid apiBase: %j', (apiBase) => {
+    expect(resolveAppleOAuthPolicy(apiBase)).toBeNull();
+    expect(resolveGoogleOAuthPolicy(apiBase)).toBeNull();
+  });
 });
 
 describe('validateAppleAuthorizeParams and validateGoogleAuthorizeParams', () => {
@@ -392,9 +395,9 @@ describe('validateAppleAuthorizeParams and validateGoogleAuthorizeParams', () =>
       })
     ).toBe(false);
 
-    expect(
-      validateGoogleAuthorizeParams(hostedGoogle, { clientId: HOSTED_GOOGLE_CLIENT_ID })
-    ).toBe(true);
+    expect(validateGoogleAuthorizeParams(hostedGoogle, { clientId: HOSTED_GOOGLE_CLIENT_ID })).toBe(
+      true
+    );
     expect(
       validateGoogleAuthorizeParams(hostedGoogle, {
         clientId: HOSTED_GOOGLE_CLIENT_ID.toUpperCase(),
