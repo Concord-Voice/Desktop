@@ -24,6 +24,11 @@ interface BackupEmailsSectionProps {
   autoLoad?: boolean;
 }
 
+function backupEmailStatusLabel(item: BackupEmailItem): string {
+  if (!item.verified) return 'Pending verification';
+  return item.mature ? 'Verified & ready for MFA' : 'Verified (waiting period active)';
+}
+
 export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   onChanged,
   autoLoad = true,
@@ -413,12 +418,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
         {items.map((item) => (
           <div key={item.id} className="backup-email-row">
             <span>
-              <strong>{item.email}</strong> —{' '}
-              {!item.verified
-                ? 'Pending verification'
-                : item.mature
-                  ? 'Verified & ready for MFA'
-                  : 'Verified (waiting period active)'}
+              <strong>{item.email}</strong> — {backupEmailStatusLabel(item)}
             </span>
             <div className="backup-email-actions">
               {!item.verified && (
@@ -610,9 +610,9 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
 
       <ErrorBanner error={error} />
       {notice && (
-        <p className="form-success" role="status">
+        <output className="form-success" style={{ display: 'block' }}>
           {notice}
-        </p>
+        </output>
       )}
     </div>
   );

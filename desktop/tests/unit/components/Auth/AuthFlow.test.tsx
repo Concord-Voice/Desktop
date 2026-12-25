@@ -406,4 +406,21 @@ describe('AuthFlow', () => {
     expect(screen.getByText(/sign-in failed/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
   });
+
+  it.each([
+    ['oauth_timeout', /sign-in timed out/i],
+    ['redis_unavailable', /service temporarily unavailable/i],
+    ['oauth_cancelled', /sign-in cancelled/i],
+    ['sso_mfa_failed', /verification failed/i],
+  ] as const)('SSO error screen maps %s to expected title', (code, expectedTitle) => {
+    useSSOStore.getState().setState({
+      phase: 'error',
+      message: code,
+    });
+
+    render(<AuthFlow />);
+    expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(useSSOStore.getState().state.phase).toBe('idle');
+  });
 });

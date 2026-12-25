@@ -171,11 +171,7 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
           </p>
         </div>
 
-        <div
-          className="mfa-setup-options"
-          role="group"
-          aria-label="Two-factor authentication options"
-        >
+        <div className="mfa-setup-options">
           <button type="button" className="btn btn-secondary" onClick={() => setWizard('totp')}>
             Authenticator App (TOTP)
           </button>
@@ -210,9 +206,9 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
         )}
 
         {hasPossessionFactor && (
-          <p className="form-success" role="status">
+          <output className="form-success" style={{ display: 'block' }}>
             ✓ Two-factor authentication is active on your account.
-          </p>
+          </output>
         )}
 
         <div className="auth-mfa-setup-actions">

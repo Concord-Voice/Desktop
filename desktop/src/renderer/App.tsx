@@ -435,7 +435,7 @@ function AuthenticatedLayout() {
   return (
     <>
       {hasMfaEnabled === false && !mfaPromptDismissed && (
-        <div className="no-mfa-prompt-banner" role="region" aria-label="Security recommendation">
+        <section className="no-mfa-prompt-banner" aria-label="Security recommendation">
           <div className="no-mfa-prompt-banner__content">
             <strong>Protect your account with two-factor authentication.</strong>
             <span>
@@ -469,7 +469,7 @@ function AuthenticatedLayout() {
               Dismiss
             </button>
           </div>
-        </div>
+        </section>
       )}
       {isInVoice && (
         <ErrorBoundary fallback={null}>

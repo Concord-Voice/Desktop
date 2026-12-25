@@ -954,11 +954,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
   return (
     <div className="mfa-setup-wizard">
       <h3 tabIndex={-1} ref={headingRef}>
-        {credentialType === 'passkey'
-          ? 'Set Up Passkey'
-          : credentialType === 'platform'
-            ? 'Set Up Platform Authenticator'
-            : 'Set Up Security Key'}
+        {webAuthnSetupHeading(credentialType)}
       </h3>
 
       {webauthnStep === 'password' &&
@@ -1381,13 +1377,7 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
       <path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
     </svg>
     <p>
-      <strong>
-        {credentialType === 'passkey'
-          ? 'Waiting for your passkey...'
-          : credentialType === 'platform'
-            ? 'Waiting for your platform authenticator...'
-            : 'Waiting for your security key...'}
-      </strong>
+      <strong>{webAuthnWaitingPrompt(credentialType)}</strong>
     </p>
     <p className="mfa-modal-desc">
       {credentialType === 'passkey' || credentialType === 'platform'
@@ -1396,6 +1386,22 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
     </p>
   </>
 );
+
+function webAuthnSetupHeading(
+  credentialType: 'passkey' | 'platform' | 'hardware' | string
+): string {
+  if (credentialType === 'passkey') return 'Set Up Passkey';
+  if (credentialType === 'platform') return 'Set Up Platform Authenticator';
+  return 'Set Up Security Key';
+}
+
+function webAuthnWaitingPrompt(
+  credentialType: 'passkey' | 'platform' | 'hardware' | string
+): string {
+  if (credentialType === 'passkey') return 'Waiting for your passkey...';
+  if (credentialType === 'platform') return 'Waiting for your platform authenticator...';
+  return 'Waiting for your security key...';
+}
 
 // ── QR Code component (renders locally via canvas → data URL) ──────────
 

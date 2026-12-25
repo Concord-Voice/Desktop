@@ -43,6 +43,27 @@ import MFAMethodPicker, {
   MFAMethodCategory,
 } from './MFAMethodPicker';
 import { EmailPhoneContinuationSchema, useSignInEmailCode } from './signInEmailCode';
+
+function buildLoginRequestInit(
+  formData: { email: string; password: string; rememberMe: boolean },
+  machineId: string | null,
+  passkeyToken: string | null
+): RequestInit {
+  return {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(machineId ? { 'X-Machine-Id': machineId } : {}),
+    },
+    credentials: 'include', // Include cookies for refresh token
+    body: JSON.stringify({
+      email: formData.email,
+      password: formData.password,
+      remember_me: formData.rememberMe,
+      ...(passkeyToken ? { passkey_token: passkeyToken } : {}),
+    }),
+  };
+}
 import { useChallengePhoneOffer, PhoneChallenge } from './PhoneChallenge';
 import { parsePhoneMfaOffer, type PhoneMfaOffer } from '../../../shared/phoneMfaOffer';
 import SendNewCodeButton from './SendNewCodeButton';
@@ -561,20 +582,10 @@ const Login: React.FC<LoginProps> = ({
       }
 
       // Login with backend
-      const response = await fetch(`${requestApiBase}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(machineId ? { 'X-Machine-Id': machineId } : {}),
-        },
-        credentials: 'include', // Include cookies for refresh token
-        body: JSON.stringify({
-          email: formData.email,
-          password: formData.password,
-          remember_me: formData.rememberMe,
-          ...(passkeyToken ? { passkey_token: passkeyToken } : {}),
-        }),
-      });
+      const response = await fetch(
+        `${requestApiBase}/api/v1/auth/login`,
+        buildLoginRequestInit(formData, machineId, passkeyToken)
+      );
 
       const data = await parseLoginResponseJson(response, requestApiBase);
       if (!runtimeServerSelectionIsCurrent(requestSelection)) {
@@ -1776,10 +1787,10 @@ const Login: React.FC<LoginProps> = ({
 
         <form className="login-form" onSubmit={handleSubmit}>
           {passkeyToken && (
-            <div className="form-success" role="status">
+            <output className="form-success" style={{ display: 'block' }}>
               Passkey verified{passkeyEmail ? ` for ${passkeyEmail}` : ''}. Enter your password to
               unlock your encrypted messages.
-            </div>
+            </output>
           )}
           {/* Email */}
           <div className="form-group">
