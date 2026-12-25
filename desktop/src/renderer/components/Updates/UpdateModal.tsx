@@ -9,6 +9,29 @@ import './UpdateModal.css';
 
 const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
 
+function resolveUpdateModalHeading(phase: string, version: string): string {
+  if (phase === 'rollback') return 'Update Issue';
+  if (phase === 'checking') return 'Checking for Updates';
+  if (phase === 'up-to-date') return "You're Up to Date";
+  if (phase === 'downloaded') return version ? `v${version} Ready to Install` : 'Ready to Install';
+  if (phase === 'downloading') return version ? `Downloading v${version}` : 'Downloading Update';
+  return version ? `Update Available: v${version}` : 'Update Available';
+}
+
+function resolveUpdateModalNotes(
+  version: string,
+  remoteNotes: { version: string; summary: string; body: string } | null,
+  feedReleaseNotes: string | null
+): { notesSummary: string; notesBody: string; hasNotes: boolean } {
+  const matchesVersion = remoteNotes?.version === version;
+  const rawSummary = matchesVersion && remoteNotes.summary ? remoteNotes.summary : '';
+  const notesBody =
+    matchesVersion && remoteNotes.body ? remoteNotes.body : (feedReleaseNotes ?? '');
+  const notesSummary =
+    rawSummary && notesBody.trimStart().startsWith(rawSummary.trim()) ? '' : rawSummary;
+  return { notesSummary, notesBody, hasNotes: notesSummary.length > 0 || notesBody.length > 0 };
+}
+
 export const UpdateModal: React.FC = () => {
   const isOpen = useUpdateStatusStore((s) => s.updateModalOpen);
   const phase = useUpdateStatusStore((s) => s.phase);
@@ -136,26 +159,16 @@ export const UpdateModal: React.FC = () => {
   const isUpToDate = phase === 'up-to-date';
   const isDownloading = phase === 'downloading';
   const isDownloaded = phase === 'downloaded';
-  const rawSummary =
-    remoteNotes?.version === version && remoteNotes.summary ? remoteNotes.summary : '';
-  const notesBody =
-    remoteNotes?.version === version && remoteNotes.body
-      ? remoteNotes.body
-      : (feedReleaseNotes ?? '');
-  const notesSummary =
-    rawSummary && notesBody.trimStart().startsWith(rawSummary.trim()) ? '' : rawSummary;
-  const hasNotes = notesSummary.length > 0 || notesBody.length > 0;
+  const { notesSummary, notesBody, hasNotes } = resolveUpdateModalNotes(
+    version,
+    remoteNotes,
+    feedReleaseNotes
+  );
   const safePercent =
     progress && Number.isFinite(progress.percent)
       ? Math.min(100, Math.max(0, progress.percent))
       : 0;
-
-  let heading = version ? `Update Available: v${version}` : 'Update Available';
-  if (isRollback) heading = 'Update Issue';
-  else if (isChecking) heading = 'Checking for Updates';
-  else if (isUpToDate) heading = "You're Up to Date";
-  else if (isDownloaded) heading = version ? `v${version} Ready to Install` : 'Ready to Install';
-  else if (isDownloading) heading = version ? `Downloading v${version}` : 'Downloading Update';
+  const heading = resolveUpdateModalHeading(phase, version);
 
   return (
     <div className="update-modal-overlay">

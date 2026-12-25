@@ -175,7 +175,7 @@ function readPrunedMap(now: number): {
     const entries = obj.byService as Record<string, unknown>;
     for (const [key, value] of Object.entries(entries)) {
       const record = validateStoredRecord(value);
-      if (!record || record.serviceId !== key || isExpired(record, now)) {
+      if (record?.serviceId !== key || isExpired(record, now)) {
         changed = true;
         continue;
       }
