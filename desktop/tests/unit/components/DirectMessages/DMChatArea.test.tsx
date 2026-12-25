@@ -1815,6 +1815,32 @@ describe('DMChatArea', () => {
 
   // --- Pin support ---
 
+  it('shows the live call only in the list, and drops it when the call ends (#98)', async () => {
+    useDMStore.setState({ conversations: [makeConversation()] });
+    render(<DMChatArea selectedThreadId="conv-1" />);
+    const callRows = () =>
+      (capturedMLProps.messages as Array<{ id: string; type?: string }>).filter(
+        (m) => m.type === 'call_event'
+      );
+    await waitFor(() => expect(capturedMLProps.isHistoryReady).toBe(true));
+    act(() =>
+      useDMStore.getState().applyCallEvent('conv-1', {
+        id: 'call-1',
+        createdAt: '2026-12-24T12:00:00Z',
+        payload: {
+          ring_id: 'call-1',
+          caller_user_id: 'user-2',
+          started_at: '2026-12-24T12:00:00Z',
+          status: 'started',
+          duration_seconds: 0,
+        },
+      })
+    );
+    expect(callRows().map((m) => m.id)).toEqual(['call-1']);
+    act(() => useDMStore.getState().endCall('conv-1', 'call-1'));
+    expect(callRows()).toEqual([]);
+  });
+
   it('passes onPinToggle and canPin to MessageList', () => {
     useDMStore.setState({
       conversations: [makeConversation()],
@@ -2681,7 +2707,7 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     ).toBeInTheDocument();
   });
 
-  it('skips the open-time REST probe when hasVoiceRosterSnapshot already hydrated activeDMCalls', async () => {
+  it('reads only the live call at open time when hasVoiceRosterSnapshot already hydrated activeDMCalls', async () => {
     useDMStore.setState({ conversations: [makeConversation()] });
     useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
     useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
@@ -2708,7 +2734,8 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     const participantProbeCalls = mockApiFetch.mock.calls.filter(([url]) =>
       String(url).includes('/voice/participants')
     );
-    expect(participantProbeCalls).toHaveLength(0);
+    // One request, for the live call row (#98). It never seeds or clears the roster.
+    expect(participantProbeCalls).toHaveLength(1);
     expect(
       useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState
     ).toBe('soft_disconnected');

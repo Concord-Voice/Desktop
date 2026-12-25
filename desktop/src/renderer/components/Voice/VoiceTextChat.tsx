@@ -11,6 +11,7 @@ import NsfwChannelGate from '../Channels/NsfwChannelGate';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useTTSSettingsStore } from '../../stores/audio/ttsSettingsStore';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
+import { useCallTimeline } from '../../hooks/messaging/useLiveCall';
 import { useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
 import { useReadMarker } from '../../hooks/messaging/useReadMarker';
 import { useEditLastMessage } from '../../hooks/messaging/useEditLastMessage';
@@ -204,6 +205,10 @@ const VoiceTextChat: React.FC = () => {
       onFetchComplete: handleFetchComplete,
     });
 
+  // A person in the call reads the conversation here, so the call's row shows here too (#98).
+  const dmConversation = useDMStore((s) => s.conversations.find((c) => c.id === targetId));
+  const timeline = useCallTimeline(dmConversation, messages, isHistoryReady);
+
   const currentUserId = user?.id || '';
   // #1959: this panel's id ties its rows, its composer and the delete-refusal flow together,
   // so focus and an open edit never cross into another panel showing messages.
@@ -289,7 +294,7 @@ const VoiceTextChat: React.FC = () => {
               surfaceId={surfaceId}
               ref={messageListRef}
               key={targetId}
-              messages={messages}
+              messages={timeline}
               currentUserId={currentUserId}
               persistenceKey={targetId}
               chatContext={chatContext}
