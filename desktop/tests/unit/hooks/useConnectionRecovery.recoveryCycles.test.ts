@@ -24,6 +24,7 @@ import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useDraftMessageStore } from '@/renderer/stores/chat/draftMessageStore';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
+import * as mediaUrlModule from '@/renderer/hooks/ui/useAuthenticatedMediaUrl';
 
 const mockWsService = {
   setAggressiveReconnect: vi.fn(),
@@ -101,10 +102,10 @@ vi.mock('@/renderer/services/system/postLoginHydration', () => ({
   },
 }));
 
+import type * as PostLoginHydrationLifecycleModule from '@/renderer/services/system/postLoginHydrationLifecycle';
+
 vi.mock('@/renderer/services/system/postLoginHydrationLifecycle', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@/renderer/services/system/postLoginHydrationLifecycle')
-  >()),
+  ...(await importOriginal<typeof PostLoginHydrationLifecycleModule>()),
   beginPostLoginHydrationGuard: vi.fn(() => ({
     signal: new AbortController().signal,
     isCurrent: () => true,
@@ -566,5 +567,22 @@ describe('Recovery-A authoritative refresh (#2329)', () => {
           ?.map((message) => message.id)
       ).toEqual(['ord-before', 'ord-missed']);
     });
+  });
+
+  it('marks cached identity media stale on grace-period reconnect', () => {
+    const staleSpy = vi.spyOn(mediaUrlModule, 'markAllAuthenticatedMediaStale');
+    const validateEpochs = vi.fn().mockResolvedValue(undefined);
+    try {
+      const { result } = renderHook(() =>
+        useConnectionRecovery(mockWsService as never, validateEpochs)
+      );
+      act(() => {
+        useConnectionStore.setState({ phase: 'grace_period' });
+        result.current('CONNECTED' as never);
+      });
+      expect(staleSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      staleSpy.mockRestore();
+    }
   });
 });

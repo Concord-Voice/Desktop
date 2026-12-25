@@ -28,10 +28,14 @@ const mockProcessPendingKeyRequests = vi.fn().mockResolvedValue(undefined);
 const mockDecryptForChannel = vi.fn();
 const mockDecryptForChannelWithVersion = vi.fn();
 const mockInvalidateAuthenticatedMediaUrl = vi.fn();
+const mockEvictAuthenticatedMediaUrl = vi.fn();
+const mockClearAuthenticatedMediaCache = vi.fn();
 
 vi.mock('@/renderer/hooks/ui/useAuthenticatedMediaUrl', () => ({
   invalidateAuthenticatedMediaUrl: (...args: unknown[]) =>
     mockInvalidateAuthenticatedMediaUrl(...args),
+  evictAuthenticatedMediaUrl: (...args: unknown[]) => mockEvictAuthenticatedMediaUrl(...args),
+  clearAuthenticatedMediaCache: (...args: unknown[]) => mockClearAuthenticatedMediaCache(...args),
 }));
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
@@ -1739,6 +1743,52 @@ describe('useWebSocketMessages — extended handlers', () => {
       for (const type of expectedHandlers) {
         expect(ws.handlers.has(type)).toBe(true);
       }
+    });
+
+    it('evicts cached avatars, banners, and server icons when WS updates carry null URLs', () => {
+      const ws = createMockWsService();
+      renderHook(() => useWebSocketMessages(ws as never));
+
+      mockEvictAuthenticatedMediaUrl.mockClear();
+
+      const profileHandler = ws.handlers.get('profile_updated');
+      const serverHandler = ws.handlers.get('server_updated');
+      expect(profileHandler).toBeDefined();
+      expect(serverHandler).toBeDefined();
+
+      act(() => {
+        profileHandler?.({
+          type: 'profile_updated',
+          data: {
+            user_id: '00000000-0000-4000-8000-000000000001',
+            username: 'alice',
+            avatar_url: null,
+            header_image_url: null,
+          },
+        });
+        serverHandler?.({
+          type: 'server_updated',
+          data: {
+            server_id: '00000000-0000-4000-8000-000000000002',
+            name: 'Test',
+            icon_url: null,
+            banner_url: null,
+          },
+        });
+      });
+
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/avatars/00000000-0000-4000-8000-000000000001'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/banners/00000000-0000-4000-8000-000000000001'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/server-icons/00000000-0000-4000-8000-000000000002'
+      );
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(
+        '/api/v1/media/server-banners/00000000-0000-4000-8000-000000000002'
+      );
     });
   });
 });

@@ -50,6 +50,7 @@ A very long code block in a message or Markdown file no longer freezes the app, 
 
 ### Fixed
 
+- **Media:** Server icons, user avatars, and group DM icons now cache in memory with stale-while-revalidate and initial-letter fallbacks so switching servers or navigating between servers and DMs no longer flashes broken images or refetches every icon.
 - **Chat:** Right-clicking an image now opens the image menu, so Save image can be reached. Before, the message menu opened on top of it, and also over the full-screen viewer.
 - **Encryption:** When several people in one conversation wait for a key, the app now sends all of their keys in one request. Before, it sent one request per person, so a large group could reach the server's limit. An app that was offline while a DM's key changed also no longer hands out the old key.
 - **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
@@ -121,6 +122,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+>>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 

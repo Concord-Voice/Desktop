@@ -10,6 +10,7 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import type { CallEventPayload } from '../../types/chat';
 import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
 import type { ServerTag } from '../../types/server';
@@ -36,6 +37,7 @@ import {
  * without installing the terminal NOT_MEMBER revocation marker.
  */
 function discardConversationViewState(conversationId: string): void {
+  evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`);
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
   // Do NOT prune activeDMCalls or voiceEventCursor on a nonterminal Hide (DS-2):
@@ -1016,6 +1018,7 @@ export const useDMStore = wrapStore(
 
           removeConversation: (id: string) => {
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
+            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             // Fence pending decrypts first, then purge every plaintext-bearing
             // in-memory representation for this conversation.
             purgeConversationAccessState(id);
