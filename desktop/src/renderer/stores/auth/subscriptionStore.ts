@@ -140,7 +140,8 @@ function beginHydrateFetch(guard?: HydrationLifecycleGuard): HydrateLifecycle {
 
 function isHydrateCurrent(lifecycle: HydrateLifecycle): boolean {
   if (activeHydrate !== lifecycle || lifecycle.controller.signal.aborted) return false;
-  if (lifecycle.generation !== hydrationGeneration) return false;
+  if (lifecycle.generation !== hydrationGeneration || lifecycle.requestSeq !== hydrateRequestSeq)
+    return false;
   if (!isSameAuthLifecycle(lifecycle.authSnapshot)) return false;
   return (
     lifecycle.unguardedWaiters > 0 ||

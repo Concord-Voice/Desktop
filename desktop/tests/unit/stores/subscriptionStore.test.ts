@@ -171,7 +171,7 @@ describe('subscriptionStore', () => {
         });
       })
       .mockResolvedValueOnce(new Response(JSON.stringify(FREE_ENTITLEMENT), { status: 200 }));
-    mockSafeJson.mockResolvedValueOnce(FREE_ENTITLEMENT).mockResolvedValueOnce(premiumDTO);
+    mockSafeJson.mockResolvedValueOnce(FREE_ENTITLEMENT);
 
     const firstHydrate = useSubscriptionStore.getState().hydrate();
     const forcedHydrate = useSubscriptionStore.getState().hydrate(undefined, { force: true });

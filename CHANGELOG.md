@@ -147,7 +147,6 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
->>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 
