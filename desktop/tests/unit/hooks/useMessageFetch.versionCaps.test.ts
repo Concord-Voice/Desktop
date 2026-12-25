@@ -140,6 +140,11 @@ describe('useMessageFetch versioned key caps and pending retry bounds', () => {
       await Promise.resolve();
     });
 
+    mockGetChannelKey.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
     expect(mockGetChannelKeyByVersion).not.toHaveBeenCalled();
+    expect(mockGetChannelKey).not.toHaveBeenCalled();
   });
 });

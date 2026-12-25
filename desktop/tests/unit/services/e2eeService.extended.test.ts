@@ -63,7 +63,6 @@ describe('e2eeService — extended', () => {
 
   beforeEach(async () => {
     e2eeService.clearKeys();
-    // Reset rate limiter state (private field, not cleared by clearKeys)
     vi.clearAllMocks();
     regKeys = await generateRegistrationKeys(testPassword);
   });

@@ -1785,12 +1785,14 @@ class E2EEService {
 
   private recordKeyMiss(key: string, err: E2EEKeyUnavailableError): void {
     this.pruneExpiredKeyMisses();
-    while (this.keyMissBackoff.size >= MAX_KEY_MISS_BACKOFF_ENTRIES) {
-      const oldestKey = this.keyMissBackoff.keys().next().value;
-      if (oldestKey === undefined) {
-        break;
+    if (!this.keyMissBackoff.has(key)) {
+      while (this.keyMissBackoff.size >= MAX_KEY_MISS_BACKOFF_ENTRIES) {
+        const oldestKey = this.keyMissBackoff.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        this.keyMissBackoff.delete(oldestKey);
       }
-      this.keyMissBackoff.delete(oldestKey);
     }
     this.keyMissBackoff.set(key, {
       until: Date.now() + MISSING_KEY_BACKOFF_MS,

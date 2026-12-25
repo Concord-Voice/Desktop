@@ -88,6 +88,36 @@ function partitionPinVersions(
   return { toFetch, skipped };
 }
 
+async function resolvePinPlaintext(
+  contextId: string,
+  message: MessageWithUser,
+  channelKey: CryptoKey | null,
+  versionedKeys: Map<number, CryptoKey>,
+  failedVersions: Set<number>,
+  operationGuard: ReturnType<typeof e2eeService.createChannelOperationGuard>
+): Promise<string> {
+  const kv = message.key_version;
+  if (!kv) {
+    return channelKey
+      ? e2eeService.decryptWithKey(message.content, channelKey, operationGuard)
+      : e2eeService.decryptForChannel(contextId, message.content);
+  }
+  const vKey = versionedKeys.get(kv);
+  if (vKey) {
+    // A row labelled 1 its own key cannot open may predate #2832; the
+    // service owns that legacy fallback.
+    return e2eeService.decryptWithKey(message.content, vKey, operationGuard).catch((err) => {
+      operationGuard.assertCurrent();
+      if (kv !== 1) throw err;
+      return e2eeService.decryptForChannelWithVersion(contextId, message.content, 1);
+    });
+  }
+  if (kv !== 1 && failedVersions.has(kv)) {
+    throw new Error('Pin key version unavailable');
+  }
+  return e2eeService.decryptForChannelWithVersion(contextId, message.content, kv);
+}
+
 /** Decrypt pinned messages client-side using the channel's E2EE keys.
  *  Applies `unwrapGifEnvelope` so GIF messages surface their `gif_slug`
  *  field rather than the raw JSON envelope. */
@@ -141,35 +171,14 @@ export async function decryptPins(
     msgs.map(async (m) => {
       const message = { ...m, channel_id: m.channel_id || contextId };
       try {
-        const kv = message.key_version;
-        let plaintext: string;
-        if (kv) {
-          const vKey = versionedKeys.get(kv);
-          // A row labelled 1 its own key cannot open may predate #2832; the
-          // service owns that legacy fallback.
-          if (vKey) {
-            plaintext = await e2eeService
-              .decryptWithKey(message.content, vKey, operationGuard)
-              .catch((err) => {
-                // A superseded operation is a fence, never a miss to retry.
-                operationGuard.assertCurrent();
-                if (kv !== 1) throw err;
-                return e2eeService.decryptForChannelWithVersion(contextId, message.content, 1);
-              });
-          } else if (kv !== 1 && failedVersions.has(kv)) {
-            throw new Error('Pin key version unavailable');
-          } else {
-            plaintext = await e2eeService.decryptForChannelWithVersion(
-              contextId,
-              message.content,
-              kv
-            );
-          }
-        } else {
-          plaintext = channelKey
-            ? await e2eeService.decryptWithKey(message.content, channelKey, operationGuard)
-            : await e2eeService.decryptForChannel(contextId, message.content);
-        }
+        const plaintext = await resolvePinPlaintext(
+          contextId,
+          message,
+          channelKey,
+          versionedKeys,
+          failedVersions,
+          operationGuard
+        );
         const { text, gifSlug } = unwrapGifEnvelope(plaintext);
         return {
           ...message,

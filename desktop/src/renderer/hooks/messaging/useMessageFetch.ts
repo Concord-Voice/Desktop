@@ -859,6 +859,7 @@ export function useMessageFetch(channelId: string | null, options: UseMessageFet
     };
     globalThis.addEventListener('e2ee-key-delivered', resetAttempts);
 
+    let cancelled = false;
     const interval = setInterval(async () => {
       pendingPollAttemptsRef.current += 1;
       if (pendingPollAttemptsRef.current > MAX_PENDING_KEY_POLL_ATTEMPTS) {
@@ -866,6 +867,7 @@ export function useMessageFetch(channelId: string | null, options: UseMessageFet
         return;
       }
       const outcome = await probePendingRowKeys(channelId, messagesRef.current);
+      if (cancelled) return;
       if (outcome === 'resolved') {
         retryFetch();
       } else if (outcome === 'exhausted') {
@@ -874,6 +876,7 @@ export function useMessageFetch(channelId: string | null, options: UseMessageFet
     }, 5000);
 
     return () => {
+      cancelled = true;
       clearInterval(interval);
       globalThis.removeEventListener('e2ee-key-delivered', resetAttempts);
     };

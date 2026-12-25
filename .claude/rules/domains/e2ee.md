@@ -148,8 +148,10 @@ row that falls back to the current key is an unlabelled one (0 or absent).
   `knownEpoch + EPOCH_CEILING_MARGIN` (where `knownEpoch >= 1` and
   `EPOCH_CEILING_MARGIN = 5`) are rejected immediately with
   `E2EEKeyUnavailableError('NO_KEY_YET', false)` without touching the network,
-  budget, or `keyMissBackoff`. Cold channels (`knownEpoch === 0`) are bounded by
-  per-channel (`6 / 60s`) and global (`20 / 60s`) sliding-window budgets.
+  budget, or `keyMissBackoff`. Uncached versioned fetches (both on cold
+  channels where `knownEpoch === 0` and on warm channels within the ceiling)
+  are bounded by per-channel (`6 / 60s`) and global (`20 / 60s`) sliding-window
+  budgets.
 - 429 lockouts are scoped per channel and split between key GET and `/rewrap`
   POST (clamped finite `Retry-After`, max 300s, max 256 tracked channels), and
   are cleared only on `clearKeys()` (never by `invalidateChannelKey`). A 429 on
