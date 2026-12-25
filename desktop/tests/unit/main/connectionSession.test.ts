@@ -24,6 +24,7 @@ const h = vi.hoisted(() => {
     netFetch: vi.fn(),
     openExternal: vi.fn(() => Promise.resolve()),
     billing: new Set<unknown>(),
+    handleChannelCacheProtocolRequest: vi.fn(),
   };
 });
 h.fromPath.mockImplementation((p: string) => ({ ...h.mk(`fromPath:${p}`) }));
@@ -42,6 +43,9 @@ vi.mock('../../../src/main/selfHostedConnectBroker', () => ({
 }));
 vi.mock('../../../src/main/billing/billingWindow', () => ({
   isBillingWebContents: (wc: unknown) => h.billing.has(wc),
+}));
+vi.mock('../../../src/main/spaCache/cacheProtocol', () => ({
+  handleChannelCacheProtocolRequest: h.handleChannelCacheProtocolRequest,
 }));
 
 import {
@@ -140,6 +144,47 @@ describe('configureConnectionSession', () => {
     expect(schemes(self)).toEqual(['app']);
     expect(saas.webRequest.onBeforeRequest).not.toHaveBeenCalled();
   });
+
+  it('serveSpaCache dispatches to handleChannelCacheProtocolRequest(request, "prerelease") only when launchChannel === "prerelease"', async () => {
+    const prereleaseSession = h.mk('saas-prerelease');
+    const cachedResponse = new Response('<html>cached</html>', { status: 200 });
+    h.handleChannelCacheProtocolRequest.mockResolvedValueOnce(cachedResponse);
+
+    configureConnectionSession(
+      asSession(prereleaseSession),
+      service('saas', prereleaseSession),
+      makeDeps({ launchChannel: 'prerelease' })
+    );
+    const prereleaseHandler = prereleaseSession.protocol.handle.mock.calls.find(
+      (c: unknown[]) => c[0] === 'spa-cache'
+    )?.[1] as ((req: Request) => Promise<Response>) | undefined;
+    expect(prereleaseHandler).toBeDefined();
+
+    const req = new Request('spa-cache://concord/index.html');
+    const res = await prereleaseHandler!(req);
+    expect(res).toBe(cachedResponse);
+    expect(h.handleChannelCacheProtocolRequest).toHaveBeenCalledExactlyOnceWith(req, 'prerelease');
+  });
+
+  it.each(['stable', 'pilot', undefined] as const)(
+    'serveSpaCache returns 404 without calling handleChannelCacheProtocolRequest when launchChannel is %s',
+    async (launchChannel) => {
+      const saas = h.mk(`saas-${String(launchChannel)}`);
+      configureConnectionSession(
+        asSession(saas),
+        service('saas', saas),
+        makeDeps({ launchChannel })
+      );
+      const handler = saas.protocol.handle.mock.calls.find(
+        (c: unknown[]) => c[0] === 'spa-cache'
+      )?.[1] as ((req: Request) => Promise<Response>) | undefined;
+      expect(handler).toBeDefined();
+
+      const res = await handler!(new Request('spa-cache://concord/index.html'));
+      expect(res.status).toBe(404);
+      expect(h.handleChannelCacheProtocolRequest).not.toHaveBeenCalled();
+    }
+  );
 
   it('gives each packaged self-hosted index only its installed API and approved media origins', async () => {
     const index = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
@@ -552,12 +597,24 @@ describe('installNavigationGate', () => {
     expect(h.openExternal).not.toHaveBeenCalled();
   });
 
-  it('saas-bound: permits app://concord, spa-cache and the remote SPA origin', () => {
-    const g = gate('saas');
+  it('saas-bound: permits app://concord, spa-cache and the remote SPA origin when launchChannel === "prerelease"', () => {
+    const g = gate('saas', { launchChannel: 'prerelease' });
     expect(g.nav('app://concord/index.html')).toBe(false);
     expect(g.nav('spa-cache://concord/index.html')).toBe(false);
     expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(false);
   });
+
+  it.each(['stable', 'pilot', undefined] as const)(
+    'saas-bound: blocks spa-cache://concord and remote SPA origin when launchChannel is %s',
+    (launchChannel) => {
+      const g = gate('saas', { launchChannel });
+      expect(g.nav('app://concord/index.html')).toBe(false);
+      expect(g.nav('spa-cache://concord/index.html')).toBe(true);
+      expect(h.openExternal).not.toHaveBeenCalled();
+      expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(true);
+      expect(h.openExternal).toHaveBeenCalledWith(`${SPA_ORIGIN}/channels`);
+    }
+  );
 
   it('selfhost-bound: permits only app://concord (and dev localhost)', () => {
     const g = gate('svc-a');
@@ -639,7 +696,7 @@ describe('installNavigationGate', () => {
   });
 
   it('a background primary keeps its in-app navigation allowlist', () => {
-    const g = gate('saas', {}, 'background');
+    const g = gate('saas', { launchChannel: 'prerelease' }, 'background');
     expect(g.nav('app://concord/index.html')).toBe(false);
     expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(false);
   });

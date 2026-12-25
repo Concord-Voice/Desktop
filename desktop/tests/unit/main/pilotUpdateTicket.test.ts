@@ -6,11 +6,13 @@ import {
   installPilotTicketInterceptor,
   isAllowedR2PresignedUrl,
   mintPilotUpdateTicket,
+  PilotTicketError,
   type PilotFetch,
   type PilotNetSession,
   type PilotRedirectRequest,
   type PilotRequestFactory,
 } from '../../../src/main/pilotUpdateTicket';
+import type { UpdateChannel } from '../../../src/shared/updateChannel';
 import {
   PILOT_TICKET_ENDPOINT_URL,
   PILOT_TICKET_HEADER,
@@ -39,10 +41,17 @@ describe('pilotUpdateTicket', () => {
   });
 
   describe('mintPilotUpdateTicket', () => {
-    it('fails closed when no SaaS access token is available', async () => {
+    it('classifies missing token as PilotTicketError("unauthenticated") without calling fetch', async () => {
       const fetchFn = vi.fn() as unknown as PilotFetch;
-      await expect(mintPilotUpdateTicket(fetchFn, () => null)).rejects.toThrow(
-        /active SaaS session/
+      await expect(mintPilotUpdateTicket(fetchFn, () => null)).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof PilotTicketError &&
+          err.kind === 'unauthenticated' &&
+          err.status === undefined &&
+          /active SaaS session/.test(err.message)
+      );
+      await expect(mintPilotUpdateTicket(fetchFn, () => '')).rejects.toSatisfy(
+        (err: unknown) => err instanceof PilotTicketError && err.kind === 'unauthenticated'
       );
       expect(fetchFn).not.toHaveBeenCalled();
     });
@@ -103,15 +112,107 @@ describe('pilotUpdateTicket', () => {
       );
     });
 
-    it('throws on non-200 or missing ticket', async () => {
-      const fetch403 = vi.fn().mockResolvedValue({
+    it('classifies HTTP 401 as PilotTicketError("unauthenticated")', async () => {
+      const fetch401 = vi.fn().mockResolvedValue({
         ok: false,
-        status: 403,
+        status: 401,
+        headers: { get: () => null },
+        json: async () => ({ error: 'expired' }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+
+      await expect(mintPilotUpdateTicket(fetch401, () => 'tok')).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof PilotTicketError && err.kind === 'unauthenticated' && err.status === 401
+      );
+    });
+
+    it.each([
+      ['top-level code', { code: 'PILOT_ACCESS_DENIED' }],
+      ['nested error.code', { error: { code: 'PILOT_ACCESS_DENIED' } }],
+    ])(
+      'classifies HTTP 403 with %s PILOT_ACCESS_DENIED as PilotTicketError("ineligible")',
+      async (_label, body) => {
+        const fetch403 = vi.fn().mockResolvedValue({
+          ok: false,
+          status: 403,
+          headers: { get: () => null },
+          json: async () => body,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }) as unknown as PilotFetch;
+
+        await expect(mintPilotUpdateTicket(fetch403, () => 'tok')).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof PilotTicketError &&
+            err.kind === 'ineligible' &&
+            err.status === 403 &&
+            err.code === 'PILOT_ACCESS_DENIED'
+        );
+      }
+    );
+
+    it.each([
+      ['empty object', async () => ({})],
+      ['non-pilot error code', async () => ({ code: 'ATTESTATION_REQUIRED' })],
+      [
+        'invalid JSON body',
+        async () => {
+          throw new SyntaxError('Unexpected token');
+        },
+      ],
+    ])(
+      'classifies HTTP 403 without PILOT_ACCESS_DENIED (%s) as PilotTicketError("transient")',
+      async (_label, jsonImpl) => {
+        const fetch403 = vi.fn().mockResolvedValue({
+          ok: false,
+          status: 403,
+          headers: { get: () => null },
+          json: jsonImpl,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }) as unknown as PilotFetch;
+
+        await expect(mintPilotUpdateTicket(fetch403, () => 'tok')).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof PilotTicketError && err.kind === 'transient' && err.status === 403
+        );
+      }
+    );
+
+    it.each([500, 503])('classifies HTTP %i as PilotTicketError("transient")', async (status) => {
+      const fetchErr = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
         headers: { get: () => null },
         json: async () => ({}),
         arrayBuffer: async () => new ArrayBuffer(0),
       }) as unknown as PilotFetch;
-      await expect(mintPilotUpdateTicket(fetch403, () => 'tok')).rejects.toThrow(/HTTP 403/);
+
+      await expect(mintPilotUpdateTicket(fetchErr, () => 'tok')).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof PilotTicketError && err.kind === 'transient' && err.status === status
+      );
+    });
+
+    it('classifies fetch rejection, invalid JSON, or missing ticket as PilotTicketError("transient")', async () => {
+      const fetchThrows = vi
+        .fn()
+        .mockRejectedValue(new Error('ECONNRESET')) as unknown as PilotFetch;
+      await expect(mintPilotUpdateTicket(fetchThrows, () => 'tok')).rejects.toSatisfy(
+        (err: unknown) => err instanceof PilotTicketError && err.kind === 'transient'
+      );
+
+      const fetchBadJson = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => {
+          throw new SyntaxError('bad json');
+        },
+        arrayBuffer: async () => new ArrayBuffer(0),
+      }) as unknown as PilotFetch;
+      await expect(mintPilotUpdateTicket(fetchBadJson, () => 'tok')).rejects.toSatisfy(
+        (err: unknown) => err instanceof PilotTicketError && err.kind === 'transient'
+      );
 
       const fetchEmpty = vi.fn().mockResolvedValue({
         ok: true,
@@ -120,14 +221,21 @@ describe('pilotUpdateTicket', () => {
         json: async () => ({}),
         arrayBuffer: async () => new ArrayBuffer(0),
       }) as unknown as PilotFetch;
-      await expect(mintPilotUpdateTicket(fetchEmpty, () => 'tok')).rejects.toThrow(
-        /missing ticket/
+      await expect(mintPilotUpdateTicket(fetchEmpty, () => 'tok')).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof PilotTicketError &&
+          err.kind === 'transient' &&
+          /missing ticket/.test(err.message)
       );
     });
   });
 
   describe('installPilotTicketInterceptor', () => {
-    function setup(channel: 'stable' | 'pilot', mintTicket: () => Promise<string>) {
+    function setup(
+      channel: UpdateChannel,
+      mintTicket: () => Promise<string>,
+      onMintError?: (err: PilotTicketError) => void
+    ) {
       let registeredFilter: { urls: string[] } | undefined;
       let registeredListener:
         | ((
@@ -143,7 +251,7 @@ describe('pilotUpdateTicket', () => {
           },
         },
       };
-      installPilotTicketInterceptor(netSession, () => channel, mintTicket);
+      installPilotTicketInterceptor(netSession, () => channel, mintTicket, onMintError);
       return { registeredFilter, registeredListener: registeredListener! };
     }
 
@@ -202,9 +310,16 @@ describe('pilotUpdateTicket', () => {
       expect(mint).toHaveBeenCalledTimes(1);
     });
 
-    it('cancels the request fail-closed if ticket minting fails', async () => {
-      const mint = vi.fn().mockRejectedValue(new Error('403'));
-      const { registeredListener } = setup('pilot', mint);
+    it('cancels the request fail-closed and passes classified PilotTicketError to onMintError', async () => {
+      const ineligibleErr = new PilotTicketError(
+        'ineligible',
+        'Pilot updates are not available for this account',
+        403,
+        'PILOT_ACCESS_DENIED'
+      );
+      const onMintError = vi.fn();
+      const mint = vi.fn().mockRejectedValue(ineligibleErr);
+      const { registeredListener } = setup('pilot', mint, onMintError);
       const res = await new Promise<{ cancel?: boolean; requestHeaders?: Record<string, string> }>(
         (resolve) => {
           registeredListener(
@@ -217,7 +332,54 @@ describe('pilotUpdateTicket', () => {
         }
       );
       expect(res.cancel).toBe(true);
+      expect(onMintError).toHaveBeenCalledTimes(1);
+      expect(onMintError).toHaveBeenCalledWith(ineligibleErr);
     });
+
+    it('wraps non-PilotTicketError rejections as transient in onMintError and cancels fail-closed', async () => {
+      const onMintError = vi.fn();
+      const mint = vi.fn().mockRejectedValue(new Error('unexpected failure'));
+      const { registeredListener } = setup('pilot', mint, onMintError);
+      const res = await new Promise<{ cancel?: boolean; requestHeaders?: Record<string, string> }>(
+        (resolve) => {
+          registeredListener(
+            {
+              url: `${PILOT_UPDATE_ENDPOINT_URL}/pilot-mac.yml`,
+              requestHeaders: {},
+            },
+            resolve
+          );
+        }
+      );
+      expect(res.cancel).toBe(true);
+      expect(onMintError).toHaveBeenCalledTimes(1);
+      const reported = onMintError.mock.calls[0]?.[0];
+      expect(reported).toBeInstanceOf(PilotTicketError);
+      expect(reported.kind).toBe('transient');
+    });
+
+    it.each(['stable', 'prerelease'] as const)(
+      'does not mint tickets and strips X-Pilot-Update-Ticket when active channel is %s',
+      async (channel) => {
+        const mint = vi.fn().mockResolvedValue('should-not-run');
+        const { registeredListener } = setup(channel, mint);
+        const res = await new Promise<{
+          cancel?: boolean;
+          requestHeaders?: Record<string, string>;
+        }>((resolve) => {
+          registeredListener(
+            {
+              url: `${PILOT_UPDATE_ENDPOINT_URL}/pilot-mac.yml`,
+              requestHeaders: { [PILOT_TICKET_HEADER]: 'stale-ticket', Accept: '*/*' },
+            },
+            resolve
+          );
+        });
+        expect(res.cancel).toBeUndefined();
+        expect(res.requestHeaders?.[PILOT_TICKET_HEADER]).toBeUndefined();
+        expect(mint).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('fetchPilotSig', () => {
