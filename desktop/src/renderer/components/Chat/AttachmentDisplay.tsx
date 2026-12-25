@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import {
   parseKeyVersionHeader,
   AttachmentKeyEpochError,
@@ -348,6 +349,12 @@ async function decryptResponse(
   // client. Absent header = a row predating the attestation, where the current
   // key IS the right one.
   const keyVersion = parseKeyVersionHeader(response.headers.get('X-File-Key-Version'));
+  if (
+    keyVersion !== null &&
+    isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0)
+  ) {
+    throw new AttachmentKeyEpochError(`attachment key epoch above ceiling: ${keyVersion}`);
+  }
   const channelKey =
     keyVersion === null
       ? await e2eeService.getChannelKey(channelId)

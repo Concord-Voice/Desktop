@@ -71,7 +71,6 @@ async function opens(blob: ArrayBuffer, key: CryptoKey): Promise<boolean> {
 describe('attachment batch across a mid-batch key_revocation', () => {
   beforeEach(() => {
     e2eeService.clearKeys();
-    (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
     useE2EEStore.getState().reset();
     h.apiFetch.mockReset();
     h.sealed.length = 0;

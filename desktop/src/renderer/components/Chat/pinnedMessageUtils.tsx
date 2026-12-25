@@ -1,5 +1,6 @@
 import type { MessageWithUser } from '../../types/chat';
 import { e2eeService } from '../../services/e2ee/e2eeService';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { unwrapGifEnvelope } from '../../utils/messaging/gifEnvelope';
 import MarkdownContent from '../Markdown/MarkdownContent';
 import AttachmentDisplay from './AttachmentDisplay';
@@ -69,6 +70,24 @@ export function PinContent({ message }: PinContentProps) {
   );
 }
 
+const MAX_PIN_VERSIONED_KEYS = 5;
+
+function partitionPinVersions(
+  versions: Set<number>,
+  knownEpoch: number
+): { toFetch: number[]; skipped: Set<number> } {
+  const toFetch: number[] = [];
+  const skipped = new Set<number>();
+  for (const v of versions) {
+    if (isEpochAboveCeiling(v, knownEpoch) || toFetch.length >= MAX_PIN_VERSIONED_KEYS) {
+      skipped.add(v);
+    } else {
+      toFetch.push(v);
+    }
+  }
+  return { toFetch, skipped };
+}
+
 /** Decrypt pinned messages client-side using the channel's E2EE keys.
  *  Applies `unwrapGifEnvelope` so GIF messages surface their `gif_slug`
  *  field rather than the raw JSON envelope. */
@@ -93,7 +112,8 @@ export async function decryptPins(
     operationGuard.assertCurrent();
   }
 
-  // Collect labelled key versions for batch pre-fetch. Epoch 1 is an epoch,
+  // Collect labelled key versions for batch pre-fetch, capped per panel open so
+  // forged epochs cannot fan out unbounded key requests. Epoch 1 is an epoch,
   // not "the current key" — after a member leaves, current is epoch 2.
   const versions = new Set<number>();
   for (const m of msgs) {
@@ -101,13 +121,19 @@ export async function decryptPins(
       versions.add(m.key_version);
     }
   }
+  const knownEpoch = e2eeService.getHighestSeenKeyVersion?.(contextId) ?? 0;
+  const { toFetch: versionsToFetch, skipped: failedVersions } = partitionPinVersions(
+    versions,
+    knownEpoch
+  );
   const versionedKeys = new Map<number, CryptoKey>();
-  for (const v of versions) {
+  for (const v of versionsToFetch) {
     try {
       versionedKeys.set(v, await e2eeService.getChannelKeyByVersion(contextId, v));
     } catch {
-      // Same fence; a plain miss falls back to the per-message fetch.
+      // Same fence; a plain miss for v > 1 is not re-fetched per pin.
       operationGuard.assertCurrent();
+      failedVersions.add(v);
     }
   }
 
@@ -121,16 +147,24 @@ export async function decryptPins(
           const vKey = versionedKeys.get(kv);
           // A row labelled 1 its own key cannot open may predate #2832; the
           // service owns that legacy fallback.
-          plaintext = vKey
-            ? await e2eeService
-                .decryptWithKey(message.content, vKey, operationGuard)
-                .catch((err) => {
-                  // A superseded operation is a fence, never a miss to retry.
-                  operationGuard.assertCurrent();
-                  if (kv !== 1) throw err;
-                  return e2eeService.decryptForChannelWithVersion(contextId, message.content, 1);
-                })
-            : await e2eeService.decryptForChannelWithVersion(contextId, message.content, kv);
+          if (vKey) {
+            plaintext = await e2eeService
+              .decryptWithKey(message.content, vKey, operationGuard)
+              .catch((err) => {
+                // A superseded operation is a fence, never a miss to retry.
+                operationGuard.assertCurrent();
+                if (kv !== 1) throw err;
+                return e2eeService.decryptForChannelWithVersion(contextId, message.content, 1);
+              });
+          } else if (kv !== 1 && failedVersions.has(kv)) {
+            throw new Error('Pin key version unavailable');
+          } else {
+            plaintext = await e2eeService.decryptForChannelWithVersion(
+              contextId,
+              message.content,
+              kv
+            );
+          }
         } else {
           plaintext = channelKey
             ? await e2eeService.decryptWithKey(message.content, channelKey, operationGuard)

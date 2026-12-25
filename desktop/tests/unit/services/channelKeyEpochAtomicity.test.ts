@@ -52,7 +52,6 @@ describe('channel key epoch atomicity', () => {
   beforeEach(async () => {
     e2eeService.clearKeys();
     // Private field, not cleared by clearKeys()
-    (e2eeService as any).rateLimitedUntil = 0;
     vi.clearAllMocks();
     // clearAllMocks does not drain a *Once queue; mockReset does.
     mockApiFetch.mockReset();

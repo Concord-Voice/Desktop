@@ -289,8 +289,6 @@ describe('e2eeService', () => {
   describe('fetchAndUnwrapChannelKey envelope parsing', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
@@ -344,7 +342,7 @@ describe('e2eeService', () => {
       }
     });
 
-    it('rate-limit 429 sets rateLimitedUntil and throws typed error', async () => {
+    it('rate-limit 429 locks out only the throttled channel and allows other channels', async () => {
       mockApiFetch.mockResolvedValueOnce({
         ok: false,
         status: 429,
@@ -356,17 +354,32 @@ describe('e2eeService', () => {
         e2eeService.getChannelKey('11111111-1111-1111-1111-111111111111')
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // Second call should short-circuit on rateLimitedUntil — no further mock needed
+      // Same channel is suppressed locally without hitting the network.
+      const callsBeforeSameChannel = mockApiFetch.mock.calls.length;
+      await expect(
+        e2eeService.getChannelKey('11111111-1111-1111-1111-111111111111')
+      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      expect(mockApiFetch.mock.calls).toHaveLength(callsBeforeSameChannel);
+
+      // An unrelated channel proceeds normally.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 1 } }),
+      } as unknown as Response);
       await expect(
         e2eeService.getChannelKey('22222222-2222-2222-2222-222222222222')
-      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      ).resolves.toBeDefined();
     });
 
     it('falls back instead of going inert on a non-numeric Retry-After', async () => {
       // Retry-After is spec-legal as an HTTP-date. parseInt turns that into
       // NaN, and the suppression was `Date.now() + NaN` = NaN — for which
       // `Date.now() < NaN` is always false, so the guard did not fall back to
-      // its default, it silently stopped guarding (#1218 review).
+      // its default, it silently stopped guarding.
       mockApiFetch.mockResolvedValue({
         ok: false,
         status: 429,
@@ -380,12 +393,10 @@ describe('e2eeService', () => {
 
       const callsAfterFirst = mockApiFetch.mock.calls.length;
       await expect(
-        e2eeService.getChannelKey('44444444-4444-4444-4444-444444444444')
+        e2eeService.getChannelKey('33333333-3333-3333-3333-333333333333')
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // The second call must be suppressed locally rather than reaching the
-      // network. Asserting on the throw alone would pass either way, since a
-      // real 429 throws the same typed error.
+      // The second call for the same channel must be suppressed locally.
       expect(mockApiFetch.mock.calls).toHaveLength(callsAfterFirst);
     });
   });
@@ -393,8 +404,6 @@ describe('e2eeService', () => {
   describe('getChannelKeyByVersion envelope parsing', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
@@ -463,7 +472,7 @@ describe('e2eeService', () => {
       }
     });
 
-    it('rate-limit 429 sets rateLimitedUntil and throws typed error', async () => {
+    it('rate-limit 429 locks out only the throttled channel and allows other channels', async () => {
       mockApiFetch.mockResolvedValueOnce({
         ok: false,
         status: 429,
@@ -475,18 +484,31 @@ describe('e2eeService', () => {
         e2eeService.getChannelKeyByVersion('11111111-1111-1111-1111-111111111111', 2)
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // Second call should short-circuit on rateLimitedUntil — no further mock needed
+      // Same channel is suppressed locally without hitting the network.
+      const callsBeforeSameChannel = mockApiFetch.mock.calls.length;
+      await expect(
+        e2eeService.getChannelKeyByVersion('11111111-1111-1111-1111-111111111111', 3)
+      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      expect(mockApiFetch.mock.calls).toHaveLength(callsBeforeSameChannel);
+
+      // Another channel proceeds normally.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 3 } }),
+      } as unknown as Response);
       await expect(
         e2eeService.getChannelKeyByVersion('22222222-2222-2222-2222-222222222222', 3)
-      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      ).resolves.toBeDefined();
     });
   });
 
   describe('validateWrapShape + cache-poison refetch', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
