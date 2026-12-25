@@ -18,6 +18,7 @@ import { generateChannelKey, encryptMessage, decryptMessage } from '@/renderer/u
 
 const mockState = vi.hoisted(() => ({
   key: null as CryptoKey | null,
+  highestSeenEpoch: 0,
   customDecrypt: null as ((channelId: string, ciphertext: string) => Promise<string>) | null,
 }));
 
@@ -49,6 +50,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
       mockDecryptForChannel(channelId, ciphertext),
     decryptForChannelWithVersion: (channelId: string, ciphertext: string, version: number) =>
       mockDecryptForChannelWithVersion(channelId, ciphertext, version),
+    getHighestSeenKeyVersion: () => mockState.highestSeenEpoch,
   },
 }));
 
@@ -99,6 +101,7 @@ vi.mock('@/renderer/services/system/desktopNotificationService', () => ({
   desktopNotificationService: {
     shouldNotify: () => true,
     show: (...args: unknown[]) => mockShowDesktopNotification(...args),
+    notify: (...args: unknown[]) => mockShowDesktopNotification(...args),
     notifyMessage: (...args: unknown[]) => mockShowDesktopNotification(...args),
   },
 }));
@@ -630,4 +633,44 @@ describe('useWebSocketMessages duplicate ID and update row guards', () => {
       expect(mockIndexMessage).toHaveBeenCalledWith('m-user-edit', 'edited plaintext', CH);
     }
   );
+
+  it('skips decryptForChannelWithVersion when live message or reply key_version exceeds ceiling', async () => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+    mockState.highestSeenEpoch = 1;
+    mockDecryptForChannelWithVersion.mockClear();
+
+    await act(async () => {
+      getHandler(
+        ws,
+        'message'
+      )({
+        type: 'message',
+        data: {
+          id: 'm-above-ceiling',
+          channel_id: CH,
+          user_id: 'u-peer',
+          content: 'AAAA',
+          key_version: 999,
+          created_at: '2026-12-01T00:00:00Z',
+          replied_to: {
+            id: 'm-rt',
+            user_id: 'u-peer',
+            username: 'peer',
+            content: 'BBBB',
+            key_version: 998,
+          },
+          user: { id: 'u-peer', username: 'peer' },
+        },
+      });
+      await flush();
+    });
+
+    expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
+    const stored = channelMessages().find((m) => m.id === 'm-above-ceiling');
+    expect(stored?.decryptFailed).toBe(true);
+    expect(stored?.pendingKeys).toBe(false);
+    expect(stored?.replied_to?.content).toBe('');
+    mockState.highestSeenEpoch = 0;
+  });
 });

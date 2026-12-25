@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
+import { decryptBulkMessage } from '@/renderer/services/messaging/searchChunk';
 import {
   CHANNEL_VERSIONED_FETCH_LIMIT,
   GLOBAL_VERSIONED_FETCH_LIMIT,
@@ -168,5 +169,28 @@ describe('e2eeService versioned key fetch budget and per-channel 429 lockout', (
       jsonResponse(200, { key: { wrapped_key: wrapped, key_version: 1 } })
     );
     await expect(e2eeService.getChannelKey('ch-rewrap-only')).resolves.toBeDefined();
+  });
+
+  it('classifies above-ceiling epoch rejection as unreadable in search chunk decryption', async () => {
+    const keyV1 = await generateChannelKey();
+    const wrappedV1 = await wrapChannelKey(keyV1, regKeys.publicKey);
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse(200, { key: { wrapped_key: wrappedV1, key_version: 1 } })
+    );
+    await e2eeService.getChannelKey('search-ch');
+    mockApiFetch.mockClear();
+
+    const result = await decryptBulkMessage(
+      {
+        id: 'msg-hi',
+        content: 'AAAA',
+        key_version: 999,
+        created_at: '2026-12-01T00:00:00Z',
+        user_id: 'u-1',
+      },
+      'search-ch'
+    );
+    expect(result).toEqual({ kind: 'unreadable' });
+    expect(mockApiFetch).not.toHaveBeenCalled();
   });
 });
