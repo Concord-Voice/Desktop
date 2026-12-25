@@ -12,11 +12,11 @@ import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
 import { SpaFallbackOverlay } from './components/SpaFallbackOverlay/SpaFallbackOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
-import UpdateBanner from './components/ui/UpdateBanner';
 import ServerSettingsNotice from './components/ui/ServerSettingsNotice';
 import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
+import UpdateModal from './components/Updates/UpdateModal';
 import MediaPolicyDialog from './components/Voice/MediaPolicyDialog';
 import VoiceJoinErrorNotice from './components/Voice/VoiceJoinErrorNotice';
 import VoiceRejoinPrompt from './components/Voice/VoiceRejoinPrompt';
@@ -25,6 +25,7 @@ import { OutgoingCallModal } from './components/Voice/OutgoingCallModal';
 import { AudioOutputs } from './components/Voice/ParticipantGrid';
 import PopoutHost from './components/Voice/PopoutHost';
 import { useUpdateErrorListener } from './hooks/ui/useUpdateErrorListener';
+import { useUpdateLifecycleListener } from './hooks/ui/useUpdateLifecycleListener';
 import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
@@ -429,6 +430,7 @@ function App() {
   // Route cert-pin / publisher-signature failures into useUpdateStatusStore
   // so UpdateSecurityBanner can surface them. #658
   useUpdateErrorListener();
+  useUpdateLifecycleListener();
 
   // Clear any expired pending registration on startup so stale sessionStorage
   // state doesn't route the user to an unreachable verification screen.
@@ -701,7 +703,6 @@ function App() {
           <MediaPolicyDialog />
           <VoiceJoinErrorNotice />
           <ServerSettingsNotice />
-          <UpdateBanner />
           <CaptureMovedBanner />
           <CaptureLeaseAnnouncer />
           {/* DM voice call ring UI (#1209). IncomingCallBanner: corner banner
@@ -711,6 +712,7 @@ function App() {
           <OutgoingCallModal />
 
           <ForceUpdateOverlay />
+          <UpdateModal />
           <MFAChallengeModal />
           <AttestationFailedModalHost />
           <ChangelogModalHost />

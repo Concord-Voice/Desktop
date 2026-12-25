@@ -61,7 +61,7 @@ vi.mock('@/renderer/components/ui/ConnectionLostOverlay', () => ({
 vi.mock('@/renderer/components/ui/ForceUpdateOverlay', () => ({
   default: () => null,
 }));
-vi.mock('@/renderer/components/ui/UpdateBanner', () => ({
+vi.mock('@/renderer/components/Updates/UpdateModal', () => ({
   default: () => null,
 }));
 vi.mock('@/renderer/components/Auth/MFAChallengeModal', async () => {

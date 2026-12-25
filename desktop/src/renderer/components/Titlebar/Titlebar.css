@@ -61,3 +61,88 @@
   letter-spacing: 0.04em;
   app-region: drag;
 }
+
+.titlebar-update-btn {
+  position: absolute;
+  right: 148px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary, var(--bg-primary));
+  color: var(--accent-primary, var(--text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  app-region: no-drag;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    padding 0.18s ease,
+    gap 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.titlebar--mac .titlebar-update-btn {
+  right: 12px;
+}
+
+.titlebar-update-btn--rollback {
+  color: var(--warning-color, var(--text-primary));
+  border-color: var(--warning-color, var(--border-color));
+}
+
+.titlebar-update-btn--downloaded {
+  color: var(--success-color, var(--accent-primary, var(--text-primary)));
+  border-color: var(--success-color, var(--border-color));
+}
+
+.titlebar-update-btn__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.titlebar-update-btn__label {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    max-width 0.18s ease,
+    opacity 0.15s ease;
+}
+
+.titlebar-update-btn:hover,
+.titlebar-update-btn:focus-visible {
+  padding: 0 8px 0 6px;
+  gap: 5px;
+  background: var(--bg-hover, var(--bg-primary));
+  border-color: var(--accent-primary, var(--border-color));
+}
+
+.titlebar-update-btn:hover .titlebar-update-btn__label,
+.titlebar-update-btn:focus-visible .titlebar-update-btn__label {
+  max-width: 140px;
+  opacity: 1;
+}
+
+.titlebar-update-btn:focus-visible {
+  outline: 2px solid var(--accent-primary, var(--text-primary));
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titlebar-update-btn,
+  .titlebar-update-btn__label {
+    transition: none;
+  }
+}

@@ -1,0 +1,245 @@
+import React, { useCallback, useEffect, useId, useRef } from 'react';
+import { AlertTriangle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { useTopLayerDialog } from '../../hooks/ui/useTopLayerDialog';
+import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
+import { ChangelogMarkdown } from '../ChangelogModal/ChangelogModal';
+import SafeLink from '../Markdown/SafeLink';
+import './UpdateModal.css';
+
+const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
+
+export const UpdateModal: React.FC = () => {
+  const isOpen = useUpdateStatusStore((s) => s.updateModalOpen);
+  const phase = useUpdateStatusStore((s) => s.phase);
+  const version = useUpdateStatusStore((s) => s.availableVersion);
+  const releaseDate = useUpdateStatusStore((s) => s.releaseDate);
+  const feedReleaseNotes = useUpdateStatusStore((s) => s.feedReleaseNotes);
+  const remoteNotes = useUpdateStatusStore((s) => s.remoteNotes);
+  const remoteNotesStatus = useUpdateStatusStore((s) => s.remoteNotesStatus);
+  const progress = useUpdateStatusStore((s) => s.progress);
+  const rollbackMessage = useUpdateStatusStore((s) => s.rollbackMessage);
+  const errorMessage = useUpdateStatusStore((s) => s.errorMessage);
+  const setUpdateModalOpen = useUpdateStatusStore((s) => s.setUpdateModalOpen);
+  const setRemoteNotes = useUpdateStatusStore((s) => s.setRemoteNotes);
+  const setRemoteNotesStatus = useUpdateStatusStore((s) => s.setRemoteNotesStatus);
+  const dismissAvailableVersion = useUpdateStatusStore((s) => s.dismissAvailableVersion);
+
+  const titleId = useId();
+  const { dialogRef } = useTopLayerDialog(isOpen);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  const handleClose = useCallback(() => {
+    setUpdateModalOpen(false);
+  }, [setUpdateModalOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    closeButtonRef.current?.focus();
+  }, [isOpen]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg || !isOpen) return;
+    const onClose = () => setUpdateModalOpen(false);
+    dlg.addEventListener('close', onClose);
+    return () => {
+      dlg.removeEventListener('close', onClose);
+    };
+  }, [dialogRef, isOpen, setUpdateModalOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !version) return;
+    if (remoteNotes?.version === version) return;
+    const getReleaseNotes = globalThis.electron?.getReleaseNotes;
+    if (!getReleaseNotes) {
+      setRemoteNotesStatus('unavailable');
+      return;
+    }
+
+    let cancelled = false;
+    setRemoteNotesStatus('loading');
+    void getReleaseNotes(version)
+      .then((result) => {
+        if (cancelled) return;
+        setRemoteNotes(result);
+        setRemoteNotesStatus(result.source === 'unavailable' ? 'unavailable' : 'loaded');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRemoteNotesStatus('unavailable');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, version, remoteNotes?.version, setRemoteNotes, setRemoteNotesStatus]);
+
+  const handleDownload = useCallback(async () => {
+    const store = useUpdateStatusStore.getState();
+    store.setDownloadProgress({ percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 });
+    try {
+      await globalThis.electron?.downloadUpdate?.();
+    } catch {
+      store.setError('Failed to download update. Please try again.');
+    }
+  }, []);
+
+  const handleInstall = useCallback(() => {
+    void globalThis.electron?.installUpdate?.();
+  }, []);
+
+  const handleRetry = useCallback(async () => {
+    const store = useUpdateStatusStore.getState();
+    store.setChecking();
+    try {
+      await globalThis.electron?.checkForUpdates?.();
+    } catch {
+      store.setRollback('Failed to check for updates. Please try again later.');
+    }
+  }, []);
+
+  const handleLater = useCallback(() => {
+    dismissAvailableVersion(version);
+  }, [dismissAvailableVersion, version]);
+
+  if (!isOpen) return null;
+
+  const isRollback = phase === 'rollback';
+  const isDownloading = phase === 'downloading';
+  const isDownloaded = phase === 'downloaded';
+  const notesSummary =
+    remoteNotes?.version === version && remoteNotes.summary ? remoteNotes.summary : '';
+  const notesBody =
+    remoteNotes?.version === version && remoteNotes.body
+      ? remoteNotes.body
+      : (feedReleaseNotes ?? '');
+  const hasNotes = notesSummary.length > 0 || notesBody.length > 0;
+
+  let heading = version ? `Update Available: v${version}` : 'Update Available';
+  if (isRollback) heading = 'Update Issue';
+  else if (isDownloaded) heading = version ? `v${version} Ready to Install` : 'Ready to Install';
+  else if (isDownloading) heading = version ? `Downloading v${version}` : 'Downloading Update';
+
+  return (
+    <div className="update-modal-overlay">
+      <dialog
+        ref={dialogRef}
+        className="update-modal"
+        aria-labelledby={titleId}
+        data-testid="update-modal"
+      >
+        <div className="update-modal__header">
+          <div className="update-modal__title-wrap">
+            <span className={`update-modal__icon update-modal__icon--${phase}`} aria-hidden="true">
+              {isRollback && <AlertTriangle size={18} />}
+              {isDownloaded && <RefreshCw size={18} />}
+              {!isRollback && !isDownloaded && <Download size={18} />}
+            </span>
+            <div>
+              <h2 id={titleId} className="update-modal__title">
+                {heading}
+              </h2>
+              {releaseDate && !isRollback && (
+                <p className="update-modal__subtitle">Released {releaseDate}</p>
+              )}
+            </div>
+          </div>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="update-modal__close"
+            onClick={handleClose}
+            aria-label="Close update dialog"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="update-modal__body">
+          {isRollback && (
+            <p className="update-modal__message">
+              {rollbackMessage || 'An update issue occurred. Please retry checking for updates.'}
+            </p>
+          )}
+
+          {errorMessage && !isRollback && (
+            <p className="update-modal__error" role="alert">
+              {errorMessage}
+            </p>
+          )}
+
+          {isDownloading && progress && (
+            <div className="update-modal__progress-wrap">
+              <div className="update-modal__progress-meta">
+                <span>Downloading update...</span>
+                <span>{Math.round(progress.percent)}%</span>
+              </div>
+              <progress
+                className="update-modal__progress"
+                value={Math.min(100, Math.max(0, progress.percent))}
+                max={100}
+                aria-label="Update download progress"
+              />
+            </div>
+          )}
+
+          {!isRollback && (
+            <div className="update-modal__notes">
+              <h3 className="update-modal__notes-heading">Release Notes</h3>
+              {remoteNotesStatus === 'loading' && !hasNotes && (
+                <p className="update-modal__notes-muted">Loading release notes...</p>
+              )}
+              {notesSummary && (
+                <div className="update-modal__notes-summary">
+                  <ChangelogMarkdown content={notesSummary} />
+                </div>
+              )}
+              {notesBody && (
+                <div className="update-modal__notes-content">
+                  <ChangelogMarkdown content={notesBody} />
+                </div>
+              )}
+              {!hasNotes && remoteNotesStatus !== 'loading' && (
+                <p className="update-modal__notes-muted">
+                  Release notes are unavailable right now. You can review the full history on GitHub.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="update-modal__link-row">
+            <SafeLink href={FULL_NOTES_URL} className="update-modal__link">
+              View full changelog
+              <ExternalLink size={12} aria-hidden="true" />
+            </SafeLink>
+          </div>
+        </div>
+
+        <div className="update-modal__footer">
+          {!isRollback && !isDownloading && (
+            <button type="button" className="update-modal__btn secondary" onClick={handleLater}>
+              Later
+            </button>
+          )}
+          {phase === 'available' && (
+            <button type="button" className="update-modal__btn primary" onClick={handleDownload}>
+              Download Update
+            </button>
+          )}
+          {isDownloaded && (
+            <button type="button" className="update-modal__btn primary" onClick={handleInstall}>
+              Restart to Update
+            </button>
+          )}
+          {isRollback && (
+            <button type="button" className="update-modal__btn primary" onClick={handleRetry}>
+              Retry
+            </button>
+          )}
+        </div>
+      </dialog>
+    </div>
+  );
+};
+
+export default UpdateModal;
