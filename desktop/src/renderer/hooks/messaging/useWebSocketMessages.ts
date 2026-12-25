@@ -85,6 +85,7 @@ function isDoNotDisturb(): boolean {
 }
 import { indexMessage, removeMessage, removeScope } from '../../services/messaging/searchService';
 import { unwrapGifEnvelope } from '../../utils/messaging/gifEnvelope';
+import { callEventMessage, isLiveCallStatus } from '../../utils/messaging/liveCall';
 import { formatMessagePreview } from '../../utils/messaging/messagePreview';
 import { summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import {
@@ -1548,6 +1549,7 @@ function handleDMVoiceStateUpdate(
   // room_empty is broadcast only after the completed call-event row is
   // persisted, so this refetch safely advances the sidebar preview.
   if (action === 'room_empty') {
+    useDMStore.getState().endCall(conversationId, callId ?? undefined);
     refreshDMConversationPreviews();
   }
 }
@@ -3331,6 +3333,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubDMVoiceCallCanceled = wsService.on('dm_voice_call_canceled', (msg) => {
       handleCallCanceled(msg.data);
       if (msg.data.canceled_by !== 'someone_accepted') {
+        useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
         refreshDMConversationPreviews();
       }
     });
@@ -3339,7 +3342,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     });
     const unsubDMVoiceCallTimedOut = wsService.on('dm_voice_call_timed_out', (msg) => {
       handleCallTimedOut(msg.data);
+      useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
       refreshDMConversationPreviews();
+    });
+
+    // One timeline row per call (#98). A terminal event carries the stored row,
+    // which takes the live row's place under the same ID.
+    const unsubDMCallEvent = wsService.on('dm_call_event', (msg) => {
+      const { conversation_id: conversationId, message_id, created_at } = msg.data;
+      const row = { id: message_id, createdAt: created_at, payload: msg.data.call_event_payload };
+      const dmStore = useDMStore.getState();
+      if (!isLiveCallStatus(row.payload.status)) {
+        const conversation = dmStore.conversations.find((c) => c.id === conversationId);
+        addMessage(conversationId, callEventMessage(conversationId, row, conversation));
+      }
+      dmStore.applyCallEvent(conversationId, row);
     });
 
     // ── Rich presence — custom text status (#1233) ──────────────────────
@@ -3474,6 +3491,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMVoiceCallCanceled();
       unsubDMVoiceCallDeclined();
       unsubDMVoiceCallTimedOut();
+      unsubDMCallEvent();
       unsubRichPresenceUpdate();
       unsubRichPresenceClear();
       unsubSubscribed();

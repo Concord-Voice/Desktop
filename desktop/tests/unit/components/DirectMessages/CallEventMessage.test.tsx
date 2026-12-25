@@ -48,6 +48,45 @@ describe('CallEventMessage', () => {
     });
   });
 
+  describe('live states (#98)', () => {
+    const live = (status: CallEventStatus) =>
+      basePayload({ status, caller_user_id: 'user-1', duration_seconds: 0 });
+
+    it.each([
+      ['started', 'user-1', 'Outbound call started'],
+      ['started', 'user-2', 'Inbound call started'],
+      ['answered', 'user-1', 'Outbound call answered'],
+      ['answered', 'user-2', 'Inbound call answered'],
+      ['started', undefined, 'Voice call started'],
+      ['answered', undefined, 'Voice call answered'],
+    ] as const)('%s for viewer %s reads "%s"', (status, viewer, text) => {
+      render(<CallEventMessage payload={live(status)} currentUserId={viewer} />);
+      // An exact match also proves that a live row shows no duration.
+      expect(screen.getByText(text)).toBeInTheDocument();
+    });
+
+    it('uses group wording and names no joiners before the call ends', () => {
+      render(
+        <CallEventMessage
+          payload={{ ...live('answered'), participant_user_ids: ['user-1'] }}
+          isGroup
+          currentUserId="user-2"
+        />
+      );
+      expect(screen.getByText('Group voice call answered')).not.toHaveAttribute('title');
+    });
+
+    it('shows when the call was answered', () => {
+      const answeredAt = '2026-05-28T04:39:00.000Z';
+      const { container } = render(
+        <CallEventMessage payload={{ ...live('answered'), answered_at: answeredAt }} />
+      );
+      expect(container.querySelector('.call-event-message__time')?.textContent).toBe(
+        new Date(answeredAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      );
+    });
+  });
+
   describe('call direction', () => {
     it('labels an answered call from the caller perspective as outgoing', () => {
       const props = {

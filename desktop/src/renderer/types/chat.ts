@@ -21,9 +21,12 @@ export interface ChatContext {
 
 // --- Call-event Types (for #1209 / #1219) ---
 
-/** Status of a DM voice call as recorded in the dm_messages.call_event_payload
- *  JSONB column (plaintext server metadata; no client-side decryption). */
-export type CallEventStatus = 'completed' | 'missed' | 'declined' | 'canceled' | 'failed';
+/** Status of a DM voice call. The terminal values are recorded in the
+ *  dm_messages.call_event_payload JSONB column (plaintext server metadata; no
+ *  client-side decryption). `started` and `answered` are live states that arrive
+ *  only in `dm_call_event` and the voice-participants snapshot (#98). */
+export type CallEventStatus =
+  'started' | 'answered' | 'completed' | 'missed' | 'declined' | 'canceled' | 'failed';
 
 /** Shape of dm_messages.call_event_payload for rows where type === 'call_event'.
  *  Centralized here (#1219) so the Message type, the CallEventMessage component,
@@ -49,6 +52,8 @@ export interface CallEventPayload {
   caller_user_id?: string;
   participant_user_ids?: string[];
   started_at: string;
+  /** Present only on a live `answered` event (#98). */
+  answered_at?: string;
   ended_at?: string;
   status: CallEventStatus;
   duration_seconds: number;
