@@ -1672,24 +1672,27 @@ class E2EEService {
    * `${channelId}:v${version}` — isolated from the current-key material fetches,
    * so the two paths never collide (#1878).
    */
-  private async unwrapCachedChannelKeyVersion(
+  private findCachedChannelKeyEntry(channelId: string, version: number): CachedWrappedKey | null {
+    const mainCached = this.channelKeyCache.get(channelId);
+    if (mainCached?.wrappedKey && mainCached.keyVersion === version) {
+      return mainCached;
+    }
+    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
+    if (versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL) {
+      return versionCached;
+    }
+    return null;
+  }
+
+  private async unwrapCachedChannelKeyEntry(
+    entry: CachedWrappedKey,
     channelId: string,
     version: number,
     sessionGeneration: number,
     channelGeneration: number
-  ): Promise<CryptoKey | null> {
-    const mainCached = this.channelKeyCache.get(channelId);
-    const mainEntry =
-      mainCached?.wrappedKey && mainCached.keyVersion === version ? mainCached : null;
-    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
-    const versionEntry =
-      versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL
-        ? versionCached
-        : null;
-    const hit = mainEntry ?? versionEntry;
-    if (!hit?.wrappedKey) return null;
-    const wrappedKey = hit.wrappedKey;
-    hit.lastUsed = Date.now();
+  ): Promise<CryptoKey> {
+    const wrappedKey = entry.wrappedKey;
+    entry.lastUsed = Date.now();
     const privateKey = await this.derivePrivateKey();
     this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
     this.noteChannelVersion(channelId, version); // #1878
@@ -1705,13 +1708,16 @@ class E2EEService {
     const sessionGeneration = this.keySessionGeneration;
     const channelGeneration = this.getChannelKeyGeneration(channelId);
 
-    const cachedKey = await this.unwrapCachedChannelKeyVersion(
-      channelId,
-      version,
-      sessionGeneration,
-      channelGeneration
-    );
-    if (cachedKey) return cachedKey;
+    const cachedEntry = this.findCachedChannelKeyEntry(channelId, version);
+    if (cachedEntry) {
+      return this.unwrapCachedChannelKeyEntry(
+        cachedEntry,
+        channelId,
+        version,
+        sessionGeneration,
+        channelGeneration
+      );
+    }
 
     // A version the server just refused is not asked for again inside the
     // backoff window, exactly as the current-key path does. Without it a row
@@ -1734,13 +1740,16 @@ class E2EEService {
     if (barePending) {
       await barePending.catch(() => undefined);
       this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      const refreshedKey = await this.unwrapCachedChannelKeyVersion(
-        channelId,
-        version,
-        sessionGeneration,
-        channelGeneration
-      );
-      if (refreshedKey) return refreshedKey;
+      const refreshedEntry = this.findCachedChannelKeyEntry(channelId, version);
+      if (refreshedEntry) {
+        return this.unwrapCachedChannelKeyEntry(
+          refreshedEntry,
+          channelId,
+          version,
+          sessionGeneration,
+          channelGeneration
+        );
+      }
       this.assertVersionNotBackedOff(missKey);
       if (Date.now() < this.rateLimitedUntil) {
         throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
