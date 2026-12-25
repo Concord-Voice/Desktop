@@ -32,6 +32,7 @@ import {
   DMParticipantRemovedSchema,
   DMRoleChangedSchema,
   DMGroupDeletedSchema,
+  DMConversationUpdatedSchema,
   DMSubscribedSchema,
   DMConversationHiddenSchema,
   DMConversationClearedSchema,
@@ -449,6 +450,37 @@ describe('ws-events schemas — happy path (one per event)', () => {
       },
     });
     expect(result.success).toBe(true);
+  });
+
+  it('DMConversationUpdatedSchema accepts full, null, and partial envelopes and rejects invalid IDs', () => {
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: {
+          conversation_id: UUID_A,
+          name: 'Night Crew',
+          icon_url: `/api/v1/media/dm-icons/${UUID_A}`,
+        },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, name: null, icon_url: null },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A },
+      }).success
+    ).toBe(true);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: 'not-a-uuid' },
+      }).success
+    ).toBe(false);
   });
 
   it('DMSubscribedSchema accepts a canonical dm-subscribed envelope', () => {
@@ -2740,10 +2772,10 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 93 members', () => {
+  it('WebSocketEventSchema has exactly 94 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(93);
+    expect(WebSocketEventSchema.options).toHaveLength(94);
   });
 
   it('WebSocketEventSchema accepts server_boost_updated and rejects malformed server_id', () => {

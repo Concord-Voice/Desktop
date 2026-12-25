@@ -1790,5 +1790,70 @@ describe('useWebSocketMessages — extended handlers', () => {
         '/api/v1/media/server-banners/00000000-0000-4000-8000-000000000002'
       );
     });
+
+    it('updates dmStore and invalidates or evicts cached DM icon on dm_conversation_updated', () => {
+      const ws = createMockWsService();
+      const convId = '00000000-0000-4000-8000-000000000003';
+      const iconPath = `/api/v1/media/dm-icons/${convId}`;
+      useDMStore.getState().addConversation({
+        id: convId,
+        isGroup: true,
+        isPersonal: false,
+        name: 'Original Name',
+        iconUrl: undefined,
+        participants: [],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+
+      const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+      mockInvalidateAuthenticatedMediaUrl.mockClear();
+      mockEvictAuthenticatedMediaUrl.mockClear();
+
+      const handler = ws.handlers.get('dm_conversation_updated');
+      expect(handler).toBeDefined();
+
+      // Update with name + icon_url invalidates cache and updates store.
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: { conversation_id: convId, name: 'Night Crew', icon_url: iconPath },
+        });
+      });
+      expect(mockInvalidateAuthenticatedMediaUrl).toHaveBeenCalledWith(iconPath);
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: 'Night Crew',
+        iconUrl: iconPath,
+      });
+
+      // Partial update omitting icon_url preserves existing iconUrl.
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: { conversation_id: convId, name: 'Renamed Crew' },
+        });
+      });
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: 'Renamed Crew',
+        iconUrl: iconPath,
+      });
+
+      // Explicit null icon_url evicts cached DM icon and clears iconUrl.
+      act(() => {
+        handler?.({
+          type: 'dm_conversation_updated',
+          data: { conversation_id: convId, icon_url: null },
+        });
+      });
+      expect(mockEvictAuthenticatedMediaUrl).toHaveBeenCalledWith(iconPath);
+      expect(useDMStore.getState().conversations.find((c) => c.id === convId)).toMatchObject({
+        name: 'Renamed Crew',
+        iconUrl: undefined,
+      });
+
+      // Unmount invokes cleanup unsubscribe cleanly.
+      unmount();
+    });
   });
 });

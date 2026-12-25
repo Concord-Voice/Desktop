@@ -3131,6 +3131,20 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
     });
 
+    // Group DM name/icon updated — msg.data narrowed to DMConversationUpdatedPayload.
+    const unsubDMConvUpdated = wsService.on('dm_conversation_updated', (msg) => {
+      const data = msg.data;
+      if (data.icon_url) {
+        invalidateAuthenticatedMediaUrl(data.icon_url);
+      } else if (data.icon_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${data.conversation_id}`);
+      }
+      useDMStore.getState().updateConversation(data.conversation_id, {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.icon_url !== undefined ? { iconUrl: data.icon_url ?? undefined } : {}),
+      });
+    });
+
     // DM subscribed confirmation
     const unsubDMSubscribed = wsService.on('dm_subscribed', (msg) => {
       // msg.data is narrowed to DMSubscribedPayload via generic on()
@@ -3500,6 +3514,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMParticipantRemoved();
       unsubDMRoleChanged();
       unsubDMGroupDeleted();
+      unsubDMConvUpdated();
       unsubDMSubscribed();
       unsubFriendRequestReceived();
       unsubFriendRequestAccepted();
