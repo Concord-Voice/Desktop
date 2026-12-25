@@ -3,7 +3,36 @@ import {
   PILOT_TICKET_HEADER,
   PILOT_UPDATE_ENDPOINT_URL,
 } from '../shared/updateEndpoint';
+import type { UpdateChannel } from '../shared/updateChannel';
 import type { SigFetchResponse } from './verifyLinuxSignature';
+
+export type PilotTicketErrorKind = 'ineligible' | 'unauthenticated' | 'transient';
+
+export class PilotTicketError extends Error {
+  readonly kind: PilotTicketErrorKind;
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(kind: PilotTicketErrorKind, message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'PilotTicketError';
+    this.kind = kind;
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function extractErrorCode(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const record = body as Record<string, unknown>;
+  if (typeof record.code === 'string') return record.code;
+  if (typeof record.error === 'object' && record.error !== null) {
+    const nested = (record.error as Record<string, unknown>).code;
+    if (typeof nested === 'string') return nested;
+  }
+  if (typeof record.error === 'string') return record.error;
+  return undefined;
+}
 
 const PILOT_FETCH_TIMEOUT_MS = 10_000;
 const R2_HOST_SUFFIX = '.r2.cloudflarestorage.com';
@@ -77,27 +106,63 @@ export async function mintPilotUpdateTicket(
 ): Promise<string> {
   const token = getAccessToken();
   if (!token) {
-    throw new Error('Pilot update requires an active SaaS session');
+    throw new PilotTicketError('unauthenticated', 'Pilot update requires an active SaaS session');
   }
 
-  const res = await fetchFn(PILOT_TICKET_ENDPOINT_URL, {
-    method: 'POST',
-    headers: {
-      ...(getExtraHeaders?.() ?? {}),
-      Authorization: `Bearer ${token}`,
-    },
-    cache: 'no-store',
-    redirect: 'error',
-    signal: AbortSignal.timeout(PILOT_FETCH_TIMEOUT_MS),
-  });
+  let res: PilotFetchResponse;
+  try {
+    res = await fetchFn(PILOT_TICKET_ENDPOINT_URL, {
+      method: 'POST',
+      headers: {
+        ...(getExtraHeaders?.() ?? {}),
+        Authorization: `Bearer ${token}`,
+      },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(PILOT_FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    throw new PilotTicketError('transient', 'Pilot update ticket request failed');
+  }
+
+  if (res.status === 401) {
+    throw new PilotTicketError('unauthenticated', 'Pilot update session expired', 401);
+  }
+
+  if (res.status === 403) {
+    let code: string | undefined;
+    try {
+      code = extractErrorCode(await res.json());
+    } catch {
+      code = undefined;
+    }
+    if (code === 'PILOT_ACCESS_DENIED') {
+      throw new PilotTicketError(
+        'ineligible',
+        'Pilot updates are not available for this account',
+        403,
+        'PILOT_ACCESS_DENIED'
+      );
+    }
+    throw new PilotTicketError('transient', 'Pilot update ticket request rejected', 403, code);
+  }
 
   if (!res.ok) {
-    throw new Error(`Pilot update ticket request failed: HTTP ${res.status}`);
+    throw new PilotTicketError(
+      'transient',
+      `Pilot update ticket request failed: HTTP ${res.status}`,
+      res.status
+    );
   }
 
-  const body = (await res.json()) as { ticket?: unknown };
+  let body: { ticket?: unknown };
+  try {
+    body = (await res.json()) as { ticket?: unknown };
+  } catch {
+    throw new PilotTicketError('transient', 'Pilot update ticket response invalid');
+  }
   if (typeof body?.ticket !== 'string' || body.ticket.length === 0) {
-    throw new Error('Pilot update ticket response missing ticket');
+    throw new PilotTicketError('transient', 'Pilot update ticket response missing ticket');
   }
   return body.ticket;
 }
@@ -132,8 +197,9 @@ function isPilotAssetUrl(rawUrl: string): boolean {
 
 export function installPilotTicketInterceptor(
   netSession: PilotNetSession | undefined,
-  getActiveChannel: () => 'stable' | 'pilot',
-  mintTicket: () => Promise<string>
+  getActiveChannel: () => UpdateChannel,
+  mintTicket: () => Promise<string>,
+  onMintError?: (err: PilotTicketError) => void
 ): void {
   if (!netSession?.webRequest) return;
 
@@ -149,7 +215,12 @@ export function installPilotTicketInterceptor(
         cleanedHeaders[PILOT_TICKET_HEADER] = ticket;
         callback({ requestHeaders: cleanedHeaders });
       })
-      .catch(() => {
+      .catch((err) => {
+        onMintError?.(
+          err instanceof PilotTicketError
+            ? err
+            : new PilotTicketError('transient', 'Pilot update ticket minting failed')
+        );
         callback({ cancel: true });
       });
   });

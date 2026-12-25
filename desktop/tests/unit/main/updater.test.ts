@@ -1,16 +1,27 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../../../src/shared/allowedWindowsPublishers';
+import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../../../src/shared/updateEndpoint';
+import { UPDATE_CHANNEL_CHANGED } from '../../../src/shared/updateChannel';
 import type * as VerifyWindowsSignature from '../../../src/main/verifyWindowsSignature';
 
 // ── Hoisted mocks ────────────────────────────────────────────────────────
+
+const mockOnBeforeSendHeaders = vi.hoisted(() => vi.fn());
 
 const mockAutoUpdater = vi.hoisted(() => ({
   logger: null as unknown,
   autoDownload: true,
   autoInstallOnAppQuit: true,
   allowDowngrade: true,
-  allowPrerelease: false,
+  allowPrerelease: true,
+  channel: null as unknown,
+  disableDifferentialDownload: false,
+  netSession: {
+    webRequest: {
+      onBeforeSendHeaders: mockOnBeforeSendHeaders,
+    },
+  },
   isUserWithinRollout: undefined as unknown,
   on: vi.fn(),
   setFeedURL: vi.fn(),
@@ -33,6 +44,14 @@ const mockDiscardPreparedUpdate = vi.hoisted(() => vi.fn());
 const mockPrepareForUpdate = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 const mockIsVersionLocallyBlocked = vi.hoisted(() => vi.fn().mockReturnValue(false));
 const mockNetFetch = vi.hoisted(() => vi.fn());
+const mockNetRequest = vi.hoisted(() => vi.fn());
+const mockAppGetVersion = vi.hoisted(() => vi.fn().mockReturnValue('1.0.0'));
+const mockGetCachedAccessToken = vi.hoisted(() =>
+  vi.fn<() => string | null>(() => 'saas-jwt-token')
+);
+const mockGetApiBaseUrl = vi.hoisted(() => vi.fn(() => 'https://api.concordvoice.chat'));
+const mockGetAttestationSession = vi.hoisted(() => vi.fn(() => null));
+const mockGetMachineId = vi.hoisted(() => vi.fn<() => string | null>(() => null));
 const PUBLIC_RECOVERY_FEED_URL =
   'https://github.com/Concord-Voice/Desktop/releases/latest/download';
 
@@ -42,12 +61,30 @@ vi.mock('electron-updater', () => ({
 
 vi.mock('electron', () => ({
   app: {
-    getVersion: vi.fn().mockReturnValue('1.0.0'),
+    getVersion: mockAppGetVersion,
     getPath: vi.fn().mockReturnValue('/tmp/test-userdata'),
     isPackaged: true,
   },
   BrowserWindow: vi.fn(),
-  net: { fetch: mockNetFetch },
+  net: { fetch: mockNetFetch, request: mockNetRequest },
+}));
+
+vi.mock('../../../src/main/tokenManager', () => ({
+  custodyFor: vi.fn(() => ({
+    getCachedAccessToken: mockGetCachedAccessToken,
+  })),
+}));
+
+vi.mock('../../../src/main/apiBaseUrl', () => ({
+  getApiBaseUrl: mockGetApiBaseUrl,
+}));
+
+vi.mock('../../../src/main/attestationService', () => ({
+  getAttestationSession: mockGetAttestationSession,
+}));
+
+vi.mock('../../../src/main/machineId', () => ({
+  getMachineId: mockGetMachineId,
 }));
 
 vi.mock('../../../src/main/verifyLinuxSignature', () => ({
@@ -62,6 +99,7 @@ vi.mock('node:fs', () => ({
     writeFileSync: vi.fn(),
     renameSync: vi.fn(),
     mkdirSync: vi.fn(),
+    unlinkSync: vi.fn(),
   },
   readFileSync: vi.fn().mockImplementation(() => {
     throw new Error('ENOENT');
@@ -69,6 +107,7 @@ vi.mock('node:fs', () => ({
   writeFileSync: vi.fn(),
   renameSync: vi.fn(),
   mkdirSync: vi.fn(),
+  unlinkSync: vi.fn(),
 }));
 
 vi.mock('../../../src/main/updateLogger', () => ({
@@ -92,21 +131,50 @@ vi.mock('../../../src/main/splashWindow', () => ({
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('updater', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    mockAppGetVersion.mockReset().mockReturnValue('1.0.0');
     mockIsVersionLocallyBlocked.mockReset().mockReturnValue(false);
     mockNetFetch.mockReset();
+    mockNetRequest.mockReset();
+    mockGetCachedAccessToken.mockReset().mockReturnValue('saas-jwt-token');
+    mockGetApiBaseUrl.mockReset().mockReturnValue('https://api.concordvoice.chat');
+    mockGetAttestationSession.mockReset().mockReturnValue(null);
+    mockGetMachineId.mockReset().mockReturnValue(null);
+    Object.defineProperty(mockAutoUpdater, 'channel', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value: null,
+    });
     mockAutoUpdater.allowDowngrade = true;
+    mockAutoUpdater.allowPrerelease = true;
+    mockAutoUpdater.disableDifferentialDownload = false;
     mockAutoUpdater.isUserWithinRollout = undefined;
+    const { _resetUpdateChannelPrefsForTesting } =
+      await import('../../../src/main/updateChannelPrefs');
+    _resetUpdateChannelPrefsForTesting();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    const fs = await import('node:fs');
+    vi.mocked(fs.default.readFileSync)
+      .mockReset()
+      .mockImplementation(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+    const { _resetUpdateChannelPrefsForTesting } =
+      await import('../../../src/main/updateChannelPrefs');
+    _resetUpdateChannelPrefsForTesting();
     vi.resetModules();
   });
 
   async function loadModule() {
     vi.resetModules();
+    const { _resetUpdateChannelPrefsForTesting } =
+      await import('../../../src/main/updateChannelPrefs');
+    _resetUpdateChannelPrefsForTesting();
     const updater = await import('../../../src/main/updater');
     const splash = await import('../../../src/main/splashWindow');
     return { updater, splash };
@@ -226,8 +294,11 @@ describe('updater', () => {
   });
 
   describe('readUpdatePrefs error handling', () => {
-    it('returns default on ENOENT without logging', async () => {
+    it('returns default "stable" on ENOENT without logging and keeps allowPrerelease = false', async () => {
       vi.resetModules();
+      const { _resetUpdateChannelPrefsForTesting } =
+        await import('../../../src/main/updateChannelPrefs');
+      _resetUpdateChannelPrefsForTesting();
       const fs = await import('node:fs');
       const err = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
       // updater.ts uses `import fs from 'node:fs'` (default import), so mock the default export
@@ -235,38 +306,44 @@ describe('updater', () => {
         throw err;
       });
 
-      // Re-import updater so module-level code re-runs with the new mock
-      const { initAutoUpdater } = await import('../../../src/main/updater');
+      const { initAutoUpdater, getUpdateChannel } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
 
       // ENOENT should NOT surface to logger.error or console.error
       expect(mockLogger.error).not.toHaveBeenCalled();
-      // Default is allowPrerelease: true
-      expect(mockAutoUpdater.allowPrerelease).toBe(true);
+      expect(getUpdateChannel()).toBe('stable');
+      expect(mockAutoUpdater.allowPrerelease).toBe(false);
     });
 
-    it('logs and renames the file on SyntaxError', async () => {
+    it('logs and renames the file on SyntaxError, resetting to "stable"', async () => {
       vi.resetModules();
+      const { _resetUpdateChannelPrefsForTesting } =
+        await import('../../../src/main/updateChannelPrefs');
+      _resetUpdateChannelPrefsForTesting();
       const fs = await import('node:fs');
       // updater.ts uses `import fs from 'node:fs'` (default import), so mock the default export
       vi.mocked(fs.default.readFileSync).mockImplementationOnce(() => 'not-json{{{');
       const renameSpy = vi.mocked(fs.default.renameSync);
 
-      const { initAutoUpdater } = await import('../../../src/main/updater');
+      const { initAutoUpdater, getUpdateChannel } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
 
       expect(mockLogger.error).toHaveBeenCalledWith(
-        expect.stringMatching(/corrupt.*update-prefs|SyntaxError/i)
+        expect.stringMatching(/corrupt.*update-prefs/i)
       );
       expect(renameSpy).toHaveBeenCalledWith(
         expect.stringMatching(/update-prefs\.json$/),
         expect.stringMatching(/update-prefs\.json\.corrupt\.\d+$/)
       );
-      expect(mockAutoUpdater.allowPrerelease).toBe(true);
+      expect(getUpdateChannel()).toBe('stable');
+      expect(mockAutoUpdater.allowPrerelease).toBe(false);
     });
 
-    it('logs and returns default on EACCES', async () => {
+    it('logs errno code and returns "stable" on EACCES', async () => {
       vi.resetModules();
+      const { _resetUpdateChannelPrefsForTesting } =
+        await import('../../../src/main/updateChannelPrefs');
+      _resetUpdateChannelPrefsForTesting();
       const fs = await import('node:fs');
       const err = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
       // updater.ts uses `import fs from 'node:fs'` (default import), so mock the default export
@@ -274,11 +351,12 @@ describe('updater', () => {
         throw err;
       });
 
-      const { initAutoUpdater } = await import('../../../src/main/updater');
+      const { initAutoUpdater, getUpdateChannel } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
 
-      expect(mockLogger.error).toHaveBeenCalledWith(expect.stringMatching(/EACCES|permission/i));
-      expect(mockAutoUpdater.allowPrerelease).toBe(true);
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('(EACCES)'));
+      expect(getUpdateChannel()).toBe('stable');
+      expect(mockAutoUpdater.allowPrerelease).toBe(false);
     });
   });
 
@@ -1275,6 +1353,16 @@ describe('updater', () => {
   });
 
   describe('Pilot update channel (#17)', () => {
+    const mockSend = vi.fn();
+    const mockWindow = {
+      isDestroyed: () => false,
+      webContents: { send: mockSend },
+    } as unknown as import('electron').BrowserWindow;
+
+    beforeEach(() => {
+      mockSend.mockReset();
+    });
+
     it('configures pilot feed, re-asserts allowDowngrade = false, disables differential download, and switches back to latest', async () => {
       const { updater } = await loadModule();
       updater.initAutoUpdater(() => mockWindow);
@@ -1376,18 +1464,552 @@ describe('updater', () => {
       await expect(hook({ version: '0.7.0-pilot.1' })).resolves.toBe(false);
     });
 
-    it('auto-selects pilot channel on initAutoUpdater when app.getVersion() is a pilot build', async () => {
+    it('stays on "stable" at startup when app.getVersion() is "0.7.0-pilot.1" and persisted channel is "stable"', async () => {
       const { app } = await import('electron');
-      (app.getVersion as ReturnType<typeof vi.fn>).mockReturnValueOnce('0.7.0-pilot.1');
+      const fs = await import('node:fs');
+      (app.getVersion as ReturnType<typeof vi.fn>).mockReturnValue('0.7.0-pilot.1');
+      vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+        if (String(filePath).endsWith('update-prefs.json')) {
+          return JSON.stringify({ channel: 'stable' });
+        }
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+
       const { updater } = await loadModule();
       updater.initAutoUpdater(() => null);
-      expect(updater.getUpdateChannel()).toBe('pilot');
+
+      expect(updater.getUpdateChannel()).toBe('stable');
+      expect(updater.getUpdateChannelState()).toEqual({
+        channel: 'stable',
+        launchChannel: 'stable',
+      });
       expect(mockAutoUpdater.allowDowngrade).toBe(false);
+      expect(mockAutoUpdater.allowPrerelease).toBe(false);
       expect(mockAutoUpdater.setFeedURL).toHaveBeenLastCalledWith({
         provider: 'generic',
-        url: 'https://api.concordvoice.chat/api/v1/updates/pilot',
-        channel: 'pilot',
+        url: UPDATE_ENDPOINT_URL,
         publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+      });
+    });
+
+    it.each(['stable', 'prerelease', 'pilot'] as const)(
+      'applyFeedConfig sets allowDowngrade = false and allowPrerelease = false after autoUpdater.channel setter for %s',
+      async (channel) => {
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+
+        let currentChannel: string | null = null;
+        Object.defineProperty(mockAutoUpdater, 'channel', {
+          configurable: true,
+          get: () => currentChannel,
+          set: (value: unknown) => {
+            currentChannel = typeof value === 'string' ? value : null;
+            // Simulate electron-updater mutating both flags when channel is assigned.
+            mockAutoUpdater.allowDowngrade = true;
+            mockAutoUpdater.allowPrerelease = true;
+          },
+        });
+
+        updater.configureUpdateChannel(channel);
+
+        expect(currentChannel).toBe(channel === 'pilot' ? 'pilot' : 'latest');
+        expect(mockAutoUpdater.allowDowngrade).toBe(false);
+        expect(mockAutoUpdater.allowPrerelease).toBe(false);
+      }
+    );
+
+    describe('setUpdateChannel (#95)', () => {
+      function deferred<T>() {
+        let resolve!: (value: T) => void;
+        let reject!: (reason?: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      }
+
+      it('refuses with reason "busy" when downloadsInFlight > 0 or installInFlight is true', async () => {
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+
+        const dl = deferred<string[]>();
+        mockAutoUpdater.downloadUpdate.mockReturnValueOnce(dl.promise);
+        const downloading = updater.downloadUpdate();
+
+        expect(updater.setUpdateChannel('pilot')).toEqual({ ok: false, reason: 'busy' });
+        expect(updater.getUpdateChannel()).toBe('stable');
+
+        dl.resolve(['/tmp/u.zip']);
+        await downloading;
+
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/u.zip',
+        });
+        const prep = deferred<boolean>();
+        mockPrepareForUpdate.mockReturnValueOnce(prep.promise);
+        const installing = updater.safeQuitAndInstall();
+        await Promise.resolve();
+
+        expect(updater.setUpdateChannel('pilot')).toEqual({ ok: false, reason: 'busy' });
+
+        prep.resolve(false);
+        await installing;
+      });
+
+      it('refuses with reason "persist-failed" when writing update-prefs.json fails', async () => {
+        const fs = await import('node:fs');
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+
+        vi.mocked(fs.default.renameSync).mockImplementationOnce(() => {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        });
+        mockSend.mockClear();
+
+        expect(updater.setUpdateChannel('prerelease')).toEqual({
+          ok: false,
+          reason: 'persist-failed',
+        });
+        expect(updater.getUpdateChannel()).toBe('stable');
+        expect(mockSend).not.toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, expect.anything());
+      });
+
+      it('stable <-> prerelease keeps downloaded update, computes restartRequired, and blocks stale downloadUpdate', async () => {
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+
+        getEventHandler('update-available')({
+          version: '2.0.0',
+          releaseDate: '2026-12-20',
+          releaseNotes: '',
+        });
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/u.zip',
+        });
+        mockDiscardPreparedUpdate.mockClear();
+        mockSend.mockClear();
+
+        // Switch stable -> prerelease: restartRequired = true, downloaded update preserved
+        const toPrerelease = updater.setUpdateChannel('prerelease');
+        expect(toPrerelease).toEqual({
+          ok: true,
+          channel: 'prerelease',
+          launchChannel: 'stable',
+          restartRequired: true,
+        });
+        expect(mockDiscardPreparedUpdate).not.toHaveBeenCalled();
+        expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
+          channel: 'prerelease',
+          launchChannel: 'stable',
+          reason: 'user',
+        });
+
+        // Stable and Pre-Release share the 'latest' feed, so a valid announcement
+        // remains downloadable without forcing a re-check.
+        await expect(updater.downloadUpdate()).resolves.toBeDefined();
+        expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+
+        // Switch back prerelease -> stable: restartRequired = false
+        expect(updater.setUpdateChannel('stable')).toEqual({
+          ok: true,
+          channel: 'stable',
+          launchChannel: 'stable',
+          restartRequired: false,
+        });
+
+        // Pending downloaded update remained installable across stable <-> prerelease.
+        const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+        try {
+          await updater.safeQuitAndInstall();
+          expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledOnce();
+        } finally {
+          if (origPlatform) Object.defineProperty(process, 'platform', origPlatform);
+        }
+      });
+
+      it('stable/prerelease <-> pilot clears announced/pending updates, calls discardPreparedUpdate, emits update:not-available, and blocks stale downloadUpdate', async () => {
+        const { updater } = await loadModule();
+        const onTray = vi.fn();
+        updater.initAutoUpdater(() => mockWindow, undefined, onTray);
+
+        getEventHandler('update-available')({
+          version: '2.0.0',
+          releaseDate: '2026-12-20',
+          releaseNotes: '',
+        });
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/u.zip',
+        });
+        mockDiscardPreparedUpdate.mockClear();
+        mockSend.mockClear();
+
+        expect(updater.setUpdateChannel('pilot')).toEqual({
+          ok: true,
+          channel: 'pilot',
+          launchChannel: 'stable',
+          restartRequired: false,
+        });
+
+        expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+        expect(mockSend).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+        expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
+          channel: 'pilot',
+          launchChannel: 'stable',
+          reason: 'user',
+        });
+        expect(onTray).toHaveBeenLastCalledWith('none');
+
+        // Pending update was cleared.
+        await updater.safeQuitAndInstall();
+        expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+        expect(mockSend).toHaveBeenCalledWith('update:error', {
+          message: 'No update downloaded.',
+        });
+
+        // Switch pilot -> prerelease without stale state does not emit spurious update:not-available.
+        mockSend.mockClear();
+        expect(updater.setUpdateChannel('prerelease')).toEqual({
+          ok: true,
+          channel: 'prerelease',
+          launchChannel: 'stable',
+          restartRequired: true,
+        });
+        expect(mockSend).not.toHaveBeenCalledWith('update:not-available', expect.anything());
+
+        // Switching channel via configureUpdateChannel while an update was announced blocks stale downloadUpdate().
+        getEventHandler('update-available')({
+          version: '2.1.0',
+          releaseDate: '2026-12-21',
+          releaseNotes: '',
+        });
+        updater.configureUpdateChannel('pilot');
+        await expect(updater.downloadUpdate()).rejects.toThrow(/channel changed/i);
+        expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('Pilot ticket error handling in updater (#95)', () => {
+      function getRegisteredInterceptor() {
+        const call = mockOnBeforeSendHeaders.mock.calls.at(-1);
+        if (!call) throw new Error('Pilot ticket interceptor was not registered');
+        return call[1] as (
+          details: { url: string; requestHeaders: Record<string, string> },
+          cb: (res: { cancel?: boolean; requestHeaders?: Record<string, string> }) => void
+        ) => void;
+      }
+
+      async function driveInterceptorRequest(): Promise<{
+        cancel?: boolean;
+        requestHeaders?: Record<string, string>;
+      }> {
+        const listener = getRegisteredInterceptor();
+        return new Promise((resolve) => {
+          listener(
+            {
+              url: `${PILOT_UPDATE_ENDPOINT_URL}/pilot-mac.yml`,
+              requestHeaders: {},
+            },
+            resolve
+          );
+        });
+      }
+
+      function mockTicketHttpResponse(status: number, body: unknown = {}) {
+        mockNetFetch.mockResolvedValueOnce({
+          ok: status >= 200 && status < 300,
+          status,
+          headers: { get: () => null },
+          json: async () => body,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        } as unknown as Response);
+      }
+
+      it('reverts pilot to stable on 403 PILOT_ACCESS_DENIED, suppresses generic update:error, broadcasts channelChanged, and runs one follow-up Stable check', async () => {
+        const fs = await import('node:fs');
+        vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+          if (String(filePath).endsWith('update-prefs.json')) {
+            return JSON.stringify({ channel: 'pilot' });
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+        mockSend.mockClear();
+        vi.mocked(fs.default.writeFileSync).mockClear();
+
+        mockTicketHttpResponse(403, { code: 'PILOT_ACCESS_DENIED' });
+        // First check (on pilot) fails after interceptor cancels; second check (follow-up on stable)
+        // also rejects to verify no infinite recursion occurs.
+        mockAutoUpdater.checkForUpdates
+          .mockImplementationOnce(async () => {
+            const intercepted = await driveInterceptorRequest();
+            expect(intercepted.cancel).toBe(true);
+            const err = new Error('net::ERR_FAILED');
+            getEventHandler('error')(err);
+            throw err;
+          })
+          .mockResolvedValueOnce(undefined);
+
+        await expect(updater.checkForUpdates()).resolves.toBeUndefined();
+
+        expect(updater.getUpdateChannel()).toBe('stable');
+        expect(mockAutoUpdater.allowDowngrade).toBe(false);
+        expect(mockAutoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+          provider: 'generic',
+          url: UPDATE_ENDPOINT_URL,
+          publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
+        });
+        expect(vi.mocked(fs.default.writeFileSync)).toHaveBeenCalledWith(
+          expect.stringMatching(/update-prefs\.json\.\d+\.tmp$/),
+          JSON.stringify({ channel: 'stable' }),
+          'utf-8'
+        );
+        expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
+          channel: 'stable',
+          launchChannel: 'pilot',
+          reason: 'pilot-ineligible',
+        });
+        expect(mockSend).not.toHaveBeenCalledWith('update:error', expect.anything());
+        expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not recurse if the Pilot -> Stable follow-up check itself fails with an error', async () => {
+        const fs = await import('node:fs');
+        vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+          if (String(filePath).endsWith('update-prefs.json')) {
+            return JSON.stringify({ channel: 'pilot' });
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+
+        mockTicketHttpResponse(403, { code: 'PILOT_ACCESS_DENIED' });
+        mockAutoUpdater.checkForUpdates
+          .mockImplementationOnce(async () => {
+            await driveInterceptorRequest();
+            const err = new Error('net::ERR_FAILED');
+            getEventHandler('error')(err);
+            throw err;
+          })
+          .mockRejectedValueOnce(new Error('stable feed down'));
+
+        await expect(updater.checkForUpdates()).rejects.toThrow('stable feed down');
+        expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+      });
+
+      it('reverts pilot to stable when downloadUpdate encounters 403 PILOT_ACCESS_DENIED', async () => {
+        const fs = await import('node:fs');
+        vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+          if (String(filePath).endsWith('update-prefs.json')) {
+            return JSON.stringify({ channel: 'pilot' });
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+        mockSend.mockClear();
+
+        mockTicketHttpResponse(403, { error: { code: 'PILOT_ACCESS_DENIED' } });
+        mockAutoUpdater.downloadUpdate.mockImplementationOnce(async () => {
+          const intercepted = await driveInterceptorRequest();
+          expect(intercepted.cancel).toBe(true);
+          const err = new Error('net::ERR_FAILED');
+          getEventHandler('error')(err);
+          throw err;
+        });
+
+        await expect(updater.downloadUpdate()).rejects.toThrow(
+          /Switched back to the Stable channel/
+        );
+        expect(updater.getUpdateChannel()).toBe('stable');
+        expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
+          channel: 'stable',
+          launchChannel: 'pilot',
+          reason: 'pilot-ineligible',
+        });
+        expect(mockSend).not.toHaveBeenCalledWith('update:error', expect.anything());
+      });
+
+      it('skips scheduled Pilot check silently without reverting when access token is null, and emits clean error on manual check', async () => {
+        vi.useFakeTimers();
+        const fs = await import('node:fs');
+        vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+          if (String(filePath).endsWith('update-prefs.json')) {
+            return JSON.stringify({ channel: 'pilot' });
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+        mockGetCachedAccessToken.mockReturnValue(null);
+
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+        mockSend.mockClear();
+
+        // Scheduled check skips silently
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
+        expect(updater.getUpdateChannel()).toBe('pilot');
+
+        // Manual check emits clean auth message without reverting
+        await expect(updater.checkForUpdates()).rejects.toThrow(
+          /Sign in to Concord Voice to check for Pilot updates/
+        );
+        expect(mockSend).toHaveBeenCalledWith('update:error', {
+          message: 'Sign in to Concord Voice to check for Pilot updates.',
+        });
+        expect(mockSend).not.toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, expect.anything());
+        expect(updater.getUpdateChannel()).toBe('pilot');
+      });
+
+      it('handles 401 from ticket endpoint without reverting: silent on scheduled check, clean error on manual check', async () => {
+        vi.useFakeTimers();
+        const fs = await import('node:fs');
+        vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+          if (String(filePath).endsWith('update-prefs.json')) {
+            return JSON.stringify({ channel: 'pilot' });
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow);
+        mockSend.mockClear();
+
+        // Scheduled check -> 401 -> silent, no revert
+        mockTicketHttpResponse(401, { error: 'expired' });
+        mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+          await driveInterceptorRequest();
+          const err = new Error('net::ERR_FAILED');
+          getEventHandler('error')(err);
+          throw err;
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mockSend).not.toHaveBeenCalled();
+        expect(updater.getUpdateChannel()).toBe('pilot');
+
+        // Manual check -> 401 -> clean error, no revert
+        mockTicketHttpResponse(401, { error: 'expired' });
+        mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+          await driveInterceptorRequest();
+          const err = new Error('net::ERR_FAILED');
+          getEventHandler('error')(err);
+          throw err;
+        });
+        await expect(updater.checkForUpdates()).rejects.toThrow('net::ERR_FAILED');
+        expect(mockSend).toHaveBeenCalledWith('update:error', {
+          message: 'Sign in to Concord Voice to check for Pilot updates.',
+        });
+        expect(mockSend).not.toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, expect.anything());
+        expect(updater.getUpdateChannel()).toBe('pilot');
+      });
+
+      it.each([
+        [503, {}],
+        [403, { code: 'RATE_LIMITED' }],
+      ])(
+        'never reverts channel on transient %i ticket failure and emits clean error',
+        async (status, body) => {
+          const fs = await import('node:fs');
+          vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+            if (String(filePath).endsWith('update-prefs.json')) {
+              return JSON.stringify({ channel: 'pilot' });
+            }
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          });
+
+          const { updater } = await loadModule();
+          updater.initAutoUpdater(() => mockWindow);
+          mockSend.mockClear();
+
+          mockTicketHttpResponse(status, body);
+          mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            await driveInterceptorRequest();
+            const err = new Error('net::ERR_FAILED');
+            getEventHandler('error')(err);
+            throw err;
+          });
+
+          await expect(updater.checkForUpdates()).rejects.toThrow('net::ERR_FAILED');
+          expect(mockSend).toHaveBeenCalledWith('update:error', {
+            message: 'Could not reach the Pilot update service. Please try again later.',
+          });
+          expect(mockSend).not.toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, expect.anything());
+          expect(updater.getUpdateChannel()).toBe('pilot');
+        }
+      );
+
+      it('Linux verifyLinuxUpdateBeforeInstall returning "ineligible" reports unavailable (not tampered) and reverts to stable after installInFlight clears', async () => {
+        const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+        try {
+          const fs = await import('node:fs');
+          vi.mocked(fs.default.readFileSync).mockImplementation((filePath) => {
+            if (String(filePath).endsWith('update-prefs.json')) {
+              return JSON.stringify({ channel: 'pilot' });
+            }
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          });
+
+          const { updater } = await loadModule();
+          updater.initAutoUpdater(() => mockWindow);
+          getEventHandler('update-downloaded')({
+            version: '0.7.0-pilot.2',
+            downloadedFile: '/tmp/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage',
+          });
+          mockSend.mockClear();
+          mockDiscardPreparedUpdate.mockClear();
+
+          mockTicketHttpResponse(403, { code: 'PILOT_ACCESS_DENIED' });
+          mockVerifyLinuxArtifact.mockImplementationOnce(
+            async (_file: string, _sigUrl: string, fetchSig: (u: string) => Promise<unknown>) => {
+              try {
+                await fetchSig(
+                  `${PILOT_UPDATE_ENDPOINT_URL}/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage.sig`
+                );
+                return { verified: true };
+              } catch (err) {
+                return {
+                  verified: false,
+                  reason: err instanceof Error ? err.message : 'fetch failed',
+                  kind: 'unavailable',
+                };
+              }
+            }
+          );
+
+          await updater.safeQuitAndInstall();
+
+          expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+          const errorCalls = mockSend.mock.calls.filter((c) => c[0] === 'update:error');
+          expect(errorCalls).toHaveLength(1);
+          expect((errorCalls[0]?.[1] as { securityEvent?: boolean }).securityEvent).not.toBe(true);
+          expect((errorCalls[0]?.[1] as { subtype?: string }).subtype).not.toBe(
+            'signature-failure'
+          );
+
+          // Revert happened in finally after installInFlight cleared.
+          expect(updater.getUpdateChannel()).toBe('stable');
+          expect(mockDiscardPreparedUpdate).toHaveBeenCalledWith(mockLogger, true);
+          expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
+            channel: 'stable',
+            launchChannel: 'pilot',
+            reason: 'pilot-ineligible',
+          });
+          // installInFlight cleared, so channel switching is no longer busy.
+          expect(updater.setUpdateChannel('prerelease')).toMatchObject({ ok: true });
+        } finally {
+          if (origPlatform) Object.defineProperty(process, 'platform', origPlatform);
+        }
       });
     });
   });

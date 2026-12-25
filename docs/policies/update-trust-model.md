@@ -1,6 +1,6 @@
 # Update Trust Model
 
-> **Status:** Living document. Last updated 2026-12-22 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy).
+> **Status:** Living document. Last updated 2026-12-24 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy; #17 Pilot channel transport; #95 update channel picker & Model A activation).
 > **Audience:** Concord Voice contributors, security reviewers, and users who want to understand what they trust when accepting an auto-update.
 
 ## Release authority during extraction
@@ -69,7 +69,7 @@ This document describes which of those properties each platform verifies, and ho
 
 **What this does NOT defend (by design):**
 
-- **Update freeze** — a feed-controlling attacker answering "you're up to date" (`update-not-available`) can pin a victim indefinitely to a specific signed-but-known-vulnerable build. Today the product rides the prerelease binary feed fleet-wide (`allowPrerelease` defaults to `true` in `updater.ts` until #95 activates channel switching), and even under the target **Model A** policy (#94, where Stable will be default and Pre-Release opt-in), an attacker controlling the feed can still freeze an already-enrolled client at an older signed release. Artifact signing provides zero mitigation. #654 adds public distribution provenance and Alpha/public byte binding, but freeze defense still needs a separate manifest-freshness control.
+- **Update freeze** — a feed-controlling attacker answering "you're up to date" (`update-not-available`) can pin a victim indefinitely to a specific signed-but-known-vulnerable build. Under **Model A** (#94, #95, where Stable is default and Pre-Release is opt-in), an attacker controlling the feed can still freeze an already-enrolled client at an older signed release. Artifact signing provides zero mitigation. #654 adds public distribution provenance and Alpha/public byte binding, but freeze defense still needs a separate manifest-freshness control.
 - **The verify→install TOCTOU residual (accepted).** Linux verifies the captured artifact before handing off to `quitAndInstall()`, which independently reads the cached path. A local writer to the platform updater cache can replace the file between verification and execution. Windows has the same class of residual despite its install-time verification; neither path makes verification and OS execution atomic.
 
 **Key rotation** requires shipping a new client build because the trust anchor is bundled, not fetched.
@@ -108,7 +108,7 @@ Those gaps are why the per-platform artifact trust anchors above are load-bearin
 
 ## SPA UI Update Trust Boundary
 
-The SPA update axis is separate from binary auto-update. Under the **Model A** hosted deployment policy (#94), the **Stable** channel uses the baked-in signed `app://concord` renderer with `SPA_URL=` empty (`SPA_IPC_CONTRACT=0`, `SPA_VERSION=`), while the **Pre-Release** channel serves a nightly remote SPA built from `Concord-Voice/Desktop` `main` HEAD on `https://spa.concordvoice.chat/index.html` (`SPA_PRERELEASE_URL`, `SPA_PRERELEASE_IPC_CONTRACT`, `SPA_PRERELEASE_VERSION`) with v2-only signed manifests (`sign-spa-manifest.mjs --channel prerelease`); `app.concordvoice.chat` is reserved for a future cross-browser web client. Client-side Pre-Release SPA channel selection remains held on `stable` until #95 activates channel switching (see *Channel discovery and activation hold* below). A SPA soft reload is a top-frame navigation selected by the Electron main process after `resolveSpaSource()` validates the server-advertised HTTPS URL and IPC contract. Only the hosted service may advertise one: when the persisted API base is not exactly the origin of `PRODUCTION_API_BASE`, every other server, self-hosted included, gets the bundled renderer and is never asked for client config. The config itself is fetched from `PRODUCTION_API_BASE`, and the advertised URL must be on `https://spa.concordvoice.chat`. The renderer can request a check or reload, but it never supplies the target URL.
+The SPA update axis is separate from binary auto-update. Under the **Model A** hosted deployment policy (#94, #95), the **Stable** channel uses the baked-in signed `app://concord` renderer with `SPA_URL=` empty (`SPA_IPC_CONTRACT=0`, `SPA_VERSION=`), while the **Pre-Release** channel serves a nightly remote SPA built from `Concord-Voice/Desktop` `main` HEAD on `https://spa.concordvoice.chat/index.html` (`SPA_PRERELEASE_URL`, `SPA_PRERELEASE_IPC_CONTRACT`, `SPA_PRERELEASE_VERSION`) with v2-only signed manifests (`sign-spa-manifest.mjs --channel prerelease`); `app.concordvoice.chat` is reserved for a future cross-browser web client. Client-side channel selection is controlled via Settings → About & Updates (`update:getChannel` / `update:setChannel`) and latched once at startup (`launchChannel`) for SPA discovery and cache registration. A SPA soft reload is a top-frame navigation selected by the Electron main process after `resolveSpaSource()` validates the server-advertised HTTPS URL and IPC contract. Only the hosted service may advertise one: when the persisted API base is not exactly the origin of `PRODUCTION_API_BASE`, every other server, self-hosted included, gets the bundled renderer and is never asked for client config. The config itself is fetched from `PRODUCTION_API_BASE`, and the advertised URL must be on `https://spa.concordvoice.chat`. The renderer can request a check or reload, but it never supplies the target URL.
 
 Current Phase 1 behavior:
 
@@ -120,8 +120,8 @@ Current Phase 1 behavior:
 
 Main can serve the signed last-known-good SPA cache at `spa-cache://concord`
 when a remote navigation fails or discovery reports a transient fetch failure.
-Before returning a cache URL, `resolveCachedSpa()` re-verifies the manifest
-signature against public keys shipped in the binary, its schema, freshness and
+Before returning a cache URL, `resolveChannelCachedSpa('prerelease')` re-verifies the v2 manifest
+signature against public keys shipped in the binary, its `channel: "prerelease"` binding, schema, freshness, and
 IPC compatibility, and every listed file's size and hash. An absent or invalid
 cache, or a failed cache navigation, falls back to the bundled `app://concord`
 renderer. Expected bundled decisions and IPC mismatches do not consult the cache.
@@ -136,81 +136,19 @@ previous tree before its rollback check. Freshness checks trust the local wall
 clock; a user who turns the clock back can keep an expired cache servable, which
 is outside this threat model.
 
-The legacy cache selection does not bind a cached manifest to an expected
-update channel. The dormant channel cache foundation below adds that binding
-but is not yet wired into production; the channel discovery plumbing below does not change
-cache eligibility or verification.
+### Channel discovery and activation (#95)
 
-### Channel discovery and activation hold
+At startup, `initLaunchUpdateChannel()` reads `<userData>/update-prefs.json` once (migrating missing, corrupt, or legacy `{ allowPrerelease }` files to `stable`) and latches `launchChannel` for the lifetime of the process. The main resolver (`resolveSpaSource`), protocol registration (`serveSpaCache`), and renderer `ClientConfigService` all read that immutable `launchChannel` rather than mutable preferences, so startup, retry, update-check, soft-reload, and self-heal resolution use the same channel throughout a launch.
 
-SPA discovery uses one immutable policy value held on `stable`. The main resolver
-and renderer configuration-service instance capture that value once; they do not
-read the binary updater's `allowPrerelease` preference or accept a renderer-supplied
-channel. Startup, retry, update-check, soft-reload and self-heal resolution therefore
-use the same held policy throughout a launch.
+Under Model A, `stable` and `pilot` short-circuit to the bundled `app://concord` renderer without fetching remote SPA config or consulting `spa-cache://`. Only `prerelease` queries `/api/v1/client/config?channel=prerelease&ipc=<contract>`. Missing SPA fields mean bundled rendering, and an unavailable Pre-Release stream does not trigger a Stable discovery retry. Switching between `prerelease` and `stable`/`pilot` in Settings persists the new preference immediately and prompts for a relaunch so the renderer origin and cache binding switch cleanly on the next launch.
 
-The shared query builder selects `/api/v1/client/config?channel=stable` or
-`?channel=prerelease`; main retains its `ipc` query parameter. Missing SPA fields
-mean bundled rendering. An unavailable Pre-Release stream does not trigger a
-Stable discovery retry. Channel selection is metadata routing, not publisher
-verification or permission to execute remote code.
+The Pilot policy path returns bundled in main before reading the persisted API base or fetching discovery configuration, and `POST /api/v1/updates/pilot/ticket` enforces SaaS Premium eligibility server-side. If a Pilot user loses eligibility (`HTTP 403 PILOT_ACCESS_DENIED`), main reverts the persisted channel to `stable` and resumes `latest` checks with `allowDowngrade = false` (no downgrade).
 
-The Pilot policy path returns bundled in main before reading the persisted API
-base or fetching discovery configuration. That is an expected, non-transient
-result. Renderer polling can still obtain generic configuration such as feature
-flags and minimum version, but ignores returned SPA fields and skips SPA
-update-check and reload IPC for Pilot.
+### Signed channel cache (Model A activation)
 
-This plumbing does not expose a channel picker, migrate saved update preferences,
-or change binary auto-update behavior. Non-Stable activation remains held until
-signed channel metadata and channel-aware cache selection are integrated with
-publication evidence. Changing the discovery query alone is insufficient to
-activate another renderer channel.
+Because Model A serves remote SPAs exclusively on `prerelease`, `spa-cache://concord` is single-channel (`prerelease`-only). `connectionSession.ts` binds the `spa-cache://concord` handler to `launchChannel` at session configuration time: when `launchChannel === 'prerelease'`, requests dispatch to `handleChannelCacheProtocolRequest(request, 'prerelease')` (serving only a v2 manifest whose signed `channel` is `'prerelease'`); when `launchChannel !== 'prerelease'`, `spa-cache://concord` returns `404` unconditionally.
 
-### Signed channel cache foundation (not activated)
-
-The channel cache APIs require the caller to select `stable` or `prerelease`.
-They accept only a schema-v2 manifest whose signed `channel` matches that
-selection. Pilot has no remote cache namespace. The legacy schema-v1 manifest
-has no channel identity and cannot satisfy the v2 verifier.
-
-Publication uses separate `spa-manifest.v2.json` and
-`spa-manifest.v2.json.sig` files. The signer accepts an explicit
-`--channel stable|prerelease`. Stable signs both v1 and v2 envelopes over the
-same asset set, preserving the legacy filenames for existing clients.
-Pre-Release signs the v2 envelope only: v1 has no channel identity, so a v1
-client must never be able to cache Pre-Release bytes. Each mode deletes the
-metadata files it does not write, so re-signing a dist in another mode never
-publishes a stale manifest. Explicit channel signing fails without a signing
-key; legacy CLI signing retains its no-key skip behavior. Generated manifest and
-signature files are excluded from the asset set when signing a dist again. The
-`--dist` root may itself be a symlink; any symlink inside it is rejected.
-
-Each channel has its own `spa-cache/v2/<channel>/staging` and `live` directories
-under the application's userData directory. Population captures that namespace,
-verifies the signed channel before downloading assets, checks every file, and
-re-verifies the manifest before promotion. Resolution verifies the complete
-cache again. The channel protocol handler binds its verification memo to the
-cache root, channel, manifest bytes and signature, checks freshness and IPC
-compatibility on every request, and verifies each file's bytes before serving.
-A missing or rejected channel cache returns no cache decision; it does not
-consult another channel or the legacy cache.
-
-These APIs are dormant. Production startup, fallback, population and protocol
-registration still use the legacy v1 cache. This foundation adds no channel
-picker, preference migration or publication workflow. Activating channel-aware
-execution requires separate integration and publication evidence; adding signed
-metadata alone does not change the renderer users load.
-
-Activation must also bind the served origin to the channel. Today both channels
-and the legacy cache resolve to the same `spa-cache://concord` URL, and the
-channel handler takes its channel from the caller on every request. Before
-activation, the channel must appear in the URL (for example a per-channel host),
-the handler must reject a request whose URL channel differs from the launch
-channel captured at registration, and it must never read the channel from
-mutable settings per request. Otherwise a mid-session channel change could
-assemble one page from two channels, and Stable and Pre-Release renderers would
-share one origin's storage.
+Per-channel hosts (for example `spa-cache://concord-<channel>`) and matching backend `ALLOWED_ORIGINS` / `WEBAUTHN_RP_ORIGINS` updates are required only if a second remote-SPA channel is ever re-enabled.
 
 ## CI integrity gates
 

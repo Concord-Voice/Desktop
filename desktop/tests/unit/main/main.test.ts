@@ -401,6 +401,16 @@ vi.mock('../../../src/main/guardedRequest', () => ({
   resolveForDisplay: mockResolveForDisplay,
 }));
 
+const { mockGetLaunchUpdateChannel, mockInitLaunchUpdateChannel } = vi.hoisted(() => ({
+  mockGetLaunchUpdateChannel: vi.fn<'stable' | 'prerelease' | 'pilot'>(() => 'stable'),
+  mockInitLaunchUpdateChannel: vi.fn<'stable' | 'prerelease' | 'pilot'>(() => 'stable'),
+}));
+
+vi.mock('../../../src/main/updateChannelPrefs', () => ({
+  getLaunchUpdateChannel: mockGetLaunchUpdateChannel,
+  initLaunchUpdateChannel: mockInitLaunchUpdateChannel,
+}));
+
 vi.mock('../../../src/main/updater', () => ({
   initAutoUpdater: vi.fn(),
   stopAutoUpdater: vi.fn(),
@@ -408,8 +418,13 @@ vi.mock('../../../src/main/updater', () => ({
   checkForUpdates: vi.fn(() => Promise.resolve({ updateAvailable: false })),
   downloadUpdate: vi.fn(() => Promise.resolve()),
   safeQuitAndInstall: vi.fn(() => Promise.resolve()),
-  getAllowPrerelease: vi.fn(() => false),
-  setAllowPrerelease: vi.fn(),
+  getUpdateChannelState: vi.fn(() => ({ channel: 'stable', launchChannel: 'stable' })),
+  setUpdateChannel: vi.fn((channel: string) => ({
+    ok: true,
+    channel,
+    launchChannel: 'stable',
+    restartRequired: channel === 'prerelease',
+  })),
   forceCheckForUpdates: vi.fn(() => Promise.resolve()),
   getUpdateLogger: vi.fn(() => null),
   getUpdateLogPath: vi.fn(() => '/tmp/test-logs/update-2026-03-25.log'),
@@ -2932,15 +2947,88 @@ describe('main.ts', () => {
       expect(safeQuitAndInstall).toHaveBeenCalled();
     });
 
-    it('update:getAllowPrerelease returns current setting', async () => {
-      const result = await handlers.get('update:getAllowPrerelease')!(trustedIpcEvent);
-      expect(result).toBe(false);
+    it('update:getChannel returns current channel state and fails closed on untrusted sender', async () => {
+      const { getUpdateChannelState } = await import('../../../src/main/updater');
+      (getUpdateChannelState as Mock).mockReturnValueOnce({
+        channel: 'prerelease',
+        launchChannel: 'stable',
+      });
+      await expect(
+        Promise.resolve(handlers.get('update:getChannel')!(trustedIpcEvent))
+      ).resolves.toEqual({ channel: 'prerelease', launchChannel: 'stable' });
+
+      await expect(
+        Promise.resolve(handlers.get('update:getChannel')!(foreignIpcEvent))
+      ).resolves.toEqual({ channel: 'stable', launchChannel: 'stable' });
     });
 
-    it('update:setAllowPrerelease updates setting', async () => {
-      await handlers.get('update:setAllowPrerelease')!(trustedIpcEvent, true);
-      const { setAllowPrerelease } = await import('../../../src/main/updater');
-      expect(setAllowPrerelease).toHaveBeenCalledWith(true);
+    it('update:setChannel delegates valid channels from foreground SaaS primary', async () => {
+      const { setUpdateChannel } = await import('../../../src/main/updater');
+      (setUpdateChannel as Mock).mockClear();
+
+      const res = await handlers.get('update:setChannel')!(trustedIpcEvent, 'pilot');
+      expect(setUpdateChannel).toHaveBeenCalledExactlyOnceWith('pilot');
+      expect(res).toEqual({
+        ok: true,
+        channel: 'pilot',
+        launchChannel: 'stable',
+        restartRequired: false,
+      });
+    });
+
+    it.each(['beta', '', 123, null, undefined, { channel: 'pilot' }])(
+      'update:setChannel rejects invalid channel %p with reason "invalid-channel"',
+      async (badChannel) => {
+        const { setUpdateChannel } = await import('../../../src/main/updater');
+        (setUpdateChannel as Mock).mockClear();
+
+        const res = await handlers.get('update:setChannel')!(trustedIpcEvent, badChannel);
+        expect(res).toEqual({ ok: false, reason: 'invalid-channel' });
+        expect(setUpdateChannel).not.toHaveBeenCalled();
+      }
+    );
+
+    it('update:setChannel refuses "pilot" from a foreground self-hosted primary with reason "not-saas", while allowing "prerelease"', async () => {
+      const { setUpdateChannel } = await import('../../../src/main/updater');
+      const sh = bindSelfHostedPrimary('https://update-ch-selfhost.lan', { foreground: true });
+      try {
+        (setUpdateChannel as Mock).mockClear();
+        const pilotRes = await handlers.get('update:setChannel')!(sh.event, 'pilot');
+        expect(pilotRes).toEqual({ ok: false, reason: 'not-saas' });
+        expect(setUpdateChannel).not.toHaveBeenCalled();
+
+        const prereleaseRes = await handlers.get('update:setChannel')!(sh.event, 'prerelease');
+        expect(setUpdateChannel).toHaveBeenCalledExactlyOnceWith('prerelease');
+        expect(prereleaseRes).toEqual({
+          ok: true,
+          channel: 'prerelease',
+          launchChannel: 'stable',
+          restartRequired: true,
+        });
+      } finally {
+        sh.dispose();
+      }
+    });
+
+    it('update:setChannel refuses a background primary with reason "not-foreground"', async () => {
+      const { setUpdateChannel } = await import('../../../src/main/updater');
+      const bg = bindSelfHostedPrimary('https://update-ch-bg.lan', { foreground: false });
+      try {
+        (setUpdateChannel as Mock).mockClear();
+        const res = await handlers.get('update:setChannel')!(bg.event, 'prerelease');
+        expect(res).toEqual({ ok: false, reason: 'not-foreground' });
+        expect(setUpdateChannel).not.toHaveBeenCalled();
+      } finally {
+        bg.dispose();
+      }
+    });
+
+    it('update:setChannel refuses an untrusted sender with reason "untrusted-sender"', async () => {
+      const { setUpdateChannel } = await import('../../../src/main/updater');
+      (setUpdateChannel as Mock).mockClear();
+      const res = await handlers.get('update:setChannel')!(foreignIpcEvent, 'prerelease');
+      expect(res).toEqual({ ok: false, reason: 'untrusted-sender' });
+      expect(setUpdateChannel).not.toHaveBeenCalled();
     });
 
     it.each([foreignIpcEvent, { senderFrame: null }])(
@@ -2958,7 +3046,7 @@ describe('main.ts', () => {
           updater.checkForUpdates,
           updater.downloadUpdate,
           updater.safeQuitAndInstall,
-          updater.setAllowPrerelease,
+          updater.setUpdateChannel,
           updater.forceCheckForUpdates,
           mockWebContents.openDevTools,
           mockWebContents.closeDevTools,
@@ -2974,7 +3062,7 @@ describe('main.ts', () => {
         await handlers.get('update:check')!(event);
         await handlers.get('update:download')!(event);
         await handlers.get('update:install')!(event);
-        await handlers.get('update:setAllowPrerelease')!(event, true);
+        await handlers.get('update:setChannel')!(event, 'prerelease');
         await handlers.get('updater:force-check')!(event, 'user_triggered');
         await handlers.get('app:setDeveloperMode')!(event, true);
 
@@ -5970,10 +6058,11 @@ describe('main.ts', () => {
     // it would hit preventDefault() and strand the user in the very degraded state
     // the cache exists for. These mirror the app://concord same-origin allow case
     // and prove the new branch did NOT widen the gate to other origins / hosts.
-    it('packaged mode: ALLOWS same-origin spa-cache://concord navigation (no preventDefault)', async () => {
+    it('packaged mode: ALLOWS same-origin spa-cache://concord navigation when launchChannel === "prerelease"', async () => {
       const electron = await import('electron');
       const { app, shell } = electron;
       (app as unknown as { isPackaged: boolean }).isPackaged = true;
+      mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
       try {
         const webContentsCreated = (app.on as Mock).mock.calls.find(
           (c: unknown[]) => c[0] === 'web-contents-created'
@@ -5992,9 +6081,39 @@ describe('main.ts', () => {
         expect(event.preventDefault).not.toHaveBeenCalled();
         expect(shell.openExternal).not.toHaveBeenCalled();
       } finally {
+        mockGetLaunchUpdateChannel.mockReturnValue('stable');
         (app as unknown as { isPackaged: boolean }).isPackaged = false;
       }
     });
+
+    it.each(['stable', 'pilot'] as const)(
+      'packaged mode: BLOCKS spa-cache://concord navigation when launchChannel === %j (Model A)',
+      async (launchChannel) => {
+        const electron = await import('electron');
+        const { app, shell } = electron;
+        (app as unknown as { isPackaged: boolean }).isPackaged = true;
+        mockGetLaunchUpdateChannel.mockReturnValue(launchChannel);
+        try {
+          const webContentsCreated = (app.on as Mock).mock.calls.find(
+            (c: unknown[]) => c[0] === 'web-contents-created'
+          );
+          const mockContents = createMockContents();
+          webContentsCreated![1]({}, mockContents);
+          const willNavigate = mockContents.on.mock.calls.find(
+            (c: unknown[]) => c[0] === 'will-navigate'
+          )![1] as (event: { preventDefault: () => void }, url: string) => void;
+
+          (shell.openExternal as Mock).mockClear();
+          const event = { preventDefault: vi.fn() };
+          willNavigate(event, 'spa-cache://concord/index.html');
+          expect(event.preventDefault).toHaveBeenCalled();
+          expect(shell.openExternal).not.toHaveBeenCalled();
+        } finally {
+          mockGetLaunchUpdateChannel.mockReturnValue('stable');
+          (app as unknown as { isPackaged: boolean }).isPackaged = false;
+        }
+      }
+    );
 
     it('packaged mode: BLOCKS spa-cache:// with a non-concord host (host-exactness)', async () => {
       const electron = await import('electron');
@@ -6086,8 +6205,8 @@ describe('main.ts', () => {
         'update:check',
         'update:download',
         'update:install',
-        'update:getAllowPrerelease',
-        'update:setAllowPrerelease',
+        'update:getChannel',
+        'update:setChannel',
         'update:getLogPath',
         'pip:setAlwaysOnTop',
         'pip:return',
@@ -6246,31 +6365,97 @@ describe('main.ts', () => {
       expect(mockWebContents.loadURL).not.toHaveBeenCalled();
     });
 
-    it('spa:reloadLatest loads remote SPA with no-cache headers in packaged mode', async () => {
+    it('spa:reloadLatest loads remote SPA with no-cache headers in packaged mode when launchChannel === "prerelease"', async () => {
       const { app } = await import('electron');
       const { BrowserWindow } = await import('electron');
       const { resolveSpaSource } = await import('../../../src/main/spaLoader');
       (app as unknown as { isPackaged: boolean }).isPackaged = true;
-      (
-        (BrowserWindow as unknown as { getAllWindows: Mock }).getAllWindows as Mock
-      ).mockReturnValueOnce([]);
-      appOnCallbacks.get('activate')!();
+      mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
+      try {
+        (
+          (BrowserWindow as unknown as { getAllWindows: Mock }).getAllWindows as Mock
+        ).mockReturnValueOnce([]);
+        appOnCallbacks.get('activate')!();
+        (resolveSpaSource as unknown as Mock).mockResolvedValueOnce({
+          mode: 'remote',
+          url: 'https://spa.concordvoice.chat/index.html',
+          reason: 'remote SPA compatible',
+        });
+        (mockWebContents.loadURL as Mock).mockClear();
+
+        const result = await handlers.get('spa:reloadLatest')!(saasAppFrameEvent);
+
+        expect(resolveSpaSource).toHaveBeenCalledWith('prerelease');
+        expect(mockWebContents.loadURL).toHaveBeenCalledWith(
+          'https://spa.concordvoice.chat/index.html',
+          expect.objectContaining({
+            extraHeaders: expect.stringContaining('Cache-Control: no-cache'),
+          })
+        );
+        expect(result).toEqual({ mode: 'remote', changed: false });
+      } finally {
+        mockGetLaunchUpdateChannel.mockReturnValue('stable');
+        (app as unknown as { isPackaged: boolean }).isPackaged = false;
+      }
+    });
+
+    it.each(['stable', 'pilot'] as const)(
+      'spa:reloadLatest and spa:checkForUpdate short-circuit to bundled in packaged mode when launchChannel === %j (Model A)',
+      async (launchChannel) => {
+        const { app } = await import('electron');
+        const { resolveSpaSource, hashEntryHtml } = await import('../../../src/main/spaLoader');
+        (app as unknown as { isPackaged: boolean }).isPackaged = true;
+        mockGetLaunchUpdateChannel.mockReturnValue(launchChannel);
+        (resolveSpaSource as unknown as Mock).mockClear();
+        (hashEntryHtml as unknown as Mock).mockClear();
+        (mockWebContents.loadURL as Mock).mockClear();
+        try {
+          const reloadResult = await handlers.get('spa:reloadLatest')!(saasAppFrameEvent);
+          expect(reloadResult).toEqual({ mode: 'bundled', changed: false });
+          expect(mockWebContents.loadURL).not.toHaveBeenCalled();
+
+          const checkResult = await handlers.get('spa:checkForUpdate')!(saasAppFrameEvent);
+          expect(checkResult).toEqual({
+            currentMode: 'bundled',
+            remoteAvailable: false,
+            newerBytesAvailable: null,
+            reason: `${launchChannel} channel uses bundled renderer`,
+          });
+
+          expect(resolveSpaSource).not.toHaveBeenCalled();
+          expect(hashEntryHtml).not.toHaveBeenCalled();
+        } finally {
+          mockGetLaunchUpdateChannel.mockReturnValue('stable');
+          (app as unknown as { isPackaged: boolean }).isPackaged = false;
+        }
+      }
+    );
+
+    it('spa:checkForUpdate checks remote SPA and hashes entry HTML in packaged mode when launchChannel === "prerelease"', async () => {
+      const { app } = await import('electron');
+      const { resolveSpaSource, hashEntryHtml } = await import('../../../src/main/spaLoader');
+      (app as unknown as { isPackaged: boolean }).isPackaged = true;
+      mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
       (resolveSpaSource as unknown as Mock).mockResolvedValueOnce({
         mode: 'remote',
         url: 'https://spa.concordvoice.chat/index.html',
         reason: 'remote SPA compatible',
       });
-      (mockWebContents.loadURL as Mock).mockClear();
-
-      const result = await handlers.get('spa:reloadLatest')!(saasAppFrameEvent);
-
-      expect(mockWebContents.loadURL).toHaveBeenCalledWith(
-        'https://spa.concordvoice.chat/index.html',
-        expect.objectContaining({
-          extraHeaders: expect.stringContaining('Cache-Control: no-cache'),
-        })
-      );
-      expect(result).toEqual({ mode: 'remote', changed: false });
+      (hashEntryHtml as unknown as Mock).mockResolvedValueOnce('sha256:remote-newer');
+      try {
+        const checkResult = await handlers.get('spa:checkForUpdate')!(saasAppFrameEvent);
+        expect(resolveSpaSource).toHaveBeenCalledWith('prerelease');
+        expect(hashEntryHtml).toHaveBeenCalledWith('https://spa.concordvoice.chat/index.html');
+        expect(checkResult).toEqual({
+          currentMode: 'remote',
+          remoteAvailable: true,
+          newerBytesAvailable: true,
+          reason: 'remote SPA compatible',
+        });
+      } finally {
+        mockGetLaunchUpdateChannel.mockReturnValue('stable');
+        (app as unknown as { isPackaged: boolean }).isPackaged = false;
+      }
     });
 
     it('spa:checkForUpdate rejects an untrusted sender frame', async () => {
