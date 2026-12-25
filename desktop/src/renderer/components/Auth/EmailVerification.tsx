@@ -71,7 +71,7 @@ interface ConfirmResponse {
   access_token: string;
   refresh_token: string;
   session_id?: string;
-  user?: { id?: unknown; email_verified?: boolean };
+  user?: { id?: unknown; email_verified?: boolean; mfa_setup_required?: boolean };
 }
 
 /**
@@ -146,6 +146,8 @@ async function admitVerifiedSession(params: {
   }
   useAuthStore.getState().beginAuthLifecycle(data.access_token, data.session_id ?? null);
   useAuthStore.getState().setEmailVerified(true);
+  useAuthStore.getState().setMfaSetupRequired?.(data.user?.mfa_setup_required === true);
+  useAuthStore.getState().setSignupMfaPromptPending?.(true);
   clearPending();
   onSuccess();
 }

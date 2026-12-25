@@ -63,6 +63,8 @@ export interface SSOCompleteRegistrationPayload {
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   publicKey: string;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
 }
 
 export interface SSOCompleteLinkPayload {

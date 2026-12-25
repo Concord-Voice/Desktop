@@ -131,6 +131,15 @@ vi.mock('@/renderer/components/Auth/SSOAccountLinkConfirm', () => ({
   default: () => <div data-testid="sso-link-confirm">Link your Google account</div>,
 }));
 
+vi.mock('@/renderer/components/Auth/SignupMFASetup', () => ({
+  default: ({ onComplete, onSkip }: any) => (
+    <div data-testid="signup-mfa-setup">
+      <button onClick={onComplete}>Complete MFA</button>
+      {onSkip && <button onClick={onSkip}>Skip MFA</button>}
+    </div>
+  ),
+}));
+
 import AuthFlow from '@/renderer/components/Auth/AuthFlow';
 
 describe('AuthFlow', () => {
@@ -237,12 +246,16 @@ describe('AuthFlow', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
-  it('navigates to /app/dms after email verification success', () => {
+  it('routes to mfa-setup after email verification success and navigates to /app/dms on complete', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Hosted'));
     fireEvent.click(screen.getByText('Register Success'));
     fireEvent.click(screen.getByText('Verify Success'));
 
+    expect(await screen.findByTestId('signup-mfa-setup')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('Complete MFA'));
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
@@ -392,5 +405,22 @@ describe('AuthFlow', () => {
     render(<AuthFlow />);
     expect(screen.getByText(/sign-in failed/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['oauth_timeout', /sign-in timed out/i],
+    ['redis_unavailable', /service temporarily unavailable/i],
+    ['oauth_cancelled', /sign-in cancelled/i],
+    ['sso_mfa_failed', /verification failed/i],
+  ] as const)('SSO error screen maps %s to expected title', (code, expectedTitle) => {
+    useSSOStore.getState().setState({
+      phase: 'error',
+      message: code,
+    });
+
+    render(<AuthFlow />);
+    expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(useSSOStore.getState().state.phase).toBe('idle');
   });
 });

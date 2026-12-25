@@ -4,6 +4,7 @@ import RememberedDisclosure from './RememberedDisclosure';
 interface CollapsibleSectionProps {
   id: string;
   title: string;
+  badge?: React.ReactNode;
   children: React.ReactNode;
   /** Called after this section closes, by click, Collapse all or a script write (#3635). */
   onCollapse?: () => void;
@@ -30,6 +31,7 @@ interface CollapsibleSectionProps {
 const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   id,
   title,
+  badge,
   children,
   onCollapse,
 }) => {
@@ -42,6 +44,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
       summary={
         <>
           <h2 className="settings-section-title">{title}</h2>
+          {badge}
           <svg
             aria-hidden="true"
             className="settings-collapsible-chevron"

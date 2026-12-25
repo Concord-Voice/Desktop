@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import { ConnectionMode } from '../../types/auth';
 import './ConnectionSelector.css';
 import ConcordWordmark from './ConcordWordmark';
+import optionHostedIcon from '../../assets/auth/option-hosted.svg';
+import optionHostedLoginIcon from '../../assets/auth/option-hosted-login.svg';
+import optionSelfHostedIcon from '../../assets/auth/option-self-hosted.svg';
 
 const SELF_HOSTING_HELP_URL = 'https://concordvoice.com/self-hosting';
 
@@ -32,6 +35,7 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
         {/* Logo and Tagline */}
         <div className="connection-header">
           <ConcordWordmark className="connection-logo" />
+          <h1 className="connection-heading">Choose how you connect</h1>
         </div>
 
         {/* Connection Options */}
@@ -53,12 +57,20 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
                 {selectedMode === 'hosted-login' && <div className="radio-inner" />}
               </div>
             </div>
+            <span
+              className="option-icon"
+              style={{
+                maskImage: `url(${optionHostedLoginIcon})`,
+                WebkitMaskImage: `url(${optionHostedLoginIcon})`,
+              }}
+              aria-hidden="true"
+            />
             <div className="option-content">
               <div className="option-title">Sign In to Existing Account</div>
               <div className="option-description">
-                <div className="option-feature">• Already have a Concord Voice account</div>
-                <div className="option-feature">• Access your servers and communities</div>
-                <div className="option-feature">• Secure E2EE authentication</div>
+                <div className="option-feature">Already have a Concord Voice account</div>
+                <div className="option-feature">Access your servers and communities</div>
+                <div className="option-feature">Secure E2EE authentication</div>
               </div>
             </div>
           </label>
@@ -80,12 +92,20 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
                 {selectedMode === 'hosted' && <div className="radio-inner" />}
               </div>
             </div>
+            <span
+              className="option-icon"
+              style={{
+                maskImage: `url(${optionHostedIcon})`,
+                WebkitMaskImage: `url(${optionHostedIcon})`,
+              }}
+              aria-hidden="true"
+            />
             <div className="option-content">
               <div className="option-title">Create New Account</div>
               <div className="option-description">
-                <div className="option-feature">• New to Concord Voice? Start here</div>
-                <div className="option-feature">• Access public servers and communities</div>
-                <div className="option-feature">• Add self-hosted servers later</div>
+                <div className="option-feature">New to Concord Voice? Start here</div>
+                <div className="option-feature">Access public servers and communities</div>
+                <div className="option-feature">Add self-hosted servers later</div>
               </div>
             </div>
           </label>
@@ -107,12 +127,20 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
                 {selectedMode === 'self-hosted' && <div className="radio-inner" />}
               </div>
             </div>
+            <span
+              className="option-icon"
+              style={{
+                maskImage: `url(${optionSelfHostedIcon})`,
+                WebkitMaskImage: `url(${optionSelfHostedIcon})`,
+              }}
+              aria-hidden="true"
+            />
             <div className="option-content">
               <div className="option-title">Connect to Self-Hosted Server</div>
               <div className="option-description">
-                <div className="option-feature">• Private and independent</div>
-                <div className="option-feature">• No hosted account required</div>
-                <div className="option-feature">• Complete control over your data</div>
+                <div className="option-feature">Private and independent</div>
+                <div className="option-feature">No hosted account required</div>
+                <div className="option-feature">Complete control over your data</div>
               </div>
             </div>
           </label>
