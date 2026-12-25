@@ -52,10 +52,10 @@ function handleReadChannelError(
   err: unknown,
   prefsPath: string,
   logError?: (msg: string) => void
-): 'stable' {
+): void {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') {
-    return 'stable';
+    return;
   }
   if (err instanceof SyntaxError) {
     const corruptPath = `${prefsPath}.corrupt.${Date.now()}`;
@@ -68,10 +68,9 @@ function handleReadChannelError(
     } catch (renameErr) {
       logErrno(logError, 'Corrupt update-prefs.json; rename failed', renameErr);
     }
-    return 'stable';
+    return;
   }
   logErrno(logError, 'Failed to read update-prefs.json', err);
-  return 'stable';
 }
 
 /**
@@ -90,7 +89,8 @@ export function readUpdateChannelPref(logError?: (msg: string) => void): UpdateC
     const raw = fs.readFileSync(prefsPath, 'utf-8');
     return parsePersistedChannel(raw, logError);
   } catch (err) {
-    return handleReadChannelError(err, prefsPath, logError);
+    handleReadChannelError(err, prefsPath, logError);
+    return 'stable';
   }
 }
 
