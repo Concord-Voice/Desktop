@@ -43,6 +43,8 @@ const mockLogger = vi.hoisted(() => ({
 }));
 
 const mockVerifyLinuxArtifact = vi.hoisted(() => vi.fn());
+const mockGetMonotonicVersionFloor = vi.hoisted(() => vi.fn(() => '1.0.0'));
+const mockRecordInstalledVersion = vi.hoisted(() => vi.fn(() => '1.0.0'));
 const mockDiscardPreparedUpdate = vi.hoisted(() => vi.fn());
 const mockPrepareForUpdate = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 const mockIsVersionLocallyBlocked = vi.hoisted(() => vi.fn().mockReturnValue(false));
@@ -129,6 +131,8 @@ vi.mock('../../../src/main/updateSafety', () => ({
   prepareForUpdate: mockPrepareForUpdate,
   discardPreparedUpdate: mockDiscardPreparedUpdate,
   isVersionLocallyBlocked: mockIsVersionLocallyBlocked,
+  getMonotonicVersionFloor: mockGetMonotonicVersionFloor,
+  recordInstalledVersion: mockRecordInstalledVersion,
 }));
 
 vi.mock('../../../src/main/splashWindow', () => ({
@@ -146,6 +150,8 @@ describe('updater', () => {
     vi.clearAllMocks();
     mockAppGetVersion.mockReset().mockReturnValue('1.0.0');
     mockIsVersionLocallyBlocked.mockReset().mockReturnValue(false);
+    mockGetMonotonicVersionFloor.mockReset().mockReturnValue('1.0.0');
+    mockRecordInstalledVersion.mockReset().mockReturnValue('1.0.0');
     mockNetFetch.mockReset();
     mockNetRequest.mockReset();
     mockGetCachedAccessToken.mockReset().mockReturnValue('saas-jwt-token');
@@ -386,10 +392,10 @@ describe('updater', () => {
       if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
     });
 
-    it('returns a non-null rejection string when extractChain throws (fail-closed)', async () => {
+    it('returns a non-null rejection string when extractWindowsSignatureInspection throws (fail-closed)', async () => {
       vi.doMock('../../../src/main/verifyWindowsSignature', () => ({
-        extractChain: vi.fn().mockRejectedValue(new Error('PS failed')),
-        verifyChain: vi.fn(),
+        extractWindowsSignatureInspection: vi.fn().mockRejectedValue(new Error('PS failed')),
+        verifyWindowsSignatureInspection: vi.fn(),
       }));
       const { initAutoUpdater } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
@@ -399,25 +405,24 @@ describe('updater', () => {
         }
       ).verifyUpdateCodeSignature;
       expect(hook).toBeTypeOf('function');
-      const result = await hook(['Concord Voice LLC'], 'C:\\fake\\installer.exe');
+      const result = await hook(
+        ['Concord Voice LLC'],
+        'C:\\fake\\ConcordVoice-2.0.0-windows-x64-Setup.exe'
+      );
       expect(result).toMatch(/signature verification failed/i);
       expect(result).not.toContain('PS failed');
       expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('PS failed');
     });
 
-    it('returns null (pass) when verifyChain returns null', async () => {
+    it('returns null (pass) when verifyWindowsSignatureInspection returns null', async () => {
       vi.doMock('../../../src/main/verifyWindowsSignature', () => ({
-        extractChain: vi.fn().mockResolvedValue([
-          {
-            subjectCN: 'Concord Voice LLC',
-            issuerCN: 'Microsoft ID Verified CS EOC CA 01',
-          },
-          {
-            subjectCN: 'Microsoft ID Verified CS EOC CA 01',
-            issuerCN: 'Microsoft Identity Verification Root CA 2020',
-          },
-        ]),
-        verifyChain: vi.fn().mockReturnValue(null),
+        extractWindowsSignatureInspection: vi.fn().mockResolvedValue({
+          chainBuildOk: true,
+          hasTimestamp: true,
+          chain: [],
+          versionInfo: { productVersion: '2.0.0', fileVersion: '2.0.0.0' },
+        }),
+        verifyWindowsSignatureInspection: vi.fn().mockReturnValue(null),
       }));
       const { initAutoUpdater } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
@@ -426,17 +431,24 @@ describe('updater', () => {
           verifyUpdateCodeSignature: (p: string[], f: string) => Promise<string | null>;
         }
       ).verifyUpdateCodeSignature;
-      const result = await hook(['Concord Voice LLC'], 'C:\\fake\\installer.exe');
+      const result = await hook(
+        ['Concord Voice LLC'],
+        'C:\\fake\\ConcordVoice-2.0.0-windows-x64-Setup.exe'
+      );
       expect(result).toBeNull();
     });
 
-    it('returns a rejection string and logs SECURITY when verifyChain rejects', async () => {
+    it('returns a rejection string and logs SECURITY when verifyWindowsSignatureInspection rejects', async () => {
       vi.doMock('../../../src/main/verifyWindowsSignature', () => ({
-        extractChain: vi.fn().mockResolvedValue([
-          { subjectCN: 'Evil Co', issuerCN: 'Evil CA' },
-          { subjectCN: 'Evil CA', issuerCN: 'Evil Root' },
-        ]),
-        verifyChain: vi.fn().mockReturnValue('unauthorized publisher: Evil Co'),
+        extractWindowsSignatureInspection: vi.fn().mockResolvedValue({
+          chainBuildOk: true,
+          hasTimestamp: true,
+          chain: [],
+          versionInfo: { productVersion: '2.0.0', fileVersion: '2.0.0.0' },
+        }),
+        verifyWindowsSignatureInspection: vi
+          .fn()
+          .mockReturnValue('unauthorized publisher: Evil Co'),
       }));
       const { initAutoUpdater } = await import('../../../src/main/updater');
       initAutoUpdater(() => null);
@@ -445,7 +457,10 @@ describe('updater', () => {
           verifyUpdateCodeSignature: (p: string[], f: string) => Promise<string | null>;
         }
       ).verifyUpdateCodeSignature;
-      const result = await hook(['Concord Voice LLC'], 'C:\\fake\\installer.exe');
+      const result = await hook(
+        ['Concord Voice LLC'],
+        'C:\\fake\\ConcordVoice-2.0.0-windows-x64-Setup.exe'
+      );
       expect(result).toMatch(/signature verification failed/i);
       expect(result).not.toContain('Evil Co');
       expect(mockLogger.error).toHaveBeenCalledWith(expect.stringMatching(/SECURITY/));
@@ -598,7 +613,7 @@ describe('updater', () => {
       }
     });
 
-    it('derives the .sig URL from the downloaded artifact basename (linux)', async () => {
+    it('derives the .sig.json URL from the downloaded artifact basename (linux)', async () => {
       setPlatform('linux');
       mockVerifyLinuxArtifact.mockResolvedValue({ verified: true });
       const updater = await import('../../../src/main/updater');
@@ -609,8 +624,13 @@ describe('updater', () => {
 
       expect(mockVerifyLinuxArtifact).toHaveBeenCalledWith(
         '/tmp/cache/ConcordVoice-2.0.0-linux-x64.AppImage',
-        'https://github.com/Concord-Voice/Desktop/releases/latest/download/ConcordVoice-2.0.0-linux-x64.AppImage.sig',
-        expect.any(Function)
+        'https://github.com/Concord-Voice/Desktop/releases/latest/download/ConcordVoice-2.0.0-linux-x64.AppImage.sig.json',
+        expect.any(Function),
+        expect.objectContaining({
+          expectedName: 'ConcordVoice-2.0.0-linux-x64.AppImage',
+          expectedVersion: '2.0.0',
+          expectedType: 'appimage',
+        })
       );
       expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledOnce();
     });
@@ -665,10 +685,15 @@ describe('updater', () => {
 
     it('does not run the Linux verifier on win32', async () => {
       setPlatform('win32');
-      const extractWindowsChain = vi.fn().mockResolvedValue([]);
+      const extractWindowsInspection = vi.fn().mockResolvedValue({
+        chainBuildOk: true,
+        hasTimestamp: true,
+        chain: [],
+        versionInfo: { productVersion: '2.0.0', fileVersion: '2.0.0.0' },
+      });
       vi.doMock('../../../src/main/verifyWindowsSignature', () => ({
-        extractChain: extractWindowsChain,
-        verifyChain: vi.fn().mockReturnValue(null),
+        extractWindowsSignatureInspection: extractWindowsInspection,
+        verifyWindowsSignatureInspection: vi.fn().mockReturnValue(null),
       }));
       const updater = await import('../../../src/main/updater');
       updater.initAutoUpdater(() => mockWindow);
@@ -677,7 +702,7 @@ describe('updater', () => {
       await updater.safeQuitAndInstall();
 
       expect(mockVerifyLinuxArtifact).not.toHaveBeenCalled();
-      expect(extractWindowsChain).toHaveBeenCalledWith(
+      expect(extractWindowsInspection).toHaveBeenCalledWith(
         'C:/cache/ConcordVoice-2.0.0-windows-x64-Setup.exe'
       );
       expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledOnce();
@@ -687,6 +712,7 @@ describe('updater', () => {
   describe('cached Windows install verification (#2455)', () => {
     let originalPlatform: PropertyDescriptor | undefined;
     const extractChain = vi.fn();
+    const verifyInspection = vi.fn();
     const releaseQuitVeto = vi.fn();
     const send = vi.fn();
     const window = {
@@ -694,18 +720,29 @@ describe('updater', () => {
       webContents: { send },
     } as unknown as import('electron').BrowserWindow;
     const installer = 'C:/owned-cache/ConcordVoice/pending/update.exe';
-    const validChain = [
-      { subjectCN: ALLOWED_WINDOWS_PUBLISHERS[0], issuerCN: 'Microsoft ID Verified CS EOC CA 01' },
-      {
-        subjectCN: 'Microsoft ID Verified CS EOC CA 01',
-        issuerCN: 'Microsoft Identity Verification Root CA 2020',
-      },
-    ];
+    const validChain = {
+      chainBuildOk: true,
+      hasTimestamp: true,
+      chain: [
+        {
+          subjectCN: ALLOWED_WINDOWS_PUBLISHERS[0],
+          issuerCN: 'Microsoft ID Verified CS EOC CA 01',
+          rawDerBase64: '',
+        },
+        {
+          subjectCN: 'Microsoft ID Verified CS EOC CA 01',
+          issuerCN: 'Microsoft Identity Verification Root CA 2020',
+          rawDerBase64: '',
+        },
+      ],
+      versionInfo: { productVersion: '2.0.0', fileVersion: '2.0.0.0' },
+    };
 
     beforeEach(() => {
       originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       extractChain.mockReset().mockResolvedValue(validChain);
+      verifyInspection.mockReset().mockReturnValue(null);
       releaseQuitVeto.mockReset();
       send.mockReset();
       mockDiscardPreparedUpdate.mockReset();
@@ -713,7 +750,11 @@ describe('updater', () => {
       mockAutoUpdater.downloadUpdate.mockReset().mockResolvedValue([]);
       vi.doMock('../../../src/main/verifyWindowsSignature', async (importOriginal) => {
         const actual = await importOriginal<typeof VerifyWindowsSignature>();
-        return { ...actual, extractChain };
+        return {
+          ...actual,
+          extractWindowsSignatureInspection: extractChain,
+          verifyWindowsSignatureInspection: verifyInspection,
+        };
       });
     });
 
@@ -742,6 +783,7 @@ describe('updater', () => {
 
     it('accepts the valid fixture through the real pinned-chain download hook (positive control)', async () => {
       await armCachedUpdate();
+      getEventHandler('update-available')({ version: '2.0.0' });
       const hook = mockAutoUpdater.verifyUpdateCodeSignature as (
         publishers: string[],
         file: string
@@ -749,6 +791,10 @@ describe('updater', () => {
 
       await expect(hook([...ALLOWED_WINDOWS_PUBLISHERS], installer)).resolves.toBeNull();
       expect(extractChain).toHaveBeenCalledWith(installer);
+      expect(verifyInspection).toHaveBeenCalledWith(validChain, {
+        allowedPublishers: [...ALLOWED_WINDOWS_PUBLISHERS],
+        expectedVersion: '2.0.0',
+      });
       expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
     });
 
@@ -786,15 +832,9 @@ describe('updater', () => {
       'refuses a cached artifact when %s and discards the rejected selection',
       async (failure) => {
         if (failure === 'wrong publisher') {
-          extractChain.mockResolvedValue([
-            { ...validChain[0], subjectCN: 'Untrusted Publisher' },
-            validChain[1],
-          ]);
+          verifyInspection.mockReturnValue('unauthorized publisher: Untrusted Publisher');
         } else if (failure === 'wrong intermediate') {
-          extractChain.mockResolvedValue([
-            { ...validChain[0], issuerCN: 'Untrusted CA' },
-            validChain[1],
-          ]);
+          verifyInspection.mockReturnValue('leaf not issued by pinned intermediate');
         } else {
           extractChain.mockRejectedValue(new Error('private PowerShell diagnostic'));
         }
@@ -1455,8 +1495,13 @@ describe('updater', () => {
         await updater.safeQuitAndInstall();
         expect(mockVerifyLinuxArtifact).toHaveBeenCalledWith(
           '/tmp/ConcordVoice-2.0.0-linux-x64.AppImage',
-          `${PUBLIC_RECOVERY_FEED_URL}/ConcordVoice-2.0.0-linux-x64.AppImage.sig`,
-          mockNetFetch
+          `${PUBLIC_RECOVERY_FEED_URL}/ConcordVoice-2.0.0-linux-x64.AppImage.sig.json`,
+          mockNetFetch,
+          expect.objectContaining({
+            expectedName: 'ConcordVoice-2.0.0-linux-x64.AppImage',
+            expectedVersion: '2.0.0',
+            expectedType: 'appimage',
+          })
         );
       } finally {
         Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
@@ -1939,6 +1984,8 @@ describe('updater', () => {
             throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
           });
 
+          mockGetMonotonicVersionFloor.mockReturnValue('0.6.2');
+          mockAppGetVersion.mockReturnValue('0.6.2');
           const { updater } = await loadModule();
           updater.initAutoUpdater(() => mockWindow);
           mockSend.mockClear();
@@ -1972,6 +2019,8 @@ describe('updater', () => {
             throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
           });
 
+          mockGetMonotonicVersionFloor.mockReturnValue('0.6.2');
+          mockAppGetVersion.mockReturnValue('0.6.2');
           const { updater } = await loadModule();
           updater.initAutoUpdater(() => mockWindow);
           getEventHandler('update-downloaded')({
@@ -1986,7 +2035,7 @@ describe('updater', () => {
             async (_file: string, _sigUrl: string, fetchSig: (u: string) => Promise<unknown>) => {
               try {
                 await fetchSig(
-                  `${PILOT_UPDATE_ENDPOINT_URL}/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage.sig`
+                  `${PILOT_UPDATE_ENDPOINT_URL}/ConcordVoice-0.7.0-pilot.2-linux-x64.AppImage.sig.json`
                 );
                 return { verified: true };
               } catch (err) {
@@ -2360,6 +2409,139 @@ describe('updater', () => {
         expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
       } finally {
         mockAutoUpdater.netSession.webRequest.onBeforeRequest = originalOnBeforeRequest;
+      }
+    });
+  });
+
+  describe('monotonic version floor enforcement', () => {
+    it('rejects feed versions at or below the persisted floor across isUpdateSupported, update-available, update-downloaded, and safeQuitAndInstall', async () => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      try {
+        mockGetMonotonicVersionFloor.mockReturnValue('2.0.0');
+        const send = vi.fn();
+        const mockWindow = {
+          isDestroyed: () => false,
+          webContents: { send },
+        } as unknown as import('electron').BrowserWindow;
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => mockWindow, undefined, undefined, {
+          deferScheduledChecks: true,
+        });
+
+        const isSupported = mockAutoUpdater.isUpdateSupported as (
+          info: unknown
+        ) => Promise<boolean>;
+        await expect(
+          isSupported({
+            version: '1.9.9',
+            files: [{ url: 'ConcordVoice-1.9.9-linux-x64.AppImage' }],
+          })
+        ).resolves.toBe(false);
+        await expect(
+          isSupported({
+            version: '2.0.0',
+            files: [{ url: 'ConcordVoice-2.0.0-linux-x64.AppImage' }],
+          })
+        ).resolves.toBe(false);
+        await expect(
+          isSupported({
+            version: '2.0.1',
+            files: [{ url: 'ConcordVoice-2.0.1-linux-x64.AppImage' }],
+          })
+        ).resolves.toBe(true);
+
+        send.mockClear();
+        getEventHandler('update-available')({ version: '1.9.9' });
+        expect(send).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+
+        send.mockClear();
+        mockDiscardPreparedUpdate.mockClear();
+        getEventHandler('update-downloaded')({
+          version: '1.9.9',
+          downloadedFile: '/tmp/ConcordVoice-1.9.9-linux-x64.AppImage',
+        });
+        expect(mockDiscardPreparedUpdate).toHaveBeenCalled();
+        expect(send).toHaveBeenCalledWith('update:not-available', { version: '1.0.0' });
+
+        // Floor advances after download -> safeQuitAndInstall refuses install
+        mockGetMonotonicVersionFloor.mockReturnValue('2.0.0');
+        getEventHandler('update-downloaded')({
+          version: '2.1.0',
+          downloadedFile: '/tmp/ConcordVoice-2.1.0-linux-x64.AppImage',
+        });
+        mockGetMonotonicVersionFloor.mockReturnValue('2.1.0');
+        send.mockClear();
+        await expect(updater.safeQuitAndInstall()).resolves.toBe(false);
+        expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledWith(
+          'update:error',
+          expect.objectContaining({ securityEvent: true })
+        );
+      } finally {
+        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+      }
+    });
+
+    it('derives Linux expectedType from runtime markers rather than the downloaded filename', async () => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      const originalAppImage = process.env.APPIMAGE;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      const fs = await import('node:fs');
+      try {
+        mockGetMonotonicVersionFloor.mockReturnValue('1.0.0');
+        mockVerifyLinuxArtifact.mockResolvedValue({ verified: true });
+
+        // APPIMAGE set -> even a .deb filename must expect 'appimage'
+        process.env.APPIMAGE = '/opt/ConcordVoice.AppImage';
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => null, undefined, undefined, { deferScheduledChecks: true });
+        getEventHandler('update-downloaded')({
+          version: '2.0.0',
+          downloadedFile: '/tmp/concord-voice_2.0.0_linux-x64.deb',
+        });
+        await updater.safeQuitAndInstall();
+        expect(mockVerifyLinuxArtifact).toHaveBeenLastCalledWith(
+          '/tmp/concord-voice_2.0.0_linux-x64.deb',
+          expect.any(String),
+          expect.any(Function),
+          expect.objectContaining({ expectedType: 'appimage' })
+        );
+
+        // APPIMAGE unset + package-type='deb' -> expects 'deb'
+        delete process.env.APPIMAGE;
+        const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+        Object.defineProperty(process, 'resourcesPath', {
+          value: '/fake/resources',
+          configurable: true,
+        });
+        try {
+          vi.mocked(fs.default.readFileSync).mockImplementation((p) => {
+            if (String(p).endsWith('package-type')) return 'deb\n';
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          });
+          getEventHandler('update-downloaded')({
+            version: '2.0.1',
+            downloadedFile: '/tmp/concord-voice_2.0.1_linux-x64.deb',
+          });
+          await updater.safeQuitAndInstall();
+          expect(mockVerifyLinuxArtifact).toHaveBeenLastCalledWith(
+            '/tmp/concord-voice_2.0.1_linux-x64.deb',
+            expect.any(String),
+            expect.any(Function),
+            expect.objectContaining({ expectedType: 'deb' })
+          );
+        } finally {
+          if (originalResourcesPath) {
+            Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
+          } else {
+            delete (process as { resourcesPath?: string }).resourcesPath;
+          }
+        }
+      } finally {
+        if (originalAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = originalAppImage;
+        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
       }
     });
   });

@@ -1388,4 +1388,111 @@ describe('updateSafety', () => {
       }
     });
   });
+
+  describe('monotonic version floor', () => {
+    it('advances highestInstalledVersion monotonically and never lowers it', async () => {
+      const mod = await loadModule();
+      try {
+        expect(mod.recordInstalledVersion('0.6.2')).toBe('0.6.2');
+        expect(mod.recordInstalledVersion('0.7.0-pilot.1')).toBe('0.7.0-pilot.1');
+        expect(mod.recordInstalledVersion('0.6.1')).toBe('0.7.0-pilot.1');
+        expect(mod.getHighestInstalledVersion()).toBe('0.7.0-pilot.1');
+        expect(mod.getMonotonicVersionFloor('0.6.2')).toBe('0.7.0-pilot.1');
+        expect(mod.getMonotonicVersionFloor('0.7.0')).toBe('0.7.0');
+      } finally {
+        mod._resetStabilityStateForTesting();
+      }
+    });
+  });
+
+  describe('sentinel serialization and handoff grace window', () => {
+    it('records pid atomically in prepareForUpdate', async () => {
+      const { prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(true);
+      const sentinel = JSON.parse(
+        fs.readFileSync(path.join(userDataDir, 'update-sentinel.json'), 'utf-8')
+      );
+      expect(sentinel.pid).toBe(process.pid);
+    });
+
+    it('returns in-progress and refuses concurrent prepare while lock is held by a live pid', async () => {
+      const lockFile = path.join(userDataDir, 'update-sentinel.lock');
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, timestamp: Date.now() }));
+      const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now(),
+          platform: 'darwin',
+          pid: process.pid,
+        })
+      );
+      mockGetVersion.mockReturnValue('1.0.0');
+
+      const { checkUpdateSentinel, prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+      expect(fs.existsSync(sentinelFile)).toBe(true);
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(false);
+    });
+
+    it('returns in-progress when sentinel owner is alive or within the 20s handoff grace window', async () => {
+      mockGetVersion.mockReturnValue('1.0.0');
+      const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
+      const { checkUpdateSentinel, INSTALL_HANDOFF_GRACE_MS } = await loadModule();
+      const logger = createMockLogger();
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - INSTALL_HANDOFF_GRACE_MS - 5_000,
+          platform: 'darwin',
+          pid: process.pid,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - 1_000,
+          platform: 'darwin',
+          pid: 999_999,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - INSTALL_HANDOFF_GRACE_MS - 5_000,
+          platform: 'darwin',
+          pid: 999_999,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('rollback');
+    });
+
+    it('reclaims a stale lock owned by a dead process', async () => {
+      const lockFile = path.join(userDataDir, 'update-sentinel.lock');
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 999_999, timestamp: Date.now() - 60_000 }));
+      const { prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(true);
+      expect(fs.existsSync(lockFile)).toBe(false);
+    });
+  });
 });

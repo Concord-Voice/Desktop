@@ -142,6 +142,7 @@ import {
   beginUpdateStabilityWindow,
   scheduleUpdateStabilityConfirmation,
   recordEarlyCrash,
+  recordInstalledVersion,
   markStabilityGracefulQuit,
   type SentinelResult,
 } from './updateSafety';
@@ -2082,13 +2083,29 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
   monitoringUpdateStability: boolean;
   startupRollback: SentinelResult | null;
   startupCrashLoop: boolean;
+  updateInProgress: boolean;
 } {
   if (!updateLogger) {
-    return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: false,
+    };
   }
+  recordInstalledVersion(app.getVersion(), updateLogger);
   runDeferredCleanup(updateLogger).catch(() => {});
 
   const sentinelResult = checkUpdateSentinel(updateLogger);
+  if (sentinelResult.type === 'in-progress') {
+    updateLogger.info('Update install is still in progress; skipping rollback cleanup');
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: true,
+    };
+  }
   if (sentinelResult.type === 'rollback') {
     updateLogger.warn(
       `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
@@ -2100,6 +2117,7 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
       monitoringUpdateStability: false,
       startupRollback: sentinelResult,
       startupCrashLoop: false,
+      updateInProgress: false,
     };
   }
 
@@ -2108,7 +2126,12 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
     updateLogger.info(
       `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
     );
-    return { monitoringUpdateStability: true, startupRollback: null, startupCrashLoop: false };
+    return {
+      monitoringUpdateStability: true,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: false,
+    };
   }
   if (stability.status === 'crash-loop') {
     finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
@@ -2118,13 +2141,40 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
       monitoringUpdateStability: false,
       startupRollback: stability.crashLoopResult,
       startupCrashLoop: true,
+      updateInProgress: false,
     };
   }
-  return { monitoringUpdateStability: false, startupRollback: null, startupCrashLoop: false };
+  return {
+    monitoringUpdateStability: false,
+    startupRollback: null,
+    startupCrashLoop: false,
+    updateInProgress: false,
+  };
+}
+
+function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
+  if (!app.isPackaged) return;
+  const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
+  const icon = nativeImage.createFromPath(iconPath);
+  showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
+  if (!rollback) return;
+  updateSplashError(
+    isCrashLoop
+      ? `v${rollback.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+      : `Update to v${rollback.toVersion} failed — rolled back to v${rollback.fromVersion}`
+  );
+}
+
+// Acquire single-instance lock before app.whenReady() so a losing process
+// never runs startup update safety or rollback cleanup.
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
 }
 
 // App lifecycle handlers
 app.whenReady().then(async () => {
+  if (!gotTheLock) return;
   if (maybePromptMove()) return;
 
   configurePackagedTouchIdAuthenticator({
@@ -2313,7 +2363,7 @@ app.whenReady().then(async () => {
   );
 
   const updateLogger = getUpdateLogger();
-  const { monitoringUpdateStability, startupRollback, startupCrashLoop } =
+  const { monitoringUpdateStability, startupRollback, startupCrashLoop, updateInProgress } =
     initStartupUpdateSafety(updateLogger);
   if (startupRollback) {
     rollbackResult = startupRollback;
@@ -2321,23 +2371,10 @@ app.whenReady().then(async () => {
   }
 
   // Show branded splash while checking for startup updates and loading the window (#387)
-  if (app.isPackaged) {
-    const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
-    const icon = nativeImage.createFromPath(iconPath);
-    showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
-
-    // If a rollback or crash-loop was detected, show error state on the splash while main window loads
-    if (rollbackResult) {
-      updateSplashError(
-        rollbackIsCrashLoop
-          ? `v${rollbackResult.toVersion} crashed repeatedly on startup — blocked from reinstalling`
-          : `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
-      );
-    }
-  }
+  showPackagedStartupSplash(rollbackResult, rollbackIsCrashLoop);
 
   const startupUpdateOutcome = await runStartupSplashAutoUpdate({
-    skipDueToRollbackOrCrashLoop: rollbackResult !== null,
+    skipDueToRollbackOrCrashLoop: rollbackResult !== null || updateInProgress,
   });
   if (startupUpdateOutcome === 'installing') {
     return;
@@ -4130,9 +4167,7 @@ registerIpc(
   { method: 'on' }
 );
 
-// Prevent multiple instances
-const gotTheLock = app.requestSingleInstanceLock();
-
+// Wire deep-link and second-instance handlers only in the primary instance.
 if (gotTheLock) {
   handleProtocolDeepLinksFromArgv(process.argv, 'argv');
 
@@ -4157,8 +4192,6 @@ if (gotTheLock) {
     // Someone tried to run a second instance, focus our window
     focusShellWindow();
   });
-} else {
-  app.quit();
 }
 
 /**

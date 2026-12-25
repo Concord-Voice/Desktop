@@ -458,6 +458,7 @@ vi.mock('../../../src/main/updateSafety', () => ({
   beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
   scheduleUpdateStabilityConfirmation: vi.fn(),
   recordEarlyCrash: vi.fn(),
+  recordInstalledVersion: vi.fn(),
   markStabilityGracefulQuit: vi.fn(),
   isVersionLocallyBlocked: vi.fn(() => false),
 }));
