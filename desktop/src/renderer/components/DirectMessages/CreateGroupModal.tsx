@@ -144,14 +144,14 @@ const CreateGroupModal: React.FC<CreateGroupModalProps> = ({ isOpen, onClose }) 
         </div>
 
         {/* Always mounted, so a screen reader announces the text when it appears. */}
-        <div role="status" className="create-group-status">
+        <output className="create-group-status">
           {isFull && (
-            <div className="create-group-limit">
+            <span className="create-group-limit">
               Maximum {maxMembers} members reached
               {excess > 0 && `. Remove ${excess} to continue.`}
-            </div>
+            </span>
           )}
-        </div>
+        </output>
 
         <div className="create-group-results">
           {filteredFriends.length === 0 ? (
