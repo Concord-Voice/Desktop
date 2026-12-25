@@ -86,6 +86,7 @@ import {
 } from '../e2ee/mediaEncryption';
 import { e2eeService } from '../e2ee/e2eeService';
 import { FrameKeyProvisionGate } from '../e2ee/frameKeyProvisionGate';
+import { DecryptRecoveryBackoff } from '../e2ee/decryptRecoveryBackoff';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../e2ee/e2eeErrors';
 import {
   useOsPermissionStore,
@@ -1079,6 +1080,7 @@ class VoiceService {
   // E2EE
   private mediaEncryption: MediaEncryption | null = null;
   private readonly frameKeyProvisionGate = new FrameKeyProvisionGate();
+  private readonly recoveryBackoff = new DecryptRecoveryBackoff();
   // RTCRtpScriptTransform Worker (Chromium 129+) — owns frame crypto in a dedicated thread
   private e2eeWorker: Worker | null = null;
   // #1878: unsubscribe handle for the e2eeService key-rotation subscription
@@ -5554,6 +5556,7 @@ class VoiceService {
     this.mediaEncryption?.destroy();
     this.mediaEncryption = null;
     this.frameKeyProvisionGate.clear();
+    this.recoveryBackoff.clear();
     this.latestRequestedEncryptKeyVersion = 0;
   }
 
@@ -10000,6 +10003,16 @@ class VoiceService {
     });
   }
 
+  private resolveValidatedConsumerUserId(
+    result: ConsumeResponse,
+    senderUserId?: string
+  ): string | null {
+    const producerUserId = typeof result.producerUserId === 'string' ? result.producerUserId : '';
+    if (!producerUserId) return null;
+    if (senderUserId && senderUserId !== producerUserId) return null;
+    return producerUserId;
+  }
+
   private async consumeProducerImpl(
     producerId: string,
     senderUserId: string | undefined,
@@ -10025,6 +10038,15 @@ class VoiceService {
       // closing it for a cancelled repeat would end the first request's media.
       if (this.consumers.has(result.id)) return;
       if (this.isConsumeCancelled(sessionGeneration, token)) {
+        socket?.emit('close-consumer', { consumerId: result.id });
+        return;
+      }
+      const validatedUserId = this.resolveValidatedConsumerUserId(result, senderUserId);
+      if (!validatedUserId) {
+        console.warn('[consume] rejecting consumer with missing or mismatched producer identity', {
+          consumerId: result.id,
+          producerId,
+        });
         socket?.emit('close-consumer', { consumerId: result.id });
         return;
       }
@@ -10162,9 +10184,19 @@ class VoiceService {
     socket: Socket | null,
     token: { cancelled: boolean }
   ): Promise<void> {
-    const producerUserId = senderUserId || result.producerUserId;
+    const validatedUserId = this.resolveValidatedConsumerUserId(result, senderUserId);
+    if (!validatedUserId) {
+      console.warn('[consume] closing consumer with missing or mismatched producer identity', {
+        consumerId: consumer.id,
+        producerId: result.producerId,
+      });
+      if (!consumer.closed) consumer.close();
+      this.removeConsumerState(consumer.id);
+      socket?.emit('close-consumer', { consumerId: consumer.id });
+      return;
+    }
     try {
-      await this.ensureE2EEForConsumer(consumer, producerUserId);
+      await this.ensureE2EEForConsumer(consumer, validatedUserId);
     } catch (err) {
       if (consumer.closed || this.consumers.get(consumer.id) !== consumer) return;
       if (this.isConsumeCancelled(sessionGeneration, token)) {
@@ -11781,6 +11813,7 @@ class VoiceService {
       this.mediaEncryption?.destroy();
       this.mediaEncryption = null;
       this.frameKeyProvisionGate.clear();
+      this.recoveryBackoff.clear();
     }
     if (this.e2eeWorker === context.expectedWorker) {
       this.terminateE2EEWorker();
@@ -11927,10 +11960,17 @@ class VoiceService {
 
       case 'requestRecovery': {
         const channelId = useVoiceStore.getState().activeChannelId;
-        if (channelId && this.isActiveConnectedPeer(msg.senderUserId)) {
+        if (
+          channelId &&
+          this.isActiveConnectedPeer(msg.senderUserId) &&
+          this.recoveryBackoff.admit(msg.senderUserId)
+        ) {
           console.debug(`E2EE: Worker requested recovery for ${msg.senderUserId}`);
-          e2eeService.invalidateChannelKey(channelId);
-          this.addDecryptKeyForUser(channelId, msg.senderUserId).catch(() => {});
+          this.addDecryptKeyForUser(channelId, msg.senderUserId)
+            .catch(() => {})
+            .finally(() => {
+              this.recoveryBackoff.finish(msg.senderUserId);
+            });
         }
         break;
       }
@@ -12067,6 +12107,7 @@ class VoiceService {
     // to the next epoch, so rotateKeysOnce()/deriveRatchetedKey() cannot carry
     // forward a departed peer's decrypt chain into the new epoch.
     this.mediaEncryption?.removeDecryptKeysForUser(userId);
+    this.recoveryBackoff.clearSender(userId);
     if (this.e2eeWorker) {
       const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
       this.e2eeWorker.postMessage(workerMessage);
@@ -12612,7 +12653,6 @@ class VoiceService {
         if (!this.isActiveConnectedPeer(userId)) return Promise.resolve(false);
         return this.addDecryptKeyForUser(channelId, userId);
       },
-      invalidateChannelKey: (channelId) => e2eeService.invalidateChannelKey(channelId),
       requestKeyframe: (senderUserId) => {
         if (useVoiceStore.getState().activeChannelId) {
           this.socket?.emit('request-keyframe', { senderUserId });
@@ -12720,6 +12760,10 @@ class VoiceService {
     senderUserId?: string
   ): { onRtpReceiver?: (receiver: RTCRtpReceiver) => void } {
     if (currentTransformPath() !== 'script-transform') return {};
+    const validatedUserId = this.resolveValidatedConsumerUserId(result, senderUserId);
+    if (!validatedUserId) {
+      return {};
+    }
     const worker = this.e2eeWorker;
     if (!worker) {
       // Lazy-init race: E2EE finishes initializing AFTER this consume (the
@@ -12736,7 +12780,7 @@ class VoiceService {
     return {
       onRtpReceiver: buildDecryptCreationAttach(
         worker,
-        senderUserId || result.producerUserId,
+        validatedUserId,
         codecFamilyFromRtpParameters(result.rtpParameters),
         result.id
       ),

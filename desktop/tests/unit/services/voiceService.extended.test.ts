@@ -3773,11 +3773,12 @@ describe('VoiceService Extended', () => {
       expect(mockSetCurrentKeyId).toHaveBeenCalledWith(5);
     });
 
-    it('handles requestRecovery message', async () => {
+    it('handles requestRecovery message without invalidating channel key', async () => {
       await joinVoiceChannel();
       const svc = voiceService as any;
       const { MediaEncryption } = await import('@/renderer/services/e2ee/mediaEncryption');
       svc.mediaEncryption = new MediaEncryption();
+      const addKeySpy = vi.spyOn(svc, 'addDecryptKeyForUser').mockResolvedValue(true);
       useVoiceStore.getState().setActiveChannel('ch1', 'General', 'srv1');
       useVoiceStore.getState().addParticipant({
         userId: 'user-2',
@@ -3793,7 +3794,9 @@ describe('VoiceService Extended', () => {
       });
 
       svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'user-2' });
-      expect(mockInvalidateChannelKey).toHaveBeenCalledWith('ch1');
+      expect(mockInvalidateChannelKey).not.toHaveBeenCalled();
+      expect(addKeySpy).toHaveBeenCalledWith('ch1', 'user-2');
+      addKeySpy.mockRestore();
     });
 
     it('forwards requestKeyframe messages to the media-plane socket', async () => {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectCryptoScheme } from '@/renderer/workers/e2eeProtocol';
+import type { DecryptRecoveryBackoff } from '@/renderer/services/e2ee/decryptRecoveryBackoff';
 
 const {
   mockDecryptFrame,
@@ -471,5 +472,75 @@ describe('e2eeWorker requestFrameKey retry policy (#1885)', () => {
     expect(frameKeyRequests.has(keepAlive)).toBe(true);
     expect(frameKeyRequests.has('stale:0:0')).toBe(false);
     expect(frameKeyRequests.size).toBe(512);
+  });
+});
+
+describe('e2eeWorker — exponential recovery backoff', () => {
+  const postMessage = vi.fn();
+  let rtcListener: ((ev: unknown) => void) | undefined;
+  let recoveryBackoff: DecryptRecoveryBackoff;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    postMessage.mockReset();
+    mockDecryptFrame.mockReset();
+    rtcListener = undefined;
+    vi.resetModules();
+    vi.stubGlobal('self', {
+      postMessage,
+      onmessage: null,
+      addEventListener: (ev: string, fn: (e: unknown) => void) => {
+        if (ev === 'rtctransform') rtcListener = fn;
+      },
+    });
+    const mod = await import('@/renderer/workers/e2eeWorker');
+    recoveryBackoff = mod.recoveryBackoff;
+    recoveryBackoff.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('throttles alternating 1 good + 50 bad frames via exponential backoff', async () => {
+    let call = 0;
+    mockDecryptFrame.mockImplementation(async () => {
+      call++;
+      if (call % 51 === 1) return;
+      throw new Error('bad tag');
+    });
+
+    const frames: Array<{ data: ArrayBuffer }> = [];
+    for (let cycle = 0; cycle < 6; cycle++) {
+      for (let i = 0; i < 51; i++) frames.push({ data: new ArrayBuffer(32) });
+    }
+    let controllerRef: ReadableStreamDefaultController<{ data: ArrayBuffer }> | undefined;
+    const readable = new ReadableStream<{ data: ArrayBuffer }>({
+      start(controller) {
+        controllerRef = controller;
+      },
+    });
+    const writable = new WritableStream<{ data: ArrayBuffer }>();
+
+    rtcListener?.({
+      transformer: {
+        readable,
+        writable,
+        options: { role: 'decrypt', senderUserId: 'peer-1', codecFamily: 'opus' },
+      },
+    });
+
+    for (let cycle = 0; cycle < 6; cycle++) {
+      for (let i = 0; i < 51; i++) {
+        controllerRef?.enqueue(frames[cycle * 51 + i]);
+      }
+      await vi.advanceTimersByTimeAsync(5_001);
+    }
+
+    const recoveries = postMessage.mock.calls.filter(
+      (c) => (c[0] as { type?: string }).type === 'requestRecovery'
+    ).length;
+    expect(recoveries).toBeLessThanOrEqual(3);
   });
 });

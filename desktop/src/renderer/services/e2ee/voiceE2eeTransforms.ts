@@ -7,6 +7,7 @@
  */
 
 import type { MediaEncryption, FrameKeyMissError } from './mediaEncryption';
+import { DecryptRecoveryBackoff } from './decryptRecoveryBackoff';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { CodecFamily } from '../../workers/e2eeProtocol';
 
@@ -28,31 +29,86 @@ const FRAME_KEY_BURST_CAP = 8;
 const FRAME_KEY_RETRY_RESET_MS = 15_000;
 /** Global size cap per pipeline (DoS bound — mirrors e2eeWorker.ts). */
 const FRAME_KEY_MAX_TRACKED = 512;
+/** Session-global burst cap across all senders (mirrors e2eeWorker.ts). */
+const FRAME_KEY_GLOBAL_BURST_CAP = 64;
+/** Max tracked sender budget entries (mirrors e2eeWorker.ts). */
+const FRAME_KEY_SENDER_BUDGET_MAX_TRACKED = 2048;
+
+export interface FrameKeyBudgetState {
+  windowStart: number;
+  attempts: number;
+}
+
+const legacyFrameKeyBudgets = new WeakMap<MediaEncryption, Map<string, FrameKeyBudgetState>>();
+const legacyRecoveryBackoffs = new WeakMap<MediaEncryption, DecryptRecoveryBackoff>();
+
+function getLegacyFrameKeyBudgets(encryption: MediaEncryption): Map<string, FrameKeyBudgetState> {
+  let budgets = legacyFrameKeyBudgets.get(encryption);
+  if (!budgets) {
+    budgets = new Map();
+    legacyFrameKeyBudgets.set(encryption, budgets);
+  }
+  return budgets;
+}
+
+function getLegacyRecoveryBackoff(encryption: MediaEncryption): DecryptRecoveryBackoff {
+  let backoff = legacyRecoveryBackoffs.get(encryption);
+  if (!backoff) {
+    backoff = new DecryptRecoveryBackoff();
+    legacyRecoveryBackoffs.set(encryption, backoff);
+  }
+  return backoff;
+}
+
+function checkAndRecordSenderBudget(
+  budgets: Map<string, FrameKeyBudgetState>,
+  senderUserId: string,
+  now: number
+): boolean {
+  const senderBudget = budgets.get(senderUserId);
+  const globalBudget = budgets.get('*');
+  const senderAttempts =
+    senderBudget && now - senderBudget.windowStart < FRAME_KEY_RETRY_RESET_MS
+      ? senderBudget.attempts
+      : 0;
+  const globalAttempts =
+    globalBudget && now - globalBudget.windowStart < FRAME_KEY_RETRY_RESET_MS
+      ? globalBudget.attempts
+      : 0;
+  if (senderAttempts >= FRAME_KEY_BURST_CAP || globalAttempts >= FRAME_KEY_GLOBAL_BURST_CAP) {
+    return false;
+  }
+
+  budgets.delete(senderUserId);
+  budgets.set(senderUserId, {
+    windowStart: senderAttempts ? (senderBudget?.windowStart ?? now) : now,
+    attempts: senderAttempts + 1,
+  });
+  budgets.delete('*');
+  budgets.set('*', {
+    windowStart: globalAttempts ? (globalBudget?.windowStart ?? now) : now,
+    attempts: globalAttempts + 1,
+  });
+  while (budgets.size > FRAME_KEY_SENDER_BUDGET_MAX_TRACKED + 1) {
+    const oldest = budgets.keys().next().value;
+    if (oldest !== undefined) budgets.delete(oldest);
+  }
+  return true;
+}
 
 /**
  * Decide whether to issue an on-demand key request for a typed miss, bounding
  * a persistent miss to bursts instead of one fetch per frame. Same policy as
- * the Worker's requestFrameKeyOnce: burst, pause, reset after an idle gap — so
- * a legitimately slow-published key (pending-404) still recovers, while a
- * permanent 403 settles to roughly one request per reset window.
- *
- * Two properties this shape must hold, both mirroring the Worker:
- *   (1) An idle-reset DELETES the stale entry rather than overwriting it on the
- *       next recurrence. Overwrite-only leaves an entry per distinct
- *       (sender, keyVersion, keyId) alive for the whole session.
- *   (2) The map is size-capped with least-recently-TOUCHED eviction, so a
- *       sender stamping a unique (keyVersion, keyId) per frame cannot grow it
- *       unboundedly. The LRU touch requires delete-then-set: a plain `set` on
- *       an existing key does NOT move it in Map insertion order, which would
- *       silently make eviction FIFO-oldest-inserted and evict the key being
- *       actively requested.
+ * the Worker's requestFrameKeyOnce: burst, pause, reset after an idle gap, plus
+ * per-sender and session-global caps across distinct (keyVersion, keyId) tuples.
  *
  * Exported for unit testing of the retry policy; the pipeline uses it via the
- * closure-local map.
+ * closure-local map paired with a per-MediaEncryption budget map.
  */
 export function shouldRequestFrameKey(
   requests: Map<string, { lastAttempt: number; attempts: number }>,
-  miss: Pick<FrameKeyMissError, 'senderUserId' | 'keyVersion' | 'keyId'>
+  miss: Pick<FrameKeyMissError, 'senderUserId' | 'keyVersion' | 'keyId'>,
+  budgets: Map<string, FrameKeyBudgetState>
 ): boolean {
   const key = `${miss.senderUserId}:${miss.keyVersion}:${miss.keyId}`;
   const now = Date.now();
@@ -66,6 +122,13 @@ export function shouldRequestFrameKey(
   if (state) {
     if (state.attempts >= FRAME_KEY_BURST_CAP) return false;
     if (now - state.lastAttempt < FRAME_KEY_BACKOFF_MS) return false;
+  }
+
+  if (!checkAndRecordSenderBudget(budgets, miss.senderUserId, now)) {
+    return false;
+  }
+
+  if (state) {
     requests.delete(key);
   } else if (requests.size >= FRAME_KEY_MAX_TRACKED) {
     const oldest = requests.keys().next().value;
@@ -87,7 +150,6 @@ export interface InsertableStreamsReceiver {
 export interface DecryptRecoveryCallbacks {
   getActiveChannelId: () => string | null;
   addDecryptKeyForUser: (channelId: string, userId: string) => Promise<boolean>;
-  invalidateChannelKey: (channelId: string) => void;
   requestKeyframe: (senderUserId: string) => void;
   /**
    * #1895: provision the exact key for a typed FrameKeyMiss on demand (mirrors
@@ -100,7 +162,6 @@ export interface DecryptRecoveryCallbacks {
 
 // ─── Constants ───────────────────────────────────────────────────────
 
-const RECOVERY_COOLDOWN_MS = 5000;
 const RECOVERY_THRESHOLD = 50;
 const PERSISTENT_FAILURE_THRESHOLD = 500;
 
@@ -144,26 +205,21 @@ function logDecryptFailure(
 
 // ─── Self-Healing Recovery ───────────────────────────────────────────
 
-/** Attempt key re-derivation when decryption fails persistently. */
+/** Attempt sender-only key re-derivation when decryption fails persistently. */
 function attemptSelfHealingRecovery(
   senderUserId: string,
   callbacks: DecryptRecoveryCallbacks,
-  state: { recoveryInProgress: boolean; lastRecoveryAttempt: number }
+  recoveryBackoff: DecryptRecoveryBackoff
 ): void {
-  if (state.recoveryInProgress) return;
-  if (Date.now() - state.lastRecoveryAttempt <= RECOVERY_COOLDOWN_MS) return;
-
-  state.recoveryInProgress = true;
-  state.lastRecoveryAttempt = Date.now();
+  if (!recoveryBackoff.admit(senderUserId)) return;
 
   const channelId = callbacks.getActiveChannelId();
   if (!channelId) {
-    state.recoveryInProgress = false;
+    recoveryBackoff.finish(senderUserId);
     return;
   }
 
   console.debug(`E2EE: attempting self-healing key recovery for ${senderUserId}`);
-  callbacks.invalidateChannelKey(channelId);
   callbacks
     .addDecryptKeyForUser(channelId, senderUserId)
     .then((ok) => {
@@ -173,7 +229,7 @@ function attemptSelfHealingRecovery(
     })
     .catch(() => {})
     .finally(() => {
-      state.recoveryInProgress = false;
+      recoveryBackoff.finish(senderUserId);
     });
 }
 
@@ -202,6 +258,7 @@ function handleTypedKeyMiss(
   miss: FrameKeyMissError,
   missCount: number,
   missRequests: Map<string, { lastAttempt: number; attempts: number }>,
+  budgets: Map<string, FrameKeyBudgetState>,
   callbacks: DecryptRecoveryCallbacks
 ): number {
   const next = missCount + 1;
@@ -211,7 +268,7 @@ function handleTypedKeyMiss(
       wantKeyId: miss.keyId,
     });
   }
-  if (shouldRequestFrameKey(missRequests, miss)) {
+  if (shouldRequestFrameKey(missRequests, miss, budgets)) {
     callbacks.requestFrameKey?.(miss.senderUserId, miss.keyVersion, miss.keyId);
   }
   return next;
@@ -244,12 +301,10 @@ export function applyLegacyDecryptPipeline(
     let dropCount = 0;
     let missCount = 0;
     let firstDecryptLogged = false;
-    const recoveryState = { recoveryInProgress: false, lastRecoveryAttempt: 0 };
-    // Per-pipeline request budget for typed key misses, mirroring the Worker's
-    // frameKeyRequests policy (e2eeWorker.ts). Kept local rather than shared:
-    // one pipeline is already scoped to one sender, so the closure IS the right
-    // scope and no module-global cap is needed. Without it a persistent miss
-    // calls getChannelKeyByVersion once per frame (~50/s for audio).
+    const recoveryBackoff = getLegacyRecoveryBackoff(encryption);
+    const budgets = getLegacyFrameKeyBudgets(encryption);
+    // Per-pipeline request tracking for typed key misses, paired with a
+    // session-shared per-sender and global budget map (mirrors e2eeWorker.ts).
     const missRequests = new Map<string, { lastAttempt: number; attempts: number }>();
 
     const transform = new TransformStream({
@@ -257,6 +312,7 @@ export function applyLegacyDecryptPipeline(
         try {
           await encryption.decryptFrame(frame, senderUserId, codecFamily);
           controller.enqueue(frame);
+          recoveryBackoff.recordSuccess(senderUserId);
 
           if (!firstDecryptLogged) {
             firstDecryptLogged = true;
@@ -287,15 +343,17 @@ export function applyLegacyDecryptPipeline(
               decryptErr,
               missCount,
               missRequests,
+              budgets,
               callbacks
             );
             return;
           }
+          recoveryBackoff.recordFailure(senderUserId);
           dropCount++;
           logDecryptFailure(senderUserId, dropCount, frame, decryptErr, encryption, verbose);
 
           if (dropCount === RECOVERY_THRESHOLD) {
-            attemptSelfHealingRecovery(senderUserId, callbacks, recoveryState);
+            attemptSelfHealingRecovery(senderUserId, callbacks, recoveryBackoff);
           }
 
           if (dropCount === PERSISTENT_FAILURE_THRESHOLD) {

@@ -45,6 +45,7 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 
 ### Security
 
+- **Voice E2EE:** Bound voice consumer decrypt transforms and participant stream routing to one validated producer identity (closing mismatched consumers fail-closed), aligned legacy decrypt frame-key request budgets with the Worker's per-sender and global caps, and replaced channel-wide key invalidation in peer-triggered decrypt recovery with sender-only re-derivation under exponential backoff.
 - **Messaging:** Ignore duplicate `message` and `dm_message` WebSocket events for already-stored message IDs, and reject `message_update` / `dm_message_update` mutations targeting missing or system rows.
 - **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
 - **Updater:** Authenticated Linux updates with signed manifest envelopes binding filename, version, package type, architecture, and digest; pinned Windows Authenticode verification to the Microsoft Identity Verification Root 2020 SPKI, full leaf Subject DN, Code Signing EKU, and PE version metadata; enforced a persisted monotonic version floor; and serialized update sentinel checks with early single-instance locking.

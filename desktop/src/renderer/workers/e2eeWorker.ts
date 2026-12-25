@@ -10,6 +10,10 @@
  */
 
 import { MediaEncryption, type FrameKeyMissError } from '../services/e2ee/mediaEncryption';
+import {
+  BASE_RECOVERY_COOLDOWN_MS,
+  DecryptRecoveryBackoff,
+} from '../services/e2ee/decryptRecoveryBackoff';
 import type {
   CodecFamily,
   E2EEWorkerMessage,
@@ -34,10 +38,9 @@ const encryption = new MediaEncryption();
 // Thresholds for self-healing (mirrors voiceService legacy path)
 const RECOVERY_THRESHOLD = 50;
 const PERSISTENT_FAILURE_THRESHOLD = 500;
-const RECOVERY_COOLDOWN_MS = 5000;
 
-// Per-sender recovery state
-const recoveryState = new Map<string, { lastAttempt: number; inProgress: boolean }>();
+// Shared exponential per-sender and global recovery backoff
+export const recoveryBackoff = new DecryptRecoveryBackoff();
 
 // Typed key misses request an exact key while dropping the frame. Per-key
 // backoff preserves slow-published recovery; sender and global emission budgets
@@ -114,7 +117,7 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
 
     case 'removeDecryptKeys': {
       encryption.removeDecryptKeysForUser(msg.userId);
-      recoveryState.delete(msg.userId);
+      recoveryBackoff.clearSender(msg.userId);
       const prefix = `${msg.userId}:`;
       for (const key of frameKeyRequests.keys()) {
         if (key.startsWith(prefix)) {
@@ -163,7 +166,7 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
 
     case 'destroy':
       encryption.destroy();
-      recoveryState.clear();
+      recoveryBackoff.clear();
       frameKeyRequests.clear();
       frameKeyRequestBudgets.clear();
       decryptEnteredCounts.clear();
@@ -261,17 +264,12 @@ function handleEncrypt(
 
 /** Attempt self-healing recovery when decrypt drops hit the threshold */
 function attemptRecovery(senderUserId: string, dropCount: number): void {
-  const state = recoveryState.get(senderUserId) || { lastAttempt: 0, inProgress: false };
-  if (state.inProgress || Date.now() - state.lastAttempt <= RECOVERY_COOLDOWN_MS) return;
-
-  state.inProgress = true;
-  state.lastAttempt = Date.now();
-  recoveryState.set(senderUserId, state);
+  if (!recoveryBackoff.admit(senderUserId)) return;
   log('debug', `E2EE: requesting recovery for ${senderUserId}`);
   postToMain({ type: 'requestRecovery', senderUserId, dropCount });
   setTimeout(() => {
-    state.inProgress = false;
-  }, RECOVERY_COOLDOWN_MS);
+    recoveryBackoff.finish(senderUserId);
+  }, BASE_RECOVERY_COOLDOWN_MS);
 }
 
 /**
@@ -416,6 +414,7 @@ function handleDecrypt(
       try {
         await encryption.decryptFrame(frame, senderUserId, codecFamily);
         controller.enqueue(frame);
+        recoveryBackoff.recordSuccess(senderUserId);
         if (!firstLogged) {
           firstLogged = true;
           log('debug', `E2EE: first frame decrypted for ${senderUserId}`);
@@ -451,6 +450,7 @@ function handleDecrypt(
           requestFrameKeyOnce(decryptErr.senderUserId, decryptErr.keyVersion, decryptErr.keyId);
         } else {
           // OperationError (wrong-base GCM auth) / other — existing self-heal path.
+          recoveryBackoff.recordFailure(senderUserId);
           dropCount++;
           handleDecryptError(senderUserId, dropCount, decryptErr, frame.data.byteLength);
         }
