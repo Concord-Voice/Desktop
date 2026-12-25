@@ -7,7 +7,7 @@ export async function googleTokenCall(opts: {
   code: string;
   codeVerifier: string;
   clientId: string;
-  clientSecret: string;
+  clientSecret?: string;
   redirectUri: string;
   fetchFn: typeof fetch;
   signal: AbortSignal;
@@ -18,9 +18,12 @@ export async function googleTokenCall(opts: {
     code: opts.code,
     code_verifier: opts.codeVerifier,
     client_id: opts.clientId,
-    client_secret: opts.clientSecret,
     redirect_uri: opts.redirectUri,
   });
+  const clientSecret = typeof opts.clientSecret === 'string' ? opts.clientSecret.trim() : '';
+  if (clientSecret.length > 0) {
+    form.set('client_secret', clientSecret);
+  }
   const requestSignal = authRequestSignal(opts.signal);
   let resp: Response;
   try {

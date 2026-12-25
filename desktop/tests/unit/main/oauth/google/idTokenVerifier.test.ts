@@ -21,7 +21,11 @@ beforeAll(async () => {
   jwks = jose.createLocalJWKSet({ keys: [pubJwk] });
 });
 
-async function mint(over: Record<string, unknown> = {}, alg = 'RS256'): Promise<string> {
+async function mint(
+  over: Record<string, unknown> = {},
+  alg = 'RS256',
+  audience: string | string[] = CLIENT_ID
+): Promise<string> {
   return new jose.SignJWT({
     nonce: NONCE,
     sub: 'g-sub-1',
@@ -31,7 +35,7 @@ async function mint(over: Record<string, unknown> = {}, alg = 'RS256'): Promise<
   })
     .setProtectedHeader({ alg, kid: 'k1' })
     .setIssuer('https://accounts.google.com')
-    .setAudience(CLIENT_ID)
+    .setAudience(audience)
     .setExpirationTime('5m')
     .setIssuedAt()
     .sign(priv);
@@ -129,5 +133,81 @@ describe('verifyGoogleIDToken', () => {
         verifyGoogleIDToken({ idToken: t, clientId: CLIENT_ID, expectedNonce: NONCE, jwks })
       )
     ).toBe('google_id_token_invalid');
+  });
+  it('rejects multi-element and single-element aud arrays', async () => {
+    expect(
+      await expectCode(
+        verifyGoogleIDToken({
+          idToken: await mint({}, 'RS256', [CLIENT_ID, 'other-client.apps.googleusercontent.com']),
+          clientId: CLIENT_ID,
+          expectedNonce: NONCE,
+          jwks,
+        })
+      )
+    ).toBe('google_id_token_invalid');
+    expect(
+      await expectCode(
+        verifyGoogleIDToken({
+          idToken: await mint({}, 'RS256', [CLIENT_ID]),
+          clientId: CLIENT_ID,
+          expectedNonce: NONCE,
+          jwks,
+        })
+      )
+    ).toBe('google_id_token_invalid');
+  });
+  it('rejects when clientId is in disallowedAudiences (case-insensitive)', async () => {
+    expect(
+      await expectCode(
+        verifyGoogleIDToken({
+          idToken: await mint(),
+          clientId: CLIENT_ID,
+          expectedNonce: NONCE,
+          disallowedAudiences: [CLIENT_ID.toUpperCase()],
+          jwks,
+        })
+      )
+    ).toBe('google_id_token_invalid');
+  });
+  it('accepts azp matching clientId or absent, and rejects mismatched or non-string azp', async () => {
+    await expect(
+      verifyGoogleIDToken({
+        idToken: await mint({ azp: CLIENT_ID }),
+        clientId: CLIENT_ID,
+        expectedNonce: NONCE,
+        jwks,
+      })
+    ).resolves.toMatchObject({ sub: 'g-sub-1' });
+    await expect(
+      verifyGoogleIDToken({
+        idToken: await mint(),
+        clientId: CLIENT_ID,
+        expectedNonce: NONCE,
+        jwks,
+      })
+    ).resolves.toMatchObject({ sub: 'g-sub-1' });
+
+    expect(
+      await expectCode(
+        verifyGoogleIDToken({
+          idToken: await mint({ azp: 'other-client.apps.googleusercontent.com' }),
+          clientId: CLIENT_ID,
+          expectedNonce: NONCE,
+          jwks,
+        })
+      )
+    ).toBe('google_id_token_invalid');
+    for (const badAzp of [123, [CLIENT_ID], null]) {
+      expect(
+        await expectCode(
+          verifyGoogleIDToken({
+            idToken: await mint({ azp: badAzp }),
+            clientId: CLIENT_ID,
+            expectedNonce: NONCE,
+            jwks,
+          })
+        )
+      ).toBe('google_id_token_invalid');
+    }
   });
 });

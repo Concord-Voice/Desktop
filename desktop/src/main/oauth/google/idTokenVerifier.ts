@@ -18,10 +18,19 @@ export async function verifyGoogleIDToken(opts: {
   idToken: string;
   clientId: string;
   expectedNonce: string;
+  /** Audiences forbidden for the active origin (case-insensitive match). */
+  disallowedAudiences?: readonly string[];
   signal?: AbortSignal;
   jwks?: jose.JWTVerifyGetKey; // test seam
 }): Promise<GoogleIDTokenClaims> {
   if (opts.signal?.aborted) throw new GoogleFlowError('sso_cancelled', 'verify');
+  const isDisallowed = (value: string): boolean =>
+    opts.disallowedAudiences?.some((entry) => entry.toLowerCase() === value.toLowerCase()) ?? false;
+
+  if (!opts.clientId || isDisallowed(opts.clientId)) {
+    throw new GoogleFlowError('google_id_token_invalid', 'verify-aud');
+  }
+
   const keySet = opts.jwks ?? (remoteJwks ??= jose.createRemoteJWKSet(new URL(GOOGLE_JWKS_URL)));
   let payload: jose.JWTPayload;
   try {
@@ -40,6 +49,15 @@ export async function verifyGoogleIDToken(opts: {
       throw new GoogleFlowError('google_verification_unavailable', 'verify');
     }
     throw new GoogleFlowError('google_id_token_invalid', 'verify');
+  }
+  if (typeof payload.aud !== 'string' || payload.aud !== opts.clientId || isDisallowed(payload.aud)) {
+    throw new GoogleFlowError('google_id_token_invalid', 'verify-aud');
+  }
+  if (
+    payload.azp !== undefined &&
+    (typeof payload.azp !== 'string' || payload.azp !== opts.clientId || isDisallowed(payload.azp))
+  ) {
+    throw new GoogleFlowError('google_id_token_invalid', 'verify-azp');
   }
   if (payload.nonce !== opts.expectedNonce) {
     throw new GoogleFlowError('google_id_token_invalid', 'verify-nonce');

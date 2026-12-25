@@ -4,7 +4,7 @@
 |---|---|
 | Repository | Concord-Voice/Desktop |
 | Visibility | Public |
-| Last reviewed | 2026-12-23 (#517) |
+| Last reviewed | 2026-12-25 (origin-bound OAuth client IDs, callback, and secret) |
 | Owner | Concord Voice maintainers |
 | Review when | A change to authentication, a trust boundary, or exposed surface; and at each release |
 
@@ -151,7 +151,7 @@ Ranked by value to an attacker.
 | B12 | Payment page to app | Third-party page, main | Navigation result | No preload, in-memory partition, all permissions denied, host allowlist for the main frame | `desktop/src/main/billing/billingWindow.ts` |
 | B13 | Packaged app integrity | Local attacker, binary | Code loaded at start | Five Electron fuses, asar integrity, read back from the produced app in CI | `desktop/forge.config.ts`, `desktop/scripts/verify-packaged-app.mts` |
 | B14 | Contributor to CI authority | Fork PR, workflows | Tokens, attestation identity | Actions pinned by commit; `pull_request_target` jobs check out the base commit only; release workflow has attestation permissions and no secret, and attests build provenance and a CycloneDX SBOM for each artifact; the Semgrep job, which holds pull-request and code-scanning write grants, takes its scanner lock, rules and ignore file from a trusted commit (the protected workflow commit or the pull-request base), not from the pull-request tree | `.github/workflows/release.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/semgrep.yml`, `docs/release.md` |
-| B15 | OS and local processes to main | Browser pages, local processes, main | OAuth callback parameters; `concord:` URLs | Callback listener bound to 127.0.0.1 on an ephemeral port, one exact path, a body cap and a timeout; one `state` value compared in constant time; PKCE verifier made and kept in main. Deep links must match a closed scheme, host and code shape, and their channels are classed hosted-only | `desktop/src/main/ssoLoopback.ts`, `desktop/src/main/oauth/pkce.ts`, `desktop/src/main/deepLink.ts`, `desktop/src/main/ipc/channelClassification.ts` |
+| B15 | OS and local processes to main | Browser pages, local processes, main | OAuth callback parameters; `concord:` URLs | Callback listener bound to 127.0.0.1 on an ephemeral port, one exact path, a body cap and a timeout; one `state` value compared in constant time; PKCE verifier made and kept in main; origin-to-audience binding for client IDs, Apple callback pinning, hosted Google `client_secret` scoping, and strict single-string `aud` and `azp` ID token checks. Deep links must match a closed scheme, host and code shape, and their channels are classed hosted-only | `desktop/src/main/ssoLoopback.ts`, `desktop/src/main/oauth/pkce.ts`, `desktop/src/main/oauth/hostedOAuthPolicy.ts`, `desktop/src/main/deepLink.ts`, `desktop/src/main/ipc/channelClassification.ts` |
 
 ## Security objectives
 
@@ -167,7 +167,9 @@ A change must keep each of these true. Each is written so a reviewer can test it
 4. A self-hosted view never loads the remote renderer or its cache, and never runs on the
    default session.
 5. No refresh token, OAuth code, PKCE verifier or provider secret crosses from main to a
-   renderer.
+   renderer. Hosted OAuth client IDs, the hosted Apple bridge callback, and the embedded
+   Google client secret are bound to the hosted origin and never applied to non-hosted
+   origins.
 6. Nothing is written to disk as a secret unless the OS keychain protects it. When it does
    not, sign-in fails closed.
 7. Rendered message content contains no raw HTML, no script, and no link protocol other
@@ -214,7 +216,7 @@ Each row is a hypothesis to test, not a finding. Ranked by what a failure grants
 | P7 | Replace the installer locally | Write the updater cache between verification and execution (S17) | B9 | Verify at install; documented residual race | Code execution at install | A08, CWE-367, PR |
 | P8 | Take the session from disk | Read profile files as the same user, or from a device image (S21) | B7 | Keychain encryption; Linux keyring tag check; fuses | Refresh token and session keys | A04, V14, V7 |
 | P9 | Use the client to probe the local network | Enter or redirect to an internal address; rebind DNS (S16) | B10 | Address tiers on every resolved address; approval ceremony | Requests to internal services from the user's machine | A01, A06, V4, CWE-918 |
-| P10 | Hijack a sign-in | Race the loopback callback, or replay a code (S14) | B15, B3 | Loopback bind, ephemeral port, single `state`, PKCE (`desktop/src/main/oauth/pkce.ts`), one flow per provider | A session bound to the wrong identity | A07, V10, V6 |
+| P10 | Hijack a sign-in | Race the loopback callback, substitute OAuth client parameters, or replay a code or token (S14) | B15, B3 | Loopback bind, ephemeral port, single `state`, PKCE (`desktop/src/main/oauth/pkce.ts`), origin-to-audience binding and Apple callback pinning (`desktop/src/main/oauth/hostedOAuthPolicy.ts`), strict single-string `aud` and `azp` verification, one flow per provider | A session bound to the wrong identity | A07, V10, V6 |
 | P11 | Cross-account action by link | Send a `concord:` link, wait for an account switch (S15) | B15 | Strict code shapes; hosted-view-only delivery; owner fence on queued codes | An invite or friend prompt in another account | A06, V2 |
 | P12 | Code into the build | Malicious package version, action, or tooling sync content (S23, S25) | B14 | Commit-pinned actions, lockfile registry check, IOC and OSV scans, review | Code in the shipped app | A03, A08, V15, LLM03, GV, ID |
 | P13 | CI credential theft | A fork pull request reaches a job with a token (S24) | B14 | Base-commit checkout, no checkout in the labeler, minimal permissions | The App token or a write token | A03, A02, V13 |

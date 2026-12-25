@@ -31,7 +31,7 @@ interface MintOpts {
   key?: jose.CryptoKey;
   kid?: string;
   issuer?: string;
-  audience?: string;
+  audience?: string | string[];
   nonce?: string;
   nonceSupported?: boolean | string;
   expiresIn?: string;
@@ -134,6 +134,21 @@ describe('verifyAppleIDToken', () => {
     await expectCode(verify(noSub), 'apple_id_token_invalid');
   });
 
+  it('maps an aborted flow signal to sso_cancelled even with a warm local JWKS seam', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expectCode(
+      verifyAppleIDToken({
+        idToken: await mint(),
+        clientId: CLIENT_ID,
+        expectedNonce: NONCE,
+        signal: controller.signal,
+        jwks,
+      }),
+      'sso_cancelled'
+    );
+  });
+
   it('maps an aborted flow signal to sso_cancelled (JWKS fetch path)', async () => {
     // No jwks seam — the remote JWKS path runs, but the pre-aborted signal
     // merged via [jose.customFetch] rejects the fetch before any network
@@ -149,5 +164,46 @@ describe('verifyAppleIDToken', () => {
       }),
       'sso_cancelled'
     );
+  });
+
+  it('rejects multi-element and single-element aud arrays', async () => {
+    await expectCode(
+      verify(await mint({ audience: [CLIENT_ID, 'other.client.signin'] })),
+      'apple_id_token_invalid'
+    );
+    await expectCode(verify(await mint({ audience: [CLIENT_ID] })), 'apple_id_token_invalid');
+  });
+
+  it('rejects when clientId is in disallowedAudiences (case-insensitive)', async () => {
+    await expectCode(
+      verifyAppleIDToken({
+        idToken: await mint(),
+        clientId: CLIENT_ID,
+        expectedNonce: NONCE,
+        disallowedAudiences: [CLIENT_ID.toUpperCase()],
+        jwks,
+      }),
+      'apple_id_token_invalid'
+    );
+  });
+
+  it('accepts azp matching clientId or absent, and rejects mismatched or non-string azp', async () => {
+    await expect(
+      verify(await mint({ extraClaims: { azp: CLIENT_ID } }))
+    ).resolves.toMatchObject({ sub: '001234.aabbccddeeff.1234' });
+    await expect(verify(await mint())).resolves.toMatchObject({
+      sub: '001234.aabbccddeeff.1234',
+    });
+
+    await expectCode(
+      verify(await mint({ extraClaims: { azp: 'other.client.signin' } })),
+      'apple_id_token_invalid'
+    );
+    for (const badAzp of [123, [CLIENT_ID], null]) {
+      await expectCode(
+        verify(await mint({ extraClaims: { azp: badAzp } })),
+        'apple_id_token_invalid'
+      );
+    }
   });
 });

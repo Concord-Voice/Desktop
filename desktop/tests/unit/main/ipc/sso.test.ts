@@ -60,10 +60,12 @@ const mocked = vi.hoisted(() => {
     fakeHandles.push(handle);
     return handle;
   });
-  return { handleSpy, onSpy, fakeHandles, startLoopback };
+  const app = { isPackaged: true };
+  return { app, handleSpy, onSpy, fakeHandles, startLoopback };
 });
 
 vi.mock('electron', () => ({
+  app: mocked.app,
   ipcMain: {
     handle: mocked.handleSpy,
     on: mocked.onSpy,
@@ -260,6 +262,12 @@ import {
   loopbackCount,
   registerSSOIPC,
 } from '@/main/ipc/sso';
+import {
+  _resetFirstPartyApiOriginForTesting,
+  pinFirstPartyApiOrigin,
+} from '@/main/firstPartyOrigin';
+import { loadGoogleClientSecret } from '@/main/oauth/google/clientSecret';
+import { HOSTED_API_ORIGIN, PACKAGED_OAUTH_POLICY } from '@/main/oauth/hostedOAuthPolicy';
 import type { ConnectionId } from '@/shared/connectionIdentity';
 
 interface FakeInvokeEvent {
@@ -391,6 +399,8 @@ describe('sso IPC handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tokenMocks.reset();
+    mocked.app.isPackaged = true;
+    _resetFirstPartyApiOriginForTesting();
     mocked.fakeHandles.length = 0;
     _resetConnectionRegistryForTesting();
     _resetIpcRegistryForTesting();
@@ -2120,6 +2130,145 @@ describe('sso IPC handlers', () => {
       googleCancelHandler({ senderFrame: { url: UNTRUSTED } });
       expect(googleMocks.cancelActiveGoogleFlow).not.toHaveBeenCalled();
     });
+
+    it('passes clientSecret only for SAAS_API_BASE and strips it for SELF_HOSTED_API_BASE', async () => {
+      await googleSignInHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE);
+      expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          apiBase: SAAS_API_BASE,
+          clientSecret: 'test-google-client-secret',
+        })
+      );
+
+      vi.mocked(loadGoogleClientSecret).mockClear();
+      await googleSignInHandler({ senderFrame: { url: TRUSTED } }, SELF_HOSTED_API_BASE);
+      expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          apiBase: SELF_HOSTED_API_BASE,
+          clientSecret: undefined,
+        })
+      );
+      expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+    });
+
+    it('ignores CONCORD_DEV_* and GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP when app.isPackaged is true', async () => {
+      const prevEnv = {
+        appleId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+        googleId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+        appleCallback: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+        googleSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP,
+      };
+      process.env.CONCORD_DEV_APPLE_CLIENT_ID = 'dev.apple.signin';
+      process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
+      process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
+        'https://dev.concordvoice.chat/auth/sso/apple/callback';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret';
+      try {
+        mocked.app.isPackaged = true;
+        await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(appleMocks.runAppleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: PACKAGED_OAUTH_POLICY,
+          })
+        );
+
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: PACKAGED_OAUTH_POLICY,
+            clientSecret: undefined,
+          })
+        );
+      } finally {
+        if (prevEnv.appleId === undefined) delete process.env.CONCORD_DEV_APPLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_APPLE_CLIENT_ID = prevEnv.appleId;
+        if (prevEnv.googleId === undefined) delete process.env.CONCORD_DEV_GOOGLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = prevEnv.googleId;
+        if (prevEnv.appleCallback === undefined)
+          delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
+        else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
+        if (prevEnv.googleSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
+      }
+    });
+
+    it('passes devFirstPartyOrigin, CONCORD_DEV_* env vars, and env-only Google secret when unpackaged', async () => {
+      const prevEnv = {
+        appleId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+        googleId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+        appleCallback: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+        googleSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP,
+      };
+      process.env.CONCORD_DEV_APPLE_CLIENT_ID = 'dev.apple.signin';
+      process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
+      process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
+        'https://dev.concordvoice.chat/auth/sso/apple/callback';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = '  dev-only-secret  ';
+      try {
+        mocked.app.isPackaged = false;
+        _resetFirstPartyApiOriginForTesting();
+        expect(pinFirstPartyApiOrigin()).toBe(DEV_API_BASE);
+
+        const expectedPolicy = {
+          isPackaged: false,
+          devFirstPartyOrigin: DEV_API_BASE,
+          devAppleClientId: 'dev.apple.signin',
+          devGoogleClientId: 'dev-google.apps.googleusercontent.com',
+          devAppleRedirectUri: 'https://dev.concordvoice.chat/auth/sso/apple/callback',
+        };
+
+        await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(appleMocks.runAppleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+          })
+        );
+
+        vi.mocked(loadGoogleClientSecret).mockClear();
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+            clientSecret: 'dev-only-secret',
+          })
+        );
+        expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+
+        delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+            clientSecret: undefined,
+          })
+        );
+        expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+      } finally {
+        mocked.app.isPackaged = true;
+        _resetFirstPartyApiOriginForTesting();
+        if (prevEnv.appleId === undefined) delete process.env.CONCORD_DEV_APPLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_APPLE_CLIENT_ID = prevEnv.appleId;
+        if (prevEnv.googleId === undefined) delete process.env.CONCORD_DEV_GOOGLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = prevEnv.googleId;
+        if (prevEnv.appleCallback === undefined)
+          delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
+        else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
+        if (prevEnv.googleSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
+      }
+    });
+
+    it('keeps HOSTED_API_ORIGIN aligned with PRODUCTION_API_BASE', async () => {
+      const actualApiBaseUrl = await vi.importActual<typeof import('../../../../src/main/apiBaseUrl')>(
+        '../../../../src/main/apiBaseUrl'
+      );
+      expect(HOSTED_API_ORIGIN).toBe(new URL(actualApiBaseUrl.PRODUCTION_API_BASE).origin);
+    });
   });
 });
 
@@ -2328,6 +2477,8 @@ describe('sso owner-scoping and session fetch (#86 7B)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tokenMocks.reset();
+    mocked.app.isPackaged = true;
+    _resetFirstPartyApiOriginForTesting();
     mocked.fakeHandles.length = 0;
     profileMocks.isValidatedSelfHostedApiBase.mockImplementation(() => true);
     profileMocks.isTier2DialApproved.mockImplementation(() => true);
@@ -2704,5 +2855,73 @@ describe('sso one loopback per connection (#87 Task 5)', () => {
         warn.mockRestore();
       }
     });
+  });
+});
+
+describe('sso:googleSignIn cold-cache secret loading', () => {
+  it('does not call loadGoogleClientSecret for self-hosted origins even on a cold cache', async () => {
+    vi.resetModules();
+    mocked.handleSpy.mockClear();
+    mocked.onSpy.mockClear();
+    mocked.app.isPackaged = true;
+
+    const freshClientSecret = await import('../../../../src/main/oauth/google/clientSecret');
+    const freshReg = await import('../../../../src/main/connectionRegistry');
+    const freshIpcReg = await import('../../../../src/main/ipc/registry');
+    const freshSso = await import('../../../../src/main/ipc/sso');
+
+    vi.mocked(freshClientSecret.loadGoogleClientSecret).mockClear();
+    freshReg._resetConnectionRegistryForTesting();
+    freshIpcReg._resetIpcRegistryForTesting();
+    freshIpcReg.setRemoteSpaOriginSource(() => null);
+
+    const bind = (origin: string, id: number) => {
+      const r = freshReg.registerService(origin, {
+        makeSession: () => ({ fetch: vi.fn() }) as never,
+        makeCustody: () => tokenMocks as never,
+        isValidatedSelfHostedApiBase: () => true,
+      });
+      if (!r.ok) throw new Error(r.reason);
+      const wc = { id, mainFrame: { frameTreeNodeId: id } } as never;
+      const o = freshReg.openConnection(r.service.serviceId, wc, null);
+      if (!o.ok) throw new Error(o.reason);
+      freshReg.bindSender(wc, o.record.connectionId, 'primary');
+      return { wc, connectionId: o.record.connectionId, id };
+    };
+
+    const saas = bind(SAAS_API_BASE, 91);
+    const selfHosted = bind(SELF_HOSTED_API_BASE, 92);
+    freshSso.registerSSOIPC();
+
+    const googleCall = mocked.handleSpy.mock.calls.find((c) => c[0] === 'sso:googleSignIn');
+    if (!googleCall) throw new Error('sso:googleSignIn not registered');
+    const googleSignIn = googleCall[1] as (e: unknown, apiBase: string) => Promise<unknown>;
+
+    const eventFor = (target: { wc: unknown; id: number }) => ({
+      sender: target.wc,
+      senderFrame: {
+        url: TRUSTED,
+        parent: null,
+        frameTreeNodeId: target.id,
+        detached: false,
+      },
+    });
+
+    freshReg.setForeground(selfHosted.connectionId);
+    await googleSignIn(eventFor(selfHosted), SELF_HOSTED_API_BASE);
+    expect(freshClientSecret.loadGoogleClientSecret).not.toHaveBeenCalled();
+    expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ apiBase: SELF_HOSTED_API_BASE, clientSecret: undefined })
+    );
+
+    freshReg.setForeground(saas.connectionId);
+    await googleSignIn(eventFor(saas), SAAS_API_BASE);
+    expect(freshClientSecret.loadGoogleClientSecret).toHaveBeenCalledTimes(1);
+    expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        apiBase: SAAS_API_BASE,
+        clientSecret: 'test-google-client-secret',
+      })
+    );
   });
 });

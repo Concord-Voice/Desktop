@@ -12,13 +12,18 @@ import {
   type AppleFlowDeps,
 } from '@/main/oauth/apple/appleFlow';
 import { AppleFlowError } from '@/main/oauth/apple/errors';
+import {
+  HOSTED_API_ORIGIN,
+  HOSTED_APPLE_BRIDGE_CALLBACK,
+  HOSTED_APPLE_CLIENT_ID,
+} from '@/main/oauth/hostedOAuthPolicy';
 import type { LoopbackHandle, LoopbackResult } from '@/main/ssoLoopback';
 
 // redirect_uri models the server-built value post-#2306: the registered
 // Worker-bridge callback, never the desktop loopback.
-const WORKER_CALLBACK = 'https://api.concordvoice.chat/auth/sso/apple/callback';
+const WORKER_CALLBACK = HOSTED_APPLE_BRIDGE_CALLBACK;
 const AUTH_URL =
-  'https://appleid.apple.com/auth/authorize?client_id=chat.concordvoice.signin' +
+  `https://appleid.apple.com/auth/authorize?client_id=${HOSTED_APPLE_CLIENT_ID}` +
   `&redirect_uri=${encodeURIComponent(WORKER_CALLBACK)}` +
   '&response_type=code&state=state-1&nonce=nonce-1&code_challenge=x&code_challenge_method=S256';
 
@@ -59,6 +64,8 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 interface RigOverrides {
+  apiBase?: string;
+  oauthPolicy?: AppleFlowDeps['oauthPolicy'];
   initiateBody?: unknown;
   initiateStatus?: number;
   sessionBody?: unknown;
@@ -89,7 +96,8 @@ function makeDeps(lo: FakeLoopback, o: RigOverrides = {}) {
   });
 
   const deps: AppleFlowDeps = {
-    apiBase: 'https://api.test.example',
+    apiBase: o.apiBase ?? HOSTED_API_ORIGIN,
+    oauthPolicy: o.oauthPolicy,
     controlPlaneFetch: controlPlaneFetch as unknown as typeof fetch,
     appleFetch: vi.fn() as unknown as typeof fetch,
     openExternal: vi.fn(async () => undefined),
@@ -265,14 +273,14 @@ describe('runAppleSignIn — happy path', () => {
     lo.resolve({ code: 'code-1', state: 'state-1' });
     const { deps } = makeDeps(lo, {
       initiateBody: {
-        auth_url: `HTTPS://APPLEID.APPLE.COM:443/auth/authorize?client_id=x&redirect_uri=${encodeURIComponent(WORKER_CALLBACK)}`,
+        auth_url: `HTTPS://APPLEID.APPLE.COM:443/auth/authorize?client_id=${HOSTED_APPLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(WORKER_CALLBACK)}`,
         state: 'state-1',
         nonce: 'nonce-1',
       },
     });
     await runAppleSignIn(deps);
     expect(deps.openExternal).toHaveBeenCalledWith(
-      `https://appleid.apple.com/auth/authorize?client_id=x&redirect_uri=${encodeURIComponent(WORKER_CALLBACK)}`
+      `https://appleid.apple.com/auth/authorize?client_id=${HOSTED_APPLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(WORKER_CALLBACK)}`
     );
   });
 
@@ -353,6 +361,208 @@ describe('runAppleSignIn — happy path', () => {
     await p;
     const sessionInit = controlPlaneFetch.mock.calls[1][1] as RequestInit;
     expect(JSON.parse(String(sessionInit.body))).not.toHaveProperty('apple_user_data');
+  });
+});
+
+describe('runAppleSignIn — origin-to-audience binding', () => {
+  const SELF_HOSTED_ORIGIN = 'https://voice.example';
+  const SELF_HOSTED_CLIENT_ID = 'example.voice.signin';
+  const SELF_HOSTED_CALLBACK = `${SELF_HOSTED_ORIGIN}/auth/sso/apple/callback`;
+
+  it('hosted happy path enforces HOSTED_APPLE_CLIENT_ID, HOSTED_APPLE_BRIDGE_CALLBACK, and empty disallowedAudiences', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const { deps } = makeDeps(lo);
+    await expect(runAppleSignIn(deps)).resolves.toMatchObject({ kind: 'tokens' });
+    expect(deps.appleTokenCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_APPLE_CLIENT_ID,
+        redirectUri: HOSTED_APPLE_BRIDGE_CALLBACK,
+      })
+    );
+    expect(deps.verifyIdToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_APPLE_CLIENT_ID,
+        disallowedAudiences: [],
+      })
+    );
+  });
+
+  it('self-hosted happy path validates origin callback and passes disallowedAudiences: [HOSTED_APPLE_CLIENT_ID]', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const selfHostedAuthUrl =
+      `https://appleid.apple.com/auth/authorize?client_id=${SELF_HOSTED_CLIENT_ID}` +
+      `&redirect_uri=${encodeURIComponent(SELF_HOSTED_CALLBACK)}` +
+      '&response_type=code&state=state-1&nonce=nonce-1';
+    const { deps, controlPlaneFetch } = makeDeps(lo, {
+      apiBase: SELF_HOSTED_ORIGIN,
+      initiateBody: { auth_url: selfHostedAuthUrl, state: 'state-1', nonce: 'nonce-1' },
+    });
+
+    await expect(runAppleSignIn(deps)).resolves.toMatchObject({ kind: 'tokens' });
+    expect(String(controlPlaneFetch.mock.calls[0][0])).toMatch(
+      new RegExp(`^${SELF_HOSTED_ORIGIN}/api/v1/auth/sso/apple\\?`)
+    );
+    expect(deps.openExternal).toHaveBeenCalledWith(selfHostedAuthUrl);
+    expect(deps.appleTokenCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: SELF_HOSTED_CLIENT_ID,
+        redirectUri: SELF_HOSTED_CALLBACK,
+      })
+    );
+    expect(deps.verifyIdToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: SELF_HOSTED_CLIENT_ID,
+        disallowedAudiences: [HOSTED_APPLE_CLIENT_ID],
+      })
+    );
+  });
+
+  it.each([HOSTED_APPLE_CLIENT_ID, HOSTED_APPLE_CLIENT_ID.toUpperCase()])(
+    'rejects self-hosted origin returning hosted client_id (%s) before openExternal',
+    async (clientId) => {
+      const lo = makeLoopback();
+      deliverCallback(lo);
+      const { deps } = makeDeps(lo, {
+        apiBase: SELF_HOSTED_ORIGIN,
+        initiateBody: {
+          auth_url:
+            `https://appleid.apple.com/auth/authorize?client_id=${encodeURIComponent(clientId)}` +
+            `&redirect_uri=${encodeURIComponent(SELF_HOSTED_CALLBACK)}`,
+          state: 'state-1',
+          nonce: 'nonce-1',
+        },
+      });
+
+      await expect(runAppleSignIn(deps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(deps.openExternal).not.toHaveBeenCalled();
+      expect(deps.appleTokenCall).not.toHaveBeenCalled();
+      expect(lo.closeCalls()).toBe(1);
+    }
+  );
+
+  it.each([HOSTED_APPLE_BRIDGE_CALLBACK, 'https://other.example/auth/sso/apple/callback'])(
+    'rejects self-hosted origin returning disallowed callback (%s) before openExternal',
+    async (redirectUri) => {
+      const lo = makeLoopback();
+      deliverCallback(lo);
+      const { deps } = makeDeps(lo, {
+        apiBase: SELF_HOSTED_ORIGIN,
+        initiateBody: {
+          auth_url:
+            `https://appleid.apple.com/auth/authorize?client_id=${SELF_HOSTED_CLIENT_ID}` +
+            `&redirect_uri=${encodeURIComponent(redirectUri)}`,
+          state: 'state-1',
+          nonce: 'nonce-1',
+        },
+      });
+
+      await expect(runAppleSignIn(deps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(deps.openExternal).not.toHaveBeenCalled();
+      expect(deps.appleTokenCall).not.toHaveBeenCalled();
+      expect(lo.closeCalls()).toBe(1);
+    }
+  );
+
+  it('rejects hosted origin returning a non-hosted client_id before openExternal', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const { deps } = makeDeps(lo, {
+      initiateBody: {
+        auth_url:
+          'https://appleid.apple.com/auth/authorize?client_id=other.concordvoice.signin' +
+          `&redirect_uri=${encodeURIComponent(HOSTED_APPLE_BRIDGE_CALLBACK)}`,
+        state: 'state-1',
+        nonce: 'nonce-1',
+      },
+    });
+
+    await expect(runAppleSignIn(deps)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(deps.openExternal).not.toHaveBeenCalled();
+    expect(deps.appleTokenCall).not.toHaveBeenCalled();
+    expect(lo.closeCalls()).toBe(1);
+  });
+
+  it.each(['', 'https://169.254.169.254', 'https://voice.example/subpath', 'http://localhost:8080'])(
+    'rejects invalid or packaged loopback apiBase (%j) before startLoopback and controlPlaneFetch',
+    async (apiBase) => {
+      const lo = makeLoopback();
+      const { deps, controlPlaneFetch } = makeDeps(lo, { apiBase });
+
+      await expect(runAppleSignIn(deps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(deps.startLoopback).not.toHaveBeenCalled();
+      expect(controlPlaneFetch).not.toHaveBeenCalled();
+      expect(deps.openExternal).not.toHaveBeenCalled();
+    }
+  );
+
+  it('unpackaged dev_first_party fails closed when devAppleClientId is unset and succeeds when set', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const devOrigin = 'http://localhost:8080';
+      const loUnset = makeLoopback();
+      const { deps: unsetDeps, controlPlaneFetch: unsetFetch } = makeDeps(loUnset, {
+        apiBase: devOrigin,
+        oauthPolicy: {
+          isPackaged: false,
+          devFirstPartyOrigin: devOrigin,
+        },
+      });
+      await expect(runAppleSignIn(unsetDeps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(unsetDeps.startLoopback).not.toHaveBeenCalled();
+      expect(unsetFetch).not.toHaveBeenCalled();
+
+      const devClientId = 'dev.concordvoice.signin';
+      const devCallback = `${devOrigin}/auth/sso/apple/callback`;
+      const loSet = makeLoopback();
+      deliverCallback(loSet);
+      const { deps: setDeps } = makeDeps(loSet, {
+        apiBase: devOrigin,
+        oauthPolicy: {
+          isPackaged: false,
+          devFirstPartyOrigin: devOrigin,
+          devAppleClientId: devClientId,
+        },
+        initiateBody: {
+          auth_url:
+            `https://appleid.apple.com/auth/authorize?client_id=${devClientId}` +
+            `&redirect_uri=${encodeURIComponent(devCallback)}`,
+          state: 'state-1',
+          nonce: 'nonce-1',
+        },
+      });
+      await expect(runAppleSignIn(setDeps)).resolves.toMatchObject({ kind: 'tokens' });
+      expect(setDeps.appleTokenCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientId: devClientId,
+          redirectUri: devCallback,
+        })
+      );
+      expect(setDeps.verifyIdToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientId: devClientId,
+          disallowedAudiences: [HOSTED_APPLE_CLIENT_ID],
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
