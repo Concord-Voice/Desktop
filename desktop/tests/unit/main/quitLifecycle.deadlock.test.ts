@@ -286,6 +286,7 @@ vi.mock('../../../src/main/updateSafety', () => ({
   beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
   scheduleUpdateStabilityConfirmation: vi.fn(),
   recordEarlyCrash: vi.fn(),
+  recordInstalledVersion: vi.fn(),
   markStabilityGracefulQuit: vi.fn(),
 }));
 vi.mock('../../../src/main/userDataMigration', () => ({ migrateUserData: vi.fn() }));

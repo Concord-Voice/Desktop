@@ -22,6 +22,7 @@ import {
 } from '../shared/updateChannel';
 import { parseChangelog, stripUnreleasedSections } from '../shared/changelog';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
+import { extractWindowsInstallerVersion, isStrictlyNewerVersion } from '../shared/updateVersion';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
 import { getApiBaseUrl } from './apiBaseUrl';
 import { getAttestationSession } from './attestationService';
@@ -41,7 +42,13 @@ import {
   writeUpdateChannelPref,
 } from './updateChannelPrefs';
 import { createUpdateLogger, type UpdateLogger } from './updateLogger';
-import { prepareForUpdate, discardPreparedUpdate, isVersionLocallyBlocked } from './updateSafety';
+import {
+  prepareForUpdate,
+  discardPreparedUpdate,
+  isVersionLocallyBlocked,
+  getMonotonicVersionFloor,
+  recordInstalledVersion,
+} from './updateSafety';
 import {
   evaluateRolloutAdmission,
   fetchRolloutPolicy,
@@ -54,8 +61,16 @@ import {
   validateUpdateManifestFiles,
   type UpdaterNetSession,
 } from './updateDownloadGuard';
-import { extractChain, verifyChain } from './verifyWindowsSignature';
-import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignature';
+import {
+  extractWindowsSignatureInspection,
+  verifyWindowsSignatureInspection,
+} from './verifyWindowsSignature';
+import {
+  verifyLinuxArtifact,
+  type LinuxArtifactExpectation,
+  type LinuxPackageArch,
+  type LinuxVerifyResult,
+} from './verifyLinuxSignature';
 
 // Check every 4 hours; delay first check 10s so it doesn't block app startup
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -162,15 +177,42 @@ function settledTrayState(): TrayUpdateState {
 
 type WindowsVerification = 'verified' | 'rejected' | 'unavailable';
 
-/** Shared extraction and chain policy for the download and install gates. */
+function isBlockedByVersionFloor(candidateVersion: unknown): boolean {
+  if (typeof candidateVersion !== 'string') return true;
+  const floor = getMonotonicVersionFloor(app.getVersion());
+  if (floor === null) return true;
+  return !isStrictlyNewerVersion(candidateVersion, floor);
+}
+
+function resolveLinuxExpectedArch(): LinuxPackageArch | undefined {
+  if (process.arch === 'arm64') return 'arm64';
+  if (process.arch === 'x64') return 'x64';
+  return undefined;
+}
+
+/** Shared extraction, chain pinning, and PE version binding for download and install gates. */
 async function verifyWindowsUpdateSignature(
   filePath: string,
-  publisherNames: readonly string[]
+  publisherNames: readonly string[],
+  expectedVersion?: string
 ): Promise<WindowsVerification> {
+  if (!expectedVersion || isBlockedByVersionFloor(expectedVersion)) {
+    logger?.error('SECURITY: Windows update rejected: missing or non-advancing target version');
+    return 'rejected';
+  }
   try {
-    const chain = await extractChain(filePath);
-    if (verifyChain(chain, publisherNames) !== null) {
-      logger?.error('SECURITY: Windows update signature rejected by publisher/intermediate policy');
+    const inspection = await extractWindowsSignatureInspection(filePath);
+    if (inspection === null) {
+      logger?.warn('Windows update signature extraction unavailable');
+      return 'unavailable';
+    }
+    if (
+      verifyWindowsSignatureInspection(inspection, {
+        allowedPublishers: publisherNames,
+        expectedVersion,
+      }) !== null
+    ) {
+      logger?.error('SECURITY: Windows update signature rejected by publisher/chain/version policy');
       return 'rejected';
     }
     logger?.info('Runtime chain verification passed');
@@ -445,6 +487,7 @@ function ensureUpdaterReady(): void {
   // Initialize structured file logger (#383)
   logger = createUpdateLogger();
   autoUpdater.logger = logger;
+  recordInstalledVersion(app.getVersion(), logger);
 
   activeUpdateChannel = getLaunchUpdateChannel(logReadError);
 
@@ -490,6 +533,12 @@ function ensureUpdaterReady(): void {
     if (!validateUpdateManifestFiles(info, process.platform)) {
       requireLogger().error(
         'SECURITY: Update manifest rejected by platform artifact filename allow-list'
+      );
+      return false;
+    }
+    if (isBlockedByVersionFloor(info.version)) {
+      requireLogger().error(
+        'SECURITY: Update manifest rejected by monotonic version floor'
       );
       return false;
     }
@@ -566,7 +615,11 @@ function ensureUpdaterReady(): void {
       publisherNames: string[],
       filePath: string
     ): Promise<string | null> => {
-      const result = await verifyWindowsUpdateSignature(filePath, publisherNames);
+      const expectedVersion =
+        announcedUpdateVersion ??
+        extractWindowsInstallerVersion(path.win32.basename(filePath)) ??
+        undefined;
+      const result = await verifyWindowsUpdateSignature(filePath, publisherNames, expectedVersion);
       return result === 'verified' ? null : 'Windows update signature verification failed';
     };
   }
@@ -604,6 +657,13 @@ function ensureUpdaterReady(): void {
     if (hasInvalidManifestFiles(info)) {
       requireLogger().error(
         'SECURITY: Update announcement suppressed by platform artifact filename allow-list'
+      );
+      suppressUpdateAnnouncement(info.version);
+      return;
+    }
+    if (isBlockedByVersionFloor(info.version)) {
+      requireLogger().error(
+        'SECURITY: Update announcement suppressed by monotonic version floor'
       );
       suppressUpdateAnnouncement(info.version);
       return;
@@ -678,6 +738,19 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('update-downloaded', (event: UpdateDownloadedEvent) => {
+    if (isBlockedByVersionFloor(event.version)) {
+      requireLogger().error(
+        'SECURITY: Discarding downloaded update rejected by monotonic version floor'
+      );
+      if (announcedUpdateVersion === event.version) {
+        announcedUpdateVersion = null;
+        announcedUpdateChannel = null;
+      }
+      discardPreparedUpdate(requireLogger(), true);
+      notifyTray(settledTrayState());
+      sendToRenderer('update:not-available', { version: app.getVersion() });
+      return;
+    }
     if (isVersionLocallyBlocked(event.version) || haltedVersions.has(event.version)) {
       const safeVersion =
         typeof event.version === 'string' ? event.version.replace(/[\r\n]/g, '') : '';
@@ -1134,25 +1207,40 @@ export async function downloadUpdate(): Promise<string[]> {
  * (a config/availability state, not evidence of tampering). The `.sig` is
  * fetched from the same static public recovery feed the updater already uses.
  */
-async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<LinuxVerifyResult> {
+async function verifyLinuxUpdateBeforeInstall(
+  file: string | null,
+  targetVersion: string
+): Promise<LinuxVerifyResult> {
   if (!file) {
     return { verified: false, reason: 'no downloaded artifact path captured', kind: 'unavailable' };
   }
+  const fileName = path.basename(file);
+  const expected: LinuxArtifactExpectation = {
+    expectedName: fileName,
+    expectedVersion: targetVersion,
+    expectedType: 'appimage',
+    expectedArch: resolveLinuxExpectedArch(),
+  };
   if (pendingUpdateChannel === 'pilot') {
-    const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
+    const sigUrl = `${PILOT_UPDATE_ENDPOINT_URL}/${fileName}.sig.json`;
     try {
-      return await verifyLinuxArtifact(file, sigUrl, async (url) => {
-        try {
-          return await fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) =>
-            net.request(opts)
-          );
-        } catch (err) {
-          if (err instanceof PilotTicketError && err.kind === 'ineligible') {
-            pendingPilotIneligibleRevert = true;
+      return await verifyLinuxArtifact(
+        file,
+        sigUrl,
+        async (url) => {
+          try {
+            return await fetchPilotSig(url, net.fetch, mintSaaSPilotTicket, (opts) =>
+              net.request(opts)
+            );
+          } catch (err) {
+            if (err instanceof PilotTicketError && err.kind === 'ineligible') {
+              pendingPilotIneligibleRevert = true;
+            }
+            throw err;
           }
-          throw err;
-        }
-      });
+        },
+        expected
+      );
     } catch (err) {
       if (err instanceof PilotTicketError) {
         if (err.kind === 'ineligible') {
@@ -1168,8 +1256,8 @@ async function verifyLinuxUpdateBeforeInstall(file: string | null): Promise<Linu
       throw err;
     }
   }
-  const sigUrl = `${UPDATE_ENDPOINT_URL}/${path.basename(file)}.sig`;
-  return verifyLinuxArtifact(file, sigUrl, net.fetch);
+  const sigUrl = `${UPDATE_ENDPOINT_URL}/${fileName}.sig.json`;
+  return verifyLinuxArtifact(file, sigUrl, net.fetch, expected);
 }
 
 /** Refuse a Windows installer whose trust could not be re-established this session. */
@@ -1229,13 +1317,18 @@ function refuseUnverifiedLinuxInstaller(
  */
 async function passesPlatformInstallGate(
   downloadedFile: string | null,
+  targetVersion: string,
   abandonStaleSelection: () => boolean
 ): Promise<boolean> {
   if (process.platform === 'win32') {
     // Cached NSIS bytes bypass the download hook in electron-updater 6.8.9.
     // Re-establish trust in this session using the binary-owned publisher policy.
     const verdict = downloadedFile
-      ? await verifyWindowsUpdateSignature(downloadedFile, ALLOWED_WINDOWS_PUBLISHERS)
+      ? await verifyWindowsUpdateSignature(
+          downloadedFile,
+          ALLOWED_WINDOWS_PUBLISHERS,
+          targetVersion
+        )
       : 'unavailable';
     if (abandonStaleSelection()) return false;
     if (verdict !== 'verified') {
@@ -1244,7 +1337,7 @@ async function passesPlatformInstallGate(
     }
   }
   if (process.platform === 'linux') {
-    const result = await verifyLinuxUpdateBeforeInstall(downloadedFile);
+    const result = await verifyLinuxUpdateBeforeInstall(downloadedFile, targetVersion);
     if (abandonStaleSelection()) return false;
     if (!result.verified) {
       refuseUnverifiedLinuxInstaller(result);
@@ -1295,6 +1388,23 @@ export async function safeQuitAndInstall(): Promise<boolean> {
     sendToRenderer('update:error', { message: 'No update downloaded.' });
     return false;
   }
+  if (isBlockedByVersionFloor(targetVersion)) {
+    logger?.error('SECURITY: Refusing install rejected by monotonic version floor');
+    pendingUpdateVersion = null;
+    pendingDownloadedFile = null;
+    pendingGeneration += 1;
+    if (announcedUpdateVersion === targetVersion) {
+      announcedUpdateVersion = null;
+      announcedUpdateChannel = null;
+    }
+    discardPreparedUpdate(requireLogger(), true);
+    notifyTray(settledTrayState());
+    sendToRenderer('update:error', {
+      message: 'Update blocked: version is not newer than the installed version.',
+      securityEvent: true,
+    });
+    return false;
+  }
   const locallyBlocked = isVersionLocallyBlocked(targetVersion);
   if (locallyBlocked || haltedVersions.has(targetVersion)) {
     refuseRevokedInstall(targetVersion, locallyBlocked);
@@ -1333,7 +1443,8 @@ export async function safeQuitAndInstall(): Promise<boolean> {
       });
       return false;
     }
-    if (!(await passesPlatformInstallGate(downloadedFile, abandonStaleSelection))) return false;
+    if (!(await passesPlatformInstallGate(downloadedFile, targetVersion, abandonStaleSelection)))
+      return false;
 
     if (abandonStaleSelection()) return false;
     logger?.info('Safety sentinel written, proceeding with quitAndInstall(true, true)');

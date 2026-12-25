@@ -1,12 +1,10 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
-import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { writeFile, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { LinuxArtifactExpectation } from '../../../src/main/verifyLinuxSignature';
 
-// Mutable holder so the mocked key module returns the in-test public key.
-// vi.hoisted runs before the vi.mock factory, avoiding the TDZ that a plain
-// outer `let` would hit under vi.mock hoisting.
 const keyHolder = vi.hoisted(() => ({ publicKeyPem: '' }));
 
 vi.mock('../../../src/main/linuxUpdatePublicKey', () => ({
@@ -23,72 +21,250 @@ beforeAll(() => {
   keyHolder.publicKeyPem = kp.publicKey.export({ type: 'spki', format: 'pem' }) as string;
 });
 
-async function writeArtifact(bytes: Buffer): Promise<string> {
+async function writeArtifact(
+  bytes: Buffer,
+  filename = 'ConcordVoice-1.2.3-linux-x64.AppImage'
+): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'linsig-'));
-  const p = join(dir, 'ConcordVoice-1.2.3-linux-x64.AppImage');
+  const p = join(dir, filename);
   await writeFile(p, bytes);
   return p;
 }
 
-function sigFetch(sig: Buffer, status = 200) {
+function sha512Base64(bytes: Buffer): string {
+  return createHash('sha512').update(bytes).digest('base64');
+}
+
+function buildEnvelope(
+  payloadObj: Record<string, unknown>,
+  signingKey: KeyObject = privateKey,
+  schemaVersion: unknown = 1
+): Buffer {
+  const payloadBytes = Buffer.from(JSON.stringify(payloadObj), 'utf-8');
+  const sigBytes = cryptoSign(null, payloadBytes, signingKey);
+  return Buffer.from(
+    JSON.stringify({
+      schemaVersion,
+      payload: payloadBytes.toString('base64'),
+      signature: sigBytes.toString('base64'),
+    }),
+    'utf-8'
+  );
+}
+
+function bufFetch(body: Buffer, status = 200) {
   return vi.fn(async () => ({
     ok: status >= 200 && status < 300,
     status,
     arrayBuffer: async () =>
-      sig.buffer.slice(sig.byteOffset, sig.byteOffset + sig.byteLength) as ArrayBuffer,
+      body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
   }));
 }
 
+const DEFAULT_EXPECTED: LinuxArtifactExpectation = {
+  expectedName: 'ConcordVoice-1.2.3-linux-x64.AppImage',
+  expectedVersion: '1.2.3',
+  expectedType: 'appimage',
+  expectedArch: 'x64',
+};
+
 describe('verifyLinuxArtifact', () => {
-  it('returns verified:true for a valid signature', async () => {
+  it('returns verified:true for a valid signed .sig.json envelope', async () => {
     const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
     const bytes = Buffer.from('the real artifact bytes');
     const file = await writeArtifact(bytes);
-    const sig = cryptoSign(null, bytes, privateKey);
-    expect(await verifyLinuxArtifact(file, 'https://api/x.sig', sigFetch(sig))).toEqual({
-      verified: true,
+    const envelope = buildEnvelope({
+      name: DEFAULT_EXPECTED.expectedName,
+      version: DEFAULT_EXPECTED.expectedVersion,
+      type: DEFAULT_EXPECTED.expectedType,
+      arch: DEFAULT_EXPECTED.expectedArch,
+      sha512: sha512Base64(bytes),
     });
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(envelope), DEFAULT_EXPECTED)
+    ).toEqual({ verified: true });
   });
 
-  it("flags a tampered artifact as kind:'tampered' (the tamper banner case)", async () => {
-    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
-    const file = await writeArtifact(Buffer.from('tampered bytes'));
-    const sig = cryptoSign(null, Buffer.from('original bytes'), privateKey);
-    const r = await verifyLinuxArtifact(file, 'https://api/x.sig', sigFetch(sig));
-    expect(r).toMatchObject({ verified: false, kind: 'tampered' });
-  });
-
-  it("flags a wrong-key signature as kind:'tampered'", async () => {
+  it('refuses a raw legacy 64-byte .sig file with no fallback', async () => {
     const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
     const bytes = Buffer.from('artifact bytes');
     const file = await writeArtifact(bytes);
+    const rawSig = cryptoSign(null, bytes, privateKey);
+    const r = await verifyLinuxArtifact(
+      file,
+      'https://api/x.sig.json',
+      bufFetch(rawSig),
+      DEFAULT_EXPECTED
+    );
+    expect(r).toMatchObject({ verified: false, kind: 'unavailable' });
+  });
+
+  it('rejects a validly signed envelope from an older version', async () => {
+    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
+    const bytes = Buffer.from('older artifact bytes');
+    const file = await writeArtifact(bytes);
+    const envelope = buildEnvelope({
+      name: 'ConcordVoice-1.2.3-linux-x64.AppImage',
+      version: '1.2.2',
+      type: 'appimage',
+      arch: 'x64',
+      sha512: sha512Base64(bytes),
+    });
+    const r = await verifyLinuxArtifact(
+      file,
+      'https://api/x.sig.json',
+      bufFetch(envelope),
+      DEFAULT_EXPECTED
+    );
+    expect(r).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest version mismatch' });
+  });
+
+  it('rejects a validly signed envelope for a different package type', async () => {
+    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
+    const bytes = Buffer.from('deb bytes');
+    const file = await writeArtifact(bytes);
+    const envelope = buildEnvelope({
+      name: 'ConcordVoice-1.2.3-linux-x64.AppImage',
+      version: '1.2.3',
+      type: 'deb',
+      arch: 'x64',
+      sha512: sha512Base64(bytes),
+    });
+    const r = await verifyLinuxArtifact(
+      file,
+      'https://api/x.sig.json',
+      bufFetch(envelope),
+      DEFAULT_EXPECTED
+    );
+    expect(r).toMatchObject({
+      verified: false,
+      kind: 'tampered',
+      reason: 'manifest package type mismatch',
+    });
+  });
+
+  it('rejects a validly signed envelope for a different architecture or filename', async () => {
+    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
+    const bytes = Buffer.from('artifact bytes');
+    const file = await writeArtifact(bytes);
+    const wrongArch = buildEnvelope({
+      name: DEFAULT_EXPECTED.expectedName,
+      version: '1.2.3',
+      type: 'appimage',
+      arch: 'arm64',
+      sha512: sha512Base64(bytes),
+    });
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(wrongArch), DEFAULT_EXPECTED)
+    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest architecture mismatch' });
+
+    const wrongName = buildEnvelope({
+      name: 'ConcordVoice-1.2.3-linux-arm64.AppImage',
+      version: '1.2.3',
+      type: 'appimage',
+      arch: 'x64',
+      sha512: sha512Base64(bytes),
+    });
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(wrongName), DEFAULT_EXPECTED)
+    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest filename mismatch' });
+  });
+
+  it('flags a tampered artifact digest or wrong signing key as kind:tampered', async () => {
+    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
+    const file = await writeArtifact(Buffer.from('tampered bytes'));
+    const envelope = buildEnvelope({
+      name: DEFAULT_EXPECTED.expectedName,
+      version: '1.2.3',
+      type: 'appimage',
+      arch: 'x64',
+      sha512: sha512Base64(Buffer.from('original bytes')),
+    });
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(envelope), DEFAULT_EXPECTED)
+    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'artifact digest mismatch' });
+
     const otherKey = generateKeyPairSync('ed25519').privateKey;
-    const sig = cryptoSign(null, bytes, otherKey);
-    const r = await verifyLinuxArtifact(file, 'https://api/x.sig', sigFetch(sig));
-    expect(r).toMatchObject({ verified: false, kind: 'tampered' });
+    const wrongKeyEnv = buildEnvelope(
+      {
+        name: DEFAULT_EXPECTED.expectedName,
+        version: '1.2.3',
+        type: 'appimage',
+        arch: 'x64',
+        sha512: sha512Base64(Buffer.from('tampered bytes')),
+      },
+      otherKey
+    );
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(wrongKeyEnv),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'tampered', reason: 'manifest signature does not verify' });
   });
 
-  it("treats a non-2xx fetch as kind:'unavailable' (retryable, NOT a tamper warning)", async () => {
+  it('treats non-2xx, thrown fetch, oversized, bad schemaVersion, and non-canonical base64 as kind:unavailable', async () => {
     const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
-    const file = await writeArtifact(Buffer.from('artifact bytes'));
-    const r = await verifyLinuxArtifact(file, 'https://api/x.sig', sigFetch(Buffer.alloc(64), 404));
-    expect(r).toMatchObject({ verified: false, kind: 'unavailable' });
-  });
+    const bytes = Buffer.from('artifact bytes');
+    const file = await writeArtifact(bytes);
 
-  it("treats a wrong-length signature as kind:'unavailable' (malformed/corrupt, not proven tamper)", async () => {
-    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
-    const file = await writeArtifact(Buffer.from('artifact bytes'));
-    const r = await verifyLinuxArtifact(file, 'https://api/x.sig', sigFetch(Buffer.alloc(65)));
-    expect(r).toMatchObject({ verified: false, kind: 'unavailable' });
-  });
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(Buffer.from('{}'), 404),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'unavailable' });
 
-  it("treats a thrown fetch as kind:'unavailable' (fail-closed)", async () => {
-    const { verifyLinuxArtifact } = await import('../../../src/main/verifyLinuxSignature');
-    const file = await writeArtifact(Buffer.from('artifact bytes'));
     const throwingFetch = vi.fn(async () => {
       throw new Error('network down');
     });
-    const r = await verifyLinuxArtifact(file, 'https://api/x.sig', throwingFetch);
-    expect(r).toMatchObject({ verified: false, kind: 'unavailable' });
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', throwingFetch, DEFAULT_EXPECTED)
+    ).toMatchObject({ verified: false, kind: 'unavailable' });
+
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(Buffer.alloc(20_000, 'a')),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'unavailable' });
+
+    const badSchema = buildEnvelope(
+      {
+        name: DEFAULT_EXPECTED.expectedName,
+        version: '1.2.3',
+        type: 'appimage',
+        arch: 'x64',
+        sha512: sha512Base64(bytes),
+      },
+      privateKey,
+      2
+    );
+    expect(
+      await verifyLinuxArtifact(file, 'https://api/x.sig.json', bufFetch(badSchema), DEFAULT_EXPECTED)
+    ).toMatchObject({ verified: false, kind: 'unavailable' });
+
+    const nonCanonical = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        payload: `${Buffer.from('{}').toString('base64')}\n`,
+        signature: Buffer.alloc(64).toString('base64'),
+      }),
+      'utf-8'
+    );
+    expect(
+      await verifyLinuxArtifact(
+        file,
+        'https://api/x.sig.json',
+        bufFetch(nonCanonical),
+        DEFAULT_EXPECTED
+      )
+    ).toMatchObject({ verified: false, kind: 'unavailable' });
   });
 });

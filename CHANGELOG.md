@@ -41,6 +41,7 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 ### Security
 
 - **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
+- **Updater:** Authenticated Linux updates with signed manifest envelopes binding filename, version, package type, architecture, and digest; pinned Windows Authenticode verification to the Microsoft Identity Verification Root 2020 SPKI, full leaf Subject DN, Code Signing EKU, and PE version metadata; enforced a persisted monotonic version floor; and serialized update sentinel checks with early single-instance locking.
 - **Updater:** Hardened Windows Authenticode verification to use a constant PowerShell script with an environment-variable `-LiteralPath`, added pre-download installer filename allow-listing, and pinned update download hosts per channel.
 
 ## [0.6.2] - 2026-12-25

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { UPDATER_CACHE_DIR_NAME } from '../shared/updaterCache';
+import { maxUpdateVersion, parseUpdateVersion } from '../shared/updateVersion';
 import { app } from 'electron';
 import type { UpdateLogger } from './updateLogger';
 
@@ -13,9 +14,16 @@ export interface UpdateSentinel {
   backupPath: string; // empty string if no backup (macOS/Windows)
   timestamp: number; // ms since epoch
   platform: string; // 'win32' | 'darwin' | 'linux'
+  pid?: number;
 }
 
-export type SentinelResultType = 'none' | 'success' | 'rollback' | 'stale' | 'unknown';
+export type SentinelResultType =
+  | 'none'
+  | 'success'
+  | 'rollback'
+  | 'stale'
+  | 'unknown'
+  | 'in-progress';
 
 export interface SentinelResult {
   type: SentinelResultType;
@@ -34,10 +42,15 @@ interface CleanupManifest {
 // ─── Constants ───────────────────────────────────────────────────────────
 
 const SENTINEL_FILENAME = 'update-sentinel.json';
+const SENTINEL_LOCK_FILENAME = 'update-sentinel.lock';
 const CLEANUP_FILENAME = 'update-cleanup.json';
 const STABILITY_FILENAME = 'update-stability.json';
 /** Sentinel older than 1 hour is considered stale (update likely crashed). */
 const STALE_THRESHOLD_MS = 60 * 60 * 1000;
+/** Lock file older than 30 seconds is considered stale even if PID reuse occurred. */
+const SENTINEL_LOCK_STALE_MS = 30_000;
+/** Grace window after the preparing process exits while the OS installer runs. */
+export const INSTALL_HANDOFF_GRACE_MS = 20_000;
 /** Post-update runtime stability window before deleting sentinel/backup (#45). */
 export const STABILITY_WINDOW_MS = 60_000;
 /** Early crashes within the stability window before tripping local blocklist (#45). */
@@ -57,6 +70,7 @@ export interface UpdateStabilityState {
   bootInProgress: boolean;
   confirmed: boolean;
   blockedVersions: string[];
+  highestInstalledVersion?: string;
 }
 
 export type StabilityWindowResult =
@@ -68,11 +82,17 @@ let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
 let stabilityMonitoringActive = false;
 let cachedBlockedVersions: string[] | null = null;
 let cachedBlockedDir: string | null = null;
+let cachedHighestVersion: string | null = null;
+let cachedHighestDir: string | null = null;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
 function sentinelPath(): string {
   return path.join(app.getPath('userData'), SENTINEL_FILENAME);
+}
+
+function sentinelLockPath(): string {
+  return path.join(app.getPath('userData'), SENTINEL_LOCK_FILENAME);
 }
 
 function cleanupPath(): string {
@@ -116,6 +136,7 @@ function readStabilityState(): UpdateStabilityState {
         .filter((v): v is string => typeof v === 'string' && v.length > 0)
         .slice(-MAX_BLOCKED_VERSIONS)
     : [];
+  const highestInstalledVersion = parseUpdateVersion(parsed.highestInstalledVersion)?.raw;
   return {
     pendingFinalization,
     earlyCrashes:
@@ -127,6 +148,7 @@ function readStabilityState(): UpdateStabilityState {
     bootInProgress: parsed.bootInProgress === true,
     confirmed: parsed.confirmed === true,
     blockedVersions,
+    ...(highestInstalledVersion ? { highestInstalledVersion } : {}),
   };
 }
 
@@ -136,8 +158,11 @@ function writeStabilityState(state: UpdateStabilityState): void {
     blockedVersions: state.blockedVersions.slice(-MAX_BLOCKED_VERSIONS),
   };
   writeJsonAtomic(stabilityPath(), bounded);
+  const userDataDir = app.getPath('userData');
   cachedBlockedVersions = bounded.blockedVersions;
-  cachedBlockedDir = app.getPath('userData');
+  cachedBlockedDir = userDataDir;
+  cachedHighestVersion = bounded.highestInstalledVersion ?? null;
+  cachedHighestDir = userDataDir;
 }
 
 function appendBlockedVersion(existing: string[], version: string): string[] {
@@ -160,6 +185,69 @@ function safeReadJson<T>(filePath: string): T | null {
     return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
   } catch {
     return null;
+  }
+}
+
+function isProcessAlive(pid: unknown): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function isSentinelLockStale(lockFile: string): boolean {
+  const parsed = safeReadJson<{ pid?: unknown; timestamp?: unknown }>(lockFile);
+  if (parsed) {
+    if (!isProcessAlive(parsed.pid)) return true;
+    if (typeof parsed.timestamp === 'number' && Date.now() - parsed.timestamp > SENTINEL_LOCK_STALE_MS) {
+      return true;
+    }
+    return false;
+  }
+  try {
+    return Date.now() - fs.statSync(lockFile).mtimeMs > SENTINEL_LOCK_STALE_MS;
+  } catch {
+    return true;
+  }
+}
+
+function acquireSentinelLockFd(lockFile: string): number | 'busy' | Error {
+  const flags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      const fd = fs.openSync(lockFile, flags, 0o600);
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, timestamp: Date.now() }), 'utf-8');
+      return fd;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') return err as Error;
+      if (attempt === 0 && isSentinelLockStale(lockFile)) {
+        safeUnlink(lockFile);
+        continue;
+      }
+      return 'busy';
+    }
+  }
+  return 'busy';
+}
+
+function withSentinelLock<T>(
+  fn: () => T
+): { status: 'ok'; value: T } | { status: 'busy' } | { status: 'error'; error: Error } {
+  const lockFile = sentinelLockPath();
+  const acquired = acquireSentinelLockFd(lockFile);
+  if (acquired === 'busy') return { status: 'busy' };
+  if (acquired instanceof Error) return { status: 'error', error: acquired };
+  try {
+    fs.closeSync(acquired);
+    return { status: 'ok', value: fn() };
+  } finally {
+    safeUnlink(lockFile);
   }
 }
 
@@ -291,11 +379,7 @@ function purgeUpdaterMetadata(logger: UpdateLogger): void {
 
 // ─── Public API ──────────────────────────────────────────────────────────
 
-/**
- * Check for an update sentinel file on startup.
- * Determines if the last update succeeded, failed, or is stale.
- */
-export function checkUpdateSentinel(logger: UpdateLogger): SentinelResult {
+function evaluateSentinel(logger: UpdateLogger): SentinelResult {
   const sPath = sentinelPath();
 
   const sentinel = safeReadJson<UpdateSentinel>(sPath);
@@ -336,7 +420,23 @@ export function checkUpdateSentinel(logger: UpdateLogger): SentinelResult {
   }
 
   if (currentVersion === sentinel.fromVersion) {
-    // Old version is still running → update failed
+    if (typeof sentinel.pid === 'number') {
+      const ownerAlive = isProcessAlive(sentinel.pid);
+      const ageMs = Date.now() - sentinel.timestamp;
+      const withinGrace = ageMs >= 0 && ageMs < INSTALL_HANDOFF_GRACE_MS;
+      if (ownerAlive || withinGrace) {
+        logger.info(
+          `Update install still in progress: v${sentinel.fromVersion} → v${sentinel.toVersion}`
+        );
+        return {
+          type: 'in-progress',
+          fromVersion: sentinel.fromVersion,
+          toVersion: sentinel.toVersion,
+          backupPath: sentinel.backupPath,
+        };
+      }
+    }
+    // Old version is still running past handoff grace → update failed
     return {
       type: 'rollback',
       fromVersion: sentinel.fromVersion,
@@ -355,6 +455,23 @@ export function checkUpdateSentinel(logger: UpdateLogger): SentinelResult {
     fromVersion: sentinel.fromVersion,
     toVersion: sentinel.toVersion,
   };
+}
+
+/**
+ * Check for an update sentinel file on startup.
+ * Serialized by an atomic lock file so concurrent launches do not misclassify
+ * an active installer handoff as a failed rollback.
+ */
+export function checkUpdateSentinel(logger: UpdateLogger): SentinelResult {
+  const locked = withSentinelLock(() => evaluateSentinel(logger));
+  if (locked.status === 'busy') {
+    logger.info('Update sentinel lock is held by another process; treating update as in-progress');
+    return { type: 'in-progress' };
+  }
+  if (locked.status === 'error') {
+    return { type: 'none' };
+  }
+  return locked.value;
 }
 
 /**
@@ -382,17 +499,28 @@ export async function prepareForUpdate(
     }
   }
 
-  // Write sentinel file
+  // Write sentinel file atomically under the cross-process lock
   const sentinel: UpdateSentinel = {
     fromVersion,
     toVersion,
     backupPath,
     timestamp: Date.now(),
     platform: process.platform,
+    pid: process.pid,
   };
 
   try {
-    fs.writeFileSync(sentinelPath(), JSON.stringify(sentinel, null, 2), 'utf-8');
+    const locked = withSentinelLock(() => {
+      writeJsonAtomic(sentinelPath(), sentinel);
+    });
+    if (locked.status === 'busy') {
+      logger.error('Failed to write update sentinel: update sentinel lock is held by another process');
+      if (backupPath) safeUnlink(backupPath);
+      return false;
+    }
+    if (locked.status === 'error') {
+      throw locked.error;
+    }
     logger.info(
       `Update sentinel written: v${fromVersion} → v${toVersion} (backup: ${backupPath || 'none'})`
     );
@@ -549,6 +677,53 @@ function pruneTrivialLogs(logDir: string, logger: UpdateLogger): void {
 }
 
 // ─── Post-Update Stability Window & Crash-Loop Guard (#45) ───────────────
+
+/** Returns the highest version ever observed on this installation, or null. */
+export function getHighestInstalledVersion(): string | null {
+  const userDataDir = app.getPath('userData');
+  if (cachedHighestDir === userDataDir) {
+    return cachedHighestVersion;
+  }
+  const state = readStabilityState();
+  cachedBlockedVersions = state.blockedVersions;
+  cachedBlockedDir = userDataDir;
+  cachedHighestVersion = state.highestInstalledVersion ?? null;
+  cachedHighestDir = userDataDir;
+  return cachedHighestVersion;
+}
+
+/**
+ * Advance the persisted monotonic version floor when `currentVersion` is newer.
+ * Never lowers the floor.
+ */
+export function recordInstalledVersion(
+  currentVersion: string,
+  logger?: UpdateLogger | null
+): string | null {
+  const state = readStabilityState();
+  const previous = state.highestInstalledVersion ?? null;
+  const nextFloor = maxUpdateVersion(previous, currentVersion);
+  if (nextFloor !== null && nextFloor !== previous) {
+    state.highestInstalledVersion = nextFloor;
+    try {
+      writeStabilityState(state);
+    } catch (err) {
+      logger?.warn(`Failed to persist monotonic version floor: ${(err as Error).message}`);
+    }
+  } else {
+    const userDataDir = app.getPath('userData');
+    cachedHighestVersion = nextFloor;
+    cachedHighestDir = userDataDir;
+  }
+  return nextFloor;
+}
+
+/** Return the effective monotonic version floor: max(currentVersion, persisted floor). */
+export function getMonotonicVersionFloor(
+  currentVersion: string = app.getVersion()
+): string | null {
+  return maxUpdateVersion(currentVersion, getHighestInstalledVersion());
+}
 
 /** Returns true if `version` previously crash-looped on this installation. */
 export function isVersionLocallyBlocked(version: string): boolean {
@@ -793,4 +968,6 @@ export function _resetStabilityStateForTesting(): void {
   stabilityMonitoringActive = false;
   cachedBlockedVersions = null;
   cachedBlockedDir = null;
+  cachedHighestVersion = null;
+  cachedHighestDir = null;
 }
