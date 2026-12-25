@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 93 schemas total: 89 subscriber events (handled via wsService.on) + 4
+ * 94 schemas total: 90 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -884,6 +884,21 @@ export const DMGroupDeletedSchema = z.object({
   data: z.object({
     conversation_id: UUID,
     deleted_by: UUID.optional(),
+  }),
+});
+
+/**
+ * `dm_conversation_updated` — group DM name or icon updated.
+ * Server emitters: `services/control-plane/internal/media/handlers.go`
+ * (`storeDMIcon`) and `services/control-plane/internal/dm/handlers.go`
+ * (`UpdateConversation`), delivered fail-closed to current participants.
+ */
+export const DMConversationUpdatedSchema = z.object({
+  type: z.literal('dm_conversation_updated'),
+  data: z.object({
+    conversation_id: UUID,
+    name: z.string().max(256).nullable().optional(),
+    icon_url: MediaURL.nullable().optional(),
   }),
 });
 
@@ -2140,7 +2155,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (93 schemas: 89 subscriber + 4 envelope)
+// 4. The discriminated union (94 schemas: 90 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2261,6 +2276,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   DMParticipantRemovedSchema,
   DMRoleChangedSchema,
   DMGroupDeletedSchema,
+  DMConversationUpdatedSchema,
   DMSubscribedSchema,
   DMConversationHiddenSchema,
   DMConversationClearedSchema,
@@ -2359,7 +2375,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 93 schemas (89 subscriber + 4 envelope-only;
+// TOTAL: 94 schemas (90 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
@@ -2402,6 +2418,7 @@ export type DMParticipantAddedPayload = z.infer<typeof DMParticipantAddedSchema>
 export type DMParticipantRemovedPayload = z.infer<typeof DMParticipantRemovedSchema>['data'];
 export type DMRoleChangedPayload = z.infer<typeof DMRoleChangedSchema>['data'];
 export type DMGroupDeletedPayload = z.infer<typeof DMGroupDeletedSchema>['data'];
+export type DMConversationUpdatedPayload = z.infer<typeof DMConversationUpdatedSchema>['data'];
 export type DMSubscribedPayload = z.infer<typeof DMSubscribedSchema>['data'];
 
 // Friend system

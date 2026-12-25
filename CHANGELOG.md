@@ -34,6 +34,7 @@ A very long code block in a message or Markdown file no longer freezes the app, 
 ### Added
 
 - **Direct messages:** The conversation history now shows a call while it happens. One line says when the call started and when it was answered, and then becomes the final result without a reload. The server must send the new call events; with an older server, the line appears after the call as before.
+- **Direct messages:** Group DM names and icons now update immediately when the server broadcasts `dm_conversation_updated`, invalidating or evicting the cached icon entry right away instead of waiting for the background refresh interval.
 - **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
 - **Chat:** Copy a sent image: right-click it and choose Copy image, or use the copy button in the full-screen viewer. The copy has the picture only, without the file's metadata. A moving image copies as its first frame.
 - **DMs:** A group DM can now hold up to 25 people, when the server allows it. A server that does not state a limit still allows 10 ([Self-Hosted#118](https://github.com/Concord-Voice/Self-Hosted/issues/118)).
