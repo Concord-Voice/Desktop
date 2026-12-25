@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../mocks/server';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -10,7 +10,6 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import { gracefulReset, recoveryReset } from '@/renderer/services/system/resetService';
 import { getApiBase, resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
-import { renderHook } from '@testing-library/react';
 
 const imageBytes = new Uint8Array([137, 80, 78, 71]);
 const createObjectURL = vi.fn(() => 'blob:media-integration');
@@ -165,5 +164,110 @@ describe('Identity media cache integration', () => {
     render(<AuthenticatedMediaImage source={iconPath} alt="No Fallback Server" />);
     const img = screen.getByRole('img', { name: 'No Fallback Server' });
     expect(img).not.toHaveAttribute('src');
+  });
+
+  it('reverts AuthenticatedMediaImage to fallback on decode error and forwards onError', async () => {
+    const iconPath = '/api/v1/media/server-icons/00000000-0000-4000-8000-000000000051';
+    const onError = vi.fn();
+    server.use(
+      http.get(`${getApiBase()}${iconPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('session-1');
+
+    render(
+      <AuthenticatedMediaImage
+        source={iconPath}
+        alt="Broken Server"
+        fallback={<span data-testid="decode-fallback">B</span>}
+        onError={onError}
+      />
+    );
+
+    const img = await waitFor(() => screen.getByRole('img', { name: 'Broken Server' }));
+    fireEvent.error(img);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('decode-fallback')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('evicts removed server icon when fetchServers reconciliation drops a server', async () => {
+    const serverId = '00000000-0000-4000-8000-000000000060';
+    const iconPath = `/api/v1/media/server-icons/${serverId}`;
+    server.use(
+      http.get(`${getApiBase()}${iconPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      ),
+      http.get(`${getApiBase()}/api/v1/servers`, () => HttpResponse.json({ servers: [] }))
+    );
+    useAuthStore.getState().setAccessToken('session-1');
+    useServerStore.setState({
+      servers: [
+        {
+          id: serverId,
+          name: 'Gone Server',
+          owner_id: 'owner-1',
+          created_at: '2026-01-01T00:00:00Z',
+          role: 'member',
+        } as never,
+      ],
+    });
+
+    const view = renderHook(() => useAuthenticatedMediaUrl(iconPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:media-integration'));
+    view.unmount();
+
+    await act(async () => {
+      await useServerStore.getState().fetchServers();
+    });
+
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:media-integration');
+  });
+
+  it('evicts omitted group DM icon when fetchConversations reconciliation drops a conversation', async () => {
+    const convId = '00000000-0000-4000-8000-000000000061';
+    const dmIconPath = `/api/v1/media/dm-icons/${convId}`;
+    server.use(
+      http.get(`${getApiBase()}${dmIconPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      ),
+      http.get(`${getApiBase()}/api/v1/dm/conversations`, () =>
+        HttpResponse.json({ conversations: [] })
+      )
+    );
+    useAuthStore.getState().setAccessToken('session-1');
+    useDMStore.setState({
+      conversations: [
+        {
+          id: convId,
+          isGroup: true,
+          isPersonal: false,
+          name: 'Omitted Crew',
+          participants: [],
+          iconUrl: dmIconPath,
+          lastMessage: null,
+          unreadCount: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    const view = renderHook(() => useAuthenticatedMediaUrl(dmIconPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:media-integration'));
+    view.unmount();
+
+    await act(async () => {
+      await useDMStore.getState().fetchConversations();
+    });
+
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:media-integration');
   });
 });

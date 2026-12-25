@@ -146,8 +146,10 @@ function revokeEntryUrl(entry: MediaCacheEntry): void {
 function deleteEntry(entry: MediaCacheEntry): void {
   abortEntryFetch(entry);
   revokeEntryUrl(entry);
-  retryAttempts.delete(entry.key);
-  cacheEntries.delete(entry.key);
+  if (cacheEntries.get(entry.key) === entry) {
+    retryAttempts.delete(entry.key);
+    cacheEntries.delete(entry.key);
+  }
 }
 
 function enforceCacheBudget(): void {
@@ -227,12 +229,16 @@ function ensureBoundarySubscriptions(): void {
 ensureBoundarySubscriptions();
 
 function scheduleEntryRetry(entry: MediaCacheEntry, context: ApiRequestContext): void {
-  if (!entry.allowRetry || !isEntryContextCurrent(entry, context)) return;
+  if (entry.exhausted || !entry.allowRetry || !isEntryContextCurrent(entry, context)) return;
   const attempts = retryAttempts.get(entry.key) ?? 0;
   if (attempts >= 2) {
     retryAttempts.delete(entry.key);
     entry.exhausted = true;
     return;
+  }
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
   }
   retryAttempts.set(entry.key, attempts + 1);
   entry.retryTimer = setTimeout(
@@ -297,8 +303,10 @@ function commitFetchedBlob(
 
 function disposeNonRetryingEntry(entry: MediaCacheEntry, controller: AbortController): void {
   if (!entry.allowRetry && cacheEntries.get(entry.key) === entry) {
+    const hadUrl = entry.url !== null;
     controller.abort();
     deleteEntry(entry);
+    if (hadUrl) notifyMedia();
   }
 }
 
@@ -405,12 +413,18 @@ function handleEntryFetchError(
     scheduleEntryRetry(entry, context);
     return;
   }
+  const hadUrl = entry.url !== null;
   controller.abort();
   deleteEntry(entry);
+  if (hadUrl) notifyMedia();
 }
 
 function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
   if (entry.inFlight) return;
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
   const controller = new AbortController();
   entry.inFlight = controller;
 
@@ -615,6 +629,9 @@ export function useAuthenticatedGroupDmIconUrl(
 
   const eligible =
     isGroup &&
+    Boolean(conversationId) &&
+    conversationId !== '.' &&
+    conversationId !== '..' &&
     Boolean(iconSource) &&
     Boolean(currentUserId) &&
     currentUserId === accountUserId &&

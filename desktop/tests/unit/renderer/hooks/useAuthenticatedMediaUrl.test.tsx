@@ -11,9 +11,12 @@ import {
   MAX_CACHEABLE_ENTRY_BYTES,
   MAX_CACHED_BYTES,
   MAX_CACHED_ENTRIES,
+  useAuthenticatedGroupDmIconUrl,
   useAuthenticatedMediaUrl,
 } from '@/renderer/hooks/ui/useAuthenticatedMediaUrl';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import {
   getApiBase,
   resetRuntimeServerBase,
@@ -32,6 +35,7 @@ beforeEach(() => {
   resetAllStores();
   resetRuntimeServerBase();
   createObjectURL.mockClear();
+  createObjectURL.mockImplementation(() => 'blob:authenticated-avatar');
   revokeObjectURL.mockClear();
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
@@ -662,5 +666,100 @@ describe('useAuthenticatedMediaUrl', () => {
       view.unmount();
     }
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:chunked');
+  });
+
+  it('does not let an evicted predecessor unmount orphan a replacement entry for the same key', async () => {
+    createObjectURL.mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+
+    const first = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(first.result.current).toBe('blob:first'));
+
+    act(() => evictAuthenticatedMediaUrl(mediaPath));
+    expect(first.result.current).toBeUndefined();
+
+    const second = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(second.result.current).toBe('blob:second'));
+
+    // Unmounting `first` drops its old evicted entry to refs=0, which must NOT
+    // delete `second`'s active replacement entry from cacheEntries.
+    first.unmount();
+    expect(second.result.current).toBe('blob:second');
+    expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:second');
+
+    act(() => clearAuthenticatedMediaCache());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:second');
+    second.unmount();
+  });
+
+  it('notifies mounted group DM subscribers when non-retrying SWR fails with 500', async () => {
+    const convId = '00000000-0000-4000-8000-000000000077';
+    let requests = 0;
+    server.use(
+      http.get(`${getApiBase()}/api/v1/media/dm-icons/${convId}`, () => {
+        requests++;
+        if (requests === 1) {
+          return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new HttpResponse(null, { status: 500 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    useUserStore.setState({ user: { id: 'user-1', username: 'alice' } as never });
+    useDMStore.setState({
+      conversations: [
+        {
+          id: convId,
+          isGroup: true,
+          isPersonal: false,
+          name: 'Crew',
+          participants: [],
+          iconUrl: `/api/v1/media/dm-icons/${convId}`,
+          lastMessage: null,
+          unreadCount: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    const view = renderHook(() =>
+      useAuthenticatedGroupDmIconUrl(convId, `/api/v1/media/dm-icons/${convId}`, true, 'user-1')
+    );
+    await waitFor(() => expect(view.result.current.url).toBe('blob:authenticated-avatar'));
+
+    act(() => markAllAuthenticatedMediaStale());
+    await waitFor(() => expect(view.result.current.url).toBeUndefined());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authenticated-avatar');
+    view.unmount();
+  });
+
+  it('rejects dot-segment conversationIds in useAuthenticatedGroupDmIconUrl', () => {
+    let requests = 0;
+    server.use(
+      http.get(/\/api\/v1\/media\//, () => {
+        requests++;
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    useUserStore.setState({ user: { id: 'user-1', username: 'alice' } as never });
+
+    for (const badId of ['.', '..']) {
+      const view = renderHook(() =>
+        useAuthenticatedGroupDmIconUrl(badId, `/api/v1/media/dm-icons/${badId}`, true, 'user-1')
+      );
+      expect(view.result.current.url).toBeUndefined();
+      view.unmount();
+    }
+    expect(requests).toBe(0);
   });
 });

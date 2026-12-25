@@ -36,6 +36,7 @@ import {
  * without installing the terminal NOT_MEMBER revocation marker.
  */
 function discardConversationViewState(conversationId: string): void {
+  evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`);
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
   // Do NOT prune activeDMCalls or voiceEventCursor on a nonterminal Hide (DS-2):
@@ -993,7 +994,6 @@ export const useDMStore = wrapStore(
 
           discardConversationView: (id: string) => {
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
-            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             discardConversationViewState(id);
             set((state) => ({
               conversations: state.conversations.filter((c) => c.id !== id),

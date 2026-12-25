@@ -72,6 +72,8 @@ function purgeMissingServerState(
   const fetchedServerIds = new Set(fetchedServers.map((server) => server.id));
   for (const server of currentServers) {
     if (fetchedServerIds.has(server.id)) continue;
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${server.id}`);
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${server.id}`);
     useChannelStore.getState().removeServerChannels(server.id);
     useVoiceStore.getState().pruneServerVoiceState(server.id);
     useUnreadStore.getState().clearServerUnread(server.id);
