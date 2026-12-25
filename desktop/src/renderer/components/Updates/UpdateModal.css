@@ -7,17 +7,17 @@
   max-height: min(82vh, 680px);
   padding: 0;
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg, 12px);
+  border-radius: 12px;
   background: var(--bg-primary);
   color: var(--text-primary);
-  box-shadow: var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, 0.35));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .update-modal::backdrop {
-  background: var(--backdrop-bg, rgba(0, 0, 0, 0.55));
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .update-modal__header {
@@ -43,18 +43,20 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-md, 8px);
-  background: var(--bg-tertiary, var(--bg-primary));
-  color: var(--accent-primary, var(--text-primary));
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
   flex-shrink: 0;
 }
 
 .update-modal__icon--rollback {
-  color: var(--warning-color, var(--text-primary));
+  color: var(--text-primary);
+  border: 1px solid var(--error-color);
 }
 
 .update-modal__icon--downloaded {
-  color: var(--success-color, var(--accent-primary, var(--text-primary)));
+  color: var(--text-primary);
+  border: 1px solid var(--success-color);
 }
 
 .update-modal__title {
@@ -78,16 +80,22 @@
   height: 28px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
 }
 
-.update-modal__close:hover,
-.update-modal__close:focus-visible {
-  background: var(--bg-hover, var(--bg-tertiary, var(--bg-primary)));
+.update-modal__close:hover {
+  background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.update-modal__close:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
 }
 
 .update-modal__body {
@@ -108,10 +116,10 @@
 .update-modal__error {
   margin: 0;
   padding: 10px 12px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid var(--danger-color, var(--border-color));
+  border-radius: 6px;
+  border: 1px solid var(--error-color);
   background: var(--bg-secondary);
-  color: var(--danger-color, var(--text-primary));
+  color: var(--text-primary);
   font-size: 13px;
 }
 
@@ -140,7 +148,7 @@
   gap: 8px;
   padding: 12px 14px;
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md, 8px);
+  border-radius: 8px;
   background: var(--bg-secondary);
 }
 
@@ -180,13 +188,18 @@
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: var(--accent-primary, var(--text-primary));
+  color: var(--link-color);
   text-decoration: none;
 }
 
-.update-modal__link:hover,
+.update-modal__link:hover {
+  text-decoration: underline;
+}
+
 .update-modal__link:focus-visible {
   text-decoration: underline;
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
 }
 
 .update-modal__footer {
@@ -202,10 +215,15 @@
 .update-modal__btn {
   height: 34px;
   padding: 0 14px;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: 6px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.update-modal__btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
 }
 
 .update-modal__btn.secondary {
@@ -214,18 +232,16 @@
   color: var(--text-primary);
 }
 
-.update-modal__btn.secondary:hover,
-.update-modal__btn.secondary:focus-visible {
-  background: var(--bg-hover, var(--bg-tertiary, var(--bg-primary)));
+.update-modal__btn.secondary:hover {
+  background: var(--bg-hover);
 }
 
 .update-modal__btn.primary {
   border: 1px solid transparent;
-  background: var(--accent-primary);
-  color: var(--text-on-accent, var(--text-primary));
+  background: var(--accent-secondary);
+  color: var(--on-accent-secondary);
 }
 
-.update-modal__btn.primary:hover,
-.update-modal__btn.primary:focus-visible {
+.update-modal__btn.primary:hover {
   filter: brightness(1.06);
 }

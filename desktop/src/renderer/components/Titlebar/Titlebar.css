@@ -73,10 +73,10 @@
   display: inline-flex;
   align-items: center;
   gap: 0;
-  border-radius: var(--radius-pill, 999px);
+  border-radius: 999px;
   border: 1px solid var(--border-color);
-  background: var(--bg-tertiary, var(--bg-primary));
-  color: var(--accent-primary, var(--text-primary));
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -96,13 +96,13 @@
 }
 
 .titlebar-update-btn--rollback {
-  color: var(--warning-color, var(--text-primary));
-  border-color: var(--warning-color, var(--border-color));
+  color: var(--text-primary);
+  border-color: var(--error-color);
 }
 
 .titlebar-update-btn--downloaded {
-  color: var(--success-color, var(--accent-primary, var(--text-primary)));
-  border-color: var(--success-color, var(--border-color));
+  color: var(--text-primary);
+  border-color: var(--success-color);
 }
 
 .titlebar-update-btn__icon {
@@ -121,23 +121,25 @@
     opacity 0.15s ease;
 }
 
-.titlebar-update-btn:hover,
+.titlebar-update-btn:hover {
+  padding: 0 8px 0 6px;
+  gap: 5px;
+  background: var(--bg-hover);
+  border-color: var(--accent-primary);
+}
+
 .titlebar-update-btn:focus-visible {
   padding: 0 8px 0 6px;
   gap: 5px;
-  background: var(--bg-hover, var(--bg-primary));
-  border-color: var(--accent-primary, var(--border-color));
+  background: var(--bg-hover);
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
 }
 
 .titlebar-update-btn:hover .titlebar-update-btn__label,
 .titlebar-update-btn:focus-visible .titlebar-update-btn__label {
   max-width: 140px;
   opacity: 1;
-}
-
-.titlebar-update-btn:focus-visible {
-  outline: 2px solid var(--accent-primary, var(--text-primary));
-  outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {

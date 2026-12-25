@@ -15,7 +15,12 @@ import {
 } from '../../legalDocuments';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import { compactSpaHash } from '../../utils/runtime/clientVersion';
-import { type UpdateChannel, type UpdateChannelChangedReason } from '../../../shared/updateChannel';
+import {
+  type AutoUpdateState,
+  type UpdateChannel,
+  type UpdateChannelChangedReason,
+} from '../../../shared/updateChannel';
+import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 import { UpdateChannelPicker } from './UpdateChannelPicker';
 import './AboutUpdateSection.css';
 
@@ -133,6 +138,57 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+interface AutoUpdateToggleProps {
+  state: AutoUpdateState;
+  updating: boolean;
+  error: string | null;
+  onToggle: (enabled: boolean) => void;
+}
+
+const AutoUpdateToggle: React.FC<AutoUpdateToggleProps> = ({
+  state,
+  updating,
+  error,
+  onToggle,
+}) => {
+  const locked = state.lockedByChannel;
+  const checked = locked ? true : state.enabled;
+  return (
+    <div className="about-auto-update">
+      <div className="about-setting-row">
+        <div className="about-setting-info">
+          <span className="about-setting-label">Automatic Updates on Startup</span>
+          <span className="about-setting-description">
+            {locked
+              ? 'Automatic updates are required on Pre-Release and Pilot channels to keep up with frequent changes.'
+              : 'Checks for, downloads, and installs updates on startup before signing in.'}
+          </span>
+        </div>
+        <ToggleSwitch
+          checked={checked}
+          disabled={locked || updating}
+          onChange={onToggle}
+          label="Automatic Updates on Startup"
+          inputRole="switch"
+        />
+      </div>
+      {!locked && !state.enabled && (
+        <div className="about-update-warning" role="note">
+          Delaying updates may cause your client to lose access to the{' '}
+          <strong>Hosted Concord Voice Network</strong> if it falls behind the minimum required
+          version or misses a critical security patch. <strong>Self-hosted servers</strong> set
+          their own version parameters and may still allow connections.
+        </div>
+      )}
+      {error && (
+        <div className="about-update-error-text" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+};
+
 // Status-row icons, shared by the Interface and Client signals so the two lines
 // read as one system (the user's "two clean signals" ask).
 const CheckCircleIcon: React.FC = () => (
@@ -181,11 +237,22 @@ const AboutUpdateSection: React.FC = () => {
   const [channelChangeReason, setChannelChangeReason] = useState<UpdateChannelChangedReason | null>(
     null
   );
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
-  const [updateVersion, setUpdateVersion] = useState('');
-  const [progress, setProgress] = useState<DownloadProgress | null>(null);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const [autoUpdateState, setAutoUpdateState] = useState<AutoUpdateState>({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable',
+  });
+  const [autoUpdateUpdating, setAutoUpdateUpdating] = useState(false);
+  const [autoUpdateError, setAutoUpdateError] = useState<string | null>(null);
+
+  const updatePhase = useUpdateStatusStore((s) => s.phase);
+  const updateVersion = useUpdateStatusStore((s) => s.availableVersion);
+  const progress = useUpdateStatusStore((s) => s.progress);
+  const errorMessage = useUpdateStatusStore((s) => s.errorMessage);
+  const lastCheckedAt = useUpdateStatusStore((s) => s.lastCheckedAt);
+  const updateStatus: UpdateStatus = updatePhase === 'rollback' ? 'error' : updatePhase;
+  const lastChecked = lastCheckedAt !== null ? new Date(lastCheckedAt) : null;
 
   // SPA (UI) update axis state — bundled-vs-remote + a manual "Load latest UI".
   const [spaStatus, setSpaStatus] = useState<SpaCheckStatus>('idle');
@@ -227,6 +294,9 @@ const AboutUpdateSection: React.FC = () => {
     });
     void globalThis.electron?.getDeveloperMode?.().then(setDeveloperMode);
     void globalThis.electron?.getUpdateLogPath?.().then(setLogPath);
+    void globalThis.electron?.getAutoUpdate?.().then((state) => {
+      if (state) setAutoUpdateState(state);
+    });
   }, []);
 
   useEffect(() => {
@@ -241,37 +311,13 @@ const AboutUpdateSection: React.FC = () => {
     };
   }, []);
 
-  // Subscribe to update events
   useEffect(() => {
-    if (!globalThis.electron?.onUpdateAvailable) return;
-
-    const cleanups = [
-      globalThis.electron.onUpdateAvailable((info) => {
-        setUpdateVersion(info.version);
-        setUpdateStatus('available');
-        setLastChecked(new Date());
-      }),
-      globalThis.electron.onUpdateNotAvailable(() => {
-        setUpdateStatus('up-to-date');
-        setLastChecked(new Date());
-      }),
-      globalThis.electron.onUpdateDownloadProgress((prog) => {
-        setUpdateStatus('downloading');
-        setProgress(prog);
-      }),
-      globalThis.electron.onUpdateDownloaded((info) => {
-        setUpdateVersion(info.version);
-        setUpdateStatus('downloaded');
-        setProgress(null);
-      }),
-      globalThis.electron.onUpdateError((err) => {
-        setUpdateStatus('error');
-        setErrorMessage(err.message);
-      }),
-    ];
-
+    const unsubscribe = globalThis.electron?.onUpdateAutoUpdateChanged?.((state) => {
+      setAutoUpdateState(state);
+      setAutoUpdateError(null);
+    });
     return () => {
-      for (const fn of cleanups) fn();
+      unsubscribe?.();
     };
   }, []);
 
@@ -297,9 +343,10 @@ const AboutUpdateSection: React.FC = () => {
   }, []);
 
   const handleCheckForUpdates = useCallback(async () => {
-    setUpdateStatus('checking');
+    const store = useUpdateStatusStore.getState();
+    store.setManualCheckPending(true);
+    store.setChecking();
     setSpaChecked(true);
-    setErrorMessage('');
     let desktopCheckFailed = false;
     const desktopCheck = (async () => {
       try {
@@ -311,8 +358,7 @@ const AboutUpdateSection: React.FC = () => {
 
     await Promise.all([desktopCheck, refreshSpaStatus()]);
     if (desktopCheckFailed) {
-      setUpdateStatus('error');
-      setErrorMessage('Failed to check for updates.');
+      store.setError('Failed to check for updates.');
     }
   }, [refreshSpaStatus]);
 
@@ -334,17 +380,36 @@ const AboutUpdateSection: React.FC = () => {
   }, [refreshSpaStatus]);
 
   const handleDownload = useCallback(async () => {
-    setUpdateStatus('downloading');
-    setProgress({ percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 });
+    const store = useUpdateStatusStore.getState();
+    store.setDownloadProgress({ percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 });
     try {
       await globalThis.electron?.downloadUpdate();
     } catch (err) {
       // The IPC rejection carries the real electron-updater error.
       // onUpdateError also fires (via a separate IPC channel) with the same info.
       const msg = err instanceof Error ? err.message : String(err);
-      setUpdateStatus('error');
-      setErrorMessage(msg || 'Download failed.');
-      setProgress(null);
+      store.setError(msg || 'Download failed.');
+    }
+  }, []);
+
+  const handleAutoUpdateToggle = useCallback(async (enabled: boolean) => {
+    const setter = globalThis.electron?.setAutoUpdate;
+    if (!setter) return;
+    setAutoUpdateUpdating(true);
+    setAutoUpdateError(null);
+    try {
+      const result = await setter(enabled);
+      if (result.ok) {
+        setAutoUpdateState(result.state);
+      } else if (result.reason === 'locked-by-channel') {
+        setAutoUpdateError('Automatic updates cannot be disabled on Pre-Release or Pilot.');
+      } else {
+        setAutoUpdateError('Could not save your automatic update setting. Please try again.');
+      }
+    } catch {
+      setAutoUpdateError('Could not save your automatic update setting. Please try again.');
+    } finally {
+      setAutoUpdateUpdating(false);
     }
   }, []);
 
@@ -548,6 +613,16 @@ const AboutUpdateSection: React.FC = () => {
             onRelaunch={handleRelaunch}
           />
         )}
+
+        {/* Auto-Update toggle */}
+        <AutoUpdateToggle
+          state={autoUpdateState}
+          updating={autoUpdateUpdating}
+          error={autoUpdateError}
+          onToggle={(enabled) => {
+            void handleAutoUpdateToggle(enabled);
+          }}
+        />
 
         {/* Check for updates */}
         <div className="about-update-check">

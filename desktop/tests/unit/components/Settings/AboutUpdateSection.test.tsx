@@ -1,10 +1,11 @@
-import { render, screen, fireEvent, userEvent, within } from '../../../test-utils';
+import { render, screen, fireEvent, userEvent, within, act } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { _resetBootConnectionForTesting } from '@/renderer/services/system/bootConnection';
 import { SAAS_SERVICE_ID } from '@/shared/connectionIdentity';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { FREE_ENTITLEMENT, useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
+import { useUpdateStatusStore } from '@/renderer/stores/ui/updateStatusStore';
 
 // Partial mock: `resetAllStores` (store-helpers) imports every store, and the apiClient
 // chain reads API_BASE/WS_BASE from this module at import time.
@@ -18,6 +19,16 @@ const eventCallbacks: Record<string, (...args: unknown[]) => void> = {};
 const mockCheckForUpdates = vi.fn().mockResolvedValue(undefined);
 const mockDownloadUpdate = vi.fn().mockResolvedValue(undefined);
 const mockInstallUpdate = vi.fn();
+const mockGetAutoUpdate = vi.fn().mockResolvedValue({
+  enabled: true,
+  effective: true,
+  lockedByChannel: false,
+  channel: 'stable',
+});
+const mockSetAutoUpdate = vi.fn().mockResolvedValue({
+  ok: true,
+  state: { enabled: false, effective: false, lockedByChannel: false, channel: 'stable' },
+});
 const mockGetUpdateChannel = vi
   .fn()
   .mockResolvedValue({ channel: 'prerelease', launchChannel: 'prerelease' });
@@ -48,6 +59,16 @@ const mockSpaReloadLatest = vi.fn().mockResolvedValue({ mode: 'remote', changed:
 beforeEach(() => {
   resetAllStores();
   _resetBootConnectionForTesting();
+  mockGetAutoUpdate.mockResolvedValue({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable',
+  });
+  mockSetAutoUpdate.mockResolvedValue({
+    ok: true,
+    state: { enabled: false, effective: false, lockedByChannel: false, channel: 'stable' },
+  });
   mockGetUpdateChannel.mockResolvedValue({ channel: 'prerelease', launchChannel: 'prerelease' });
   mockSetUpdateChannel.mockResolvedValue({
     ok: true,
@@ -67,6 +88,12 @@ beforeEach(() => {
       electronVersion: '33.0.0',
       chromiumVersion: '128.0.0',
       nodeVersion: '20.0.0',
+    }),
+    getAutoUpdate: mockGetAutoUpdate,
+    setAutoUpdate: mockSetAutoUpdate,
+    onUpdateAutoUpdateChanged: vi.fn((cb: (...args: unknown[]) => void) => {
+      eventCallbacks.updateAutoUpdateChanged = cb;
+      return vi.fn();
     }),
     getUpdateChannel: mockGetUpdateChannel,
     setUpdateChannel: mockSetUpdateChannel,
@@ -423,8 +450,10 @@ describe('AboutUpdateSection', () => {
     await vi.waitFor(() => {
       expect(screen.getByText('Interface is up to date')).toBeInTheDocument();
     });
-    // Client confirmation arrives via the electron-updater not-available event.
-    eventCallbacks.updateNotAvailable();
+    // Client confirmation arrives via the centralized updateStatusStore.
+    act(() => {
+      useUpdateStatusStore.getState().setUpToDate();
+    });
     await vi.waitFor(() => {
       expect(screen.getByText(/Client is up to date/)).toBeInTheDocument();
     });
@@ -435,6 +464,7 @@ describe('AboutUpdateSection', () => {
     render(<AboutUpdateSection />);
     await user.click(screen.getByText('Check for Updates'));
     expect(mockCheckForUpdates).toHaveBeenCalled();
+    expect(useUpdateStatusStore.getState().manualCheckPending).toBe(true);
   });
 
   it('checks desktop and interface updates from the unified button', async () => {
@@ -459,9 +489,11 @@ describe('AboutUpdateSection', () => {
     expect(screen.getByText('Checking...')).toBeDisabled();
   });
 
-  it('shows update available message from event', async () => {
+  it('shows update available message from store', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateAvailable({ version: '0.3.0-beta.1' });
+    act(() => {
+      useUpdateStatusStore.getState().setAvailable({ version: '0.3.0-beta.1' });
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('Update available: v0.3.0-beta.1')).toBeInTheDocument();
     });
@@ -469,7 +501,9 @@ describe('AboutUpdateSection', () => {
 
   it('shows Download button when update is available', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateAvailable({ version: '0.3.0-beta.1' });
+    act(() => {
+      useUpdateStatusStore.getState().setAvailable({ version: '0.3.0-beta.1' });
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('Download')).toBeInTheDocument();
     });
@@ -478,7 +512,9 @@ describe('AboutUpdateSection', () => {
   it('calls downloadUpdate when Download is clicked', async () => {
     const user = userEvent.setup();
     render(<AboutUpdateSection />);
-    eventCallbacks.updateAvailable({ version: '0.3.0-beta.1' });
+    act(() => {
+      useUpdateStatusStore.getState().setAvailable({ version: '0.3.0-beta.1' });
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('Download')).toBeInTheDocument();
     });
@@ -486,9 +522,11 @@ describe('AboutUpdateSection', () => {
     expect(mockDownloadUpdate).toHaveBeenCalled();
   });
 
-  it('shows up-to-date message from event', async () => {
+  it('shows up-to-date message from store', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateNotAvailable();
+    act(() => {
+      useUpdateStatusStore.getState().setUpToDate();
+    });
     await vi.waitFor(() => {
       expect(screen.getByText(/up to date/)).toBeInTheDocument();
     });
@@ -496,7 +534,9 @@ describe('AboutUpdateSection', () => {
 
   it('shows install prompt when update is downloaded', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateDownloaded({ version: '0.3.0' });
+    act(() => {
+      useUpdateStatusStore.getState().setDownloaded('0.3.0');
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('v0.3.0 ready to install')).toBeInTheDocument();
       expect(screen.getByText('Restart Now')).toBeInTheDocument();
@@ -506,7 +546,9 @@ describe('AboutUpdateSection', () => {
   it('opens Update Settings from the App Version update indicator', async () => {
     const user = userEvent.setup();
     render(<AboutUpdateSection />);
-    eventCallbacks.updateDownloaded({ version: '0.3.0' });
+    act(() => {
+      useUpdateStatusStore.getState().setDownloaded('0.3.0');
+    });
     const updateSettings = screen
       .getByText('Update Settings')
       .closest('details') as HTMLDetailsElement;
@@ -521,7 +563,9 @@ describe('AboutUpdateSection', () => {
   it('calls installUpdate when Restart Now is clicked', async () => {
     const user = userEvent.setup();
     render(<AboutUpdateSection />);
-    eventCallbacks.updateDownloaded({ version: '0.3.0' });
+    act(() => {
+      useUpdateStatusStore.getState().setDownloaded('0.3.0');
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('Restart Now')).toBeInTheDocument();
     });
@@ -529,9 +573,11 @@ describe('AboutUpdateSection', () => {
     expect(mockInstallUpdate).toHaveBeenCalled();
   });
 
-  it('shows error message from update error event', async () => {
+  it('shows error message from update error state', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateError({ message: 'Network connection failed' });
+    act(() => {
+      useUpdateStatusStore.getState().setError('Network connection failed');
+    });
     await vi.waitFor(() => {
       expect(screen.getByText('Update error: Network connection failed')).toBeInTheDocument();
     });
@@ -549,7 +595,9 @@ describe('AboutUpdateSection', () => {
 
   it('shows last checked timestamp after receiving update event', async () => {
     render(<AboutUpdateSection />);
-    eventCallbacks.updateNotAvailable();
+    act(() => {
+      useUpdateStatusStore.getState().setUpToDate();
+    });
     await vi.waitFor(() => {
       expect(screen.getByText(/Last checked:/)).toBeInTheDocument();
     });
@@ -878,5 +926,42 @@ describe('AboutUpdateSection', () => {
     await vi.waitFor(() => {
       expect(screen.getByText('Built-in interface is up to date')).toBeInTheDocument();
     });
+  });
+
+  it('allows toggling auto-update off on stable and displays Hosted vs self-hosted warning', async () => {
+    const user = userEvent.setup();
+    render(<AboutUpdateSection />);
+    await user.click(screen.getByText('Update Settings'));
+
+    const toggle = await screen.findByRole('switch', { name: 'Automatic Updates on Startup' });
+    expect(toggle).toBeChecked();
+    expect(toggle).not.toBeDisabled();
+
+    await user.click(toggle);
+    await vi.waitFor(() => {
+      expect(mockSetAutoUpdate).toHaveBeenCalledWith(false);
+    });
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent('Hosted Concord Voice Network');
+    expect(note).toHaveTextContent('Self-hosted servers');
+  });
+
+  it('locks auto-update toggle checked and disabled on prerelease and pilot channels', async () => {
+    mockGetAutoUpdate.mockResolvedValue({
+      enabled: false,
+      effective: true,
+      lockedByChannel: true,
+      channel: 'pilot',
+    });
+    const user = userEvent.setup();
+    render(<AboutUpdateSection />);
+    await user.click(screen.getByText('Update Settings'));
+
+    const toggle = await screen.findByRole('switch', { name: 'Automatic Updates on Startup' });
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(/Automatic updates are required on Pre-Release and Pilot channels/i)
+    ).toBeInTheDocument();
   });
 });
