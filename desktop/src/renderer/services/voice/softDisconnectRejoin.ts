@@ -156,7 +156,10 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
     const afterJoin = useVoiceStore.getState();
     if (afterJoin.captureDeclinedSeq !== declinedSeqBefore) {
       afterJoin.updateSoftDisconnectPrompt({
-        mode: prompt.mode === 'update_recovery' ? 'update_recovery' : 'countdown',
+        mode:
+          prompt.fromUpdateRecovery || prompt.mode === 'update_recovery'
+            ? 'update_recovery'
+            : 'countdown',
         errorMessage: undefined,
       });
       return;
@@ -223,6 +226,6 @@ export async function dismissSoftDisconnectSlot(): Promise<void> {
  */
 export function dismissUpdateRecoveryPrompt(): void {
   const prompt = useVoiceStore.getState().softDisconnectPrompt;
-  if (!prompt || prompt.mode !== 'update_recovery') return;
+  if (!prompt?.fromUpdateRecovery && prompt?.mode !== 'update_recovery') return;
   useVoiceStore.getState().clearSoftDisconnectPrompt();
 }

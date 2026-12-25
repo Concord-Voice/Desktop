@@ -610,4 +610,32 @@ describe('VoiceRejoinPrompt', () => {
     expect(mockDismissUpdateRecoveryPrompt).toHaveBeenCalledTimes(1);
     expect(mockDismissSoftDisconnectSlot).not.toHaveBeenCalled();
   });
+
+  it('keeps update_recovery layout and local Dismiss across rejoining and error modes', () => {
+    mockDismissUpdateRecoveryPrompt.mockClear();
+    useVoiceStore.getState().setSoftDisconnectPrompt(
+      makeServerPrompt({
+        mode: 'rejoining',
+        fromUpdateRecovery: true,
+        coldStart: true,
+        privacyIntent: { isMuted: true, isDeafened: false },
+      })
+    );
+    const { rerender } = render(<VoiceRejoinPrompt />);
+    expect(screen.getByText('Updated — reconnect to Standup?')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rejoining…' })).toBeDisabled();
+
+    act(() => {
+      useVoiceStore.getState().updateSoftDisconnectPrompt({
+        mode: 'error',
+        errorMessage: 'Mic denied',
+      });
+    });
+    rerender(<VoiceRejoinPrompt />);
+    expect(screen.getByText('Updated — reconnect to Standup?')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Mic denied');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(mockDismissUpdateRecoveryPrompt).toHaveBeenCalledTimes(1);
+    expect(mockDismissSoftDisconnectSlot).not.toHaveBeenCalled();
+  });
 });

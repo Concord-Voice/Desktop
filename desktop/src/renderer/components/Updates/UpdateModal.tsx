@@ -28,6 +28,7 @@ export const UpdateModal: React.FC = () => {
   const titleId = useId();
   const { dialogRef } = useTopLayerDialog(isOpen);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const attemptedFetchVersionRef = useRef<string | null>(null);
 
   const handleClose = useCallback(() => {
     setUpdateModalOpen(false);
@@ -49,8 +50,14 @@ export const UpdateModal: React.FC = () => {
   }, [dialogRef, isOpen, setUpdateModalOpen]);
 
   useEffect(() => {
-    if (!isOpen || !version) return;
-    if (remoteNotes?.version === version) return;
+    if (!isOpen) {
+      attemptedFetchVersionRef.current = null;
+      return;
+    }
+    if (!version) return;
+    if (remoteNotes?.version === version && remoteNotes.source !== 'unavailable') return;
+    if (attemptedFetchVersionRef.current === version) return;
+    attemptedFetchVersionRef.current = version;
     const getReleaseNotes = globalThis.electron?.getReleaseNotes;
     if (!getReleaseNotes) {
       setRemoteNotesStatus('unavailable');
@@ -73,13 +80,25 @@ export const UpdateModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isOpen, version, remoteNotes?.version, setRemoteNotes, setRemoteNotesStatus]);
+  }, [
+    isOpen,
+    version,
+    remoteNotes?.version,
+    remoteNotes?.source,
+    setRemoteNotes,
+    setRemoteNotesStatus,
+  ]);
 
   const handleDownload = useCallback(async () => {
+    const downloadFn = globalThis.electron?.downloadUpdate;
+    if (!downloadFn) {
+      useUpdateStatusStore.getState().setError('Update download is unavailable.');
+      return;
+    }
     const store = useUpdateStatusStore.getState();
     store.setDownloadProgress({ percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 });
     try {
-      await globalThis.electron?.downloadUpdate?.();
+      await downloadFn();
     } catch {
       store.setError('Failed to download update. Please try again.');
     }
@@ -90,10 +109,17 @@ export const UpdateModal: React.FC = () => {
   }, []);
 
   const handleRetry = useCallback(async () => {
+    const checkFn = globalThis.electron?.checkForUpdates;
+    if (!checkFn) {
+      useUpdateStatusStore
+        .getState()
+        .setRollback('Update checks are unavailable. Please try again later.');
+      return;
+    }
     const store = useUpdateStatusStore.getState();
     store.setChecking();
     try {
-      await globalThis.electron?.checkForUpdates?.();
+      await checkFn();
     } catch {
       store.setRollback('Failed to check for updates. Please try again later.');
     }
@@ -106,18 +132,28 @@ export const UpdateModal: React.FC = () => {
   if (!isOpen) return null;
 
   const isRollback = phase === 'rollback';
+  const isChecking = phase === 'checking';
+  const isUpToDate = phase === 'up-to-date';
   const isDownloading = phase === 'downloading';
   const isDownloaded = phase === 'downloaded';
-  const notesSummary =
+  const rawSummary =
     remoteNotes?.version === version && remoteNotes.summary ? remoteNotes.summary : '';
   const notesBody =
     remoteNotes?.version === version && remoteNotes.body
       ? remoteNotes.body
       : (feedReleaseNotes ?? '');
+  const notesSummary =
+    rawSummary && notesBody.trimStart().startsWith(rawSummary.trim()) ? '' : rawSummary;
   const hasNotes = notesSummary.length > 0 || notesBody.length > 0;
+  const safePercent =
+    progress && Number.isFinite(progress.percent)
+      ? Math.min(100, Math.max(0, progress.percent))
+      : 0;
 
   let heading = version ? `Update Available: v${version}` : 'Update Available';
   if (isRollback) heading = 'Update Issue';
+  else if (isChecking) heading = 'Checking for Updates';
+  else if (isUpToDate) heading = "You're Up to Date";
   else if (isDownloaded) heading = version ? `v${version} Ready to Install` : 'Ready to Install';
   else if (isDownloading) heading = version ? `Downloading v${version}` : 'Downloading Update';
 
@@ -173,18 +209,26 @@ export const UpdateModal: React.FC = () => {
             <div className="update-modal__progress-wrap">
               <div className="update-modal__progress-meta">
                 <span>Downloading update...</span>
-                <span>{Math.round(progress.percent)}%</span>
+                <span>{Math.round(safePercent)}%</span>
               </div>
               <progress
                 className="update-modal__progress"
-                value={Math.min(100, Math.max(0, progress.percent))}
+                value={safePercent}
                 max={100}
                 aria-label="Update download progress"
               />
             </div>
           )}
 
-          {!isRollback && (
+          {isChecking && (
+            <p className="update-modal__notes-muted">Checking for the latest version...</p>
+          )}
+
+          {isUpToDate && (
+            <p className="update-modal__notes-muted">You are running the latest version.</p>
+          )}
+
+          {!isRollback && !isChecking && !isUpToDate && (
             <div className="update-modal__notes">
               <h3 className="update-modal__notes-heading">Release Notes</h3>
               {remoteNotesStatus === 'loading' && !hasNotes && (

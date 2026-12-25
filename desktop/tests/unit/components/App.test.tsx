@@ -172,8 +172,10 @@ vi.mock('@/renderer/services/messaging/gifProvider/klipyProvider', () => ({
 }));
 
 const mockHydratePostLogin = vi.fn().mockResolvedValue(undefined);
+const mockMaybeSeedUpdateRecoveryPrompt = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/renderer/services/system/postLoginHydration', () => ({
   hydratePostLogin: (...args: unknown[]) => mockHydratePostLogin(...args),
+  maybeSeedUpdateRecoveryPrompt: (...args: unknown[]) => mockMaybeSeedUpdateRecoveryPrompt(...args),
 }));
 
 import App, { handleAppRootError, __resetRestoreSessionCalledForTesting } from '@/renderer/App';

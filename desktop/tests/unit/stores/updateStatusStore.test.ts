@@ -45,5 +45,14 @@ describe('updateStatusStore', () => {
     expect(mod3.useUpdateStatusStore.getState().dismissedForSession).toBe(true);
     store.reset();
     expect(mod3.useUpdateStatusStore.getState().phase).toBe('idle');
+
+    store.setDownloaded('3.0.0');
+    store.setUpToDate();
+    expect(mod3.useUpdateStatusStore.getState().phase).toBe('downloaded');
+    expect(mod3.useUpdateStatusStore.getState().availableVersion).toBe('3.0.0');
+
+    store.setAvailable({ version: '3.1.0' });
+    store.setError('Transient check error');
+    expect(mod3.useUpdateStatusStore.getState().phase).toBe('available');
   });
 });

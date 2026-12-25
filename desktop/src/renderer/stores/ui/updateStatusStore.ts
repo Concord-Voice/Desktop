@@ -177,18 +177,26 @@ export const useUpdateStatusStore = createStore<UpdateStatusState>()((set) => ({
       rollbackMessage: '',
     }),
   setUpToDate: () =>
-    set({
-      phase: 'up-to-date',
-      availableVersion: '',
-      releaseDate: null,
-      feedReleaseNotes: null,
-      remoteNotes: null,
-      remoteNotesStatus: 'idle',
-      progress: null,
-      rollbackMessage: '',
-      errorMessage: '',
-      lastCheckedAt: Date.now(),
-      manualCheckPending: false,
+    set((state) => {
+      if (state.phase === 'downloaded') {
+        return {
+          lastCheckedAt: Date.now(),
+          manualCheckPending: false,
+        };
+      }
+      return {
+        phase: 'up-to-date',
+        availableVersion: '',
+        releaseDate: null,
+        feedReleaseNotes: null,
+        remoteNotes: null,
+        remoteNotesStatus: 'idle',
+        progress: null,
+        rollbackMessage: '',
+        errorMessage: '',
+        lastCheckedAt: Date.now(),
+        manualCheckPending: false,
+      };
     }),
   setAvailable: (info) =>
     set((state) => {
@@ -227,8 +235,12 @@ export const useUpdateStatusStore = createStore<UpdateStatusState>()((set) => ({
     set((state) => ({
       // An install attempt starts from `downloaded`, and a refused install may
       // discard the downloaded selection, so offer Download again rather than
-      // a Restart Now that can only fail.
-      phase: state.phase === 'downloading' || state.phase === 'downloaded' ? 'available' : 'error',
+      // a Restart Now that can only fail. Keep `available` intact if a
+      // background check fails while an update is already known.
+      phase:
+        state.phase === 'available' || state.phase === 'downloading' || state.phase === 'downloaded'
+          ? 'available'
+          : 'error',
       progress: null,
       errorMessage: message,
       manualCheckPending: false,

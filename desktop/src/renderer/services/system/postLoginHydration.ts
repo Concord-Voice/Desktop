@@ -136,7 +136,9 @@ function parsePendingUpdateRejoin(raw: unknown): PendingVoiceRejoinRecord | null
   return null;
 }
 
-async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Promise<void> {
+export async function maybeSeedUpdateRecoveryPrompt(guard: {
+  isCurrent: () => boolean;
+}): Promise<void> {
   const consume = globalThis.electron?.consumePendingUpdateRejoin;
   if (typeof consume !== 'function') return;
   const userId = useUserStore.getState().user?.id;
@@ -189,6 +191,7 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
       privacyIntent: { joinType: 'channel', isMuted: true, isDeafened: false },
       authGeneration,
       mode: 'update_recovery',
+      fromUpdateRecovery: true,
     });
     return;
   }
@@ -208,5 +211,6 @@ async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Pr
     privacyIntent: { joinType: 'dm', isMuted: true, isDeafened: false },
     authGeneration,
     mode: 'update_recovery',
+    fromUpdateRecovery: true,
   });
 }

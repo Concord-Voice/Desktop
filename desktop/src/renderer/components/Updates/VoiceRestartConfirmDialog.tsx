@@ -19,10 +19,12 @@ function resolveActiveCallName(): string {
     return conv?.name ?? (activeCall?.isGroup ? 'your group voice call' : 'your DM voice call');
   }
   const channel = useChannelStore.getState().channels.find((c) => c.id === activeChannelId);
-  const serverId = channel?.server_id ?? voice.channelServerById[activeChannelId] ?? '';
+  const serverId =
+    voice.activeServerId ?? channel?.server_id ?? voice.channelServerById[activeChannelId] ?? '';
   const server = useServerStore.getState().servers.find((s) => s.id === serverId);
-  if (channel?.name && server?.name) return `${channel.name} in ${server.name}`;
-  return channel?.name ?? 'your voice channel';
+  const channelName = voice.activeChannelName ?? channel?.name;
+  if (channelName && server?.name) return `${channelName} in ${server.name}`;
+  return channelName ?? 'your voice channel';
 }
 
 export const VoiceRestartConfirmDialog: React.FC = () => {

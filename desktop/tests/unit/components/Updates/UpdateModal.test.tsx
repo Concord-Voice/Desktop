@@ -113,4 +113,48 @@ describe('UpdateModal', () => {
     expect(localStorage.getItem('concord:update-banner-dismissed')).toBeNull();
     warnSpy.mockRestore();
   });
+
+  it('does not duplicate summary when body starts with summary and retries after unavailable', async () => {
+    mockGetReleaseNotes
+      .mockResolvedValueOnce({
+        version: '2.0.0',
+        summary: '',
+        body: '',
+        source: 'unavailable',
+      })
+      .mockResolvedValueOnce({
+        version: '2.0.0',
+        summary: 'Single preamble.',
+        body: 'Single preamble.\n\n### Added\n- Feature X',
+        source: 'remote',
+      });
+
+    useUpdateStatusStore.getState().setAvailable({ version: '2.0.0' });
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+    const { rerender } = render(<UpdateModal />);
+    await waitFor(() => {
+      expect(mockGetReleaseNotes).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText(/Release notes are unavailable right now/)).toBeTruthy();
+
+    useUpdateStatusStore.getState().setUpdateModalOpen(false);
+    rerender(<UpdateModal />);
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+    rerender(<UpdateModal />);
+    await waitFor(() => {
+      expect(mockGetReleaseNotes).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findAllByText('Single preamble.')).toHaveLength(1);
+  });
+
+  it('renders clean checking and up-to-date states', () => {
+    useUpdateStatusStore.getState().setChecking();
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+    const { rerender } = render(<UpdateModal />);
+    expect(screen.getByText('Checking for Updates')).toBeTruthy();
+
+    useUpdateStatusStore.getState().setUpToDate();
+    rerender(<UpdateModal />);
+    expect(screen.getByText("You're Up to Date")).toBeTruthy();
+  });
 });

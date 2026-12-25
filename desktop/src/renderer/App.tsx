@@ -27,6 +27,10 @@ import { AudioOutputs } from './components/Voice/ParticipantGrid';
 import PopoutHost from './components/Voice/PopoutHost';
 import { useUpdateErrorListener } from './hooks/ui/useUpdateErrorListener';
 import { useUpdateLifecycleListener } from './hooks/ui/useUpdateLifecycleListener';
+import {
+  captureAuthLifecycle,
+  isSameAuthLifecycle,
+} from './services/system/postLoginHydrationLifecycle';
 import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
@@ -46,7 +50,10 @@ import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
 import { e2eeService } from './services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
-import { hydratePostLogin } from './services/system/postLoginHydration';
+import {
+  hydratePostLogin,
+  maybeSeedUpdateRecoveryPrompt,
+} from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
@@ -230,6 +237,16 @@ function AuthenticatedLayout() {
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
   useVoiceShortcuts();
+
+  // Seed post-update voice recovery once user.id is populated (covers session
+  // restore, password/MFA login, and SSO where hydratePostLogin runs before fetchUser).
+  useEffect(() => {
+    if (!user?.id || needsSSOUnlock) return;
+    const authSnapshot = captureAuthLifecycle();
+    void maybeSeedUpdateRecoveryPrompt({
+      isCurrent: () => isSameAuthLifecycle(authSnapshot),
+    });
+  }, [user?.id, needsSSOUnlock]);
 
   // Handle notification click navigation (#175) — must live here (not MainView)
   // so it works regardless of which authenticated route is active.

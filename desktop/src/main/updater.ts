@@ -56,6 +56,8 @@ import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignat
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const STARTUP_CHECK_DELAY_MS = 10_000;
 export const STARTUP_UPDATE_CHECK_TIMEOUT_MS = 8_000;
+export const STARTUP_UPDATE_DOWNLOAD_TIMEOUT_MS = 120_000;
+export const STARTUP_UPDATE_INSTALL_TIMEOUT_MS = 30_000;
 const RELEASE_NOTES_TIMEOUT_MS = 5_000;
 const RELEASE_NOTES_MAX_BYTES = 262_144;
 const STRICT_SEMVER_RE = /^\d+\.\d+\.\d+$/;
@@ -100,6 +102,7 @@ let pilotRevertFollowUpInFlight = false;
 let pendingPilotIneligibleRevert = false;
 let feedSwitchedRequiresCheck = false;
 let startupAvailableVersion: string | null = null;
+let startupSplashActive = false;
 let announcedReleaseNotes: string | null = null;
 const releaseNotesCache = new Map<string, ReleaseNotesResult>();
 const RELEASE_NOTES_CACHE_MAX_ENTRIES = 16;
@@ -582,7 +585,7 @@ function ensureUpdaterReady(): void {
     announcedUpdateVersion = info.version;
     announcedUpdateChannel = activeUpdateChannel;
     announcedReleaseNotes = typeof info.releaseNotes === 'string' ? info.releaseNotes : null;
-    if (activeCheckOrigin === 'startup') {
+    if (startupSplashActive && activeCheckOrigin === 'startup') {
       startupAvailableVersion = info.version;
     }
     notifyTray(settledTrayState());
@@ -767,7 +770,7 @@ async function runUpdateCheck(
       }
       return;
     }
-    if (handled?.kind === 'unauthenticated' && origin === 'scheduled') {
+    if (handled?.kind === 'unauthenticated' && (origin === 'scheduled' || origin === 'startup')) {
       return;
     }
     // Log for diagnostics, then rethrow so the IPC invoke rejects
@@ -840,62 +843,76 @@ export async function runStartupSplashAutoUpdate(opts: {
   }
 
   startupAvailableVersion = null;
-  updateSplashStatus('Checking for updates...');
-  const remaining = Math.max(100, deadlineMs - Date.now());
+  startupSplashActive = true;
   try {
-    const checkResult = await raceWithTimeout(runUpdateCheck('startup'), remaining);
-    if (checkResult.timedOut) {
-      logger?.warn('Startup splash update check timed out; continuing launch');
+    updateSplashStatus('Checking for updates...');
+    const remaining = Math.max(100, deadlineMs - Date.now());
+    try {
+      const checkResult = await raceWithTimeout(runUpdateCheck('startup'), remaining);
+      if (checkResult.timedOut) {
+        logger?.warn('Startup splash update check timed out; continuing launch');
+        updateSplashStatus('Preparing for launch...');
+        return 'checked';
+      }
+    } catch (err) {
+      logger?.warn(`Startup splash update check failed: ${(err as Error).message}`);
       updateSplashStatus('Preparing for launch...');
       return 'checked';
     }
-  } catch (err) {
-    logger?.warn(`Startup splash update check failed: ${(err as Error).message}`);
-    updateSplashStatus('Preparing for launch...');
-    return 'checked';
-  }
 
-  const targetVersion = startupAvailableVersion;
-  startupAvailableVersion = null;
-  if (!targetVersion) {
-    updateSplashStatus('All systems go');
-    return 'checked';
-  }
+    const targetVersion = startupAvailableVersion;
+    startupAvailableVersion = null;
+    if (!targetVersion) {
+      updateSplashStatus('All systems go');
+      return 'checked';
+    }
 
-  try {
-    updateSplashStatus(`Downloading v${targetVersion}...`);
-    await downloadUpdate();
-    const handedOff = await safeQuitAndInstall();
-    if (handedOff) return 'installing';
-    updateSplashError('Update failed — launching current version');
-    return 'checked';
-  } catch (err) {
-    logger?.warn(`Startup splash update download failed: ${(err as Error).message}`);
-    updateSplashError('Update failed — launching current version');
-    return 'checked';
+    try {
+      updateSplashStatus(`Downloading v${targetVersion}...`);
+      const downloadResult = await raceWithTimeout(
+        downloadUpdate(),
+        STARTUP_UPDATE_DOWNLOAD_TIMEOUT_MS
+      );
+      if (downloadResult.timedOut) {
+        logger?.warn('Startup splash update download timed out; continuing launch');
+        updateSplashError('Update timed out — launching current version');
+        return 'checked';
+      }
+      const installResult = await raceWithTimeout(
+        safeQuitAndInstall(),
+        STARTUP_UPDATE_INSTALL_TIMEOUT_MS
+      );
+      if (installResult.timedOut) {
+        logger?.warn('Startup splash update install handoff timed out; continuing launch');
+        updateSplashError('Update timed out — launching current version');
+        return 'checked';
+      }
+      if (installResult.value) return 'installing';
+      updateSplashError('Update failed — launching current version');
+      return 'checked';
+    } catch (err) {
+      logger?.warn(`Startup splash update download failed: ${(err as Error).message}`);
+      updateSplashError('Update failed — launching current version');
+      return 'checked';
+    }
+  } finally {
+    startupSplashActive = false;
   }
 }
 
 function buildFallbackReleaseNotes(version: string): ReleaseNotesResult {
-  if (!STRICT_SEMVER_RE.test(version)) {
-    return {
-      version: '',
-      summary: 'Release notes are available on GitHub.',
-      body: '',
-      source: 'unavailable',
-    };
-  }
-  if (announcedUpdateVersion === version && announcedReleaseNotes && announcedReleaseNotes.trim()) {
+  const feedNotes = announcedReleaseNotes?.trim();
+  if (announcedUpdateVersion === version && feedNotes) {
     return {
       version,
       summary: '',
-      body: announcedReleaseNotes.trim(),
+      body: feedNotes,
       source: 'feed',
     };
   }
   return {
-    version,
-    summary: `Update v${version} is ready to download. Full release notes are available on GitHub.`,
+    version: STRICT_SEMVER_RE.test(version) ? version : '',
+    summary: '',
     body: '',
     source: 'unavailable',
   };

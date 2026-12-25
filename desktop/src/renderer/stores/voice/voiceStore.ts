@@ -155,6 +155,7 @@ interface SoftDisconnectPromptBase {
   privacyIntent: VoiceRejoinState | null;
   authGeneration: number;
   mode: SoftDisconnectPromptMode;
+  fromUpdateRecovery?: boolean;
   errorMessage?: string;
 }
 
@@ -1964,7 +1965,8 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       const dmSnapshot = buildDMCallsSnapshotState(snapshot.dm_calls, state.activeDMCalls);
       const preserveUpdateRecovery =
         snapshot.self_soft_disconnect === null &&
-        state.softDisconnectPrompt?.mode === 'update_recovery' &&
+        (state.softDisconnectPrompt?.mode === 'update_recovery' ||
+          state.softDisconnectPrompt?.fromUpdateRecovery === true) &&
         state.softDisconnectPrompt.authGeneration === authGeneration &&
         isDisconnectedWithoutActiveCall(state);
       let nextPrompt: SoftDisconnectPromptState | null = null;

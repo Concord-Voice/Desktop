@@ -122,6 +122,7 @@ function extractPreamble(bodyLines: readonly string[]): string {
 export function parseChangelog(raw: string): ChangelogSection[] {
   const sections: ChangelogSection[] = [];
   let current: ChangelogSection | null = null;
+  let fenceMarker: string | null = null;
   const bodyLines: string[] = [];
 
   const flush = () => {
@@ -134,22 +135,28 @@ export function parseChangelog(raw: string): ChangelogSection[] {
   };
 
   for (const line of raw.split('\n')) {
-    const heading = HEADING_RE.exec(line);
-    if (heading) {
-      flush();
-      const versionMatch = VERSION_PREFIX_RE.exec(heading[1]);
-      if (versionMatch) {
-        current = {
-          version: versionMatch[1],
-          label: heading[1],
-          date: heading[2] ?? null,
-          body: '',
-          preamble: '',
-        };
-      } else {
-        current = null;
-      }
+    const nextFence = updateFenceMarker(fenceMarker, line);
+    if (nextFence !== fenceMarker) {
+      fenceMarker = nextFence;
+      if (current) bodyLines.push(line);
       continue;
+    }
+    if (fenceMarker === null) {
+      const heading = HEADING_RE.exec(line);
+      if (heading) {
+        flush();
+        const versionMatch = VERSION_PREFIX_RE.exec(heading[1]);
+        current = versionMatch
+          ? {
+              version: versionMatch[1],
+              label: heading[1],
+              date: heading[2] ?? null,
+              body: '',
+              preamble: '',
+            }
+          : null;
+        continue;
+      }
     }
     if (current) bodyLines.push(line);
   }

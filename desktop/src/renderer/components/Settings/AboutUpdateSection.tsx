@@ -338,13 +338,18 @@ const AboutUpdateSection: React.FC = () => {
 
   const handleCheckForUpdates = useCallback(async () => {
     const store = useUpdateStatusStore.getState();
+    const checkFn = globalThis.electron?.checkForUpdates;
     store.setManualCheckPending(true);
     store.setChecking();
     setSpaChecked(true);
     let desktopCheckFailed = false;
     const desktopCheck = (async () => {
+      if (!checkFn) {
+        desktopCheckFailed = true;
+        return;
+      }
       try {
-        await globalThis.electron?.checkForUpdates();
+        await checkFn();
       } catch {
         desktopCheckFailed = true;
       }
@@ -623,7 +628,11 @@ const AboutUpdateSection: React.FC = () => {
           <button
             className="about-update-btn"
             onClick={handleCheckForUpdates}
-            disabled={updateStatus === 'checking' || updateStatus === 'downloading'}
+            disabled={
+              updateStatus === 'checking' ||
+              updateStatus === 'downloading' ||
+              updateStatus === 'downloaded'
+            }
           >
             {updateStatus === 'checking' ? 'Checking...' : 'Check for Updates'}
           </button>

@@ -31,6 +31,7 @@ function buildPendingVoiceRejoinPayload(): PendingVoiceRejoinInput | null {
 
   const channel = useChannelStore.getState().channels.find((c) => c.id === activeChannelId);
   const serverId =
+    voice.activeServerId ??
     channel?.server_id ??
     voice.channelServerById[activeChannelId] ??
     useServerStore.getState().activeServerId ??
@@ -44,7 +45,7 @@ function buildPendingVoiceRejoinPayload(): PendingVoiceRejoinInput | null {
     serverId,
     serverName: server?.name ?? '',
     channelId: activeChannelId,
-    channelName: channel?.name ?? 'voice channel',
+    channelName: voice.activeChannelName ?? channel?.name ?? 'voice channel',
     targetVersion,
   };
 }
@@ -70,12 +71,23 @@ export function requestUpdateInstall(): void {
 export async function confirmUpdateInstallWithVoiceRecovery(): Promise<void> {
   useUpdateStatusStore.getState().setVoiceRestartConfirmOpen(false);
   const payload = buildPendingVoiceRejoinPayload();
+  let saved = false;
   if (payload && globalThis.electron?.savePendingUpdateRejoin) {
     try {
-      await globalThis.electron.savePendingUpdateRejoin(payload);
+      saved = await globalThis.electron.savePendingUpdateRejoin(payload);
     } catch {
       // Best-effort — never block an update install on local recovery persistence.
     }
   }
-  void globalThis.electron?.installUpdate?.();
+  try {
+    const handedOff = await (globalThis.electron?.installUpdate?.() as
+      Promise<boolean | void> | boolean | void);
+    if (handedOff === false && saved && payload) {
+      void globalThis.electron?.consumePendingUpdateRejoin?.(payload.userId);
+    }
+  } catch {
+    if (saved && payload) {
+      void globalThis.electron?.consumePendingUpdateRejoin?.(payload.userId);
+    }
+  }
 }

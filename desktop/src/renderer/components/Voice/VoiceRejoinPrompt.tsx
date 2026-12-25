@@ -52,8 +52,8 @@ function getPromptFullLabel(prompt: SoftDisconnectPromptState): string {
 function getPromptIdentity(prompt: SoftDisconnectPromptState): string {
   const scopeId = prompt.scope === 'server_channel' ? prompt.channelId : prompt.conversationId;
   let phase = 'active';
-  if (prompt.mode === 'expired_notice') phase = 'expired_notice';
-  else if (prompt.mode === 'update_recovery') phase = 'update_recovery';
+  if (prompt.mode === 'update_recovery' || prompt.fromUpdateRecovery) phase = 'update_recovery';
+  else if (prompt.mode === 'expired_notice') phase = 'expired_notice';
   return `${prompt.authGeneration}:${prompt.scope}:${scopeId}:${phase}`;
 }
 
@@ -92,7 +92,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     };
   });
 
-  const isUpdateRecovery = prompt.mode === 'update_recovery';
+  const isUpdateRecovery = prompt.mode === 'update_recovery' || prompt.fromUpdateRecovery === true;
   const isPassiveNotice =
     !isUpdateRecovery && (initialTiming.passiveNotice || prompt.mode === 'expired_notice');
   const [remainingMs, setRemainingMs] = useState<number>(initialTiming.initialRemainingMs);
@@ -278,50 +278,72 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
   let bodyContent: React.ReactNode;
   if (isUpdateRecovery) {
     bodyContent = (
-      <div className="voice-rejoin-prompt__body">
-        <span className="voice-rejoin-prompt__icon-wrap" aria-hidden="true">
-          <RotateCcw size={15} />
-        </span>
-        <div className="voice-rejoin-prompt__content">
-          <p className="voice-rejoin-prompt__title" title={targetTitle}>
-            Updated — reconnect to {targetTitle}?
-          </p>
-          <div className="voice-rejoin-prompt__meta">
-            {contextLabel && (
-              <>
-                <span className="voice-rejoin-prompt__context" title={contextLabel}>
-                  {contextLabel}
-                </span>
-                <span className="voice-rejoin-prompt__sep" aria-hidden="true">
-                  ·
-                </span>
-              </>
-            )}
-            <span className="voice-rejoin-prompt__countdown">Rejoins muted</span>
+      <>
+        <div className="voice-rejoin-prompt__body">
+          <span className="voice-rejoin-prompt__icon-wrap" aria-hidden="true">
+            <RotateCcw size={15} />
+          </span>
+          <div className="voice-rejoin-prompt__content">
+            <p className="voice-rejoin-prompt__title" title={targetTitle}>
+              Updated — reconnect to {targetTitle}?
+            </p>
+            <div className="voice-rejoin-prompt__meta">
+              {contextLabel && (
+                <>
+                  <span className="voice-rejoin-prompt__context" title={contextLabel}>
+                    {contextLabel}
+                  </span>
+                  <span className="voice-rejoin-prompt__sep" aria-hidden="true">
+                    ·
+                  </span>
+                </>
+              )}
+              <span className="voice-rejoin-prompt__countdown">
+                {isRejoining ? 'Rejoining…' : 'Rejoins muted'}
+              </span>
+            </div>
+          </div>
+          <div className="voice-rejoin-prompt__actions">
+            <button
+              type="button"
+              className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--rejoin"
+              disabled={isRejoining}
+              aria-busy={isRejoining || undefined}
+              onClick={() => {
+                void executeSoftDisconnectRejoin();
+              }}
+            >
+              {isRejoining ? (
+                <>
+                  <Loader2 size={13} aria-hidden="true" className="voice-rejoin-prompt__spinner" />
+                  Rejoining…
+                </>
+              ) : (
+                <>
+                  <RotateCcw size={13} aria-hidden="true" />
+                  Rejoin
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--leave"
+              disabled={isRejoining}
+              onClick={() => {
+                dismissUpdateRecoveryPrompt();
+              }}
+            >
+              Dismiss
+            </button>
           </div>
         </div>
-        <div className="voice-rejoin-prompt__actions">
-          <button
-            type="button"
-            className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--rejoin"
-            onClick={() => {
-              void executeSoftDisconnectRejoin();
-            }}
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-            Rejoin
-          </button>
-          <button
-            type="button"
-            className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--leave"
-            onClick={() => {
-              dismissUpdateRecoveryPrompt();
-            }}
-          >
-            Dismiss
-          </button>
-        </div>
-      </div>
+        {isError && prompt.errorMessage && (
+          <div className="voice-rejoin-prompt__error" role="alert">
+            <AlertCircle size={14} aria-hidden="true" className="voice-rejoin-prompt__error-icon" />
+            <span>{prompt.errorMessage}</span>
+          </div>
+        )}
+      </>
     );
   } else if (isPassiveNotice) {
     bodyContent = (

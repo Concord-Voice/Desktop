@@ -2162,6 +2162,29 @@ describe('updater', () => {
       }
     });
 
+    it('runStartupSplashAutoUpdate fails open at STARTUP_UPDATE_DOWNLOAD_TIMEOUT_MS', async () => {
+      vi.useFakeTimers();
+      try {
+        const { updater, listeners } = await loadModule();
+        updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+          deferScheduledChecks: true,
+        });
+        mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+          listeners['update-available']?.({ version: '2.0.0' });
+        });
+        mockAutoUpdater.downloadUpdate.mockImplementationOnce(() => new Promise(() => {}));
+
+        const promise = updater.runStartupSplashAutoUpdate({
+          skipDueToRollbackOrCrashLoop: false,
+        });
+        await vi.advanceTimersByTimeAsync(updater.STARTUP_UPDATE_DOWNLOAD_TIMEOUT_MS + 10);
+        const outcome = await promise;
+        expect(outcome).toBe('checked');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('runStartupSplashAutoUpdate skips Pilot silently when unauthenticated', async () => {
       const fs = await import('node:fs');
       vi.mocked(fs.default.readFileSync).mockReturnValue(

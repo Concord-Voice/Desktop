@@ -153,12 +153,16 @@ function readPrunedMap(now: number): {
     return { map: {}, changed: false, hadFile: false };
   }
 
-  const map: Record<string, PendingVoiceRejoinRecord> = {};
+  const map = Object.create(null) as Record<string, PendingVoiceRejoinRecord>;
   let changed = false;
 
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     safeUnlink(target);
-    return { map: {}, changed: false, hadFile: false };
+    return {
+      map: Object.create(null) as Record<string, PendingVoiceRejoinRecord>,
+      changed: false,
+      hadFile: false,
+    };
   }
 
   const obj = parsed as Record<string, unknown>;
@@ -188,7 +192,11 @@ function readPrunedMap(now: number): {
   }
 
   safeUnlink(target);
-  return { map: {}, changed: false, hadFile: false };
+  return {
+    map: Object.create(null) as Record<string, PendingVoiceRejoinRecord>,
+    changed: false,
+    hadFile: false,
+  };
 }
 
 function writeMapAtomic(map: Record<string, PendingVoiceRejoinRecord>): boolean {
@@ -267,8 +275,8 @@ export function consumePendingVoiceRejoin(
   const { map, changed, hadFile } = readPrunedMap(now);
   if (!hadFile) return null;
 
-  const candidate = map[serviceId];
-  if (!candidate || candidate.userId !== userId) {
+  const candidate = Object.hasOwn(map, serviceId) ? map[serviceId] : undefined;
+  if (candidate?.userId !== userId) {
     if (changed) writeMapAtomic(map);
     return null;
   }

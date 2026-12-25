@@ -99,4 +99,36 @@ describe('updateInstallGuard', () => {
     await confirmUpdateInstallWithVoiceRecovery();
     expect(mockInstallUpdate).toHaveBeenCalledTimes(1);
   });
+
+  it('prefers voice.activeServerId/activeChannelName and clears pending rejoin if installUpdate returns false', async () => {
+    const mockConsumePendingUpdateRejoin = vi.fn().mockResolvedValue(null);
+    (window as unknown as { electron: Record<string, unknown> }).electron = {
+      ...(window as unknown as { electron?: Record<string, unknown> }).electron,
+      installUpdate: vi.fn().mockResolvedValue(false),
+      savePendingUpdateRejoin: mockSavePendingUpdateRejoin,
+      consumePendingUpdateRejoin: mockConsumePendingUpdateRejoin,
+    };
+    useUpdateStatusStore.getState().setDownloaded('0.9.1');
+    useVoiceStore.setState({
+      connectionState: 'connected',
+      activeChannelId: 'ch-other',
+      activeServerId: 'srv-1',
+      activeChannelName: 'Ops Room',
+      isDMCall: false,
+    });
+    useServerStore.setState({
+      servers: [{ id: 'srv-1', name: 'Main Server' } as never],
+      activeServerId: 'srv-viewed-not-voice',
+    });
+
+    await confirmUpdateInstallWithVoiceRecovery();
+    expect(mockSavePendingUpdateRejoin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverId: 'srv-1',
+        channelId: 'ch-other',
+        channelName: 'Ops Room',
+      })
+    );
+    expect(mockConsumePendingUpdateRejoin).toHaveBeenCalledWith('user-1');
+  });
 });
