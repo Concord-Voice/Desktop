@@ -38,7 +38,10 @@ describe('IPC contract numbers', () => {
     // v45 (`update:getChannel` / `update:setChannel` / `update:channelChanged`) is
     // feature-detected by AboutUpdateSection and ClientConfigService, so an older
     // shell falls back to Stable discovery without crashing.
-    expect(IPC_CONTRACT_VERSION).toBe(45);
+    // v46 adds `update:getAutoUpdate`, `update:setAutoUpdate`, `update:autoUpdateChanged`,
+    // `update:getReleaseNotes`, `voice:savePendingUpdateRejoin`, `voice:consumePendingUpdateRejoin`,
+    // and tray action `'confirm-update-restart'` (all feature-detected in the renderer).
+    expect(IPC_CONTRACT_VERSION).toBe(46);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });
