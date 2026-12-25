@@ -429,8 +429,14 @@ import type {
  *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer
  *        feature-detects `electron.pip.setAlwaysOnTop`, and an older renderer finds
  *        no `openPipWindow` and hides its pop-out buttons. `SPA_MIN_CONTRACT` stays 19.
+ * - v45: Update channel selector (#95): replaces `update:getAllowPrerelease` and
+ *        `update:setAllowPrerelease` with `update:getChannel` (`app-global-read`),
+ *        `update:setChannel` (`app-global-mutate`), and `update:channelChanged`
+ *        push event. The renderer feature-detects `electron?.getUpdateChannel`,
+ *        `setUpdateChannel`, and `onUpdateChannelChanged`, so pre-45 shells degrade
+ *        cleanly. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 44;
+export const IPC_CONTRACT_VERSION = 45;
 
 export type {
   LinkPreviewAspectRatio,

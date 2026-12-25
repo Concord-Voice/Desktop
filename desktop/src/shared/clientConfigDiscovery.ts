@@ -1,6 +1,6 @@
 import { remoteSpaChannel, type UpdateChannel } from './updateChannel';
 
-/** Held until signed channel metadata and channel-aware cache selection are wired. */
+/** Default fallback channel when a pre-v45 shell does not expose launchChannel. */
 export const SPA_DISCOVERY_CHANNEL: UpdateChannel = 'stable';
 
 /** Pilot uses this endpoint only for generic config, never remote SPA discovery. */
