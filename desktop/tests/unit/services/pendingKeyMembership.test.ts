@@ -237,7 +237,7 @@ describe('pending key request membership', () => {
     expect(count(PENDING)).toBe(2);
   });
 
-  it('uploads nothing for a member removed after the list was read, and checks again', async () => {
+  it('uploads nothing when a member is removed after the list was read, and checks again', async () => {
     knowChannel();
     requests = [
       { user_id: 'first', channel_id: 'conv-1' },
@@ -246,29 +246,173 @@ describe('pending key request membership', () => {
     lookups[MEMBERS] = () => reply(members('first', 'recipient'));
     const answer = vi.mocked(apiFetch).getMockImplementation()!;
     let removed = false;
-    const sent: string[] = [];
+    const sent: string[][] = [];
     vi.mocked(apiFetch).mockImplementation(async (path, init, options) => {
-      const user =
-        init?.method === 'POST' && Object.keys(JSON.parse(String(init.body)).wrapped_keys)[0];
-      if (user === 'recipient' && !removed) {
-        // The removal rotates the key while the real apiFetch prepares the send.
-        removed = true;
-        lookups[MEMBERS] = () => reply(members('first'));
-        e2eeService.invalidateChannelKey('conv-1');
-      }
-      if (user) {
+      if (init?.method === 'POST') {
+        if (!removed) {
+          // The removal rotates the key while the real apiFetch prepares the send.
+          removed = true;
+          lookups[MEMBERS] = () => reply(members('first'));
+          e2eeService.invalidateChannelKey('conv-1');
+        }
         options?.assertBeforeDispatch?.();
-        sent.push(user);
+        sent.push(Object.keys(JSON.parse(String(init.body)).wrapped_keys));
       }
       return answer(path, init);
     });
 
     await e2eeService.processPendingKeyRequests();
-    expect(sent).toEqual(['first']);
+    expect(sent).toEqual([]);
 
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(sent).toEqual([['first']]));
     expect(count(MEMBERS)).toBe(2);
-    expect(sent).not.toContain('recipient');
+  });
+
+  const uploads = () =>
+    vi
+      .mocked(apiFetch)
+      .mock.calls.filter(([, init]) => init?.method === 'POST')
+      .map(([path, init]) => ({
+        path: String(path),
+        body: JSON.parse(String(init?.body)) as {
+          wrapped_keys: Record<string, string>;
+          wrapped_key_versions: Record<string, number>;
+          key_fingerprint: string;
+          key_version?: number;
+        },
+      }));
+
+  it('serves a full group with one upload per requested version', async () => {
+    const others = Array.from({ length: 24 }, (_, index) => `user-${index}`);
+    knowDM(...others);
+    lookups[DM] = () => reply(dm(...others));
+    requests = [
+      ...others.map((user_id) => ({ user_id, channel_id: 'conv-1', key_version: 1 })),
+      { user_id: 'outsider', channel_id: 'conv-1', key_version: 1 },
+      { user_id: 'user-0', channel_id: 'conv-1', key_version: 2 },
+    ];
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) =>
+      String(path) === '/api/v1/e2ee/keys/conv-1?version=2'
+        ? reply({ key: { wrapped_key: wrappedKey, key_version: 2 } })
+        : answer(path, init)
+    );
+
+    await e2eeService.processPendingKeyRequests();
+
+    const [full, second, ...rest] = uploads();
+    expect(rest).toEqual([]);
+    expect(full.path).toBe('/api/v1/e2ee/keys/conv-1');
+    expect(Object.keys(full.body.wrapped_keys)).toEqual(others);
+    expect(Object.keys(full.body.wrapped_key_versions)).toEqual(others);
+    expect(full.body.key_version).toBe(1);
+    expect(Object.keys(second.body.wrapped_keys)).toEqual(['user-0']);
+    expect(second.body.key_version).toBe(2);
+    expect(count(DM)).toBe(1);
+  });
+
+  it('sends the recipients already checked when a public key read is rate limited', async () => {
+    knowDM('first', 'second', 'third');
+    lookups[DM] = () => reply(dm('first', 'second', 'third'));
+    requests = ['first', 'second', 'third'].map((user_id) => ({ user_id, channel_id: 'conv-1' }));
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    let limited = true;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) =>
+      limited && String(path) === '/api/v1/users/second/public-key'
+        ? reply({}, 429)
+        : answer(path, init)
+    );
+
+    await e2eeService.processPendingKeyRequests();
+    expect(uploadedTo()).toEqual(['first']);
+    // The request names no version. The upload still names the key's epoch, so the
+    // server can refuse a key that has been replaced.
+    expect(uploads()[0].body.key_version).toBe(1);
+    expect(count('/api/v1/users/third/public-key')).toBe(0);
+
+    // Backed off: a new signal starts nothing until the timer fires.
+    await e2eeService.processPendingKeyRequests();
+    expect(count(PENDING)).toBe(1);
+
+    limited = false;
+    requests = requests.slice(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(uploadedTo()).toEqual(['first', 'second', 'third']));
+    expect(uploads()).toHaveLength(2);
+  });
+
+  it('sends nothing when the key changes between two wraps, then starts again', async () => {
+    knowDM('first', 'second');
+    lookups[DM] = () => reply(dm('first', 'second'));
+    requests = ['first', 'second'].map((user_id) => ({ user_id, channel_id: 'conv-1' }));
+    let wraps = 0;
+    vi.spyOn(
+      e2eeService as unknown as {
+        wrapKeyForMemberWithFingerprint: () => Promise<unknown>;
+      },
+      'wrapKeyForMemberWithFingerprint'
+    ).mockImplementation(async () => {
+      wraps += 1;
+      return {
+        wrappedKey: `wrap-${wraps}`,
+        keyFingerprint: wraps === 1 ? 'old' : 'new',
+        keyVersion: 1,
+      };
+    });
+
+    await e2eeService.processPendingKeyRequests();
+    expect(uploads()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() =>
+      expect(uploads().map(({ body }) => [body.key_fingerprint, body.wrapped_keys])).toEqual([
+        ['new', { first: 'wrap-3', second: 'wrap-4' }],
+      ])
+    );
+  });
+
+  it('fetches the newest key and starts again when the server has replaced the cached one', async () => {
+    knowDM('first', 'second');
+    lookups[DM] = () => reply(dm('first', 'second'));
+    requests = ['first', 'second'].map((user_id) => ({ user_id, channel_id: 'conv-1' }));
+    await e2eeService.getChannelKey('conv-1');
+
+    // The key rotates while this device is away.
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+      if (String(path) !== '/api/v1/e2ee/keys/conv-1') return answer(path, init);
+      if (init?.method !== 'POST') {
+        return reply({ key: { wrapped_key: wrappedKey, key_version: 2 } });
+      }
+      return JSON.parse(String(init.body)).key_version === 2
+        ? reply({})
+        : reply({ current_version: 2 }, 409);
+    });
+
+    await e2eeService.processPendingKeyRequests();
+    expect(uploads().map(({ body }) => body.key_version)).toEqual([1]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(uploads().map(({ body }) => body.key_version)).toEqual([1, 2]));
+    expect(Object.keys(uploads()[1].body.wrapped_keys)).toEqual(['first', 'second']);
+  });
+
+  it('stops at a rate-limited upload', async () => {
+    knowDM('first');
+    lookups[DM] = () => reply(dm('first'));
+    requests = [
+      { user_id: 'first', channel_id: 'conv-1', key_version: 1 },
+      { user_id: 'first', channel_id: 'conv-1' },
+    ];
+    const answer = vi.mocked(apiFetch).getMockImplementation()!;
+    vi.mocked(apiFetch).mockImplementation(async (path, init) =>
+      init?.method === 'POST' ? reply({}, 429) : answer(path, init)
+    );
+    await e2eeService.processPendingKeyRequests();
+    await e2eeService.processPendingKeyRequests();
+    expect(uploads()).toHaveLength(1);
+    expect(count(PENDING)).toBe(1);
   });
 
   it('stops the sweep and backs off when a member lookup is rate limited', async () => {

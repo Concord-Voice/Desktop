@@ -7,6 +7,7 @@ import {
   usePhoneMfa,
   isVanityInvitesUnsupported,
   isAirspaceUnsupported,
+  selectMaxGroupDMMembers,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -389,5 +390,31 @@ describe('customizedSettings', () => {
     store.setServerCapabilities(parse(settings));
     store.resetForRuntimeServer();
     expect(current()).toBeUndefined();
+  });
+
+  it('reads the group DM limit, and ignores one it cannot use', () => {
+    const { setServerCapabilities, resetForRuntimeServer } = useClientConfigStore.getState();
+    const limit = () => selectMaxGroupDMMembers(useClientConfigStore.getState());
+    const limitOf = (features: object) => {
+      setServerCapabilities(
+        ServerCapabilitiesSchema.parse({ auth: { oauthProviders: [] }, features })
+      );
+      return limit();
+    };
+
+    // Before the server has answered.
+    expect(limit()).toBe(10);
+
+    expect(limitOf({ maxGroupDMMembers: 25 })).toBe(25);
+    expect(limitOf({})).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 0 })).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 'many' })).toBe(10);
+
+    // One failed poll does not lower a limit the server already stated.
+    limitOf({ maxGroupDMMembers: 25 });
+    setServerCapabilities(null);
+    expect(limit()).toBe(25);
+    resetForRuntimeServer();
+    expect(limit()).toBe(10);
   });
 });

@@ -250,9 +250,9 @@ const DM_KEY_DISTRIBUTE_LIMIT_HEADER = '40';
  *
  * Exposed to the callers deliberately. The check inside distributeChannelKeys
  * runs AFTER they have already fetched every participant's public key, and that
- * fetch has its own separate budget (RateLimitByUser 30/min on
- * GET /users/:id/public-key). A 10-member group therefore spent 10 of those 30
- * on each suppressed attempt, so three suppressed reopens exhausted the budget
+ * fetch has its own separate per-user budget (RateLimitByUser on
+ * GET /users/:id/public-key). It covers three full groups a minute, so three
+ * suppressed reopens of a full group exhausted the budget
  * that key wrapping needs once the distribution window reopens — a suppression
  * that made the recovery it was protecting harder.
  */

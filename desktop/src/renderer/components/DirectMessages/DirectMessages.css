@@ -1666,7 +1666,13 @@
   color: var(--text-secondary);
 }
 
+/* Takes back the column gap while it has nothing to say. */
+.create-group-status:empty {
+  margin-bottom: calc(-10px * var(--sp, 1));
+}
+
 .create-group-limit {
+  display: block;
   font-size: calc(12px * var(--font-scale, 1));
   color: var(--text-secondary);
   text-align: center;
