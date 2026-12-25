@@ -94,19 +94,46 @@ export function readUpdateChannelPref(logError?: (msg: string) => void): UpdateC
   }
 }
 
-/** Atomically persist { channel } to <userData>/update-prefs.json. */
-export function writeUpdateChannelPref(
-  channel: UpdateChannel,
+export interface UpdatePrefsFile {
+  channel: UpdateChannel;
+  autoUpdate?: boolean;
+}
+
+function readExistingAutoUpdateSilent(prefsPath: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.autoUpdate === 'boolean') return record.autoUpdate;
+    }
+  } catch {
+    // Missing or unreadable — default to true.
+  }
+  return true;
+}
+
+function readExistingChannelSilent(prefsPath: string): UpdateChannel {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(prefsPath, 'utf-8'));
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (isUpdateChannel(record.channel)) return record.channel;
+    }
+  } catch {
+    // Missing or unreadable — default to stable.
+  }
+  return 'stable';
+}
+
+function writeUpdatePrefsAtomic(
+  prefs: UpdatePrefsFile,
   logError?: (msg: string) => void
 ): boolean {
-  if (!isUpdateChannel(channel)) {
-    return false;
-  }
   const prefsPath = getUpdatePrefsPath();
   const tmpPath = `${prefsPath}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
-    fs.writeFileSync(tmpPath, JSON.stringify({ channel }), 'utf-8');
+    fs.writeFileSync(tmpPath, JSON.stringify(prefs), 'utf-8');
     fs.renameSync(tmpPath, prefsPath);
     return true;
   } catch (err) {
@@ -118,6 +145,50 @@ export function writeUpdateChannelPref(
     logErrno(logError, 'Failed to write update-prefs.json', err);
     return false;
   }
+}
+
+/**
+ * Read the persisted startup auto-update preference.
+ * Defaults to `true` when missing, legacy, non-boolean, or corrupt.
+ */
+export function readAutoUpdatePref(logError?: (msg: string) => void): boolean {
+  const prefsPath = getUpdatePrefsPath();
+  try {
+    const raw = fs.readFileSync(prefsPath, 'utf-8');
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return true;
+    }
+    const record = parsed as Record<string, unknown>;
+    return typeof record.autoUpdate === 'boolean' ? record.autoUpdate : true;
+  } catch (err) {
+    handleReadChannelError(err, prefsPath, logError);
+    return true;
+  }
+}
+
+/** Atomically persist { channel, autoUpdate } preserving the existing channel. */
+export function writeAutoUpdatePref(
+  enabled: boolean,
+  logError?: (msg: string) => void
+): boolean {
+  if (typeof enabled !== 'boolean') {
+    return false;
+  }
+  const channel = readExistingChannelSilent(getUpdatePrefsPath());
+  return writeUpdatePrefsAtomic({ channel, autoUpdate: enabled }, logError);
+}
+
+/** Atomically persist { channel, autoUpdate } to <userData>/update-prefs.json, preserving autoUpdate. */
+export function writeUpdateChannelPref(
+  channel: UpdateChannel,
+  logError?: (msg: string) => void
+): boolean {
+  if (!isUpdateChannel(channel)) {
+    return false;
+  }
+  const autoUpdate = readExistingAutoUpdateSilent(getUpdatePrefsPath());
+  return writeUpdatePrefsAtomic({ channel, autoUpdate }, logError);
 }
 
 /**

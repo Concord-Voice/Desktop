@@ -17,7 +17,9 @@ import {
   getLaunchUpdateChannel,
   getUpdatePrefsPath,
   initLaunchUpdateChannel,
+  readAutoUpdatePref,
   readUpdateChannelPref,
+  writeAutoUpdatePref,
   writeUpdateChannelPref,
 } from '../../../src/main/updateChannelPrefs';
 import type { UpdateChannel } from '../../../src/shared/updateChannel';
@@ -184,7 +186,7 @@ describe('updateChannelPrefs', () => {
         expect(logError).not.toHaveBeenCalled();
 
         const raw = fs.readFileSync(getUpdatePrefsPath(), 'utf-8');
-        expect(JSON.parse(raw)).toEqual({ channel });
+        expect(JSON.parse(raw)).toEqual({ channel, autoUpdate: true });
         expect(readUpdateChannelPref(logError)).toBe(channel);
         expect(fs.readdirSync(userDataDir)).toEqual(['update-prefs.json']);
       }
@@ -233,6 +235,51 @@ describe('updateChannelPrefs', () => {
       _resetUpdateChannelPrefsForTesting();
       expect(initLaunchUpdateChannel()).toBe('prerelease');
       expect(getLaunchUpdateChannel()).toBe('prerelease');
+    });
+  });
+
+  describe('readAutoUpdatePref & writeAutoUpdatePref', () => {
+    it('defaults autoUpdate to true when missing, legacy, non-boolean, or corrupt', () => {
+      expect(readAutoUpdatePref()).toBe(true);
+      fs.writeFileSync(prefsFilePath(), JSON.stringify({ allowPrerelease: false }), 'utf-8');
+      expect(readAutoUpdatePref()).toBe(true);
+      fs.writeFileSync(
+        prefsFilePath(),
+        JSON.stringify({ channel: 'stable', autoUpdate: 'no' }),
+        'utf-8'
+      );
+      expect(readAutoUpdatePref()).toBe(true);
+      fs.writeFileSync(prefsFilePath(), '[]', 'utf-8');
+      expect(readAutoUpdatePref()).toBe(true);
+      fs.writeFileSync(prefsFilePath(), '{bad json', 'utf-8');
+      expect(readAutoUpdatePref()).toBe(true);
+    });
+
+    it('preserves autoUpdate when switching channels and preserves channel when toggling autoUpdate', () => {
+      expect(writeUpdateChannelPref('stable')).toBe(true);
+      expect(writeAutoUpdatePref(false)).toBe(true);
+      expect(readAutoUpdatePref()).toBe(false);
+
+      expect(writeUpdateChannelPref('prerelease')).toBe(true);
+      expect(readUpdateChannelPref()).toBe('prerelease');
+      expect(readAutoUpdatePref()).toBe(false);
+
+      expect(writeUpdateChannelPref('pilot')).toBe(true);
+      expect(readUpdateChannelPref()).toBe('pilot');
+      expect(readAutoUpdatePref()).toBe(false);
+
+      expect(writeUpdateChannelPref('stable')).toBe(true);
+      expect(readUpdateChannelPref()).toBe('stable');
+      expect(readAutoUpdatePref()).toBe(false);
+
+      expect(writeAutoUpdatePref(true)).toBe(true);
+      expect(readUpdateChannelPref()).toBe('stable');
+      expect(readAutoUpdatePref()).toBe(true);
+    });
+
+    it('rejects non-boolean writeAutoUpdatePref without touching disk', () => {
+      expect(writeAutoUpdatePref('false' as unknown as boolean)).toBe(false);
+      expect(fs.readdirSync(userDataDir)).toEqual([]);
     });
   });
 });
