@@ -29,7 +29,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens, and a group DM can hold up to 25 people when the server allows it. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
+## [0.6.2] - 2026-12-25
+
+Concord Voice now checks for, downloads, and silently installs updates on the startup splash screen before sign-in, with a channel-locked toggle in Settings, a discreet Titlebar update button, and voice-call restart recovery. A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens, and a group DM can hold up to 25 people when the server allows it.
 
 ### Added
 
