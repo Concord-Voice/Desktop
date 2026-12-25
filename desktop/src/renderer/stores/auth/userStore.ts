@@ -977,13 +977,10 @@ export const useUserStore = wrapStore(
 
         fetchUser: async (guard) => {
           if (!isHydrationLifecycleCurrent(guard)) return;
-          if (
-            activeUserFetch !== null &&
-            activeUserFetch.promise !== null &&
-            isSameAuthLifecycle(activeUserFetch.authSnapshot)
-          ) {
-            attachUserFetchWaiter(activeUserFetch, guard);
-            await activeUserFetch.promise;
+          const pendingFetch = activeUserFetch;
+          if (pendingFetch?.promise && isSameAuthLifecycle(pendingFetch.authSnapshot)) {
+            attachUserFetchWaiter(pendingFetch, guard);
+            await pendingFetch.promise;
             return;
           }
           const lifecycle = beginUserFetch(guard);

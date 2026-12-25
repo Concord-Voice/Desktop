@@ -5643,6 +5643,38 @@ class VoiceService {
     throw new Error('Voice transport closed before microphone publication');
   }
 
+  private async tryRecoverOverconstrainedMic(
+    err: unknown,
+    captureGeneration: number,
+    sendTransport: mediasoupTypes.Transport,
+    adv: ReturnType<typeof useAudioSettingsStore.getState>,
+    selectedDeviceId: string | undefined,
+    explicitDeviceId: string | undefined,
+    retriedSelectedDeviceId: string | null
+  ): Promise<{ retry: boolean; retriedDeviceId: string | null }> {
+    const errorName = this.microphoneCaptureErrorName(err);
+    const constraint = microphoneCaptureConstraint(err);
+    const canRetry =
+      errorName === 'OverconstrainedError' &&
+      Boolean(selectedDeviceId) &&
+      (constraint === 'deviceId' || constraint === undefined) &&
+      retriedSelectedDeviceId !== selectedDeviceId &&
+      this.isCurrentMicCapture(captureGeneration, sendTransport);
+    if (!canRetry || !selectedDeviceId) {
+      return { retry: false, retriedDeviceId: retriedSelectedDeviceId };
+    }
+    const appeared = await waitForExactMicrophoneToAppear(
+      selectedDeviceId,
+      () =>
+        this.isCurrentMicCapture(captureGeneration, sendTransport) &&
+        !this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId)
+    );
+    this.requireCurrentMicCapture(captureGeneration, sendTransport);
+    const retry =
+      appeared || this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId);
+    return { retry, retriedDeviceId: selectedDeviceId };
+  }
+
   private async acquireCurrentMicrophone(
     captureGeneration: number,
     sendTransport: mediasoupTypes.Transport,
@@ -5672,29 +5704,18 @@ class VoiceService {
         ) {
           continue;
         }
-        const errorName = this.microphoneCaptureErrorName(err);
-        const constraint = microphoneCaptureConstraint(err);
-        if (
-          errorName === 'OverconstrainedError' &&
-          selectedDeviceId &&
-          (constraint === 'deviceId' || constraint === undefined) &&
-          retriedSelectedDeviceId !== selectedDeviceId &&
-          this.isCurrentMicCapture(captureGeneration, sendTransport)
-        ) {
-          retriedSelectedDeviceId = selectedDeviceId;
-          const appeared = await waitForExactMicrophoneToAppear(
-            selectedDeviceId,
-            () =>
-              this.isCurrentMicCapture(captureGeneration, sendTransport) &&
-              !this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId)
-          );
-          this.requireCurrentMicCapture(captureGeneration, sendTransport);
-          if (this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId)) {
-            continue;
-          }
-          if (appeared) {
-            continue;
-          }
+        const recovery = await this.tryRecoverOverconstrainedMic(
+          err,
+          captureGeneration,
+          sendTransport,
+          adv,
+          selectedDeviceId,
+          explicitDeviceId,
+          retriedSelectedDeviceId
+        );
+        retriedSelectedDeviceId = recovery.retriedDeviceId;
+        if (recovery.retry) {
+          continue;
         }
         throw this.tagMicrophoneCaptureError(err, {
           hadExplicitDeviceId: Boolean(selectedDeviceId),

@@ -850,6 +850,25 @@ function finishConversationFetch(journal: ConversationFetchJournal): {
   return { isLoading, shouldRefetch };
 }
 
+function readFreshCachedExpirationPolicy(
+  read: ExpirationPolicyReadRequest | undefined,
+  isLoading: boolean,
+  conversations: DMState['conversations']
+): ExpirationPolicyReadResult | null {
+  if (
+    !read?.coalesceInitialMount ||
+    isLoading ||
+    lastAuthoritativeConversationFetch === null ||
+    !isSameAuthLifecycle(lastAuthoritativeConversationFetch.lifecycle) ||
+    Date.now() - lastAuthoritativeConversationFetch.fetchedAt >= CONVERSATIONS_FRESH_MS ||
+    !lastAuthoritativeConversationFetch.validExpirationIds.has(read.targetId)
+  ) {
+    return null;
+  }
+  const policy = conversations.find((c) => c.id === read.targetId)?.expirationPolicy;
+  return policy ? { kind: 'fresh', policy } : null;
+}
+
 export const useDMStore = wrapStore(
   create<DMState>()(
     devtools(
@@ -865,19 +884,12 @@ export const useDMStore = wrapStore(
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
-            if (
-              read?.coalesceInitialMount &&
-              !get().isLoading &&
-              lastAuthoritativeConversationFetch !== null &&
-              isSameAuthLifecycle(lastAuthoritativeConversationFetch.lifecycle) &&
-              Date.now() - lastAuthoritativeConversationFetch.fetchedAt < CONVERSATIONS_FRESH_MS &&
-              lastAuthoritativeConversationFetch.validExpirationIds.has(read.targetId)
-            ) {
-              const policy = get().conversations.find(
-                (c) => c.id === read.targetId
-              )?.expirationPolicy;
-              if (policy) return { kind: 'fresh', policy };
-            }
+            const cachedRead = readFreshCachedExpirationPolicy(
+              read,
+              get().isLoading,
+              get().conversations
+            );
+            if (cachedRead) return cachedRead;
             const queued = queueConversationFetch(read, get().isLoading);
             if (queued.queued) return queued.result;
             const expirationReaders = pendingExpirationReaders;
