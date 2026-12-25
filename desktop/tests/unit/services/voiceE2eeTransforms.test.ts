@@ -7,6 +7,7 @@ import {
 } from '../../../src/renderer/services/e2ee/mediaEncryption';
 import {
   applyLegacyDecryptPipeline,
+  clearLegacyRecoveryState,
   type DecryptRecoveryCallbacks,
   type FrameKeyBudgetState,
   type InsertableStreamsReceiver,
@@ -859,5 +860,14 @@ describe('applyLegacyDecryptPipeline — budget parity and recovery backoff', ()
     // Over ~30s of 5s cycles, exponential backoff (5s, 10s, 20s) + window cap
     // allows far fewer than 6 recovery attempts (at most 3).
     expect(vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length).toBeLessThanOrEqual(3);
+
+    // Clearing legacy recovery state allows immediate admission again on rejoin.
+    const beforeClear = vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length;
+    clearLegacyRecoveryState(enc, 'peer-1');
+    for (let i = 0; i < 51; i++) {
+      await requireCapturedTransformFn()({ data: new ArrayBuffer(64) }, controller);
+    }
+    await Promise.resolve();
+    expect(vi.mocked(callbacks.addDecryptKeyForUser).mock.calls.length).toBe(beforeClear + 1);
   });
 });

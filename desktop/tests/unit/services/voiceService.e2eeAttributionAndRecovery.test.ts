@@ -233,6 +233,16 @@ describe('voiceService E2EE attribution binding and recovery backoff', () => {
       PEER_A
     );
     expect(mismatch.onRtpReceiver).toBeUndefined();
+    const blankProducer = svc.creationAttachConsumeOption(
+      { id: 'c-blank', producerUserId: '   ', rtpParameters: { codecs: [] } },
+      undefined
+    );
+    expect(blankProducer.onRtpReceiver).toBeUndefined();
+    const emptySender = svc.creationAttachConsumeOption(
+      { id: 'c-empty-sender', producerUserId: PEER_B, rtpParameters: { codecs: [] } },
+      ''
+    );
+    expect(emptySender.onRtpReceiver).toBeUndefined();
     expect(mockBuildDecryptCreationAttach).not.toHaveBeenCalled();
 
     const matched = svc.creationAttachConsumeOption(

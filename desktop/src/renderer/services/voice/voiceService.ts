@@ -164,6 +164,7 @@ import {
 } from './remoteVideoLayerPolicy';
 import {
   applyLegacyDecryptPipeline,
+  clearLegacyRecoveryState,
   type DecryptRecoveryCallbacks,
   type InsertableStreamsReceiver,
 } from '../e2ee/voiceE2eeTransforms';
@@ -10007,10 +10008,25 @@ class VoiceService {
     result: ConsumeResponse,
     senderUserId?: string
   ): string | null {
-    const producerUserId = typeof result.producerUserId === 'string' ? result.producerUserId : '';
+    const producerUserId =
+      typeof result.producerUserId === 'string' ? result.producerUserId.trim() : '';
     if (!producerUserId) return null;
-    if (senderUserId && senderUserId !== producerUserId) return null;
+    if (senderUserId !== undefined && senderUserId !== producerUserId) return null;
     return producerUserId;
+  }
+
+  private rejectMismatchedConsumer(
+    consumer: mediasoupTypes.Consumer,
+    result: ConsumeResponse,
+    socket: Socket | null
+  ): void {
+    console.warn('[consume] closing consumer with missing or mismatched producer identity', {
+      consumerId: consumer.id,
+      producerId: result.producerId,
+    });
+    if (!consumer.closed) consumer.close();
+    this.removeConsumerState(consumer.id);
+    socket?.emit('close-consumer', { consumerId: consumer.id });
   }
 
   private async consumeProducerImpl(
@@ -10186,13 +10202,7 @@ class VoiceService {
   ): Promise<void> {
     const validatedUserId = this.resolveValidatedConsumerUserId(result, senderUserId);
     if (!validatedUserId) {
-      console.warn('[consume] closing consumer with missing or mismatched producer identity', {
-        consumerId: consumer.id,
-        producerId: result.producerId,
-      });
-      if (!consumer.closed) consumer.close();
-      this.removeConsumerState(consumer.id);
-      socket?.emit('close-consumer', { consumerId: consumer.id });
+      this.rejectMismatchedConsumer(consumer, result, socket);
       return;
     }
     try {
@@ -12107,6 +12117,9 @@ class VoiceService {
     // to the next epoch, so rotateKeysOnce()/deriveRatchetedKey() cannot carry
     // forward a departed peer's decrypt chain into the new epoch.
     this.mediaEncryption?.removeDecryptKeysForUser(userId);
+    if (this.mediaEncryption) {
+      clearLegacyRecoveryState(this.mediaEncryption, userId);
+    }
     this.recoveryBackoff.clearSender(userId);
     if (this.e2eeWorker) {
       const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };

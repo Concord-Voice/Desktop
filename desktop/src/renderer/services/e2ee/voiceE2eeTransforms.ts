@@ -60,6 +60,11 @@ function getLegacyRecoveryBackoff(encryption: MediaEncryption): DecryptRecoveryB
   return backoff;
 }
 
+/** Clear legacy per-sender recovery backoff when a peer leaves or resets. */
+export function clearLegacyRecoveryState(encryption: MediaEncryption, userId: string): void {
+  legacyRecoveryBackoffs.get(encryption)?.clearSender(userId);
+}
+
 function checkAndRecordSenderBudget(
   budgets: Map<string, FrameKeyBudgetState>,
   senderUserId: string,
@@ -211,13 +216,9 @@ function attemptSelfHealingRecovery(
   callbacks: DecryptRecoveryCallbacks,
   recoveryBackoff: DecryptRecoveryBackoff
 ): void {
-  if (!recoveryBackoff.admit(senderUserId)) return;
-
   const channelId = callbacks.getActiveChannelId();
-  if (!channelId) {
-    recoveryBackoff.finish(senderUserId);
-    return;
-  }
+  if (!channelId) return;
+  if (!recoveryBackoff.admit(senderUserId)) return;
 
   console.debug(`E2EE: attempting self-healing key recovery for ${senderUserId}`);
   callbacks
