@@ -201,10 +201,10 @@ function writeMapAtomic(map: Record<string, PendingVoiceRejoinRecord>): boolean 
 
   // Enforce MAX_SERVICES by evicting the oldest entries.
   if (keys.length > MAX_SERVICES) {
-    const sorted = keys.sort((a, b) => map[a].savedAt - map[b].savedAt);
-    const toDrop = sorted.length - MAX_SERVICES;
+    keys.sort((a, b) => map[a].savedAt - map[b].savedAt);
+    const toDrop = keys.length - MAX_SERVICES;
     for (let i = 0; i < toDrop; i++) {
-      delete map[sorted[i]];
+      delete map[keys[i]];
     }
   }
 

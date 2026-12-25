@@ -1967,16 +1967,17 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
         state.softDisconnectPrompt?.mode === 'update_recovery' &&
         state.softDisconnectPrompt.authGeneration === authGeneration &&
         isDisconnectedWithoutActiveCall(state);
-      const nextPrompt = snapshot.self_soft_disconnect
-        ? buildSoftDisconnectPromptFromSnapshot(
-            snapshot.self_soft_disconnect,
-            snapshot.snapshot_ts_us,
-            authGeneration,
-            state.softDisconnectPrompt
-          )
-        : preserveUpdateRecovery
-          ? state.softDisconnectPrompt
-          : null;
+      let nextPrompt: SoftDisconnectPromptState | null = null;
+      if (snapshot.self_soft_disconnect) {
+        nextPrompt = buildSoftDisconnectPromptFromSnapshot(
+          snapshot.self_soft_disconnect,
+          snapshot.snapshot_ts_us,
+          authGeneration,
+          state.softDisconnectPrompt
+        );
+      } else if (preserveUpdateRecovery) {
+        nextPrompt = state.softDisconnectPrompt;
+      }
       const activeParticipantPatch = reconcileActiveCallParticipants(
         state,
         serverSnapshot.channelVoiceMembers,

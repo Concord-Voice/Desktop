@@ -53,6 +53,19 @@ export function normalizeSemverTriple(version: string): string | null {
   return match ? match[1] : null;
 }
 
+function resolveSkippingState(
+  line: string,
+  skipping: boolean
+): { skipping: boolean; skipLine: boolean } {
+  if (UNRELEASED_HEADING_RE.test(line)) {
+    return { skipping: true, skipLine: true };
+  }
+  if (skipping && HEADING_RE.test(line)) {
+    return { skipping: false, skipLine: false };
+  }
+  return { skipping, skipLine: skipping };
+}
+
 /**
  * Fence-aware removal of any `## [Prerelease]` or `## [Unreleased]` section
  * (case-insensitive) up to the next `## [...]` heading or EOF.
@@ -71,18 +84,12 @@ export function stripUnreleasedSections(raw: string): string {
     }
 
     if (fenceMarker === null) {
-      if (UNRELEASED_HEADING_RE.test(line)) {
-        skipping = true;
-        continue;
-      }
-      if (skipping && HEADING_RE.test(line)) {
-        skipping = false;
-      }
+      const state = resolveSkippingState(line, skipping);
+      skipping = state.skipping;
+      if (state.skipLine) continue;
     }
 
-    if (!skipping) {
-      out.push(line);
-    }
+    if (!skipping) out.push(line);
   }
 
   return out
@@ -248,8 +255,14 @@ export function buildReleaseSummary(
   const counts = { added: 0, changed: 0, fixed: 0, security: 0 };
   const highlights: string[] = [];
 
-  const effectiveSections =
-    sections.length > 0 ? sections : fallbackSections ? fallbackSections.slice(0, 1) : [];
+  let effectiveSections: readonly ChangelogSection[];
+  if (sections.length > 0) {
+    effectiveSections = sections;
+  } else if (fallbackSections) {
+    effectiveSections = fallbackSections.slice(0, 1);
+  } else {
+    effectiveSections = [];
+  }
 
   for (const section of effectiveSections) {
     scanSectionCategories(section.body, counts, highlights);
