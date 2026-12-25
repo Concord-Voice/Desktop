@@ -17,6 +17,11 @@ import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
 import { clientConfigService } from './clientConfigService';
 import { tryHydrateNotificationPrefs } from './notificationPrefsService';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
+import { useUserStore } from '../../stores/auth/userStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
+import { useDMStore } from '../../stores/chat/dmStore';
+import { useServerStore } from '../../stores/chat/serverStore';
+import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { adoptSyncedAppearance, savedAppearance } from '../../stores/ui/draftSettingsStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
 import {
@@ -92,4 +97,81 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
   await tryHydrateNotificationPrefs(guard);
   if (!isCurrent()) return;
   await useSubscriptionStore.getState().hydrate(guard);
+  if (!isCurrent()) return;
+  await maybeSeedUpdateRecoveryPrompt(guard);
+}
+
+const UPDATE_RECOVERY_TTL_MS = 10 * 60 * 1000;
+
+async function maybeSeedUpdateRecoveryPrompt(guard: HydrationLifecycleGuard): Promise<void> {
+  const consume = globalThis.electron?.consumePendingUpdateRejoin;
+  if (typeof consume !== 'function') return;
+  const userId = useUserStore.getState().user?.id;
+  if (!userId) return;
+  const initialVoice = useVoiceStore.getState();
+  if (
+    initialVoice.connectionState !== 'disconnected' ||
+    initialVoice.activeChannelId !== null ||
+    initialVoice.softDisconnectPrompt !== null
+  ) {
+    return;
+  }
+
+  let record;
+  try {
+    record = await consume(userId);
+  } catch {
+    return;
+  }
+  if (!record || !guard.isCurrent()) return;
+
+  const voice = useVoiceStore.getState();
+  if (
+    voice.connectionState !== 'disconnected' ||
+    voice.activeChannelId !== null ||
+    voice.softDisconnectPrompt !== null
+  ) {
+    return;
+  }
+
+  const disconnectedAt = new Date(record.savedAt).toISOString();
+  const disconnectExpiresAt = new Date(record.savedAt + UPDATE_RECOVERY_TTL_MS).toISOString();
+
+  if (record.scope === 'server_channel') {
+    const servers = useServerStore.getState().servers;
+    const server = servers.find((s) => s.id === record.serverId);
+    if (servers.length > 0 && !server) return;
+    const channel = useChannelStore.getState().channels.find((c) => c.id === record.channelId);
+    voice.setSoftDisconnectPrompt({
+      scope: 'server_channel',
+      serverId: record.serverId,
+      serverName: server?.name ?? record.serverName,
+      channelId: record.channelId,
+      channelName: channel?.name ?? record.channelName,
+      disconnectedAt,
+      disconnectExpiresAt,
+      coldStart: true,
+      privacyIntent: { isMuted: true, isDeafened: false },
+      authGeneration: guard.authGeneration,
+      mode: 'update_recovery',
+    });
+    return;
+  }
+
+  const conversations = useDMStore.getState().conversations;
+  const conv = conversations.find((c) => c.id === record.conversationId);
+  if (conversations.length > 0 && !conv) return;
+  voice.setSoftDisconnectPrompt({
+    scope: 'dm_call',
+    conversationId: record.conversationId,
+    conversationName: conv?.name ?? record.conversationName,
+    isGroup: record.isGroup,
+    callId: record.callId,
+    disconnectedAt,
+    disconnectExpiresAt,
+    coldStart: true,
+    privacyIntent: { isMuted: true, isDeafened: false },
+    authGeneration: guard.authGeneration,
+    mode: 'update_recovery',
+  });
 }

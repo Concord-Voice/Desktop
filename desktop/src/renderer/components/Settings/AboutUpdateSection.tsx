@@ -21,6 +21,7 @@ import {
   type UpdateChannelChangedReason,
 } from '../../../shared/updateChannel';
 import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
+import { requestUpdateInstall } from '../../services/system/updateInstallGuard';
 import { UpdateChannelPicker } from './UpdateChannelPicker';
 import './AboutUpdateSection.css';
 
@@ -414,7 +415,7 @@ const AboutUpdateSection: React.FC = () => {
   }, []);
 
   const handleInstall = useCallback(() => {
-    void globalThis.electron?.installUpdate();
+    requestUpdateInstall();
   }, []);
 
   const handleDeveloperModeToggle = useCallback((enabled: boolean) => {

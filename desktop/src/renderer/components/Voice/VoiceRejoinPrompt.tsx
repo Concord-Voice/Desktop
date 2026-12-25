@@ -7,6 +7,7 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { isAcquirePending, subscribeAcquirePending } from '../../services/voice/captureLeaseClient';
 import {
   dismissSoftDisconnectSlot,
+  dismissUpdateRecoveryPrompt,
   executeSoftDisconnectRejoin,
   releaseAbandonedRejoinLease,
 } from '../../services/voice/softDisconnectRejoin';
@@ -50,7 +51,9 @@ function getPromptFullLabel(prompt: SoftDisconnectPromptState): string {
 
 function getPromptIdentity(prompt: SoftDisconnectPromptState): string {
   const scopeId = prompt.scope === 'server_channel' ? prompt.channelId : prompt.conversationId;
-  const phase = prompt.mode === 'expired_notice' ? 'expired_notice' : 'active';
+  let phase = 'active';
+  if (prompt.mode === 'expired_notice') phase = 'expired_notice';
+  else if (prompt.mode === 'update_recovery') phase = 'update_recovery';
   return `${prompt.authGeneration}:${prompt.scope}:${scopeId}:${phase}`;
 }
 
@@ -89,14 +92,16 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     };
   });
 
-  const isPassiveNotice = initialTiming.passiveNotice || prompt.mode === 'expired_notice';
+  const isUpdateRecovery = prompt.mode === 'update_recovery';
+  const isPassiveNotice =
+    !isUpdateRecovery && (initialTiming.passiveNotice || prompt.mode === 'expired_notice');
   const [remainingMs, setRemainingMs] = useState<number>(initialTiming.initialRemainingMs);
   const [announcement, setAnnouncement] = useState<string>('');
 
   const isRejoining = prompt.mode === 'rejoining';
   const isError = prompt.mode === 'error';
   const isPaused =
-    !isPassiveNotice && !isRejoining && !isError && (isFocusWithin || acquirePending);
+    !isUpdateRecovery && !isPassiveNotice && !isRejoining && !isError && (isFocusWithin || acquirePending);
 
   const pausedRef = useRef(isPaused);
   const focusWithinRef = useRef(isFocusWithin);
@@ -117,9 +122,11 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     1,
     Math.min(10, Math.ceil(initialTiming.initialRemainingMs / 1000))
   );
-  const oneShotMessage = isPassiveNotice
-    ? `You were disconnected from ${fullLabel}.`
-    : `Disconnected from ${fullLabel}. Rejoin within ${initialSeconds} seconds or leave.`;
+  const oneShotMessage = isUpdateRecovery
+    ? `Updated — reconnect to ${fullLabel}? You will rejoin muted.`
+    : isPassiveNotice
+      ? `You were disconnected from ${fullLabel}.`
+      : `Disconnected from ${fullLabel}. Rejoin within ${initialSeconds} seconds or leave.`;
 
   useEffect(() => {
     let announced = false;
@@ -162,6 +169,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
 
   // Countdown / passive-notice timer strictly bounded by immutable server disconnectExpiresAt.
   useEffect(() => {
+    if (isUpdateRecovery) return;
     let lastTickAt = Date.now();
     let currentRemainingMs = initialTiming.initialRemainingMs;
 
@@ -227,7 +235,7 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
     return () => {
       globalThis.clearInterval(timer);
     };
-  }, [initialTiming.initialRemainingMs, isPassiveNotice]);
+  }, [initialTiming.initialRemainingMs, isPassiveNotice, isUpdateRecovery]);
 
   const handleFocus = () => {
     setIsFocusWithin(true);
@@ -272,7 +280,52 @@ const VoiceRejoinPromptCard: React.FC<VoiceRejoinPromptCardProps> = ({
         {announcement}
       </div>
 
-      {isPassiveNotice ? (
+      {isUpdateRecovery ? (
+        <div className="voice-rejoin-prompt__body">
+          <span className="voice-rejoin-prompt__icon-wrap" aria-hidden="true">
+            <RotateCcw size={15} />
+          </span>
+          <div className="voice-rejoin-prompt__content">
+            <p className="voice-rejoin-prompt__title" title={targetTitle}>
+              Updated — reconnect to {targetTitle}?
+            </p>
+            <div className="voice-rejoin-prompt__meta">
+              {contextLabel && (
+                <>
+                  <span className="voice-rejoin-prompt__context" title={contextLabel}>
+                    {contextLabel}
+                  </span>
+                  <span className="voice-rejoin-prompt__sep" aria-hidden="true">
+                    ·
+                  </span>
+                </>
+              )}
+              <span className="voice-rejoin-prompt__countdown">Rejoins muted</span>
+            </div>
+          </div>
+          <div className="voice-rejoin-prompt__actions">
+            <button
+              type="button"
+              className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--rejoin"
+              onClick={() => {
+                void executeSoftDisconnectRejoin();
+              }}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              Rejoin
+            </button>
+            <button
+              type="button"
+              className="voice-rejoin-prompt__btn voice-rejoin-prompt__btn--leave"
+              onClick={() => {
+                dismissUpdateRecoveryPrompt();
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : isPassiveNotice ? (
         <div className="voice-rejoin-prompt__body">
           <span className="voice-rejoin-prompt__icon-wrap" aria-hidden="true">
             <WifiOff size={15} />

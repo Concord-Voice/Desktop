@@ -64,6 +64,9 @@ vi.mock('@/renderer/components/ui/ForceUpdateOverlay', () => ({
 vi.mock('@/renderer/components/Updates/UpdateModal', () => ({
   default: () => null,
 }));
+vi.mock('@/renderer/components/Updates/VoiceRestartConfirmDialog', () => ({
+  default: () => null,
+}));
 vi.mock('@/renderer/components/Auth/MFAChallengeModal', async () => {
   const { useMFAChallengeStore } = await import('@/renderer/stores/auth/mfaChallengeStore');
   return {

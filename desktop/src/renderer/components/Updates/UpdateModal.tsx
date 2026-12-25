@@ -3,6 +3,7 @@ import { AlertTriangle, Download, ExternalLink, RefreshCw, X } from 'lucide-reac
 import { useTopLayerDialog } from '../../hooks/ui/useTopLayerDialog';
 import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 import { ChangelogMarkdown } from '../ChangelogModal/ChangelogModal';
+import { requestUpdateInstall } from '../../services/system/updateInstallGuard';
 import SafeLink from '../Markdown/SafeLink';
 import './UpdateModal.css';
 
@@ -85,7 +86,7 @@ export const UpdateModal: React.FC = () => {
   }, []);
 
   const handleInstall = useCallback(() => {
-    void globalThis.electron?.installUpdate?.();
+    requestUpdateInstall();
   }, []);
 
   const handleRetry = useCallback(async () => {

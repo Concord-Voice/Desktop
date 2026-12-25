@@ -145,7 +145,8 @@ export interface VoiceEventCursorEntry {
   rank: VoiceEventRank;
 }
 
-export type SoftDisconnectPromptMode = 'countdown' | 'expired_notice' | 'rejoining' | 'error';
+export type SoftDisconnectPromptMode =
+  'countdown' | 'expired_notice' | 'rejoining' | 'error' | 'update_recovery';
 
 interface SoftDisconnectPromptBase {
   disconnectedAt: string;
@@ -1961,6 +1962,11 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
     set((state) => {
       const serverSnapshot = buildServerChannelSnapshotState(snapshot.server_channels);
       const dmSnapshot = buildDMCallsSnapshotState(snapshot.dm_calls, state.activeDMCalls);
+      const preserveUpdateRecovery =
+        snapshot.self_soft_disconnect === null &&
+        state.softDisconnectPrompt?.mode === 'update_recovery' &&
+        state.softDisconnectPrompt.authGeneration === authGeneration &&
+        isDisconnectedWithoutActiveCall(state);
       const nextPrompt = snapshot.self_soft_disconnect
         ? buildSoftDisconnectPromptFromSnapshot(
             snapshot.self_soft_disconnect,
@@ -1968,7 +1974,9 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
             authGeneration,
             state.softDisconnectPrompt
           )
-        : null;
+        : preserveUpdateRecovery
+          ? state.softDisconnectPrompt
+          : null;
       const activeParticipantPatch = reconcileActiveCallParticipants(
         state,
         serverSnapshot.channelVoiceMembers,

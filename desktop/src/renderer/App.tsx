@@ -17,6 +17,7 @@ import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
 import UpdateModal from './components/Updates/UpdateModal';
+import VoiceRestartConfirmDialog from './components/Updates/VoiceRestartConfirmDialog';
 import MediaPolicyDialog from './components/Voice/MediaPolicyDialog';
 import VoiceJoinErrorNotice from './components/Voice/VoiceJoinErrorNotice';
 import VoiceRejoinPrompt from './components/Voice/VoiceRejoinPrompt';
@@ -713,6 +714,7 @@ function App() {
 
           <ForceUpdateOverlay />
           <UpdateModal />
+          <VoiceRestartConfirmDialog />
           <MFAChallengeModal />
           <AttestationFailedModalHost />
           <ChangelogModalHost />
