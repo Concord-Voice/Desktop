@@ -386,6 +386,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
     let cancelled = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubscribeRoster: (() => void) | null = null;
+    let activeProbe: Promise<void> | null = null;
     const probeController = new AbortController();
 
     const runProbe = () => {
@@ -430,6 +431,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
           // best-effort; live deltas still populate the roster
         }
       })();
+      activeProbe = probe;
       pendingVoiceParticipantProbes.set(probeKey, probe);
       void probe.finally(() => {
         if (pendingVoiceParticipantProbes.get(probeKey) === probe) {
@@ -461,6 +463,10 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
       if (fallbackTimer !== null) clearTimeout(fallbackTimer);
       unsubscribeRoster?.();
       probeController.abort();
+      const probeKey = `${authGeneration}:${activeConvId}`;
+      if (activeProbe && pendingVoiceParticipantProbes.get(probeKey) === activeProbe) {
+        pendingVoiceParticipantProbes.delete(probeKey);
+      }
     };
   }, [activeConvId, activeConvIsGroup, authGeneration]);
 

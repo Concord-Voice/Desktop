@@ -943,6 +943,8 @@ const ConversationList: React.FC<ConversationListProps> = ({
     if (compact) return;
     const queue = conversations.filter((conv) => {
       if (!conv.lastMessage?.content || conv.lastMessage.plaintextPreview) return false;
+      const inFlightKey = `${conv.id}:${String(conv.lastMessage.keyVersion)}:${conv.lastMessage.content}`;
+      if (decryptingRef.current.has(inFlightKey)) return false;
       const cached = decryptedPreviews[conv.id];
       return (
         !cached ||
@@ -951,6 +953,13 @@ const ConversationList: React.FC<ConversationListProps> = ({
       );
     });
     if (queue.length === 0) return;
+
+    const MAX_CONCURRENT_PREVIEW_DECRYPTS = 3;
+    const availableSlots = Math.max(
+      0,
+      MAX_CONCURRENT_PREVIEW_DECRYPTS - decryptingRef.current.size
+    );
+    if (availableSlots === 0) return;
 
     // Prioritize the active conversation so its preview settles alongside chat fetch.
     if (selectedThreadId) {
@@ -961,7 +970,6 @@ const ConversationList: React.FC<ConversationListProps> = ({
       }
     }
 
-    const MAX_CONCURRENT_PREVIEW_DECRYPTS = 3;
     let cancelled = false;
     let nextIndex = 0;
 
@@ -977,7 +985,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
       }
     };
 
-    const workerCount = Math.min(MAX_CONCURRENT_PREVIEW_DECRYPTS, queue.length);
+    const workerCount = Math.min(availableSlots, queue.length);
     for (let i = 0; i < workerCount; i++) {
       void runWorker();
     }

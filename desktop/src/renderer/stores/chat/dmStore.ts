@@ -56,6 +56,7 @@ function purgeConversationAccessState(conversationId: string): void {
 }
 
 interface ConversationFetchJournal {
+  lifecycle: ReturnType<typeof captureAuthLifecycle>;
   baselineIds: Set<string>;
   removedIds: Set<string>;
   changedFieldsById: Map<string, Set<MutableConversationField>>;
@@ -601,7 +602,13 @@ function findLiveConversationJournalForLifecycle(
   lifecycle: ReturnType<typeof captureAuthLifecycle>
 ): ConversationFetchJournal | null {
   for (const journal of conversationFetchJournals) {
-    if (!journal.cleared && isSameAuthLifecycle(lifecycle)) return journal;
+    if (
+      !journal.cleared &&
+      journal.lifecycle.authGeneration === lifecycle.authGeneration &&
+      isSameAuthLifecycle(lifecycle)
+    ) {
+      return journal;
+    }
   }
   return null;
 }
@@ -896,6 +903,7 @@ export const useDMStore = wrapStore(
             pendingExpirationReaders = [];
             const requestLifecycle = captureAuthLifecycle();
             const journal: ConversationFetchJournal = {
+              lifecycle: requestLifecycle,
               baselineIds: new Set(get().conversations.map((conversation) => conversation.id)),
               removedIds: new Set(),
               changedFieldsById: new Map(),

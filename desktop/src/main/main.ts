@@ -1519,6 +1519,10 @@ async function applySpaDecisionCarryingDeepLink(
 // (SPA_RETRY_DELAYS_MS is declared beside DEEP_LINK_CARRY_MAX_AGE_MS, which is
 // derived from it.)
 
+function getSaasCredentialApiBase(): string {
+  return getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '';
+}
+
 const SPA_DECISION_CACHE_MS = 15_000;
 let cachedSpaDecision: {
   channel: UpdateChannel;
@@ -1527,13 +1531,18 @@ let cachedSpaDecision: {
   resolvedAt: number;
 } | null = null;
 
-function cacheSpaDecisionIfStable(channel: UpdateChannel, decision: SpaLoadDecision): void {
+function cacheSpaDecisionIfStable(
+  channel: UpdateChannel,
+  apiBaseBefore: string,
+  decision: SpaLoadDecision
+): void {
+  if (apiBaseBefore !== getSaasCredentialApiBase()) return;
   if (decision.mode === 'remote' || !isUnexpectedBundled(decision.reason)) {
     cachedSpaDecision = {
       channel,
-      apiBase: getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '',
+      apiBase: apiBaseBefore,
       decision,
-      resolvedAt: Date.now(),
+      resolvedAt: performance.now(),
     };
   }
 }
@@ -1570,8 +1579,9 @@ function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
  */
 async function loadPackagedRenderer(contents: WebContents): Promise<void> {
   const launchChannel = getLaunchUpdateChannel();
+  const apiBaseBefore = getSaasCredentialApiBase();
   const decision = await resolveSpaSource();
-  cacheSpaDecisionIfStable(launchChannel, decision);
+  cacheSpaDecisionIfStable(launchChannel, apiBaseBefore, decision);
   console.debug(`[SpaLoader] ${decision.mode}: ${decision.reason}`);
   await applySpaDecision(contents, decision);
 
@@ -2819,16 +2829,18 @@ registerIpc(
       };
     }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const currentApiBase = getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '';
+    const currentApiBase = getSaasCredentialApiBase();
     const cached = cachedSpaDecision;
+    const cacheAgeMs = cached !== null ? performance.now() - cached.resolvedAt : -1;
     const useCached =
       cached !== null &&
       cached.channel === launchChannel &&
       cached.apiBase === currentApiBase &&
-      Date.now() - cached.resolvedAt < SPA_DECISION_CACHE_MS;
+      cacheAgeMs >= 0 &&
+      cacheAgeMs < SPA_DECISION_CACHE_MS;
     const decision = useCached ? cached.decision : await resolveSpaSource(launchChannel);
     if (!useCached) {
-      cacheSpaDecisionIfStable(launchChannel, decision);
+      cacheSpaDecisionIfStable(launchChannel, currentApiBase, decision);
     }
     const remoteAvailable = decision.mode === 'remote' && !!decision.url;
     let newerBytesAvailable: boolean | null = null;
@@ -3592,7 +3604,10 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
   });
   // A fresh sign-in must not adopt an ownerless startup erasure capability. Erasure
   // links are saas-only like every deep link (#86), so only a saas sign-in clears them.
-  if (sender.service.serviceId === SAAS_SERVICE_ID) clearErasureDelivery();
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+    clearErasureDelivery();
+  }
   // Main learns of a sign-in HERE and, for a cold start, nowhere else. App.tsx
   // signals invite-readiness from a mount effect before anyone has signed in, so
   // a startup code is DELIVERED while the owner is still null and the renderer's
@@ -3899,7 +3914,10 @@ registerIpc(
     //
     // Deep links are saas-only (#86), so only a saas logout forgets them: a self-hosted
     // connection signing out must not wipe the saas connection's pending invite.
-    if (sender.service.serviceId === SAAS_SERVICE_ID) forgetDeliveredDeepLinks();
+    if (sender.service.serviceId === SAAS_SERVICE_ID) {
+      cachedSpaDecision = null;
+      forgetDeliveredDeepLinks();
+    }
     await sender.custody.performLogout(data?.accessToken);
     return undefined;
   }
@@ -3946,6 +3964,9 @@ registerIpc('auth:clearTokens', 'connection-bound', (sender, _event, opts: unkno
   // connection's profile, nor one chosen from disk or by default (the double-clear
   // class above, #86).
   sender.custody.clearTokens();
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+  }
   // Saas-only, as in `auth:logout`: another connection's clear never reaches saas's links.
   if (!keepDeepLinks && sender.service.serviceId === SAAS_SERVICE_ID) {
     forgetDeliveredDeepLinks();
@@ -3990,6 +4011,9 @@ registerIpc('auth:clearTokensIfOwner', 'connection-bound', (sender, _event, owne
   // would erase it and the retry would land with the invite silently gone.
   // That is #2363's own symptom on a new path.
   // S3 (#86): checked only against the sender's own custody, as for E2EE keys above.
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+  }
   return sender.custody.clearTokensIfOwner(owner);
 });
 

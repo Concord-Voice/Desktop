@@ -207,7 +207,11 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
 }
 
 function isUserFetchCurrent(lifecycle: UserFetchLifecycle): boolean {
-  return activeUserFetch === lifecycle && !lifecycle.controller.signal.aborted;
+  if (activeUserFetch !== lifecycle || lifecycle.controller.signal.aborted) return false;
+  return (
+    lifecycle.unguardedWaiters > 0 ||
+    Array.from(lifecycle.activeGuards).some((entry) => isHydrationLifecycleCurrent(entry.guard))
+  );
 }
 
 function finishUserFetch(lifecycle: UserFetchLifecycle): void {

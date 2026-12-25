@@ -582,13 +582,14 @@ function App() {
   // populated it outside the DM view — a user who was offline when a DM (e.g. a
   // server invite) arrived saw no badge and no cue to look (#2363).
   //
-  // ponytail: mount + every accessToken rotation (rotateAuthCredentials rewrites
-  // it on each proactive refresh). It lives HERE, above <Routes>, and not on the
-  // ServerBar that renders the badge: `/app` and `/app/dms` each instantiate
-  // their own ServerBar, so a route change remounted it and dmStore QUEUES an
-  // overlapping fetch rather than collapsing it — two sequential full-list GETs
-  // for one navigation (CODEX P2). This component does not remount on
-  // navigation, so the trigger is exactly what it claims to be.
+  // Keyed on [hasSession, authGeneration] so it runs once per session lifecycle
+  // rather than on every proactive accessToken rotation. It lives HERE, above
+  // <Routes>, and not on the ServerBar that renders the badge: `/app` and
+  // `/app/dms` each instantiate their own ServerBar, so a route change
+  // remounted it and dmStore QUEUES an overlapping fetch rather than collapsing
+  // it — two sequential full-list GETs for one navigation (CODEX P2). This
+  // component does not remount on navigation, so the trigger is exactly what it
+  // claims to be.
   //
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.

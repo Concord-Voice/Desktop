@@ -2,9 +2,13 @@ import { createStore } from '../../utils/runtime/createStore';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
 import { EntitlementsChangedSchema, type EntitlementsChangedPayload } from '../../types/ws-events';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
+import { useAuthStore } from './authStore';
 
 // The store holds the entitlement capability set. The wire type (validated at
 // the WS dispatch boundary) IS the store type — no transform needed.
@@ -46,13 +50,134 @@ export const FREE_ENTITLEMENT: Entitlement = {
 
 const ENTITLEMENT_FRESH_MS = 10_000;
 
-let hydrationGeneration = 0;
-let inFlightHydrate: {
+interface HydrateGuardEntry {
+  guard: HydrationLifecycleGuard;
+  detach: () => void;
+}
+
+interface HydrateLifecycle {
   generation: number;
+  requestSeq: number;
+  authSnapshot: AuthLifecycleSnapshot;
   controller: AbortController;
-  promise: Promise<void>;
-} | null = null;
-let lastHydratedAt: number | null = null;
+  promise: Promise<void> | null;
+  unguardedWaiters: number;
+  activeGuards: Set<HydrateGuardEntry>;
+  unsubscribeAuth: () => void;
+}
+
+let hydrationGeneration = 0;
+let hydrateRequestSeq = 0;
+let activeHydrate: HydrateLifecycle | null = null;
+let lastHydrated: { fetchedAt: number; authGeneration: number } | null = null;
+
+function detachHydrateGuards(lifecycle: HydrateLifecycle): void {
+  for (const entry of lifecycle.activeGuards) {
+    entry.detach();
+  }
+  lifecycle.activeGuards.clear();
+}
+
+function cancelActiveHydrate(): void {
+  const lifecycle = activeHydrate;
+  if (lifecycle === null) return;
+  activeHydrate = null;
+  lifecycle.unsubscribeAuth();
+  detachHydrateGuards(lifecycle);
+  lifecycle.controller.abort();
+}
+
+function attachHydrateWaiter(lifecycle: HydrateLifecycle, guard?: HydrationLifecycleGuard): void {
+  if (guard === undefined) {
+    lifecycle.unguardedWaiters += 1;
+    return;
+  }
+  const entry: HydrateGuardEntry = {
+    guard,
+    detach: () => undefined,
+  };
+  const onAbort = (): void => {
+    lifecycle.activeGuards.delete(entry);
+    entry.detach();
+    if (
+      activeHydrate === lifecycle &&
+      lifecycle.unguardedWaiters === 0 &&
+      lifecycle.activeGuards.size === 0
+    ) {
+      cancelActiveHydrate();
+    }
+  };
+  entry.detach = () => guard.signal.removeEventListener('abort', onAbort);
+  guard.signal.addEventListener('abort', onAbort, { once: true });
+  lifecycle.activeGuards.add(entry);
+}
+
+function beginHydrateFetch(guard?: HydrationLifecycleGuard): HydrateLifecycle {
+  cancelActiveHydrate();
+  hydrateRequestSeq += 1;
+  const authSnapshot = captureAuthLifecycle();
+  const lifecycle: HydrateLifecycle = {
+    generation: hydrationGeneration,
+    requestSeq: hydrateRequestSeq,
+    authSnapshot,
+    controller: new AbortController(),
+    promise: null,
+    unguardedWaiters: 0,
+    activeGuards: new Set(),
+    unsubscribeAuth: () => undefined,
+  };
+  activeHydrate = lifecycle;
+  lifecycle.unsubscribeAuth = useAuthStore.subscribe((auth) => {
+    if (activeHydrate !== lifecycle) return;
+    if (auth.accessToken === null || auth.authGeneration !== authSnapshot.authGeneration) {
+      lastHydrated = null;
+      cancelActiveHydrate();
+    }
+  });
+  attachHydrateWaiter(lifecycle, guard);
+  return lifecycle;
+}
+
+function isHydrateCurrent(lifecycle: HydrateLifecycle): boolean {
+  if (activeHydrate !== lifecycle || lifecycle.controller.signal.aborted) return false;
+  if (lifecycle.generation !== hydrationGeneration) return false;
+  if (!isSameAuthLifecycle(lifecycle.authSnapshot)) return false;
+  return (
+    lifecycle.unguardedWaiters > 0 ||
+    Array.from(lifecycle.activeGuards).some((entry) => isHydrationLifecycleCurrent(entry.guard))
+  );
+}
+
+function finishHydrateFetch(lifecycle: HydrateLifecycle): void {
+  if (activeHydrate !== lifecycle) return;
+  activeHydrate = null;
+  lifecycle.unsubscribeAuth();
+  detachHydrateGuards(lifecycle);
+}
+
+function canReuseFreshEntitlement(
+  hydrated: boolean,
+  degraded: boolean,
+  authGeneration: number
+): boolean {
+  return (
+    hydrated &&
+    !degraded &&
+    lastHydrated !== null &&
+    lastHydrated.authGeneration === authGeneration &&
+    Date.now() - lastHydrated.fetchedAt < ENTITLEMENT_FRESH_MS
+  );
+}
+
+function canJoinActiveHydrate(lifecycle: HydrateLifecycle | null): lifecycle is HydrateLifecycle {
+  return (
+    lifecycle !== null &&
+    lifecycle.promise !== null &&
+    !lifecycle.controller.signal.aborted &&
+    lifecycle.generation === hydrationGeneration &&
+    isSameAuthLifecycle(lifecycle.authSnapshot)
+  );
+}
 
 interface SubscriptionState {
   entitlement: Entitlement;
@@ -86,39 +211,38 @@ export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) 
   degraded: false,
   hydrated: false,
   setEntitlement: (e) => {
-    lastHydratedAt = Date.now();
+    lastHydrated = {
+      fetchedAt: Date.now(),
+      authGeneration: captureAuthLifecycle().authGeneration,
+    };
     set({ entitlement: e, degraded: false, hydrated: true });
   },
   hydrate: async (guard, options) => {
+    if (!isHydrationLifecycleCurrent(guard)) return;
     const force = options?.force === true;
     const allowFreshCache = options?.allowFreshCache === true;
-    const generation = hydrationGeneration;
-    const isCurrent = (): boolean =>
-      generation === hydrationGeneration && isHydrationLifecycleCurrent(guard);
-    if (!isCurrent()) return;
+    const authSnapshot = captureAuthLifecycle();
     if (
       !force &&
       allowFreshCache &&
-      get().hydrated &&
-      !get().degraded &&
-      lastHydratedAt !== null &&
-      Date.now() - lastHydratedAt < ENTITLEMENT_FRESH_MS
+      canReuseFreshEntitlement(get().hydrated, get().degraded, authSnapshot.authGeneration)
     ) {
       return;
     }
-    if (!force && inFlightHydrate !== null && inFlightHydrate.generation === generation) {
-      await inFlightHydrate.promise;
+    if (!force && canJoinActiveHydrate(activeHydrate)) {
+      attachHydrateWaiter(activeHydrate, guard);
+      await activeHydrate.promise;
       return;
     }
 
-    const controller = new AbortController();
+    const lifecycle = beginHydrateFetch(guard);
     const requestPromise = (async () => {
       try {
-        const res = await apiFetch('/api/v1/entitlements', { signal: controller.signal });
-        if (generation !== hydrationGeneration) return;
+        const res = await apiFetch('/api/v1/entitlements', { signal: lifecycle.controller.signal });
+        if (!isHydrateCurrent(lifecycle)) return;
         if (!res.ok) throw new Error(`entitlements fetch ${res.status}`);
         const raw = await safeJson<unknown>(res);
-        if (generation !== hydrationGeneration) return;
+        if (!isHydrateCurrent(lifecycle)) return;
         // Runtime-validate against the SAME zod schema the WS push is checked
         // with (safeJson only checks Content-Type + casts — no runtime check).
         // A drifted/partial 200 (missing fields, wrong types, proxy-injected
@@ -127,12 +251,15 @@ export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) 
         // undefined fields. Keeps the fetch path symmetric with the
         // entitlements_changed dispatch boundary (#1297 / Gitar review).
         const dto = EntitlementsChangedSchema.shape.data.parse(raw);
-        if (generation !== hydrationGeneration) return;
-        lastHydratedAt = Date.now();
+        if (!isHydrateCurrent(lifecycle)) return;
+        lastHydrated = {
+          fetchedAt: Date.now(),
+          authGeneration: lifecycle.authSnapshot.authGeneration,
+        };
         set({ entitlement: dto, degraded: false, hydrated: true });
       } catch {
-        if (generation !== hydrationGeneration) return;
-        lastHydratedAt = null;
+        if (!isHydrateCurrent(lifecycle)) return;
+        lastHydrated = null;
         // Distinguish a FIRST-LOAD failure from a RECONNECT failure (#2172):
         //  - First load (`!hydrated`, never authoritatively hydrated): fail CLOSED to
         //    the free floor. Premium is only ever reached via a successful server
@@ -151,13 +278,11 @@ export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) 
           s.hydrated ? { degraded: true } : { entitlement: FREE_ENTITLEMENT, degraded: true }
         );
       } finally {
-        if (inFlightHydrate?.controller === controller) {
-          inFlightHydrate = null;
-        }
+        finishHydrateFetch(lifecycle);
       }
     })();
 
-    inFlightHydrate = { generation, controller, promise: requestPromise };
+    lifecycle.promise = requestPromise;
     await requestPromise;
   },
   // Account-switch resets to un-hydrated free so the next user's launch-reset
@@ -165,11 +290,8 @@ export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) 
   // session's (or the default) state.
   reset: () => {
     hydrationGeneration += 1;
-    if (inFlightHydrate !== null) {
-      inFlightHydrate.controller.abort();
-      inFlightHydrate = null;
-    }
-    lastHydratedAt = null;
+    cancelActiveHydrate();
+    lastHydrated = null;
     set({ entitlement: FREE_ENTITLEMENT, degraded: false, hydrated: false });
   },
 }));

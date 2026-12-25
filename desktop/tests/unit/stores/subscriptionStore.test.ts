@@ -138,4 +138,82 @@ describe('subscriptionStore', () => {
     expect(useSubscriptionStore.getState().entitlement.tier).toBe('free');
     expect(useSubscriptionStore.getState().degraded).toBe(false);
   });
+
+  it('skips refetch when allowFreshCache is true while default and force still fetch', async () => {
+    useSubscriptionStore.getState().reset();
+    mockApiFetch.mockResolvedValue(new Response(JSON.stringify(premiumDTO), { status: 200 }));
+    mockSafeJson.mockResolvedValue(premiumDTO);
+
+    await useSubscriptionStore.getState().hydrate();
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+
+    await useSubscriptionStore.getState().hydrate(undefined, { allowFreshCache: true });
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+
+    await useSubscriptionStore.getState().hydrate();
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+
+    await useSubscriptionStore
+      .getState()
+      .hydrate(undefined, { force: true, allowFreshCache: true });
+    expect(mockApiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('force: true supersedes a slow prior in-flight hydrate so stale premium cannot overwrite free', async () => {
+    useSubscriptionStore.getState().reset();
+    let releaseFirst: ((response: Response) => void) | undefined;
+    let firstSignal: AbortSignal | undefined;
+    mockApiFetch
+      .mockImplementationOnce((_url, init) => {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          releaseFirst = resolve;
+        });
+      })
+      .mockResolvedValueOnce(new Response(JSON.stringify(FREE_ENTITLEMENT), { status: 200 }));
+    mockSafeJson.mockResolvedValueOnce(FREE_ENTITLEMENT).mockResolvedValueOnce(premiumDTO);
+
+    const firstHydrate = useSubscriptionStore.getState().hydrate();
+    const forcedHydrate = useSubscriptionStore.getState().hydrate(undefined, { force: true });
+    expect(firstSignal?.aborted).toBe(true);
+    await forcedHydrate;
+    expect(useSubscriptionStore.getState().entitlement.tier).toBe('free');
+
+    releaseFirst?.(new Response(JSON.stringify(premiumDTO), { status: 200 }));
+    await firstHydrate;
+    expect(useSubscriptionStore.getState().entitlement.tier).toBe('free');
+    expect(useSubscriptionStore.getState().hydrated).toBe(true);
+  });
+
+  it('aborting HydrationLifecycleGuard without reset prevents stale premium commit', async () => {
+    useSubscriptionStore.getState().reset();
+    let releaseFetch: ((response: Response) => void) | undefined;
+    let capturedSignal: AbortSignal | undefined;
+    mockApiFetch.mockImplementationOnce((_url, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        releaseFetch = resolve;
+      });
+    });
+    mockSafeJson.mockResolvedValue(premiumDTO);
+
+    let current = true;
+    const controller = new AbortController();
+    const hydration = useSubscriptionStore.getState().hydrate({
+      signal: controller.signal,
+      isCurrent: () => current,
+    });
+    current = false;
+    controller.abort();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    releaseFetch?.(new Response(JSON.stringify(premiumDTO), { status: 200 }));
+    await hydration;
+
+    expect(useSubscriptionStore.getState()).toMatchObject({
+      entitlement: FREE_ENTITLEMENT,
+      degraded: false,
+      hydrated: false,
+    });
+  });
 });
