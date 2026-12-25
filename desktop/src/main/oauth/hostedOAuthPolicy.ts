@@ -263,10 +263,3 @@ export function validateGoogleAuthorizeParams(
   }
   return true;
 }
-
-export function allowsHostedGoogleClientSecret(
-  apiBase: string,
-  runtime: OAuthRuntimePolicy = PACKAGED_OAUTH_POLICY
-): boolean {
-  return resolveGoogleOAuthPolicy(apiBase, runtime)?.allowHostedClientSecret === true;
-}

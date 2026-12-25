@@ -44,7 +44,8 @@ Keep policy logic free of `electron` imports so `@vitest-environment node` unit 
   - Google `'self_hosted'`: permits `https:` and loopback `http:`; `expectedClientId = null`, `forbiddenClientIds = [HOSTED_GOOGLE_CLIENT_ID]`, `allowHostedClientSecret = false`.
 - **Unpackaged dev (`isPackaged: false`):**
   - `'hosted'` stays strictly identical to packaged.
-  - `'dev_first_party'` fails closed (`null`) unless `CONCORD_DEV_APPLE_CLIENT_ID` / `CONCORD_DEV_GOOGLE_CLIENT_ID` is explicitly set and passes `isValidClientId`.
+  - `'dev_first_party'` fails closed (`null`) unless `CONCORD_DEV_APPLE_CLIENT_ID` / `CONCORD_DEV_GOOGLE_CLIENT_ID` is explicitly set, passes `isValidClientId`, and does not match `HOSTED_APPLE_CLIENT_ID` / `HOSTED_GOOGLE_CLIENT_ID` (case-insensitively). It populates `forbiddenClientIds` with `[HOSTED_APPLE_CLIENT_ID]` / `[HOSTED_GOOGLE_CLIENT_ID]`.
+  - Google `'dev_first_party'` sets `allowHostedClientSecret: true` on `GoogleOriginPolicy` so `googleFlow.ts` can forward the env-only `GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP` supplied by `ipc/sso.ts`, while `ipc/sso.ts` keeps `googleClientSecret()` strictly restricted to `'hosted'`.
   - Apple `'dev_first_party'` defaults `expectedRedirectUri` to `${apiOrigin}/auth/sso/apple/callback`. If `CONCORD_DEV_APPLE_BRIDGE_CALLBACK` is set, it must be canonical `https:`, have no credentials/query/fragment, and must not equal `HOSTED_APPLE_BRIDGE_CALLBACK`.
 
 **Authorize-parameter validation:**

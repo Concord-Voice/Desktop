@@ -10,7 +10,6 @@ import {
   HOSTED_APPLE_CLIENT_ID,
   HOSTED_GOOGLE_CLIENT_ID,
   PACKAGED_OAUTH_POLICY,
-  allowsHostedGoogleClientSecret,
   classifyOAuthOrigin,
   resolveAppleOAuthPolicy,
   resolveGoogleOAuthPolicy,
@@ -448,37 +447,5 @@ describe('validateAppleAuthorizeParams and validateGoogleAuthorizeParams', () =>
         redirectUri: 'https://other.example/auth/sso/apple/callback',
       })
     ).toBe(false);
-  });
-});
-
-describe('allowsHostedGoogleClientSecret', () => {
-  it('returns true only for hosted and configured unpackaged dev_first_party origins', () => {
-    const devRuntime: OAuthRuntimePolicy = {
-      isPackaged: false,
-      devFirstPartyOrigin: DEV_ORIGIN,
-      devGoogleClientId: DEV_GOOGLE_CLIENT_ID,
-    };
-    expect(allowsHostedGoogleClientSecret(HOSTED_API_ORIGIN)).toBe(true);
-    expect(allowsHostedGoogleClientSecret(HOSTED_API_ORIGIN, devRuntime)).toBe(true);
-    expect(allowsHostedGoogleClientSecret(DEV_ORIGIN, devRuntime)).toBe(true);
-  });
-
-  it('returns false for self_hosted, unconfigured dev_first_party, and invalid origins', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    try {
-      expect(allowsHostedGoogleClientSecret(SELF_HOSTED_ORIGIN)).toBe(false);
-      expect(allowsHostedGoogleClientSecret(DEV_ORIGIN)).toBe(false);
-      expect(
-        allowsHostedGoogleClientSecret(DEV_ORIGIN, {
-          isPackaged: false,
-          devFirstPartyOrigin: DEV_ORIGIN,
-        })
-      ).toBe(false);
-      expect(allowsHostedGoogleClientSecret('')).toBe(false);
-      expect(allowsHostedGoogleClientSecret('https://169.254.169.254')).toBe(false);
-      expect(allowsHostedGoogleClientSecret('http://voice.example')).toBe(false);
-    } finally {
-      warn.mockRestore();
-    }
   });
 });

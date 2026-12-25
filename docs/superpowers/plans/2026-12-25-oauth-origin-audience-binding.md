@@ -8,7 +8,7 @@
 ### Task 1 — Create `desktop/src/main/oauth/hostedOAuthPolicy.ts`
 - **Owner:** inline
 - **Files:** `desktop/src/main/oauth/hostedOAuthPolicy.ts`
-- **Scope:** Compile-time public constants (`HOSTED_API_ORIGIN`, `HOSTED_APPLE_CLIENT_ID`, `HOSTED_GOOGLE_CLIENT_ID`, `HOSTED_APPLE_BRIDGE_CALLBACK`), `OAuthRuntimePolicy`, `PACKAGED_OAUTH_POLICY`, `classifyOAuthOrigin`, `resolveAppleOAuthPolicy`, `resolveGoogleOAuthPolicy`, `validateAppleAuthorizeParams`, `validateGoogleAuthorizeParams`, and `allowsHostedGoogleClientSecret`. Zero `electron` imports.
+- **Scope:** Compile-time public constants (`HOSTED_API_ORIGIN`, `HOSTED_APPLE_CLIENT_ID`, `HOSTED_GOOGLE_CLIENT_ID`, `HOSTED_APPLE_BRIDGE_CALLBACK`), `OAuthRuntimePolicy`, `PACKAGED_OAUTH_POLICY`, `classifyOAuthOrigin`, `resolveAppleOAuthPolicy`, `resolveGoogleOAuthPolicy`, `validateAppleAuthorizeParams`, and `validateGoogleAuthorizeParams`. Zero `electron` imports.
 
 ### Task 2 — Enforce Policy in `appleFlow.ts`, `googleFlow.ts`, and `googleTokenCall.ts`
 - **Owner:** inline
