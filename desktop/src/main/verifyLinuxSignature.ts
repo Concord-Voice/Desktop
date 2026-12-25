@@ -113,30 +113,38 @@ function matchTopLevelKey(
   return { key: JSON.parse(keyToken) as string, nextIndex: TOP_LEVEL_KEY_RE.lastIndex };
 }
 
+function recordOrSkipString(
+  jsonText: string,
+  index: number,
+  depth: number,
+  seen: Set<string>
+): number | 'duplicate' {
+  if (depth === 1) {
+    const matched = matchTopLevelKey(jsonText, index);
+    if (matched) {
+      if (seen.has(matched.key)) return 'duplicate';
+      seen.add(matched.key);
+      return matched.nextIndex;
+    }
+  }
+  return skipJsonString(jsonText, index) + 1;
+}
+
 function hasTopLevelDuplicateKeys(jsonText: string): boolean {
   const seen = new Set<string>();
   let depth = 0;
   let i = 0;
   while (i < jsonText.length) {
     const ch = jsonText[i];
-    if (ch === '{' || ch === '[') {
-      depth += 1;
-      i += 1;
-    } else if (ch === '}' || ch === ']') {
-      depth -= 1;
-      i += 1;
-    } else if (ch === '"') {
-      const matched = depth === 1 ? matchTopLevelKey(jsonText, i) : null;
-      if (matched) {
-        if (seen.has(matched.key)) return true;
-        seen.add(matched.key);
-        i = matched.nextIndex;
-      } else {
-        i = skipJsonString(jsonText, i) + 1;
-      }
-    } else {
-      i += 1;
+    if (ch === '"') {
+      const next = recordOrSkipString(jsonText, i, depth, seen);
+      if (next === 'duplicate') return true;
+      i = next;
+      continue;
     }
+    if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') depth -= 1;
+    i += 1;
   }
   return false;
 }
