@@ -68,3 +68,70 @@ export function isUpdateChannelChangedEvent(value: unknown): value is UpdateChan
     (v.reason === 'user' || v.reason === 'pilot-ineligible')
   );
 }
+
+export const UPDATE_GET_AUTO_UPDATE = 'update:getAutoUpdate' as const;
+export const UPDATE_SET_AUTO_UPDATE = 'update:setAutoUpdate' as const;
+export const UPDATE_AUTO_UPDATE_CHANGED = 'update:autoUpdateChanged' as const;
+export const UPDATE_GET_RELEASE_NOTES = 'update:getReleaseNotes' as const;
+
+export interface AutoUpdateState {
+  /** Persisted user preference (used on Stable; preserved across temporary channel switches). */
+  enabled: boolean;
+  /** Effective startup auto-update behavior (always true on Pre-Release and Pilot). */
+  effective: boolean;
+  /** True when the active channel mandates automatic updates. */
+  lockedByChannel: boolean;
+  channel: UpdateChannel;
+}
+
+export type AutoUpdateSetFailureReason =
+  'locked-by-channel' | 'invalid-value' | 'persist-failed' | 'untrusted-sender' | 'not-foreground';
+
+export type AutoUpdateSetResult =
+  { ok: true; state: AutoUpdateState } | { ok: false; reason: AutoUpdateSetFailureReason };
+
+export interface ReleaseNotesResult {
+  version: string;
+  summary: string;
+  body: string;
+  source: 'remote' | 'feed' | 'unavailable';
+}
+
+export function isAutoUpdateLockedByChannel(channel: UpdateChannel): boolean {
+  return channel === 'prerelease' || channel === 'pilot';
+}
+
+export function resolveAutoUpdateState(
+  channel: UpdateChannel,
+  storedEnabled: boolean
+): AutoUpdateState {
+  const lockedByChannel = isAutoUpdateLockedByChannel(channel);
+  return {
+    enabled: storedEnabled,
+    effective: lockedByChannel ? true : storedEnabled,
+    lockedByChannel,
+    channel,
+  };
+}
+
+export function isAutoUpdateState(value: unknown): value is AutoUpdateState {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.enabled === 'boolean' &&
+    typeof v.effective === 'boolean' &&
+    typeof v.lockedByChannel === 'boolean' &&
+    isUpdateChannel(v.channel)
+  );
+}
+
+export function isReleaseNotesResult(value: unknown): value is ReleaseNotesResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.version === 'string' &&
+    typeof v.summary === 'string' &&
+    typeof v.body === 'string' &&
+    (v.source === 'remote' || v.source === 'feed' || v.source === 'unavailable')
+  );
+}

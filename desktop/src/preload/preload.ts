@@ -69,11 +69,19 @@ import {
   type TrayStatusSnapshot,
 } from '../shared/trayStatus';
 import {
+  isAutoUpdateState,
   isUpdateChannel,
   isUpdateChannelChangedEvent,
+  UPDATE_AUTO_UPDATE_CHANGED,
   UPDATE_CHANNEL_CHANGED,
+  UPDATE_GET_AUTO_UPDATE,
   UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
   UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
+  type AutoUpdateState,
+  type ReleaseNotesResult,
   type UpdateChannel,
   type UpdateChannelChangedEvent,
   type UpdateChannelSetResult,
@@ -474,6 +482,44 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.removeListener(UPDATE_CHANNEL_CHANGED, handler);
     };
   },
+  getAutoUpdate: () => ipcRenderer.invoke(UPDATE_GET_AUTO_UPDATE) as Promise<AutoUpdateState>,
+  setAutoUpdate: (enabled: boolean) =>
+    typeof enabled === 'boolean'
+      ? (ipcRenderer.invoke(UPDATE_SET_AUTO_UPDATE, enabled) as Promise<AutoUpdateSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-value' } as const),
+  onUpdateAutoUpdateChanged: (callback: (state: AutoUpdateState) => void) => {
+    let subscribed = true;
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!subscribed || !isAutoUpdateState(data)) return;
+      callback({
+        enabled: data.enabled,
+        effective: data.effective,
+        lockedByChannel: data.lockedByChannel,
+        channel: data.channel,
+      });
+    };
+    ipcRenderer.on(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    };
+  },
+  getReleaseNotes: (version: string) =>
+    typeof version === 'string'
+      ? (ipcRenderer.invoke(UPDATE_GET_RELEASE_NOTES, version) as Promise<ReleaseNotesResult>)
+      : Promise.resolve({
+          version: '',
+          summary: '',
+          body: '',
+          source: 'unavailable' as const,
+        }),
+  savePendingUpdateRejoin: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('voice:savePendingUpdateRejoin', payload) as Promise<boolean>,
+  consumePendingUpdateRejoin: (userId: string) =>
+    ipcRenderer.invoke('voice:consumePendingUpdateRejoin', userId) as Promise<Record<
+      string,
+      unknown
+    > | null>,
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => {
@@ -1149,6 +1195,12 @@ export interface ElectronAPI {
   getUpdateChannel?: () => Promise<UpdateChannelState>;
   setUpdateChannel?: (channel: UpdateChannel) => Promise<UpdateChannelSetResult>;
   onUpdateChannelChanged?: (callback: (event: UpdateChannelChangedEvent) => void) => () => void;
+  getAutoUpdate?: () => Promise<AutoUpdateState>;
+  setAutoUpdate?: (enabled: boolean) => Promise<AutoUpdateSetResult>;
+  onUpdateAutoUpdateChanged?: (callback: (state: AutoUpdateState) => void) => () => void;
+  getReleaseNotes?: (version: string) => Promise<ReleaseNotesResult>;
+  savePendingUpdateRejoin?: (payload: Record<string, unknown>) => Promise<boolean>;
+  consumePendingUpdateRejoin?: (userId: string) => Promise<Record<string, unknown> | null>;
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => () => void;

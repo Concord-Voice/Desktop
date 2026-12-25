@@ -113,14 +113,24 @@ import {
   safeQuitAndInstall,
   getUpdateChannelState,
   setUpdateChannel,
+  getAutoUpdateState,
+  setAutoUpdateEnabled,
+  fetchRemoteReleaseNotes,
+  runStartupSplashAutoUpdate,
+  startScheduledUpdateChecks,
   getUpdateLogger,
   getUpdateLogPath,
 } from './updater';
+import { consumePendingVoiceRejoin, savePendingVoiceRejoin } from './pendingVoiceRejoin';
 import { getLaunchUpdateChannel, initLaunchUpdateChannel } from './updateChannelPrefs';
 import {
   isUpdateChannel,
+  UPDATE_GET_AUTO_UPDATE,
   UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
   UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
   type UpdateChannelSetResult,
 } from '../shared/updateChannel';
 import { getBuildTag } from './buildInfo';
@@ -2265,7 +2275,8 @@ app.whenReady().then(async () => {
     () => {
       isQuitting = true;
     },
-    notifyTrayUpdate
+    notifyTrayUpdate,
+    { deferScheduledChecks: true }
   );
 
   const updateLogger = getUpdateLogger();
@@ -2276,7 +2287,7 @@ app.whenReady().then(async () => {
     rollbackIsCrashLoop = startupCrashLoop;
   }
 
-  // Show branded splash while the main window loads (#387)
+  // Show branded splash while checking for startup updates and loading the window (#387)
   if (app.isPackaged) {
     const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
     const icon = nativeImage.createFromPath(iconPath);
@@ -2291,6 +2302,16 @@ app.whenReady().then(async () => {
       );
     }
   }
+
+  const startupUpdateOutcome = await runStartupSplashAutoUpdate({
+    skipDueToRollbackOrCrashLoop: rollbackResult !== null,
+  });
+  if (startupUpdateOutcome === 'installing') {
+    return;
+  }
+  startScheduledUpdateChecks({
+    skipInitialDelayCheck: startupUpdateOutcome === 'checked',
+  });
 
   void createWindow().then((loaded) => {
     if (loaded && monitoringUpdateStability && updateLogger) {
@@ -2924,6 +2945,50 @@ registerIpc(
       reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
     }),
   }
+);
+registerIpc(UPDATE_GET_AUTO_UPDATE, 'app-global-read', () => getAutoUpdateState(), {
+  refusal: () => ({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable' as const,
+  }),
+});
+registerIpc(
+  UPDATE_SET_AUTO_UPDATE,
+  'app-global-mutate',
+  (_sender, _event, enabled: unknown): AutoUpdateSetResult => setAutoUpdateEnabled(enabled),
+  {
+    refusal: (reason): AutoUpdateSetResult => ({
+      ok: false,
+      reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
+    }),
+  }
+);
+registerIpc(
+  UPDATE_GET_RELEASE_NOTES,
+  'app-global-read',
+  (_sender, _event, version: unknown) => fetchRemoteReleaseNotes(version),
+  {
+    refusal: async () => ({
+      version: '',
+      summary: '',
+      body: '',
+      source: 'unavailable' as const,
+    }),
+  }
+);
+registerIpc(
+  'voice:savePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, payload: unknown) => savePendingVoiceRejoin(sender.service.serviceId, payload),
+  { refusal: () => false }
+);
+registerIpc(
+  'voice:consumePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, userId: unknown) => consumePendingVoiceRejoin(sender.service.serviceId, userId),
+  { refusal: () => null }
 );
 registerIpc('update:getLogPath', 'app-global-read', () => getUpdateLogPath(), {
   refusal: () => null,

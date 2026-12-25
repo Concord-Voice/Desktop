@@ -145,7 +145,8 @@ export interface VoiceEventCursorEntry {
   rank: VoiceEventRank;
 }
 
-export type SoftDisconnectPromptMode = 'countdown' | 'expired_notice' | 'rejoining' | 'error';
+export type SoftDisconnectPromptMode =
+  'countdown' | 'expired_notice' | 'rejoining' | 'error' | 'update_recovery';
 
 interface SoftDisconnectPromptBase {
   disconnectedAt: string;
@@ -154,6 +155,7 @@ interface SoftDisconnectPromptBase {
   privacyIntent: VoiceRejoinState | null;
   authGeneration: number;
   mode: SoftDisconnectPromptMode;
+  fromUpdateRecovery?: boolean;
   errorMessage?: string;
 }
 
@@ -1961,14 +1963,23 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
     set((state) => {
       const serverSnapshot = buildServerChannelSnapshotState(snapshot.server_channels);
       const dmSnapshot = buildDMCallsSnapshotState(snapshot.dm_calls, state.activeDMCalls);
-      const nextPrompt = snapshot.self_soft_disconnect
-        ? buildSoftDisconnectPromptFromSnapshot(
-            snapshot.self_soft_disconnect,
-            snapshot.snapshot_ts_us,
-            authGeneration,
-            state.softDisconnectPrompt
-          )
-        : null;
+      const preserveUpdateRecovery =
+        snapshot.self_soft_disconnect === null &&
+        (state.softDisconnectPrompt?.mode === 'update_recovery' ||
+          state.softDisconnectPrompt?.fromUpdateRecovery === true) &&
+        state.softDisconnectPrompt.authGeneration === authGeneration &&
+        isDisconnectedWithoutActiveCall(state);
+      let nextPrompt: SoftDisconnectPromptState | null = null;
+      if (snapshot.self_soft_disconnect) {
+        nextPrompt = buildSoftDisconnectPromptFromSnapshot(
+          snapshot.self_soft_disconnect,
+          snapshot.snapshot_ts_us,
+          authGeneration,
+          state.softDisconnectPrompt
+        );
+      } else if (preserveUpdateRecovery) {
+        nextPrompt = state.softDisconnectPrompt;
+      }
       const activeParticipantPatch = reconcileActiveCallParticipants(
         state,
         serverSnapshot.channelVoiceMembers,

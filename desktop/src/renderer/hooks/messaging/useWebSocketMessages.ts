@@ -2794,6 +2794,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
     // Voice roster bootstrap snapshot handler (v2-only)
     const unsubVoiceRosterSnapshot = wsService.on('voice_roster_snapshot', (msg) => {
+      if (msg.data.self_soft_disconnect) {
+        const uid = useUserStore.getState().user?.id;
+        if (uid) void globalThis.electron?.consumePendingUpdateRejoin?.(uid);
+      }
       useVoiceStore
         .getState()
         .applyVoiceRosterSnapshot(msg.data, captureAuthLifecycle().authGeneration);
