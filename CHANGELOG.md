@@ -29,10 +29,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-A very long code block in a message or Markdown file no longer freezes the app. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
+A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
 
 ### Added
 
+- **Chat:** Copy a sent image: right-click it and choose Copy image, or use the copy button in the full-screen viewer. The copy has the picture only, without the file's metadata. A moving image copies as its first frame.
 - **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
 
 ### Changed
@@ -45,6 +46,7 @@ A very long code block in a message or Markdown file no longer freezes the app. 
 
 ### Fixed
 
+- **Chat:** Right-clicking an image now opens the image menu, so Save image can be reached. Before, the message menu opened on top of it, and also over the full-screen viewer.
 - **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
 - **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
 - **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
