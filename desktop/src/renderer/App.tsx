@@ -439,8 +439,8 @@ function AuthenticatedLayout() {
           <div className="no-mfa-prompt-banner__content">
             <strong>Protect your account with two-factor authentication.</strong>
             <span>
-              Your account does not have two-factor authentication enabled yet. Add an
-              authenticator app, passkey, or security key in Settings.
+              Your account does not have two-factor authentication enabled yet. Add an authenticator
+              app, passkey, or security key in Settings.
             </span>
           </div>
           <div className="no-mfa-prompt-banner__actions">

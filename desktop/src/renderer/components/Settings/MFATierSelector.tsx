@@ -1051,15 +1051,17 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     + Add Another Key
                   </button>
                 )}
-                {tier.level === 'strong' && passkeysSupported && webauthnCredentials.length < 10 && (
-                  <button
-                    type="button"
-                    className="btn btn-uniform btn-secondary mfa-add-key-btn"
-                    onClick={() => onSetupWebAuthn('passkey')}
-                  >
-                    + Add Passkey
-                  </button>
-                )}
+                {tier.level === 'strong' &&
+                  passkeysSupported &&
+                  webauthnCredentials.length < 10 && (
+                    <button
+                      type="button"
+                      className="btn btn-uniform btn-secondary mfa-add-key-btn"
+                      onClick={() => onSetupWebAuthn('passkey')}
+                    >
+                      + Add Passkey
+                    </button>
+                  )}
               </div>
             )}
 

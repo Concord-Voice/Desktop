@@ -12,10 +12,13 @@ import {
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 // Stub server-session cleanup so abort-path behavior is directly assertable.
-vi.mock('@/renderer/services/system/apiClient', async (orig) => ({
-  ...(await orig<typeof import('@/renderer/services/system/apiClient')>()),
-  revokeAbortedSession: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('@/renderer/services/system/apiClient', async (orig) => {
+  const actual = (await orig()) as typeof import('@/renderer/services/system/apiClient');
+  return {
+    ...actual,
+    revokeAbortedSession: vi.fn().mockResolvedValue(undefined),
+  };
+});
 
 // Mock crypto utilities so the test does not actually run RSA-4096 keygen
 vi.mock('@/renderer/utils/crypto/crypto', () => ({

@@ -246,13 +246,13 @@ describe('AuthFlow', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
-  it('routes to mfa-setup after email verification success and navigates to /app/dms on complete', () => {
+  it('routes to mfa-setup after email verification success and navigates to /app/dms on complete', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Hosted'));
     fireEvent.click(screen.getByText('Register Success'));
     fireEvent.click(screen.getByText('Verify Success'));
 
-    expect(screen.getByTestId('signup-mfa-setup')).toBeInTheDocument();
+    expect(await screen.findByTestId('signup-mfa-setup')).toBeInTheDocument();
     expect(mockNavigate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText('Complete MFA'));

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ConnectionMode } from '../../types/auth';
 import { useAuthStore } from '../../stores/auth/authStore';
@@ -21,7 +21,7 @@ import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
-import SignupMFASetup from './SignupMFASetup';
+const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
 import ssoErrorExpiredIcon from '../../assets/auth/sso-error-expired.svg';
 import ssoErrorCancelledIcon from '../../assets/auth/sso-error-cancelled.svg';
 import ssoErrorUnavailableIcon from '../../assets/auth/sso-error-unavailable.svg';
@@ -362,7 +362,9 @@ const AuthFlow: React.FC = () => {
 
       {step === 'mfa-setup' && (
         <div key="mfa-setup" className="auth-screen">
-          <SignupMFASetup onComplete={() => navigate('/app/dms')} />
+          <Suspense fallback={null}>
+            <SignupMFASetup onComplete={() => navigate('/app/dms')} />
+          </Suspense>
         </div>
       )}
 

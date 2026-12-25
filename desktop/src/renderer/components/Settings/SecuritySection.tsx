@@ -1124,7 +1124,10 @@ const SecuritySection: React.FC = () => {
         }}
       >
         <summary>Account &amp; Backup Emails</summary>
-        <BackupEmailsSection autoLoad={backupEmailsOpened} onChanged={() => void fetchMFAStatus()} />
+        <BackupEmailsSection
+          autoLoad={backupEmailsOpened}
+          onChanged={() => void fetchMFAStatus()}
+        />
       </details>
     </>
   );

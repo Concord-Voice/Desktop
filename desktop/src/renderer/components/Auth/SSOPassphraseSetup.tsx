@@ -165,7 +165,12 @@ const SSOPassphraseSetup: React.FC = () => {
   const matches = passphrase === confirm && passphrase.length > 0;
   const usernameValid = username.length >= 3;
   const valid =
-    passphraseStrong && matches && usernameValid && ageConfirmed && termsAccepted && privacyAccepted;
+    passphraseStrong &&
+    matches &&
+    usernameValid &&
+    ageConfirmed &&
+    termsAccepted &&
+    privacyAccepted;
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();

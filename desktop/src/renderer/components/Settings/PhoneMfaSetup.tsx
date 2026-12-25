@@ -679,7 +679,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
               {phoneConsentText(route)} I also accept the{' '}
               <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
                 Mobile Verification Policy
-              </SafeLink>.
+              </SafeLink>
+              .
             </label>
           )}
           <PhoneDisclosure capability={capability} />
@@ -767,7 +768,8 @@ const PhoneMfaSetupInner: React.FC<PhoneMfaSetupProps> = ({
               {phoneConsentText(route)} I also accept the{' '}
               <SafeLink href={capability.mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL}>
                 Mobile Verification Policy
-              </SafeLink>.
+              </SafeLink>
+              .
             </label>
           </>
         )}

@@ -51,10 +51,8 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
       const data = (await res.json()) as MfaStatusPayload;
       const methods = Array.isArray(data.methods) ? data.methods : [];
       const totpActive =
-        methods.includes('totp') ||
-        (data.totp_enabled === true && data.totp_confirmed === true);
-      const webauthnActive =
-        methods.includes('webauthn') || (data.webauthn_credentials ?? 0) > 0;
+        methods.includes('totp') || (data.totp_enabled === true && data.totp_confirmed === true);
+      const webauthnActive = methods.includes('webauthn') || (data.webauthn_credentials ?? 0) > 0;
       const possession = totpActive || webauthnActive;
       const any =
         possession ||
@@ -173,7 +171,11 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
           </p>
         </div>
 
-        <div className="mfa-setup-options" role="group" aria-label="Two-factor authentication options">
+        <div
+          className="mfa-setup-options"
+          role="group"
+          aria-label="Two-factor authentication options"
+        >
           <button type="button" className="btn btn-secondary" onClick={() => setWizard('totp')}>
             Authenticator App (TOTP)
           </button>

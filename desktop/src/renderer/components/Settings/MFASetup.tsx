@@ -974,7 +974,9 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
       {webauthnStep === 'done' && (
         <div className="mfa-setup-step mfa-setup-success">
-          <h4>{credentialType === 'passkey' ? 'Passkey Registered!' : 'Security Key Registered!'}</h4>
+          <h4>
+            {credentialType === 'passkey' ? 'Passkey Registered!' : 'Security Key Registered!'}
+          </h4>
           <p>
             {credentialType === 'passkey'
               ? 'Your passkey is now active and can be used to sign in and verify your account.'
