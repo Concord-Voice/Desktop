@@ -69,7 +69,10 @@ interface SubscriptionState {
    */
   hydrated: boolean;
   setEntitlement: (e: Entitlement) => void;
-  hydrate: (guard?: HydrationLifecycleGuard, options?: { force?: boolean }) => Promise<void>;
+  hydrate: (
+    guard?: HydrationLifecycleGuard,
+    options?: { force?: boolean; allowFreshCache?: boolean }
+  ) => Promise<void>;
   /**
    * Reset to the least-privilege free floor. Called on logout / account-switch
    * (resetService.gracefulReset) so a prior user's premium capability set can
@@ -88,12 +91,15 @@ export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) 
   },
   hydrate: async (guard, options) => {
     const force = options?.force === true;
+    const allowFreshCache = options?.allowFreshCache === true;
     const generation = hydrationGeneration;
     const isCurrent = (): boolean =>
       generation === hydrationGeneration && isHydrationLifecycleCurrent(guard);
     if (!isCurrent()) return;
     if (
       !force &&
+      allowFreshCache &&
+      get().hydrated &&
       !get().degraded &&
       lastHydratedAt !== null &&
       Date.now() - lastHydratedAt < ENTITLEMENT_FRESH_MS

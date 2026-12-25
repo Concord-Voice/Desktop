@@ -2709,7 +2709,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         hasCompletedInitialConnect = true;
         useSubscriptionStore
           .getState()
-          .hydrate(undefined, isReconnect ? { force: true } : undefined)
+          .hydrate(undefined, isReconnect ? { force: true } : { allowFreshCache: true })
           .then(() => {
             // A push lost during the outage is never seen (#2033), so the
             // reconnect hydrate re-reads loaded billing details too.
