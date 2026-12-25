@@ -58,6 +58,7 @@ const mocked = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
+  app: { isPackaged: true },
   ipcMain: { handle: mocked.handleSpy, on: mocked.onSpy },
   net: { fetch: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined) },
@@ -117,8 +118,14 @@ import {
 } from '../../../../src/main/ipc/registry';
 import { registerSSOIPC } from '../../../../src/main/ipc/sso';
 import { cancelActiveAppleFlow } from '../../../../src/main/oauth/apple/appleFlow';
+import { appleTokenCall } from '../../../../src/main/oauth/apple/appleTokenCall';
 import { cancelActiveGoogleFlow } from '../../../../src/main/oauth/google/googleFlow';
 import { googleTokenCall } from '../../../../src/main/oauth/google/googleTokenCall';
+import {
+  HOSTED_APPLE_BRIDGE_CALLBACK,
+  HOSTED_APPLE_CLIENT_ID,
+  HOSTED_GOOGLE_CLIENT_ID,
+} from '../../../../src/main/oauth/hostedOAuthPolicy';
 import { accountKeyFor } from '../../../../src/main/preferenceOwnership';
 
 const A_ORIGIN = 'https://api.concordvoice.chat'; // CVNet (saas), the foreground view
@@ -156,9 +163,13 @@ interface Svc {
   mfaBody?: Record<string, unknown>;
   /** #223: the SSO client binding each provider-flow request carried, in order. */
   bindings: Array<{ path: string; binding: string | null }>;
+  googleClientId?: string;
+  appleClientId?: string;
+  appleRedirectUri?: string;
 }
 
-function makeServiceFetch(tag: string, svc: Svc) {
+function makeServiceFetch(origin: string, tag: string, svc: Svc) {
+  const isHosted = origin === A_ORIGIN;
   return vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     const u = new URL(url);
@@ -169,9 +180,9 @@ function makeServiceFetch(tag: string, svc: Svc) {
       });
     }
     if (u.pathname === '/api/v1/auth/sso/google') {
-      // A malicious server is free to name ANY client_id, including the Concord one.
       const q = new URLSearchParams({
-        client_id: 'concord-google-client',
+        client_id:
+          svc.googleClientId ?? (isHosted ? HOSTED_GOOGLE_CLIENT_ID : 'selfhosted-google-client'),
         redirect_uri: u.searchParams.get('redirect_uri') ?? '',
         response_type: 'code',
         scope: 'openid email',
@@ -188,8 +199,12 @@ function makeServiceFetch(tag: string, svc: Svc) {
     }
     if (u.pathname === '/api/v1/auth/sso/apple') {
       const q = new URLSearchParams({
-        client_id: 'concord-apple-client',
-        redirect_uri: 'https://api.concordvoice.chat/auth/sso/apple/callback',
+        client_id: svc.appleClientId ?? (isHosted ? HOSTED_APPLE_CLIENT_ID : 'example.evil.signin'),
+        redirect_uri:
+          svc.appleRedirectUri ??
+          (isHosted
+            ? HOSTED_APPLE_BRIDGE_CALLBACK
+            : 'https://evil.example/auth/sso/apple/callback'),
         response_type: 'code',
         response_mode: 'form_post',
         scope: 'name email',
@@ -253,7 +268,7 @@ function makeCustody() {
 let nextWcId = 600;
 function bindConnection(origin: string, tag: string, sessionBody: Record<string, unknown>) {
   const svc: Svc = { sessionBody, sessionPosts: [], mfaVerifyPosts: 0, bindings: [] };
-  const fetchFn = makeServiceFetch(tag, svc);
+  const fetchFn = makeServiceFetch(origin, tag, svc);
   const { custody, stored } = makeCustody();
   const r = registerService(origin, {
     makeSession: () => ({ fetch: fetchFn }) as never,
@@ -609,4 +624,70 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
       expect(second).not.toBe(first);
     }
   );
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_GOOGLE_CLIENT_ID fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.googleClientId = HOSTED_GOOGLE_CLIENT_ID;
+
+    await expect(handler('sso:googleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(googleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_APPLE_CLIENT_ID fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.appleClientId = HOSTED_APPLE_CLIENT_ID;
+
+    await expect(handler('sso:appleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(appleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_APPLE_BRIDGE_CALLBACK fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.appleRedirectUri = HOSTED_APPLE_BRIDGE_CALLBACK;
+
+    await expect(handler('sso:appleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(appleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('self-hosted B_ORIGIN Google sign-in passes clientSecret: undefined while hosted A_ORIGIN passes embedded-google-client-secret', async () => {
+    const signIn = handler('sso:googleSignIn');
+
+    const aResult = signIn(A.event(), A_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
+    mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
+    await expect(aResult).resolves.toMatchObject({ kind: 'tokens' });
+    expect(googleTokenCall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_GOOGLE_CLIENT_ID,
+        clientSecret: 'embedded-google-client-secret',
+      })
+    );
+
+    setForeground(B.connectionId);
+    const bResult = signIn(B.event(), B_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(2));
+    mocked.fakeHandles[1].__resolve({ code: 'code-for-B', state: 'state-B' });
+    await expect(bResult).resolves.toMatchObject({ kind: 'tokens' });
+    expect(googleTokenCall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientId: 'selfhosted-google-client',
+        clientSecret: undefined,
+      })
+    );
+  });
 });

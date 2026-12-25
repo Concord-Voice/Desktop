@@ -69,9 +69,10 @@
 // already bound to Electron's `net` above/below, and a default import would shadow it.
 import { isIP } from 'node:net';
 
-import { shell } from 'electron';
+import { app, shell } from 'electron';
 
 import { getApiBaseUrl, PRODUCTION_API_BASE } from '../apiBaseUrl';
+import { firstPartyApiOrigin } from '../firstPartyOrigin';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from '../authResponse';
 import {
   bindOwner,
@@ -92,6 +93,11 @@ import { loadGoogleClientSecret } from '../oauth/google/clientSecret';
 import { cancelActiveGoogleFlow, runGoogleSignIn } from '../oauth/google/googleFlow';
 import { googleTokenCall } from '../oauth/google/googleTokenCall';
 import { verifyGoogleIDToken } from '../oauth/google/idTokenVerifier';
+import {
+  PACKAGED_OAUTH_POLICY,
+  resolveGoogleOAuthPolicy,
+  type OAuthRuntimePolicy,
+} from '../oauth/hostedOAuthPolicy';
 import { isServerUserId } from '../../shared/serverUserId';
 import { normalizeSelfHostedUrl } from '../selfHostedProbe';
 import { isTier2DialApproved, isValidatedSelfHostedApiBase } from '../selfHostedProfile';
@@ -220,6 +226,20 @@ let cachedGoogleClientSecret: string | undefined;
 function googleClientSecret(): string {
   cachedGoogleClientSecret ??= loadGoogleClientSecret();
   return cachedGoogleClientSecret;
+}
+
+function resolveMainOAuthPolicy(): OAuthRuntimePolicy {
+  // Fail closed: treat packaged builds or missing `app` mocks as packaged.
+  if (app?.isPackaged !== false) {
+    return PACKAGED_OAUTH_POLICY;
+  }
+  return {
+    isPackaged: false,
+    devFirstPartyOrigin: firstPartyApiOrigin(),
+    devAppleClientId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+    devGoogleClientId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+    devAppleRedirectUri: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+  };
 }
 
 export function approvedApiBase(value: unknown): string | null {
@@ -1235,9 +1255,11 @@ export function registerSSOIPC(): void {
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
     (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) =>
-        runAppleSignIn({
+      signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+        const oauthPolicy = resolveMainOAuthPolicy();
+        return runAppleSignIn({
           apiBase,
+          oauthPolicy,
           // The service's own session fetch + credentials:'include' (NOT Node's
           // fetch): the /session response sets the refresh-token cookie, which must
           // land in this connection's jar — the SAME jar its renderer's /auth/refresh
@@ -1265,8 +1287,8 @@ export function registerSSOIPC(): void {
           signClientSecret,
           appleTokenCall,
           verifyIdToken: verifyAppleIDToken,
-        })
-      ),
+        });
+      }),
     { refusal: rejectUntrusted('sso:appleSignIn') }
   );
 
@@ -1280,14 +1302,19 @@ export function registerSSOIPC(): void {
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
     (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) =>
-        runGoogleSignIn({
+      signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+        const oauthPolicy = resolveMainOAuthPolicy();
+        const googlePolicy = resolveGoogleOAuthPolicy(apiBase, oauthPolicy);
+        let clientSecret: string | undefined;
+        if (googlePolicy?.kind === 'hosted') {
+          clientSecret = googleClientSecret();
+        } else if (googlePolicy?.kind === 'dev_first_party') {
+          clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP?.trim() || undefined;
+        }
+        return runGoogleSignIn({
           apiBase,
-          // Embedded non-confidential client_secret (Google native-app guidance);
-          // client_id is NOT supplied here — googleFlow parses it from the
-          // server-built authorize URL (sourced from the control-plane's
-          // GOOGLE_CLIENT_ID config).
-          clientSecret: googleClientSecret(),
+          oauthPolicy,
+          clientSecret,
           // The service's session fetch + credentials:'include' so /session's
           // refresh-token cookie lands in this connection's jar (parity with Apple).
           controlPlaneFetch: controlPlaneFetch(
@@ -1306,8 +1333,8 @@ export function registerSSOIPC(): void {
           startLoopback,
           googleTokenCall,
           verifyIdToken: verifyGoogleIDToken,
-        })
-      ),
+        });
+      }),
     { refusal: rejectUntrusted('sso:googleSignIn') }
   );
 

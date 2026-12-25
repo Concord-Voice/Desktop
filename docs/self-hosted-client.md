@@ -104,6 +104,16 @@ connection moves on: a reload, a lost renderer, a credential change or disposal.
 listener is never shared between connections. Another connection's port, or a
 connection's own port from a listener that has since closed, is refused as unknown.
 
+**OAuth origin and audience binding.** Hosted Apple and Google client IDs, the
+hosted Apple bridge callback (`https://api.concordvoice.chat/auth/sso/apple/callback`),
+and the embedded hosted Google client secret are bound strictly to
+`https://api.concordvoice.chat`. Self-hosted servers must use their own OAuth client
+IDs and their own HTTPS Apple callback (`https://<origin>/auth/sso/apple/callback`).
+Loopback HTTP self-hosted origins remain supported for Google sign-in (consistent
+with discovery) but are not supported for Apple sign-in, which requires HTTPS. The
+embedded Google client secret is never sent for non-hosted origins, and the
+`client_secret` parameter is omitted when empty or absent.
+
 ## Security keys and passkeys
 
 The app opens a small window to use a security key, Windows Hello or Touch ID. The window

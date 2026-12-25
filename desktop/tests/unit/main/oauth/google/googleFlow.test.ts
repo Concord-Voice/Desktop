@@ -6,6 +6,10 @@ import {
   GOOGLE_FLOW_TIMEOUT_MS,
 } from '../../../../../src/main/oauth/google/googleFlow';
 import type { GoogleFlowDeps } from '../../../../../src/main/oauth/google/googleFlow';
+import {
+  HOSTED_API_ORIGIN,
+  HOSTED_GOOGLE_CLIENT_ID,
+} from '../../../../../src/main/oauth/hostedOAuthPolicy';
 
 function makeLoopback() {
   let resolveCb!: (v: { code: string; state: string }) => void;
@@ -33,15 +37,14 @@ function makeDeps(
   over: Partial<GoogleFlowDeps> = {}
 ): GoogleFlowDeps {
   return {
-    apiBase: 'https://api.test',
+    apiBase: HOSTED_API_ORIGIN,
     clientSecret: 'sek',
     controlPlaneFetch: vi.fn(async (input: unknown) => {
       const url = String(input);
       if (url.includes('/auth/sso/google?'))
         return new Response(
           JSON.stringify({
-            auth_url:
-              'https://accounts.google.com/o/oauth2/v2/auth?client_id=gid&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback&x=1',
+            auth_url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(HOSTED_GOOGLE_CLIENT_ID)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback&x=1`,
             state: 'STATE',
             nonce: 'NONCE',
           }),
@@ -251,8 +254,7 @@ describe('runGoogleSignIn', () => {
         async () =>
           new Response(
             JSON.stringify({
-              auth_url:
-                'HTTPS://ACCOUNTS.GOOGLE.COM:443/o/oauth2/v2/auth?client_id=gid&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback',
+              auth_url: `HTTPS://ACCOUNTS.GOOGLE.COM:443/o/oauth2/v2/auth?client_id=${encodeURIComponent(HOSTED_GOOGLE_CLIENT_ID)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback`,
               state: 'STATE',
               nonce: 'NONCE',
             })
@@ -261,7 +263,7 @@ describe('runGoogleSignIn', () => {
     });
     await runGoogleSignIn(deps);
     expect(deps.openExternal).toHaveBeenCalledWith(
-      'https://accounts.google.com/o/oauth2/v2/auth?client_id=gid&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback'
+      `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(HOSTED_GOOGLE_CLIENT_ID)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback`
     );
   });
 
@@ -292,7 +294,7 @@ describe('runGoogleSignIn', () => {
     expect(binding).not.toBe(codeVerifier);
     expect(binding).not.toBe(codeChallenge);
     expect(deps.googleTokenCall).toHaveBeenCalledWith(
-      expect.objectContaining({ clientSecret: 'sek', clientId: 'gid' })
+      expect.objectContaining({ clientSecret: 'sek', clientId: HOSTED_GOOGLE_CLIENT_ID })
     );
   });
 
@@ -331,5 +333,186 @@ describe('runGoogleSignIn', () => {
 
   it('exports a 5-minute default flow timeout constant', () => {
     expect(GOOGLE_FLOW_TIMEOUT_MS).toBe(5 * 60 * 1000);
+  });
+});
+
+describe('runGoogleSignIn — origin-to-audience binding', () => {
+  const SELF_HOSTED_ORIGIN = 'https://voice.example';
+  const SELF_HOSTED_CLIENT_ID = 'selfhosted-client.apps.googleusercontent.com';
+
+  function makeInitiateFetch(clientId: string, apiOrigin: string) {
+    return vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.includes('/auth/sso/google?')) {
+        return new Response(
+          JSON.stringify({
+            auth_url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback`,
+            state: 'STATE',
+            nonce: 'NONCE',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === `${apiOrigin}/api/v1/auth/sso/google/session`) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'AT',
+            refresh_token: 'RT',
+            session_id: 'SID',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+  }
+
+  it('hosted happy path forwards clientSecret and enforces HOSTED_GOOGLE_CLIENT_ID', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo);
+
+    await expect(runGoogleSignIn(deps)).resolves.toMatchObject({ kind: 'tokens' });
+    expect(deps.googleTokenCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_GOOGLE_CLIENT_ID,
+        clientSecret: 'sek',
+      })
+    );
+    expect(deps.verifyIdToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_GOOGLE_CLIENT_ID,
+        disallowedAudiences: [],
+      })
+    );
+  });
+
+  it('self-hosted happy path strips clientSecret to undefined and passes disallowedAudiences: [HOSTED_GOOGLE_CLIENT_ID]', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo, {
+      apiBase: SELF_HOSTED_ORIGIN,
+      clientSecret: 'sek',
+      controlPlaneFetch: makeInitiateFetch(SELF_HOSTED_CLIENT_ID, SELF_HOSTED_ORIGIN),
+    });
+
+    await expect(runGoogleSignIn(deps)).resolves.toMatchObject({ kind: 'tokens' });
+    expect(deps.googleTokenCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: SELF_HOSTED_CLIENT_ID,
+        clientSecret: undefined,
+      })
+    );
+    expect(deps.verifyIdToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: SELF_HOSTED_CLIENT_ID,
+        disallowedAudiences: [HOSTED_GOOGLE_CLIENT_ID],
+      })
+    );
+  });
+
+  it.each([HOSTED_GOOGLE_CLIENT_ID, HOSTED_GOOGLE_CLIENT_ID.toUpperCase()])(
+    'rejects self-hosted origin returning hosted client_id (%s) before openExternal',
+    async (clientId) => {
+      const lo = makeLoopback();
+      lo.resolveCb({ code: 'CODE', state: 'STATE' });
+      const deps = makeDeps(lo, {
+        apiBase: SELF_HOSTED_ORIGIN,
+        controlPlaneFetch: makeInitiateFetch(clientId, SELF_HOSTED_ORIGIN),
+      });
+
+      await expect(runGoogleSignIn(deps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(deps.openExternal).not.toHaveBeenCalled();
+      expect(deps.googleTokenCall).not.toHaveBeenCalled();
+      expect(lo.handle.close).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('rejects hosted origin returning a non-hosted client_id before openExternal', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo, {
+      controlPlaneFetch: makeInitiateFetch(
+        'other-client.apps.googleusercontent.com',
+        HOSTED_API_ORIGIN
+      ),
+    });
+
+    await expect(runGoogleSignIn(deps)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(deps.openExternal).not.toHaveBeenCalled();
+    expect(deps.googleTokenCall).not.toHaveBeenCalled();
+    expect(lo.handle.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['', 'https://169.254.169.254', 'http://voice.example'])(
+    'rejects invalid apiBase (%j) before startLoopback and controlPlaneFetch',
+    async (apiBase) => {
+      const lo = makeLoopback();
+      const deps = makeDeps(lo, { apiBase });
+
+      await expect(runGoogleSignIn(deps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(deps.startLoopback).not.toHaveBeenCalled();
+      expect(deps.controlPlaneFetch).not.toHaveBeenCalled();
+      expect(deps.openExternal).not.toHaveBeenCalled();
+    }
+  );
+
+  it('unpackaged dev_first_party fails closed when devGoogleClientId is unset and succeeds with clientSecret when set', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const devOrigin = 'http://localhost:8080';
+      const loUnset = makeLoopback();
+      const unsetDeps = makeDeps(loUnset, {
+        apiBase: devOrigin,
+        oauthPolicy: {
+          isPackaged: false,
+          devFirstPartyOrigin: devOrigin,
+        },
+      });
+      await expect(runGoogleSignIn(unsetDeps)).resolves.toEqual({
+        kind: 'error',
+        code: 'sso_initiate_failed',
+      });
+      expect(unsetDeps.startLoopback).not.toHaveBeenCalled();
+      expect(unsetDeps.controlPlaneFetch).not.toHaveBeenCalled();
+
+      const devClientId = 'dev-client.apps.googleusercontent.com';
+      const loSet = makeLoopback();
+      loSet.resolveCb({ code: 'CODE', state: 'STATE' });
+      const setDeps = makeDeps(loSet, {
+        apiBase: devOrigin,
+        clientSecret: 'sek',
+        oauthPolicy: {
+          isPackaged: false,
+          devFirstPartyOrigin: devOrigin,
+          devGoogleClientId: devClientId,
+        },
+        controlPlaneFetch: makeInitiateFetch(devClientId, devOrigin),
+      });
+      await expect(runGoogleSignIn(setDeps)).resolves.toMatchObject({ kind: 'tokens' });
+      expect(setDeps.googleTokenCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientId: devClientId,
+          clientSecret: 'sek',
+        })
+      );
+      expect(setDeps.verifyIdToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          clientId: devClientId,
+          disallowedAudiences: [HOSTED_GOOGLE_CLIENT_ID],
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
