@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '../../../test-utils';
+import { render, screen, waitFor, act, within } from '../../../test-utils';
 import userEvent from '@testing-library/user-event';
 import AttachmentDisplay, {
   extFromMime,
@@ -30,6 +30,12 @@ vi.mock('@/renderer/components/Chat/OverflowMarkdownAttachment', () => ({
       OVERFLOW: {previewBody}
     </div>
   ),
+}));
+
+const { mockCopyImage } = vi.hoisted(() => ({ mockCopyImage: vi.fn() }));
+vi.mock('@/renderer/utils/ui/clipboard', async (importOriginal) => ({
+  ...((await importOriginal()) as object),
+  copyImage: mockCopyImage,
 }));
 
 // Mock apiClient
@@ -278,11 +284,15 @@ describe('AttachmentDisplay', () => {
   });
 
   // --- Image lightbox + right-click save (#1729) ---
-  async function renderLoadedImage(id: string) {
+  async function renderLoadedImage(id: string, onContextMenu?: () => void) {
     mockFetchSuccess(new ArrayBuffer(64), 'image/png');
     installImmediateIO();
     const img: AttachmentSummary = { ...mockAttachment, id, mime_type: 'image/png' };
-    const utils = render(<AttachmentDisplay attachments={[img]} channelId="ch-1" />);
+    const utils = render(
+      <article onContextMenu={onContextMenu}>
+        <AttachmentDisplay attachments={[img]} channelId="ch-1" />
+      </article>
+    );
     const el = await waitFor(() => {
       const node = utils.container.querySelector('img.attachment-image');
       expect(node).toBeInTheDocument();
@@ -320,6 +330,91 @@ describe('AttachmentDisplay', () => {
     fireEvent.contextMenu(img);
     fireEvent.click(screen.getByText('Open'));
     expect(screen.getByRole('dialog', { name: 'Image viewer' })).toBeInTheDocument();
+  });
+
+  describe('Copy image (#16)', () => {
+    beforeEach(() => {
+      mockCopyImage.mockReset();
+      mockCopyImage.mockResolvedValue({ success: true });
+    });
+
+    it('copies the decrypted image from the right-click menu and says so', async () => {
+      const { img } = await renderLoadedImage('img-copy');
+      // Mounted while still empty, or a screen reader does not speak the note.
+      const note = screen.getByRole('status');
+      expect(note).toBeEmptyDOMElement();
+      fireEvent.contextMenu(img);
+      fireEvent.click(screen.getByText('Copy image'));
+      expect(mockCopyImage).toHaveBeenCalledWith(img.getAttribute('src'), 'image/png');
+      await waitFor(() => expect(note).toHaveTextContent('Image copied'));
+    });
+
+    it('says when the copy failed', async () => {
+      mockCopyImage.mockResolvedValue({ success: false, error: 'Could not copy the image' });
+      const { img } = await renderLoadedImage('img-copy-fail');
+      fireEvent.contextMenu(img);
+      fireEvent.click(screen.getByText('Copy image'));
+      expect(await screen.findByText('Could not copy the image')).toBeInTheDocument();
+    });
+
+    it('clears the note by itself', async () => {
+      const { img } = await renderLoadedImage('img-copy-clear');
+      vi.useFakeTimers();
+      try {
+        fireEvent.contextMenu(img);
+        fireEvent.click(screen.getByText('Copy image'));
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        expect(screen.getByText('Image copied')).toBeInTheDocument();
+        await act(async () => vi.advanceTimersByTimeAsync(2500));
+        expect(screen.queryByText('Image copied')).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('copies from the viewer, where a dismissed menu leaves the viewer open', async () => {
+      const { img } = await renderLoadedImage('img-copy-viewer');
+      fireEvent.click(img);
+      const viewer = screen.getByRole('dialog', { name: 'Image viewer' });
+      fireEvent.click(within(viewer).getByRole('button', { name: 'Copy image' }));
+      await waitFor(() =>
+        expect(within(viewer).getByRole('status')).toHaveTextContent('Image copied')
+      );
+
+      fireEvent.contextMenu(within(viewer).getByRole('img'));
+      expect(screen.getByText('Copy image')).toBeInTheDocument();
+      expect(screen.queryByText('Open')).not.toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByText('Copy image')).not.toBeInTheDocument();
+      expect(viewer).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(viewer).not.toBeInTheDocument();
+    });
+
+    it('ignores a second copy while one is running', async () => {
+      let finish: (result: { success: boolean }) => void = () => undefined;
+      mockCopyImage.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+      const { img } = await renderLoadedImage('img-copy-twice');
+      fireEvent.click(img);
+      const button = within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy image' });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(mockCopyImage).toHaveBeenCalledOnce();
+      await act(async () => finish({ success: true }));
+      fireEvent.click(button);
+      expect(mockCopyImage).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not also open the message menu behind the image menu', async () => {
+      const onMessageMenu = vi.fn();
+      const { img } = await renderLoadedImage('img-copy-bubble', onMessageMenu);
+      fireEvent.contextMenu(img);
+      fireEvent.click(img);
+      fireEvent.contextMenu(
+        within(screen.getByRole('dialog', { name: 'Image viewer' })).getByRole('img')
+      );
+      expect(onMessageMenu).not.toHaveBeenCalled();
+    });
   });
 
   it('Save image hands the decrypted bytes to the native Save-As IPC', async () => {
@@ -1071,7 +1166,7 @@ describe('AttachmentDisplay download size guard (#2157)', () => {
     );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'This file is 1024.0 MB and is too large to open in this version of Concord.'
+      'This file is 4.0 GB and is too large to open in this version of Concord.'
     );
     // The whole point of gating on the summary: no bytes are ever requested.
     expect(mockApiFetch).not.toHaveBeenCalled();
@@ -1661,6 +1756,50 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps an offscreen image until its menu copy settles, then releases it', async () => {
+    mockApiFetch.mockResolvedValue({
+      ok: true,
+      get body() {
+        return bodyOf(new ArrayBuffer(8));
+      },
+      headers: new Headers({ 'X-File-Mime-Type': 'image/png' }),
+    });
+    mockDecryptFile.mockResolvedValue(bufferOfDeclaredSize(1_000));
+    let finish: (result: { success: boolean }) => void = () => undefined;
+    mockCopyImage.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    let notify: (isIntersecting: boolean) => void = () => undefined;
+    (globalThis as unknown as Record<string, unknown>).IntersectionObserver = class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = (isIntersecting) =>
+          act(() =>
+            callback(
+              [{ isIntersecting } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            )
+          );
+      }
+      observe() {}
+      disconnect() {}
+    };
+    const view = render(
+      <AttachmentDisplay attachments={[photoOf('copy-offscreen', 1_000)]} channelId="ch-1" />
+    );
+    notify(true);
+    const img = await waitFor(() => {
+      const node = view.container.querySelector('img.attachment-image');
+      expect(node).toBeInTheDocument();
+      return node as HTMLImageElement;
+    });
+    const url = img.getAttribute('src');
+    fireEvent.contextMenu(img);
+    notify(false);
+    // A real click focuses the item, which then unmounts without a blur.
+    await userEvent.click(screen.getByText('Copy image'));
+    expect(revoked).not.toContain(url);
+    await act(async () => finish({ success: true }));
+    await waitFor(() => expect(revoked).toContain(url));
+  });
+
   it('keeps a paused picture-in-picture video alive offscreen until picture-in-picture ends', async () => {
     mockApiFetch.mockResolvedValue({
       ok: true,
@@ -1945,7 +2084,7 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
   // stated its partial byte count as the file's real size.
   //
   // The component's contract is PROPAGATING the flag, not producing it — a
-  // genuine refusal needs a body over the 1 GiB guard, which is not something
+  // genuine refusal needs a body over the 4 GiB guard, which is not something
   // to stream inside jsdom. Here the error is thrown directly so the copy
   // branch is what is under test.
   it('says "over N" when the refusal was truncated mid-stream', async () => {
@@ -1972,7 +2111,7 @@ describe('AttachmentDisplay blob cache byte budget (#2157 A1)', () => {
     );
     const alert = await screen.findByRole('alert');
     // Refused on file_size before any fetch, so the count is the real size.
-    expect(alert.textContent).toMatch(/^This file is 1024\.0 MB/);
+    expect(alert.textContent).toMatch(/^This file is 4\.0 GB/);
     expect(alert.textContent).not.toMatch(/is over /);
     expect(mockApiFetch).not.toHaveBeenCalled();
   });

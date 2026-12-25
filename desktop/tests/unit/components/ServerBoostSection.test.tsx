@@ -111,17 +111,32 @@ describe('ServerBoostSection', () => {
 
     expect(screen.getAllByText(/Founders 50% off/i)).toHaveLength(3);
     expect(screen.getAllByText(/30-day free trial/i)).toHaveLength(1);
-    expect(
-      screen.getByText(
-        /Mach 1 — \$2\.49\/month \(Founders 50% off, reg\. \$4\.99\) · 30-day free trial$/
-      )
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Mach 2 — \$7\.49\/month \(Founders 50% off, reg\. \$14\.99\)$/)
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Mach 3 — \$17\.49\/month \(Founders 50% off, reg\. \$34\.99\)$/)
-    ).toBeInTheDocument();
+    const mach1Card = screen.getByTestId('server-boost-plan-mach1');
+    expect(mach1Card).toHaveTextContent('Mach 1');
+    expect(mach1Card).toHaveTextContent('$2.49/month');
+    expect(mach1Card).toHaveTextContent('$4.99/month');
+    expect(mach1Card).toHaveTextContent('30-day free trial');
+    expect(mach1Card).toHaveTextContent('1080p60 video floor & studio audio');
+    expect(mach1Card).toHaveTextContent('256 MiB file uploads');
+    expect(mach1Card).toHaveTextContent('Animated server icon & banner');
+
+    const mach2Card = screen.getByTestId('server-boost-plan-mach2');
+    expect(mach2Card).toHaveTextContent('Mach 2');
+    expect(mach2Card).toHaveTextContent('$7.49/month');
+    expect(mach2Card).toHaveTextContent('$14.99/month');
+    expect(mach2Card).toHaveTextContent('1440p60 video floor & studio audio');
+    expect(mach2Card).toHaveTextContent('512 MiB file uploads');
+    expect(mach2Card).toHaveTextContent('Server Tag, Vanity Invite & animated icon/banner');
+
+    const mach3Card = screen.getByTestId('server-boost-plan-mach3');
+    expect(mach3Card).toHaveTextContent('Mach 3');
+    expect(mach3Card).toHaveTextContent('$17.49/month');
+    expect(mach3Card).toHaveTextContent('$34.99/month');
+    expect(mach3Card).toHaveTextContent('4K60 video floor & studio audio');
+    expect(mach3Card).toHaveTextContent('1 GiB file uploads');
+    expect(mach3Card).toHaveTextContent('Server Tag, Vanity Invite & animated icon/banner');
+
+    expect(screen.getByTestId('server-boost-plans')).not.toHaveTextContent(/emoji/i);
     expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();
   });
 
@@ -168,9 +183,10 @@ describe('ServerBoostSection', () => {
     });
 
     expect(screen.queryByText(/Founders 50% off/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Mach 1 — \$4\.99\/month · 30-day free trial$/)).toBeInTheDocument();
-    expect(screen.getByText(/Mach 2 — \$14\.99\/month$/)).toBeInTheDocument();
-    expect(screen.getByText(/Mach 3 — \$34\.99\/month$/)).toBeInTheDocument();
+    expect(screen.getByTestId('server-boost-plan-mach1')).toHaveTextContent('$4.99/month');
+    expect(screen.getByTestId('server-boost-plan-mach1')).toHaveTextContent('30-day free trial');
+    expect(screen.getByTestId('server-boost-plan-mach2')).toHaveTextContent('$14.99/month');
+    expect(screen.getByTestId('server-boost-plan-mach3')).toHaveTextContent('$34.99/month');
   });
 
   it('hides Manage Billing for non-payer owner and hides delegation toggle for non-owners', async () => {
@@ -821,5 +837,107 @@ describe('ServerBoostSection', () => {
     });
     expect(fetchBillingSpy).not.toHaveBeenCalled();
     expect(screen.getByText(/No Afterburner pool is currently open/)).toBeInTheDocument();
+  });
+
+  it.each([
+    { tier: 'groundspeed', label: 'Groundspeed (Free)', expectedHint: 'Upload limit: 32 MiB' },
+    {
+      tier: 'mach1',
+      label: 'Mach 1',
+      expectedHint: 'Upload limit: 256 MiB · 1080p60 video floor',
+    },
+    {
+      tier: 'mach2',
+      label: 'Mach 2',
+      expectedHint: 'Upload limit: 512 MiB · 1440p60 video floor',
+    },
+    {
+      tier: 'mach3',
+      label: 'Mach 3',
+      expectedHint: 'Upload limit: 1 GiB · 2160p60 video floor',
+    },
+    {
+      tier: 'selfhost',
+      label: 'Self-Hosted',
+      expectedHint: 'Upload limit: Unlimited · 2160p60 video floor',
+    },
+  ])(
+    'formats $label Current Tier hint cleanly without custom emoji counts',
+    async ({ tier, label, expectedHint }) => {
+      vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+        server_id: baseServer.id,
+        tier,
+        allow_role_subscription_management: false,
+        can_setup_subscription: false,
+        subscription: null,
+      });
+
+      render(<ServerBoostSection server={{ ...baseServer, server_tier: tier }} isOwner={true} />);
+
+      const currentTierLabel = await screen.findByText(`Current Tier: ${label}`);
+      const infoContainer = currentTierLabel.parentElement;
+      expect(infoContainer).not.toBeNull();
+      expect(infoContainer).toHaveTextContent(expectedHint);
+      expect(infoContainer).not.toHaveTextContent(/emoji/i);
+      expect(infoContainer).not.toHaveTextContent(/1024 MiB/i);
+    }
+  );
+
+  it('toggles booster credit visibility for payer and refreshes on server_boost_updated', async () => {
+    const statusSpy = vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: {
+        tier: 'mach1',
+        status: 'active',
+        source: 'stripe',
+        current_period_end: '2027-01-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: true,
+        can_open_portal: true,
+        can_cancel_at_period_end: true,
+      },
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerBoostSummary').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      source: 'stripe',
+      status: 'active',
+      current_period_end: '2027-01-01T00:00:00Z',
+      cancel_at_period_end: false,
+      show_booster_credit: false,
+      booster: null,
+      is_payer: true,
+      can_toggle_credit: true,
+      can_manage_boost: true,
+      allow_afterburner: false,
+      can_initiate_afterburner: false,
+      founders_pricing: false,
+      min_pledge_net_cents: 100,
+      afterburner_tiers: {
+        mach2: { target_net_cents: 1499 },
+        mach3: { target_net_cents: 3499 },
+      },
+      afterburner_pool: null,
+      my_pledge: null,
+    });
+    const toggleSpy = vi
+      .spyOn(serverBillingApi, 'updateServerBoostCredit')
+      .mockResolvedValue({ server_id: baseServer.id, show_booster_credit: true });
+
+    render(<ServerBoostSection server={{ ...baseServer, server_tier: 'mach1' }} isOwner={true} />);
+
+    const creditToggle = await screen.findByRole('checkbox', {
+      name: 'Show my name as server booster',
+    });
+    expect(creditToggle).not.toBeChecked();
+    fireEvent.click(creditToggle);
+
+    await waitFor(() => {
+      expect(toggleSpy).toHaveBeenCalledWith(baseServer.id, true, expect.anything());
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
   });
 });

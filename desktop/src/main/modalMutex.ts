@@ -1,23 +1,47 @@
 /**
  * One main-owned native modal at a time, across ceremony kinds (#87 R13).
  *
- * Main raises two kinds of ceremony: the self-hosted approval (`selfHosted:probeServer`
- * and `connection:create`) and the capture move (`captureCeremony.ts`). Each is
- * rationed by its own token bucket, but two dialogs stacked on one window would let a
- * compromised renderer pair a prompt it controls with one the user is already reading.
- * So whichever kind is open, the other is refused before it spends a token.
+ * Main raises five kinds of modal: the self-hosted approval (`selfHosted:probeServer`
+ * and `connection:create`), the capture move (`captureCeremony.ts`), the security-key
+ * window (`ipc/webauthn.ts`), the billing sheet (`ipc/billing.ts`) and the Save dialog for
+ * an image (`ipc/saveImage.ts`). The first three
+ * are rationed, but modals stacked on one window would let a compromised renderer pair a
+ * prompt it controls with one the user is already reading: it can close the security-key
+ * window as the user clicks, and the click lands on the one below. So whichever kind is
+ * open, the others are refused, before a dialog spends a token.
  *
  * Rejecting, not queueing: a caller that finds the slot taken answers its own busy
  * shape at once. Synchronous by construction, so a burst in one tick cannot all
  * observe a free slot.
  */
-export type ModalKind = 'capture' | 'self-hosted-approval';
+export type ModalKind =
+  'billing' | 'capture' | 'save-dialog' | 'security-key' | 'self-hosted-approval';
 
 interface Hold {
   readonly kind: ModalKind;
 }
 
 let held: Hold | null = null;
+const listeners = new Set<(inFlight: boolean) => void>();
+
+/** Subscribe to the slot being taken (true) and freed (false). Returns the unsubscribe. */
+export function onModalChange(listener: (inFlight: boolean) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Runs inside acquire and release, so a listener that throws must not break either. */
+function notify(inFlight: boolean): void {
+  for (const listener of listeners) {
+    try {
+      listener(inFlight);
+    } catch {
+      console.warn('[modalMutex] a listener threw');
+    }
+  }
+}
 
 /**
  * Takes the slot for `kind` and returns its release, or null while ANY kind is held.
@@ -28,8 +52,11 @@ export function tryAcquireModal(kind: ModalKind): (() => void) | null {
   if (held !== null) return null;
   const hold: Hold = { kind };
   held = hold;
+  notify(true);
   return () => {
-    if (held === hold) held = null;
+    if (held !== hold) return;
+    held = null;
+    notify(false);
   };
 }
 
@@ -40,4 +67,5 @@ export function modalInFlight(): ModalKind | null {
 
 export function _resetModalMutexForTesting(): void {
   held = null;
+  listeners.clear();
 }

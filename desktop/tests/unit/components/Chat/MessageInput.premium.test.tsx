@@ -17,16 +17,17 @@ let mockUploadFiles: Array<{ file: File; progress: number; status: 'pending' }> 
 const mockRemoveFile = vi.fn((index: number) => {
   mockUploadFiles = mockUploadFiles.filter((_, i) => i !== index);
 });
+const mockUseFileUpload = vi.fn((_options?: { serverMaxUploadBytes?: number }) => ({
+  files: mockUploadFiles,
+  addFiles: mockAddFiles,
+  removeFile: mockRemoveFile,
+  clearFiles: vi.fn(),
+  uploadAll: vi.fn().mockResolvedValue({ ids: [], summaries: [] }),
+  isUploading: false,
+  hasFiles: mockUploadFiles.length > 0,
+}));
 vi.mock('@/renderer/hooks/messaging/useFileUpload', () => ({
-  useFileUpload: () => ({
-    files: mockUploadFiles,
-    addFiles: mockAddFiles,
-    removeFile: mockRemoveFile,
-    clearFiles: vi.fn(),
-    uploadAll: vi.fn().mockResolvedValue({ ids: [], summaries: [] }),
-    isUploading: false,
-    hasFiles: mockUploadFiles.length > 0,
-  }),
+  useFileUpload: (options?: { serverMaxUploadBytes?: number }) => mockUseFileUpload(options),
 }));
 vi.mock('@/renderer/components/Chat/AttachmentUploadPreview', () => ({
   default: ({ onRemove }: { onRemove: (index: number) => void }) => (
@@ -108,14 +109,14 @@ describe('MessageInput — L7 message-length (informational)', () => {
     expect(onSendMessage).toHaveBeenCalled();
   });
 
-  it('shows the ".md attachment · 2× with Premium" hint at the limit', () => {
+  it('shows the ".md attachment · 2× with Supersonic" hint at the limit', () => {
     render(<MessageInput onSendMessage={onSendMessage} maxLength={10} />);
     const textarea = screen.getByRole('textbox');
     fireEvent.change(textarea, { target: { value: 'a'.repeat(10) } });
     const hint = document.querySelector('.counter-overflow-hint') as HTMLElement;
     expect(hint).toBeInTheDocument();
     expect(hint.textContent).toContain('.md attachment');
-    expect(hint.textContent).toContain('2× with Premium');
+    expect(hint.textContent).toContain('2× with Supersonic');
   });
 
   it('a11y U1: the live region announces only at thresholds, not below 75%', () => {
@@ -162,7 +163,7 @@ describe('MessageInput — L7 message-length (informational)', () => {
     const textarea = screen.getByRole('textbox');
     fireEvent.change(textarea, { target: { value: 'a'.repeat(10240) } });
     expect(screen.getByText(/10240\/10240/)).toHaveTextContent('.md attachment');
-    expect(screen.queryByText(/with Premium/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/with Supersonic/)).not.toBeInTheDocument();
   });
 });
 
@@ -199,7 +200,7 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
     expect(notice.textContent).toContain('huge.png is');
     expect(notice.textContent).toContain('over the 32 MB free limit');
-    expect(notice.textContent).toContain('Premium raises it to 256 MB');
+    expect(notice.textContent).toContain('Supersonic raises it to 1 GB');
   });
 
   // The file no longer "flows through" a permissive banner — enforcement and
@@ -261,9 +262,9 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await act(async () => {});
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
-    expect(notice.textContent).toContain('over your 256 MB limit');
-    expect(notice.textContent).not.toContain('Premium raises it to');
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(notice.textContent).toContain('over your 1 GB limit');
+    expect(notice.textContent).not.toContain('Supersonic raises it to');
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('explains the server-version gap without an upsell', async () => {
@@ -278,9 +279,9 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await act(async () => {});
 
     const notice = document.querySelector('.attachment-notice') as HTMLElement;
-    expect(notice.textContent).toContain('Your plan allows 256 MB');
+    expect(notice.textContent).toContain('Your limit is 1 GB');
     expect(notice.textContent).toContain('this server accepts files up to 128 MB');
-    expect(screen.queryByRole('button', { name: /Premium/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Supersonic/ })).not.toBeInTheDocument();
   });
 
   it('clears the notice after the offending file is removed', async () => {
@@ -316,5 +317,34 @@ describe('MessageInput — attachment rejection notice (#2157)', () => {
     await waitFor(() => {
       expect(document.querySelector('.attachment-notice')).toBeEmptyDOMElement();
     });
+  });
+
+  it('passes serverMaxUploadBytes for active server tiers and omits it in DMs', async () => {
+    const { useServerStore } = await import('@/renderer/stores/chat/serverStore');
+    const prevServers = useServerStore.getState().servers;
+    try {
+      useServerStore.setState({
+        servers: [
+          { id: 'srv-mach1', name: 'M1', server_tier: 'mach1' } as never,
+          { id: 'srv-selfhost', name: 'SH', server_tier: 'selfhost' } as never,
+        ],
+      });
+
+      mockUseFileUpload.mockClear();
+      render(<MessageInput onSendMessage={onSendMessage} conversationId="dm-1" />);
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: undefined });
+
+      mockUseFileUpload.mockClear();
+      render(<MessageInput onSendMessage={onSendMessage} serverId="srv-mach1" channelId="ch-1" />);
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: 268_435_456 });
+
+      mockUseFileUpload.mockClear();
+      render(
+        <MessageInput onSendMessage={onSendMessage} serverId="srv-selfhost" channelId="ch-2" />
+      );
+      expect(mockUseFileUpload).toHaveBeenLastCalledWith({ serverMaxUploadBytes: 1_073_741_824 });
+    } finally {
+      useServerStore.setState({ servers: prevServers });
+    }
   });
 });

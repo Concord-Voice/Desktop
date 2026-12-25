@@ -2,7 +2,8 @@
 // v31 adds `RefreshResult.mfaWebauthnOptions`; v32 adds `billing:open`, #1305; v33 adds
 // `tray:setStatus` + the `tray:action` push; v34 lets SSO `complete-link` return an MFA
 // challenge; v35 adds the `connection:*` channels and admission classes, #86; v36 adds
-// the capture lease, #87).
+// the capture lease, #87; v44 rebuilds the call pop-out as a child window, ADR-0053;
+// v45 adds update:getChannel, update:setChannel, and update:channelChanged, #95).
 //
 // This is deliberately its own file rather than folded into `main.test.ts`: the two
 // exported numbers are the whole contract, and pinning them beside the 5,000-line
@@ -13,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 40 and still demands only 19', () => {
+  it('ships contract 45 and still demands only 19', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -29,7 +30,15 @@ describe('IPC contract numbers', () => {
     // v40 (`electron.audiocap.listTargets` + optional `audioTargetToken` on `start`)
     // is feature-detected by the Linux app-audio chooser (Desktop #202), so shells
     // below 40 keep video-only on Linux.
-    expect(IPC_CONTRACT_VERSION).toBe(42);
+    // v43 (`electron.webauthn`) is feature-detected by `utils/webauthnCeremony.ts`, so a
+    // shell below 43 keeps refusing security keys on the bundled renderer.
+    // v44 (the call pop-out as a child window) is feature-detected by the renderer
+    // (`typeof globalThis.electron?.pip?.setAlwaysOnTop === 'function'`), so an older
+    // shell just has no pop-out: capability, not demand.
+    // v45 (`update:getChannel` / `update:setChannel` / `update:channelChanged`) is
+    // feature-detected by AboutUpdateSection and ClientConfigService, so an older
+    // shell falls back to Stable discovery without crashing.
+    expect(IPC_CONTRACT_VERSION).toBe(45);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

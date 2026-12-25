@@ -413,8 +413,30 @@ import type {
  *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
  *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
+ * - v43: Security-key window: `webauthn:ceremony` (`app-global-mutate`, foreground
+ *        primary) runs one WebAuthn ceremony in a small modal window on the server's
+ *        https origin, because Chromium refuses WebAuthn on `app://` and
+ *        `spa-cache://`; `webauthn:cancel` (`connection-bound`, owner only) closes it.
+ *        Main derives the relying party from the sender's binding. The renderer
+ *        feature-detects `electron?.webauthn`, so a shell below 43 keeps today's
+ *        refusal. `SPA_MIN_CONTRACT` stays 19.
+ * - v44: Call pop-out rebuilt as a display-only child window. The renderer opens it
+ *        with `window.open('', 'concord-pip:<id>')`, which main admits or denies, so
+ *        opening needs no channel. Adds `pip:return` (`app-global-mutate`: only the
+ *        connection in front, and it never switches connections) and moves
+ *        `pip:setAlwaysOnTop` to `connection-bound` with a boolean reply; both sit
+ *        under `electron.pip`. Removes `pip:open`, `pip:close`, `pip:session`, the
+ *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer
+ *        feature-detects `electron.pip.setAlwaysOnTop`, and an older renderer finds
+ *        no `openPipWindow` and hides its pop-out buttons. `SPA_MIN_CONTRACT` stays 19.
+ * - v45: Update channel selector (#95): replaces `update:getAllowPrerelease` and
+ *        `update:setAllowPrerelease` with `update:getChannel` (`app-global-read`),
+ *        `update:setChannel` (`app-global-mutate`), and `update:channelChanged`
+ *        push event. The renderer feature-detects `electron?.getUpdateChannel`,
+ *        `setUpdateChannel`, and `onUpdateChannelChanged`, so pre-45 shells degrade
+ *        cleanly. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 42;
+export const IPC_CONTRACT_VERSION = 45;
 
 export type {
   LinkPreviewAspectRatio,

@@ -144,6 +144,9 @@ export const useAirspaceStore = createStore<AirspaceState>()((set, get) => ({
     } catch (err) {
       if (gen !== searchGeneration || !apiRequestContextIsCurrent(context)) return;
       set({
+        // The old cursor belongs to the previous query; replaying it under the
+        // new filters would mix two result sets.
+        nextCursor: null,
         isLoading: false,
         hasLoadedOnce: true,
         error: err instanceof Error ? err.message : 'Failed to search Airspace directory',

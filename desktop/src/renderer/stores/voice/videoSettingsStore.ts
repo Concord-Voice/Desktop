@@ -161,7 +161,7 @@ export interface VideoSettings {
 
   // Screen share
   screenResolution: string;
-  screenFrameRate: number; // 0 = Native (display refresh rate), or specific FPS value
+  screenFrameRate: number; // 0 = Native (requested at 60, then clamped to the plan), or specific FPS value
   screenContentType: ScreenContentType;
   screenStreamAudio: boolean; // persisted default for ScreenShareOptions.streamAudio
   screenSharePriority: VideoPriority; // DSCP priority for screen share traffic

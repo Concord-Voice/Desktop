@@ -22,6 +22,7 @@ import {
   handleCallTimedOut,
 } from '../../services/voice/voiceService/callStateMachine';
 import { voiceService } from '../../services/voice/voiceService';
+import { OPEN_AFTERBURNER_POOL_STATES } from '../../components/Servers/serverBoostCopy';
 import type {
   DMExpirationEventPayload,
   ExpirationEventPayload,
@@ -760,26 +761,29 @@ function handleVoiceStateUpdate(
  * leave+rejoin (D2) lets the existing AuthorizeJoin / Socket.IO / produce-
  * consume flow handle the actual media transition.
  *
- * `joinChannel` already leaves the active channel internally, but we leave
- * explicitly first so the sidebar updates promptly and the intent is clear.
+ * The move is one `joinChannel` call, and that join leaves the active channel itself, keeping
+ * the user's mute and deafen. Do not leave first. A leave here would close the session of a
+ * join still in flight, which `joinChannel` refuses instead, and a Leave the user presses
+ * during the move could not cancel it.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
-  const { to_channel_id: toChannelId } = msg.data;
+  const { from_channel_id: fromChannelId, to_channel_id: toChannelId } = msg.data;
 
-  // Sequence leave → join. Both are async; we chain so the join authorizes
-  // only after the leave's cleanup settles. Errors are logged, not thrown —
-  // a failed move must not crash the WS dispatch loop.
-  voiceService
-    .leaveChannel()
-    .then(() => voiceService.joinChannel(toChannelId))
-    .catch((err: unknown) => {
-      // Inline the message so the last console.error arg is not a bare
-      // identifier (no-restricted-syntax raw-err guard, observability.md).
-      console.error(
-        '[WebSocket] voice_move handling failed:',
-        err instanceof Error ? err.message : 'voice_move_failed'
-      );
-    });
+  // A stale move: the user is no longer in that channel, or pressed Leave and is on the way
+  // out. Joining the target would put them back in a call they left.
+  if (useVoiceStore.getState().activeChannelId !== fromChannelId || voiceService.isLeaving()) {
+    return;
+  }
+
+  // Errors are logged, not thrown: a failed move must not crash the WS dispatch loop.
+  voiceService.joinChannel(toChannelId).catch((err: unknown) => {
+    // Inline the message so the last console.error arg is not a bare
+    // identifier (no-restricted-syntax raw-err guard, observability.md).
+    console.error(
+      '[WebSocket] voice_move handling failed:',
+      err instanceof Error ? err.message : 'voice_move_failed'
+    );
+  });
 }
 
 /**
@@ -809,7 +813,7 @@ function handleChannelAccessRevoked(
   // force-disconnects the live peer via voice.enforce.disconnect; this is the
   // client-side convergence so local state isn't stranded).
   if (useVoiceStore.getState().activeChannelId === channelId) {
-    voiceService.leaveChannel().catch((err: unknown) => {
+    voiceService.leaveRevokedChannel().catch((err: unknown) => {
       // Inline message — see voice_move handler note re no-restricted-syntax.
       console.error(
         '[WebSocket] channel_access_revoked leave failed:',
@@ -2328,6 +2332,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       });
     });
 
+    const unsubAfterburnerPoolUpdated = wsService.on('afterburner_pool_updated', (msg) => {
+      const data = msg.data;
+      useServerStore.getState().updateServer(data.server_id, {
+        afterburner_pool_state: OPEN_AFTERBURNER_POOL_STATES.has(data.state)
+          ? (data.state as 'pledging' | 'activating' | 'active' | 'dissolving')
+          : null,
+      });
+    });
+
     // Channel updated — msg.data narrowed to ChannelUpdatedPayload.
     // channel_id schema-required; `type` is z.string().optional() on the
     // wire but the store narrows to the 3 known channel kinds, so cast at
@@ -3416,6 +3429,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubProfileUpdated();
       unsubServerUpdated();
       unsubServerTierChanged();
+      unsubAfterburnerPoolUpdated();
       unsubChannelUpdated();
       unsubChannelCreated();
       unsubChannelDeleted();

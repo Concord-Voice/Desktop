@@ -7,8 +7,8 @@
  */
 
 import { z } from 'zod';
-import { clientConfigPath, SPA_DISCOVERY_CHANNEL } from '../../../shared/clientConfigDiscovery';
-import type { UpdateChannel } from '../../../shared/updateChannel';
+import { clientConfigPath } from '../../../shared/clientConfigDiscovery';
+import { isUpdateChannel, type UpdateChannel } from '../../../shared/updateChannel';
 import { apiFetch } from './apiClient';
 import {
   useClientConfigStore,
@@ -32,8 +32,28 @@ const ServerConfigSchema = z.object({
 });
 
 export class ClientConfigService {
+  private readonly explicitDiscoveryChannel?: UpdateChannel;
+  private launchChannelPromise: Promise<UpdateChannel> | null = null;
+
   // Captured once: changing binary update preferences must not switch a live renderer.
-  constructor(private readonly discoveryChannel: UpdateChannel = SPA_DISCOVERY_CHANNEL) {}
+  constructor(explicitDiscoveryChannel?: UpdateChannel) {
+    this.explicitDiscoveryChannel = explicitDiscoveryChannel;
+  }
+
+  private async resolveLaunchChannel(): Promise<UpdateChannel> {
+    if (this.explicitDiscoveryChannel !== undefined) {
+      return this.explicitDiscoveryChannel;
+    }
+    this.launchChannelPromise ??= (async () => {
+      try {
+        const state = await globalThis.electron?.getUpdateChannel?.();
+        return state && isUpdateChannel(state.launchChannel) ? state.launchChannel : 'stable';
+      } catch {
+        return 'stable';
+      }
+    })();
+    return this.launchChannelPromise;
+  }
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -63,15 +83,16 @@ export class ClientConfigService {
     );
   }
 
-  private checkAndApplySpaUpdate(): Promise<boolean> {
-    if (this.discoveryChannel === 'pilot') return Promise.resolve(false);
+  private async checkAndApplySpaUpdate(): Promise<boolean> {
+    const launchChannel = await this.resolveLaunchChannel();
+    if (launchChannel !== 'prerelease') return false;
     const spaUpdate = globalThis.electron?.spaUpdate;
-    if (!spaUpdate) return Promise.resolve(false);
+    if (!spaUpdate) return false;
 
     const now = Date.now();
     if (this.spaCheckPromise) return this.spaCheckPromise;
     if (!this.deferredSpaReload && now - this.lastSpaCheckAt < SPA_CHECK_MIN_INTERVAL_MS) {
-      return Promise.resolve(false);
+      return false;
     }
 
     this.lastSpaCheckAt = now;
@@ -136,7 +157,8 @@ export class ClientConfigService {
     const generation = this.runtimeServerGeneration;
 
     try {
-      const res = await apiFetch(clientConfigPath(this.discoveryChannel), {
+      const launchChannel = await this.resolveLaunchChannel();
+      const res = await apiFetch(clientConfigPath(launchChannel), {
         signal: controller.signal,
       });
       if (!this.isCurrentConfigRequest(controller, generation)) return;
@@ -162,9 +184,10 @@ export class ClientConfigService {
       // differs.
       const prevState = useClientConfigStore.getState();
       const prevSpaUrl = prevState.spaUrl;
-      const nextSpaUrl = this.discoveryChannel === 'pilot' ? '' : data.spaUrl || '';
+      const allowRemoteSpa = launchChannel === 'prerelease';
+      const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
       const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
-      const nextSpaIpcContract = this.discoveryChannel === 'pilot' ? 0 : data.spaIpcContract || 0;
+      const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
 
       const isFirstFetch = !prevState.lastFetchedAt;
       const changed =

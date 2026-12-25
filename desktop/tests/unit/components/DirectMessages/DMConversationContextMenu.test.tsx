@@ -106,7 +106,7 @@ describe('DMConversationContextMenu', () => {
   });
 
   // The rotation goes through e2eeService.rotateDMKey, which wraps the
-  // successor for every participant before it posts. A bare POST to the
+  // successor for every keyed participant before it posts. A bare POST to the
   // route revoked the only epoch anyone held (prod, 2026-09-17).
   it('rotates through e2eeService with every participant and shows success', async () => {
     mockRotateDMKey.mockResolvedValue({ ok: true, status: 200 } as Response);
@@ -160,14 +160,16 @@ describe('DMConversationContextMenu', () => {
 
   it('shows the precondition a DMRotationError names', async () => {
     mockRotateDMKey.mockRejectedValue(
-      new DMRotationError('A participant has no encryption key yet')
+      new DMRotationError("Couldn't read a participant's encryption key; try again")
     );
     renderMenu(makeConversation());
 
     fireEvent.click(screen.getByText('Rotate Encryption Key'));
 
     await waitFor(() => {
-      expect(screen.getByText('A participant has no encryption key yet')).toBeInTheDocument();
+      expect(
+        screen.getByText("Couldn't read a participant's encryption key; try again")
+      ).toBeInTheDocument();
     });
   });
 

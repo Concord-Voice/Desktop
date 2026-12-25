@@ -233,6 +233,37 @@ describe('phoneMfa adapter (#390)', () => {
     });
   });
 
+  it('says what to do when the provider refuses the send', async () => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ error: 'raw +15555550123', code: 'phone_number_unsupported' }, 422)
+    );
+    await expect(
+      startPhoneMfaEnrollment(
+        {
+          phone: '+15555550123',
+          route: 'text',
+          consentVersion: '2026-12-14',
+          password: sampleWord,
+          mfaCode: undefined,
+        },
+        context
+      )
+    ).rejects.toMatchObject({
+      status: 422,
+      message:
+        'This phone number can’t receive codes. Use another method, or set up a different number.',
+    });
+  });
+
+  it('says what to do when the provider refuses a resend', async () => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ error: 'raw', code: 'phone_opted_out' }, 422)
+    );
+    await expect(
+      retryPhoneMfaEnrollment({ enrollmentId: ENROLLMENT_ID, route: 'whatsapp' }, context)
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('opted out') });
+  });
+
   it('rejects a generic 503 with stable local copy instead of raw error data', async () => {
     const rawProviderError = 'provider said +15555550123 token=secret';
     apiFetchInContext.mockResolvedValueOnce(jsonResponse({ error: rawProviderError }, 503));

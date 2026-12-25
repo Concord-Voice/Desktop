@@ -19,7 +19,10 @@ import {
   type ConnectionRecord,
   type ServiceRecord,
 } from '../../../src/main/connectionRegistry';
-import type { ConnectionSender } from '../../../src/main/ipc/connectionSender';
+import {
+  requireConnectionSender,
+  type ConnectionSender,
+} from '../../../src/main/ipc/connectionSender';
 import {
   CAPTURE_LEASE_PUSH,
   CAPTURE_LEASE_REVOKED_PUSH,
@@ -34,6 +37,7 @@ import {
   _resetCaptureLeaseForTesting,
   acquire,
   captureLeaseCounts,
+  consumeIntentionalRendererCrash,
   crashAndReloadRenderer,
   holderRef,
   initCaptureLease,
@@ -91,7 +95,7 @@ function connect(origin: string): Conn {
 const ref = (c: Conn): ConnectionRef => refOf(c.record);
 
 /** What `registerIpc`'s connection-bound admission hands the handler, built now. */
-function senderOf(c: Conn, role: 'primary' | 'pip' = 'primary'): ConnectionSender {
+function senderOf(c: Conn, role: ConnectionSender['role'] = 'primary'): ConnectionSender {
   return Object.freeze({
     record: c.record,
     service: c.service,
@@ -100,6 +104,17 @@ function senderOf(c: Conn, role: 'primary' | 'pip' = 'primary'): ConnectionSende
     frame: { url: FRAME_URL } as never,
     role,
   });
+}
+
+/** A role the type does not allow, to reach the lease's own fail-closed role check. */
+const FORGED_ROLE = 'other' as never;
+
+/** A call pop-out: an unbound webContents showing the same frame URL as a primary. */
+function popoutEvent(): IpcMainInvokeEvent {
+  return {
+    sender: { id: 900, mainFrame: { frameTreeNodeId: 900 } },
+    senderFrame: { frameTreeNodeId: 900, url: FRAME_URL, parent: null },
+  } as unknown as IpcMainInvokeEvent;
 }
 
 function eventOf(c: Conn): IpcMainInvokeEvent {
@@ -310,10 +325,21 @@ describe('acquire: fast paths', () => {
     expect(isFree()).toBe(true);
   });
 
-  it("refuses a PiP sender with 'untrusted-sender'", async () => {
+  it('admits no sender for a call pop-out, while the bound primary is admitted and granted', async () => {
     const a = connect(ORIGIN_A);
     front(a);
-    await expect(acquire(senderOf(a, 'pip'), VOICE)).resolves.toEqual(rejected('untrusted-sender'));
+    expect(requireConnectionSender(popoutEvent())).toBeNull();
+    const admitted = requireConnectionSender(eventOf(a));
+    expect(admitted).not.toBeNull();
+    await expect(acquire(admitted as ConnectionSender, VOICE)).resolves.toEqual(GRANTED);
+  });
+
+  it("refuses a sender whose role is not primary with 'untrusted-sender'", async () => {
+    const a = connect(ORIGIN_A);
+    front(a);
+    await expect(acquire(senderOf(a, FORGED_ROLE), VOICE)).resolves.toEqual(
+      rejected('untrusted-sender')
+    );
     expect(isFree()).toBe(true);
   });
 
@@ -353,7 +379,7 @@ describe('acquire: fast paths', () => {
     expect(await Promise.race([acq(a), macrotask()])).toEqual(GRANTED);
     front(b);
     expect(await Promise.race([acq(b, TEST), macrotask()])).toEqual({ status: 'held' });
-    expect(await Promise.race([acquire(senderOf(b, 'pip'), VOICE), macrotask()])).toEqual(
+    expect(await Promise.race([acquire(senderOf(b, FORGED_ROLE), VOICE), macrotask()])).toEqual(
       rejected('untrusted-sender')
     );
     expect(await Promise.race([acq(connect(ORIGIN_C)), macrotask()])).toEqual(
@@ -390,7 +416,8 @@ describe('release', () => {
     expect(rel(a, undefined)).toBe(false);
     expect(rel(a, TEST)).toBe(false); // not claimed
     expect(release(senderOf(a), eventOf(b), VOICE)).toBe(false);
-    expect(release(senderOf(a, 'pip'), eventOf(a), VOICE)).toBe(false);
+    expect(release(senderOf(a), popoutEvent(), VOICE)).toBe(false);
+    expect(release(senderOf(a, FORGED_ROLE), eventOf(a), VOICE)).toBe(false);
     advanceGeneration(a.record.connectionId, 'credential-start');
     expect(release(staleSender, eventOf(a), VOICE)).toBe(false);
     expect(isHolder(ref(a))).toBe(true);
@@ -1281,5 +1308,24 @@ describe('counts and the default crash', () => {
     } as unknown as ConnectionRecord;
     expect(() => crashAndReloadRenderer(record)).not.toThrow();
     expect(crash).not.toHaveBeenCalled();
+    expect(consumeIntentionalRendererCrash(record.webContents)).toBe(false);
+  });
+
+  it('crashAndReloadRenderer marks contents so consumeIntentionalRendererCrash returns true once then false', () => {
+    const webContents = {
+      isDestroyed: () => false,
+      once: vi.fn(),
+      forcefullyCrashRenderer: vi.fn(),
+      reload: vi.fn(),
+    } as unknown as Electron.WebContents;
+    const unmarked = { isDestroyed: () => false } as unknown as Electron.WebContents;
+
+    expect(consumeIntentionalRendererCrash(unmarked)).toBe(false);
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(false);
+
+    crashAndReloadRenderer({ webContents } as unknown as ConnectionRecord);
+
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(true);
+    expect(consumeIntentionalRendererCrash(webContents)).toBe(false);
   });
 });

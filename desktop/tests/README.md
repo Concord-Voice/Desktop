@@ -13,7 +13,7 @@ Run `ls tests/unit/` for the current set.
 tests/
 ├── setup.ts                # Global test setup (jest-dom, crypto polyfill, window.electron mock)
 ├── test-utils.tsx          # Custom render() with BrowserRouter, re-exports Testing Library
-├── helpers/                # resetAllStores(), crypto stubs, WS/BroadcastChannel mocks, deferred
+├── helpers/                # resetAllStores(), crypto stubs, WS mocks, deferred
 ├── mocks/                  # MSW 3 handlers, setupServer(), typed fixtures
 ├── __mocks__/              # Vitest automock directory
 ├── fixtures/               # Static test data

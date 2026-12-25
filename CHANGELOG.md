@@ -29,9 +29,97 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens. The app also checks that someone who is waiting for an encryption key belongs to the server or DM before it shares one.
+
+### Added
+
+- **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
+- **Chat:** Copy a sent image: right-click it and choose Copy image, or use the copy button in the full-screen viewer. The copy has the picture only, without the file's metadata. A moving image copies as its first frame.
+- **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
+
+### Changed
+
+- **Phone verification:** The opt-in now asks for consent to each delivery method in its own words, and says what to do when a code cannot be sent, such as using another number or replying START after an opt-out.
+
+### Removed
+
+- **Updates:** Retired the legacy `Allow Pre-release Updates` toggle and migrated existing preferences to **Stable**.
+- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
+
 ### Fixed
 
 - **Media:** Server icons, user avatars, and group DM icons now cache in memory with stale-while-revalidate and initial-letter fallbacks so switching servers or navigating between servers and DMs no longer flashes broken images or refetches every icon.
+- **Chat:** Right-clicking an image now opens the image menu, so Save image can be reached. Before, the message menu opened on top of it, and also over the full-screen viewer.
+- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
+- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
+- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
+- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
+
+### Security
+
+- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
+- **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Up to 10,240 characters of code per message or file get syntax colors, and blocks past that are shown in full without them. The code highlighter is updated to highlight.js 11.13.0.
+
+## [0.6.1] - 2026-12-23
+
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
+
+### Added
+
+- **Updates:** Added private Pilot update channel transport with single-use `X-Pilot-Update-Ticket` minting, cross-origin redirect header stripping, two-hop Linux signature verification, and `pilot-release.yml` tag-build isolation.
+- **Self-hosted:** A notice, from the sign-in screen on, names the file size limit when a server's operator changed it from the default. Settings > Subscription keeps showing it after you dismiss the notice, and a refused file names the operator's limit instead of your plan.
+
+### Changed
+
+- **Recovery:** Setting up or changing a Recovery Circle is now paused, as Recovery Circle recovery already was. A saved one is kept and still shown in Settings.
+- **Attachments:** You can send and open files up to 4 GiB when a self-hosted server allows it. Plan limits have not changed. Sizes from 1 GiB up are now shown in GB.
+
+### Fixed
+
+- **Sign-in:** Security keys, Windows Hello and Touch ID now work for two-factor sign-in, setup and confirmations, on Concord Voice and on self-hosted servers that use https and are set up for security keys at the address you connect to. Before, the desktop app could refuse them with an error about HTTPS origins.
+- **Settings:** Reverting changes, or leaving Settings without applying them, no longer switches to the Custom color scheme when you have a saved custom palette. It also no longer undoes a theme, color scheme or font size that you changed on another device.
+- **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
+- **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.
+- **Screen share:** On the Free plan, Native frame rate can no longer be selected on a display that is faster than the plan allows. Settings and the share window now show the rate you get: 30 FPS at 1080p or 60 FPS at 720p.
+- **Screen share:** Your plan's limit now applies from the start of a call, before your plan details finish loading, and a damaged saved resolution or frame rate is treated as Native when you share.
+- **Settings:** If your settings can't sync because the server is unreachable, Concord now tries again for a few minutes, keeps your change when the connection returns, and first takes over what your other devices saved. A setting you change right after a password change is no longer undone.
+- **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now do the same as the buttons. Before, they changed what the app showed, but your microphone kept sending and incoming audio kept playing. They also no longer show you as unmuted or undeafened while a moderator has muted or deafened you, and holding the keys down toggles only once.
+- **Voice:** A mute you press while a call is still connecting or reconnecting now holds when your microphone starts. Before, the mute button ignored it.
+- **Voice:** Mute and deafen now stay on when you switch straight from one call to another, or when a moderator moves you to another channel. Before, you arrived with your microphone on.
+- **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now also work on the Direct Messages and Airspace pages.
+- **Voice:** Leaving while a call is still connecting, or while you switch calls, now cancels the join. Before, you could end up in the new call with your microphone on.
+- **GIFs:** A KLIPY GIF in the pinned messages panel now scales down to fit the panel, in servers and in DMs. It kept its full chat size and ran past the panel's edge ([#14](https://github.com/Concord-Voice/Desktop/issues/14)).
+- **GIFs:** The "paused" notice on a narrow GIF no longer prints its wrapped lines on top of each other, and a GIF too narrow for the notice shows only the pause icon.
+- **GIFs:** A GIF whose size data is not a usable number now shows at the placeholder size. Bad size data from the GIF service could make one GIF many screens tall.
+
+### Security
+
+- **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
+
+## [0.6.0] - 2026-12-22
+
+Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
+
+### Added
+
+- **Billing & Server Boost:** Added a clickable Server Boost Bar above the channel list, a Server Boost modal with opt-in booster attribution and inline Afterburner pool pledging, and redesigned Mach 1–3 tier cards in Server Settings.
+- **MFA:** After setting up an authenticator app or security key, you can manage email and phone verification separately in Security settings on supported servers. Hardened Mode pairs them into one email-first choice alongside your other sign-in methods. Sign-in remembers your last successful choice.
+- **Updater:** Staged rollout cohort gating, remote rollout-policy halt control, post-update 60-second startup stability guard, and local remote-SPA crash-loop fallback (#45).
+
+### Changed
+
+- **Channels:** Documented the Model A SPA channel deployment policy (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds target `https://spa.concordvoice.chat/index.html` with v2-only signed manifests (client-side channel selection remains held on Stable until #95).
+- **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
+- **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
+- **Dependencies:** Updated Electron to 45.7.0, mediasoup-client to 3.27.1, react-router to 8.5.4 and lucide-react to 1.92.0, and refreshed the other locked packages within their existing ranges.
+
+### Fixed
+
+- **Direct Messages:** On compatible servers, "Rotate Encryption Key" in a DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+- **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
+- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
+- **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+>>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 

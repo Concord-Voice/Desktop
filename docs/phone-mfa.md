@@ -7,8 +7,8 @@ Phone verification requires a compatible Desktop release and a server that has e
 ## Add or replace a phone
 
 1. Open **Settings → Security**. Set up a Standard or stronger method first if prompted.
-2. Open phone verification and enter a number with its country code. Choose **WhatsApp** or **Text message (RCS when available)** from the available options. You may receive an SMS on the first attempt, even if you choose WhatsApp. Message and data rates may apply.
-3. Read the server operator’s Terms and Privacy policy and check how long it keeps your consent record. Confirm consent for your chosen route. Selecting a route alone sends nothing.
+2. Open phone verification and enter a number with its country code. Choose **WhatsApp** or **Text message (RCS when available)** from the available options.
+3. Read the terms and Privacy Policy linked on the screen and check how long the server keeps your consent record. Then select the consent box for your chosen option. The box names who sends the codes: Concord Voice on the hosted service, or your server operator on a self-hosted server. If WhatsApp cannot deliver a code, it may arrive as a text message instead. Standard message and data rates may apply. Selecting a route alone sends nothing.
 4. Follow the prompts to confirm your identity and request a code. Check the masked destination. If the app also asks for an email code, use the code sent to your primary email address. Enter both codes in their labeled fields.
 5. Complete verification. When replacing a phone, your previous number remains active until the new one is verified.
 
@@ -23,7 +23,7 @@ If you already have phone verification enabled, the app can still show your mask
 ## Sign in or recover an account
 
 1. After entering your password or using single sign-on, choose phone verification if offered. When both email and phone are available, choose which to use. Your authenticator or security key may be the first option.
-2. Check the masked number. If you do not recognize it, use another method and contact your server operator. Only delivery options enabled for your account appear. An SMS can arrive on the first attempt, even when you select WhatsApp. Message and data rates may apply.
+2. Check the masked number. If you do not recognize it, use another method and contact your server operator. Only delivery options enabled for your account appear. If WhatsApp cannot deliver a code, you may get it by text message instead. Message and data rates may apply.
 3. Select a delivery option and choose **Send code**. Enter the six-digit code when it arrives. If your server accepts the request, delivery can still take time.
 
 For recovery, verify your email first. If the server requests more proof, complete each remaining check. A successful phone check alone may leave another step. If you cannot complete a required check, contact your server operator.
@@ -33,6 +33,10 @@ For recovery, verify your email first. If the server requests more proof, comple
 Wait for **Didn’t receive a code?** to appear. You can enter a code during the wait. The app never requests another code automatically. During setup, confirm consent again if you change delivery options. If you reach the send limit, you can still enter a valid code until the request expires. The server limits retries across routes.
 
 If the app says it could not confirm email delivery, stay in the same setup and retry there when permitted. Use the latest email code. If the request expires, start again.
+
+## Stop or restart text messages
+
+Reply **STOP** to a verification text to block further texts from that sender, and **HELP** for help. STOP does not remove your phone from your account. If you replied STOP and want codes again, reply **START** to the same sender, then request a new code.
 
 ## Withdraw consent
 

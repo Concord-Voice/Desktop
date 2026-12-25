@@ -18,6 +18,7 @@ import { net } from 'electron';
 import { collectAttestationSignals } from '@/main/attestationSignals';
 import {
   attest,
+  getAttestationSession,
   getAttestationToken,
   clearAttestationToken,
   AttestationError,
@@ -265,5 +266,16 @@ describe('attest — malformed expires_at (fail-closed)', () => {
     mockSuccessResponse('tok-x', 'not-a-date');
     await attest(OPTS).catch(() => {});
     expect(getAttestationToken()).toBeNull();
+    expect(getAttestationSession()).toBeNull();
+  });
+
+  it('returns both token and sessionId from getAttestationSession while valid', async () => {
+    const future = new Date(Date.now() + 60_000).toISOString();
+    mockSuccessResponse('tok-session', future);
+    await attest(OPTS);
+    expect(getAttestationSession()).toEqual({
+      token: 'tok-session',
+      sessionId: OPTS.sessionId,
+    });
   });
 });

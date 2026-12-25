@@ -1,6 +1,6 @@
 # Update Trust Model
 
-> **Status:** Living document. Last updated 2026-10-24 (#2455; Desktop extraction D1).
+> **Status:** Living document. Last updated 2026-12-24 (#45 staged rollouts & crash-loop protection; #94 Model A SPA channel policy; #17 Pilot channel transport; #95 update channel picker & Model A activation).
 > **Audience:** Concord Voice contributors, security reviewers, and users who want to understand what they trust when accepting an auto-update.
 
 ## Release authority during extraction
@@ -40,7 +40,7 @@ This document describes which of those properties each platform verifies, and ho
 **Shipped in #404; runtime hardening added in #644.**
 
 - **Build-time:** artifacts are signed by Microsoft Azure Trusted Signing using OIDC federation (no long-lived keys in CI). Leaf certs are 72-hour short-lived, auto-renewed daily. All signatures are RFC 3161 timestamped, so they remain valid past leaf expiry.
-- **Alpha release CI verification** (`build-desktop.yml` — "Verify Windows signature" step, which runs [`desktop/scripts/verify-windows-signature.ps1`](../../desktop/scripts/verify-windows-signature.ps1)): every build verifies Authenticode status, requires leaf CN `Concord Voice LLC`, requires RFC 3161 timestamp, and requires the issuer CN to match `^Microsoft ID Verified CS `. The checks live in a script file because the protected Semgrep scan cannot parse PowerShell inside a `run:` block ([`workflow-failure-patterns.md`](../reference/workflow-failure-patterns.md) P18).
+- **Alpha release CI verification** (`build-desktop.yml` — "Verify Windows signature" step, which runs [`desktop/scripts/verify-windows-signature.ps1`](../../desktop/scripts/verify-windows-signature.ps1)): every build verifies Authenticode status, requires leaf CN `Concord Voice LLC`, requires RFC 3161 timestamp, and requires the issuer CN to match `^Microsoft ID Verified CS `. The checks live in a script file because the protected Semgrep scan cannot parse PowerShell inside a `run:` block.
 - **Download-time:** `electron-updater` invokes Concord's `verifyUpdateCodeSignature` hook for fresh NSIS downloads. The hook requires valid Windows Authenticode status, a leaf publisher in the packaged `app-update.yml` publisher list supplied by upstream, and an issuing intermediate matching `^Microsoft ID Verified CS `. That packaged list is generated from the shared `ALLOWED_WINDOWS_PUBLISHERS` constant (currently `Concord Voice LLC`) and arms upstream verification. See [`verifyWindowsSignature.ts`](../../desktop/src/main/verifyWindowsSignature.ts).
 - **Install-time (#2455):** every Windows `safeQuitAndInstall()` attempt independently verifies Authenticode, the compiled `ALLOWED_WINDOWS_PUBLISHERS` allowlist, and the Trusted Signing intermediate pin in the installing session, including installers reused from a previous session's cache. The packaged publisher list cannot broaden installation trust. `electron-updater` 6.8.9 can return a cache hit before invoking its download hook, so the hook alone is insufficient. Concord captures the pending artifact, blocks overlapping downloads and installs, and rejects an attempt if its pending generation changes while verification is running. A missing or rejected artifact never reaches `quitAndInstall()` or releases the quit veto.
 - **Rejection cleanup:** clears pending install metadata and the prepared-install sentinel, then attempts to purge only the canonical pending directory. Cleanup failure does not permit installation. Logs and differential-update metadata remain available.
@@ -69,7 +69,7 @@ This document describes which of those properties each platform verifies, and ho
 
 **What this does NOT defend (by design):**
 
-- **Update freeze** — a feed-controlling attacker answering "you're up to date" (`update-not-available`) can pin a victim indefinitely to a specific signed-but-known-vulnerable build. This product rides the prerelease channel fleet-wide (`allowPrerelease` default true), so the consequence is concrete: indefinite pinning to a known-CVE *signed* build. Artifact signing provides zero mitigation. #654 adds public distribution provenance and Alpha/public byte binding, but freeze defense still needs a separate manifest-freshness control.
+- **Update freeze** — a feed-controlling attacker answering "you're up to date" (`update-not-available`) can pin a victim indefinitely to a specific signed-but-known-vulnerable build. Under **Model A** (#94, #95, where Stable is default and Pre-Release is opt-in), an attacker controlling the feed can still freeze an already-enrolled client at an older signed release. Artifact signing provides zero mitigation. #654 adds public distribution provenance and Alpha/public byte binding, but freeze defense still needs a separate manifest-freshness control.
 - **The verify→install TOCTOU residual (accepted).** Linux verifies the captured artifact before handing off to `quitAndInstall()`, which independently reads the cached path. A local writer to the platform updater cache can replace the file between verification and execution. Windows has the same class of residual despite its install-time verification; neither path makes verification and OS execution atomic.
 
 **Key rotation** requires shipping a new client build because the trust anchor is bundled, not fetched.
@@ -91,13 +91,24 @@ The packaged binary update feed is `https://github.com/Concord-Voice/Desktop/rel
 - **HTTPS only:** transport encryption + standard Web PKI cert validation on the server host.
 - **No API certificate pinning:** API-host and self-hosted connections use standard CA trust; the removed #658 control is described above.
 
+### Staged-rollout control & local crash-loop protection (#45)
+
+High-risk releases use a two-layer staged-rollout control:
+
+1. **Immutable manifest baseline (`latest*.yml`):** Optional integer `stagingPercentage` (`0..100`) emitted by Release-Ops at publish time. Legacy clients and offline-policy fallbacks honor this baseline percentage (while `rollout-policy.json` can raise it or lower it to `0%` on halt).
+2. **Mutable rollout policy (`ROLLOUT_POLICY_URL`):** `https://raw.githubusercontent.com/Concord-Voice/Desktop/rollout-policy/rollout-policy.json`, updated exclusively by `Release-Ops`'s operator-only `desktop-rollout.yml` workflow using the Publisher App token on the protected `rollout-policy` branch. It carries only `{ schemaVersion, version, stagingPercentage, halted, updatedAt }` — zero URLs, hashes, or downgrade flags.
+   - **Cohort isolation:** Cohort bucketing hashes a local 32-byte random salt (`userData/rollout-cohort.json`, mode `0600`) with the candidate version (`SHA-256(salt + ":" + version)`). This salt is strictly separate from `machineId.ts` (`X-Machine-Id`), never transmitted, and never logged.
+   - **No-downgrade & halt semantics:** `autoUpdater.allowDowngrade` is pinned `false`. A `halted: true` or `stagingPercentage: 0` verdict blocks admission for all check reasons (including `attestation_required` retries) and discards any matching downloaded-but-uninstalled pending update.
+   - **Fail-closed on malformed 200:** A `404` or transient network failure falls back to the immutable manifest's `stagingPercentage`; an HTTP `200` with oversized (>4 KiB) or schema-invalid JSON fails closed (`admit: false`).
+   - **Post-update 60s stability window & SPA crash-loop guard:** `updateSafety.ts` defers `finalizeUpdate()` (and Linux `.backup` deletion) for 60 seconds after launch. Two early crashes (`uncaughtException`, non-clean `render-process-gone`, or unclean native exit) trip the local blocklist (`userData/update-stability.json`, capped at 10 versions), preserve the backup and logs, and surface `update:rollback`. Separately, two non-clean `render-process-gone` crashes on the live hosted remote SPA within 60 seconds latch a 30-minute bundled-renderer fallback (`userData/spa-crash-guard.json`) bypassing `spa-cache://`. Neither guard collects or transmits automatic telemetry.
+
 HTTPS protects transport under Web PKI trust. It does not prevent an attacker with a trusted rogue certificate from intercepting traffic, or prevent a compromised origin from serving hostile responses or altered artifacts. Artifact signing supplies the independent update-authenticity check.
 
 Those gaps are why the per-platform artifact trust anchors above are load-bearing. The public recovery feed is transport-diverse from the API host, but artifact signing remains the update-authenticity boundary.
 
 ## SPA UI Update Trust Boundary
 
-The SPA update axis is separate from binary auto-update. A SPA soft reload is a top-frame navigation selected by the Electron main process after `resolveSpaSource()` validates the server-advertised HTTPS URL and IPC contract. Only the hosted service may advertise one: when the persisted API base is not exactly the origin of `PRODUCTION_API_BASE`, every other server, self-hosted included, gets the bundled renderer and is never asked for client config. The config itself is fetched from `PRODUCTION_API_BASE`, and the advertised URL must be on `https://spa.concordvoice.chat`. The renderer can request a check or reload, but it never supplies the target URL.
+The SPA update axis is separate from binary auto-update. Under the **Model A** hosted deployment policy (#94, #95), the **Stable** channel uses the baked-in signed `app://concord` renderer with `SPA_URL=` empty (`SPA_IPC_CONTRACT=0`, `SPA_VERSION=`), while the **Pre-Release** channel serves a nightly remote SPA built from `Concord-Voice/Desktop` `main` HEAD on `https://spa.concordvoice.chat/index.html` (`SPA_PRERELEASE_URL`, `SPA_PRERELEASE_IPC_CONTRACT`, `SPA_PRERELEASE_VERSION`) with v2-only signed manifests (`sign-spa-manifest.mjs --channel prerelease`); `app.concordvoice.chat` is reserved for a future cross-browser web client. Client-side channel selection is controlled via Settings → About & Updates (`update:getChannel` / `update:setChannel`) and latched once at startup (`launchChannel`) for SPA discovery and cache registration. A SPA soft reload is a top-frame navigation selected by the Electron main process after `resolveSpaSource()` validates the server-advertised HTTPS URL and IPC contract. Only the hosted service may advertise one: when the persisted API base is not exactly the origin of `PRODUCTION_API_BASE`, every other server, self-hosted included, gets the bundled renderer and is never asked for client config. The config itself is fetched from `PRODUCTION_API_BASE`, and the advertised URL must be on `https://spa.concordvoice.chat`. The renderer can request a check or reload, but it never supplies the target URL.
 
 Current Phase 1 behavior:
 
@@ -109,8 +120,8 @@ Current Phase 1 behavior:
 
 Main can serve the signed last-known-good SPA cache at `spa-cache://concord`
 when a remote navigation fails or discovery reports a transient fetch failure.
-Before returning a cache URL, `resolveCachedSpa()` re-verifies the manifest
-signature against public keys shipped in the binary, its schema, freshness and
+Before returning a cache URL, `resolveChannelCachedSpa('prerelease')` re-verifies the v2 manifest
+signature against public keys shipped in the binary, its `channel: "prerelease"` binding, schema, freshness, and
 IPC compatibility, and every listed file's size and hash. An absent or invalid
 cache, or a failed cache navigation, falls back to the bundled `app://concord`
 renderer. Expected bundled decisions and IPC mismatches do not consult the cache.
@@ -125,81 +136,19 @@ previous tree before its rollback check. Freshness checks trust the local wall
 clock; a user who turns the clock back can keep an expired cache servable, which
 is outside this threat model.
 
-The legacy cache selection does not bind a cached manifest to an expected
-update channel. The dormant channel cache foundation below adds that binding
-but is not yet wired into production; the channel discovery plumbing below does not change
-cache eligibility or verification.
+### Channel discovery and activation (#95)
 
-### Channel discovery and activation hold
+At startup, `initLaunchUpdateChannel()` reads `<userData>/update-prefs.json` once (migrating missing, corrupt, or legacy `{ allowPrerelease }` files to `stable`) and latches `launchChannel` for the lifetime of the process. The main resolver (`resolveSpaSource`), protocol registration (`serveSpaCache`), and renderer `ClientConfigService` all read that immutable `launchChannel` rather than mutable preferences, so startup, retry, update-check, soft-reload, and self-heal resolution use the same channel throughout a launch.
 
-SPA discovery uses one immutable policy value held on `stable`. The main resolver
-and renderer configuration-service instance capture that value once; they do not
-read the binary updater's `allowPrerelease` preference or accept a renderer-supplied
-channel. Startup, retry, update-check, soft-reload and self-heal resolution therefore
-use the same held policy throughout a launch.
+Under Model A, `stable` and `pilot` short-circuit to the bundled `app://concord` renderer without fetching remote SPA config or consulting `spa-cache://`. Only `prerelease` queries `/api/v1/client/config?channel=prerelease&ipc=<contract>`. Missing SPA fields mean bundled rendering, and an unavailable Pre-Release stream does not trigger a Stable discovery retry. Switching between `prerelease` and `stable`/`pilot` in Settings persists the new preference immediately and prompts for a relaunch so the renderer origin and cache binding switch cleanly on the next launch.
 
-The shared query builder selects `/api/v1/client/config?channel=stable` or
-`?channel=prerelease`; main retains its `ipc` query parameter. Missing SPA fields
-mean bundled rendering. An unavailable Pre-Release stream does not trigger a
-Stable discovery retry. Channel selection is metadata routing, not publisher
-verification or permission to execute remote code.
+The Pilot policy path returns bundled in main before reading the persisted API base or fetching discovery configuration, and `POST /api/v1/updates/pilot/ticket` enforces SaaS Premium eligibility server-side. If a Pilot user loses eligibility (`HTTP 403 PILOT_ACCESS_DENIED`), main reverts the persisted channel to `stable` and resumes `latest` checks with `allowDowngrade = false` (no downgrade).
 
-The Pilot policy path returns bundled in main before reading the persisted API
-base or fetching discovery configuration. That is an expected, non-transient
-result. Renderer polling can still obtain generic configuration such as feature
-flags and minimum version, but ignores returned SPA fields and skips SPA
-update-check and reload IPC for Pilot.
+### Signed channel cache (Model A activation)
 
-This plumbing does not expose a channel picker, migrate saved update preferences,
-or change binary auto-update behavior. Non-Stable activation remains held until
-signed channel metadata and channel-aware cache selection are integrated with
-publication evidence. Changing the discovery query alone is insufficient to
-activate another renderer channel.
+Because Model A serves remote SPAs exclusively on `prerelease`, `spa-cache://concord` is single-channel (`prerelease`-only). `connectionSession.ts` binds the `spa-cache://concord` handler to `launchChannel` at session configuration time: when `launchChannel === 'prerelease'`, requests dispatch to `handleChannelCacheProtocolRequest(request, 'prerelease')` (serving only a v2 manifest whose signed `channel` is `'prerelease'`); when `launchChannel !== 'prerelease'`, `spa-cache://concord` returns `404` unconditionally.
 
-### Signed channel cache foundation (not activated)
-
-The channel cache APIs require the caller to select `stable` or `prerelease`.
-They accept only a schema-v2 manifest whose signed `channel` matches that
-selection. Pilot has no remote cache namespace. The legacy schema-v1 manifest
-has no channel identity and cannot satisfy the v2 verifier.
-
-Publication uses separate `spa-manifest.v2.json` and
-`spa-manifest.v2.json.sig` files. The signer accepts an explicit
-`--channel stable|prerelease`. Stable signs both v1 and v2 envelopes over the
-same asset set, preserving the legacy filenames for existing clients.
-Pre-Release signs the v2 envelope only: v1 has no channel identity, so a v1
-client must never be able to cache Pre-Release bytes. Each mode deletes the
-metadata files it does not write, so re-signing a dist in another mode never
-publishes a stale manifest. Explicit channel signing fails without a signing
-key; legacy CLI signing retains its no-key skip behavior. Generated manifest and
-signature files are excluded from the asset set when signing a dist again. The
-`--dist` root may itself be a symlink; any symlink inside it is rejected.
-
-Each channel has its own `spa-cache/v2/<channel>/staging` and `live` directories
-under the application's userData directory. Population captures that namespace,
-verifies the signed channel before downloading assets, checks every file, and
-re-verifies the manifest before promotion. Resolution verifies the complete
-cache again. The channel protocol handler binds its verification memo to the
-cache root, channel, manifest bytes and signature, checks freshness and IPC
-compatibility on every request, and verifies each file's bytes before serving.
-A missing or rejected channel cache returns no cache decision; it does not
-consult another channel or the legacy cache.
-
-These APIs are dormant. Production startup, fallback, population and protocol
-registration still use the legacy v1 cache. This foundation adds no channel
-picker, preference migration or publication workflow. Activating channel-aware
-execution requires separate integration and publication evidence; adding signed
-metadata alone does not change the renderer users load.
-
-Activation must also bind the served origin to the channel. Today both channels
-and the legacy cache resolve to the same `spa-cache://concord` URL, and the
-channel handler takes its channel from the caller on every request. Before
-activation, the channel must appear in the URL (for example a per-channel host),
-the handler must reject a request whose URL channel differs from the launch
-channel captured at registration, and it must never read the channel from
-mutable settings per request. Otherwise a mid-session channel change could
-assemble one page from two channels, and Stable and Pre-Release renderers would
-share one origin's storage.
+Per-channel hosts (for example `spa-cache://concord-<channel>`) and matching backend `ALLOWED_ORIGINS` / `WEBAUTHN_RP_ORIGINS` updates are required only if a second remote-SPA channel is ever re-enabled.
 
 ## CI integrity gates
 
@@ -231,6 +180,9 @@ Step 4 catches the concrete threat of a tampered manifest between sign and publi
 - **No certificate transparency monitoring.** We do not monitor public CT logs for the issuance of certs matching our leaf CN from CAs outside the pinned Microsoft chain. Future work.
 - **No binary transparency / Rekor publication.** Our release hashes are not published to a public transparency log. Future work.
 - **Linux update freeze + verify→install TOCTOU.** Linux update *artifact* signing shipped in #653 (see the Linux section above) — but a feed-controlling attacker can still pin a victim to a known-vulnerable *signed* build via update-freeze, and a local updater-cache writer can replace an artifact between verification and execution on Linux or Windows. Both are accepted residuals; freeze defense still needs a separate manifest-freshness/attestation control.
+- **Unsigned `rollout-policy.json` & CDN propagation lag (#45).** `rollout-policy.json` relies on HTTPS Web PKI, a GitHub branch ruleset restricting writes to the Publisher App, operator-only `Release-Ops` dispatch, and Infisical `workflow_ref` pinning rather than an embedded signature. Compromising `rollout-policy` can freeze updates (same class as feed-controlled update freeze) or accelerate a signed canary to 100%, but cannot execute untrusted code, redirect feeds, or downgrade binaries. Fastly CDN (`raw.githubusercontent.com`) caches for up to ~5 minutes (`max-age=300`), so emergency halts propagate within ~5 minutes.
+- **Pre-feature stragglers & no unattended binary auto-downgrade (#45).** Clients older than the `rollout-policy.json` support release honor only immutable `latest*.yml`. Already-updated clients never auto-downgrade on crash-loop (`allowDowngrade = false`); they block the bad version locally, preserve Linux `.backup` + logs, and wait for a higher semver roll-forward.
+- **Private Pilot channel (`pilot-release.yml`, `pilotUpdateTicket.ts`).** Pilot builds (`vX.Y.0-pilot.N`) are built from allowlisted `pilot/*` or `release/*` branches without creating public GitHub Releases, signed with the same platform trust anchors (Apple Developer ID, Microsoft Trusted Signing, detached Ed25519 for Linux), and served exclusively from a private object store behind `https://api.concordvoice.chat/api/v1/updates/pilot/*`. The desktop client mints single-use 60s `X-Pilot-Update-Ticket` headers via `POST /api/v1/updates/pilot/ticket`, strips the ticket header on cross-origin `302` redirects to presigned `https://*.r2.cloudflarestorage.com` URLs, disables differential blockmap downloads (`disableDifferentialDownload = true`), re-asserts `allowDowngrade = false` after setting `channel = 'pilot'`, and verifies Linux `.sig` files via an explicit two-hop `redirect: 'manual'` → `redirect: 'error'` fetch with zero auth/ticket headers on the second hop.
 - **Chain validity is asserted at the leaf, not walked end-to-end by our hook.** `verifyWindowsSignature.ts` requires `Get-AuthenticodeSignature` to return `Status = Valid` on the downloaded installer — that status already covers signature integrity, root-of-trust chaining, expiry (including timestamp validity), and revocation via the Windows certificate store. On top of that, our hook inspects chain _structure_ to enforce the leaf CN allow-list and issuer-prefix pin. We do not separately walk or re-validate each intermediate; we trust the OS-level chain build that produced the `Valid` status. If that upstream check is ever bypassed, our structural checks alone would not detect a revoked or untrusted intermediate.
 
 ## Related documents

@@ -237,8 +237,13 @@ vi.mock('../../../src/main/updater', () => ({
   checkForUpdates: vi.fn(() => Promise.resolve({ updateAvailable: false })),
   downloadUpdate: vi.fn(() => Promise.resolve()),
   safeQuitAndInstall: vi.fn(() => Promise.resolve()),
-  getAllowPrerelease: vi.fn(() => false),
-  setAllowPrerelease: vi.fn(),
+  getUpdateChannelState: vi.fn(() => ({ channel: 'stable', launchChannel: 'stable' })),
+  setUpdateChannel: vi.fn(() => ({
+    ok: true,
+    channel: 'stable',
+    launchChannel: 'stable',
+    restartRequired: false,
+  })),
   getUpdateLogger: vi.fn(() => null),
   getUpdateLogPath: vi.fn(() => '/tmp/test-logs/update.log'),
 }));
@@ -247,6 +252,11 @@ vi.mock('../../../src/main/updateSafety', () => ({
   finalizeUpdate: vi.fn(() => Promise.resolve()),
   finalizeRollback: vi.fn(() => Promise.resolve()),
   runDeferredCleanup: vi.fn(() => Promise.resolve()),
+  beginUpdateStabilityWindow: vi.fn(() => ({ status: 'idle' })),
+  scheduleUpdateStabilityConfirmation: vi.fn(),
+  recordEarlyCrash: vi.fn(),
+  markStabilityGracefulQuit: vi.fn(),
+  isVersionLocallyBlocked: vi.fn(() => false),
 }));
 vi.mock('../../../src/main/userDataMigration', () => ({ migrateUserData: vi.fn() }));
 vi.mock('../../../src/main/splashWindow', () => ({

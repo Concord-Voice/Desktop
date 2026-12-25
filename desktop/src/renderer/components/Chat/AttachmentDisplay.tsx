@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
+  Copy,
   Download,
   FileText,
   Film,
@@ -37,6 +38,7 @@ import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useWindowFocus } from '../../hooks/ui/useWindowFocus';
 import { resolveGifPlayback } from '../../utils/ui/gifPlayback';
+import { copyImage, type ClipboardResult } from '../../utils/ui/clipboard';
 import { detectAnimatedImage, ANIMATION_SNIFF_BYTES } from '../../utils/ui/animatedImage';
 import OverflowMarkdownAttachment from './OverflowMarkdownAttachment';
 import ThemedMediaPlayer from './ThemedMediaPlayer';
@@ -79,7 +81,8 @@ const BLOB_CACHE_MAX_BYTES = 268_435_456;
  *  everything else exactly once.
  *
  *  Chunked uploads make this reachable: before them the upload ceiling held
- *  attachments to 128 MiB, and files up to 1 GiB are now normal uploads.
+ *  attachments to 128 MiB, and files up to 1 GiB (4 GiB on some self-hosted servers) are
+ *  now normal uploads.
  *
  *  A QUARTER was tried first and rejected on evidence. At 64 MiB the existing
  *  100 MiB eviction fixtures stopped being cached at all, which broke one test
@@ -642,6 +645,37 @@ function availableSaveAction(canSaveImage: boolean, save: () => void): (() => vo
   return canSaveImage ? save : undefined;
 }
 
+const COPY_NOTE_MS = 2500;
+
+/** Copies an image and reports the result as a note that clears itself. */
+function useCopyImage(
+  url: string | null,
+  mimeType: string
+): {
+  copy: () => void;
+  copying: boolean;
+  note: string | null;
+} {
+  const [copying, setCopying] = useState(false);
+  const [result, setResult] = useState<ClipboardResult | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), COPY_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = useCallback(() => {
+    if (!url || copying) return;
+    setCopying(true);
+    setResult(null);
+    copyImage(url, mimeType)
+      .then(setResult)
+      .catch(() => undefined) // Unreachable: copyImage reports failure as a result.
+      .finally(() => setCopying(false));
+  }, [url, mimeType, copying]);
+  const note = result && (result.success ? 'Image copied' : (result.error ?? null));
+  return { copy, copying, note };
+}
+
 function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
   // Declared above the focus hook, which now takes it as its `enabled` gate.
   // `file_type` is MIME-derived and PERSISTED at upload, so it is wrong for two
@@ -722,7 +756,13 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     };
   }, []);
   urlRef.current = url;
-  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null;
+  const {
+    copy: handleCopyImage,
+    copying,
+    note: copyNote,
+  } = useCopyImage(url, attachment.mime_type);
+  // A copy still reads the url after its menu closes, so it holds the bytes too.
+  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null || copying;
 
   // Save the decrypted image to disk via the native Save-As dialog (#1729).
   // The blob is already decrypted in-renderer; read its bytes and hand them to
@@ -736,6 +776,13 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     () => saveImageAs(attachment.id, attachment.mime_type, url),
     [url, attachment.id, attachment.mime_type]
   );
+
+  // Stops here so the message's own menu does not open on top of this one.
+  const openImageMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenuPos({ x: e.clientX, y: e.clientY });
+  }, []);
 
   const load = useCallback(async () => {
     if (loadingRef.current || urlRef.current || awaitingClickRef.current) return;
@@ -838,7 +885,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
       urlRef.current = null;
       setUrl(null);
     }
-  }, [inView, focusWithin, lightboxOpen, menuPos, url]);
+  }, [inView, focusWithin, lightboxOpen, menuPos, copying, url]);
 
   // Compute the reserved box from pre-known summary dims when available, so
   // the optimistic message paints at the final size with no layout shift.
@@ -890,7 +937,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     onBlur: () => setFocusWithin(false),
   };
 
-  return (
+  const inline = (
     <div
       ref={containerRef}
       className={
@@ -954,10 +1001,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           className="attachment-image-btn"
           aria-label="Open image in viewer"
           onClick={() => setLightboxOpen(true)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuPos({ x: e.clientX, y: e.clientY });
-          }}
+          onContextMenu={openImageMenu}
         >
           {!showLiveImage && stillUrl !== null && (
             <img
@@ -993,6 +1037,18 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           {pausedReason === 'hover' ? 'Hover to play' : 'Paused — Concord is in the background'}
         </div>
       )}
+      {/* Mounted before it has text: a live region that appears with its text is not spoken. */}
+      {url !== null && !lightboxOpen && (
+        <output className="attachment-copy-note">{copyNote}</output>
+      )}
+    </div>
+  );
+
+  // The viewer and menu sit outside the container: focus and hover bubble through a portal, and
+  // a menu item that unmounts while focused never blurs, which would leave the image pinned.
+  return (
+    <>
+      {inline}
       {lightboxOpen && url && (
         <ImageLightbox
           src={url}
@@ -1001,18 +1057,32 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           // hover gate, which deliberately does not reach a viewer the user
           // opened on purpose. Static photos are never paused.
           paused={isAnimated && !windowFocused}
-          onClose={() => setLightboxOpen(false)}
+          // With the menu open, Escape or a click outside closes only the menu.
+          onClose={() => (menuPos ? setMenuPos(null) : setLightboxOpen(false))}
+          onCopy={handleCopyImage}
+          copyNote={copyNote}
+          onImageContextMenu={openImageMenu}
           onSave={availableSaveAction(canSaveImage, handleSaveImage)}
         />
       )}
       {menuPos && (
         <ContextMenu position={menuPos} onClose={() => setMenuPos(null)}>
+          {!lightboxOpen && (
+            <ContextMenu.Item
+              icon={<Maximize2 size={16} />}
+              label="Open"
+              onClick={() => {
+                setMenuPos(null);
+                setLightboxOpen(true);
+              }}
+            />
+          )}
           <ContextMenu.Item
-            icon={<Maximize2 size={16} />}
-            label="Open"
+            icon={<Copy size={16} />}
+            label="Copy image"
             onClick={() => {
               setMenuPos(null);
-              setLightboxOpen(true);
+              handleCopyImage();
             }}
           />
           <ContextMenu.Item
@@ -1026,7 +1096,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           />
         </ContextMenu>
       )}
-    </div>
+    </>
   );
 }
 
@@ -1284,7 +1354,7 @@ function FileAttachment({ attachment, channelId }: AttachmentItemProps) {
   // eviction can interleave because there is no `await` between the load
   // resolving and `a.click()`. That covers the interval BEFORE the click and
   // not the one after it: `a.click()` starts an asynchronous browser download
-  // that reads the blob over time, and for an attachment near the 1 GiB guard
+  // that reads the blob over time, and for an attachment near the 4 GiB guard
   // that read is long-lived. Another attachment loading during it would evict
   // and revoke the url mid-read (#2837 review, row 1).
   const [downloadedUrl, setDownloadedUrl] = useState<string | null>(null);

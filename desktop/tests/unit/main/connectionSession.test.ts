@@ -24,6 +24,7 @@ const h = vi.hoisted(() => {
     netFetch: vi.fn(),
     openExternal: vi.fn(() => Promise.resolve()),
     billing: new Set<unknown>(),
+    handleChannelCacheProtocolRequest: vi.fn(),
   };
 });
 h.fromPath.mockImplementation((p: string) => ({ ...h.mk(`fromPath:${p}`) }));
@@ -42,6 +43,9 @@ vi.mock('../../../src/main/selfHostedConnectBroker', () => ({
 }));
 vi.mock('../../../src/main/billing/billingWindow', () => ({
   isBillingWebContents: (wc: unknown) => h.billing.has(wc),
+}));
+vi.mock('../../../src/main/spaCache/cacheProtocol', () => ({
+  handleChannelCacheProtocolRequest: h.handleChannelCacheProtocolRequest,
 }));
 
 import {
@@ -92,6 +96,7 @@ function makeDeps(over: Partial<ConnectionSessionDeps> = {}): ConnectionSessionD
     recordFor: (id) => ({ connectionId: id, serviceId: 'saas', generation: 1 }) as never,
     getService: () => undefined,
     foreground: () => null,
+    admitCallPopout: () => null,
     ...over,
   };
 }
@@ -139,6 +144,47 @@ describe('configureConnectionSession', () => {
     expect(schemes(self)).toEqual(['app']);
     expect(saas.webRequest.onBeforeRequest).not.toHaveBeenCalled();
   });
+
+  it('serveSpaCache dispatches to handleChannelCacheProtocolRequest(request, "prerelease") only when launchChannel === "prerelease"', async () => {
+    const prereleaseSession = h.mk('saas-prerelease');
+    const cachedResponse = new Response('<html>cached</html>', { status: 200 });
+    h.handleChannelCacheProtocolRequest.mockResolvedValueOnce(cachedResponse);
+
+    configureConnectionSession(
+      asSession(prereleaseSession),
+      service('saas', prereleaseSession),
+      makeDeps({ launchChannel: 'prerelease' })
+    );
+    const prereleaseHandler = prereleaseSession.protocol.handle.mock.calls.find(
+      (c: unknown[]) => c[0] === 'spa-cache'
+    )?.[1] as ((req: Request) => Promise<Response>) | undefined;
+    expect(prereleaseHandler).toBeDefined();
+
+    const req = new Request('spa-cache://concord/index.html');
+    const res = await prereleaseHandler!(req);
+    expect(res).toBe(cachedResponse);
+    expect(h.handleChannelCacheProtocolRequest).toHaveBeenCalledExactlyOnceWith(req, 'prerelease');
+  });
+
+  it.each(['stable', 'pilot', undefined] as const)(
+    'serveSpaCache returns 404 without calling handleChannelCacheProtocolRequest when launchChannel is %s',
+    async (launchChannel) => {
+      const saas = h.mk(`saas-${String(launchChannel)}`);
+      configureConnectionSession(
+        asSession(saas),
+        service('saas', saas),
+        makeDeps({ launchChannel })
+      );
+      const handler = saas.protocol.handle.mock.calls.find(
+        (c: unknown[]) => c[0] === 'spa-cache'
+      )?.[1] as ((req: Request) => Promise<Response>) | undefined;
+      expect(handler).toBeDefined();
+
+      const res = await handler!(new Request('spa-cache://concord/index.html'));
+      expect(res.status).toBe(404);
+      expect(h.handleChannelCacheProtocolRequest).not.toHaveBeenCalled();
+    }
+  );
 
   it('gives each packaged self-hosted index only its installed API and approved media origins', async () => {
     const index = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
@@ -298,6 +344,32 @@ describe('configureConnectionSession', () => {
     expect(event.preventDefault).toHaveBeenCalled();
     expect(cb).toHaveBeenCalledWith('d1');
   });
+
+  it('attaches will-download once per session', () => {
+    const ses = h.mk('download-once');
+    const svc = service('selfhost', ses);
+    configureConnectionSession(asSession(ses), svc, makeDeps());
+    configureConnectionSession(asSession(ses), svc, makeDeps());
+    expect(ses.on.mock.calls.filter((c: unknown[]) => c[0] === 'will-download')).toHaveLength(1);
+  });
+
+  it.each([
+    ['allows a download from a bound view', 'bound', 0],
+    ['prevents a download from an unbound view', 'unbound', 1],
+    ['allows a download with no webContents', 'none', 0],
+  ] as const)('%s', (_case, source, prevented) => {
+    const ses = h.mk('download');
+    configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
+    const [, listener] = ses.on.mock.calls.find((c: unknown[]) => c[0] === 'will-download')!;
+    const contents = source === 'none' ? undefined : wc();
+    // Bound after the handler is installed: the binding is read at the event.
+    if (source === 'bound') bindings.set(contents, { connectionId: 'c1', role: 'primary' });
+    const event = { preventDefault: vi.fn() };
+
+    listener(event, {}, contents);
+
+    expect(event.preventDefault).toHaveBeenCalledTimes(prevented);
+  });
 });
 
 describe('permission request handler', () => {
@@ -375,14 +447,14 @@ describe('permission request handler', () => {
       checkDetails,
       { phase: 'check', role: 'primary', isMainFrame: true }
     );
-    const pip = wc({ id: 2 });
-    bindings.set(pip, { connectionId: 'c1', role: 'pip' });
-    request(pip, 'display-capture', vi.fn(), { isMainFrame: 'yes' });
+    const second = wc({ id: 2 });
+    bindings.set(second, { connectionId: 'c1', role: 'primary' });
+    request(second, 'display-capture', vi.fn(), { isMainFrame: 'yes' });
     expect(decide).toHaveBeenLastCalledWith(
       expect.objectContaining({ connectionId: 'c1' }),
       'display-capture',
       { isMainFrame: 'yes' },
-      { phase: 'request', role: 'pip', isMainFrame: false }
+      { phase: 'request', role: 'primary', isMainFrame: false }
     );
     const unbound = wc({ id: 3 });
     request(unbound, 'media', vi.fn(), undefined);
@@ -468,11 +540,12 @@ describe('sessionFetchFor', () => {
 
 describe('installNavigationGate', () => {
   // `place` is where the bound document sits (#86 C6b): the foreground connection's
-  // primary (the default), a background connection's primary, or a PiP.
+  // primary (the default), a background connection's primary, or an unbound child of the
+  // foreground connection (the call pop-out).
   function gate(
     serviceId: string | null,
     opts: Partial<ConnectionSessionDeps> = {},
-    place: 'foreground' | 'background' | 'pip' = 'foreground'
+    place: 'foreground' | 'background' | 'popout' = 'foreground'
   ) {
     const handlers: Record<string, (...a: never[]) => unknown> = {};
     let openHandler: ((d: { url: string }) => { action: string }) | null = null;
@@ -484,14 +557,15 @@ describe('installNavigationGate', () => {
         openHandler = fn;
       }),
     };
-    const role = place === 'pip' ? 'pip' : 'primary';
-    if (serviceId) bindings.set(contents, { connectionId: 'c1', role, serviceId });
-    // A PiP is bound to its opener's connection; the record's webContents is the primary.
+    if (serviceId && place !== 'popout') {
+      bindings.set(contents, { connectionId: 'c1', role: 'primary', serviceId });
+    }
+    // A pop-out is not bound; the record's webContents is the primary that opened it.
     const record = {
       connectionId: 'c1',
       serviceId,
       state: 'live',
-      webContents: place === 'pip' ? {} : contents,
+      webContents: place === 'popout' ? {} : contents,
     };
     const other = { connectionId: 'c2', serviceId: 'svc-b', state: 'live', webContents: {} };
     const deps = makeDeps({
@@ -523,12 +597,24 @@ describe('installNavigationGate', () => {
     expect(h.openExternal).not.toHaveBeenCalled();
   });
 
-  it('saas-bound: permits app://concord, spa-cache and the remote SPA origin', () => {
-    const g = gate('saas');
+  it('saas-bound: permits app://concord, spa-cache and the remote SPA origin when launchChannel === "prerelease"', () => {
+    const g = gate('saas', { launchChannel: 'prerelease' });
     expect(g.nav('app://concord/index.html')).toBe(false);
     expect(g.nav('spa-cache://concord/index.html')).toBe(false);
     expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(false);
   });
+
+  it.each(['stable', 'pilot', undefined] as const)(
+    'saas-bound: blocks spa-cache://concord and remote SPA origin when launchChannel is %s',
+    (launchChannel) => {
+      const g = gate('saas', { launchChannel });
+      expect(g.nav('app://concord/index.html')).toBe(false);
+      expect(g.nav('spa-cache://concord/index.html')).toBe(true);
+      expect(h.openExternal).not.toHaveBeenCalled();
+      expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(true);
+      expect(h.openExternal).toHaveBeenCalledWith(`${SPA_ORIGIN}/channels`);
+    }
+  );
 
   it('selfhost-bound: permits only app://concord (and dev localhost)', () => {
     const g = gate('svc-a');
@@ -558,6 +644,38 @@ describe('installNavigationGate', () => {
     expect(gate('svc-a').nav('not a url')).toBe(true);
   });
 
+  it.each(['saas', 'svc-a'])('%s packaged mode refuses localhost', (serviceId) => {
+    expect(gate(serviceId).nav('http://localhost:5173/')).toBe(true);
+  });
+
+  it.each(['saas', 'svc-a'])('%s packaged mode permits only the exact app host', (serviceId) => {
+    const g = gate(serviceId);
+    expect(g.nav('app://concord/index.html')).toBe(false);
+    expect(g.nav('app://evil/index.html')).toBe(true);
+    expect(g.nav('app://concord.evil/index.html')).toBe(true);
+  });
+
+  it.each<[string, Partial<ConnectionSessionDeps>]>([
+    [
+      'a disposed record',
+      {
+        recordFor: () => ({ connectionId: 'c1', serviceId: 'saas', state: 'disposed' }) as never,
+      },
+    ],
+    ['a missing record', { recordFor: () => undefined }],
+    ['an unregistered service', { getService: () => undefined }],
+  ])('prevents in-app navigation for %s', (_name, opts) => {
+    expect(gate('saas').nav('app://concord/index.html')).toBe(false);
+    expect(gate('saas', opts).nav('app://concord/index.html')).toBe(true);
+  });
+
+  it('does not hand an http or data navigation to the OS browser', () => {
+    const g = gate('svc-a');
+    expect(g.nav('http://evil.example/')).toBe(true);
+    expect(g.nav('data:text/html,x')).toBe(true);
+    expect(h.openExternal).not.toHaveBeenCalled();
+  });
+
   // #86 C6b: window.open and will-navigate need no click, so a hidden connection could
   // open the OS browser over the visible one. Only the foreground primary externalizes,
   // the sender `open-external` admits (app-global-mutate).
@@ -570,15 +688,15 @@ describe('installNavigationGate', () => {
     expect(h.openExternal).not.toHaveBeenCalled();
   });
 
-  it('a PiP neither navigates away nor opens the OS browser', () => {
-    const g = gate('saas', {}, 'pip');
+  it('a call pop-out neither navigates away nor opens the OS browser', () => {
+    const g = gate('saas', {}, 'popout');
     expect(g.nav('https://evil.example/path')).toBe(true);
     expect(g.open('https://evil.example/popup').action).toBe('deny');
     expect(h.openExternal).not.toHaveBeenCalled();
   });
 
   it('a background primary keeps its in-app navigation allowlist', () => {
-    const g = gate('saas', {}, 'background');
+    const g = gate('saas', { launchChannel: 'prerelease' }, 'background');
     expect(g.nav('app://concord/index.html')).toBe(false);
     expect(g.nav(`${SPA_ORIGIN}/channels`)).toBe(false);
   });
@@ -601,6 +719,188 @@ describe('installNavigationGate', () => {
   });
 });
 
+// Spec 2026-12-23-pip-call-popout-design §3.2. Every refused case changes one input of
+// the control's setup.
+describe('installNavigationGate: the call pop-out open', () => {
+  const ALLOW = Object.freeze({ action: 'allow' as const, createWindow: vi.fn() });
+  const APP_URL = 'app://concord/index.html';
+  const NAME = 'concord-pip:call';
+
+  interface Setup {
+    kind?: 'saas' | 'selfhost';
+    openerUrl?: string;
+    spaOrigin?: string | null;
+    bound?: boolean;
+    background?: boolean;
+    stale?: boolean;
+    state?: 'live' | 'disposed';
+    recordMissing?: boolean;
+    serviceMissing?: boolean;
+    admitted?: typeof ALLOW | null;
+  }
+
+  function popoutGate(s: Setup = {}) {
+    const kind = s.kind ?? 'saas';
+    let handler!: (d: { url: string; frameName: string }) => unknown;
+    const contents = {
+      on: vi.fn(),
+      setWindowOpenHandler: vi.fn((fn: typeof handler) => {
+        handler = fn;
+      }),
+      mainFrame: { url: s.openerUrl ?? APP_URL, frameTreeNodeId: 1 },
+    };
+    const svc = service(kind, kind === 'saas' ? h.defaultSession : h.mk('self'));
+    const record = {
+      connectionId: 'c1',
+      serviceId: kind === 'saas' ? 'saas' : 'svc-a',
+      state: s.state ?? 'live',
+      generation: 1,
+      webContents: s.stale ? {} : contents,
+    };
+    const other = { ...record, connectionId: 'c2', webContents: {} };
+    if (s.bound !== false) bindings.set(contents, { connectionId: 'c1', role: 'primary' });
+    const admit = vi.fn(() => (s.admitted === undefined ? ALLOW : s.admitted));
+    installNavigationGate(
+      contents as never,
+      makeDeps({
+        remoteSpaOrigin: () => (s.spaOrigin === undefined ? SPA_ORIGIN : s.spaOrigin),
+        recordFor: () => (s.recordMissing ? undefined : (record as never)),
+        foreground: () => (s.background ? other : record) as never,
+        getService: () => (s.serviceMissing ? undefined : svc),
+        admitCallPopout: admit,
+      })
+    );
+    const open = (url = 'about:blank', frameName = NAME) => handler({ url, frameName });
+    return { open, admit, contents, record, svc };
+  }
+
+  it.each<[string, Setup]>([
+    ['a saas primary on the packaged document', {}],
+    ['a saas primary on the remote SPA origin', { openerUrl: `${SPA_ORIGIN}/channels` }],
+    ['a self-hosted primary on the packaged document', { kind: 'selfhost' }],
+  ])('control: %s gets exactly the admitted response', (_name, setup) => {
+    const g = popoutGate(setup);
+    expect(g.open()).toBe(ALLOW);
+    expect(g.admit.mock.calls).toEqual([[g.contents, g.record, g.svc, NAME]]);
+    const [opener, record, svc] = g.admit.mock.calls[0] as unknown as unknown[];
+    expect(opener).toBe(g.contents);
+    expect(record).toBe(g.record);
+    expect(svc).toBe(g.svc);
+    expect(h.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('judges the opener at each open, not when the handler is installed', () => {
+    const setup: Setup = { openerUrl: `${SPA_ORIGIN}/channels` };
+    const g = popoutGate(setup);
+    const changes: Array<[change: () => void, restore: () => void]> = [
+      [() => (setup.background = true), () => (setup.background = false)],
+      [
+        () => (g.contents.mainFrame.url = 'https://evil.example/'),
+        () => (g.contents.mainFrame.url = `${SPA_ORIGIN}/channels`),
+      ],
+      [() => (g.record.state = 'disposed'), () => (g.record.state = 'live')],
+      [() => (setup.spaOrigin = null), () => (setup.spaOrigin = SPA_ORIGIN)],
+    ];
+    expect(g.open()).toBe(ALLOW);
+    for (const [change, restore] of changes) {
+      g.admit.mockClear();
+      change();
+      expect(g.open()).toEqual({ action: 'deny' });
+      expect(g.admit).not.toHaveBeenCalled();
+      restore();
+      expect(g.open()).toBe(ALLOW);
+    }
+  });
+
+  it('refuses a binding whose role is not primary', () => {
+    const g = popoutGate();
+    bindings.set(g.contents, { connectionId: 'c1', role: 'secondary' });
+    expect(g.open()).toEqual({ action: 'deny' });
+    expect(g.open('https://example.com/')).toEqual({ action: 'deny' });
+    expect(g.admit).not.toHaveBeenCalled();
+    expect(h.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('passes the page-chosen frame name through for admitCallPopout to judge', () => {
+    const g = popoutGate();
+    g.open('about:blank', 'concord-pip:screen-user-a');
+    expect(g.admit).toHaveBeenCalledWith(g.contents, g.record, g.svc, 'concord-pip:screen-user-a');
+  });
+
+  it.each(['about:blank#x', 'about:srcdoc', ''])(
+    'denies the url %j without asking admitCallPopout or the OS browser',
+    (url) => {
+      const g = popoutGate();
+      expect(g.open(url)).toEqual({ action: 'deny' });
+      expect(g.admit).not.toHaveBeenCalled();
+      expect(h.openExternal).not.toHaveBeenCalled();
+    }
+  );
+
+  it('sends an https url to the OS browser and denies it, pop-out frame name or not', () => {
+    const g = popoutGate();
+    expect(g.open('https://example.com/')).toEqual({ action: 'deny' });
+    expect(g.admit).not.toHaveBeenCalled();
+    expect(h.openExternal.mock.calls).toEqual([['https://example.com/']]);
+  });
+
+  it.each<[string, Setup]>([
+    ["a background connection's primary", { background: true }],
+    ['an unbound webContents', { bound: false }],
+    ['a stale primary (the record holds another webContents)', { stale: true }],
+    ['a disposed primary', { state: 'disposed' }],
+    ['a primary whose record is gone', { recordMissing: true }],
+  ])('refuses %s and externalizes nothing', (_name, setup) => {
+    const g = popoutGate(setup);
+    expect(g.open()).toEqual({ action: 'deny' });
+    expect(g.open('https://example.com/')).toEqual({ action: 'deny' });
+    expect(g.admit).not.toHaveBeenCalled();
+    expect(h.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('refuses a primary whose service is not registered', () => {
+    const g = popoutGate({ serviceMissing: true });
+    expect(g.open()).toEqual({ action: 'deny' });
+    expect(g.admit).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Setup]>([
+    [
+      'a self-hosted connection on the remote SPA origin',
+      { kind: 'selfhost', openerUrl: `${SPA_ORIGIN}/channels` },
+    ],
+    ['a saas connection on a foreign https origin', { openerUrl: 'https://evil.example/' }],
+    [
+      'a saas connection on the remote SPA origin once it is turned off',
+      { openerUrl: `${SPA_ORIGIN}/channels`, spaOrigin: null },
+    ],
+  ])('refuses %s although it may externalize', (_name, setup) => {
+    const g = popoutGate(setup);
+    expect(g.open()).toEqual({ action: 'deny' });
+    expect(g.admit).not.toHaveBeenCalled();
+    expect(h.openExternal).not.toHaveBeenCalled();
+    // The opener check is what refused it: the same document still reaches the browser.
+    g.open('https://example.com/');
+    expect(h.openExternal.mock.calls).toEqual([['https://example.com/']]);
+  });
+
+  it('denies when admitCallPopout returns null and sends about:blank nowhere', () => {
+    const g = popoutGate({ admitted: null });
+    expect(g.open()).toEqual({ action: 'deny' });
+    expect(g.admit).toHaveBeenCalledTimes(1);
+    expect(h.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('answers synchronously: the return value is the decision, not a promise', () => {
+    const allowed = popoutGate().open();
+    const denied = popoutGate({ background: true }).open();
+    expect(allowed).not.toBeInstanceOf(Promise);
+    expect(allowed).toHaveProperty('action', 'allow');
+    expect(denied).not.toBeInstanceOf(Promise);
+    expect(denied).toHaveProperty('action', 'deny');
+  });
+});
+
 describe('assertDefaultSessionIsSaas', () => {
   const onDefault = (extra = {}) => ({ session: h.defaultSession, ...extra }) as never;
   const onOther = () => ({ session: h.mk('other') }) as never;
@@ -609,14 +909,10 @@ describe('assertDefaultSessionIsSaas', () => {
     map.has(w) ? ({ connectionId: `c-${map.get(w)}`, role: 'primary' } as never) : undefined;
   const rf = (id: never) => ({ connectionId: id, serviceId: String(id).slice(2) }) as never;
 
-  it('does not throw for the saas primary and its PiPs', () => {
+  it('does not throw for the saas primary', () => {
     const p = onDefault();
-    const pip = onDefault();
-    const m = new Map<unknown, string>([
-      [p, 'saas'],
-      [pip, 'saas'],
-    ]);
-    expect(() => assertDefaultSessionIsSaas([p, pip], bf(m), rf)).not.toThrow();
+    const m = new Map<unknown, string>([[p, 'saas']]);
+    expect(() => assertDefaultSessionIsSaas([p], bf(m), rf)).not.toThrow();
   });
 
   it('does not throw for a selfhost contents on its own session', () => {

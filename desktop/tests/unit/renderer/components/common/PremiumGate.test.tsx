@@ -20,7 +20,7 @@ describe('PremiumGate — entitled passthrough', () => {
     const control = screen.getByRole('button', { name: 'Custom theme' });
     expect(control).toBeInTheDocument();
     expect(control).not.toHaveAttribute('aria-disabled');
-    expect(screen.queryByText('Premium')).not.toBeInTheDocument();
+    expect(screen.queryByText('Supersonic')).not.toBeInTheDocument();
   });
 });
 
@@ -44,10 +44,10 @@ describe('PremiumGate — locked state (a11y O1)', () => {
     // After #1301's S6819 fix, aria-disabled is carried by the CONTROL itself,
     // not the wrapper — keeping the control focusable while announcing dormancy.
     expect(control).toHaveAttribute('aria-disabled', 'true');
-    // Inline chip present (the word "Premium" + glyph) — it is the focusable
+    // Inline chip present (the word "Supersonic" + emblem) — it is the focusable
     // upgrade affordance (a native <button> via onActivate).
-    expect(screen.getByText('Premium')).toBeInTheDocument();
-    expect(screen.getByLabelText('Premium feature')).toBeInTheDocument();
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
+    expect(screen.getByLabelText('Supersonic feature')).toBeInTheDocument();
   });
 
   it("points the control's aria-describedby at the chip button", () => {
@@ -59,7 +59,7 @@ describe('PremiumGate — locked state (a11y O1)', () => {
     const chip = document.getElementById(describedBy as string) as HTMLElement;
     expect(chip).toBeInTheDocument();
     expect(chip.tagName).toBe('BUTTON');
-    expect(chip).toHaveTextContent('Premium');
+    expect(chip).toHaveTextContent('Supersonic');
   });
 
   it('the wrapper span is NOT interactive — no role, no tabIndex (S6819/S6845)', () => {
@@ -130,7 +130,7 @@ describe('PremiumGate — locked state (a11y O1)', () => {
   it('activating the chip button itself also routes to the Subscription page', async () => {
     renderLocked();
     // The chip is the dedicated upgrade affordance — a focusable native button.
-    const chip = screen.getByRole('button', { name: /Premium/ });
+    const chip = screen.getByRole('button', { name: /Supersonic/ });
     await userEvent.click(chip);
     expect(useSettingsNavStore.getState().focusRequest).toEqual({
       section: 'account',

@@ -173,14 +173,6 @@ describe('settingsStore', () => {
       expect(useSettingsStore.getState().appearance.uiScale).toBe(2);
     });
 
-    it('never zooms a PiP window, even with the bridge present', () => {
-      globalThis.location.hash = '#/pip/abc';
-      useSettingsStore.getState().setUiScale(1.5);
-      expect(setZoomFactor).not.toHaveBeenCalled();
-      expect(uiScaleVar()).toBe('1');
-      expect(useSettingsStore.getState().appliedUiZoom).toBeNull();
-    });
-
     it('makes no second bridge call when the resize the zoom itself fires leaves the factor unchanged', () => {
       useSettingsStore.getState().setUiScale(2);
       expect(setZoomFactor).toHaveBeenCalledTimes(1);
@@ -460,6 +452,27 @@ describe('settingsStore', () => {
       localStorage.setItem('concord-settings', JSON.stringify({ state: {}, version: 1 }));
       await useSettingsStore.persist.rehydrate();
       expect(useSettingsStore.getState().allowNsfwContent).toBe(false);
+    });
+  });
+  describe('backgroundAtmosphere (#36)', () => {
+    it('is off by default and in a snapshot saved before the setting existed', async () => {
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(false);
+      localStorage.setItem(
+        'concord-settings',
+        JSON.stringify({ state: { appearance: { theme: 'light' } }, version: 1 })
+      );
+      await useSettingsStore.persist.rehydrate();
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(false);
+    });
+
+    it('persists and survives a rehydrate', async () => {
+      useSettingsStore.getState().setBackgroundAtmosphere(true);
+      const saved = localStorage.getItem('concord-settings') as string;
+      useSettingsStore.getState().setBackgroundAtmosphere(false);
+      localStorage.setItem('concord-settings', saved);
+      await useSettingsStore.persist.rehydrate();
+      expect(useSettingsStore.getState().appearance.backgroundAtmosphere).toBe(true);
+      useSettingsStore.getState().setBackgroundAtmosphere(false);
     });
   });
   describe('trayIconStyle (tray status, Task 8)', () => {

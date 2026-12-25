@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { RemoteVideoRole } from '../../services/voice/remoteVideoLayerPolicy';
+import { errorMessage } from '../../utils/runtime/redactError';
 
 /** The source-tagged render surface a report targets. Camera and screen keep
  *  independent receiver-demand maps + server gates (#1924). */
@@ -46,8 +47,12 @@ export interface UseRenderStateReporterOptions {
  * render surfaces (#1924). Camera behavior is unchanged — the only generalization is
  * the `source` tag threaded to `setRemoteVideoRenderState` / `removeRemoteVideoTile`.
  *
- * The voice service is imported lazily; if it isn't ready (early teardown race) the
- * reporter degrades to a no-op — demand is an optimization, never load-bearing.
+ * Visibility and observers come from the element's own window, because the element may be
+ * in a pop-out: the main document can be hidden while the pop-out is on screen.
+ *
+ * The voice service is imported lazily. If that import fails, the tile is never reported.
+ * In the visible main window this costs only layer demand. A pop-out needs the report: while
+ * the main window is hidden, video that no tile reports as shown stays paused.
  */
 export function useRenderStateReporter({
   userId,
@@ -57,18 +62,33 @@ export function useRenderStateReporter({
   role,
   enabled,
 }: UseRenderStateReporterOptions): void {
+  const roleRef = useRef(role);
+  const reportRef = useRef<(() => void) | null>(null);
+
+  // A role change is reported in place. Registering the tile again would leave no surface for
+  // a moment, and that pauses a camera only a pop-out shows while the main window is hidden.
+  useEffect(() => {
+    roleRef.current = role;
+    reportRef.current?.();
+  }, [role]);
+
   useEffect(() => {
     if (!enabled) return;
     const el = elementRef.current;
     if (!el) return;
+    const doc = el.ownerDocument;
+    // jsdom has no observers, so tests install them on the global object.
+    const IntersectionObserverCtor = doc.defaultView?.IntersectionObserver ?? IntersectionObserver;
+    const ResizeObserverCtor = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
     let disposed = false;
     let svc: RenderStateReporterService | null = null;
     let lastIntersecting = false;
+    let answered = false;
 
     const report = () => {
       if (disposed || !svc) return;
       const rect = el.getBoundingClientRect();
-      const windowVisible = document.visibilityState !== 'hidden';
+      const windowVisible = doc.visibilityState !== 'hidden';
       svc.setRemoteVideoRenderState(
         userId,
         tileId,
@@ -81,15 +101,21 @@ export function useRenderStateReporter({
           visible: source === 'screen' ? lastIntersecting && windowVisible : lastIntersecting,
           cssWidth: rect.width,
           cssHeight: rect.height,
-          role,
+          role: roleRef.current,
           focusedWindow: windowVisible,
         },
         source
       );
     };
+    // Until the observer answers, `lastIntersecting` is only a default. A role change must not
+    // report it: `visible: false` can pause a camera for a frame.
+    reportRef.current = () => {
+      if (answered) report();
+    };
 
-    const observer = new IntersectionObserver(
+    const observer = new IntersectionObserverCtor(
       ([entry]) => {
+        answered = true;
         lastIntersecting = entry.isIntersecting;
         report();
       },
@@ -101,17 +127,17 @@ export function useRenderStateReporter({
     // to update the demand on hide/restore. Without this the server keeps counting a
     // stale visible screen demand after the viewer minimizes Concord.
     const onVisibilityChange = () => report();
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    doc.addEventListener('visibilitychange', onVisibilityChange);
 
     // #1924: IntersectionObserver + visibilitychange both miss SIZE-only changes —
     // dragging a StreamBar / UserFrameBar / text-chat splitter or resizing the window
     // keeps the element visible and intersecting but changes its rendered box, which the
-    // SFU layer picker keys on. Mirror the PiP fix: a ResizeObserver re-reports through
-    // the same report() path on box changes. Skip a sub-1px (not-yet-laid-out) box.
+    // SFU layer picker keys on. A ResizeObserver re-reports through the same report() path
+    // on box changes. Skip a sub-1px (not-yet-laid-out) box.
     const resizeObserver =
-      typeof ResizeObserver === 'undefined'
+      ResizeObserverCtor === undefined
         ? null
-        : new ResizeObserver(() => {
+        : new ResizeObserverCtor(() => {
             const rect = el.getBoundingClientRect();
             if (rect.width < 1 || rect.height < 1) return;
             report();
@@ -134,17 +160,20 @@ export function useRenderStateReporter({
         observer.observe(el);
       })
       .catch((err: unknown) => {
-        // Render-state demand is an optimization; ignore late import teardown races.
-        if (!disposed) console.debug('Voice render-state reporter unavailable', err);
+        // An unmounted tile has nothing to report. For a live one in a pop-out, this is why
+        // its video stays paused.
+        if (!disposed) {
+          console.warn('Voice render-state reporter unavailable:', errorMessage(err));
+        }
       });
     return () => {
       disposed = true;
       observer.disconnect();
       resizeObserver?.disconnect();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
       // Deregister this tile (NOT "report hidden") so a closing surface doesn't freeze
-      // media still visible in another surface (grid / bar / stage / PiP).
+      // media still visible in another surface (grid / bar / stage / pop-out).
       svc?.removeRemoteVideoTile(userId, tileId, source);
     };
-  }, [enabled, userId, tileId, source, role, elementRef]);
+  }, [enabled, userId, tileId, source, elementRef]);
 }

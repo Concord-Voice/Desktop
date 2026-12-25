@@ -42,13 +42,15 @@
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. `assertDefaultSessionIsSaas`
 //    throws for any webContents on `defaultSession` whose binding does not resolve to
-//    the `saas` service — unbound included.
+//    the `saas` service — unbound included. The official service's security-key window
+//    (`webauthnCeremony.ts`) is unbound there by design and is never passed to it.
 //
 // 6. ONLY THE FOREGROUND PRIMARY REACHES THE OS BROWSER (C6b). The gate's `window.open`
 //    and `will-navigate` externalization admits the sender `open-external` admits: the
 //    foreground connection's bound primary, resolved at each event. A background
-//    primary or a PiP is denied without externalizing. Breaks if the check is the
-//    binding alone, since both events can be raised by script with no click.
+//    primary is denied without externalizing. Breaks if the check is the binding alone,
+//    since both events can be raised by script with no click. The one `window.open` that
+//    opens a window is the call pop-out (`callPopoutResponse`), from the same sender.
 //
 // Calls that carry NO webContents — a permission check made off-document (Electron
 // documents `notifications` checks and service-worker checks as always `null`) and
@@ -62,7 +64,15 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, net, session, shell, type Session, type WebContents } from 'electron';
+import {
+  app,
+  net,
+  session,
+  shell,
+  type Session,
+  type WebContents,
+  type WindowOpenHandlerResponse,
+} from 'electron';
 import {
   SAAS_SERVICE_ID,
   type ConnectionId,
@@ -85,8 +95,9 @@ import {
   isSelfHostedSessionRequestAllowed,
   selfHostedSessionRouteFor,
 } from './selfHostedSessionRoute';
-import { handleCacheProtocolRequest } from './spaCache/cacheProtocol';
+import { handleChannelCacheProtocolRequest } from './spaCache/cacheProtocol';
 import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import type { UpdateChannel } from '../shared/updateChannel';
 
 /**
  * What `decideFor` knows about the asking frame beyond its connection (#87). `role` is
@@ -168,6 +179,8 @@ export interface ConnectionSessionDeps {
   isPackaged: boolean;
   /** The asar renderer root `app://concord` serves from. */
   bundleRoot: string;
+  /** Immutable channel captured at startup; governs spa-cache:// and remote SPA navigation. */
+  launchChannel?: UpdateChannel;
   /** The verified LKG cache directory; `null` serves nothing. */
   getLiveDir(): string | null;
   /** The active remote SPA's canonical origin, or `null`. */
@@ -177,6 +190,16 @@ export interface ConnectionSessionDeps {
   getService(id: ServiceId): ServiceRecord | undefined;
   /** The foreground connection, or null (connectionRegistry `foreground`). */
   foreground(): ConnectionRecord | null;
+  /**
+   * The allow response for a call pop-out, or null to refuse it (callPopoutWindows.ts).
+   * Asked only once every check on the opener has passed.
+   */
+  admitCallPopout(
+    opener: WebContents,
+    record: ConnectionRecord,
+    service: ServiceRecord,
+    frameName: string
+  ): WindowOpenHandlerResponse | null;
 }
 
 /** `saas` → `defaultSession`; a self-hosted service → its own `fromPath` session. */
@@ -212,7 +235,7 @@ const CLIPBOARD_PERMISSIONS: ReadonlySet<string> = new Set([
 /**
  * #199 re-expressed for #86: "the live main window's main frame" is the FOREGROUND
  * connection's bound primary, asking from its main frame at a URL permitted for its
- * service kind. A PiP, a background view, a subframe and an unbound webContents are
+ * service kind. A background view, a subframe and an unbound webContents are
  * denied. What breaks it: routing clipboard through the arbiter, which #87 replaces.
  */
 function clipboardAllowed(wc: WebContents, details: unknown, deps: ConnectionSessionDeps): boolean {
@@ -311,13 +334,20 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
       callback('');
     }
   });
+
+  // A download opens the system Save dialog over the window that started it. A call pop-out is
+  // unbound and its page can start one with no click, so only a bound view may download.
+  ses.on('will-download', (event, _item, wc) => {
+    if (wc && deps.bindingFor(wc) === undefined) event.preventDefault();
+  });
 }
 
-/** `spa-cache://` (#1870) — the VERIFIED last-known-good SPA cache, resolved per request. */
+/** `spa-cache://` (#1870, #95) — Model A single-channel (`prerelease`) LKG SPA cache. */
 function serveSpaCache(request: Request, deps: ConnectionSessionDeps): Promise<Response> {
-  const liveDir = deps.getLiveDir();
-  if (liveDir === null) return Promise.resolve(new Response(null, { status: 404 }));
-  return handleCacheProtocolRequest(request, () => liveDir);
+  if (deps.launchChannel !== 'prerelease') {
+    return Promise.resolve(new Response(null, { status: 404 }));
+  }
+  return handleChannelCacheProtocolRequest(request, 'prerelease');
 }
 
 function sourcePair(origin: string): readonly [string, string] {
@@ -503,10 +533,11 @@ function boundKind(wc: WebContents, deps: ConnectionSessionDeps): ServiceKind | 
 function isPermittedPackagedNavTarget(
   parsedUrl: URL,
   kind: ServiceKind,
-  spaOrigin: string | null
+  spaOrigin: string | null,
+  launchChannel: UpdateChannel | undefined
 ): boolean {
   if (parsedUrl.protocol === 'app:' && parsedUrl.host === 'concord') return true;
-  if (kind !== 'saas') return false;
+  if (kind !== 'saas' || launchChannel !== 'prerelease') return false;
   if (spaOrigin && parsedUrl.origin === spaOrigin) return true;
   return parsedUrl.protocol === `${SPA_CACHE_SCHEME}:` && parsedUrl.host === SPA_CACHE_HOST;
 }
@@ -515,7 +546,7 @@ function isPermittedPackagedNavTarget(
  * #86 C6b: may `wc` hand a URL to the OS browser? Only the FOREGROUND connection's bound
  * primary, the sender `open-external` admits (`app-global-mutate`). `window.open` and
  * `will-navigate` need no click, so without this a hidden connection's script could open
- * the OS browser over the visible one. A PiP has no link of its own and is refused, as
+ * the OS browser over the visible one. A call pop-out is unbound and is refused, as
  * `open-external` refuses it. Breaks if this reads the binding alone, or reads it at install.
  */
 function mayExternalize(wc: WebContents, deps: ConnectionSessionDeps): boolean {
@@ -557,7 +588,9 @@ function gateNavigation(
     return;
   }
   if (deps.isPackaged) {
-    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin())) return;
+    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin(), deps.launchChannel)) {
+      return;
+    }
   } else if (parsedUrl.hostname === 'localhost') {
     // Dev mode: allow any localhost port (HMR), block everything else.
     return;
@@ -570,13 +603,37 @@ function gateNavigation(
 }
 
 /**
+ * The allow response for a call pop-out, or null when this open is not one (spec
+ * 2026-12-23-pip-call-popout-design §3.2). The page can call `window.open` with no click, so
+ * the opener must be the document `registerIpc` would admit as `app-global-mutate`: the
+ * foreground connection's live primary, at a URL permitted for its kind. Must stay
+ * synchronous: an `await` between a check and the answer would answer for another document.
+ */
+function callPopoutResponse(
+  contents: WebContents,
+  url: string,
+  frameName: string,
+  deps: ConnectionSessionDeps
+): WindowOpenHandlerResponse | null {
+  if (url !== 'about:blank' || !mayExternalize(contents, deps)) return null;
+  const record = boundRecord(contents, deps);
+  const service = record ? deps.getService(record.serviceId) : undefined;
+  if (!record || !service) return null;
+  const openerUrl = contents.mainFrame.url;
+  if (!isPermittedFrameUrlForKind(openerUrl, service.kind, deps.remoteSpaOrigin())) return null;
+  return deps.admitCallPopout(contents, record, service, frameName);
+}
+
+/**
  * The navigation gate for one webContents (`web-contents-created`). Every in-app
- * `window.open` is denied; the foreground primary's https: target goes to the OS
- * browser (C6b), and any other document's is dropped. `will-navigate` admits only the
- * targets of the connection's kind.
+ * `window.open` is denied except a call pop-out; the foreground primary's https: target
+ * goes to the OS browser (C6b), and any other document's is dropped. `will-navigate`
+ * admits only the targets of the connection's kind.
  */
 export function installNavigationGate(contents: WebContents, deps: ConnectionSessionDeps): void {
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url, frameName }) => {
+    const popout = callPopoutResponse(contents, url, frameName, deps);
+    if (popout) return popout;
     if (mayExternalize(contents, deps)) externalizeHttps(url);
     return { action: 'deny' };
   });

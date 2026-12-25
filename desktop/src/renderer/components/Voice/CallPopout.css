@@ -1,0 +1,108 @@
+/* ─── Stage ───────────────────────────────────────────────────── */
+
+.call-popout__grid {
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: var(--popout-gap);
+  height: 100%;
+}
+
+.call-popout__stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--popout-gap);
+  height: 100%;
+}
+
+.call-popout__share {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.call-popout__chips {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  left: 3px;
+  display: flex;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.call-popout__strip {
+  flex: none;
+  display: flex;
+  gap: var(--popout-gap);
+}
+
+.popout-card--strip {
+  flex: 0 1 88px;
+  height: 56px;
+}
+
+.popout[data-tier='large'] .popout-card--strip {
+  flex-basis: 128px;
+  height: 96px;
+}
+
+.call-popout__more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(14px * var(--font-scale, 1));
+}
+
+/* ─── Footer ──────────────────────────────────────────────────── */
+
+.call-popout__footer {
+  flex: none;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.call-popout__status {
+  display: -webkit-box;
+  margin: calc(4px * var(--sp, 1)) calc(8px * var(--sp, 1)) 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: calc(11px * var(--font-scale, 1));
+  text-align: center;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.popout[data-tier='mini'] .call-popout__status {
+  -webkit-line-clamp: 1;
+}
+
+/* Takes no height when there is nothing to say, but stays mounted as the live region. */
+.call-popout__status:empty {
+  margin: 0;
+}
+
+/* The empty part of the bar moves the window. */
+.call-popout__controls {
+  /* A <fieldset>, so the browser's own border, margin, padding and minimum width go. */
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--popout-bar-height);
+  app-region: drag;
+}
+
+/* Inset, because the bar reaches the window's edges. */
+.call-popout__controls:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: -2px;
+}
+
+/* Apart from the toggles: with the 4px gap, Leave sits 12px from its neighbour. */
+.call-popout__controls > .popout-btn--danger {
+  margin-left: 8px;
+}

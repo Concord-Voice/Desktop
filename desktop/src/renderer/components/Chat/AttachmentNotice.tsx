@@ -5,6 +5,7 @@ import { useGateActivation } from '../../hooks/ui/useGateActivation';
 import { formatFileSize, MAX_ATTACHMENTS } from '../../utils/crypto/attachmentCrypto';
 import {
   formatLimitBytes,
+  FREE_ATTACHMENT_BYTES,
   PREMIUM_ATTACHMENT_BYTES,
   IMAGE_STRIP_MAX_BYTES,
 } from '../../utils/policy/entitlementLimits';
@@ -89,7 +90,7 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
       text:
         `${r.fileName} is ${size}. Concord can't reach the server right now, so ` +
         `attachments are limited to ${formatLimitBytes(r.limit.limitBytes)} until it ` +
-        `responds. Your plan allows ${formatLimitBytes(r.limit.entitlementBytes)} — ` +
+        `responds. Your limit is ${formatLimitBytes(r.limit.entitlementBytes)} — ` +
         `try again in a moment.`,
       severity: 'limitation',
     };
@@ -113,10 +114,21 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
   if (r.limit.source === 'legacy-upload-path') {
     return {
       text:
-        `${r.fileName} is ${size}. Your plan allows ` +
+        `${r.fileName} is ${size}. Your limit is ` +
         `${formatLimitBytes(r.limit.entitlementBytes)}, but this server accepts files up to ` +
         `${formatLimitBytes(r.limit.limitBytes)}. Larger files need a server running a newer ` +
         `Concord release.`,
+      severity: 'limitation',
+    };
+  }
+
+  // The self-hosted operator's own limit. Before the tier branches, which would
+  // blame the user's plan or offer an upgrade that changes nothing here.
+  if (r.limit.source === 'server-setting') {
+    return {
+      text:
+        `${r.fileName} is ${size}. The operator of this server limits files to ` +
+        `${formatLimitBytes(r.limit.limitBytes)}.`,
       severity: 'limitation',
     };
   }
@@ -128,10 +140,26 @@ function describeRejection(r: AttachmentRejection, tier: string): NoticeCopy {
     };
   }
 
+  if (r.limit.limitBytes >= PREMIUM_ATTACHMENT_BYTES) {
+    return {
+      text: `${r.fileName} is ${size} — over this server's ${formatLimitBytes(r.limit.limitBytes)} limit.`,
+      severity: 'error',
+    };
+  }
+
+  if (r.limit.limitBytes > FREE_ATTACHMENT_BYTES) {
+    return {
+      text:
+        `${r.fileName} is ${size} — over this server's ${formatLimitBytes(r.limit.limitBytes)} limit. ` +
+        `Supersonic raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
+      severity: 'error',
+    };
+  }
+
   return {
     text:
       `${r.fileName} is ${size} — over the ${formatLimitBytes(r.limit.limitBytes)} free limit. ` +
-      `Premium raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
+      `Supersonic raises it to ${formatLimitBytes(PREMIUM_ATTACHMENT_BYTES)}.`,
     severity: 'error',
   };
 }
@@ -173,7 +201,11 @@ const AttachmentNotice: React.FC<AttachmentNoticeProps> = ({
   const suffix = extra > 0 ? ` (+${extra} more)` : '';
 
   // Upsell only where upgrading actually changes the outcome.
-  const showUpsell = severity === 'error' && first.kind === 'over-limit' && tier !== 'premium';
+  const showUpsell =
+    severity === 'error' &&
+    first.kind === 'over-limit' &&
+    tier !== 'premium' &&
+    first.limit.limitBytes < PREMIUM_ATTACHMENT_BYTES;
 
   return (
     <output className={`attachment-notice attachment-notice--${severity}`}>

@@ -25,6 +25,7 @@ import { apiFetch } from '../../system/apiClient';
 import { notificationSoundService } from '../../system/notificationSoundService';
 import { voiceService } from '../voiceService';
 import { dismissSupersededSoftDisconnectPrompt } from '../softPresenceApi';
+import { VoiceJoinCancelledError } from '../voiceJoinCancelledError';
 
 /**
  * sanitizeErrForLog strips ASCII control characters from an unknown error
@@ -374,7 +375,7 @@ async function joinExistingDMCall(
   } catch (err) {
     console.error('Joining the existing DM voice call failed:', sanitizeErrForLog(err));
     // joinChannel names only mic and maintenance failures; keep any it set.
-    if (!useVoiceStore.getState().joinError) {
+    if (!(err instanceof VoiceJoinCancelledError) && !useVoiceStore.getState().joinError) {
       useVoiceStore.getState().setJoinError(RING_FAILED_ERROR);
     }
     throw err;

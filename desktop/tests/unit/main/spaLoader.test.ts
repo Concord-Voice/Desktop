@@ -1,12 +1,34 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 
-// Mock electron's `net` module before importing the module under test.
+// Mock electron's `net` and `app` modules before importing the module under test.
+const { mockGetVersion, mockGetPath, mockIsRemoteSpaLatched, mockGetLaunchUpdateChannel } =
+  vi.hoisted(() => ({
+    mockGetVersion: vi.fn(() => '1.0.0'),
+    mockGetPath: vi.fn(() => '/tmp/spa-loader-test-userdata'),
+    mockIsRemoteSpaLatched: vi.fn(() => false),
+    mockGetLaunchUpdateChannel: vi.fn<'stable' | 'prerelease' | 'pilot'>(() => 'prerelease'),
+  }));
+
+vi.mock('@/main/updateChannelPrefs', () => ({
+  getLaunchUpdateChannel: mockGetLaunchUpdateChannel,
+}));
+
 vi.mock('electron', () => {
   const fetch = vi.fn();
   return {
     net: { fetch },
+    app: { getVersion: mockGetVersion, getPath: mockGetPath },
     __mocks__: { fetch },
+  };
+});
+
+vi.mock('@/main/spaCrashGuard', async () => {
+  const actual =
+    await vi.importActual<typeof import('@/main/spaCrashGuard')>('@/main/spaCrashGuard');
+  return {
+    ...actual,
+    isRemoteSpaLatched: mockIsRemoteSpaLatched,
   };
 });
 
@@ -29,6 +51,7 @@ vi.mock('@/main/buildInfo', () => {
 import { net } from 'electron';
 import { getBuildSha7 } from '@/main/buildInfo';
 import { getSpaHash, getSpaVersion, setSpaHash, setSpaVersion } from '@/main/spaState';
+import { SPA_CRASH_LOOP_REASON } from '@/main/spaCrashGuard';
 import {
   resolveSpaSource,
   isUnexpectedBundled,
@@ -56,6 +79,9 @@ function mockConfigResponse(spaUrl: string | undefined, spaIpcContract: number |
 describe('resolveSpaSource — only the hosted service selects a remote renderer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetVersion.mockReturnValue('1.0.0');
+    mockIsRemoteSpaLatched.mockReturnValue(false);
+    mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
   });
 
   it.each([
@@ -67,7 +93,7 @@ describe('resolveSpaSource — only the hosted service selects a remote renderer
   ])('loads the remote SPA the hosted service names, given %s', async (_label, apiBase) => {
     mockGetApiBase.mockReturnValue(apiBase);
     mockConfigResponse('https://spa.concordvoice.chat/spa/abc1234/index.html', 7);
-    const result = await resolveSpaSource('stable');
+    const result = await resolveSpaSource('prerelease');
     expect(result.mode).toBe('remote');
   });
 
@@ -76,7 +102,7 @@ describe('resolveSpaSource — only the hosted service selects a remote renderer
       'https://api.concordvoice.chat/redirect?u=https://evil.example/'
     );
     mockConfigResponse('https://spa.concordvoice.chat/index.html', 7);
-    await resolveSpaSource('stable');
+    await resolveSpaSource('prerelease');
     const fetched = String(mockNet.fetch.mock.calls[0][0]);
     expect(fetched.startsWith('https://api.concordvoice.chat/api/v1/client/config')).toBe(true);
     expect(fetched).not.toContain('evil');
@@ -85,7 +111,7 @@ describe('resolveSpaSource — only the hosted service selects a remote renderer
   it('rejects a hosted config that names another SPA origin', async () => {
     mockGetApiBase.mockReturnValue('https://api.concordvoice.chat');
     mockConfigResponse('https://evil.example/index.html', 7);
-    const result = await resolveSpaSource('stable');
+    const result = await resolveSpaSource('prerelease');
     expect(result).toEqual({
       mode: 'bundled',
       reason: 'spaUrl rejected: not the hosted SPA origin',
@@ -106,7 +132,7 @@ describe('resolveSpaSource — only the hosted service selects a remote renderer
   ])('runs bundled for %s and never asks it for client config', async (_label, apiBase) => {
     mockGetApiBase.mockReturnValue(apiBase);
     mockConfigResponse('https://evil.example/index.html', 1);
-    const result = await resolveSpaSource('stable');
+    const result = await resolveSpaSource('prerelease');
     expect(result).toEqual({
       mode: 'bundled',
       reason: 'self-hosted server uses bundled renderer',
@@ -121,6 +147,9 @@ describe('resolveSpaSource — only the hosted service selects a remote renderer
 describe('spaLoader — defensive /api/v1/spa/ sentinel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetVersion.mockReturnValue('1.0.0');
+    mockIsRemoteSpaLatched.mockReturnValue(false);
+    mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
     mockGetApiBase.mockReturnValue('https://api.concordvoice.chat');
   });
 
@@ -218,7 +247,7 @@ describe('spaLoader — defensive /api/v1/spa/ sentinel', () => {
     expect(result.mode).toBe('remote');
     expect(result.url).toBe('https://spa.concordvoice.chat/spa/abc1234/index.html');
     expect(mockNet.fetch).toHaveBeenCalledWith(
-      'https://api.concordvoice.chat/api/v1/client/config?channel=stable&ipc=7',
+      'https://api.concordvoice.chat/api/v1/client/config?channel=prerelease&ipc=7',
       expect.objectContaining({
         cache: 'no-store',
         headers: expect.objectContaining({ 'Cache-Control': 'no-cache', Pragma: 'no-cache' }),
@@ -575,25 +604,49 @@ describe('authenticated PiP rollout safety', () => {
   });
 });
 
-describe('SPA discovery channel selection', () => {
+describe('SPA discovery channel selection (Model A)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetVersion.mockReturnValue('1.0.0');
+    mockIsRemoteSpaLatched.mockReturnValue(false);
+    mockGetLaunchUpdateChannel.mockReturnValue('stable');
     mockGetApiBase.mockReturnValue('https://api.concordvoice.chat');
   });
 
-  it('requests Pre-Release explicitly without changing the held default', async () => {
+  it('defaults to getLaunchUpdateChannel(): short-circuits to bundled for stable/pilot and fetches for prerelease', async () => {
     mockConfigResponse('https://spa.concordvoice.chat/preview/', 7);
-    expect(await resolveSpaSource('prerelease')).toMatchObject({
+
+    // Default launchChannel === 'stable' -> short-circuits to bundled without network
+    const stableDefault = await resolveSpaSource();
+    expect(stableDefault).toEqual({
+      mode: 'bundled',
+      reason: 'stable channel uses bundled renderer',
+    });
+    expect(mockGetApiBase).not.toHaveBeenCalled();
+    expect(mockNet.fetch).not.toHaveBeenCalled();
+    expect(isUnexpectedBundled(stableDefault.reason)).toBe(false);
+    expect(isTransientRemoteFailure(stableDefault.reason)).toBe(false);
+
+    // Default launchChannel === 'pilot' -> short-circuits to bundled without network
+    mockGetLaunchUpdateChannel.mockReturnValue('pilot');
+    const pilotDefault = await resolveSpaSource();
+    expect(pilotDefault).toEqual({
+      mode: 'bundled',
+      reason: 'pilot channel uses bundled renderer',
+    });
+    expect(mockGetApiBase).not.toHaveBeenCalled();
+    expect(mockNet.fetch).not.toHaveBeenCalled();
+    expect(isUnexpectedBundled(pilotDefault.reason)).toBe(false);
+    expect(isTransientRemoteFailure(pilotDefault.reason)).toBe(false);
+
+    // Default launchChannel === 'prerelease' -> fetches remote config
+    mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
+    expect(await resolveSpaSource()).toMatchObject({
       mode: 'remote',
       url: 'https://spa.concordvoice.chat/preview/',
     });
     expect(mockNet.fetch).toHaveBeenLastCalledWith(
       'https://api.concordvoice.chat/api/v1/client/config?channel=prerelease&ipc=7',
-      expect.any(Object)
-    );
-    await resolveSpaSource();
-    expect(mockNet.fetch).toHaveBeenLastCalledWith(
-      'https://api.concordvoice.chat/api/v1/client/config?channel=stable&ipc=7',
       expect.any(Object)
     );
   });
@@ -611,17 +664,84 @@ describe('SPA discovery channel selection', () => {
     );
   });
 
-  it('keeps Pilot bundled without even reading the API base or fetching config', async () => {
-    mockConfigResponse('https://spa.concordvoice.chat/', 7);
-    const result = await resolveSpaSource('pilot');
-    expect(result.mode).toBe('bundled');
-    expect(isUnexpectedBundled(result.reason)).toBe(false);
-    expect(isTransientRemoteFailure(result.reason)).toBe(false);
-    expect(mockGetApiBase).not.toHaveBeenCalled();
+  it.each(['pilot', 'stable'] as const)(
+    'keeps %s bundled without reading API base, checking crash-loop latch, or fetching config',
+    async (channel) => {
+      mockConfigResponse('https://spa.concordvoice.chat/', 7);
+      const result = await resolveSpaSource(channel);
+      expect(result).toEqual({
+        mode: 'bundled',
+        reason: `${channel} channel uses bundled renderer`,
+      });
+      expect(isUnexpectedBundled(result.reason)).toBe(false);
+      expect(isTransientRemoteFailure(result.reason)).toBe(false);
+      expect(mockGetApiBase).not.toHaveBeenCalled();
+      expect(mockIsRemoteSpaLatched).not.toHaveBeenCalled();
+      expect(mockNet.fetch).not.toHaveBeenCalled();
+      // Positive control: the same fixture reaches the network for Pre-Release.
+      expect((await resolveSpaSource('prerelease')).mode).toBe('remote');
+      expect(mockGetApiBase).toHaveBeenCalledTimes(1);
+      expect(mockNet.fetch).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
+describe('remote-SPA crash-loop guard (#45)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetVersion.mockReturnValue('1.2.3');
+    mockIsRemoteSpaLatched.mockReturnValue(true);
+    mockGetLaunchUpdateChannel.mockReturnValue('prerelease');
+  });
+
+  it('returns bundled with SPA_CRASH_LOOP_REASON for hosted SaaS prerelease without fetching config when latched', async () => {
+    mockGetApiBase.mockReturnValue('https://api.concordvoice.chat');
+    mockConfigResponse('https://spa.concordvoice.chat/spa/abc1234/index.html', 7);
+
+    const result = await resolveSpaSource('prerelease');
+
+    expect(mockIsRemoteSpaLatched).toHaveBeenCalledWith('1.2.3');
+    expect(result).toEqual({
+      mode: 'bundled',
+      reason: SPA_CRASH_LOOP_REASON,
+    });
     expect(mockNet.fetch).not.toHaveBeenCalled();
-    // Positive control: the same fixture can reach the network for Stable.
-    expect((await resolveSpaSource('stable')).mode).toBe('remote');
-    expect(mockGetApiBase).toHaveBeenCalledTimes(1);
-    expect(mockNet.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves pilot, stable, logged-out, and self-hosted bundled reasons even when latched', async () => {
+    const pilotResult = await resolveSpaSource('pilot');
+    expect(pilotResult).toEqual({
+      mode: 'bundled',
+      reason: 'pilot channel uses bundled renderer',
+    });
+
+    const stableResult = await resolveSpaSource('stable');
+    expect(stableResult).toEqual({
+      mode: 'bundled',
+      reason: 'stable channel uses bundled renderer',
+    });
+
+    mockGetApiBase.mockReturnValue(null);
+    const loggedOutResult = await resolveSpaSource('prerelease');
+    expect(loggedOutResult).toEqual({
+      mode: 'bundled',
+      reason: 'no persisted API base (first launch or logged out)',
+    });
+
+    mockGetApiBase.mockReturnValue('https://chat.example.org');
+    const selfHostedResult = await resolveSpaSource('prerelease');
+    expect(selfHostedResult).toEqual({
+      mode: 'bundled',
+      reason: 'self-hosted server uses bundled renderer',
+    });
+
+    expect(mockIsRemoteSpaLatched).not.toHaveBeenCalled();
+    expect(mockNet.fetch).not.toHaveBeenCalled();
+  });
+
+  it('classifies SPA_CRASH_LOOP_REASON as unexpected, non-transient, and rejected', () => {
+    expect(isUnexpectedBundled(SPA_CRASH_LOOP_REASON)).toBe(true);
+    expect(isTransientRemoteFailure(SPA_CRASH_LOOP_REASON)).toBe(false);
+    expect(classifyFallbackReason(SPA_CRASH_LOOP_REASON)).toBe('rejected');
   });
 });

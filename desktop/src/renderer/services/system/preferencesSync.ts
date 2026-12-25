@@ -12,6 +12,7 @@
 import { e2eeService } from '../e2ee/e2eeService';
 import { apiFetch } from './apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
+import { isValidPalette } from '../../utils/ui/colorUtils';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
 import {
   deriveLegacySidebarProfiles,
@@ -23,11 +24,16 @@ import {
   type SidebarProfiles,
 } from '../../stores/ui/layoutStore';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from './postLoginHydrationLifecycle';
 
 const DEBOUNCE_MS = 3000;
+// Each retry waits twice as long as the one before, about six minutes in total.
+const MAX_PUSH_RETRIES = 6;
 
 type LegacyPanelMode = 'expanded' | 'collapsed' | 'hidden';
 
@@ -118,17 +124,19 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
     changed = true;
   }
 
-  // Color scheme: handle 'custom' with customColors specially
-  if (remote.colorScheme === 'custom' && remote.customColors) {
-    if (JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)) {
-      patched.customColors = remote.customColors;
-      patched.colorScheme = 'custom';
-      changed = true;
-    } else if (remote.colorScheme !== current.colorScheme) {
-      patched.colorScheme = remote.colorScheme;
-      changed = true;
-    }
-  } else if (remote.colorScheme !== current.colorScheme) {
+  // A saved palette also exists under a preset scheme, so it is compared on its own.
+  if (
+    isValidPalette(remote.customColors) &&
+    JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)
+  ) {
+    patched.customColors = remote.customColors;
+    changed = true;
+  }
+  // 'custom' without a usable palette would leave the app with no colours to apply.
+  if (
+    remote.colorScheme !== current.colorScheme &&
+    (remote.colorScheme !== 'custom' || isValidPalette(patched.customColors))
+  ) {
     patched.colorScheme = remote.colorScheme;
     changed = true;
   }
@@ -138,10 +146,6 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 }
 
-function applyRemoteBlob(blob: PreferencesBlob, deps: PreferencesSyncDeps): void {
-  applyRemoteAppearance(blob.settings, deps);
-  applyRemoteLayout(blob.layout, deps);
-}
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
   const current = deps.getLayout();
   const patch: Record<string, unknown> = {};
@@ -176,9 +180,9 @@ function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesS
 class PreferencesSyncService {
   // Bounded retry for a startup 401. A transient auth-bootstrap race can 401 the
   // very first preferences fetch even though the token is valid (proven by the
-  // WS connecting moments later on the same token). fetchAndApply has no other
-  // re-trigger for a single-device user — the only one is a cross-device
-  // 'preferences_updated' WS push — so without this a transient 401 silently
+  // WS connecting moments later on the same token). Little else
+  // re-triggers fetchAndApply for a single-device user — a 'preferences_updated' WS
+  // push, a reconnect, or the read before an upload retry — so without this a transient 401 silently
   // skips the remote-preference PULL for the whole session. The precipitating
   // 401's exact server-side cause is unpinned; the bounded retry is the net.
   private static readonly MAX_AUTH_RETRIES = 2;
@@ -188,9 +192,24 @@ class PreferencesSyncService {
   private unsubscribers: (() => void)[] = [];
   private isApplyingRemote = false;
   private deps: PreferencesSyncDeps | null = null;
+  /**
+   * Saved changes that no upload has confirmed yet, so the server copy is older. A remote
+   * read keeps them, also when another device changed the same setting: the server copy has
+   * no time per setting. The layout is kept as a whole.
+   */
+  private pendingAppearance: Partial<AppearanceSettings> = {};
+  private pendingLayout = false;
   private watchGeneration = 0;
+  // The sign-in that the watchers and the waiting changes belong to.
+  private watchedSession: AuthLifecycleSnapshot | null = null;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
+  // The read after sign-in replaces local changes. The read after a password change does not.
+  private firstReadReplacesLocal = false;
+  private pushRetries = 0;
+  // The last upload failed. Other devices may have saved since, so read before the next one.
+  private readBeforePush = false;
+  private retryReadActive = false;
   private blockedPush = false;
   private retrySourceRead = false;
   private legacySource: PreferencesHydrationResult = NO_LEGACY_POLICY;
@@ -214,6 +233,7 @@ class PreferencesSyncService {
   /**
    * Fetch preferences from server, decrypt, and apply to local stores.
    * If the server has no preferences yet, pushes current local state as initial sync.
+   * Changes that still wait for an upload are kept, except on the first read after sign-in.
    */
   async fetchAndApply(
     guard?: HydrationLifecycleGuard,
@@ -269,7 +289,7 @@ class PreferencesSyncService {
   private scheduleSourceRecovery(sourceOnly: boolean): void {
     if (!this.initialReadPending || this.authRetryTimer) return;
     this.retrySourceRead = true;
-    if (this.blockedPush && !sourceOnly) this.schedulePush(true);
+    if (this.blockedPush && !sourceOnly && !this.retryReadActive) this.schedulePush();
   }
 
   private async readLegacySource(
@@ -324,7 +344,12 @@ class PreferencesSyncService {
 
     this.isApplyingRemote = true;
     try {
-      applyRemoteBlob(blob, deps);
+      // The first read after sign-in always applies. A change that the server already has
+      // needs no upload, even if its own upload looked like a failure.
+      if (this.initialReadPending && this.firstReadReplacesLocal) this.clearPending();
+      else this.confirmSaved(blob);
+      applyRemoteAppearance({ ...blob.settings, ...this.pendingAppearance }, deps);
+      if (!this.pendingLayout) applyRemoteLayout(blob.layout, deps);
     } finally {
       setTimeout(() => {
         this.isApplyingRemote = false;
@@ -332,13 +357,22 @@ class PreferencesSyncService {
     }
 
     this.initialReadPending = false;
+    this.readBeforePush = false;
     this.legacySource = {
       legacyLinkPreviewCandidate: blob.linkPreviews,
       expectedPreferencesVersion: data.preferences.version,
     };
     if (this.blockedPush) {
       this.blockedPush = false;
-      this.schedulePush(true);
+      this.schedulePush();
+    } else if (
+      this.hasPending() &&
+      !this.retryReadActive &&
+      !this.debounceTimer &&
+      this.activePushControllers.size === 0
+    ) {
+      // An upload that ran out of retries left this change here. The server is reachable again.
+      this.schedulePush();
     }
     console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
     return this.legacySource;
@@ -404,10 +438,22 @@ class PreferencesSyncService {
    * Start watching local stores for changes and schedule debounced pushes.
    */
   startWatching(initialReadPending: boolean | 'refresh-before-save' = false): void {
+    // A reconnect starts this again in the same session. Another account must not get the
+    // waiting changes, and not every sign-out path calls stopWatching.
+    const sameSession = this.watchedSession !== null && isSameAuthLifecycle(this.watchedSession);
+    const { pendingAppearance, pendingLayout } = this;
     this.stopWatching();
+    this.watchedSession = captureAuthLifecycle();
+    if (sameSession) {
+      this.pendingAppearance = pendingAppearance;
+      this.pendingLayout = pendingLayout;
+      this.blockedPush = this.hasPending();
+      this.readBeforePush = this.blockedPush;
+    }
     // A temporary password-change pause cancels the old read. Recheck the
     // current source before the next write without replaying layout or theme.
     this.initialReadPending = initialReadPending !== false;
+    this.firstReadReplacesLocal = initialReadPending === true && !sameSession;
     this.retrySourceRead = initialReadPending === 'refresh-before-save';
 
     this.requireDeps(); // throws if init() was not called
@@ -426,15 +472,44 @@ class PreferencesSyncService {
     // Capture the generation so stale callbacks (from a stop/restart race) are discarded.
     const gen = this.watchGeneration;
 
-    import('../../stores/ui/settingsStore')
-      .then(({ useSettingsStore }) => {
+    Promise.all([
+      import('../../stores/ui/settingsStore'),
+      import('../../stores/ui/draftSettingsStore'),
+    ])
+      .then(([{ useSettingsStore }, { useDraftSettingsStore }]) => {
         if (gen !== this.watchGeneration) return; // stale — service was stopped/restarted
-        const unsubSettings = useSettingsStore.subscribe(
-          (state) => state.appearance,
-          () => this.schedulePush(),
-          { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
+        // Push when the SAVED appearance changes. A preview changes only the live store,
+        // and Apply changes only the drafts, so both stores are watched.
+        const saved = () => this.requireDeps().getAppearance();
+        let last = saved();
+        let queued = false;
+        // One action can write both stores, and the state between the writes was never
+        // saved, so compare once per task.
+        const onChange = () => {
+          if (queued) return;
+          if (this.isApplyingRemote) {
+            last = saved();
+            return;
+          }
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (gen !== this.watchGeneration) return;
+            const next = saved();
+            const changed = Object.entries(next).filter(
+              ([key, value]) =>
+                JSON.stringify(value) !== JSON.stringify(last[key as keyof AppearanceSettings])
+            );
+            last = next;
+            if (changed.length === 0) return;
+            Object.assign(this.pendingAppearance, Object.fromEntries(changed));
+            this.schedulePush();
+          });
+        };
+        this.unsubscribers.push(
+          useSettingsStore.subscribe(onChange),
+          useDraftSettingsStore.subscribe(onChange)
         );
-        this.unsubscribers.push(unsubSettings);
       })
       .catch(() => {
         /* module already loaded — should not fail */
@@ -453,7 +528,11 @@ class PreferencesSyncService {
             serverFolders: state.serverFolders,
             serverOrder: state.serverOrder,
           }),
-          () => this.schedulePush(),
+          () => {
+            if (this.isApplyingRemote) return;
+            this.pendingLayout = true;
+            this.schedulePush();
+          },
           { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
         );
         this.unsubscribers.push(unsubLayout);
@@ -464,14 +543,19 @@ class PreferencesSyncService {
   }
 
   /**
-   * Stop watching stores and clear pending debounce.
+   * Stop watching stores, cancel timers and uploads, and drop the changes that still wait.
    */
   stopWatching(): void {
     this.watchGeneration++;
+    this.watchedSession = null;
     this.readSequence++;
     this.retrySourceRead = false;
     this.initialReadPending = false;
     this.blockedPush = false;
+    this.clearPending();
+    this.pushRetries = 0;
+    this.readBeforePush = false;
+    this.retryReadActive = false;
     this.legacySource = NO_LEGACY_POLICY;
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -494,7 +578,7 @@ class PreferencesSyncService {
   resumeAfterPolicySync(): void {
     if (!this.blockedPush || this.initialReadPending) return;
     this.blockedPush = false;
-    this.schedulePush(true);
+    this.schedulePush();
   }
 
   /**
@@ -510,7 +594,11 @@ class PreferencesSyncService {
       // A failed reread must leave this edit queued for a successful manual retry.
       this.blockedPush = true;
       const source = await this.fetchAndApply(guard, 0, true);
-      if (source.readFailed || !this.isOperationCurrent(generation, guard)) return;
+      if (!this.isOperationCurrent(generation, guard)) return;
+      if (source.readFailed) {
+        this.scheduleRetry();
+        return;
+      }
     }
     if (this.initialReadPending) {
       this.blockedPush = true;
@@ -554,11 +642,70 @@ class PreferencesSyncService {
     await this.sendPreferences(guard, generation);
   }
 
+  /** The document that this device would upload now. */
+  private buildBlob(): PreferencesBlob {
+    const settings = this.requireDeps().getAppearance();
+    const layout = this.requireDeps().getLayout();
+    const sidebarProfiles = normalizeSidebarProfiles(
+      layout.sidebarProfiles ?? migrateLegacySidebarState(layout)
+    );
+    const liveDm = sidebarProfiles.dm;
+
+    return {
+      v: 1,
+      settings: {
+        theme: settings.theme,
+        colorScheme: settings.colorScheme,
+        fontSize: settings.fontSize,
+        compactMode: settings.compactMode,
+        reduceAnimations: settings.reduceAnimations,
+        uiScale: settings.uiScale,
+        highContrast: settings.highContrast,
+        customColors: settings.customColors,
+        // appFont/dyslexicSupport ride in the encrypted blob (the type requires the
+        // full AppearanceSettings) but are NOT yet applied cross-device on pull —
+        // matching the existing applyRemoteAppearance omission of uiScale/highContrast/
+        // reduceAnimations. Active cross-device font sync is a follow-up (#1642 deferred).
+        appFont: settings.appFont,
+        dyslexicSupport: settings.dyslexicSupport,
+        // #2369. Rides the blob on the same terms as appFont/dyslexicSupport
+        // above: synced, but deliberately NOT applied cross-device on pull
+        // (applyRemoteAppearance is untouched). Do not describe this feature
+        // as cross-device. `v` stays 1 — preferencesSync rejects a non-1 blob
+        // WHOLESALE, so bumping it would silently disable all theme and layout
+        // sync for every not-yet-updated device in the fleet.
+        gifPlayback: settings.gifPlayback,
+        // #2366. Same terms as appFont above: synced, NOT applied on pull, `v` stays 1.
+        fontMode: settings.fontMode,
+        fontHeadings: settings.fontHeadings,
+        fontNavigation: settings.fontNavigation,
+        fontMessages: settings.fontMessages,
+        // Tray icon style. Same terms as appFont: synced, NOT applied on pull, `v` stays 1.
+        trayIconStyle: settings.trayIconStyle,
+        // #36. Same terms as appFont: synced, NOT applied on pull, `v` stays 1.
+        backgroundAtmosphere: settings.backgroundAtmosphere,
+      },
+      layout: {
+        sidebarProfiles,
+        sidebarLayoutsDecoupled: layout.sidebarLayoutsDecoupled === true,
+        channelPanelPinned: liveDm.left.pinned,
+        channelPanelWidth: liveDm.left.width,
+        memberPanelMode: projectLegacyMode(liveDm.right),
+        memberPanelWidth: liveDm.right.width,
+        friendsPanelMode: projectLegacyMode(liveDm.right),
+        serverBarHeight: layout.serverBarHeight,
+        folderBarHeight: layout.folderBarHeight,
+        serverFolders: layout.serverFolders,
+        serverOrder: layout.serverOrder,
+      },
+    };
+  }
+
   private async sendPreferences(
     guard: HydrationLifecycleGuard | undefined,
     generation: number
   ): Promise<void> {
-    const deps = this.requireDeps();
+    const blob = this.buildBlob();
     const controller = new AbortController();
     const abortPush = (): void => controller.abort();
     guard?.signal.addEventListener('abort', abortPush, { once: true });
@@ -569,60 +716,6 @@ class PreferencesSyncService {
       this.isOperationCurrent(generation, guard);
 
     try {
-      const settings = deps.getAppearance();
-      const layout = deps.getLayout();
-      const sidebarProfiles = normalizeSidebarProfiles(
-        layout.sidebarProfiles ?? migrateLegacySidebarState(layout)
-      );
-      const liveDm = sidebarProfiles.dm;
-
-      const blob: PreferencesBlob = {
-        v: 1,
-        settings: {
-          theme: settings.theme,
-          colorScheme: settings.colorScheme,
-          fontSize: settings.fontSize,
-          compactMode: settings.compactMode,
-          reduceAnimations: settings.reduceAnimations,
-          uiScale: settings.uiScale,
-          highContrast: settings.highContrast,
-          customColors: settings.customColors,
-          // appFont/dyslexicSupport ride in the encrypted blob (the type requires the
-          // full AppearanceSettings) but are NOT yet applied cross-device on pull —
-          // matching the existing applyRemoteAppearance omission of uiScale/highContrast/
-          // reduceAnimations. Active cross-device font sync is a follow-up (#1642 deferred).
-          appFont: settings.appFont,
-          dyslexicSupport: settings.dyslexicSupport,
-          // #2369. Rides the blob on the same terms as appFont/dyslexicSupport
-          // above: synced, but deliberately NOT applied cross-device on pull
-          // (applyRemoteAppearance is untouched). Do not describe this feature
-          // as cross-device. `v` stays 1 — preferencesSync rejects a non-1 blob
-          // WHOLESALE, so bumping it would silently disable all theme and layout
-          // sync for every not-yet-updated device in the fleet.
-          gifPlayback: settings.gifPlayback,
-          // #2366. Same terms as appFont above: synced, NOT applied on pull, `v` stays 1.
-          fontMode: settings.fontMode,
-          fontHeadings: settings.fontHeadings,
-          fontNavigation: settings.fontNavigation,
-          fontMessages: settings.fontMessages,
-          // Tray icon style. Same terms as appFont: synced, NOT applied on pull, `v` stays 1.
-          trayIconStyle: settings.trayIconStyle,
-        },
-        layout: {
-          sidebarProfiles,
-          sidebarLayoutsDecoupled: layout.sidebarLayoutsDecoupled === true,
-          channelPanelPinned: liveDm.left.pinned,
-          channelPanelWidth: liveDm.left.width,
-          memberPanelMode: projectLegacyMode(liveDm.right),
-          memberPanelWidth: liveDm.right.width,
-          friendsPanelMode: projectLegacyMode(liveDm.right),
-          serverBarHeight: layout.serverBarHeight,
-          folderBarHeight: layout.folderBarHeight,
-          serverFolders: layout.serverFolders,
-          serverOrder: layout.serverOrder,
-        },
-      };
-
       const encrypted = await e2eeService.encryptPreferences(blob);
       if (!isCurrent()) return;
 
@@ -639,38 +732,112 @@ class PreferencesSyncService {
       if (!isCurrent()) return;
 
       if (res.ok) {
-        const data = await res.json();
-        if (!isCurrent()) return;
-        console.debug('[PrefsSync] Pushed preferences v' + data.version);
-      } else {
-        console.warn('[PrefsSync] Push failed:', res.status);
+        this.pushRetries = 0;
+        this.confirmSaved(blob);
+        console.debug('[PrefsSync] Pushed preferences');
+        return;
       }
+      console.warn('[PrefsSync] Push failed:', res.status);
+      // A refused upload would be refused again. A 401 here can be a failed token refresh.
+      const refused =
+        res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status);
+      if (refused) this.confirmSaved(blob);
+      else this.retryPush();
     } catch (err) {
       if (!isCurrent()) return;
       console.warn('[PrefsSync] Push error:', errorMessage(err));
+      this.retryPush();
     } finally {
       guard?.signal.removeEventListener('abort', abortPush);
       this.activePushControllers.delete(controller);
     }
   }
 
-  private schedulePush(deferred = false): void {
-    if (this.isApplyingRemote && !deferred) return;
+  /** Upload a waiting change now instead of when its delay ends. */
+  async flushPendingPush(): Promise<void> {
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    else if (!this.hasPending()) return;
+    this.debounceTimer = null;
+    await this.pushNow(this.watchGeneration);
+  }
+
+  private hasPending(): boolean {
+    return this.pendingLayout || Object.keys(this.pendingAppearance).length > 0;
+  }
+
+  private clearPending(): void {
+    this.pendingAppearance = {};
+    this.pendingLayout = false;
+  }
+
+  /** Stop waiting for the changes that `blob` contains. A newer change keeps waiting. */
+  private confirmSaved(blob: PreferencesBlob): void {
+    const waiting = Object.entries(this.pendingAppearance).filter(
+      ([key, value]) =>
+        JSON.stringify(value) !== JSON.stringify(blob.settings[key as keyof AppearanceSettings])
+    );
+    this.pendingAppearance = Object.fromEntries(waiting);
+    this.pendingLayout &&= JSON.stringify(blob.layout) !== JSON.stringify(this.buildBlob().layout);
+  }
+
+  /** Upload again later. The changes keep waiting when the retries run out. */
+  private retryPush(): void {
+    this.readBeforePush = true;
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry(): void {
+    if (this.debounceTimer || this.pushRetries >= MAX_PUSH_RETRIES) return;
+    this.schedulePush(this.pushRetries + 1);
+  }
+
+  private pushNow(generation: number): Promise<void> {
+    return this.readBeforePush
+      ? this.readThenPush(generation)
+      : this.pushPreferences(undefined, generation);
+  }
+
+  /** Take over what other devices saved, then upload the changes that still wait. */
+  private async readThenPush(generation: number): Promise<void> {
+    if (!this.isOperationCurrent(generation)) return;
+    this.retryReadActive = true;
+    const result = await this.fetchAndApply();
+    if (!this.isOperationCurrent(generation)) return;
+    this.retryReadActive = false;
+    if (result.readFailed) {
+      this.retryPush();
+    } else if (this.hasPending()) {
+      // An older read that this one replaced can have set a timer. This upload covers it.
+      if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+      await this.pushPreferences(undefined, generation);
+    }
+  }
+
+  private schedulePush(retry = 0): void {
+    this.pushRetries = retry;
 
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
     const generation = this.watchGeneration;
-    const timer = setTimeout(() => {
-      if (this.debounceTimer !== timer) return;
-      this.debounceTimer = null;
-      void this.pushPreferences(undefined, generation);
-    }, DEBOUNCE_MS);
+    const timer = setTimeout(
+      () => {
+        if (this.debounceTimer !== timer) return;
+        this.debounceTimer = null;
+        void this.pushNow(generation);
+      },
+      DEBOUNCE_MS * 2 ** retry
+    );
     this.debounceTimer = timer;
   }
 
   private isOperationCurrent(generation: number, guard?: HydrationLifecycleGuard): boolean {
-    return generation === this.watchGeneration && isHydrationLifecycleCurrent(guard);
+    return (
+      generation === this.watchGeneration &&
+      (this.watchedSession === null || isSameAuthLifecycle(this.watchedSession)) &&
+      isHydrationLifecycleCurrent(guard)
+    );
   }
 }
 

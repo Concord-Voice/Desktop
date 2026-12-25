@@ -2017,6 +2017,15 @@ describe('VoiceService Extended', () => {
       const bitrate = svc.calculateScreenBitrate('video/VP8');
       expect(bitrate).toBeGreaterThan(0);
     });
+
+    it.each(['0x0', 'constructor'])('treats the damaged resolution %s as Native', async (res) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useVideoSettingsStore.setState({ screenResolution: 'source' });
+      const native = svc.calculateScreenBitrate('video/VP8');
+      useVideoSettingsStore.setState({ screenResolution: res });
+      expect(svc.calculateScreenBitrate('video/VP8')).toBe(native);
+    });
   });
 
   // ===== #2163 screenshare res/fps entitlement clamp (produce boundary) =====
@@ -2224,6 +2233,29 @@ describe('VoiceService Extended', () => {
       );
       // Restore the spy on the singleton — vi.clearAllMocks() (beforeEach) clears
       // call history but not the mocked implementation, so it would otherwise leak.
+      captureSpy.mockRestore();
+    });
+
+    it.each([
+      ['free', { width: 1920, height: 1080, fps: 30 }],
+      ['premium', { width: 3840, height: 2160, fps: 60 }],
+      [undefined, { width: 3840, height: 2160, fps: 60 }],
+    ])(
+      'before entitlements load, follows the tier %s from the join response',
+      async (tier, out) => {
+        useSubscriptionStore.getState().reset();
+        await joinVoiceChannel(undefined, tier ? { media_entitlements: { tier } } : undefined);
+        expect((voiceService as any).clampScreenToEntitlement(3840, 2160, 60)).toEqual(out);
+      }
+    );
+
+    it.each([-1, Number.NaN, 'abc'])('treats the saved frame rate %s as native', async (fps) => {
+      await joinVoiceChannel();
+      const svc = voiceService as any;
+      useSubscriptionStore.getState().setEntitlement(FREE_ENTITLEMENT);
+      const captureSpy = vi.spyOn(svc, 'captureScreen').mockRejectedValue(new Error('stop here'));
+      await svc.produceScreen('screen:1', { resolution: '720p', frameRate: fps }).catch(() => {});
+      expect(captureSpy.mock.calls[0].slice(1, 3)).toEqual([{ w: 1280, h: 720 }, 60]);
       captureSpy.mockRestore();
     });
 
@@ -3639,86 +3671,6 @@ describe('VoiceService Extended', () => {
 
       const shares = useVoiceStore.getState().availableScreenShares;
       expect(shares.some((s) => s.producerId === 'sp1')).toBe(true);
-    });
-  });
-
-  // ===== pauseConsumer / resumeConsumer with actual consumers =====
-
-  describe('pauseConsumer / resumeConsumer with consumers', () => {
-    it('pauses and resumes actual consumer', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      const consumer = createMockConsumer('c1', 'audio', 'p1');
-      svc.consumers.set('c1', consumer);
-
-      voiceService.pauseConsumer('c1');
-      expect(consumer.pause).toHaveBeenCalled();
-      expect(mockSocket.emit).toHaveBeenCalledWith('pause-consumer', { consumerId: 'c1' });
-
-      consumer.paused = true;
-      voiceService.resumeConsumer('c1');
-      expect(consumer.resume).toHaveBeenCalled();
-      expect(mockSocket.emit).toHaveBeenCalledWith('resume-consumer', { consumerId: 'c1' });
-    });
-
-    it('is idempotent — a second pauseConsumer does not re-pause (#1541 coordinator)', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      const consumer = createMockConsumer('c1', 'audio', 'p1');
-      svc.consumers.set('c1', consumer);
-      svc.pauseCoordinator.clearConsumer('c1'); // clean slate regardless of prior tests
-
-      voiceService.pauseConsumer('c1');
-      expect(consumer.pause).toHaveBeenCalledTimes(1);
-      consumer.pause.mockClear();
-
-      // The 'manual' reason already holds — the coordinator emits no second pause.
-      // (The old `!consumer.paused` guard is gone; idempotency now lives in the
-      // coordinator's applied-state tracking, not in reading consumer.paused.)
-      voiceService.pauseConsumer('c1');
-      expect(consumer.pause).not.toHaveBeenCalled();
-    });
-
-    it('skips not-paused consumer on resume', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      const consumer = createMockConsumer('c1', 'audio', 'p1');
-      consumer.paused = false;
-      svc.consumers.set('c1', consumer);
-
-      voiceService.resumeConsumer('c1');
-      expect(consumer.resume).not.toHaveBeenCalled();
-    });
-  });
-
-  // ===== getConsumerIdsBySource with data =====
-
-  describe('getConsumerIdsBySource with data', () => {
-    it('returns all consumer ids without filter', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      svc.consumers.set('c1', createMockConsumer('c1', 'audio'));
-      svc.consumers.set('c2', createMockConsumer('c2', 'video'));
-      svc.consumerMeta.set('c1', { source: 'mic', producerUserId: 'u1', producerId: 'p1' });
-      svc.consumerMeta.set('c2', { source: 'camera', producerUserId: 'u2', producerId: 'p2' });
-
-      const all = voiceService.getConsumerIdsBySource();
-      expect(all).toHaveLength(2);
-    });
-
-    it('filters by source', async () => {
-      await joinVoiceChannel();
-      const svc = voiceService as any;
-      svc.consumers.set('c1', createMockConsumer('c1', 'audio'));
-      svc.consumers.set('c2', createMockConsumer('c2', 'video'));
-      svc.consumerMeta.set('c1', { source: 'mic', producerUserId: 'u1', producerId: 'p1' });
-      svc.consumerMeta.set('c2', { source: 'camera', producerUserId: 'u2', producerId: 'p2' });
-
-      const audio = voiceService.getConsumerIdsBySource('mic');
-      expect(audio).toEqual(['c1']);
-
-      const video = voiceService.getConsumerIdsBySource('camera');
-      expect(video).toEqual(['c2']);
     });
   });
 

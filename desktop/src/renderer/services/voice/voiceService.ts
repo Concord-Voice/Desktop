@@ -19,6 +19,7 @@ import { Device, types as mediasoupTypes } from 'mediasoup-client';
 import { io, Socket } from 'socket.io-client';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { advanceVoiceActionGeneration, getVoiceActionGeneration } from './voiceActionGeneration';
+import { VoiceJoinCancelledError } from './voiceJoinCancelledError';
 import {
   acquire,
   captureLeaseMessage,
@@ -171,11 +172,7 @@ import {
   resolveSessionCameraCap,
 } from '../../utils/policy/videoLimits';
 import { serverTierById, serverVideoFloorForTier } from '../../utils/policy/serverEntitlements';
-import {
-  SCREEN_RES_DIMS,
-  resolveScreenDims,
-  largestDisplayDims,
-} from '../../utils/ui/screenResolution';
+import { resolveScreenDims, largestDisplayDims } from '../../utils/ui/screenResolution';
 import {
   canCarryScreenAudio,
   verdictOffersAudio,
@@ -330,11 +327,11 @@ interface RemoteVideoLayerPayload extends RemoteVideoTileRenderState, RemoteVide
  *
  * `deferred` exists because it is emphatically NOT a pressure failure, and
  * collapsing it into `fallback` is the bug it was added to fix: one user can
- * legitimately have several camera consumers (the PiP window consumes the same
- * producer on a second recv transport), `profileDecoders` classifies each in
- * turn, and the per-user step budget is shared. Two red consumers for one user
- * would spend two steps in a single pass, and a third would read "no step left"
- * and pause somebody who had just been stepped down twice (CodeRabbit, #3279).
+ * legitimately have several camera consumers (a camera replacement overlaps two
+ * briefly), `profileDecoders` classifies each in turn, and the per-user step
+ * budget is shared. Two red consumers for one user would spend two steps in a
+ * single pass, and a third would read "no step left" and pause somebody who had
+ * just been stepped down twice (CodeRabbit, #3279).
  */
 type CameraPressureLayerRequestResult = 'emitted' | 'fallback' | 'deferred';
 
@@ -550,6 +547,15 @@ function isRetryableEncryptRebaseError(err: unknown): boolean {
 function stopStreamTracks(stream: MediaStream | null | undefined): void {
   if (!stream) return;
   for (const t of stream.getTracks()) t.stop();
+}
+
+/** Run one teardown step whose failure must not stop the steps after it. */
+function bestEffort(step: () => void): void {
+  try {
+    step();
+  } catch {
+    /* the steps after this one still run */
+  }
 }
 
 /**
@@ -895,7 +901,7 @@ class VoiceService {
 
   private requireJoinOwnership(owner: VoiceJoinOwner | undefined, cleanupGeneration: number): void {
     this.requireRecoveryOwnership(owner);
-    if (this.emergencyCleanupGeneration !== cleanupGeneration)
+    if (this.joinCancelled || this.emergencyCleanupGeneration !== cleanupGeneration)
       throw new E2EEInitializationSupersededError();
   }
 
@@ -970,6 +976,7 @@ class VoiceService {
    */
   private cameraSpatialCapForSession: 0 | 1 | 2 | null = null;
   private videoBitrateCapsForSession: VideoBitrateCaps | null = null;
+  private admittedTierForSession: unknown = null;
   private audioCapsForSession: SessionAudioCaps | null = null;
 
   // Local producers: source → Producer
@@ -997,8 +1004,27 @@ class VoiceService {
   private localMicStream: MediaStream | null = null;
   /** Single-flight guard for initial channel/DM joins. */
   private joinInFlight = false;
+  /** Joins that got the capture lease. From that point a join settles the call itself. */
+  private joinTakeovers = 0;
+  /**
+   * Work that waits for the join in flight to settle: what plain leaves still owe, and a
+   * legacy-pipeline rebuild asked for during that join.
+   */
+  private afterUndecidedJoin: (() => void)[] = [];
+  /** Plain leaves still in their cleanup. No automatic rebuild may start under one. */
+  private plainLeavesInFlight = 0;
+  /** Sockets of calls a join switched away from. A server close of one ends nothing. */
+  private readonly switchedFromSockets = new WeakSet<Socket>();
+  /** The user left while a join was pending: that join must stop at its next check. */
+  private joinCancelled = false;
+  /** The channel or conversation id of the join in flight. */
+  private joinTargetId: string | null = null;
+  /** Ends the join's wait for a connection. A closed socket fires no event that would. */
+  private abortConnectWait: (() => void) | null = null;
   /** A forced teardown invalidates every asynchronous stage of an active join. */
   private emergencyCleanupGeneration = 0;
+  /** Emergency cleanups that ran to their end: each ended the call and decided the lease. */
+  private emergencyCleanupsCompleted = 0;
   /** Single-flight guard for #1790 network-change media-session resume. */
   private resumeInFlight = false;
   /** Bumped on every user camera toggle; a post-resume camera restore yields to it (#4179). */
@@ -1047,15 +1073,6 @@ class VoiceService {
 
   /** producerIds with a tune-in currently in flight — dedupe guard (#2088). */
   private readonly tuneInsInFlight = new Set<string>();
-
-  // Original router RTP capabilities from the SFU (stored for PiP Device.load())
-  private routerRtpCapabilities: mediasoupTypes.RtpCapabilities | null = null;
-
-  // PiP producer lifecycle callbacks — wired by MainView when proxy is active
-  onProducerAdded: ((producerId: string, userId: string, source: string) => void) | null = null;
-  onProducerClosed: ((producerId: string, userId: string) => void) | null = null;
-  onMediaKeyVersionChanged: ((keyVersion: number) => void) | null = null;
-  onPeerDecryptKeysRemoved: ((userId: string) => void) | null = null;
 
   // E2EE
   private mediaEncryption: MediaEncryption | null = null;
@@ -1710,7 +1727,7 @@ class VoiceService {
 
   /**
    * Calculate recommended screen share bitrate using current screen settings.
-   * Resolves 'source' resolution to actual capture dimensions when available.
+   * Resolves 'source' (or a damaged value) to actual capture dimensions when available.
    * If codecMime is not provided, infers from active screen codec or preferred codec.
    */
   private calculateScreenBitrate(codecMime?: string | null): number {
@@ -1720,27 +1737,16 @@ class VoiceService {
       codecMime = activeCodec ?? preferredCodec ?? null;
     }
     const vs = useVideoSettingsStore.getState();
-    const resMap: Record<string, { w: number; h: number }> = {
-      ...SCREEN_RES_DIMS,
-      source: { w: 3840, h: 2160 },
-    };
-    const parsed = vs.screenResolution.match(/^(\d+)x(\d+)$/);
-    let res = parsed
-      ? { w: Number(parsed[1]), h: Number(parsed[2]) }
-      : resMap[vs.screenResolution] || resMap['1080p'];
-
-    // For 'source' resolution, use actual capture dimensions if available
-    if (vs.screenResolution === 'source') {
-      const screenTrack = this.localScreenStream?.getVideoTracks()[0];
-      if (screenTrack?.readyState === 'live') {
-        const settings = screenTrack.getSettings();
-        if (settings.width && settings.height) {
-          res = { w: settings.width, h: settings.height };
-        }
-      }
+    // For 'source' (or a damaged value), use actual capture dimensions if available
+    let source = { w: 3840, h: 2160 };
+    const screenTrack = this.localScreenStream?.getVideoTracks()[0];
+    if (screenTrack?.readyState === 'live') {
+      const settings = screenTrack.getSettings();
+      if (settings.width && settings.height) source = { w: settings.width, h: settings.height };
     }
+    const res = resolveScreenDims(vs.screenResolution, source);
 
-    const effectiveFps = vs.screenFrameRate === 0 ? 60 : vs.screenFrameRate;
+    const effectiveFps = vs.screenFrameRate > 0 ? vs.screenFrameRate : 60;
     // #2163: clamp the estimate inputs to the free stream entitlement so the
     // recommended bitrate matches the (clamped) capture. No-op for premium/native.
     const clamped = this.clampScreenToEntitlement(res.w, res.h, effectiveFps);
@@ -1752,7 +1758,8 @@ class VoiceService {
    * active voice server's Mach video floor (#2163, Desktop #54). Reads the live
    * subscription and active voice server snapshots; DM calls (activeServerId ===
    * null), Groundspeed, and unknown/absent tiers receive no floor. Premium/native
-   * and the pre-hydrate window are no-ops (fail-open premium safety).
+   * is a no-op, and so is the pre-hydrate window (fail-open premium safety) unless
+   * the join response admitted this session as `free`.
    */
   private clampScreenToEntitlement(
     w: number,
@@ -1761,11 +1768,16 @@ class VoiceService {
   ): { width: number; height: number; fps: number } {
     const voiceServerId = useVoiceStore.getState().activeServerId;
     const serverTier = serverTierById(useServerStore.getState().servers, voiceServerId);
+    const sub = useSubscriptionStore.getState();
+    // Until the store hydrates, the join response is the only word on the tier. A session
+    // admitted as free gets the degraded free floor, which is enforced; anything else keeps
+    // the #2172 fail-open.
+    const admittedFree = !sub.hydrated && !sub.degraded && this.admittedTierForSession === 'free';
     return clampScreenForSubscription(
       w,
       h,
       fps,
-      useSubscriptionStore.getState(),
+      admittedFree ? { ...sub, degraded: true } : sub,
       serverVideoFloorForTier(serverTier)
     );
   }
@@ -3776,7 +3788,7 @@ class VoiceService {
   private consecutiveGreenIntervals = 0;
 
   /**
-   * Single owner of per-consumer pause state across visibility / IGNIS / PiP reasons.
+   * Single owner of per-consumer pause state across visibility / IGNIS / stream-mute reasons.
    * Effects are bound to mediasoup-client pause/resume + the SFU pause/resume emits.
    * See internal-reference and the #1541 spec.
    */
@@ -3797,7 +3809,7 @@ class VoiceService {
 
   /**
    * Per-user, per-tile visibility (`userId → tileId → isVisible`). A participant can render
-   * in several tiles at once (grid + bar + PiP); a consumer is hidden only when EVERY known
+   * in several tiles at once (grid + bar + pop-out); a consumer is hidden only when EVERY known
    * tile is hidden. Survives consumer create/teardown.
    */
   private readonly tileVisibilityByUser = new Map<string, Map<string, boolean>>();
@@ -3845,7 +3857,7 @@ class VoiceService {
     string,
     { wasDominant: boolean; timer: ReturnType<typeof setTimeout> }
   >();
-  /** Whether the whole window is currently hidden (document.hidden). */
+  /** Whether the main window's document is currently hidden (document.hidden). */
   private documentHidden = false;
   /** Bound visibilitychange handler, retained for removeEventListener. */
   private boundDocVisibility: (() => void) | null = null;
@@ -4157,7 +4169,8 @@ class VoiceService {
   ): Promise<void> {
     if (!store.activeChannelId) return;
     // The join was granted the capture lease before this leave; keep it for the new call.
-    await this.leaveChannel({ keepCaptureLease: true });
+    // The user's mute and deafen carry over too, so the new microphone starts paused.
+    await this.leaveChannel({ switchingCall: true });
     if (!callStateToPreserve || useVoiceStore.getState().callState.kind !== 'idle') return;
     useVoiceStore.getState().setCallState(callStateToPreserve);
   }
@@ -4203,6 +4216,9 @@ class VoiceService {
       expectedAuthGeneration?: number;
     }
   ): Promise<void> {
+    // Refused before anything else: a join that does not start must not cancel a recovery
+    // join in flight, whose rejoin prompt would then stay on "rejoining".
+    if (this.joinInFlight) throw new Error('Another voice call is already in progress');
     if (!opts?.internalRebuild && !opts?.privacyIntent) advanceVoiceActionGeneration();
     const cleanupGeneration = this.emergencyCleanupGeneration;
     const recoveryOwner =
@@ -4218,11 +4234,12 @@ class VoiceService {
     // The rebuild's own join runs after its intent check, so clearing here is
     // harmless for it and decisive against a racing user join.
     this.legacyRebuildIntent = null;
-    if (this.joinInFlight) throw new Error('Another voice call is already in progress');
     if (!opts?.internalRebuild) {
       dismissSupersededSoftDisconnectPrompt(channelId, joinType);
     }
     this.joinInFlight = true;
+    this.joinCancelled = false;
+    this.joinTargetId = channelId;
     let shouldRecoverJoinFailure = false;
     let connectingStarted = false;
     try {
@@ -4235,6 +4252,7 @@ class VoiceService {
       // tears nothing down, because this document may still hold a live call.
       if (!(await this.acquireVoiceJoinLease(joinType === 'dm' ? channelId : undefined))) return;
       shouldRecoverJoinFailure = true;
+      this.joinTakeovers += 1;
       await this.leaveActiveChannelBeforeJoin(store, callStateToPreserve);
       this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
 
@@ -4290,21 +4308,26 @@ class VoiceService {
       this.startDecoderBudgetProfiling();
       this.startAvSyncSampling();
     } catch (err) {
-      // A completed leave owns disconnected; a reconnecting initial join still
-      // owns its failure until resumeAfterReconnect claims the rebuild.
-      if (
-        this.shouldRecoverInitialJoinFailure(
-          shouldRecoverJoinFailure,
-          connectingStarted,
-          opts?.internalRebuild === true
-        )
-      ) {
-        await this.handleJoinFailure(err);
-      }
-      throw err;
+      await this.settleFailedJoin(
+        err,
+        shouldRecoverJoinFailure,
+        connectingStarted,
+        opts?.internalRebuild === true
+      );
+      throw this.joinCancelled ? new VoiceJoinCancelledError() : err;
     } finally {
       this.joinInFlight = false;
+      this.joinCancelled = false;
+      this.joinTargetId = null;
+      this.runAfterUndecidedJoin();
     }
+  }
+
+  /** Run what waited for the join that just settled. */
+  private runAfterUndecidedJoin(): void {
+    const owed = this.afterUndecidedJoin;
+    this.afterUndecidedJoin = [];
+    for (const settle of owed) settle();
   }
 
   /**
@@ -4323,6 +4346,8 @@ class VoiceService {
       store.setCaptureMovedNotice(false);
       return true;
     }
+    // The user already left, so the answer has nobody to tell.
+    if (this.joinCancelled) throw new VoiceJoinCancelledError();
     // The DM `joining` state is released whether this join claimed it or a ring did (the
     // ring's accept path sets it before calling in), so a Stay or a refusal cannot leave a
     // `joining` state that its caller would promote to `in-call` with no media session.
@@ -4350,7 +4375,9 @@ class VoiceService {
     opts: { internalRebuild?: boolean; privacyIntent?: unknown } | undefined,
     directDMJoiningState: Extract<CallState, { kind: 'joining' }> | undefined
   ): void {
-    if (opts?.privacyIntent && this.socket) this.restorePostResumeMuteState(this.socket);
+    // A deafen carried over from the previous call must reach the new room.
+    const restorePrivacy = opts?.privacyIntent || useVoiceStore.getState().isDeafened;
+    if (restorePrivacy && this.socket) this.restorePostResumeMuteState(this.socket);
 
     store.setConnectionState('connected');
     notificationSoundService.stopAllLoops();
@@ -4645,6 +4672,54 @@ class VoiceService {
     );
   }
 
+  /**
+   * Decide what a join that threw leaves behind. A completed leave owns disconnected; a
+   * reconnecting initial join still owns its failure until resumeAfterReconnect claims the
+   * rebuild.
+   */
+  private async settleFailedJoin(
+    err: unknown,
+    leaseGranted: boolean,
+    connectingStarted: boolean,
+    internalRebuild: boolean
+  ): Promise<void> {
+    if (this.joinCancelled) {
+      // The user pressed Leave during this join: end with no call and no error.
+      if (!leaseGranted) return;
+      await this.tearDownPendingJoin();
+      if (this.newerRingShowing()) return;
+      notificationSoundService.stopAllLoops();
+      useVoiceStore.getState().reset();
+      return;
+    }
+    if (this.shouldRecoverInitialJoinFailure(leaseGranted, connectingStarted, internalRebuild)) {
+      await this.handleJoinFailure(err);
+    }
+  }
+
+  /** Close whatever a join had opened, and give its capture lease back. */
+  private async tearDownPendingJoin(): Promise<void> {
+    // Defense in depth: if cleanup() throws (mediasoup transport teardown,
+    // E2EE worker crash mid-destroy, etc.), the caller's store reset MUST still
+    // run, or a ghost call stays in the UI. Log the cleanup failure separately
+    // so it isn't silently lost.
+    let mediaTornDown = true;
+    try {
+      await this.cleanup();
+    } catch (cleanupErr) {
+      mediaTornDown = false;
+      console.error(
+        'Cleanup failed during join-error recovery:',
+        this.sanitizeErrForLog(cleanupErr)
+      );
+      this.forceStopLocalMedia();
+    }
+    // The failed join's media is gone, so its capture lease goes too (#87 §3.8). A cleanup
+    // that threw skipped part of the teardown, so then the lease stays held: releasing could
+    // let another connection capture beside what is left here.
+    if (mediaTornDown) releaseVoiceJoinWhenCapturesSettle();
+  }
+
   private async handleJoinFailure(err: unknown): Promise<void> {
     const store = useVoiceStore.getState();
     // Sanitized error for log sink — strips control chars + bounds length
@@ -4662,25 +4737,9 @@ class VoiceService {
         );
     }
     notificationSoundService.stopAllLoops();
-    // Defense in depth: if cleanup() throws (mediasoup transport teardown,
-    // E2EE worker crash mid-destroy, etc.), the store.reset() + 'error'
-    // transition below MUST still run — otherwise the ghost-state bug this
-    // catch block fixes regresses on a different failure mode. Log the
-    // cleanup failure separately so it isn't silently lost.
-    let mediaTornDown = true;
-    try {
-      await this.cleanup();
-    } catch (cleanupErr) {
-      mediaTornDown = false;
-      console.error(
-        'Cleanup failed during join-error recovery:',
-        this.sanitizeErrForLog(cleanupErr)
-      );
-    }
-    // The failed join's media is gone, so its capture lease goes too (#87 §3.8). A cleanup
-    // that threw may have skipped the track teardown, so then the lease stays held until the
-    // document ends; releasing would let another connection capture beside live tracks.
-    if (mediaTornDown) releaseVoiceJoinWhenCapturesSettle();
+    await this.tearDownPendingJoin();
+    // Leave was pressed during the teardown: it owns the final state, with no error.
+    if (this.joinCancelled) return;
     // store.setActiveChannel runs early in joinChannel (before mic / media-
     // plane handshake), so a late-stage failure leaves activeChannelId
     // pointing at the channel we never actually joined. Reset clears that
@@ -4758,13 +4817,13 @@ class VoiceService {
 
   private resetStoreAfterLeave(
     store: ReturnType<typeof useVoiceStore.getState>,
-    isInternalRebuild: boolean
+    keepPrivacy: boolean
   ): void {
-    if (!isInternalRebuild) {
+    if (!keepPrivacy) {
       store.reset();
       return;
     }
-    // Internal rebuilds can wait on producer close. Read privacy at the last
+    // The leave can wait on producer close. Read privacy at the last
     // possible moment so a mute/deafen during that await survives the reset.
     const { isMuted, isDeafened } = useVoiceStore.getState();
     store.reset();
@@ -4775,8 +4834,8 @@ class VoiceService {
   /** Leave the current voice channel */
   async leaveChannel(opts?: {
     internalRebuild?: boolean;
-    /** Only a join's leave-before-join: that join already holds the lease. */
-    keepCaptureLease?: boolean;
+    /** Only a leave with a join right behind it: keeps the capture lease, mute and deafen. */
+    switchingCall?: boolean;
   }): Promise<void> {
     const isInternalRebuild = opts?.internalRebuild === true;
     // Any user-initiated leave cancels a pending legacy-fallback rebuild —
@@ -4785,7 +4844,12 @@ class VoiceService {
     if (!isInternalRebuild) {
       advanceVoiceActionGeneration();
       this.legacyRebuildIntent = null;
+      if (this.joinInFlight && !opts?.switchingCall) {
+        this.joinCancelled = true;
+        this.abortConnectWait?.();
+      }
     }
+    const plainLeave = !isInternalRebuild && !opts?.switchingCall;
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     const isDMCall = store.isDMCall;
@@ -4799,10 +4863,12 @@ class VoiceService {
     if (this.socket?.connected) {
       this.socket.emit('leave-room');
     }
-    await this.cleanup(isInternalRebuild);
-    // #87 §3.8: the tracks are stopped, so the lease can go. A rebuild re-joins at once
-    // and keeps it. Fire-and-forget: release never rejects.
-    if (!isInternalRebuild && !opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    if (opts?.switchingCall && this.socket) this.switchedFromSockets.add(this.socket);
+    const takeovers = this.joinTakeovers;
+    await this.cleanupForLeave(isInternalRebuild, plainLeave, takeovers);
+    // A join took the call over while this leave ran. The store and the sounds are that
+    // join's now, and its own leave has ended the old call in the store.
+    if (this.joinTakeovers !== takeovers) return;
 
     notificationSoundService.stopAllLoops();
     const leaveSound = isDMCall ? 'call-ended' : 'voice-leave';
@@ -4817,7 +4883,131 @@ class VoiceService {
       store.removeChannelVoiceMember(channelId, localUserId);
     }
 
-    this.resetStoreAfterLeave(store, isInternalRebuild);
+    this.resetStoreAfterLeave(store, !plainLeave);
+  }
+
+  /**
+   * Run a leave's cleanup, then do what the leave owes. When the cleanup of a plain leave
+   * succeeds that is the capture lease (#87 §3.8): the tracks are stopped, so it can go. A
+   * rebuild re-joins at once and keeps it. When the cleanup fails the call still ends here,
+   * because the server was already told. Only a switching leave is left to its caller: the
+   * join it runs in settles that failure. The first error is always rethrown.
+   */
+  private async cleanupForLeave(
+    isInternalRebuild: boolean,
+    plainLeave: boolean,
+    takeovers: number
+  ): Promise<void> {
+    if (plainLeave) this.plainLeavesInFlight += 1;
+    const cleanupsCompleted = this.emergencyCleanupsCompleted;
+    try {
+      await this.cleanup(isInternalRebuild);
+    } catch (err) {
+      // An emergency cleanup that ran to its end during a rebuild's leave already ended the
+      // call and decided the lease: the outage teardown keeps it for its rejoin. One that
+      // threw part way did neither, so the fallback still runs. A plain leave still releases.
+      const rebuildStillOwnsCall =
+        isInternalRebuild && this.emergencyCleanupsCompleted === cleanupsCompleted;
+      if (plainLeave || rebuildStillOwnsCall) {
+        this.settleLeave(takeovers, () => this.endCallAfterFailedLeave());
+      }
+      throw err;
+    } finally {
+      if (plainLeave) this.plainLeavesInFlight -= 1;
+    }
+    // Fire-and-forget: release never rejects.
+    if (plainLeave) this.settleLeave(takeovers, releaseVoiceJoinWhenCapturesSettle);
+  }
+
+  /**
+   * Run `settle` unless a join took the call over since `takeovers` was read: that join owns
+   * the call and its lease. A newer join still waiting for the lease decides first, so then
+   * `settle` runs when that join has settled. Running it now would cancel the join.
+   */
+  private settleLeave(takeovers: number, settle: () => void): void {
+    const settleUnlessTakenOver = (): void => {
+      if (this.joinTakeovers === takeovers) settle();
+    };
+    if (this.joinInFlight && !this.joinCancelled) {
+      this.afterUndecidedJoin.push(settleUnlessTakenOver);
+    } else {
+      settleUnlessTakenOver();
+    }
+  }
+
+  /**
+   * A ring with no call in the store. A leave that completed has already reset the store, so
+   * that ring is a newer call. With a call still in the store, no leave completed.
+   */
+  private newerRingShowing(): boolean {
+    const { callState, activeChannelId } = useVoiceStore.getState();
+    const ringing = callState.kind === 'incoming-ringing' || callState.kind === 'outgoing-ringing';
+    return ringing && !activeChannelId;
+  }
+
+  /** End the call locally after a leave whose cleanup failed. Never throws. */
+  private endCallAfterFailedLeave(): void {
+    bestEffort(() => notificationSoundService.stopAllLoops());
+    // The reset below would also clear what a join refused during this leave told the user.
+    const { joinError } = useVoiceStore.getState();
+    try {
+      this.emergencyCleanup();
+    } catch (cleanupErr) {
+      // The step that failed the leave can fail here too. Capture, the socket and the store
+      // still go, so no device keeps capturing and the UI leaves the call. The capture lease
+      // stays held, because the rest of the teardown was skipped.
+      console.error(
+        'Local cleanup after a failed leave failed:',
+        this.sanitizeErrForLog(cleanupErr)
+      );
+      this.forceStopLocalMedia();
+      bestEffort(() => useVoiceStore.getState().reset());
+    }
+    if (joinError) bestEffort(() => useVoiceStore.getState().setJoinError(joinError));
+  }
+
+  /**
+   * Stop capture and the socket one step at a time, after a teardown that threw. Never throws.
+   * A capture still in flight is invalidated first, and the live settings subscriptions go
+   * too: either can bring the microphone back.
+   */
+  private forceStopLocalMedia(): void {
+    this.invalidateVideoReproduces();
+    this.invalidateMicReproduces(true);
+    for (const stream of [this.localMicStream, this.localCameraStream, this.localScreenStream]) {
+      bestEffort(() => this.stopMediaStream(stream));
+    }
+    bestEffort(() => this.stopScreenAudioHost());
+    bestEffort(() => this.teardownLiveSubscriptions());
+    // The teardown that threw may have stopped before these. A producer left in the map
+    // would make the next call's camera or share button do nothing.
+    for (const t of [this.sendTransport, this.recvTransportAudio, this.recvTransportVideo]) {
+      bestEffort(() => t?.close());
+    }
+    this.sendTransport = null;
+    this.recvTransportAudio = null;
+    this.recvTransportVideo = null;
+    this.producers.clear();
+    this.consumers.clear();
+    this.consumerMeta.clear();
+    this.iceServers = null;
+    bestEffort(() => this.socket?.disconnect());
+    this.socket = null;
+  }
+
+  /** True while a Leave the user pressed is still running. A server move must not join over it. */
+  isLeaving(): boolean {
+    return this.plainLeavesInFlight > 0;
+  }
+
+  /**
+   * Leave the active channel because access to it was revoked. A switch already closing
+   * that call needs nothing more, and a plain leave would cancel the join to the next one.
+   */
+  async leaveRevokedChannel(): Promise<void> {
+    const switchingAway =
+      this.joinTargetId !== null && this.joinTargetId !== useVoiceStore.getState().activeChannelId;
+    if (!switchingAway) await this.leaveChannel();
   }
 
   /**
@@ -4833,30 +5023,30 @@ class VoiceService {
    */
   emergencyCleanup(opts?: { keepCaptureLease?: boolean }): void {
     this.emergencyCleanupGeneration += 1;
+    // The call ends here, so a rebuild that is waiting must not rejoin it.
+    this.legacyRebuildIntent = null;
     this.clearAuthRenewalRetry();
     this.mediaHandshake = null;
-    this.cleanupMediaAndTransports();
-    this.cleanupTimersAndE2EE();
-
-    // Disconnect socket (fire-and-forget)
     try {
-      this.socket?.disconnect();
-    } catch {
-      /* ignore */
+      this.cleanupMediaAndTransports();
+      this.cleanupTimersAndE2EE();
+    } finally {
+      // Also after a throw above: the socket and the store must not stay in the call.
+      bestEffort(() => this.socket?.disconnect());
+      this.socket = null;
+
+      // Reset device and consume queues
+      this.device = null;
+      this.consumeQueueAudio = Promise.resolve();
+      this.consumeQueueVideo = Promise.resolve();
+
+      // Reset store
+      useVoiceStore.getState().clearAvailableScreenShares();
+      useVoiceStore.getState().reset();
     }
-    this.socket = null;
-
-    // Reset device, router caps, and consume queues
-    this.device = null;
-    this.routerRtpCapabilities = null;
-    this.consumeQueueAudio = Promise.resolve();
-    this.consumeQueueVideo = Promise.resolve();
-
-    // Reset store
-    useVoiceStore.getState().clearAvailableScreenShares();
-    useVoiceStore.getState().reset();
 
     if (!opts?.keepCaptureLease) releaseVoiceJoinWhenCapturesSettle();
+    this.emergencyCleanupsCompleted += 1;
   }
 
   /**
@@ -4939,7 +5129,6 @@ class VoiceService {
 
     // Load device with router capabilities
     this.device = new Device();
-    this.routerRtpCapabilities = roomJoined.rtpCapabilities;
     await this.device.load({ routerRtpCapabilities: roomJoined.rtpCapabilities });
     this.requireJoinOwnership(recoveryOwner, cleanupGeneration);
 
@@ -5018,6 +5207,8 @@ class VoiceService {
       roomJoined,
       joinData.media_entitlements
     );
+    this.admittedTierForSession =
+      (joinData.media_entitlements as { tier?: unknown } | null | undefined)?.tier ?? null;
     this.audioCapsForSession = resolveSessionAudioCaps(
       roomJoined,
       joinData.media_entitlements,
@@ -5135,7 +5326,12 @@ class VoiceService {
         return;
       }
       if (this.isRoomOwnershipRefusal(err)) {
-        await this.retryResumeAfterOwnershipRefusal(channelId, joinType);
+        // A failed rebuild leave ends the call itself. Only its rejection is left to handle.
+        await this.retryResumeAfterOwnershipRefusal(channelId, joinType).catch(
+          (retryErr: unknown) => {
+            console.warn('Voice resume rebuild failed:', errorMessage(retryErr));
+          }
+        );
         return;
       }
       console.warn('Voice resume after network change failed:', errorMessage(err));
@@ -5179,6 +5375,8 @@ class VoiceService {
     channelId: string,
     joinType: 'channel' | 'dm'
   ): Promise<void> {
+    // The user is leaving this call: a rebuild started now would rejoin it.
+    if (this.plainLeavesInFlight > 0) return;
     const intent = Symbol('resume-rebuild');
     const authGeneration = useAuthStore.getState().authGeneration;
     this.legacyRebuildIntent = intent;
@@ -5297,6 +5495,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
   }
 
@@ -5987,6 +6186,7 @@ class VoiceService {
    * to 1080p30 (Codex review #2172). Mirrors the Settings UI, which resolves 'source'
    * via getDisplayInfo. Fixed presets and WxH parse via the shared resolveScreenDims;
    * falls back to 4K when getDisplayInfo is unavailable (dev/web) — a safe over-clamp.
+   * A damaged saved value gets the same 4K fallback, without a display lookup.
    *
    * Uses the largest-area display, NOT the specific shared `sourceId` (Gitar review
    * #2172): on a multi-monitor setup, sharing a smaller secondary is conservatively
@@ -6508,11 +6708,11 @@ class VoiceService {
     const resolution = options?.resolution ?? screenSettings.screenResolution;
     const frameRate = options?.frameRate ?? screenSettings.screenFrameRate;
     const contentType = options?.contentType ?? screenSettings.screenContentType;
-    const screenFps = frameRate === 0 ? 60 : frameRate;
+    const screenFps = frameRate > 0 ? frameRate : 60;
     // #2163: resolve 'source'/native to the REAL display dims (not a 4K fallback),
     // then clamp res/fps to the free stream entitlement (tiered pixel-rate) so a
-    // sub-1080p Native share keeps its correct fps tier. Premium/native + pre-hydrate
-    // are structural no-ops.
+    // sub-1080p Native share keeps its correct fps tier. Premium/native is a
+    // structural no-op; for pre-hydrate see clampScreenToEntitlement.
     const rawRes = await this.resolveCaptureDims(resolution);
     if (!isCurrent()) {
       stopStreamTracks(preAcquired?.stream);
@@ -6910,7 +7110,7 @@ class VoiceService {
   }
 
   private hasCoordinatedConsumerPause(consumerId: string): boolean {
-    return (['visibility', 'ignis', 'manual'] as const).some((reason) =>
+    return (['visibility', 'ignis'] as const).some((reason) =>
       this.pauseCoordinator.hasReason(consumerId, reason)
     );
   }
@@ -7101,6 +7301,18 @@ class VoiceService {
 
   /** Mute toggle while no mic producer is mapped (codec replacement pending or failed). */
   private toggleMuteWithoutProducer(store: ReturnType<typeof useVoiceStore.getState>): void {
+    // While the call connects or rebuilds, keep a mute: mic adoption reads isMuted, so
+    // dropping it would start the mic after the user muted. An unmute waits for the mic,
+    // because a server mute may not be known yet.
+    const micPending =
+      this.joinInFlight || this.resumeInFlight || this.legacyRebuildIntent !== null;
+    if (micPending && store.activeChannelId && !store.isMuted) {
+      store.setMuted(true);
+      this.applyOptimisticMute(store, true);
+      notificationSoundService.play('mute');
+      return;
+    }
+
     const transport = this.sendTransport;
     if (
       !this.micReproduceArmed ||
@@ -7133,7 +7345,7 @@ class VoiceService {
     }
     // #2153: a policed mic can only come back through a rejoin. resume-producer carries no
     // ack, so the server's refusal would be invisible — this is the second guard behind
-    // the locked MediaButton, and it also covers the PiP controls' toggle-mute action.
+    // the locked MediaButton, and it also covers mute from the call pop-out.
     if (this.isMediaPolicyLatched(producer.id)) return;
 
     const wasMuted = store.isMuted;
@@ -7425,7 +7637,7 @@ class VoiceService {
     const clamped = this.clampScreenToEntitlement(
       rawRes.w,
       rawRes.h,
-      frameRate === 0 ? 60 : frameRate
+      frameRate > 0 ? frameRate : 60
     );
     return {
       dims: { w: clamped.width, h: clamped.height },
@@ -8161,6 +8373,13 @@ class VoiceService {
         return;
       }
 
+      // No consumer: the server refused it, or it failed closed. A tune-in recorded now would
+      // show the share as loading and block every retry, so offer the share again instead.
+      if (!consumerId) {
+        this.offerScreenShareAgain(producerId, userId);
+        return;
+      }
+
       // Track in store
       store.tuneIn(producerId, consumerId);
 
@@ -8171,15 +8390,45 @@ class VoiceService {
 
       store.updateParticipant(userId, { isScreenSharing: true });
 
-      // Consume paired screen audio if available (keep mapping for re-tune)
-      const audioProducerId = this.pendingScreenAudioProducers.get(userId);
-      if (audioProducerId) {
-        await this.consumeProducer(audioProducerId, userId, 'audio');
-      }
+      await this.consumePairedScreenAudio(producerId, userId, sessionGeneration);
     } finally {
       if (sessionGeneration === this.videoReproduceGeneration) {
         this.tuneInsInFlight.delete(producerId);
       }
+    }
+  }
+
+  /** Put a share back in the available list, if its producer is still live. */
+  private offerScreenShareAgain(producerId: string, userId: string): void {
+    const state = useVoiceStore.getState();
+    const share = state.activeScreenShares[producerId];
+    if (!share) return;
+    state.addAvailableScreenShare({
+      producerId,
+      userId,
+      username: share.username,
+      displayName: share.displayName,
+    });
+  }
+
+  /**
+   * Consume a share's paired sound if there is one (the mapping is kept for a re-tune), and
+   * close it again if the share was tuned out meanwhile.
+   */
+  private async consumePairedScreenAudio(
+    producerId: string,
+    userId: string,
+    sessionGeneration: number
+  ): Promise<void> {
+    const audioProducerId = this.pendingScreenAudioProducers.get(userId);
+    if (!audioProducerId) return;
+    await this.consumeProducer(audioProducerId, userId, 'audio');
+    if (sessionGeneration !== this.videoReproduceGeneration) return;
+    // A tune-out during that await found no sound to close, so close it now. Not when the
+    // sharer replaced the picture meanwhile and that share is tuned in: the sound is its sound.
+    const state = useVoiceStore.getState();
+    if (!(producerId in state.tunedInScreenShares) && !this.isUserScreenTunedIn(userId, state)) {
+      this.closeScreenAudioConsumerForUser(userId, state);
     }
   }
 
@@ -8345,16 +8594,6 @@ class VoiceService {
     return undefined;
   }
 
-  /** Pause a consumer (egress + local) for an explicit external reason (e.g. PiP ownership). */
-  pauseConsumer(consumerId: string): void {
-    this.pauseCoordinator.addReason(consumerId, 'manual');
-  }
-
-  /** Release an explicit external pause; the consumer resumes unless another reason holds. */
-  resumeConsumer(consumerId: string): void {
-    this.pauseCoordinator.removeReason(consumerId, 'manual');
-  }
-
   // ─── Per-stream screenshare audio mute (#2162) ─────────────────────
 
   /**
@@ -8436,6 +8675,9 @@ class VoiceService {
   ): void {
     if (source === 'camera') {
       this.applyInitialVisibilityReason(consumerId, producerUserId);
+    } else if (source === 'screen') {
+      // A share tuned in while the main window is hidden and no surface shows it starts paused.
+      this.updateVisibilityReason(consumerId, producerUserId, 'screen');
     } else if (source === 'screen-audio') {
       this.applyInitialScreenMuteReason(consumerId, producerUserId);
     }
@@ -8543,9 +8785,7 @@ class VoiceService {
   // `cameraConsumerIdsForUser`. Do not reintroduce a singular camera lookup.
 
   /** First remote SCREEN consumer id for a producing user (#1924); feeds screen
-   *  set-preferred-layers demand. Deliberately SINGULAR where camera is plural
-   *  (#3279): the PiP screen path bypasses it via emitPreferredLayersForConsumer,
-   *  because this lookup resolves the main window's PAUSED screen consumer. */
+   *  set-preferred-layers demand. Singular where camera is plural (#3279). */
   private findScreenConsumerIdForUser(userId: string): string | null {
     for (const [id, meta] of this.consumerMeta) {
       if (meta.source === 'screen' && meta.producerUserId === userId) return id;
@@ -8563,25 +8803,47 @@ class VoiceService {
   }
 
   /**
-   * A user's camera tiles are "hidden" only when at least one tile is known AND none is
-   * visible. No tiles known yet → NOT hidden (default visible) — never pause a consumer
-   * before any tile has reported, which would cause a pause→resume + keyframe churn on
-   * every join.
+   * A user's camera is hidden when no known tile shows it. Each tile answers for its own
+   * document, so a pop-out keeps the camera running while the main window is hidden. With
+   * no tile known yet the main document decides: while it is visible, never pause a consumer
+   * before a tile has reported, which would cause a pause→resume + keyframe churn on every
+   * join.
    */
   private tileHidden(userId: string): boolean {
     const tiles = this.tileVisibilityByUser.get(userId);
-    if (!tiles || tiles.size === 0) return false;
+    if (!tiles || tiles.size === 0) return this.documentHidden;
     for (const visible of tiles.values()) {
       if (visible) return false;
     }
     return true;
   }
 
-  /** Set/clear the visibility reason for one consumer = (all tiles hidden) OR (window hidden). */
-  private updateVisibilityReason(consumerId: string, userId: string): void {
-    const hidden = this.tileHidden(userId) || this.documentHidden;
+  /**
+   * Set or clear the visibility reason for one consumer. A screen pauses only while the main
+   * document is hidden and no surface, such as a pop-out, shows it: scrolling a share out of
+   * view in a visible window does not pause it.
+   */
+  private updateVisibilityReason(
+    consumerId: string,
+    userId: string,
+    source: RemoteVideoSource
+  ): void {
+    const screens = this.remoteScreenRenderStateByUser.get(userId)?.values() ?? [];
+    const hidden =
+      source === 'screen'
+        ? this.documentHidden && !Array.from(screens).some((state) => state.visible)
+        : this.tileHidden(userId);
     if (hidden) this.pauseCoordinator.addReason(consumerId, 'visibility');
     else this.pauseCoordinator.removeReason(consumerId, 'visibility');
+  }
+
+  /** Re-check the visibility reason on each consumer of one user's camera or screen. */
+  private refreshVisibilityReasons(userId: string, source: RemoteVideoSource): void {
+    for (const [id, meta] of this.consumerMeta) {
+      if (meta.producerUserId === userId && meta.source === source) {
+        this.updateVisibilityReason(id, userId, source);
+      }
+    }
   }
 
   private remoteVideoDevicePixelRatio(): number {
@@ -8597,8 +8859,7 @@ class VoiceService {
     // (roomManager.ts:2804) reads `source === 'screen' ? 2 : maxCameraSpatialLayerForParticipant(...)`,
     // so the SFU deliberately gives screen consumers the full range regardless of
     // the viewer's camera entitlement. Applying the camera cap here pinned a free
-    // viewer's full-stage and PiP screen shares one layer below what was on offer
-    // — two of this helper's three callers are screen paths (Codex, #3279).
+    // viewer's full-stage screen share one layer below what was on offer (Codex, #3279).
     source: RemoteVideoSource = 'camera'
   ): RemoteVideoLayerPayload {
     const devicePixelRatio = this.remoteVideoDevicePixelRatio();
@@ -8701,21 +8962,15 @@ class VoiceService {
   }
 
   private emitPreferredLayersForUser(userId: string, source: RemoteVideoSource = 'camera'): void {
-    // CAMERA fans out; SCREEN stays singular, and the asymmetry is deliberate.
+    // CAMERA fans out; SCREEN stays singular.
     //
     // SFU layer demand is consumer-scoped, and one producing user legitimately has
-    // several camera consumers (a PiP window consumes the same producer on a second
-    // recv transport; a camera replacement overlaps two briefly). The pressure
+    // several camera consumers (a camera replacement overlaps two briefly). The pressure
     // step-down already addresses every one of them. This emit is the RESTORE side
     // of that same ledger -- `clearRemoteVideoPressureAndEmit` calls it after three
     // green cycles -- so addressing only the first left every sibling pinned at the
     // stepped-down layer for the rest of the session, with the ledger reading zero.
     // Stepping down as a group and restoring one is the bug (Codex, #3279).
-    //
-    // Screen keeps `findScreenConsumerIdForUser` because its single-consumer
-    // resolution is a documented design rather than an oversight: the PiP screen
-    // path deliberately bypasses this function via `emitPreferredLayersForConsumer`,
-    // since this lookup resolves the main window's PAUSED screen consumer.
     const consumerIds =
       source === 'screen'
         ? [this.findScreenConsumerIdForUser(userId)].filter((id): id is string => id !== null)
@@ -8759,25 +9014,6 @@ class VoiceService {
     // A connection edge or a late consumer registration must re-deliver the
     // current demand even if an earlier send was de-duped or arrived too early.
     this.lastPreferredLayerKeyByConsumer.delete(consumerId);
-    this.emitPreferredLayers(consumerId, payload);
-  }
-
-  /**
-   * Emit set-preferred-layers demand for an EXPLICIT consumer id (#1924, PiP screen).
-   * A PiP window runs a socket-less voiceService in a separate BrowserWindow, so it
-   * can't report render-state itself — it proxies an explicit RPC (via PipSignalingProxy)
-   * to THIS main window, which owns the socket the PiP's consumer was created on. Address
-   * the PiP's OWN consumer id passed in — deliberately NOT via emitPreferredLayersForUser /
-   * findScreenConsumerIdForUser, which resolve to the main window's now-PAUSED screen
-   * consumer (the wrong one, and paused, so its demand would never reach the SFU).
-   * Screen has no BWE pressure machinery in v1, so pressure is forced to ZERO steps
-   * and the userId arg to layerPayloadForTileState is inert.
-   */
-  emitPreferredLayersForConsumer(
-    consumerId: string,
-    renderState: RemoteVideoTileRenderState
-  ): void {
-    const payload = this.layerPayloadForTileState('', renderState, 0, 'screen');
     this.emitPreferredLayers(consumerId, payload);
   }
 
@@ -8856,7 +9092,7 @@ class VoiceService {
 
   /**
    * Renderer reports whether ONE camera tile (a stable per-instance `tileId`) is visible.
-   * The same participant can render in several tiles at once (grid + bar + PiP); the consumer
+   * The same participant can render in several tiles at once (grid + bar + pop-out); the consumer
    * is paused only when EVERY known tile is hidden, so an off-screen bar entry never freezes
    * video that's visible in the grid (#1541 Gitar review).
    */
@@ -8864,9 +9100,7 @@ class VoiceService {
     const tiles = this.tileVisibilityByUser.get(userId) ?? new Map<string, boolean>();
     tiles.set(tileId, visible);
     this.tileVisibilityByUser.set(userId, tiles);
-    for (const id of this.cameraConsumerIdsForUser(userId)) {
-      this.updateVisibilityReason(id, userId);
-    }
+    this.refreshVisibilityReasons(userId, 'camera');
   }
 
   setRemoteVideoRenderState(
@@ -8893,17 +9127,19 @@ class VoiceService {
     });
     stateMap.set(userId, tiles);
 
-    // Camera drives the per-consumer visibility-pause coordinator (#1541). Screen
-    // pause is window-hidden/tuned-out driven (handleDocumentVisibilityChange), so the
-    // screen reporter contributes ONLY layer demand — never a pause reason.
+    // Both sources drive the visibility pause (#1541). A camera reports `visible` from
+    // intersection alone, so its own document's visibility is added here. A screen's
+    // `visible` already includes it.
     if (source === 'camera') {
-      this.setRemoteVideoVisibility(userId, state.visible, tileId);
+      this.setRemoteVideoVisibility(userId, state.visible && state.focusedWindow, tileId);
+    } else {
+      this.refreshVisibilityReasons(userId, source);
     }
     this.emitPreferredLayersForUser(userId, source);
   }
 
   /**
-   * Deregister a camera tile on unmount — NOT a "report hidden", so a closing PiP frame
+   * Deregister a tile on unmount — NOT a "report hidden", so a closing pop-out card
    * doesn't freeze a still-visible grid tile. Prunes the user entry when empty so the map
    * never accumulates departed users (#1541 Gitar review).
    */
@@ -8912,15 +9148,13 @@ class VoiceService {
     tileId: string,
     source: RemoteVideoSource = 'camera'
   ): void {
-    // Camera-only: the visibility-pause coordinator (#1541) tracks camera tiles.
+    // Camera-only: tileVisibilityByUser (#1541) tracks camera tiles.
     if (source === 'camera') {
       const tiles = this.tileVisibilityByUser.get(userId);
       if (tiles) {
         tiles.delete(tileId);
         if (tiles.size === 0) this.tileVisibilityByUser.delete(userId);
-        for (const id of this.cameraConsumerIdsForUser(userId)) {
-          this.updateVisibilityReason(id, userId);
-        }
+        this.refreshVisibilityReasons(userId, source);
       }
     }
 
@@ -8934,6 +9168,7 @@ class VoiceService {
     // the last visible demand until the consumer itself closes.
     const removedState = renderStates.get(tileId);
     renderStates.delete(tileId);
+    if (source === 'screen') this.refreshVisibilityReasons(userId, source);
     if (renderStates.size === 0) {
       // Screen-only: the last visible screen surface for this sharer just unmounted —
       // release the layer/gate (extracted to keep this function under the S3776 limit).
@@ -8973,26 +9208,24 @@ class VoiceService {
 
   /** Apply the current visibility intent to a freshly-routed camera consumer. */
   private applyInitialVisibilityReason(consumerId: string, userId: string): void {
-    this.updateVisibilityReason(consumerId, userId);
+    this.updateVisibilityReason(consumerId, userId, 'camera');
     this.emitPreferredLayersForUser(userId);
   }
 
-  /** Window hidden/shown → fan the visibility reason across all remote video consumers. */
+  /** Main window hidden/shown → re-check the visibility reason on all remote video consumers. */
   private handleDocumentVisibilityChange(hidden: boolean): void {
     this.documentHidden = hidden;
     for (const [id, meta] of this.consumerMeta) {
-      if (meta.source === 'camera') {
-        this.updateVisibilityReason(id, meta.producerUserId);
-      } else if (meta.source === 'screen') {
-        // Tuned-in screen tiles have no per-tile observer; window-hidden alone drives them.
-        if (this.documentHidden) this.pauseCoordinator.addReason(id, 'visibility');
-        else this.pauseCoordinator.removeReason(id, 'visibility');
+      if (meta.source === 'camera' || meta.source === 'screen') {
+        this.updateVisibilityReason(id, meta.producerUserId, meta.source);
       }
     }
   }
 
   private registerDocumentVisibilityListener(): void {
     if (this.boundDocVisibility) return;
+    // Read the current state too: a call can be rebuilt while the main window is hidden.
+    this.documentHidden = document.hidden;
     this.boundDocVisibility = () => this.handleDocumentVisibilityChange(document.hidden);
     document.addEventListener('visibilitychange', this.boundDocVisibility);
   }
@@ -9005,133 +9238,6 @@ class VoiceService {
     this.documentHidden = false;
     this.tileVisibilityByUser.clear();
     this.resetRemoteVideoLayeringState();
-  }
-
-  /** Get consumer IDs filtered by source (e.g. 'audio', 'camera', 'screen'). No filter returns all. */
-  getConsumerIdsBySource(source?: string): string[] {
-    if (!source) return Array.from(this.consumers.keys());
-    const ids: string[] = [];
-    for (const [id, meta] of this.consumerMeta) {
-      if (meta.source === source) ids.push(id);
-    }
-    return ids;
-  }
-
-  /** Get the router's RTP capabilities (needed for PiP voice client Device.load()) */
-  getRouterRtpCapabilities(): mediasoupTypes.RtpCapabilities | null {
-    return this.routerRtpCapabilities;
-  }
-
-  /** Get all consumer metadata entries (used by PiP signaling proxy for ownership transfer) */
-  getConsumerMeta(): Map<string, { source: string; producerUserId: string; producerId: string }> {
-    return new Map(this.consumerMeta);
-  }
-
-  /**
-   * Derive a decrypt frame key for a PiP window's own E2EE Worker (2026-08-21 PiP E2EE gap).
-   *
-   * A PiP BrowserWindow consumes producers independently, so it needs its own
-   * decrypt transform and therefore its own frame keys — but it has no
-   * e2eeService, no IndexedDB private key and no CSK unwrap. The main window
-   * owns all of that already, so the PiP asks for the one derived artifact it
-   * needs. The returned `CryptoKey` travels the BroadcastChannel by structured
-   * clone, as a handle rather than raw bytes — but frame keys are EXTRACTABLE
-   * by construction (the ratchet must export them), so this is not a
-   * confidentiality boundary against same-origin script, only an avoidance of
-   * materializing key bytes. See pipSignalingTypes.GetFrameKeyRequest.
-   *
-   * `keyVersion`/`keyId` are optional: omitted for the PiP's initial
-   * pre-consume provision (answered with the channel's current pair), supplied
-   * verbatim when the PiP Worker reports a typed miss for an exact epoch.
-   *
-   * Throws when there is no active channel or E2EE is not initialized — the PiP
-   * treats that as fail-closed and does not play the stream.
-   */
-  async deriveFrameKeyForPip(
-    senderUserId: string,
-    keyVersion?: number,
-    keyId?: number
-  ): Promise<{ key: CryptoKey; keyVersion: number; keyId: number }> {
-    const mediaEncryption = this.mediaEncryption;
-    if (!mediaEncryption) throw new Error('E2EE: media encryption is not initialized');
-
-    const channelId = useVoiceStore.getState().activeChannelId;
-    if (!channelId) throw new Error('E2EE: no active voice channel');
-    const localUserId = useUserStore.getState().user?.id;
-    if (!localUserId) throw new Error('E2EE: no active user');
-    const e2eeWorker = this.e2eeWorker;
-    this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-    this.assertActiveConnectedPeer(senderUserId);
-
-    // PiP's optional pair comes from a frame miss, not authoritative signaling.
-    // Admit it through the same gate as the main Worker and legacy pipeline.
-    const frameTriggered = keyVersion !== undefined || keyId !== undefined;
-    if (frameTriggered && (keyVersion === undefined || keyId === undefined)) {
-      throw new Error('E2EE: incomplete frame-key request');
-    }
-    const requestedVersion = keyVersion ?? mediaEncryption.getKeyVersion();
-    const requestedId = keyId ?? mediaEncryption.getCurrentKeyId();
-    const provisionToken = frameTriggered
-      ? this.frameKeyProvisionGate.admit(
-          senderUserId,
-          requestedVersion,
-          requestedId,
-          mediaEncryption.getKeyVersion(),
-          mediaEncryption.getCurrentKeyId()
-        )
-      : null;
-    if (frameTriggered && !provisionToken) throw new Error('E2EE: frame-key request not admitted');
-
-    try {
-      const peerRevocationGen = this.getPeerRevocationGen(mediaEncryption, senderUserId);
-      const material = await e2eeService.getChannelKeyMaterial(channelId);
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      const resolvedVersion = keyVersion ?? material.keyVersion;
-      const resolvedKeyId = keyId ?? requestedId;
-
-      // The frame stamp cannot authorize a version or epoch. Recheck after the
-      // await so a rotation cannot turn an admitted current pair into a stale one.
-      if (
-        resolvedVersion !== mediaEncryption.getKeyVersion() ||
-        resolvedKeyId !== mediaEncryption.getCurrentKeyId()
-      ) {
-        throw new Error('E2EE: frame-key request superseded by rotation');
-      }
-      const csk =
-        resolvedVersion === material.keyVersion
-          ? material.channelKey
-          : await e2eeService.getChannelKeyByVersion(channelId, resolvedVersion);
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      if (
-        resolvedVersion !== mediaEncryption.getKeyVersion() ||
-        resolvedKeyId !== mediaEncryption.getCurrentKeyId()
-      ) {
-        throw new Error('E2EE: frame-key request superseded by rotation');
-      }
-
-      const key = await mediaEncryption.addDecryptKeyAtVersion(
-        csk,
-        senderUserId,
-        resolvedVersion,
-        resolvedKeyId
-      );
-      this.assertCurrentDecryptKeyContext(channelId, localUserId, mediaEncryption, e2eeWorker);
-      this.assertActiveConnectedPeer(senderUserId);
-      this.assertPeerDecryptKeyNotRevoked(mediaEncryption, senderUserId, peerRevocationGen);
-      return { key, keyVersion: resolvedVersion, keyId: resolvedKeyId };
-    } finally {
-      if (provisionToken) this.frameKeyProvisionGate.release(provisionToken);
-    }
-  }
-
-  /** Proxy a signaling event to the media plane (used by PiP signaling proxy) */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- T defaults to `any` to avoid forcing PiP-proxy callers to parameterize every signaling forward; callers that care about the response type set T explicitly
-  forwardToServer<T = any>(event: string, data?: unknown): Promise<T> {
-    return this.emitAsync<T>(event, data);
   }
 
   /**
@@ -9215,12 +9321,13 @@ class VoiceService {
     this.inputVolumeUnsub = null;
     const graph = this.micGraph;
     this.micGraph = null;
-    useVoiceStore.getState().setDynamicGateStatus(null);
+    // Capture stops before the store hears of it, so a store write that throws leaks nothing.
     if (graph) this.disposeMicGraph(graph);
     if (this.localMicStream) {
       for (const t of this.localMicStream.getTracks()) t.stop();
       this.localMicStream = null;
     }
+    useVoiceStore.getState().setDynamicGateStatus(null);
   }
 
   private cleanupCameraState(): void {
@@ -9349,11 +9456,6 @@ class VoiceService {
   private iceConfigForTransport(): { iceServers?: RTCIceServer[]; iceTransportPolicy?: 'all' } {
     if (!this.iceServers || this.iceServers.length === 0) return {};
     return { iceServers: this.iceServers, iceTransportPolicy: 'all' };
-  }
-
-  /** Read access for PipSignalingProxy's create-recv-transport response (#3104). */
-  getIceServersForPip(): RTCIceServer[] | null {
-    return this.iceServers;
   }
 
   private async createSendTransport(): Promise<void> {
@@ -9826,6 +9928,10 @@ class VoiceService {
       // to avoid leaking server-side consumers that the client can't attach.
       const result = await this.requestConsume(producerId, senderUserId, kind);
       if (!result) return;
+      // The server answers a repeat consume of one producer with the consumer it already made.
+      // That consumer is live here: building it again would add its mid a second time, and
+      // closing it for a cancelled repeat would end the first request's media.
+      if (this.consumers.has(result.id)) return;
       if (this.isConsumeCancelled(sessionGeneration, token)) {
         socket?.emit('close-consumer', { consumerId: result.id });
         return;
@@ -10233,7 +10339,6 @@ class VoiceService {
       if (this.attachedCameraProducerId(userId) !== producerId) return;
       store.updateParticipant(userId, { isVideoOn: true });
     }
-    this.onProducerAdded?.(producerId, userId, source);
   }
 
   private canConsumeCameraProducer(source: string, userId: string, producerId: string): boolean {
@@ -10270,7 +10375,6 @@ class VoiceService {
       store.updateParticipant(userId, { screenAudioStream: undefined });
       this.pendingScreenAudioProducers.delete(userId);
     }
-    this.onProducerClosed?.(producerId, userId);
   }
 
   private cleanupServerClosedLocalProducer(producerId: string, source: string): void {
@@ -10632,8 +10736,11 @@ class VoiceService {
       // eslint-disable-next-line no-restricted-syntax -- reason is a string, not an Error; no err.cause propagation risk
       console.warn('Media plane disconnected:', reason);
       if (reason === 'io server disconnect') {
-        // Server forcibly disconnected us — full cleanup
-        this.emergencyCleanup();
+        // Server forcibly disconnected us — full cleanup. Not for a call that a join is
+        // switching away from: its leave ends that session, and the server can close this
+        // socket during the leave (it does when the leave revokes a temporary channel grant).
+        // A cleanup here would end the join that follows.
+        if (!this.switchedFromSockets.has(owningSocket)) this.emergencyCleanup();
       } else if (reason !== 'io client disconnect') {
         // Unexpected disconnect (transport close, ping timeout, etc.)
         // Don't play for voluntary leaves — leaveChannel already plays voice-leave
@@ -11244,7 +11351,7 @@ class VoiceService {
         continue;
       }
       // Release IGNIS's hold. The consumer resumes locally unless another reason
-      // (visibility / manual) still holds — that is the #1541 anti-clobber fix.
+      // (visibility) still holds — that is the #1541 anti-clobber fix.
       this.pauseCoordinator.removeReason(id, 'ignis');
       console.warn(`IGNIS GREEN recovery: resuming consumer ${id}`);
       return; // one per green window — gradual step-up
@@ -11540,7 +11647,6 @@ class VoiceService {
         keyVersion: context.keyVersion,
       };
       context.e2eeWorker?.postMessage(workerMessage);
-      this.onMediaKeyVersionChanged?.(context.keyVersion);
       console.debug('E2EE: sender re-based encrypt key on CSK rotation', {
         channelId: context.channelId,
         keyVersion: context.keyVersion,
@@ -11873,7 +11979,6 @@ class VoiceService {
       const workerMessage: E2EEWorkerMessage = { type: 'removeDecryptKeys', userId };
       this.e2eeWorker.postMessage(workerMessage);
     }
-    this.onPeerDecryptKeysRemoved?.(userId);
 
     this.checkSoloBandwidthSaving();
     await this.rotateE2EEAfterUserLeft(e2eeEpoch);
@@ -12574,6 +12679,7 @@ class VoiceService {
     const consumer = this.consumers.get(consumerId);
     if (!consumer || consumer.closed) return;
 
+    const sessionWorker = this.e2eeWorker;
     let packetsReceived = 0;
     try {
       const stats = await consumer.rtpReceiver?.getStats();
@@ -12583,6 +12689,10 @@ class VoiceService {
     } catch {
       return; // stats unavailable (torn down mid-probe) — nothing to judge
     }
+    // The worker changed during the read: a teardown began, or an init retry replaced it.
+    // The new worker never counted this consumer's frames, so asking it would read as a
+    // bypass. Nothing to judge, and a rebuild here could rejoin a call the user left.
+    if (this.e2eeWorker !== sessionWorker) return;
 
     const action = decideBypassProbeAction(packetsReceived, entered, probe.phase, probe.attempt);
     switch (action) {
@@ -12619,8 +12729,7 @@ class VoiceService {
         if (!receiver || !worker) {
           // Bypass already CONFIRMED — returning here would leave a consumer
           // known to be feeding ciphertext to the decoder playing on with no
-          // further probe. Fail closed instead. (Gitar, PR #2870; the same
-          // shape it found in the PiP mirror of this code.)
+          // further probe. Fail closed instead. (Gitar, PR #2870.)
           this.closeConsumerAfterDecryptTransformFailure(
             consumer,
             'confirmed bypass could not be re-attached (receiver or worker unavailable)'
@@ -12686,6 +12795,22 @@ class VoiceService {
       );
       return;
     }
+    // A rebuild under a join still in flight would leave that join connected to nothing.
+    // Rebuild when it settles, unless the user is leaving: that would rejoin the call.
+    // Only a receive transport built before the switch needs it: a call that the join
+    // connected afterwards is already on the legacy pipeline.
+    if (this.joinInFlight) {
+      this.afterUndecidedJoin.push(() => {
+        const needsRebuild = Object.values(this.recvInsertableStreams).includes(false);
+        if (this.plainLeavesInFlight === 0 && needsRebuild) this.rebuildOnLegacyPipeline();
+      });
+      return;
+    }
+    this.rebuildOnLegacyPipeline();
+  }
+
+  /** Leave and rejoin the active call, so that its new transports use the legacy pipeline. */
+  private rebuildOnLegacyPipeline(): void {
     const store = useVoiceStore.getState();
     const channelId = store.activeChannelId;
     console.error(
@@ -12702,6 +12827,7 @@ class VoiceService {
         await this.leaveChannel({ internalRebuild: true });
         // Ownership check: a user-initiated leave or join during the rebuild
         // window clears the intent — the user's action wins, no auto-rejoin.
+        // An emergency cleanup clears it too: that call has ended.
         if (
           this.legacyRebuildIntent !== intent ||
           useAuthStore.getState().authGeneration !== authGeneration
@@ -12741,6 +12867,7 @@ class VoiceService {
       producerId: consumer.producerId,
       reason,
     });
+    const producerUserId = this.consumerMeta.get(consumer.id)?.producerUserId;
     if (!consumer.closed) consumer.close();
     this.consumers.delete(consumer.id);
     this.decoderBudgetSampler.deleteConsumer(consumer.id);
@@ -12752,6 +12879,30 @@ class VoiceService {
     this.testServerPausedConsumerIds.delete(consumer.id);
     this.serverResumeOnUndeafenConsumerIds.delete(consumer.id);
     this.socket?.emit('close-consumer', { consumerId: consumer.id });
+    if (producerUserId) this.dropClosedConsumerStream(consumer, producerUserId);
+  }
+
+  /**
+   * Take a closed consumer's stream out of the store, so that no tile keeps its last frame.
+   * The producer is still live, so the camera and share flags stay. A closed screen consumer
+   * is also tuned out: left tuned in, the share shows as loading and cannot be tuned in again.
+   * Never throws: the caller's legacy fallback must still run.
+   */
+  private dropClosedConsumerStream(consumer: mediasoupTypes.Consumer, userId: string): void {
+    const fields = ['audioStream', 'videoStream', 'screenStream', 'screenAudioStream'] as const;
+    try {
+      const store = useVoiceStore.getState();
+      const participant = store.participants[userId];
+      const field = fields.find((key) => participant?.[key]?.getTracks().includes(consumer.track));
+      if (field) store.updateParticipant(userId, { [field]: undefined });
+      if (store.tunedInScreenShares[consumer.producerId] === consumer.id) {
+        this.tuneOutOfScreenShare(consumer.producerId).catch((err: unknown) => {
+          console.warn('E2EE: could not tune out a closed screen share:', errorMessage(err));
+        });
+      }
+    } catch (err) {
+      console.warn('E2EE: could not drop a closed consumer stream:', errorMessage(err));
+    }
   }
 
   // ─── Helpers ───────────────────────────────────────────────────────
@@ -12774,6 +12925,7 @@ class VoiceService {
       const finish = (cb: () => void): void => {
         if (settled) return;
         settled = true;
+        this.abortConnectWait = null;
         clearTimeout(timeout);
         socket.off('connect', onConnect);
         socket.off('connect_error', onConnectError);
@@ -12794,6 +12946,7 @@ class VoiceService {
         VOICE_CONNECT_TIMEOUT_MS
       );
 
+      this.abortConnectWait = () => finish(() => reject(new VoiceJoinCancelledError()));
       socket.on('connect', onConnect);
       socket.on('connect_error', onConnectError);
       socket.io.on('reconnect_failed', onReconnectFailed);
@@ -12912,6 +13065,7 @@ class VoiceService {
     this.iceServers = null;
     this.cameraSpatialCapForSession = null;
     this.videoBitrateCapsForSession = null;
+    this.admittedTierForSession = null;
     this.audioCapsForSession = null;
 
     // Stop local VAD and live subscriptions; cleanupMicState retired the graph.
@@ -12956,9 +13110,8 @@ class VoiceService {
     this.socket?.disconnect();
     this.socket = null;
 
-    // Reset device and router capabilities
+    // Reset device
     this.device = null;
-    this.routerRtpCapabilities = null;
   }
 
   // ─── OS Permission Helper (#197) ────────────────────────────────────
