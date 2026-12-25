@@ -452,7 +452,7 @@ describe('ws-events schemas — happy path (one per event)', () => {
     expect(result.success).toBe(true);
   });
 
-  it('DMConversationUpdatedSchema accepts full, null, and partial envelopes and rejects invalid IDs', () => {
+  it('DMConversationUpdatedSchema accepts full, null, and partial envelopes and rejects invalid inputs', () => {
     expect(
       DMConversationUpdatedSchema.safeParse({
         type: 'dm_conversation_updated',
@@ -479,6 +479,18 @@ describe('ws-events schemas — happy path (one per event)', () => {
       DMConversationUpdatedSchema.safeParse({
         type: 'dm_conversation_updated',
         data: { conversation_id: 'not-a-uuid' },
+      }).success
+    ).toBe(false);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, icon_url: '' },
+      }).success
+    ).toBe(false);
+    expect(
+      DMConversationUpdatedSchema.safeParse({
+        type: 'dm_conversation_updated',
+        data: { conversation_id: UUID_A, icon_url: 'javascript:alert(1)' },
       }).success
     ).toBe(false);
   });

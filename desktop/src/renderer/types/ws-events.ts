@@ -897,8 +897,8 @@ export const DMConversationUpdatedSchema = z.object({
   type: z.literal('dm_conversation_updated'),
   data: z.object({
     conversation_id: UUID,
-    name: z.string().nullable().optional(),
-    icon_url: z.string().nullable().optional(),
+    name: z.string().max(256).nullable().optional(),
+    icon_url: MediaURL.nullable().optional(),
   }),
 });
 

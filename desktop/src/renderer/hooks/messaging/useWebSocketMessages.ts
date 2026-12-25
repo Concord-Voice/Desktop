@@ -3132,12 +3132,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     });
 
     // Group DM name/icon updated — msg.data narrowed to DMConversationUpdatedPayload.
+    // Always target the canonical route derived from the validated UUID so a
+    // crafted icon_url cannot invalidate unrelated media cache entries.
     const unsubDMConvUpdated = wsService.on('dm_conversation_updated', (msg) => {
       const data = msg.data;
+      const iconPath = `/api/v1/media/dm-icons/${data.conversation_id}`;
       if (data.icon_url) {
-        invalidateAuthenticatedMediaUrl(data.icon_url);
+        invalidateAuthenticatedMediaUrl(iconPath);
       } else if (data.icon_url === null) {
-        evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${data.conversation_id}`);
+        evictAuthenticatedMediaUrl(iconPath);
       }
       useDMStore.getState().updateConversation(data.conversation_id, {
         ...(data.name !== undefined ? { name: data.name } : {}),
