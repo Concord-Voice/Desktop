@@ -199,5 +199,20 @@ describe('verifyManifest', () => {
         expect(result.errors.some((e) => /schema violation/.test(e))).toBe(true);
       }
     );
+
+    it.each([
+      '../evil.exe',
+      'https://evil.example/ConcordVoice.exe',
+      'Concord\u2019Setup.exe',
+      'dir/ConcordVoice.exe',
+    ])('rejects a manifest with unsafe artifact url: %s', (badUrl) => {
+      const manifest = `version: 0.1.21\nfiles:\n  - url: ${JSON.stringify(badUrl)}\n    sha512: ${PLAUSIBLE_WRONG_SHA512}\n    size: 10\nreleaseDate: '2026-04-15T00:00:00.000Z'\n`;
+      const manifestPath = path.join(dir, 'latest.yml');
+      writeFileSync(manifestPath, manifest);
+
+      const result = verifyManifest(manifestPath);
+      expect(result.ok).toBe(false);
+      expect(result.errors.some((e) => /schema violation/.test(e))).toBe(true);
+    });
   });
 });

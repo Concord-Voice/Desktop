@@ -182,7 +182,7 @@ const PILOT_UPDATE_ENDPOINT_ORIGIN = new URL(PILOT_UPDATE_ENDPOINT_URL).origin;
 const PILOT_UPDATE_PREFIX = '/api/v1/updates/pilot/';
 const PILOT_TICKET_PATH = '/api/v1/updates/pilot/ticket';
 
-function isPilotAssetUrl(rawUrl: string): boolean {
+export function isPilotAssetUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.origin !== PILOT_UPDATE_ENDPOINT_ORIGIN) return false;
