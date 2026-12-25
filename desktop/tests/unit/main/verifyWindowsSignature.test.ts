@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type * as ChildProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +29,7 @@ const spawnState = vi.hoisted(() => ({
 }));
 
 vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
+  const actual = await importOriginal<typeof ChildProcess>();
   return {
     ...actual,
     spawn: (
