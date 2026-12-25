@@ -2970,7 +2970,7 @@ registerIpc(
   'app-global-read',
   (_sender, _event, version: unknown) => fetchRemoteReleaseNotes(version),
   {
-    refusal: () => ({
+    refusal: async () => ({
       version: '',
       summary: '',
       body: '',

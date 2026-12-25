@@ -799,7 +799,7 @@ async function ensurePilotAuthForStartup(deadlineMs: number): Promise<boolean> {
   if (remaining === 0) return false;
   try {
     const restored = await raceWithTimeout(custody.restoreRefreshToken(), remaining);
-    if (restored.timedOut || restored.value.status !== 'restored') return false;
+    if (restored.timedOut || restored.value.status !== 'ok') return false;
     const refreshRemaining = Math.max(0, deadlineMs - Date.now());
     if (refreshRemaining === 0) return false;
     const refreshed = await raceWithTimeout(custody.performRefresh(), refreshRemaining);

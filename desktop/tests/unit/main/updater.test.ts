@@ -50,7 +50,9 @@ const mockGetCachedAccessToken = vi.hoisted(() =>
   vi.fn<() => string | null>(() => 'saas-jwt-token')
 );
 const mockRestoreRefreshToken = vi.hoisted(() =>
-  vi.fn(async () => ({ status: 'none' as const }))
+  vi.fn(async (): Promise<{ status: 'no_session' | 'ok' | 'tampered' | 'unavailable' }> => ({
+    status: 'no_session',
+  }))
 );
 const mockPerformRefresh = vi.hoisted(() => vi.fn(async () => ({ status: 'failed' as const })));
 const mockGetApiBaseUrl = vi.hoisted(() => vi.fn(() => 'https://api.concordvoice.chat'));
@@ -2166,7 +2168,7 @@ describe('updater', () => {
         JSON.stringify({ channel: 'pilot', autoUpdate: true })
       );
       mockGetCachedAccessToken.mockReturnValue(null);
-      mockRestoreRefreshToken.mockResolvedValueOnce({ status: 'none' });
+      mockRestoreRefreshToken.mockResolvedValueOnce({ status: 'no_session' });
       const { updater } = await loadModule();
       updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
         deferScheduledChecks: true,
@@ -2177,6 +2179,33 @@ describe('updater', () => {
       });
       expect(outcome).toBe('skipped');
       expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    });
+
+    it('runStartupSplashAutoUpdate restores and refreshes Pilot auth before checking', async () => {
+      const fs = await import('node:fs');
+      vi.mocked(fs.default.readFileSync).mockReturnValue(
+        JSON.stringify({ channel: 'pilot', autoUpdate: true })
+      );
+      let cachedToken: string | null = null;
+      mockGetCachedAccessToken.mockImplementation(() => cachedToken);
+      mockRestoreRefreshToken.mockResolvedValueOnce({ status: 'ok' });
+      mockPerformRefresh.mockImplementationOnce(async () => {
+        cachedToken = 'refreshed-pilot-token';
+        return { status: 'ok' as const };
+      });
+      mockAutoUpdater.checkForUpdates.mockResolvedValueOnce(null);
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+
+      const outcome = await updater.runStartupSplashAutoUpdate({
+        skipDueToRollbackOrCrashLoop: false,
+      });
+      expect(mockRestoreRefreshToken).toHaveBeenCalledTimes(1);
+      expect(mockPerformRefresh).toHaveBeenCalledTimes(1);
+      expect(outcome).toBe('checked');
+      expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
     });
 
     it('fetchRemoteReleaseNotes rejects invalid semver without calling net.fetch', async () => {
