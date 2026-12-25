@@ -590,6 +590,22 @@ function queueConversationRefetchIfLoading(isLoading: boolean): boolean {
   return true;
 }
 
+const CONVERSATIONS_FRESH_MS = 5_000;
+let lastAuthoritativeConversationFetch: {
+  lifecycle: ReturnType<typeof captureAuthLifecycle>;
+  fetchedAt: number;
+  validExpirationIds: Set<string>;
+} | null = null;
+
+function findLiveConversationJournalForLifecycle(
+  lifecycle: ReturnType<typeof captureAuthLifecycle>
+): ConversationFetchJournal | null {
+  for (const journal of conversationFetchJournals) {
+    if (!journal.cleared && isSameAuthLifecycle(lifecycle)) return journal;
+  }
+  return null;
+}
+
 function queueConversationFetch(
   read: ExpirationPolicyReadRequest | undefined,
   isLoading: boolean
@@ -599,6 +615,17 @@ function queueConversationFetch(
       queued: true;
       result: Promise<ExpirationPolicyReadResult> | ExpirationPolicyReadResult | undefined;
     } {
+  if (read?.coalesceInitialMount && isLoading) {
+    const liveJournal = findLiveConversationJournalForLifecycle(read.lifecycle);
+    if (liveJournal) {
+      return {
+        queued: true,
+        result: new Promise<ExpirationPolicyReadResult>((resolve) => {
+          liveJournal.expirationReaders.push({ read, resolve });
+        }),
+      };
+    }
+  }
   if (!queueConversationRefetchIfLoading(isLoading)) return { queued: false };
   if (!read) return { queued: true, result: undefined };
   if (!hasLiveConversationFetch()) return { queued: true, result: { kind: 'superseded' } };
@@ -674,6 +701,7 @@ type ConversationListKey = 'conversations' | 'activeConversationId' | 'invalidEx
 function completeConversationFetch(
   data: unknown,
   journal: ConversationFetchJournal,
+  lifecycle: ReturnType<typeof captureAuthLifecycle>,
   read: ExpirationPolicyReadRequest | undefined,
   set: (state: Partial<Pick<DMState, ConversationListKey | 'error'>>) => void,
   get: () => Pick<DMState, ConversationListKey>
@@ -693,6 +721,17 @@ function completeConversationFetch(
   }
   const rows = data.conversations.map((conversation) => conversation as Record<string, unknown>);
   set(reconcileConversationResponse(rows, journal, get()));
+  const validExpirationIds = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.id === 'string' && parseExpirationPolicyFromListRow(row)) {
+      validExpirationIds.add(row.id);
+    }
+  }
+  lastAuthoritativeConversationFetch = {
+    lifecycle,
+    fetchedAt: Date.now(),
+    validExpirationIds,
+  };
   const servedState = get();
   resolveExpirationReaders(journal.expirationReaders, (queuedRead) =>
     expirationReadResult(queuedRead, rows, servedState.conversations)
@@ -826,6 +865,17 @@ export const useDMStore = wrapStore(
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
+            if (
+              read?.coalesceInitialMount &&
+              !get().isLoading &&
+              lastAuthoritativeConversationFetch !== null &&
+              isSameAuthLifecycle(lastAuthoritativeConversationFetch.lifecycle) &&
+              Date.now() - lastAuthoritativeConversationFetch.fetchedAt < CONVERSATIONS_FRESH_MS &&
+              lastAuthoritativeConversationFetch.validExpirationIds.has(read.targetId)
+            ) {
+              const policy = get().conversations.find((c) => c.id === read.targetId)?.expirationPolicy;
+              if (policy) return { kind: 'fresh', policy };
+            }
             const queued = queueConversationFetch(read, get().isLoading);
             if (queued.queued) return queued.result;
             const expirationReaders = pendingExpirationReaders;
@@ -856,7 +906,7 @@ export const useDMStore = wrapStore(
               if (isConversationFetchSuperseded(journal, requestLifecycle)) {
                 return supersededConversationFetchResult(journal, read);
               }
-              return completeConversationFetch(data, journal, read, set, get);
+              return completeConversationFetch(data, journal, requestLifecycle, read, set, get);
             } catch (error) {
               return failedConversationFetch(journal, requestLifecycle, read, error, set);
             } finally {
@@ -1017,6 +1067,7 @@ export const useDMStore = wrapStore(
           },
 
           removeConversation: (id: string) => {
+            lastAuthoritativeConversationFetch?.validExpirationIds.delete(id);
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
             evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             // Fence pending decrypts first, then purge every plaintext-bearing
@@ -1102,6 +1153,7 @@ export const useDMStore = wrapStore(
 
           clearDMs: () => {
             conversationRefetchQueued = false;
+            lastAuthoritativeConversationFetch = null;
             resolveExpirationReaders(pendingExpirationReaders, () => ({ kind: 'superseded' }));
             pendingExpirationReaders = [];
             // Module-scope, so `set()` cannot reach it and no store reset would

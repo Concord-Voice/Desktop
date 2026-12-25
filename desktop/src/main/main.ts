@@ -1518,6 +1518,25 @@ async function applySpaDecisionCarryingDeepLink(
 // (SPA_RETRY_DELAYS_MS is declared beside DEEP_LINK_CARRY_MAX_AGE_MS, which is
 // derived from it.)
 
+const SPA_DECISION_CACHE_MS = 15_000;
+let cachedSpaDecision: {
+  channel: UpdateChannel;
+  apiBase: string;
+  decision: SpaSourceDecision;
+  resolvedAt: number;
+} | null = null;
+
+function cacheSpaDecisionIfStable(channel: UpdateChannel, decision: SpaSourceDecision): void {
+  if (decision.mode === 'remote' || !isUnexpectedBundled(decision.reason)) {
+    cachedSpaDecision = {
+      channel,
+      apiBase: getPersistedApiBase() ?? '',
+      decision,
+      resolvedAt: Date.now(),
+    };
+  }
+}
+
 function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
   if (attempt >= SPA_RETRY_DELAYS_MS.length) return;
   setTimeout(() => {
@@ -1526,6 +1545,7 @@ function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
       // prior retry or a manual reload succeeded — getRemoteSpaUrl is non-null
       // only when the remote SPA is loaded).
       if (contents.isDestroyed() || getRemoteSpaUrl() !== null) return;
+      cachedSpaDecision = null;
       const decision = await resolveSpaSource();
       if (decision.mode === 'remote' && decision.url) {
         console.debug('[SpaLoader/retry] remote SPA reachable on warm network — switching');
@@ -1548,7 +1568,9 @@ function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
  * to the bundled file on any failure. Extracted to keep createWindow simple.
  */
 async function loadPackagedRenderer(contents: WebContents): Promise<void> {
+  const launchChannel = getLaunchUpdateChannel();
   const decision = await resolveSpaSource();
+  cacheSpaDecisionIfStable(launchChannel, decision);
   console.debug(`[SpaLoader] ${decision.mode}: ${decision.reason}`);
   await applySpaDecision(contents, decision);
 
@@ -2732,6 +2754,7 @@ registerIpc(
       return { mode: 'bundled', changed: false };
     }
     clearRemoteSpaLatch();
+    cachedSpaDecision = null;
     const before = getSpaHash();
     const decision = await resolveSpaSource(launchChannel);
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
@@ -2795,7 +2818,18 @@ registerIpc(
       };
     }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const decision = await resolveSpaSource(launchChannel);
+    const currentApiBase = getPersistedApiBase() ?? '';
+    const useCached =
+      cachedSpaDecision !== null &&
+      cachedSpaDecision.channel === launchChannel &&
+      cachedSpaDecision.apiBase === currentApiBase &&
+      Date.now() - cachedSpaDecision.resolvedAt < SPA_DECISION_CACHE_MS;
+    const decision = useCached
+      ? cachedSpaDecision.decision
+      : await resolveSpaSource(launchChannel);
+    if (!useCached) {
+      cacheSpaDecisionIfStable(launchChannel, decision);
+    }
     const remoteAvailable = decision.mode === 'remote' && !!decision.url;
     let newerBytesAvailable: boolean | null = null;
     if (remoteAvailable && decision.url) {

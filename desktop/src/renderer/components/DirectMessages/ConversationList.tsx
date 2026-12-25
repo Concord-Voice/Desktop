@@ -940,21 +940,52 @@ const ConversationList: React.FC<ConversationListProps> = ({
   );
 
   useEffect(() => {
-    for (const conv of conversations) {
-      if (conv.lastMessage?.content && !conv.lastMessage.plaintextPreview) {
-        // Re-decrypt if no cache entry, the ciphertext changed (new message), or
-        // the same ciphertext now carries a different epoch label.
-        const cached = decryptedPreviews[conv.id];
-        if (
-          !cached ||
-          cached.cipher !== conv.lastMessage.content ||
-          cached.keyVersion !== conv.lastMessage.keyVersion
-        ) {
-          decryptPreview(conv.id, conv.lastMessage.content, conv.lastMessage.keyVersion);
-        }
+    if (compact) return;
+    const queue = conversations.filter((conv) => {
+      if (!conv.lastMessage?.content || conv.lastMessage.plaintextPreview) return false;
+      const cached = decryptedPreviews[conv.id];
+      return (
+        !cached ||
+        cached.cipher !== conv.lastMessage.content ||
+        cached.keyVersion !== conv.lastMessage.keyVersion
+      );
+    });
+    if (queue.length === 0) return;
+
+    // Prioritize the active conversation so its preview settles alongside chat fetch.
+    if (selectedThreadId) {
+      const selectedIdx = queue.findIndex((c) => c.id === selectedThreadId);
+      if (selectedIdx > 0) {
+        const [selected] = queue.splice(selectedIdx, 1);
+        queue.unshift(selected);
       }
     }
-  }, [conversations, decryptedPreviews, decryptPreview]);
+
+    const MAX_CONCURRENT_PREVIEW_DECRYPTS = 3;
+    let cancelled = false;
+    let nextIndex = 0;
+
+    const runWorker = async () => {
+      while (!cancelled) {
+        const current = queue[nextIndex++];
+        if (!current?.lastMessage?.content) return;
+        await decryptPreview(
+          current.id,
+          current.lastMessage.content,
+          current.lastMessage.keyVersion
+        );
+      }
+    };
+
+    const workerCount = Math.min(MAX_CONCURRENT_PREVIEW_DECRYPTS, queue.length);
+    for (let i = 0; i < workerCount; i++) {
+      void runWorker();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [compact, conversations, decryptedPreviews, decryptPreview, selectedThreadId]);
 
   // A key that had not ARRIVED yet leaves no cache entry at all — decryptPreview
   // deliberately commits nothing for a retryable miss, so the placeholder does
@@ -963,6 +994,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // re-armed the attempt until some unrelated store update happened to fire.
   // The same event `useMessageFetch` already listens for is the signal.
   useEffect(() => {
+    if (compact) return;
     const handler = (event: Event) => {
       const deliveredId = (event as CustomEvent<{ channelId?: string }>).detail?.channelId;
       if (!deliveredId) return;
@@ -976,7 +1008,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
     };
     globalThis.addEventListener('e2ee-key-delivered', handler);
     return () => globalThis.removeEventListener('e2ee-key-delivered', handler);
-  }, [decryptPreview]);
+  }, [compact, decryptPreview]);
 
   // Separate personal thread from regular conversations
   const personalThread = conversations.find((c) => c.isPersonal);

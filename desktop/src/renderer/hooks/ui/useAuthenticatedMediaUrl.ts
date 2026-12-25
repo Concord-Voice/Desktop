@@ -44,9 +44,35 @@ interface MediaCacheEntry {
   stale: boolean;
   refs: number;
   inFlight: AbortController | null;
+  queued: boolean;
   exhausted: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   allowRetry: boolean;
+}
+
+const MAX_CONCURRENT_MEDIA_FETCHES = 6;
+const MAX_RETRY_AFTER_MS = 60_000;
+const BASE_RETRY_DELAY_MS = 500;
+const MAX_BACKOFF_DELAY_MS = 4_000;
+let activeMediaFetchCount = 0;
+const pendingMediaQueue: Array<{ entry: MediaCacheEntry; context: ApiRequestContext }> = [];
+
+function removeFromMediaQueue(entry: MediaCacheEntry): void {
+  if (!entry.queued) return;
+  entry.queued = false;
+  const idx = pendingMediaQueue.findIndex((item) => item.entry === entry);
+  if (idx !== -1) pendingMediaQueue.splice(idx, 1);
+}
+
+function parseRetryAfterMs(response: Response): number | null {
+  const raw = response.headers.get('Retry-After')?.trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) {
+    return Math.min(Number(raw) * 1000, MAX_RETRY_AFTER_MS);
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isNaN(dateMs)) return null;
+  return Math.max(0, Math.min(dateMs - Date.now(), MAX_RETRY_AFTER_MS));
 }
 
 const cacheEntries = new Map<string, MediaCacheEntry>();
@@ -144,6 +170,7 @@ function revokeEntryUrl(entry: MediaCacheEntry): void {
 }
 
 function deleteEntry(entry: MediaCacheEntry): void {
+  removeFromMediaQueue(entry);
   abortEntryFetch(entry);
   revokeEntryUrl(entry);
   if (cacheEntries.get(entry.key) === entry) {
@@ -228,7 +255,11 @@ function ensureBoundarySubscriptions(): void {
 
 ensureBoundarySubscriptions();
 
-function scheduleEntryRetry(entry: MediaCacheEntry, context: ApiRequestContext): void {
+function scheduleEntryRetry(
+  entry: MediaCacheEntry,
+  context: ApiRequestContext,
+  retryAfterMs?: number | null
+): void {
   if (entry.exhausted || !entry.allowRetry || !isEntryContextCurrent(entry, context)) return;
   const attempts = retryAttempts.get(entry.key) ?? 0;
   if (attempts >= 2) {
@@ -241,20 +272,20 @@ function scheduleEntryRetry(entry: MediaCacheEntry, context: ApiRequestContext):
     entry.retryTimer = null;
   }
   retryAttempts.set(entry.key, attempts + 1);
-  entry.retryTimer = setTimeout(
-    () => {
-      entry.retryTimer = null;
-      if (
-        entry.refs > 0 &&
-        cacheEntries.get(entry.key) === entry &&
-        isEntryContextCurrent(entry, context)
-      ) {
-        entry.stale = true;
-        startEntryFetch(entry, context);
-      }
-    },
-    250 * (attempts + 1)
-  );
+  const backoff = Math.min(BASE_RETRY_DELAY_MS * 2 ** attempts, MAX_BACKOFF_DELAY_MS);
+  const jitter = Math.floor(Math.random() * 250);
+  const delayMs = retryAfterMs != null ? Math.max(retryAfterMs, backoff) : backoff + jitter;
+  entry.retryTimer = setTimeout(() => {
+    entry.retryTimer = null;
+    if (
+      entry.refs > 0 &&
+      cacheEntries.get(entry.key) === entry &&
+      isEntryContextCurrent(entry, context)
+    ) {
+      entry.stale = true;
+      startEntryFetch(entry, context);
+    }
+  }, delayMs);
 }
 
 function commitFetchedBlob(
@@ -357,7 +388,9 @@ function handleErrorStatusResponse(
     isEntryContextCurrent(entry, context) &&
     cacheEntries.get(entry.key) === entry
   ) {
-    scheduleEntryRetry(entry, context);
+    const retryAfterMs =
+      response.status === 429 || response.status === 503 ? parseRetryAfterMs(response) : null;
+    scheduleEntryRetry(entry, context, retryAfterMs);
     return;
   }
   disposeNonRetryingEntry(entry, controller);
@@ -419,14 +452,28 @@ function handleEntryFetchError(
   if (hadUrl) notifyMedia();
 }
 
-function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
-  if (entry.inFlight) return;
-  if (entry.retryTimer !== null) {
-    clearTimeout(entry.retryTimer);
-    entry.retryTimer = null;
+function drainMediaFetchQueue(): void {
+  while (activeMediaFetchCount < MAX_CONCURRENT_MEDIA_FETCHES && pendingMediaQueue.length > 0) {
+    const next = pendingMediaQueue.shift();
+    if (!next) break;
+    const { entry, context } = next;
+    entry.queued = false;
+    if (
+      entry.refs > 0 &&
+      cacheEntries.get(entry.key) === entry &&
+      isEntryContextCurrent(entry, context) &&
+      !entry.inFlight
+    ) {
+      executeEntryFetch(entry, context);
+    }
   }
+}
+
+function executeEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
+  if (entry.inFlight) return;
   const controller = new AbortController();
   entry.inFlight = controller;
+  activeMediaFetchCount += 1;
 
   const init: RequestInit = {
     signal: controller.signal,
@@ -439,6 +486,14 @@ function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): vo
   const fetchOptions = entry.userScope ? { context } : { context, authoritative: false };
 
   void (async () => {
+    let released = false;
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      activeMediaFetchCount = Math.max(0, activeMediaFetchCount - 1);
+      drainMediaFetchQueue();
+    };
+
     const timeout = setTimeout(() => {
       if (entry.inFlight === controller) {
         entry.inFlight = null;
@@ -455,8 +510,23 @@ function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): vo
     } finally {
       if (entry.inFlight === controller) entry.inFlight = null;
       clearTimeout(timeout);
+      releaseSlot();
     }
   })();
+}
+
+function startEntryFetch(entry: MediaCacheEntry, context: ApiRequestContext): void {
+  if (entry.inFlight || entry.queued) return;
+  if (entry.retryTimer !== null) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+  if (activeMediaFetchCount < MAX_CONCURRENT_MEDIA_FETCHES) {
+    executeEntryFetch(entry, context);
+    return;
+  }
+  entry.queued = true;
+  pendingMediaQueue.push({ entry, context });
 }
 
 function getOrCreateEntry(
@@ -484,6 +554,7 @@ function getOrCreateEntry(
       stale: false,
       refs: 0,
       inFlight: null,
+      queued: false,
       exhausted: false,
       retryTimer: null,
       allowRetry,
@@ -504,6 +575,7 @@ function releaseEntryRef(entry: MediaCacheEntry): void {
 
   // Keep the Blob URL warm in memory, but cancel any background SWR or retry
   // that was still in flight when the last subscriber unmounted.
+  removeFromMediaQueue(entry);
   if (entry.inFlight) {
     entry.inFlight.abort();
     entry.inFlight = null;
@@ -555,6 +627,7 @@ export function markAllAuthenticatedMediaStale(): void {
 }
 
 export function clearAuthenticatedMediaCache(): void {
+  pendingMediaQueue.length = 0;
   for (const entry of Array.from(cacheEntries.values())) {
     deleteEntry(entry);
   }

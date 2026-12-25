@@ -5,7 +5,7 @@ import {
   type AppearanceSettings,
   type CustomColors,
 } from './settingsStore';
-import { setSyncSuppressed } from './colorSyncSuppression';
+import { runWithSyncSuppressed, setSyncSuppressed } from './colorSyncSuppression';
 import {
   effectiveNoiseGateMode,
   useAudioSettingsStore,
@@ -206,7 +206,9 @@ export function adoptSyncedAppearance(patch: Partial<AppearanceSettings>): void 
   const { appearance } = useSettingsStore.getState();
   const { snapshot, drafts } = useDraftSettingsStore.getState();
   if (!snapshot) {
-    useSettingsStore.setState({ appearance: { ...appearance, ...patch } });
+    runWithSyncSuppressed(() => {
+      useSettingsStore.setState({ appearance: { ...appearance, ...patch } });
+    });
     return;
   }
   const preview = pickKeys(appearance, previewedKeys(drafts));
@@ -221,7 +223,9 @@ export function adoptSyncedAppearance(patch: Partial<AppearanceSettings>): void 
     snapshot: { ...snapshot, appearance: saved },
     drafts: { ...drafts, appearance: pickKeys(preview, changed) },
   });
-  useSettingsStore.setState({ appearance: { ...appearance, ...patch, ...preview } });
+  runWithSyncSuppressed(() => {
+    useSettingsStore.setState({ appearance: { ...appearance, ...patch, ...preview } });
+  });
 }
 
 /** Preferences sync waits 3 s before it uploads, and longer after a failed upload. The waiting

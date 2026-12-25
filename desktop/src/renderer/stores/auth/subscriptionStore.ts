@@ -44,7 +44,15 @@ export const FREE_ENTITLEMENT: Entitlement = {
   usernameChangeIntervalMonths: 6,
 };
 
+const ENTITLEMENT_FRESH_MS = 10_000;
+
 let hydrationGeneration = 0;
+let inFlightHydrate: {
+  generation: number;
+  controller: AbortController;
+  promise: Promise<void>;
+} | null = null;
+let lastHydratedAt: number | null = null;
 
 interface SubscriptionState {
   entitlement: Entitlement;
@@ -61,7 +69,7 @@ interface SubscriptionState {
    */
   hydrated: boolean;
   setEntitlement: (e: Entitlement) => void;
-  hydrate: (guard?: HydrationLifecycleGuard) => Promise<void>;
+  hydrate: (guard?: HydrationLifecycleGuard, options?: { force?: boolean }) => Promise<void>;
   /**
    * Reset to the least-privilege free floor. Called on logout / account-switch
    * (resetService.gracefulReset) so a prior user's premium capability set can
@@ -70,61 +78,92 @@ interface SubscriptionState {
   reset: () => void;
 }
 
-export const useSubscriptionStore = createStore<SubscriptionState>()((set) => ({
+export const useSubscriptionStore = createStore<SubscriptionState>()((set, get) => ({
   entitlement: FREE_ENTITLEMENT,
   degraded: false,
   hydrated: false,
-  setEntitlement: (e) => set({ entitlement: e, degraded: false, hydrated: true }),
-  hydrate: async (guard) => {
+  setEntitlement: (e) => {
+    lastHydratedAt = Date.now();
+    set({ entitlement: e, degraded: false, hydrated: true });
+  },
+  hydrate: async (guard, options) => {
+    const force = options?.force === true;
     const generation = hydrationGeneration;
     const isCurrent = (): boolean =>
       generation === hydrationGeneration && isHydrationLifecycleCurrent(guard);
     if (!isCurrent()) return;
-    try {
-      const res = await apiFetch(
-        '/api/v1/entitlements',
-        guard ? { signal: guard.signal } : undefined
-      );
-      if (!isCurrent()) return;
-      if (!res.ok) throw new Error(`entitlements fetch ${res.status}`);
-      const raw = await safeJson<unknown>(res);
-      if (!isCurrent()) return;
-      // Runtime-validate against the SAME zod schema the WS push is checked
-      // with (safeJson only checks Content-Type + casts — no runtime check).
-      // A drifted/partial 200 (missing fields, wrong types, proxy-injected
-      // HTML that still parses as JSON) thus fails closed to the free floor via
-      // the catch below, rather than being stored as authoritative with
-      // undefined fields. Keeps the fetch path symmetric with the
-      // entitlements_changed dispatch boundary (#1297 / Gitar review).
-      const dto = EntitlementsChangedSchema.shape.data.parse(raw);
-      if (!isCurrent()) return;
-      set({ entitlement: dto, degraded: false, hydrated: true });
-    } catch {
-      if (!isCurrent()) return;
-      // Distinguish a FIRST-LOAD failure from a RECONNECT failure (#2172):
-      //  - First load (`!hydrated`, never authoritatively hydrated): fail CLOSED to
-      //    the free floor. Premium is only ever reached via a successful server
-      //    fetch/push, so a user who never authenticated as premium can NEVER obtain
-      //    it via a degraded state — the monetization invariant.
-      //  - Reconnect (`hydrated`, a prior authoritative hydrate succeeded): PRESERVE
-      //    the last-known-good entitlement and only flip `degraded`. A premium user's
-      //    screen share / features are not clamped to free by a transient network blip.
-      //    (A genuine downgrade arrives via a SUCCESSFUL fetch/push, not a failure, so
-      //    the only residue is a just-expired user holding stale premium across sustained
-      //    fetch failures — bounded, self-limiting, and moot for anything server-gated.)
-      // `hydrated` is left untouched either way: on reconnect it stays true (still
-      // authoritative), on first load it stays false (destructive tier-gated consumers
-      // keep waiting — the #1301 data-loss guard).
-      set((s) =>
-        s.hydrated ? { degraded: true } : { entitlement: FREE_ENTITLEMENT, degraded: true }
-      );
+    if (
+      !force &&
+      !get().degraded &&
+      lastHydratedAt !== null &&
+      Date.now() - lastHydratedAt < ENTITLEMENT_FRESH_MS
+    ) {
+      return;
     }
+    if (!force && inFlightHydrate !== null && inFlightHydrate.generation === generation) {
+      await inFlightHydrate.promise;
+      return;
+    }
+
+    const controller = new AbortController();
+    const requestPromise = (async () => {
+      try {
+        const res = await apiFetch('/api/v1/entitlements', { signal: controller.signal });
+        if (generation !== hydrationGeneration) return;
+        if (!res.ok) throw new Error(`entitlements fetch ${res.status}`);
+        const raw = await safeJson<unknown>(res);
+        if (generation !== hydrationGeneration) return;
+        // Runtime-validate against the SAME zod schema the WS push is checked
+        // with (safeJson only checks Content-Type + casts — no runtime check).
+        // A drifted/partial 200 (missing fields, wrong types, proxy-injected
+        // HTML that still parses as JSON) thus fails closed to the free floor via
+        // the catch below, rather than being stored as authoritative with
+        // undefined fields. Keeps the fetch path symmetric with the
+        // entitlements_changed dispatch boundary (#1297 / Gitar review).
+        const dto = EntitlementsChangedSchema.shape.data.parse(raw);
+        if (generation !== hydrationGeneration) return;
+        lastHydratedAt = Date.now();
+        set({ entitlement: dto, degraded: false, hydrated: true });
+      } catch {
+        if (generation !== hydrationGeneration) return;
+        lastHydratedAt = null;
+        // Distinguish a FIRST-LOAD failure from a RECONNECT failure (#2172):
+        //  - First load (`!hydrated`, never authoritatively hydrated): fail CLOSED to
+        //    the free floor. Premium is only ever reached via a successful server
+        //    fetch/push, so a user who never authenticated as premium can NEVER obtain
+        //    it via a degraded state — the monetization invariant.
+        //  - Reconnect (`hydrated`, a prior authoritative hydrate succeeded): PRESERVE
+        //    the last-known-good entitlement and only flip `degraded`. A premium user's
+        //    screen share / features are not clamped to free by a transient network blip.
+        //    (A genuine downgrade arrives via a SUCCESSFUL fetch/push, not a failure, so
+        //    the only residue is a just-expired user holding stale premium across sustained
+        //    fetch failures — bounded, self-limiting, and moot for anything server-gated.)
+        // `hydrated` is left untouched either way: on reconnect it stays true (still
+        // authoritative), on first load it stays false (destructive tier-gated consumers
+        // keep waiting — the #1301 data-loss guard).
+        set((s) =>
+          s.hydrated ? { degraded: true } : { entitlement: FREE_ENTITLEMENT, degraded: true }
+        );
+      } finally {
+        if (inFlightHydrate?.controller === controller) {
+          inFlightHydrate = null;
+        }
+      }
+    })();
+
+    inFlightHydrate = { generation, controller, promise: requestPromise };
+    await requestPromise;
   },
   // Account-switch resets to un-hydrated free so the next user's launch-reset
   // waits for THEIR authoritative entitlement rather than acting on the prior
   // session's (or the default) state.
   reset: () => {
     hydrationGeneration += 1;
+    if (inFlightHydrate !== null) {
+      inFlightHydrate.controller.abort();
+      inFlightHydrate = null;
+    }
+    lastHydratedAt = null;
     set({ entitlement: FREE_ENTITLEMENT, degraded: false, hydrated: false });
   },
 }));

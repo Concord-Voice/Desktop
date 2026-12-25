@@ -42,6 +42,11 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 
 - **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
 
+### Fixed
+
+- **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
+- **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
+
 ## [0.6.2] - 2026-12-25
 
 Concord Voice now checks for, downloads, and silently installs updates on the startup splash screen before sign-in, with a channel-locked toggle in Settings, a discreet Titlebar update button, and voice-call restart recovery. A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens, and a group DM can hold up to 25 people when the server allows it.

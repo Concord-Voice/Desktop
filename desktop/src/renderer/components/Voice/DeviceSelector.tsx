@@ -24,6 +24,7 @@ const ICONS: Record<DeviceKind, React.ReactNode> = {
 
 const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [hasEnumerated, setHasEnumerated] = useState(false);
   const audioInputDeviceId = useVoiceStore((s) => s.audioInputDeviceId);
   const audioOutputDeviceId = useVoiceStore((s) => s.audioOutputDeviceId);
   const videoDeviceId = useVoiceStore((s) => s.videoDeviceId);
@@ -45,9 +46,13 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
   const setDevice = setDeviceByKind[kind];
 
   useEffect(() => {
+    let active = true;
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- reset enumeration flag when device kind changes
+    setHasEnumerated(false);
     const enumerate = async () => {
       try {
         const allDevices = await navigator.mediaDevices.enumerateDevices();
+        if (!active) return;
         setDevices(
           allDevices.filter(
             (d) => d.kind === kind && !(kind !== 'videoinput' && d.deviceId === 'default')
@@ -55,6 +60,8 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
         );
       } catch {
         // Permission denied or not available
+      } finally {
+        if (active) setHasEnumerated(true);
       }
     };
 
@@ -62,8 +69,33 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
 
     // Re-enumerate when devices change (plug/unplug)
     navigator.mediaDevices.addEventListener('devicechange', enumerate);
-    return () => navigator.mediaDevices.removeEventListener('devicechange', enumerate);
+    return () => {
+      active = false;
+      navigator.mediaDevices.removeEventListener('devicechange', enumerate);
+    };
   }, [kind]);
+
+  const missingPersistedDevice =
+    hasEnumerated &&
+    Boolean(currentDeviceId) &&
+    !devices.some((d) => d.deviceId === currentDeviceId);
+
+  const options = [
+    { value: '', label: 'Default' },
+    ...(missingPersistedDevice && currentDeviceId
+      ? [
+          {
+            value: currentDeviceId,
+            label: `Unavailable ${LABELS[kind].toLowerCase()} (disconnected)`,
+            disabled: true,
+          },
+        ]
+      : []),
+    ...devices.map((d) => ({
+      value: d.deviceId,
+      label: d.label || `${LABELS[kind]} ${d.deviceId.slice(0, 8)}`,
+    })),
+  ];
 
   return (
     <div className="device-selector">
@@ -74,13 +106,7 @@ const DeviceSelector: React.FC<DeviceSelectorProps> = ({ kind }) => {
       <CustomSelect
         id={`device-${kind}`}
         className="device-selector__select"
-        options={[
-          { value: '', label: 'Default' },
-          ...devices.map((d) => ({
-            value: d.deviceId,
-            label: d.label || `${LABELS[kind]} ${d.deviceId.slice(0, 8)}`,
-          })),
-        ]}
+        options={options}
         value={currentDeviceId || ''}
         onChange={(v) => setDevice(v)}
       />

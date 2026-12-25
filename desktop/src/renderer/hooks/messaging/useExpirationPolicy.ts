@@ -230,24 +230,57 @@ export function useExpirationPolicy(
       captured.authGeneration
     );
     if (isCurrent(captured, lifecycle)) setRead({ key: capturedKey, state: 'loading' });
-    const request = { targetId: captured.scope.id, lifecycle };
-    let result: ExpirationPolicyReadResult | undefined;
-    if (captured.scope.kind === 'channel') {
-      if (!captured.serverId) return { kind: 'superseded' };
-      result = await useChannelStore.getState().fetchChannels(captured.serverId, request);
-    } else {
-      result = await useDMStore.getState().fetchConversations(request);
-    }
-    if (!isCurrent(captured, lifecycle) || operation !== operationRef.current)
-      return { kind: 'superseded' };
-    const normalized = result ?? { kind: 'unavailable' as const };
-    setRead({ key: capturedKey, state: normalized.kind === 'fresh' ? 'ready' : 'unavailable' });
-    return normalized;
-  }, [accountId, authGeneration, isCurrent, scopeId, scopeKind, serverId]);
+  const runRefresh = useCallback(
+    async (coalesceInitialMount: boolean): Promise<ExpirationPolicyReadResult> => {
+      const captured: View = {
+        scope: scopeKind && scopeId ? { kind: scopeKind, id: scopeId } : null,
+        serverId,
+        accountId,
+        authGeneration,
+        mounted: true,
+      };
+      if (
+        !captured.scope ||
+        !captured.accountId ||
+        !isCurrent(captured) ||
+        !eligible(captured.scope, captured.serverId)
+      )
+        return { kind: 'superseded' };
+      const lifecycle = captureAuthLifecycle();
+      const operation = ++operationRef.current;
+      const capturedKey = keyFor(
+        captured.scope,
+        captured.serverId,
+        captured.accountId,
+        captured.authGeneration
+      );
+      if (isCurrent(captured, lifecycle)) setRead({ key: capturedKey, state: 'loading' });
+      const request = {
+        targetId: captured.scope.id,
+        lifecycle,
+        ...(coalesceInitialMount ? { coalesceInitialMount: true } : {}),
+      };
+      let result: ExpirationPolicyReadResult | undefined;
+      if (captured.scope.kind === 'channel') {
+        if (!captured.serverId) return { kind: 'superseded' };
+        result = await useChannelStore.getState().fetchChannels(captured.serverId, request);
+      } else {
+        result = await useDMStore.getState().fetchConversations(request);
+      }
+      if (!isCurrent(captured, lifecycle) || operation !== operationRef.current)
+        return { kind: 'superseded' };
+      const normalized = result ?? { kind: 'unavailable' as const };
+      setRead({ key: capturedKey, state: normalized.kind === 'fresh' ? 'ready' : 'unavailable' });
+      return normalized;
+    },
+    [accountId, authGeneration, isCurrent, scopeId, scopeKind, serverId]
+  );
+
+  const onRefresh = useCallback(() => runRefresh(false), [runRefresh]);
 
   useEffect(() => {
-    if (!inactive) void onRefresh();
-  }, [inactive, key, onRefresh]);
+    if (!inactive) void runRefresh(true);
+  }, [inactive, key, runRefresh]);
 
   useEffect(() => {
     const refreshOnRecovery = () => {

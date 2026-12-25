@@ -1719,6 +1719,42 @@ class E2EEService {
       throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
     }
 
+    // Wait on an in-flight bare current-key fetch first so cold-start preview
+    // decryption and chat-area loading don't issue a duplicate request when the
+    // bare fetch resolves to the requested version. pendingVersionedKeyFetches
+    // remains isolated from pendingKeyFetches (#1878).
+    const barePending = this.pendingKeyFetches.get(channelId);
+    if (barePending) {
+      await barePending.catch(() => undefined);
+      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+      const refreshedMain = this.channelKeyCache.get(channelId);
+      if (refreshedMain?.wrappedKey && refreshedMain.keyVersion === version) {
+        const wrappedKey = refreshedMain.wrappedKey;
+        refreshedMain.lastUsed = Date.now();
+        const privateKey = await this.derivePrivateKey();
+        this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+        this.noteChannelVersion(channelId, version);
+        const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
+        this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+        return channelKey;
+      }
+      const refreshedVersioned = this.versionedKeyCache.get(channelId)?.get(version);
+      if (refreshedVersioned?.wrappedKey && Date.now() - refreshedVersioned.lastUsed < CHANNEL_KEY_CACHE_TTL) {
+        const wrappedKey = refreshedVersioned.wrappedKey;
+        refreshedVersioned.lastUsed = Date.now();
+        const privateKey = await this.derivePrivateKey();
+        this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+        this.noteChannelVersion(channelId, version);
+        const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
+        this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+        return channelKey;
+      }
+      this.assertVersionNotBackedOff(missKey);
+      if (Date.now() < this.rateLimitedUntil) {
+        throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+      }
+    }
+
     // #1878: by-version in-flight dedup lives in a dedicated map isolated from
     // current-key material fetches. Allocate only AFTER the cache misses above,
     // so a cache hit never creates a pending promise.

@@ -37,8 +37,11 @@ import {
 } from '../../utils/crypto/crypto';
 import { parsePresenceOverrides } from '../../utils/policy/presenceOverrides';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
   resetPostLoginHydrationLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { parseContinuationPair, type ContinuationPair } from '../../utils/crypto/continuationPair';
@@ -111,11 +114,18 @@ interface PasswordChangeLifecycle {
   watchedSessionId: string | null;
 }
 
+interface UserFetchGuardEntry {
+  guard: HydrationLifecycleGuard;
+  detach: () => void;
+}
+
 interface UserFetchLifecycle {
   controller: AbortController;
-  guard?: HydrationLifecycleGuard;
+  authSnapshot: AuthLifecycleSnapshot;
+  promise: Promise<void> | null;
+  unguardedWaiters: number;
+  activeGuards: Set<UserFetchGuardEntry>;
   unsubscribeAuth: () => void;
-  detachGuardAbort: () => void;
 }
 
 const PASSWORD_CHANGE_CANCELLED = 'Password change was cancelled'; // pragma: allowlist secret
@@ -129,12 +139,47 @@ const REAUTH_REQUIRED_NOTICE =
 let activePasswordChange: PasswordChangeLifecycle | null = null;
 let activeUserFetch: UserFetchLifecycle | null = null;
 
+function detachUserFetchGuards(lifecycle: UserFetchLifecycle): void {
+  for (const entry of lifecycle.activeGuards) {
+    entry.detach();
+  }
+  lifecycle.activeGuards.clear();
+}
+
+function attachUserFetchWaiter(
+  lifecycle: UserFetchLifecycle,
+  guard?: HydrationLifecycleGuard
+): void {
+  if (guard === undefined) {
+    lifecycle.unguardedWaiters += 1;
+    return;
+  }
+  const entry: UserFetchGuardEntry = {
+    guard,
+    detach: () => undefined,
+  };
+  const onAbort = (): void => {
+    lifecycle.activeGuards.delete(entry);
+    entry.detach();
+    if (
+      activeUserFetch === lifecycle &&
+      lifecycle.unguardedWaiters === 0 &&
+      lifecycle.activeGuards.size === 0
+    ) {
+      cancelActiveUserFetch();
+    }
+  };
+  entry.detach = () => guard.signal.removeEventListener('abort', onAbort);
+  guard.signal.addEventListener('abort', onAbort, { once: true });
+  lifecycle.activeGuards.add(entry);
+}
+
 function cancelActiveUserFetch(): void {
   const lifecycle = activeUserFetch;
   if (lifecycle === null) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
   lifecycle.controller.abort();
 }
 
@@ -144,9 +189,11 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
   const controller = new AbortController();
   const lifecycle: UserFetchLifecycle = {
     controller,
-    guard,
+    authSnapshot: captureAuthLifecycle(),
+    promise: null,
+    unguardedWaiters: 0,
+    activeGuards: new Set(),
     unsubscribeAuth: () => undefined,
-    detachGuardAbort: () => undefined,
   };
   activeUserFetch = lifecycle;
   lifecycle.unsubscribeAuth = useAuthStore.subscribe((auth) => {
@@ -155,29 +202,19 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
       sessionId === null ? auth.accessToken !== accessToken : auth.sessionId !== sessionId;
     if (auth.accessToken === null || sessionChanged) cancelActiveUserFetch();
   });
-  if (guard !== undefined) {
-    const cancelForGuard = (): void => {
-      if (activeUserFetch === lifecycle) cancelActiveUserFetch();
-    };
-    guard.signal.addEventListener('abort', cancelForGuard, { once: true });
-    lifecycle.detachGuardAbort = () => guard.signal.removeEventListener('abort', cancelForGuard);
-  }
+  attachUserFetchWaiter(lifecycle, guard);
   return lifecycle;
 }
 
 function isUserFetchCurrent(lifecycle: UserFetchLifecycle): boolean {
-  return (
-    activeUserFetch === lifecycle &&
-    !lifecycle.controller.signal.aborted &&
-    isHydrationLifecycleCurrent(lifecycle.guard)
-  );
+  return activeUserFetch === lifecycle && !lifecycle.controller.signal.aborted;
 }
 
 function finishUserFetch(lifecycle: UserFetchLifecycle): void {
   if (activeUserFetch !== lifecycle) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
 }
 
 function cancelActivePasswordChange(): void {
@@ -940,50 +977,64 @@ export const useUserStore = wrapStore(
 
         fetchUser: async (guard) => {
           if (!isHydrationLifecycleCurrent(guard)) return;
+          if (
+            activeUserFetch !== null &&
+            activeUserFetch.promise !== null &&
+            isSameAuthLifecycle(activeUserFetch.authSnapshot)
+          ) {
+            attachUserFetchWaiter(activeUserFetch, guard);
+            await activeUserFetch.promise;
+            return;
+          }
           const lifecycle = beginUserFetch(guard);
           const isCurrent = (): boolean => isUserFetchCurrent(lifecycle);
           set({ isLoading: true, error: null });
 
-          try {
-            const response = await apiFetch('/api/v1/users/me', {
-              signal: lifecycle.controller.signal,
-            });
-            if (!isCurrent()) return;
+          const requestPromise = (async () => {
+            try {
+              const response = await apiFetch('/api/v1/users/me', {
+                signal: lifecycle.controller.signal,
+              });
+              if (!isCurrent()) return;
 
-            if (response.status === 401) {
-              // Token expired and refresh failed. apiClient.handleRefreshFailure
-              // (inside apiFetch) already made the rememberMe-aware disk decision
-              // — do NOT also call electron.clearTokens() here, which would wipe a
-              // "Remember Me" session unconditionally on a transient 401 (#1768).
-              useAuthStore.getState().clearAccessToken();
-              set({ user: null, isLoading: false, error: null });
-              return;
-            }
+              if (response.status === 401) {
+                // Token expired and refresh failed. apiClient.handleRefreshFailure
+                // (inside apiFetch) already made the rememberMe-aware disk decision
+                // — do NOT also call electron.clearTokens() here, which would wipe a
+                // "Remember Me" session unconditionally on a transient 401 (#1768).
+                useAuthStore.getState().clearAccessToken();
+                set({ user: null, isLoading: false, error: null });
+                return;
+              }
 
-            if (!response.ok) {
+              if (!response.ok) {
+                const data = await response.json();
+                if (!isCurrent()) return;
+                throw new Error(data.error || 'Failed to fetch user');
+              }
+
               const data = await response.json();
               if (!isCurrent()) return;
-              throw new Error(data.error || 'Failed to fetch user');
-            }
+              if (typeof data.user?.id === 'string') {
+                cancelPasswordChangeForDifferentAccount(data.user.id);
+              }
+              set({ user: data.user, isLoading: false });
 
-            const data = await response.json();
-            if (!isCurrent()) return;
-            if (typeof data.user?.id === 'string') {
-              cancelPasswordChangeForDifferentAccount(data.user.id);
+              // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
+              syncUserAuthFlags(data.user);
+            } catch (error) {
+              if (!isCurrent()) return;
+              set({
+                error: error instanceof Error ? error.message : 'Failed to fetch user',
+                isLoading: false,
+              });
+            } finally {
+              finishUserFetch(lifecycle);
             }
-            set({ user: data.user, isLoading: false });
+          })();
 
-            // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
-            syncUserAuthFlags(data.user);
-          } catch (error) {
-            if (!isCurrent()) return;
-            set({
-              error: error instanceof Error ? error.message : 'Failed to fetch user',
-              isLoading: false,
-            });
-          } finally {
-            finishUserFetch(lifecycle);
-          }
+          lifecycle.promise = requestPromise;
+          await requestPromise;
         },
 
         setUser: (user: UserProfile) => {

@@ -30,6 +30,7 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { useDMSubscription } from '../../hooks/messaging/useDMSubscription';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
+import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
 import { useCallTimeline } from '../../hooks/messaging/useLiveCall';
 import { isJumpFailure, useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
 import { focusComposerIfLost } from '../Chat/chatSurface';
@@ -68,6 +69,9 @@ import {
 import type { AttachmentSummary, ChatContext } from '../../types/chat';
 import type { DMThreadRemovalTarget } from './DMThreadRemovalDialog';
 import './DirectMessages.css';
+
+const VOICE_ROSTER_FALLBACK_DELAY_MS = 1_500;
+const pendingVoiceParticipantProbes = new Map<string, Promise<void>>();
 
 interface DMChatAreaProps {
   selectedThreadId: string | null;
@@ -376,45 +380,88 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // `disconnected_at`, `disconnect_expires_at`) when seeding `activeDMCalls`.
   const activeConvId = activeConv?.id;
   const activeConvIsGroup = activeConv?.isGroup;
-  const activeConvMemberCount = activeConv?.participants.length ?? 0;
   useEffect(() => {
     if (!activeConvId) return;
     if (useVoiceStore.getState().hasVoiceRosterSnapshot) return;
     let cancelled = false;
-    void (async () => {
-      // Snapshot the roster entry BEFORE the probe. applyDMVoiceState installs a
-      // NEW entry object on every live delta, so a referential change after the
-      // await means a join raced in while the probe was in flight (#1568 Gitar
-      // race fix) — never wipe or clobber a live roster on a racing probe response.
-      const before = useVoiceStore.getState().activeDMCalls[activeConvId];
-      try {
-        const res = await apiFetch(`/api/v1/dm/conversations/${activeConvId}/voice/participants`);
-        if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
-        const body = await safeJson<{ participants?: ApiVoiceParticipant[] }>(res);
-        const members = (body.participants ?? []).map((p) =>
-          channelVoiceMemberFromApi({ ...p, username: p.username ?? '' })
-        );
-        const ids = members.map((m) => m.userId);
-        if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
-        if (useVoiceStore.getState().activeDMCalls[activeConvId] !== before) return;
-        if (ids.length > 0) {
-          useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, activeConvMemberCount, {
-            isGroup: activeConvIsGroup,
-            participants: members,
-          });
-        } else {
-          // No live delta replaced the roster during the probe → safe to clear a
-          // genuinely-ended call. If a join raced in, leave the live roster intact.
-          useVoiceStore.getState().clearActiveDMCall(activeConvId);
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeRoster: (() => void) | null = null;
+    const probeController = new AbortController();
+
+    const runProbe = () => {
+      if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+      const probeKey = `${authGeneration}:${activeConvId}`;
+      const existing = pendingVoiceParticipantProbes.get(probeKey);
+      if (existing) return;
+
+      const probe = (async () => {
+        // Snapshot the roster entry BEFORE the probe. applyDMVoiceState installs a
+        // NEW entry object on every live delta, so a referential change after the
+        // await means a join raced in while the probe was in flight (#1568 Gitar
+        // race fix) — never wipe or clobber a live roster on a racing probe response.
+        const before = useVoiceStore.getState().activeDMCalls[activeConvId];
+        try {
+          const res = await apiFetch(
+            `/api/v1/dm/conversations/${activeConvId}/voice/participants`,
+            { signal: probeController.signal }
+          );
+          if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+          const body = await safeJson<{ participants?: ApiVoiceParticipant[] }>(res);
+          const members = (body.participants ?? []).map((p) =>
+            channelVoiceMemberFromApi({ ...p, username: p.username ?? '' })
+          );
+          const ids = members.map((m) => m.userId);
+          if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+          if (useVoiceStore.getState().activeDMCalls[activeConvId] !== before) return;
+          if (ids.length > 0) {
+            const memberCount =
+              useDMStore.getState().conversations.find((c) => c.id === activeConvId)?.participants
+                .length ?? 0;
+            useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, memberCount, {
+              isGroup: activeConvIsGroup,
+              participants: members,
+            });
+          } else {
+            // No live delta replaced the roster during the probe → safe to clear a
+            // genuinely-ended call. If a join raced in, leave the live roster intact.
+            useVoiceStore.getState().clearActiveDMCall(activeConvId);
+          }
+        } catch {
+          // best-effort; live deltas still populate the roster
+        } finally {
+          if (pendingVoiceParticipantProbes.get(probeKey) === probe) {
+            pendingVoiceParticipantProbes.delete(probeKey);
+          }
         }
-      } catch {
-        // best-effort; live deltas still populate the roster
-      }
-    })();
+      })();
+      pendingVoiceParticipantProbes.set(probeKey, probe);
+    };
+
+    const wsState = getWebSocketService().getState();
+    if (wsState === ConnectionState.CONNECTING || wsState === ConnectionState.CONNECTED) {
+      unsubscribeRoster = useVoiceStore.subscribe((state) => {
+        if (!state.hasVoiceRosterSnapshot) return;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        probeController.abort();
+      });
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        runProbe();
+      }, VOICE_ROSTER_FALLBACK_DELAY_MS);
+    } else {
+      runProbe();
+    }
+
     return () => {
       cancelled = true;
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      unsubscribeRoster?.();
+      probeController.abort();
     };
-  }, [activeConvId, activeConvIsGroup, activeConvMemberCount]);
+  }, [activeConvId, activeConvIsGroup, authGeneration]);
 
   const handleCallParticipantClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>, participant: ResolvedDMCallParticipant) => {

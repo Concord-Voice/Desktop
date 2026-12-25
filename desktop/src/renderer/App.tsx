@@ -223,6 +223,8 @@ function LaunchResetHost() {
 
 function AuthenticatedLayout() {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
@@ -321,10 +323,10 @@ function AuthenticatedLayout() {
 
   // Eagerly fetch user profile when authenticated (before child routes mount)
   useEffect(() => {
-    if (accessToken && !user) {
+    if (hasSession && !user) {
       fetchUser();
     }
-  }, [accessToken, user, fetchUser]);
+  }, [hasSession, authGeneration, user, fetchUser]);
 
   // Pre-warm WebRTC engine + voice chunk so first voice join is fast (~200ms vs ~2s)
   useEffect(() => {
@@ -508,6 +510,7 @@ function App() {
   const [deepLinkFriendCode, setDeepLinkFriendCode] = useState<string | null>(null);
   const [isDeepLinkFriendOpen, setIsDeepLinkFriendOpen] = useState(false);
   const accessToken = useAuthStore((state) => state.accessToken);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
@@ -590,9 +593,9 @@ function App() {
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!hasSession) return;
     void useDMStore.getState().fetchConversations();
-  }, [accessToken]);
+  }, [hasSession, authGeneration]);
 
   // #2403: the badge is DERIVED from unread state, so it is subscribed for the
   // session's lifetime rather than pushed at notification time. Starting it here

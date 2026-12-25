@@ -107,6 +107,8 @@ export type ExpirationMutationResult =
 export interface ExpirationPolicyReadRequest {
   targetId: string;
   lifecycle: AuthLifecycleSnapshot;
+  /** Attach to an in-flight matching-lifecycle list fetch or fresh cache instead of queueing a second GET. */
+  coalesceInitialMount?: boolean;
 }
 
 export type ExpirationPolicyReadResult =
