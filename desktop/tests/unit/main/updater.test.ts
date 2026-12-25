@@ -49,6 +49,10 @@ const mockAppGetVersion = vi.hoisted(() => vi.fn().mockReturnValue('1.0.0'));
 const mockGetCachedAccessToken = vi.hoisted(() =>
   vi.fn<() => string | null>(() => 'saas-jwt-token')
 );
+const mockRestoreRefreshToken = vi.hoisted(() =>
+  vi.fn(async () => ({ status: 'none' as const }))
+);
+const mockPerformRefresh = vi.hoisted(() => vi.fn(async () => ({ status: 'failed' as const })));
 const mockGetApiBaseUrl = vi.hoisted(() => vi.fn(() => 'https://api.concordvoice.chat'));
 const mockGetAttestationSession = vi.hoisted(() => vi.fn(() => null));
 const mockGetMachineId = vi.hoisted(() => vi.fn<() => string | null>(() => null));
@@ -72,6 +76,8 @@ vi.mock('electron', () => ({
 vi.mock('../../../src/main/tokenManager', () => ({
   custodyFor: vi.fn(() => ({
     getCachedAccessToken: mockGetCachedAccessToken,
+    restoreRefreshToken: mockRestoreRefreshToken,
+    performRefresh: mockPerformRefresh,
   })),
 }));
 
@@ -1767,7 +1773,7 @@ describe('updater', () => {
         });
         expect(vi.mocked(fs.default.writeFileSync)).toHaveBeenCalledWith(
           expect.stringMatching(/update-prefs\.json\.\d+\.tmp$/),
-          JSON.stringify({ channel: 'stable' }),
+          JSON.stringify({ channel: 'stable', autoUpdate: true }),
           'utf-8'
         );
         expect(mockSend).toHaveBeenCalledWith(UPDATE_CHANNEL_CHANGED, {
@@ -2011,6 +2017,218 @@ describe('updater', () => {
           if (origPlatform) Object.defineProperty(process, 'platform', origPlatform);
         }
       });
+    });
+  });
+
+  describe('silent NSIS, auto-update lock, startup splash update, and remote release notes', () => {
+    const localMockSend = vi.fn();
+    const localMockWindow = {
+      isDestroyed: () => false,
+      webContents: { send: localMockSend },
+    };
+
+    beforeEach(async () => {
+      localMockSend.mockClear();
+      const fs = await import('node:fs');
+      vi.mocked(fs.readFileSync).mockImplementation(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      vi.mocked(fs.default.readFileSync).mockImplementation(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      mockGetCachedAccessToken.mockReturnValue('saas-jwt-token');
+    });
+
+    it('safeQuitAndInstall calls quitAndInstall(true, true) and returns true on handoff', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      getEventHandler('update-downloaded')({
+        version: '2.0.0',
+        downloadedFile: '/tmp/ConcordVoice-2.0.0.zip',
+      });
+
+      const handedOff = await updater.safeQuitAndInstall();
+      expect(handedOff).toBe(true);
+      expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
+    });
+
+    it('locks auto-update on prerelease/pilot while preserving stored false for stable', async () => {
+      const fs = await import('node:fs');
+      let persisted = JSON.stringify({ channel: 'stable', autoUpdate: true });
+      vi.mocked(fs.default.readFileSync).mockImplementation(() => persisted);
+      vi.mocked(fs.default.writeFileSync).mockImplementation((_p, content) => {
+        persisted = String(content);
+      });
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+
+      expect(updater.setAutoUpdateEnabled(false)).toEqual({
+        ok: true,
+        state: { enabled: false, effective: false, lockedByChannel: false, channel: 'stable' },
+      });
+
+      updater.setUpdateChannel('prerelease');
+      expect(updater.getAutoUpdateState()).toEqual({
+        enabled: false,
+        effective: true,
+        lockedByChannel: true,
+        channel: 'prerelease',
+      });
+      expect(updater.setAutoUpdateEnabled(false)).toEqual({
+        ok: false,
+        reason: 'locked-by-channel',
+      });
+      expect(updater.setAutoUpdateEnabled('no')).toEqual({
+        ok: false,
+        reason: 'invalid-value',
+      });
+    });
+
+    it('runStartupSplashAutoUpdate skips when rollback/crash-loop is active', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      const outcome = await updater.runStartupSplashAutoUpdate({
+        skipDueToRollbackOrCrashLoop: true,
+      });
+      expect(outcome).toBe('skipped');
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    });
+
+    it('runStartupSplashAutoUpdate skips when disabled on stable', async () => {
+      const fs = await import('node:fs');
+      vi.mocked(fs.default.readFileSync).mockReturnValue(
+        JSON.stringify({ channel: 'stable', autoUpdate: false })
+      );
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      const outcome = await updater.runStartupSplashAutoUpdate({
+        skipDueToRollbackOrCrashLoop: false,
+      });
+      expect(outcome).toBe('skipped');
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    });
+
+    it('runStartupSplashAutoUpdate downloads and hands off silently when update is available', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+        getEventHandler('update-available')({ version: '2.1.0', releaseDate: '2026-12-24' });
+      });
+      mockAutoUpdater.downloadUpdate.mockImplementationOnce(async () => {
+        getEventHandler('update-downloaded')({
+          version: '2.1.0',
+          downloadedFile: '/tmp/ConcordVoice-2.1.0.zip',
+        });
+        return ['/tmp/ConcordVoice-2.1.0.zip'];
+      });
+
+      const outcome = await updater.runStartupSplashAutoUpdate({
+        skipDueToRollbackOrCrashLoop: false,
+      });
+      expect(outcome).toBe('installing');
+      expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+      expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
+    });
+
+    it('runStartupSplashAutoUpdate fails open at STARTUP_UPDATE_CHECK_TIMEOUT_MS', async () => {
+      vi.useFakeTimers();
+      try {
+        const { updater } = await loadModule();
+        updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+          deferScheduledChecks: true,
+        });
+        mockAutoUpdater.checkForUpdates.mockImplementationOnce(() => new Promise(() => {}));
+
+        const promise = updater.runStartupSplashAutoUpdate({
+          skipDueToRollbackOrCrashLoop: false,
+        });
+        await vi.advanceTimersByTimeAsync(updater.STARTUP_UPDATE_CHECK_TIMEOUT_MS + 10);
+        const outcome = await promise;
+        expect(outcome).toBe('checked');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('runStartupSplashAutoUpdate skips Pilot silently when unauthenticated', async () => {
+      const fs = await import('node:fs');
+      vi.mocked(fs.default.readFileSync).mockReturnValue(
+        JSON.stringify({ channel: 'pilot', autoUpdate: true })
+      );
+      mockGetCachedAccessToken.mockReturnValue(null);
+      mockRestoreRefreshToken.mockResolvedValueOnce({ status: 'none' });
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+
+      const outcome = await updater.runStartupSplashAutoUpdate({
+        skipDueToRollbackOrCrashLoop: false,
+      });
+      expect(outcome).toBe('skipped');
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    });
+
+    it('fetchRemoteReleaseNotes rejects invalid semver without calling net.fetch', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      mockNetFetch.mockClear();
+
+      expect((await updater.fetchRemoteReleaseNotes('../main')).source).toBe('unavailable');
+      expect((await updater.fetchRemoteReleaseNotes('0.7.0-pilot.1')).source).toBe('unavailable');
+      expect(mockNetFetch).not.toHaveBeenCalled();
+    });
+
+    it('fetchRemoteReleaseNotes fetches strict GitHub raw tag CHANGELOG and enforces 256 KiB cap', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => localMockWindow, undefined, undefined, {
+        deferScheduledChecks: true,
+      });
+      const md = [
+        '## [Prerelease]',
+        'Hidden.',
+        '## [0.8.0] - 2026-12-24',
+        'Big splash update.',
+        '### Added',
+        '- **Updates:** Splash auto-update.',
+      ].join('\n');
+      mockNetFetch.mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-length': String(md.length) }),
+        text: async () => md,
+      });
+
+      const notes = await updater.fetchRemoteReleaseNotes('0.8.0');
+      expect(mockNetFetch).toHaveBeenCalledWith(
+        'https://raw.githubusercontent.com/Concord-Voice/Desktop/v0.8.0/CHANGELOG.md',
+        expect.objectContaining({ cache: 'no-store', redirect: 'error' })
+      );
+      expect(notes).toMatchObject({
+        version: '0.8.0',
+        summary: 'Big splash update.',
+        source: 'remote',
+      });
+      expect(notes.body).toContain('Splash auto-update.');
+
+      mockNetFetch.mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-length': String(300_000) }),
+        text: async () => 'x'.repeat(300_000),
+      });
+      const oversized = await updater.fetchRemoteReleaseNotes('0.8.1');
+      expect(oversized.source).toBe('unavailable');
     });
   });
 });

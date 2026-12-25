@@ -9,11 +9,18 @@ import path from 'node:path';
 import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
 import {
   channelSwitchRequiresRestart,
+  isAutoUpdateLockedByChannel,
+  resolveAutoUpdateState,
+  UPDATE_AUTO_UPDATE_CHANGED,
   UPDATE_CHANNEL_CHANGED,
+  type AutoUpdateSetResult,
+  type AutoUpdateState,
+  type ReleaseNotesResult,
   type UpdateChannel,
   type UpdateChannelSetResult,
   type UpdateChannelState,
 } from '../shared/updateChannel';
+import { parseChangelog, stripUnreleasedSections } from '../shared/changelog';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
 import { getApiBaseUrl } from './apiBaseUrl';
@@ -27,7 +34,12 @@ import {
   PilotTicketError,
   type PilotNetSession,
 } from './pilotUpdateTicket';
-import { getLaunchUpdateChannel, writeUpdateChannelPref } from './updateChannelPrefs';
+import {
+  getLaunchUpdateChannel,
+  readAutoUpdatePref,
+  writeAutoUpdatePref,
+  writeUpdateChannelPref,
+} from './updateChannelPrefs';
 import { createUpdateLogger, type UpdateLogger } from './updateLogger';
 import { prepareForUpdate, discardPreparedUpdate, isVersionLocallyBlocked } from './updateSafety';
 import {
@@ -43,6 +55,11 @@ import { verifyLinuxArtifact, type LinuxVerifyResult } from './verifyLinuxSignat
 // Check every 4 hours; delay first check 10s so it doesn't block app startup
 const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const STARTUP_CHECK_DELAY_MS = 10_000;
+export const STARTUP_UPDATE_CHECK_TIMEOUT_MS = 8_000;
+const RELEASE_NOTES_TIMEOUT_MS = 5_000;
+const RELEASE_NOTES_MAX_BYTES = 262_144;
+const STRICT_SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const RELEASE_NOTES_BASE_URL = 'https://raw.githubusercontent.com/Concord-Voice/Desktop';
 
 function logReadError(msg: string): void {
   if (logger) logger.error(msg);
@@ -78,10 +95,13 @@ let lastRolloutDecision: { version: string; decision: RolloutDecision } | null =
 const haltedVersions = new Set<string>();
 let lastPilotTicketError: { error: PilotTicketError; at: number } | null = null;
 let lastHandledPilotError: PilotTicketError | null = null;
-let activeCheckOrigin: 'scheduled' | 'manual' | 'forced' | null = null;
+let activeCheckOrigin: 'scheduled' | 'manual' | 'forced' | 'startup' | null = null;
 let pilotRevertFollowUpInFlight = false;
 let pendingPilotIneligibleRevert = false;
 let feedSwitchedRequiresCheck = false;
+let startupAvailableVersion: string | null = null;
+let announcedReleaseNotes: string | null = null;
+const releaseNotesCache = new Map<string, ReleaseNotesResult>();
 
 function consumeHandledPilotError(): PilotTicketError | null {
   const err = lastHandledPilotError;
@@ -249,6 +269,30 @@ export function getUpdateChannelState(): UpdateChannelState {
   };
 }
 
+export function getAutoUpdateState(): AutoUpdateState {
+  const storedEnabled = readAutoUpdatePref(logReadError);
+  return resolveAutoUpdateState(activeUpdateChannel, storedEnabled);
+}
+
+function emitAutoUpdateState(): void {
+  sendToRenderer(UPDATE_AUTO_UPDATE_CHANGED, getAutoUpdateState());
+}
+
+export function setAutoUpdateEnabled(enabled: unknown): AutoUpdateSetResult {
+  if (typeof enabled !== 'boolean') {
+    return { ok: false, reason: 'invalid-value' };
+  }
+  if (isAutoUpdateLockedByChannel(activeUpdateChannel)) {
+    return { ok: false, reason: 'locked-by-channel' };
+  }
+  if (!writeAutoUpdatePref(enabled, logReadError)) {
+    return { ok: false, reason: 'persist-failed' };
+  }
+  const state = resolveAutoUpdateState(activeUpdateChannel, enabled);
+  sendToRenderer(UPDATE_AUTO_UPDATE_CHANGED, state);
+  return { ok: true, state };
+}
+
 function revertPilotToStable(): void {
   if (activeUpdateChannel !== 'pilot') return;
   writeUpdateChannelPref('stable', logReadError);
@@ -275,6 +319,7 @@ function revertPilotToStable(): void {
     launchChannel: getLaunchUpdateChannel(),
     reason: 'pilot-ineligible',
   });
+  emitAutoUpdateState();
 }
 
 export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetResult {
@@ -330,6 +375,7 @@ export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetRes
     launchChannel,
     reason: 'user',
   });
+  emitAutoUpdateState();
   return {
     ok: true,
     channel: newChannel,
@@ -363,8 +409,8 @@ function handlePilotTicketUpdaterError(err: PilotTicketError): void {
     return;
   }
   if (err.kind === 'unauthenticated') {
-    if (activeCheckOrigin === 'scheduled') {
-      requireLogger().info('Skipping scheduled Pilot update check: no active SaaS session');
+    if (activeCheckOrigin === 'scheduled' || activeCheckOrigin === 'startup') {
+      requireLogger().info('Skipping Pilot update check: no active SaaS session');
       return;
     }
     const authMsg = 'Sign in to Concord Voice to check for Pilot updates.';
@@ -534,6 +580,10 @@ function ensureUpdaterReady(): void {
     });
     announcedUpdateVersion = info.version;
     announcedUpdateChannel = activeUpdateChannel;
+    announcedReleaseNotes = typeof info.releaseNotes === 'string' ? info.releaseNotes : null;
+    if (activeCheckOrigin === 'startup') {
+      startupAvailableVersion = info.version;
+    }
     notifyTray(settledTrayState());
   });
 
@@ -639,7 +689,7 @@ function ensureUpdaterReady(): void {
 }
 
 /** Start the scheduled update check interval (idempotent). */
-function startScheduledChecks(): void {
+export function startScheduledUpdateChecks(opts?: { skipInitialDelayCheck?: boolean }): void {
   if (checkInterval) return;
 
   const scheduledCheck = () => {
@@ -647,14 +697,17 @@ function startScheduledChecks(): void {
       logger?.error(`Scheduled update check failed: ${(err as Error).message}`);
     });
   };
-  setTimeout(scheduledCheck, STARTUP_CHECK_DELAY_MS);
+  if (!opts?.skipInitialDelayCheck) {
+    setTimeout(scheduledCheck, STARTUP_CHECK_DELAY_MS);
+  }
   checkInterval = setInterval(scheduledCheck, UPDATE_CHECK_INTERVAL_MS);
 }
 
 export function initAutoUpdater(
   mainWindowGetter: () => RendererPushTarget | null,
   releaseUpdateQuitVeto?: () => void,
-  trayUpdateState?: (state: TrayUpdateState, percent?: number) => void
+  trayUpdateState?: (state: TrayUpdateState, percent?: number) => void,
+  options?: { deferScheduledChecks?: boolean }
 ): void {
   getWindow = mainWindowGetter;
   releaseQuitVetoForUpdate = releaseUpdateQuitVeto ?? null;
@@ -671,18 +724,22 @@ export function initAutoUpdater(
   ensureUpdaterReady();
 
   configureUpdateFeed();
-  startScheduledChecks();
+  if (!options?.deferScheduledChecks) {
+    startScheduledUpdateChecks();
+  }
 }
 
 // ─── Public API (consumed by IPC handlers in main.ts) ─────────────────
 
-async function runUpdateCheck(origin: 'scheduled' | 'manual' | 'forced'): Promise<void> {
+async function runUpdateCheck(
+  origin: 'scheduled' | 'manual' | 'forced' | 'startup'
+): Promise<void> {
   if (
     activeUpdateChannel === 'pilot' &&
     custodyFor(SAAS_SERVICE_ID, getApiBaseUrl()).getCachedAccessToken() === null
   ) {
-    if (origin === 'scheduled') {
-      logger?.info('Skipping scheduled Pilot update check: no active SaaS session');
+    if (origin === 'scheduled' || origin === 'startup') {
+      logger?.info('Skipping Pilot update check: no active SaaS session');
       return;
     }
     const authMsg = 'Sign in to Concord Voice to check for Pilot updates.';
@@ -718,6 +775,195 @@ async function runUpdateCheck(origin: 'scheduled' | 'manual' | 'forced'): Promis
     throw error;
   } finally {
     activeCheckOrigin = null;
+  }
+}
+
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+async function ensurePilotAuthForStartup(deadlineMs: number): Promise<boolean> {
+  const custody = custodyFor(SAAS_SERVICE_ID, getApiBaseUrl());
+  if (custody.getCachedAccessToken() !== null) return true;
+  const remaining = Math.max(0, deadlineMs - Date.now());
+  if (remaining === 0) return false;
+  try {
+    const restored = await raceWithTimeout(custody.restoreRefreshToken(), remaining);
+    if (restored.timedOut || restored.value.status !== 'restored') return false;
+    const refreshRemaining = Math.max(0, deadlineMs - Date.now());
+    if (refreshRemaining === 0) return false;
+    const refreshed = await raceWithTimeout(custody.performRefresh(), refreshRemaining);
+    if (refreshed.timedOut) return false;
+    return custody.getCachedAccessToken() !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Run a bounded pre-login auto-update check and silent install during the startup splash screen.
+ * Fails open to launching the main window on offline, timeout, or verification errors.
+ */
+export async function runStartupSplashAutoUpdate(opts: {
+  skipDueToRollbackOrCrashLoop: boolean;
+}): Promise<'installing' | 'checked' | 'skipped'> {
+  if (!app.isPackaged || opts.skipDueToRollbackOrCrashLoop) {
+    return 'skipped';
+  }
+  ensureUpdaterReady();
+  if (!getAutoUpdateState().effective) {
+    logger?.info('Startup splash auto-update skipped (disabled on Stable channel)');
+    return 'skipped';
+  }
+
+  const deadlineMs = Date.now() + STARTUP_UPDATE_CHECK_TIMEOUT_MS;
+  if (activeUpdateChannel === 'pilot') {
+    const authenticated = await ensurePilotAuthForStartup(deadlineMs);
+    if (!authenticated) {
+      logger?.info('Startup splash Pilot check skipped: no active SaaS session');
+      return 'skipped';
+    }
+  }
+
+  startupAvailableVersion = null;
+  updateSplashStatus('Checking for updates...');
+  const remaining = Math.max(100, deadlineMs - Date.now());
+  try {
+    const checkResult = await raceWithTimeout(runUpdateCheck('startup'), remaining);
+    if (checkResult.timedOut) {
+      logger?.warn('Startup splash update check timed out; continuing launch');
+      updateSplashStatus('Preparing for launch...');
+      return 'checked';
+    }
+  } catch (err) {
+    logger?.warn(`Startup splash update check failed: ${(err as Error).message}`);
+    updateSplashStatus('Preparing for launch...');
+    return 'checked';
+  }
+
+  const targetVersion = startupAvailableVersion;
+  startupAvailableVersion = null;
+  if (!targetVersion) {
+    updateSplashStatus('All systems go');
+    return 'checked';
+  }
+
+  try {
+    updateSplashStatus(`Downloading v${targetVersion}...`);
+    await downloadUpdate();
+    const handedOff = await safeQuitAndInstall();
+    if (handedOff) return 'installing';
+    updateSplashError('Update failed — launching current version');
+    return 'checked';
+  } catch (err) {
+    logger?.warn(`Startup splash update download failed: ${(err as Error).message}`);
+    updateSplashError('Update failed — launching current version');
+    return 'checked';
+  }
+}
+
+function buildFallbackReleaseNotes(version: string): ReleaseNotesResult {
+  if (announcedUpdateVersion === version && announcedReleaseNotes && announcedReleaseNotes.trim()) {
+    return {
+      version,
+      summary: '',
+      body: announcedReleaseNotes.trim(),
+      source: 'feed',
+    };
+  }
+  return {
+    version,
+    summary: `Update v${version} is ready to download. Full release notes are available on GitHub.`,
+    body: '',
+    source: 'unavailable',
+  };
+}
+
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string | null> {
+  const contentLength = res.headers?.get?.('content-length');
+  if (contentLength) {
+    const parsedLen = Number(contentLength);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return null;
+    }
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    return Buffer.byteLength(text, 'utf-8') <= maxBytes ? text : null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf-8');
+}
+
+/**
+ * Fetch release notes for a public desktop release tag from the static GitHub raw host.
+ * Strictly validates X.Y.Z semver, forbids redirects, bounds timeout (5s) and size (256 KiB).
+ */
+export async function fetchRemoteReleaseNotes(rawVersion: unknown): Promise<ReleaseNotesResult> {
+  if (typeof rawVersion !== 'string' || !STRICT_SEMVER_RE.test(rawVersion)) {
+    const version = typeof rawVersion === 'string' ? rawVersion : '';
+    return buildFallbackReleaseNotes(version);
+  }
+  const cached = releaseNotesCache.get(rawVersion);
+  if (cached) return cached;
+
+  const url = `${RELEASE_NOTES_BASE_URL}/v${rawVersion}/CHANGELOG.md`;
+  try {
+    const res = await net.fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(RELEASE_NOTES_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return buildFallbackReleaseNotes(rawVersion);
+    }
+    const text = await readBoundedResponseText(res, RELEASE_NOTES_MAX_BYTES);
+    if (!text) {
+      return buildFallbackReleaseNotes(rawVersion);
+    }
+    const stripped = stripUnreleasedSections(text);
+    const sections = parseChangelog(stripped);
+    const match = sections.find((s) => s.version === rawVersion);
+    if (!match) {
+      return buildFallbackReleaseNotes(rawVersion);
+    }
+    const result: ReleaseNotesResult = {
+      version: rawVersion,
+      summary: match.preamble || '',
+      body: match.body,
+      source: 'remote',
+    };
+    releaseNotesCache.set(rawVersion, result);
+    return result;
+  } catch {
+    return buildFallbackReleaseNotes(rawVersion);
   }
 }
 
@@ -937,12 +1183,12 @@ function refuseRevokedInstall(targetVersion: string, locallyBlocked: boolean): v
  * to electron-updater's quitAndInstall(). If backup creation fails the
  * install is aborted and the user is notified (#384).
  */
-export async function safeQuitAndInstall(): Promise<void> {
+export async function safeQuitAndInstall(): Promise<boolean> {
   if (installInFlight || downloadsInFlight > 0) {
     sendToRenderer('update:error', {
       message: 'An update operation is in progress. Please try again later.',
     });
-    return;
+    return false;
   }
   const currentVersion = app.getVersion();
   const targetVersion = pendingUpdateVersion;
@@ -951,12 +1197,12 @@ export async function safeQuitAndInstall(): Promise<void> {
   if (!targetVersion) {
     logger?.error('safeQuitAndInstall called but no pending update version');
     sendToRenderer('update:error', { message: 'No update downloaded.' });
-    return;
+    return false;
   }
   const locallyBlocked = isVersionLocallyBlocked(targetVersion);
   if (locallyBlocked || haltedVersions.has(targetVersion)) {
     refuseRevokedInstall(targetVersion, locallyBlocked);
-    return;
+    return false;
   }
   // Own the install before the first await; public downloads cannot overlap it.
   installInFlight = true;
@@ -983,26 +1229,28 @@ export async function safeQuitAndInstall(): Promise<void> {
   try {
     logger?.info(`Preparing safe update: v${currentVersion} → v${targetVersion}`);
     const prepared = await prepareForUpdate(currentVersion, targetVersion, requireLogger());
-    if (abandonStaleSelection()) return;
+    if (abandonStaleSelection()) return false;
     if (!prepared) {
       logger?.error('Failed to prepare safety backup, aborting update install');
       sendToRenderer('update:error', {
         message: 'Failed to create safety backup. Update aborted — you can retry.',
       });
-      return;
+      return false;
     }
-    if (!(await passesPlatformInstallGate(downloadedFile, abandonStaleSelection))) return;
+    if (!(await passesPlatformInstallGate(downloadedFile, abandonStaleSelection))) return false;
 
-    if (abandonStaleSelection()) return;
-    logger?.info('Safety sentinel written, proceeding with quitAndInstall()');
+    if (abandonStaleSelection()) return false;
+    logger?.info('Safety sentinel written, proceeding with quitAndInstall(true, true)');
     // No await between final selection check, veto release, and installer handoff.
     releaseQuitVetoForUpdate?.();
-    autoUpdater.quitAndInstall();
+    autoUpdater.quitAndInstall(true, true);
+    return true;
   } catch {
     logger?.error('Update installation aborted: safety operation unavailable');
     sendToRenderer('update:error', {
       message: 'Update installation could not be prepared. Please try again later.',
     });
+    return false;
   } finally {
     installInFlight = false;
     if (pendingPilotIneligibleRevert) {
@@ -1028,7 +1276,7 @@ export function setUpdateFeedUrl(_apiBase: string): void {
   }
   ensureUpdaterReady();
   configureUpdateFeed();
-  startScheduledChecks();
+  startScheduledUpdateChecks();
 }
 
 /** Stop scheduled update checks (called on app quit). */
