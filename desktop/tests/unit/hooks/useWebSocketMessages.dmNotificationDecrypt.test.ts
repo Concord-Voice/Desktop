@@ -80,11 +80,16 @@ interface DMEventAttachment {
   file_size: number;
 }
 
-function dmEvent(content: string, keyVersion?: number, attachments?: DMEventAttachment[]) {
+function dmEvent(
+  content: string,
+  keyVersion?: number,
+  attachments?: DMEventAttachment[],
+  id = 'dm-msg-1'
+) {
   return {
     type: 'dm_message',
     data: {
-      id: 'dm-msg-1',
+      id,
       conversation_id: 'conv-1',
       user_id: 'user-2', // not self -> notification surfaces
       username: 'alice',
@@ -100,14 +105,18 @@ function dmEvent(content: string, keyVersion?: number, attachments?: DMEventAtta
 }
 
 /** Renders the hook, dispatches one dm_message, and flushes the async decrypt. */
-async function receiveDM(keyVersion?: number, attachments?: DMEventAttachment[]): Promise<void> {
+async function receiveDM(
+  keyVersion?: number,
+  attachments?: DMEventAttachment[],
+  id = 'dm-msg-1'
+): Promise<void> {
   const ws = createMockWsService();
   renderHook(() => useWebSocketMessages(ws as never));
   const handler = ws.handlers.get('dm_message');
   expect(handler).toBeDefined();
   // dm_message decrypts asynchronously — async act flushes the promise microtasks.
   await act(async () => {
-    handler!(dmEvent(CIPHERTEXT, keyVersion, attachments));
+    handler!(dmEvent(CIPHERTEXT, keyVersion, attachments, id));
   });
 }
 
@@ -187,7 +196,7 @@ describe('useWebSocketMessages — DM notification decryption (regression #1715)
     await receiveDM();
 
     mockDecryptForChannel.mockRejectedValue(new Error('no key'));
-    await receiveDM();
+    await receiveDM(undefined, undefined, 'dm-msg-2');
 
     expect(notifySpy).toHaveBeenCalledTimes(2);
     for (const call of notifySpy.mock.calls) {
@@ -217,7 +226,7 @@ describe('useWebSocketMessages — DM notification decryption (regression #1715)
 
     // Stale-epoch / removed-member rejection on the versioned path -> fail closed.
     mockDecryptForChannelWithVersion.mockRejectedValue(new Error('stale epoch (403)'));
-    await receiveDM(2);
+    await receiveDM(2, undefined, 'dm-msg-2');
     expect(notifySpy).toHaveBeenCalledTimes(2);
     const failBody = (notifySpy.mock.calls[1][0] as { body: string }).body;
     expect(failBody).toBe('');
