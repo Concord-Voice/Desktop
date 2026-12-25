@@ -33,6 +33,7 @@ A very long code block in a message or Markdown file no longer freezes the app, 
 
 ### Added
 
+- **Updates:** Added pre-login startup splash-screen auto-update, a channel-locked **Automatic Updates on Startup** toggle in Settings → About & Updates (mandatory on **Pre-Release** and **Pilot**), a discreet expanding Titlebar update button opening a release-notes **Update** modal, and voice-call restart confirmation with hybrid post-update reconnect recovery (muted by default).
 - **Direct messages:** The conversation history now shows a call while it happens. One line says when the call started and when it was answered, and then becomes the final result without a reload. The server must send the new call events; with an older server, the line appears after the call as before.
 - **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
 - **Chat:** Copy a sent image: right-click it and choose Copy image, or use the copy button in the full-screen viewer. The copy has the picture only, without the file's metadata. A moving image copies as its first frame.
@@ -41,6 +42,8 @@ A very long code block in a message or Markdown file no longer freezes the app, 
 
 ### Changed
 
+- **Updates:** Windows updates now install silently with `quitAndInstall(true, true)` so the native NSIS progress dialog no longer appears during splash-screen auto-updates.
+- **Updates:** Replaced the full-width update banner with a discreet Titlebar update button and modal dialog.
 - **Phone verification:** The opt-in now asks for consent to each delivery method in its own words, and says what to do when a code cannot be sent, such as using another number or replying START after an opt-out.
 
 ### Removed
@@ -50,6 +53,7 @@ A very long code block in a message or Markdown file no longer freezes the app, 
 
 ### Fixed
 
+- **Updates:** The What's New dialog now always shows a structured summary header, supports prerelease/pilot version tags, and provides a collapsible **View Full Changelog** dropdown with unpublished `[Prerelease]`/`[Unreleased]` sections stripped.
 - **Media:** Server icons, user avatars, and group DM icons now cache in memory with stale-while-revalidate and initial-letter fallbacks so switching servers or navigating between servers and DMs no longer flashes broken images or refetches every icon.
 - **Chat:** Right-clicking an image now opens the image menu, so Save image can be reached. Before, the message menu opened on top of it, and also over the full-screen viewer.
 - **Encryption:** When several people in one conversation wait for a key, the app now sends all of their keys in one request. Before, it sent one request per person, so a large group could reach the server's limit. An app that was offline while a DM's key changed also no longer hands out the old key.
