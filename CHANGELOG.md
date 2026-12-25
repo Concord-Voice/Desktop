@@ -38,6 +38,11 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 - **MFA:** Added verified backup email management, primary email change confirmation, and Email MFA delivery target selection in **Settings → Security**.
 - **Compliance:** Added explicit Terms of Service and Privacy Policy acceptance checkboxes and links to registration and SSO passphrase setup, plus Mobile Verification Policy acceptance before enabling Phone MFA.
 
+### Fixed
+
+- **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
+- **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
+
 ### Security
 
 - **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
@@ -143,7 +148,6 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
->>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 

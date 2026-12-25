@@ -23,14 +23,28 @@
  * suppression reset happens synchronously during `logout()`.
  */
 
-let syncSuppressed = false;
+let draftSuppressed = false;
+let remoteAdoptDepth = 0;
 
 /** Suppress color-scheme server sync (used during draft-settings mode and logout). */
 export function setSyncSuppressed(suppressed: boolean): void {
-  syncSuppressed = suppressed;
+  draftSuppressed = suppressed;
+}
+
+/**
+ * Run a synchronous remote-preference adoption with color-scheme sync suppressed
+ * without disturbing an active Settings draft session's suppression flag.
+ */
+export function runWithSyncSuppressed<T>(fn: () => T): T {
+  remoteAdoptDepth += 1;
+  try {
+    return fn();
+  } finally {
+    remoteAdoptDepth = Math.max(0, remoteAdoptDepth - 1);
+  }
 }
 
 /** Whether color-scheme server sync is currently suppressed. */
 export function isSyncSuppressed(): boolean {
-  return syncSuppressed;
+  return draftSuppressed || remoteAdoptDepth > 0;
 }

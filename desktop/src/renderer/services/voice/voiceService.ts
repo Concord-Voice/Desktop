@@ -41,8 +41,10 @@ import {
   type AudioQualityTier,
   type ChannelVoiceMember,
   type MediaPolicyInterrupt,
+  type VoiceJoinErrorRecovery,
   type VoiceParticipant,
 } from '../../stores/voice/voiceStore';
+import { microphoneCaptureConstraint, waitForExactMicrophoneToAppear } from './microphoneCapture';
 import { dismissSupersededSoftDisconnectPrompt } from './softPresenceApi';
 import {
   effectiveMicLevelPercent,
@@ -2602,7 +2604,7 @@ class VoiceService {
         this.microphoneCaptureConstraints(adv, selectedDeviceId)
       );
     } catch (err) {
-      throw this.tagMicrophoneCaptureError(err);
+      throw this.tagMicrophoneCaptureError(err, { hadExplicitDeviceId: Boolean(selectedDeviceId) });
     }
     if (this.isStaleAudioTrackReplacement(replaceSeq, stream)) return null;
     if (!this.isCurrentMicReplacement(replaceSeq, producer, oldGraph, adv, selectedDeviceId)) {
@@ -4606,12 +4608,50 @@ class VoiceService {
     }
   }
 
-  private tagMicrophoneCaptureError(err: unknown): Error {
+  private tagMicrophoneCaptureError(
+    err: unknown,
+    options?: { hadExplicitDeviceId?: boolean }
+  ): Error {
     const captureErrorName = this.microphoneCaptureErrorName(err);
+    const captureConstraint = microphoneCaptureConstraint(err);
+    const captureHadExplicitDeviceId = Boolean(options?.hadExplicitDeviceId);
+    console.warn('[voice] Microphone capture failed', {
+      errorName: captureErrorName,
+      constraint: captureConstraint ?? 'unknown',
+      hadExplicitDeviceId: captureHadExplicitDeviceId,
+    });
     const tagged = new Error(captureErrorName);
     tagged.name = 'microphone_capture_failed';
-    Object.assign(tagged, { code: 'microphone_capture_failed', captureErrorName });
+    Object.assign(tagged, {
+      code: 'microphone_capture_failed',
+      captureErrorName,
+      captureConstraint,
+      captureHadExplicitDeviceId,
+    });
     return tagged;
+  }
+
+  private microphoneJoinRecovery(err: unknown): VoiceJoinErrorRecovery | null {
+    if (
+      !(err instanceof Error) ||
+      (err as Error & { code?: string }).code !== 'microphone_capture_failed'
+    ) {
+      return null;
+    }
+    const tagged = err as Error & {
+      captureErrorName?: string;
+      captureHadExplicitDeviceId?: boolean;
+    };
+    if (
+      tagged.captureErrorName === 'OverconstrainedError' ||
+      tagged.captureErrorName === 'NotFoundError'
+    ) {
+      return {
+        kind: 'microphone_unavailable',
+        canUseDefault: Boolean(tagged.captureHadExplicitDeviceId),
+      };
+    }
+    return null;
   }
 
   private microphoneProcessingFailure(): Error {
@@ -4750,7 +4790,8 @@ class VoiceService {
     store.reset();
     store.setConnectionState('error');
     const microphoneGuidance = this.microphoneJoinGuidance(err);
-    if (microphoneGuidance) store.setJoinError(microphoneGuidance);
+    if (microphoneGuidance)
+      store.setJoinError(microphoneGuidance, this.microphoneJoinRecovery(err));
     const mediaEndpointGuidance = this.mediaEndpointJoinGuidance(err);
     if (mediaEndpointGuidance) store.setJoinError(mediaEndpointGuidance);
     // Older media planes return this generic ack for an unsupported frame
@@ -5602,6 +5643,38 @@ class VoiceService {
     throw new Error('Voice transport closed before microphone publication');
   }
 
+  private async tryRecoverOverconstrainedMic(
+    err: unknown,
+    captureGeneration: number,
+    sendTransport: mediasoupTypes.Transport,
+    adv: ReturnType<typeof useAudioSettingsStore.getState>,
+    selectedDeviceId: string | undefined,
+    explicitDeviceId: string | undefined,
+    retriedSelectedDeviceId: string | null
+  ): Promise<{ retry: boolean; retriedDeviceId: string | null }> {
+    const errorName = this.microphoneCaptureErrorName(err);
+    const constraint = microphoneCaptureConstraint(err);
+    const canRetry =
+      errorName === 'OverconstrainedError' &&
+      Boolean(selectedDeviceId) &&
+      (constraint === 'deviceId' || constraint === undefined) &&
+      retriedSelectedDeviceId !== selectedDeviceId &&
+      this.isCurrentMicCapture(captureGeneration, sendTransport);
+    if (!canRetry || !selectedDeviceId) {
+      return { retry: false, retriedDeviceId: retriedSelectedDeviceId };
+    }
+    const appeared = await waitForExactMicrophoneToAppear(
+      selectedDeviceId,
+      () =>
+        this.isCurrentMicCapture(captureGeneration, sendTransport) &&
+        !this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId)
+    );
+    this.requireCurrentMicCapture(captureGeneration, sendTransport);
+    const retry =
+      appeared || this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId);
+    return { retry, retriedDeviceId: selectedDeviceId };
+  }
+
   private async acquireCurrentMicrophone(
     captureGeneration: number,
     sendTransport: mediasoupTypes.Transport,
@@ -5610,11 +5683,15 @@ class VoiceService {
     // Codec re-production removes the old producer before acquiring its
     // replacement, so live settings handlers may have no producer to update.
     // Only a capture matching the latest selected input and constraints may win.
+    let retriedSelectedDeviceId: string | null = null;
     for (;;) {
       this.requireCurrentMicCapture(captureGeneration, sendTransport);
       const adv = useAudioSettingsStore.getState();
       const selectedDeviceId =
         explicitDeviceId ?? useVoiceStore.getState().audioInputDeviceId ?? undefined;
+      if (retriedSelectedDeviceId !== null && retriedSelectedDeviceId !== selectedDeviceId) {
+        retriedSelectedDeviceId = null;
+      }
       let stream: MediaStream;
       try {
         stream = await callCapture.getUserMedia(
@@ -5627,7 +5704,22 @@ class VoiceService {
         ) {
           continue;
         }
-        throw this.tagMicrophoneCaptureError(err);
+        const recovery = await this.tryRecoverOverconstrainedMic(
+          err,
+          captureGeneration,
+          sendTransport,
+          adv,
+          selectedDeviceId,
+          explicitDeviceId,
+          retriedSelectedDeviceId
+        );
+        retriedSelectedDeviceId = recovery.retriedDeviceId;
+        if (recovery.retry) {
+          continue;
+        }
+        throw this.tagMicrophoneCaptureError(err, {
+          hadExplicitDeviceId: Boolean(selectedDeviceId),
+        });
       }
       this.requireCurrentMicCapture(captureGeneration, sendTransport, stream);
       if (this.microphoneSettingsChanged(adv, selectedDeviceId, explicitDeviceId)) {
@@ -5645,7 +5737,7 @@ class VoiceService {
     try {
       await this.ensureOsPermission('microphone');
     } catch (err) {
-      throw this.tagMicrophoneCaptureError(err);
+      throw this.tagMicrophoneCaptureError(err, { hadExplicitDeviceId: false });
     }
     this.requireCurrentMicCapture(captureGeneration, sendTransport);
   }

@@ -393,6 +393,12 @@ export type DecoderHealth = 'green' | 'yellow' | 'red';
 // ---------------------------------------------------------------------------
 // Voice store
 // ---------------------------------------------------------------------------
+export type VoiceJoinErrorRecovery = {
+  kind: 'microphone_unavailable';
+  /** True only when a non-empty persisted/explicit audioInputDeviceId was requested. */
+  canUseDefault: boolean;
+};
+
 interface VoiceState {
   // Connection
   activeChannelId: string | null;
@@ -588,7 +594,8 @@ interface VoiceState {
   setAudioInputDevice: (deviceId: string) => void;
   setAudioOutputDevice: (deviceId: string) => void;
   joinError: string | null;
-  setJoinError: (error: string | null) => void;
+  joinErrorRecovery: VoiceJoinErrorRecovery | null;
+  setJoinError: (error: string | null, recovery?: VoiceJoinErrorRecovery | null) => void;
   setVideoDevice: (deviceId: string) => void;
   setQualityTier: (tier: AudioQualityTier) => void;
   setEffectiveQualityTier: (tier: AudioQualityTier) => void;
@@ -790,6 +797,7 @@ const initialState = {
   activeServerId: null as string | null,
   connectionState: 'disconnected' as VoiceConnectionState,
   joinError: null as string | null,
+  joinErrorRecovery: null as VoiceJoinErrorRecovery | null,
   isMuted: false,
   isDeafened: false,
   isVideoOn: false,
@@ -1579,7 +1587,8 @@ export const useVoiceStore = createStore<VoiceState>()((set, get) => ({
       qualityTier,
     });
   },
-  setJoinError: (joinError) => set({ joinError }),
+  setJoinError: (joinError, recovery = null) =>
+    set({ joinError, joinErrorRecovery: joinError === null ? null : recovery }),
   setEffectiveQualityTier: (effectiveQualityTier) => set({ effectiveQualityTier }),
   setDecoderHealth: (decoderHealth) => set({ decoderHealth }),
   setPacketLoss: (percent, warningThreshold = 3) => {

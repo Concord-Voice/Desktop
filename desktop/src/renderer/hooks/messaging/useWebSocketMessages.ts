@@ -2679,6 +2679,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // downgrade push racing the server's DisconnectUser). hydrate() fails closed
     // to the free floor, so a failed/raced re-hydrate never escalates. (#1297 /
     // Gitar review: hydratePostLogin only covers fresh login/SSO/restore.)
+    let hasCompletedInitialConnect = false;
     const unsubEntitlementsResync = wsService.onConnectionChange((state) => {
       if (
         state === ConnectionState.DISCONNECTED ||
@@ -2704,9 +2705,11 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         useRichPresenceStore.getState().clearAllOtherPresence();
       }
       if (state === ConnectionState.CONNECTED) {
+        const isReconnect = hasCompletedInitialConnect;
+        hasCompletedInitialConnect = true;
         useSubscriptionStore
           .getState()
-          .hydrate()
+          .hydrate(undefined, isReconnect ? { force: true } : { allowFreshCache: true })
           .then(() => {
             // A push lost during the outage is never seen (#2033), so the
             // reconnect hydrate re-reads loaded billing details too.

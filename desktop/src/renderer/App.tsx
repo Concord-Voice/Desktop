@@ -223,6 +223,8 @@ function LaunchResetHost() {
 
 function AuthenticatedLayout() {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
@@ -321,10 +323,10 @@ function AuthenticatedLayout() {
 
   // Eagerly fetch user profile when authenticated (before child routes mount)
   useEffect(() => {
-    if (accessToken && !user) {
+    if (hasSession && !user) {
       fetchUser();
     }
-  }, [accessToken, user, fetchUser]);
+  }, [hasSession, authGeneration, user, fetchUser]);
 
   // Pre-warm WebRTC engine + voice chunk so first voice join is fast (~200ms vs ~2s)
   useEffect(() => {
@@ -508,6 +510,7 @@ function App() {
   const [deepLinkFriendCode, setDeepLinkFriendCode] = useState<string | null>(null);
   const [isDeepLinkFriendOpen, setIsDeepLinkFriendOpen] = useState(false);
   const accessToken = useAuthStore((state) => state.accessToken);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
@@ -579,20 +582,21 @@ function App() {
   // populated it outside the DM view — a user who was offline when a DM (e.g. a
   // server invite) arrived saw no badge and no cue to look (#2363).
   //
-  // ponytail: mount + every accessToken rotation (rotateAuthCredentials rewrites
-  // it on each proactive refresh). It lives HERE, above <Routes>, and not on the
-  // ServerBar that renders the badge: `/app` and `/app/dms` each instantiate
-  // their own ServerBar, so a route change remounted it and dmStore QUEUES an
-  // overlapping fetch rather than collapsing it — two sequential full-list GETs
-  // for one navigation (CODEX P2). This component does not remount on
-  // navigation, so the trigger is exactly what it claims to be.
+  // Keyed on [hasSession, authGeneration] so it runs once per session lifecycle
+  // rather than on every proactive accessToken rotation. It lives HERE, above
+  // <Routes>, and not on the ServerBar that renders the badge: `/app` and
+  // `/app/dms` each instantiate their own ServerBar, so a route change
+  // remounted it and dmStore QUEUES an overlapping fetch rather than collapsing
+  // it — two sequential full-list GETs for one navigation (CODEX P2). This
+  // component does not remount on navigation, so the trigger is exactly what it
+  // claims to be.
   //
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!hasSession) return;
     void useDMStore.getState().fetchConversations();
-  }, [accessToken]);
+  }, [hasSession, authGeneration]);
 
   // #2403: the badge is DERIVED from unread state, so it is subscribed for the
   // session's lifetime rather than pushed at notification time. Starting it here

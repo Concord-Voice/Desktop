@@ -21,6 +21,7 @@ import { useVoiceStore } from '../../stores/voice/voiceStore';
 const POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const STARTUP_DELAY_MS = 2_000; // 2s after mount — let auth + profile settle first
 const SPA_CHECK_MIN_INTERVAL_MS = 60_000;
+const CAPABILITIES_FRESH_MS = 30_000;
 
 const ServerConfigSchema = z.object({
   minVersion: z.string(),
@@ -59,6 +60,10 @@ export class ClientConfigService {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private configAbortController: AbortController | null = null;
   private capabilityAbortController: AbortController | null = null;
+  private inFlightConfig: { generation: number; promise: Promise<void> } | null = null;
+  private inFlightCapabilities: { generation: number; promise: Promise<void> } | null = null;
+  private lastCapabilitiesFetchedAt: number | null = null;
+  private lastCapabilitiesGeneration: number | null = null;
   private runtimeServerGeneration = 0;
   private spaCheckPromise: Promise<boolean> | null = null;
   private lastSpaCheckAt = Number.NEGATIVE_INFINITY;
@@ -145,156 +150,192 @@ export class ClientConfigService {
   /** Fetch config and capabilities independently so either endpoint may recover alone. */
   async fetch(): Promise<void> {
     const configFetch = this.fetchClientConfig();
-    const capabilityFetch = this.refreshServerCapabilities();
+    const capabilityFetch = this.refreshServerCapabilities({ force: false });
     await Promise.all([configFetch, capabilityFetch]);
   }
 
   private async fetchClientConfig(): Promise<void> {
+    const generation = this.runtimeServerGeneration;
+    if (this.inFlightConfig !== null && this.inFlightConfig.generation === generation) {
+      return this.inFlightConfig.promise;
+    }
+
     const requestRevision = useClientConfigStore.getState().beginConfigRequest();
     this.configAbortController?.abort();
     const controller = new AbortController();
     this.configAbortController = controller;
-    const generation = this.runtimeServerGeneration;
 
-    try {
-      const launchChannel = await this.resolveLaunchChannel();
-      const res = await apiFetch(clientConfigPath(launchChannel), {
-        signal: controller.signal,
-      });
-      if (!this.isCurrentConfigRequest(controller, generation)) return;
-      if (!res.ok) {
-        console.warn('[ClientConfig] Fetch failed');
-        return;
-      }
+    const promise = (async () => {
+      try {
+        const launchChannel = await this.resolveLaunchChannel();
+        const res = await apiFetch(clientConfigPath(launchChannel), {
+          signal: controller.signal,
+        });
+        if (!this.isCurrentConfigRequest(controller, generation)) return;
+        if (!res.ok) {
+          console.warn('[ClientConfig] Fetch failed');
+          return;
+        }
 
-      const rawData: unknown = await res.json();
-      if (!this.isCurrentConfigRequest(controller, generation)) return;
-      const parsed = ServerConfigSchema.safeParse(rawData);
-      if (!this.isCurrentConfigRequest(controller, generation)) return;
-      if (!parsed.success) {
-        console.warn('[ClientConfig] Invalid config response');
-        return;
-      }
-      const data = parsed.data;
-      // Snapshot the previous config so we can decide whether to log a
-      // change. Polling fires every 5 minutes; without this gate the
-      // [ClientConfig] Updated config line spammed the console every poll
-      // even when nothing actually changed. Now the log only fires on the
-      // first fetch (no prior config) or when one of the tracked fields
-      // differs.
-      const prevState = useClientConfigStore.getState();
-      const prevSpaUrl = prevState.spaUrl;
-      const allowRemoteSpa = launchChannel === 'prerelease';
-      const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
-      const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
-      const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
+        const rawData: unknown = await res.json();
+        if (!this.isCurrentConfigRequest(controller, generation)) return;
+        const parsed = ServerConfigSchema.safeParse(rawData);
+        if (!this.isCurrentConfigRequest(controller, generation)) return;
+        if (!parsed.success) {
+          console.warn('[ClientConfig] Invalid config response');
+          return;
+        }
+        const data = parsed.data;
+        const prevState = useClientConfigStore.getState();
+        const prevSpaUrl = prevState.spaUrl;
+        const allowRemoteSpa = launchChannel === 'prerelease';
+        const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
+        const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
+        const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
 
-      const isFirstFetch = !prevState.lastFetchedAt;
-      const changed =
-        prevState.minVersion !== data.minVersion ||
-        prevSpaUrl !== nextSpaUrl ||
-        prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
-        prevState.spaIpcContract !== nextSpaIpcContract ||
-        JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
-        JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
+        const isFirstFetch = !prevState.lastFetchedAt;
+        const changed =
+          prevState.minVersion !== data.minVersion ||
+          prevSpaUrl !== nextSpaUrl ||
+          prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
+          prevState.spaIpcContract !== nextSpaIpcContract ||
+          JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
+          JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
 
-      useClientConfigStore.getState().setConfig(
-        {
-          minVersion: data.minVersion,
-          featureFlags: data.featureFlags,
-          mediaPlaneUrl: data.mediaPlaneUrl,
-          turn: nextTurn,
-          spaUrl: nextSpaUrl,
-          spaIpcContract: nextSpaIpcContract,
-        },
-        requestRevision
-      );
+        useClientConfigStore.getState().setConfig(
+          {
+            minVersion: data.minVersion,
+            featureFlags: data.featureFlags,
+            mediaPlaneUrl: data.mediaPlaneUrl,
+            turn: nextTurn,
+            spaUrl: nextSpaUrl,
+            spaIpcContract: nextSpaIpcContract,
+          },
+          requestRevision
+        );
 
-      // SPA updates are applied through main's spaUpdate bridge so the shell
-      // re-runs resolveSpaSource and keeps session-only auth in main memory.
-      // Constant Pages URLs no longer change per deploy, so we always ask main
-      // to compare served bytes. A non-empty URL transition still marks the
-      // check urgent for legacy per-SHA deployments.
-      if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
-        this.deferredSpaReload = true;
-      }
+        if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
+          this.deferredSpaReload = true;
+        }
 
-      const spaApplied = await this.checkAndApplySpaUpdate();
-      if (spaApplied) {
-        return;
-      }
+        const spaApplied = await this.checkAndApplySpaUpdate();
+        if (spaApplied) {
+          return;
+        }
 
-      if (isFirstFetch || changed) {
-        console.debug('[ClientConfig] Updated config');
+        if (isFirstFetch || changed) {
+          console.debug('[ClientConfig] Updated config');
+        }
+      } catch {
+        if (this.isCurrentConfigRequest(controller, generation)) {
+          console.warn('[ClientConfig] Fetch error');
+        }
+      } finally {
+        if (this.configAbortController === controller) {
+          this.configAbortController = null;
+        }
       }
-    } catch {
-      if (this.isCurrentConfigRequest(controller, generation)) {
-        console.warn('[ClientConfig] Fetch error');
+    })();
+
+    this.inFlightConfig = { generation, promise };
+    void promise.finally(() => {
+      if (this.inFlightConfig?.promise === promise) {
+        this.inFlightConfig = null;
       }
-    } finally {
-      if (this.configAbortController === controller) {
-        this.configAbortController = null;
-      }
-    }
+    });
+    return promise;
   }
 
-  async refreshServerCapabilities(): Promise<void> {
+  async refreshServerCapabilities(options?: { force?: boolean }): Promise<void> {
+    const force = options?.force ?? true;
+    const generation = this.runtimeServerGeneration;
+    if (
+      !force &&
+      this.lastCapabilitiesGeneration === generation &&
+      this.lastCapabilitiesFetchedAt !== null &&
+      Date.now() - this.lastCapabilitiesFetchedAt < CAPABILITIES_FRESH_MS &&
+      useClientConfigStore.getState().serverCapabilities !== null
+    ) {
+      return;
+    }
+    if (this.inFlightCapabilities !== null && this.inFlightCapabilities.generation === generation) {
+      return this.inFlightCapabilities.promise;
+    }
+
     this.capabilityAbortController?.abort();
     const controller = new AbortController();
     this.capabilityAbortController = controller;
-    const generation = this.runtimeServerGeneration;
 
-    try {
-      const res = await apiFetch('/api/v1/server/capabilities', {
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      if (!this.isCurrentCapabilityRequest(controller, generation)) return;
-      if (!res.ok) {
-        this.setCapabilityError();
-        return;
-      }
+    const promise = (async () => {
+      try {
+        const res = await apiFetch('/api/v1/server/capabilities', {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!this.isCurrentCapabilityRequest(controller, generation)) return;
+        if (!res.ok) {
+          this.setCapabilityError();
+          return;
+        }
 
-      const parsed = ServerCapabilitiesSchema.safeParse(await res.json());
-      if (!this.isCurrentCapabilityRequest(controller, generation)) return;
-      if (!parsed.success) {
-        this.setCapabilityError();
-        return;
-      }
+        const parsed = ServerCapabilitiesSchema.safeParse(await res.json());
+        if (!this.isCurrentCapabilityRequest(controller, generation)) return;
+        if (!parsed.success) {
+          this.setCapabilityError();
+          return;
+        }
 
-      const capabilities: ServerCapabilities = parsed.data;
-      const store = useClientConfigStore.getState();
-      store.setServerCapabilities(capabilities);
-      store.setActivityHistoryCapability(
-        capabilities.features.activityHistorySupported === true
-          ? { status: 'supported' }
-          : { status: 'confirmed-unsupported' }
-      );
-      store.setChunkedUploadCapability(
-        capabilities.features.chunkedAttachmentUpload === true
-          ? { status: 'supported' }
-          : { status: 'confirmed-unsupported' }
-      );
-      store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
-    } catch {
-      if (this.isCurrentCapabilityRequest(controller, generation)) {
-        this.setCapabilityError();
+        const capabilities: ServerCapabilities = parsed.data;
+        const store = useClientConfigStore.getState();
+        store.setServerCapabilities(capabilities);
+        store.setActivityHistoryCapability(
+          capabilities.features.activityHistorySupported === true
+            ? { status: 'supported' }
+            : { status: 'confirmed-unsupported' }
+        );
+        store.setChunkedUploadCapability(
+          capabilities.features.chunkedAttachmentUpload === true
+            ? { status: 'supported' }
+            : { status: 'confirmed-unsupported' }
+        );
+        store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
+        this.lastCapabilitiesFetchedAt = Date.now();
+        this.lastCapabilitiesGeneration = generation;
+      } catch {
+        if (this.isCurrentCapabilityRequest(controller, generation)) {
+          this.setCapabilityError();
+        }
+      } finally {
+        if (this.capabilityAbortController === controller) {
+          this.capabilityAbortController = null;
+        }
       }
-    } finally {
-      if (this.capabilityAbortController === controller) {
-        this.capabilityAbortController = null;
+    })();
+
+    this.inFlightCapabilities = { generation, promise };
+    void promise.finally(() => {
+      if (this.inFlightCapabilities?.promise === promise) {
+        this.inFlightCapabilities = null;
       }
-    }
+    });
+    return promise;
   }
 
   resetAndRefreshRuntimeServer(): Promise<void> {
     this.configAbortController?.abort();
     this.configAbortController = null;
+    this.inFlightConfig = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.inFlightCapabilities = null;
+    this.lastCapabilitiesFetchedAt = null;
+    this.lastCapabilitiesGeneration = null;
     this.runtimeServerGeneration += 1;
     useClientConfigStore.getState().resetForRuntimeServer();
-    return this.fetch();
+    return Promise.all([
+      this.fetchClientConfig(),
+      this.refreshServerCapabilities({ force: true }),
+    ]).then(() => undefined);
   }
 
   private isCurrentConfigRequest(controller: AbortController, generation: number): boolean {
@@ -308,6 +349,8 @@ export class ClientConfigService {
   }
 
   private setCapabilityError(): void {
+    this.lastCapabilitiesFetchedAt = null;
+    this.lastCapabilitiesGeneration = null;
     const store = useClientConfigStore.getState();
     const previous = store.activityHistoryCapability;
     store.setServerCapabilities(null);
@@ -355,8 +398,12 @@ export class ClientConfigService {
     }
     this.configAbortController?.abort();
     this.configAbortController = null;
+    this.inFlightConfig = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.inFlightCapabilities = null;
+    this.lastCapabilitiesFetchedAt = null;
+    this.lastCapabilitiesGeneration = null;
     globalThis.removeEventListener?.('focus', this.focusListener);
     globalThis.document?.removeEventListener?.('visibilitychange', this.visibilityListener);
     this.lastSpaCheckAt = Number.NEGATIVE_INFINITY;

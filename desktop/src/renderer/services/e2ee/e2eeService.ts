@@ -1672,6 +1672,35 @@ class E2EEService {
    * `${channelId}:v${version}` — isolated from the current-key material fetches,
    * so the two paths never collide (#1878).
    */
+  private findCachedChannelKeyEntry(channelId: string, version: number): CachedWrappedKey | null {
+    const mainCached = this.channelKeyCache.get(channelId);
+    if (mainCached?.wrappedKey && mainCached.keyVersion === version) {
+      return mainCached;
+    }
+    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
+    if (versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL) {
+      return versionCached;
+    }
+    return null;
+  }
+
+  private async unwrapCachedChannelKeyEntry(
+    entry: CachedWrappedKey,
+    channelId: string,
+    version: number,
+    sessionGeneration: number,
+    channelGeneration: number
+  ): Promise<CryptoKey> {
+    const wrappedKey = entry.wrappedKey;
+    entry.lastUsed = Date.now();
+    const privateKey = await this.derivePrivateKey();
+    this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+    this.noteChannelVersion(channelId, version); // #1878
+    const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
+    this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+    return channelKey;
+  }
+
   async getChannelKeyByVersion(channelId: string, version: number): Promise<CryptoKey> {
     if (!channelId) {
       throw new E2EEKeyUnavailableError('INVALID_REQUEST', false);
@@ -1679,31 +1708,15 @@ class E2EEService {
     const sessionGeneration = this.keySessionGeneration;
     const channelGeneration = this.getChannelKeyGeneration(channelId);
 
-    // Check if this is the current version — use main cache.
-    // Guard against empty wrappedKey (cache-poison marker slot).
-    const mainCached = this.channelKeyCache.get(channelId);
-    if (mainCached?.wrappedKey && mainCached.keyVersion === version) {
-      const wrappedKey = mainCached.wrappedKey;
-      mainCached.lastUsed = Date.now();
-      const privateKey = await this.derivePrivateKey();
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      this.noteChannelVersion(channelId, version); // #1878
-      const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      return channelKey;
-    }
-
-    // Check versioned cache
-    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
-    if (versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL) {
-      const wrappedKey = versionCached.wrappedKey;
-      versionCached.lastUsed = Date.now();
-      const privateKey = await this.derivePrivateKey();
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      this.noteChannelVersion(channelId, version); // #1878
-      const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      return channelKey;
+    const cachedEntry = this.findCachedChannelKeyEntry(channelId, version);
+    if (cachedEntry) {
+      return this.unwrapCachedChannelKeyEntry(
+        cachedEntry,
+        channelId,
+        version,
+        sessionGeneration,
+        channelGeneration
+      );
     }
 
     // A version the server just refused is not asked for again inside the
@@ -1717,6 +1730,30 @@ class E2EEService {
     // If we're rate-limited, don't fire another request
     if (Date.now() < this.rateLimitedUntil) {
       throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    }
+
+    // Wait on an in-flight bare current-key fetch first so cold-start preview
+    // decryption and chat-area loading don't issue a duplicate request when the
+    // bare fetch resolves to the requested version. pendingVersionedKeyFetches
+    // remains isolated from pendingKeyFetches (#1878).
+    const barePending = this.pendingKeyFetches.get(channelId);
+    if (barePending) {
+      await barePending.catch(() => undefined);
+      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+      const refreshedEntry = this.findCachedChannelKeyEntry(channelId, version);
+      if (refreshedEntry) {
+        return this.unwrapCachedChannelKeyEntry(
+          refreshedEntry,
+          channelId,
+          version,
+          sessionGeneration,
+          channelGeneration
+        );
+      }
+      this.assertVersionNotBackedOff(missKey);
+      if (Date.now() < this.rateLimitedUntil) {
+        throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+      }
     }
 
     // #1878: by-version in-flight dedup lives in a dedicated map isolated from
