@@ -1531,7 +1531,7 @@ function cacheSpaDecisionIfStable(channel: UpdateChannel, decision: SpaLoadDecis
   if (decision.mode === 'remote' || !isUnexpectedBundled(decision.reason)) {
     cachedSpaDecision = {
       channel,
-      apiBase: getService(SAAS_SERVICE_ID)?.custody.getCredentialApiBase() ?? '',
+      apiBase: getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '',
       decision,
       resolvedAt: Date.now(),
     };
@@ -2819,7 +2819,7 @@ registerIpc(
       };
     }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const currentApiBase = getService(SAAS_SERVICE_ID)?.custody.getCredentialApiBase() ?? '';
+    const currentApiBase = getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '';
     const cached = cachedSpaDecision;
     const useCached =
       cached !== null &&

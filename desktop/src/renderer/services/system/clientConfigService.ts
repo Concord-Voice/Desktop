@@ -402,6 +402,8 @@ export class ClientConfigService {
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
     this.inFlightCapabilities = null;
+    this.lastCapabilitiesFetchedAt = null;
+    this.lastCapabilitiesGeneration = null;
     globalThis.removeEventListener?.('focus', this.focusListener);
     globalThis.document?.removeEventListener?.('visibilitychange', this.visibilityListener);
     this.lastSpaCheckAt = Number.NEGATIVE_INFINITY;
