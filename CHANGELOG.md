@@ -33,20 +33,22 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 
 ### Added
 
-- **Member List** now offers quick profiles, instant search, filters, sortable dates, sticky column headings and hidden User IDs with one-click copying. Compatible servers also support a reviewed selection of inactive members for removal.
 - **Auth:** Redesigned connection selector cards, atmospheric auth backdrop, iconographic SSO error screens, and post-verification MFA setup pane (`SignupMFASetup`) with a dismissable no-MFA reminder banner and Settings security badge.
 - **MFA:** Added passkey sign-in (`passkey_token`) and WebAuthn passkey enrollment in Security Settings and post-signup MFA setup when supported by the server.
 - **MFA:** Added verified backup email management, primary email change confirmation, and Email MFA delivery target selection in **Settings → Security**.
 - **Compliance:** Added explicit Terms of Service and Privacy Policy acceptance checkboxes and links to registration and SSO passphrase setup, plus Mobile Verification Policy acceptance before enabling Phone MFA.
+- **Member List** now offers quick profiles, instant search, filters, sortable dates, sticky column headings and hidden User IDs with one-click copying. Compatible servers also support a reviewed selection of inactive members for removal.
 
 ### Fixed
 
-- **Server Settings** now opens the Add Role menu inside the dialog and shows live member status on the roster and profile.
+- **Auth:** Fixed an issue that displayed solid squares in place of the icons on the connection screen and single sign-on error screens.
 - **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
 - **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
+- **Server Settings** now opens the Add Role menu inside the dialog and shows live member status on the roster and profile.
 
 ### Security
 
+- **Renderer:** Bounded markdown nesting depth with per-message error-boundary fallback, capped incoming WebSocket message content lengths, enforced TTS queue and per-sender rate limits, capped invite URL candidate lengths, buffered legacy attachment envelopes incrementally with a shared automatic-preload reservation budget, gated SPA self-heal triggers to script/stylesheet assets (and rejected SPA chunk paths in `mediaUrl`), isolated invalid member keys during channel key creation, and capped pending search-backfill retries per row.
 - **Privacy:** Cleared account-scoped renderer caches on logout and reset (`clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, and `concord:klipy-customer-id`), dropped cached server invites on fetch failure, fenced `updateProfile` and invite actions (`fetchInvites`, `createInvite`, `revokeInvite`) against auth-generation and runtime-server switches, and encrypted message drafts at rest using the session preferences key (memory-only while E2EE is locked).
 - **API Client:** Rejected dot segments, encoded traversal sequences (`%2e`, `%2f`, `%5c`), raw `?`, and `#` in `apiFetch` paths, added the `apiPath` segment-encoding helper and structured `opts.query` parameter across renderer callers, validated persisted navigation IDs as UUIDs on rehydrate (`serverStore`, `channelStore`, `dmStore`), and filtered unsafe peer participant IDs at voice-store entry.
 - **Auth:** Routed main-process token refresh, logout, attestation, and SSO/MFA requests through `authFetch` with `redirect: 'error'`, wall-clock timeouts, and post-response origin verification, set `maxRedirects: 0` on guarded explicit-token logout, and added an ESLint rule banning bare `net.fetch` in auth modules.

@@ -1,4 +1,5 @@
 import { API_BASE, WS_BASE } from '../../config';
+import { SPA_CHUNK_URL_PATTERN } from '../../../shared/spaUrlPattern';
 import { bootConnection, type BootConnection } from './bootConnection';
 
 // #86 §3.10: the base this document boots with. A connection document is pinned to
@@ -68,11 +69,26 @@ export function apiUrl(path: string): string {
   return `${runtimeApiBase}${normalizedPath}`;
 }
 
+function isSpaChunkAssetUrl(resolvedUrl: string): boolean {
+  try {
+    const parsed = new URL(resolvedUrl);
+    return SPA_CHUNK_URL_PATTERN.test(`${parsed.protocol}//${parsed.host}${parsed.pathname}`);
+  } catch {
+    return SPA_CHUNK_URL_PATTERN.test(resolvedUrl);
+  }
+}
+
 export function mediaUrl(url?: string | null): string | undefined {
   if (!url) return undefined;
-  if (url.startsWith('/')) return apiUrl(url);
-  if (url.startsWith('data:') || url.startsWith('blob:') || /^https?:\/\//i.test(url)) {
+  if (url.startsWith('/')) {
+    const resolved = apiUrl(url);
+    return isSpaChunkAssetUrl(resolved) ? undefined : resolved;
+  }
+  if (url.startsWith('data:') || url.startsWith('blob:')) {
     return url;
+  }
+  if (/^https?:\/\//i.test(url)) {
+    return isSpaChunkAssetUrl(url) ? undefined : url;
   }
   return undefined;
 }

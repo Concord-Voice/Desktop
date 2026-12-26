@@ -10,8 +10,9 @@ import { renderHostedHeaders } from './web-headers';
  * Lower it when the build shrinks past a step. To raise it, add a dated reason here.
  *
  * 2026-12-23: first web build, measured 920,733 bytes.
+ * 2026-12-26: renderer resource-limit hardening crossed 930,000 bytes (measured 930,080 bytes).
  */
-export const INITIAL_GZIP_BUDGET_BYTES = 930_000;
+export const INITIAL_GZIP_BUDGET_BYTES = 940_000;
 
 const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
 

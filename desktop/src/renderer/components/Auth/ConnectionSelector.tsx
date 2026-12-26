@@ -60,8 +60,8 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
             <span
               className="option-icon"
               style={{
-                maskImage: `url(${optionHostedLoginIcon})`,
-                WebkitMaskImage: `url(${optionHostedLoginIcon})`,
+                maskImage: `url("${optionHostedLoginIcon}")`,
+                WebkitMaskImage: `url("${optionHostedLoginIcon}")`,
               }}
               aria-hidden="true"
             />
@@ -95,8 +95,8 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
             <span
               className="option-icon"
               style={{
-                maskImage: `url(${optionHostedIcon})`,
-                WebkitMaskImage: `url(${optionHostedIcon})`,
+                maskImage: `url("${optionHostedIcon}")`,
+                WebkitMaskImage: `url("${optionHostedIcon}")`,
               }}
               aria-hidden="true"
             />
@@ -130,8 +130,8 @@ const ConnectionSelector: React.FC<ConnectionSelectorProps> = ({ onSelect }) => 
             <span
               className="option-icon"
               style={{
-                maskImage: `url(${optionSelfHostedIcon})`,
-                WebkitMaskImage: `url(${optionSelfHostedIcon})`,
+                maskImage: `url("${optionSelfHostedIcon}")`,
+                WebkitMaskImage: `url("${optionSelfHostedIcon}")`,
               }}
               aria-hidden="true"
             />
