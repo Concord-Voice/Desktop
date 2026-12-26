@@ -418,3 +418,22 @@ describe('customizedSettings', () => {
     expect(limit()).toBe(10);
   });
 });
+
+describe('memberManagement capability', () => {
+  const caps = (memberManagement: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: [] },
+      features: { memberManagement },
+    });
+
+  it('retains a numeric capability version so callers can explicitly gate version 1', () => {
+    expect(caps(1).features.memberManagement).toBe(1);
+    expect(caps(2).features.memberManagement).toBe(2);
+  });
+
+  it('rejects non-numeric capability values instead of treating them as support', () => {
+    expect(() => caps(true)).toThrow();
+    expect(() => caps('1')).toThrow();
+    expect(() => caps(-1)).toThrow();
+  });
+});

@@ -1,0 +1,108 @@
+.member-prune-dialog {
+  display: grid;
+  gap: 14px;
+  color: var(--text-primary);
+}
+.member-prune-dialog label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+.member-prune-dialog select {
+  width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  font: inherit;
+}
+.member-prune-dialog__intro,
+.member-prune-dialog__help,
+.member-prune-dialog__coverage {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.member-prune-dialog__preview {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--border-color);
+  padding-top: 14px;
+}
+.member-prune-dialog__preview p {
+  margin: 0;
+}
+.member-prune-dialog__candidate {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-color);
+}
+.member-prune-dialog__candidate small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.member-prune-dialog__primary,
+.member-prune-dialog__secondary,
+.member-prune-dialog__danger,
+.member-prune-action {
+  justify-self: start;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px 12px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  font: inherit;
+  cursor: pointer;
+}
+.member-prune-dialog__primary {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+.member-prune-dialog__primary:disabled,
+.member-prune-dialog__secondary:disabled,
+.member-prune-dialog__danger:disabled,
+.member-prune-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.member-prune-dialog__primary:focus-visible,
+.member-prune-dialog__secondary:focus-visible,
+.member-prune-dialog__danger:focus-visible,
+.member-prune-action:focus-visible,
+.member-prune-dialog select:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+.member-prune-dialog__error {
+  margin: 0;
+  color: var(--text-error-strong);
+}
+.member-prune-dialog__results {
+  margin: 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
+.member-prune-dialog__candidate span {
+  overflow-wrap: anywhere;
+}
+.member-prune-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}
+.member-prune-dialog__danger {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+.member-prune-dialog__danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}

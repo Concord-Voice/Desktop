@@ -3,14 +3,14 @@
 .member-profile-card {
   display: flex;
   flex-direction: column;
-  width: 280px;
+  width: min(280px, calc(100vw - 16px));
   max-height: calc(100vh - (16px * var(--sp, 1)));
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   animation: memberProfileFadeIn 0.15s ease;
-  overflow: hidden;
+  overflow: auto;
 }
 
 @keyframes memberProfileFadeIn {

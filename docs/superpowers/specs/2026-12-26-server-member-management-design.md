@@ -31,6 +31,12 @@ Use the modal host for the fixed-position popup, falling back to the body outsid
 
 Show assigned badges independently from whether they are editable. Only offer permitted non-default actions, explaining protected or empty states. Mark one outstanding change per member and suppress repeat clicks. Restore authoritative roles with a fresh fetch after either outcome. On a failed refresh show an unconfirmed state and a refresh action. Preserve typed refusals, stop stale responses crossing accounts or servers and announce outcomes even when filtering moves the row.
 
+## Profile quick view
+
+Clicking a member name or avatar opens the same mini profile card used by the member sidebar. The card receives the resolved live presence, quick profile details, and friend-request eligibility. When the member is eligible, it exposes the existing friend-request action. Its Send Message action uses the Settings discard guard before opening the direct message and closing Settings. A declined discard prompt leaves the card and Settings open.
+
+The row keeps a separate context menu and role controls. Opening the card does not reveal User ID or change a role. Keyboard triggers for name and avatar carry the member name in their accessible label.
+
 ## Shared contract
 
 The base roster stays at `GET /api/v1/servers/:id/members`. Keep its audience and response intact. The existing capability response advertises `features.memberManagement` as version `1` when the additional routes are usable. Treat omission, an unsupported version or a missing grant as unavailable. Existing roles, live presence, name search and join dates work on older servers.

@@ -65,6 +65,8 @@ interface RoleEditorPanelProps {
    * `GET /roles`), so the grid offers their sub-toggles (voice-any-rank spec §3.1).
    */
   anyRankEnabled?: boolean;
+  /** Explicitly advertised by the roles route on compatible servers. */
+  memberActivityEnabled?: boolean;
   /**
    * The viewer is the server's Owner or an Administrator, the only ones who may
    * change the "any rank" bits (Security#71). Otherwise the sub-toggles show
@@ -165,6 +167,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   onDeleteRole,
   pageIsDirty,
   anyRankEnabled = false,
+  memberActivityEnabled = false,
   anyRankEditable = false,
   viewerPermissions,
   channelScopedManagement = false,
@@ -196,7 +199,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
   const requestPermissions = roleRequestBits(
     editRolePermissions,
     storedPermissions,
-    roleHiddenBits(channelScopedManagement)
+    roleHiddenBits(channelScopedManagement, memberActivityEnabled)
   );
 
   useEffect(() => {
@@ -518,7 +521,7 @@ const RoleEditorPanel: React.FC<RoleEditorPanelProps> = ({
                   value={editRolePermissions}
                   onChange={handlePermChange}
                   mode="role"
-                  categories={roleCatalog(channelScopedManagement)}
+                  categories={roleCatalog(channelScopedManagement, memberActivityEnabled)}
                   invalidBits={invalidBits}
                   anyRankEnabled={anyRankEnabled}
                   anyRankEditable={anyRankEditable}

@@ -357,11 +357,11 @@ const MainView: React.FC = () => {
             server={activeServer}
             onOpenCreateModal={() => setIsCreateChannelModalOpen(true)}
             onOpenCreateCategoryModal={() => setIsCreateCategoryModalOpen(true)}
-            onOpenSettings={() =>
+            onOpenSettings={(section) =>
               activeServer &&
               useSettingsOverlayStore
                 .getState()
-                .openSettings('server', { serverId: activeServer.id })
+                .openSettings('server', { serverId: activeServer.id, section })
             }
           />
           <ServerBoostBar

@@ -500,71 +500,314 @@ fieldset.server-settings-actions {
 .members-list {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+  container: roster / inline-size;
+}
+.member-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  font-size: calc(12px * var(--font-scale, 1));
+  color: var(--text-secondary);
+}
+.member-list-toolbar label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   gap: 4px;
 }
-
+.member-list-toolbar select,
+.member-sort-direction,
+.member-filter-clear,
+.settings-member-search {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 6px 9px;
+  min-height: 32px;
+  max-width: 100%;
+  font: inherit;
+}
+.member-list-toolbar select,
+.member-filter-clear,
+.member-sort-direction {
+  cursor: pointer;
+  max-width: min(190px, 100%);
+}
 .settings-member-search {
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 12px;
-  margin-bottom: 8px;
-  font: inherit;
-  color: var(--text-primary);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
+  padding: 9px 12px;
+  font-size: calc(14px * var(--font-scale, 1));
 }
-
-.settings-member-search:focus {
-  outline: 1px solid var(--state-focused);
+.member-list-toolbar .member-compact-sort,
+.member-sort-direction {
+  display: none;
 }
-
-/* Column headers */
+.member-list-toolbar__count {
+  margin-inline-start: auto;
+  line-height: 32px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.members-list :is(button, input, select):focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
+}
+.member-roster-scroll {
+  overflow: auto;
+  max-height: clamp(240px, 100vh - 310px, 900px);
+  scroll-padding-block: 58px 8px;
+  scrollbar-gutter: stable;
+}
+.member-roster {
+  width: 100%;
+  border-spacing: 0;
+  display: block;
+  --roster-columns: minmax(0, 2fr) 70px minmax(0, 1.3fr) minmax(0, 1fr) 68px;
+}
+.member-roster[data-dates='2'] {
+  --roster-columns: minmax(0, 2fr) 70px minmax(0, 1.3fr) repeat(2, minmax(0, 1fr)) 68px;
+}
+.member-roster[data-dates='4'] {
+  --roster-columns: minmax(0, 2.15fr) 62px minmax(0, 1.25fr) repeat(4, minmax(0, 1fr)) 64px;
+}
+.member-roster tbody,
 .settings-member-list-header {
-  display: grid;
-  grid-template-columns: 1fr 300px;
-  gap: 16px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-color);
-  margin-bottom: 8px;
+  display: block;
 }
-
-.settings-member-list-header span {
-  font-size: calc(11px * var(--font-scale, 1));
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+.settings-member-list-header {
+  position: sticky;
+  top: 0;
+  background: var(--bg-secondary);
+  border-block: 1px solid var(--border-color);
+  z-index: 2;
 }
-
-/* Member rows */
-.member-row {
+.member-roster .member-row,
+.settings-member-list-header tr {
   display: grid;
-  grid-template-columns: 1fr 300px;
-  gap: 16px;
+  grid-template-columns: var(--roster-columns);
+  gap: 10px;
+  padding: 10px 6px;
   align-items: center;
-  padding: 10px 12px;
-  border-radius: 6px;
-  transition: background 0.15s ease;
 }
-
-.member-row:hover {
+.settings-member-list-header th {
+  color: var(--text-secondary);
+  font-weight: 600;
+  line-height: 1.25;
+  font-size: calc(11px * var(--font-scale, 1));
+  letter-spacing: 0.02em;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.settings-member-list-header button {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  font: inherit;
+  text-align: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.settings-member-list-header button svg {
+  flex: none;
+}
+.settings-member-list-header th[aria-sort] button,
+.settings-member-list-header button:hover {
+  color: var(--text-primary);
+}
+.member-roster .member-row {
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+.member-roster .member-row:hover,
+.member-roster .member-row:focus-within {
   background: var(--bg-tertiary);
 }
-
+.member-roster-empty {
+  display: block;
+  text-align: center;
+  padding: 36px;
+  color: var(--text-secondary);
+}
+.member-roster-empty td {
+  display: block;
+}
+.member-cell,
+.member-role-controls {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.member-cell--date {
+  font-variant-numeric: tabular-nums;
+}
 .member-cell--user {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
-
-.member-cell--roles {
+.member-cell--user > div {
+  min-width: 0;
+}
+.member-cell--user .member-username {
+  display: block;
+  margin: 1px 0 0;
+}
+.member-cell--user .member-name {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.member-cell--user .member-name:hover {
+  text-decoration: underline;
+}
+.member-cell--user .member-row-kbd-trigger {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.member-role-controls {
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.member-role-controls .role-badge {
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+}
+.member-role-dropdown--portal {
+  overflow-y: auto;
+  max-width: min(280px, calc(100vw - 16px));
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.member-user-id {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.member-user-id button {
+  padding: 6px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  background: transparent;
+  border-radius: 5px;
+  border: none;
+  display: inline-flex;
+}
+.member-user-id button:hover,
+.member-user-id button[aria-expanded='true'] {
+  color: var(--text-primary);
+  background: var(--bg-primary);
+}
+.member-user-id code {
+  position: absolute;
+  inset-inline-end: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  user-select: text;
+  cursor: text;
+  z-index: 1;
+  padding: 8px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  white-space: nowrap;
+  font-size: calc(12px * var(--font-scale, 1));
+  max-width: calc(100cqw - 115px);
+  overflow: auto;
+}
+.member-copy-status:empty,
+.member-moderation-notice:empty {
+  display: none;
+}
+.member-copy-status,
+.member-dates-notice {
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--font-scale, 1));
 }
 
+@container roster (max-width: 860px) {
+  .member-list-toolbar .member-compact-sort {
+    display: flex;
+  }
+  .member-sort-direction {
+    display: inline-block;
+  }
+  .member-roster .member-row,
+  .settings-member-list-header tr {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .member-cell--user,
+  .settings-member-list-header th:first-child {
+    grid-column: span 3;
+  }
+  .member-cell--status,
+  .settings-member-list-header th:nth-child(2) {
+    grid-column: span 1;
+  }
+  .member-cell--roles,
+  .settings-member-list-header th:nth-child(3) {
+    grid-column: span 3;
+  }
+  .member-user-id,
+  .settings-member-list-header th:last-child {
+    grid-column: 8;
+    grid-row: 1;
+    justify-content: end;
+  }
+  .settings-member-list-header th:nth-child(n + 4):not(:last-child) {
+    display: none;
+  }
+  .member-cell--date {
+    grid-column: span 2;
+  }
+  .member-cell--date::before {
+    content: attr(data-label);
+    display: block;
+    font-weight: 600;
+    margin-bottom: 2px;
+  }
+}
+@container roster (max-width: 590px) {
+  .member-roster .member-row,
+  .settings-member-list-header tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .member-cell--user,
+  .settings-member-list-header th:first-child {
+    grid-column: span 2;
+  }
+  .member-cell--roles {
+    grid-column: 1/-1;
+  }
+  .settings-member-list-header th:nth-child(3) {
+    display: none;
+  }
+  .member-user-id,
+  .settings-member-list-header th:last-child {
+    grid-column: 4;
+  }
+  .member-cell--date {
+    grid-column: span 2;
+  }
+}
 /* A role change the server refused (Security#71), on its own line under that
    member's role controls. The .ctx-enforcement-alert pair, declared so the
    contrast ratchet measures it; --bg-tertiary falls below 4.5:1 in foxden. */
@@ -597,11 +840,29 @@ fieldset.server-settings-actions {
   background: var(--brand-fill);
 }
 
+.member-quick-profile-trigger {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+.member-quick-profile-trigger:focus-visible,
+.member-name--button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
 .member-presence {
   width: 10px;
   height: 10px;
-  margin-left: -18px;
-  margin-top: 22px;
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
   flex: 0 0 auto;
   border: 2px solid var(--bg-primary);
   border-radius: 50%;
@@ -620,6 +881,15 @@ fieldset.server-settings-actions {
   font-size: calc(14px * var(--font-scale, 1));
   color: var(--text-primary);
   font-weight: 500;
+}
+
+.member-name--button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .member-username {

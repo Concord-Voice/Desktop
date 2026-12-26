@@ -37,6 +37,7 @@ interface MemberProfileCardProps {
   position: { x: number; y: number };
   onClose: () => void;
   onViewFullProfile?: () => void;
+  onSendMessage?: () => boolean | Promise<boolean>;
 }
 
 const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
@@ -46,6 +47,7 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   position,
   onClose,
   onViewFullProfile,
+  onSendMessage,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const portalHost = use(ModalPortalHostContext);
@@ -55,8 +57,21 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   const currentUserId = useUserStore((s) => s.user?.id);
   // Drives whether the friend-request row renders at all (hidden for self).
   const { visible: friendActionVisible } = useFriendRequestState(member.user_id);
-  const showActions = friendActionVisible || !!onViewFullProfile;
   const isSelf = currentUserId === member.user_id;
+  const canMessage = Boolean(onSendMessage && currentUserId && !isSelf);
+  const showActions = friendActionVisible || !!onViewFullProfile || canMessage;
+  const [messageState, setMessageState] = useState<'ready' | 'opening' | 'failed'>('ready');
+  const openMessage = async () => {
+    if (!canMessage || !onSendMessage || messageState === 'opening') return;
+    setMessageState('opening');
+    try {
+      const opened = await onSendMessage();
+      if (opened) onClose();
+      else setMessageState('ready');
+    } catch {
+      setMessageState('failed');
+    }
+  };
 
   // Close on outside click or Escape
   useEffect(() => {
@@ -69,6 +84,8 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
     const handleEscape = (e: KeyboardEvent) => {
       if (keyTargetsForeignModal(e, cardRef.current)) return;
       if (e.key === 'Escape') {
+        // Keep the Settings dialog open when dismissing its profile card.
+        e.preventDefault();
         onClose();
       }
     };
@@ -122,9 +139,25 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
       top = PADDING;
     }
 
-    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clamps card position to viewport after layout measurement; fires in useLayoutEffect on position or presence-entry changes, not on every render
     setAdjustedPos({ top, left });
-  }, [position, presenceEntries]);
+  }, [position, presenceEntries, friendActionVisible, messageState]);
+
+  const positioned = adjustedPos !== null;
+  useLayoutEffect(() => {
+    if (!positioned || !portalHost) return;
+    const trigger = document.activeElement;
+    const card = cardRef.current;
+    card?.focus({ preventScroll: true });
+    return () => {
+      if (
+        trigger instanceof HTMLElement &&
+        trigger.isConnected &&
+        card?.contains(document.activeElement)
+      ) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [positioned, portalHost, member.user_id]);
 
   const formatDate = (dateStr: string): string => {
     const date = new Date(dateStr);
@@ -169,6 +202,9 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   return createPortal(
     <div
       ref={cardRef}
+      role="dialog"
+      aria-label={`Profile for ${member.display_name || member.username}`}
+      tabIndex={-1}
       className="member-profile-card"
       {...scopeProps}
       style={{
@@ -315,6 +351,19 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
                 className="member-profile-action-btn"
                 onSent={onClose}
               />
+              {canMessage && (
+                <button
+                  type="button"
+                  className="member-profile-view-full-btn"
+                  disabled={messageState === 'opening'}
+                  onClick={openMessage}
+                >
+                  {messageState === 'opening' ? 'Opening…' : 'Send Message'}
+                </button>
+              )}
+              {canMessage && messageState === 'failed' && (
+                <span role="alert">Couldn’t open this conversation. Please try again later.</span>
+              )}
               {onViewFullProfile && (
                 <button
                   className="member-profile-view-full-btn"
