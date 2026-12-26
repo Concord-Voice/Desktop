@@ -29,6 +29,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+## [0.6.3] - 2026-12-26
+
 This prerelease refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy.
 
 ### Added
@@ -40,6 +42,7 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 
 ### Fixed
 
+- **Client Config:** Passed the update channel query parameter to `GET /api/v1/client/config` via structured `opts.query` in `clientConfigService` so `apiFetch` path validation no longer rejects config polls and leaves KLIPY GIFs and server-pushed config unavailable.
 - **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
 - **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
 
