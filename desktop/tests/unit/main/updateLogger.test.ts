@@ -143,10 +143,11 @@ describe('updateLogger', () => {
       const logPath = logger.getLogPath();
       fs.writeFileSync(logPath, Buffer.alloc(MAX_DAILY_LOG_BYTES - 10, 'x'));
       logger.info('first line triggers cap');
-      const sizeAfterCap = fs.statSync(logPath).size;
+      const afterFirst = fs.readFileSync(logPath, 'utf8');
       logger.info('second line must be suppressed');
-      expect(fs.statSync(logPath).size).toBe(sizeAfterCap);
-      expect(fs.readFileSync(logPath, 'utf8')).toContain('byte limit');
+      const afterSecond = fs.readFileSync(logPath, 'utf8');
+      expect(afterSecond.length).toBe(afterFirst.length);
+      expect(afterSecond).toContain('byte limit');
     });
   });
 
