@@ -1115,7 +1115,7 @@ export const DMVoiceCallInvitedSchema = z.object({
       user_id: UUID,
       username: z.string(),
       display_name: z.string().optional(),
-      avatar_url: z.string().optional(),
+      avatar_url: MediaURL.optional(),
     }),
     ring_id: UUID,
     ring_started_at: ISOTimestamp,

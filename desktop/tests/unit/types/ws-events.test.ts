@@ -794,6 +794,27 @@ describe('ws-events schemas — happy path (one per event)', () => {
     expect(result.success).toBe(true);
   });
 
+  it('DMVoiceCallInvitedSchema rejects unsafe caller.avatar_url schemes', () => {
+    for (const avatar_url of ['javascript:alert(1)', 'data:text/html,hi']) {
+      const result = DMVoiceCallInvitedSchema.safeParse({
+        type: 'dm_voice_call_invited',
+        data: {
+          conversation_id: UUID_A,
+          is_group: false,
+          caller: {
+            user_id: UUID_B,
+            username: 'alice',
+            avatar_url,
+          },
+          ring_id: UUID_C,
+          ring_started_at: ISO_NOW,
+          ring_timeout_seconds: 45,
+        },
+      });
+      expect(result.success, `avatar_url=${avatar_url}`).toBe(false);
+    }
+  });
+
   it('DMVoiceCallCanceledSchema accepts each canceled_by variant', () => {
     for (const reason of ['caller', 'all_declined', 'someone_accepted', 'server_error'] as const) {
       const result = DMVoiceCallCanceledSchema.safeParse({

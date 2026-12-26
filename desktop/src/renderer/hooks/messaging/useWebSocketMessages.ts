@@ -16,7 +16,6 @@ import {
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
-import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
@@ -2484,7 +2483,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // `fetchRoles` swallows its own errors and never rejects, so `void` is the
     // whole of the error handling it needs.
     const unsubRolesReordered = wsService.on('roles_reordered', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     // Role created / deleted — the role SET changed, which is what the reorder
@@ -2512,11 +2511,11 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // when they name the viewer, and the member list when it is that server's
     // and the server is in view (Security#71).
     const unsubRoleCreated = wsService.on('role_created', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     // A bulk role change sends one event per member, so the member list is
@@ -2527,7 +2526,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useServerStore.getState().activeServerId === serverId;
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
-        void usePermissionStore.getState().fetchRoles(server_id);
+        permissionRefresh.rolesChanged(server_id);
       }
       if (!membersInView(server_id)) return;
       clearTimeout(memberRefetchTimer);

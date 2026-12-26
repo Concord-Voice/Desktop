@@ -947,4 +947,9 @@ describe('channelStore expiration policy contract', () => {
     expect(useVoiceStore.getState().serverVoiceCounts['server-1']).toBeUndefined();
     expect(useVoiceStore.getState().serverVoiceCounts['server-2']).toBe(1);
   });
+
+  it('rejects unsafe serverId segments in fetchChannels before issuing a request', async () => {
+    await useChannelStore.getState().fetchChannels('../admin');
+    expect(useChannelStore.getState().error).toBe('API path segment must be a safe single segment');
+  });
 });

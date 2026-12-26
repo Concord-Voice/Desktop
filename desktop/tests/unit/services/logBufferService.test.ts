@@ -4,6 +4,7 @@ import {
   formatEntries,
   getEntries,
   install,
+  MAX_SANITIZE_INPUT_CHARS,
   sanitize,
   uninstall,
 } from '@/renderer/services/system/logBufferService';
@@ -176,6 +177,17 @@ describe('logBufferService', () => {
 
     it('does NOT redact short version strings like v1.2.3', () => {
       expect(sanitize('Running v1.2.3')).toBe('Running v1.2.3');
+    });
+
+    it('truncates oversized input before sanitization while still redacting PII in the prefix', () => {
+      const prefix = 'user=alice@example.com ';
+      const huge = `${prefix}${'x'.repeat(MAX_SANITIZE_INPUT_CHARS + 5000)} tail@example.com`;
+      const out = sanitize(huge);
+      expect(out).toContain('<email>');
+      expect(out).not.toContain('alice@example.com');
+      expect(out).not.toContain('tail@example.com');
+      expect(out.endsWith('...[truncated]')).toBe(true);
+      expect(out.length).toBeLessThan(MAX_SANITIZE_INPUT_CHARS + 32);
     });
   });
 

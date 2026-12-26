@@ -2,8 +2,12 @@ import React, { useState, useEffect, useCallback } from 'react';
 import TOTPInput from './TOTPInput';
 import LoadingSpinner from './LoadingSpinner';
 import { useAuthStore } from '../../stores/auth/authStore';
-import { usePendingRegistrationStore } from '../../stores/auth/pendingRegistrationStore';
+import {
+  isValidPendingRegistrationId,
+  usePendingRegistrationStore,
+} from '../../stores/auth/pendingRegistrationStore';
 import { revokeAbortedSession } from '../../services/system/apiClient';
+import { apiPath, buildApiUrl } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import {
   captureRuntimeServerSelection,
@@ -295,6 +299,12 @@ const EmailVerification: React.FC<EmailVerificationProps> = ({
 
   const handleCancel = async () => {
     if (!pendingId || isCancelling) return;
+    if (!isValidPendingRegistrationId(pendingId)) {
+      e2eeService.clearKeys();
+      clearPending();
+      onCancel?.();
+      return;
+    }
     const requestSelection = captureRuntimeServerSelection();
     if (!usePendingRegistrationStore.getState().matchesOrigin(requestSelection.apiBase)) {
       e2eeService.clearKeys();
@@ -304,7 +314,11 @@ const EmailVerification: React.FC<EmailVerificationProps> = ({
     }
     setIsCancelling(true);
     try {
-      const res = await fetch(`${requestSelection.apiBase}/api/v1/auth/register/${pendingId}`, {
+      const cancelUrl = buildApiUrl(
+        requestSelection.apiBase,
+        apiPath`/api/v1/auth/register/${pendingId}`
+      ).toString();
+      const res = await fetch(cancelUrl, {
         method: 'DELETE',
       });
       if (res.status === 204 || res.status === 404) {

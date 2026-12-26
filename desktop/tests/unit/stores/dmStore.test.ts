@@ -3340,4 +3340,92 @@ describe('dmStore expiration policy contract', () => {
     expect(useVoiceStore.getState().voiceEventCursor['conv-remove']).toBeUndefined();
     expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });
+
+  it('fences openDM, createGroupDM, openPersonalThread, addGroupMember, updateMemberRole, and deleteGroup across auth lifecycle changes', async () => {
+    const release = deferred();
+    const allStarted = deferred();
+    let startedCount = 0;
+    const markStarted = () => {
+      startedCount += 1;
+      if (startedCount === 6) allStarted.resolve();
+    };
+    const convPayload = (id: string) => ({
+      id,
+      is_group: id.includes('group'),
+      is_personal: id.includes('personal'),
+      name: id,
+      participants: [
+        { user_id: 'user-1', username: 'alice', role: 'admin' },
+        { user_id: 'user-2', username: 'bob', role: 'member' },
+      ],
+      last_message: null,
+      unread_count: 0,
+      created_at: '2025-01-01T00:00:00Z',
+    });
+
+    server.use(
+      http.post(`${API_BASE}/api/v1/dm/conversations`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-dm') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/group`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-group') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/personal`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-personal') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/:id/members`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-new-acct') });
+      }),
+      http.patch(`${API_BASE}/api/v1/dm/conversations/:id/members/:userId`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ ok: true });
+      }),
+      http.delete(`${API_BASE}/api/v1/dm/conversations/:id`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ ok: true });
+      })
+    );
+
+    useAuthStore.getState().beginAuthLifecycle('token-acct-a', 'session-acct-a');
+    const pOpen = useDMStore.getState().openDM('user-2');
+    const pGroup = useDMStore.getState().createGroupDM(['user-2'], 'Stale Group');
+    const pPersonal = useDMStore.getState().openPersonalThread();
+    const pAdd = useDMStore.getState().addGroupMember('conv-new-acct', 'user-3');
+    const pRole = useDMStore.getState().updateMemberRole('conv-new-acct', 'user-2', 'admin');
+    const pDelete = useDMStore.getState().deleteGroup('conv-new-acct');
+
+    await allStarted.promise;
+
+    useAuthStore.getState().beginAuthLifecycle('token-acct-b', 'session-acct-b');
+    useDMStore.setState({
+      conversations: [
+        {
+          ...mockConversation,
+          id: 'conv-new-acct',
+          participants: [
+            { userId: 'user-2', username: 'bob', role: 'member', joinedAt: '2025-01-01T00:00:00Z' },
+          ],
+        },
+      ],
+      activeConversationId: 'conv-new-acct',
+    });
+
+    release.resolve();
+    await Promise.all([pOpen, pGroup, pPersonal, pAdd, pRole, pDelete]);
+
+    const state = useDMStore.getState();
+    expect(state.conversations.map((c) => c.id)).toEqual(['conv-new-acct']);
+    expect(state.activeConversationId).toBe('conv-new-acct');
+    expect(state.conversations[0].participants[0].role).toBe('member');
+  });
 });

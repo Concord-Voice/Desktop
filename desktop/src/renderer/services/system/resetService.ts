@@ -51,6 +51,7 @@ import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 import { useBillingStore } from '../../stores/auth/billingStore';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
+import { clearRecentEmojis } from '../../components/EmojiPicker/emojiDataCache';
 import { useAudioSettingsStore } from '../../stores/audio/audioSettingsStore';
 import { preferencesSyncService } from './preferencesSync';
 import { savedGifsSyncService } from './savedGifsSync';
@@ -354,6 +355,7 @@ export function nuclearReset(): void {
   // login-screen transition routes through nuclearReset(), so cross-account
   // hygiene is unchanged.
   useSettingsStore.getState().setAllowNsfwContent(false);
+  clearRecentEmojis();
 
   // Additionally clear auth store
   useAuthStore.getState().clearAccessToken();

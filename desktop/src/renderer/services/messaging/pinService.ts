@@ -1,4 +1,5 @@
 import { apiFetch, safeJson } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 import type { MessageWithUser } from '../../types/chat';
 
 export interface PinResponse {
@@ -19,7 +20,7 @@ export interface GetPinsResponse {
 }
 
 export async function pinMessage(messageId: string): Promise<PinResponse> {
-  const res = await apiFetch(`/api/v1/messages/${messageId}/pin`, {
+  const res = await apiFetch(apiPath`/api/v1/messages/${messageId}/pin`, {
     method: 'POST',
   });
   if (!res.ok) {
@@ -30,7 +31,7 @@ export async function pinMessage(messageId: string): Promise<PinResponse> {
 }
 
 export async function unpinMessage(messageId: string): Promise<UnpinResponse> {
-  const res = await apiFetch(`/api/v1/messages/${messageId}/pin`, {
+  const res = await apiFetch(apiPath`/api/v1/messages/${messageId}/pin`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -47,7 +48,7 @@ export async function unpinMessage(messageId: string): Promise<UnpinResponse> {
  * (unlike DM conversations, which may 404 before the first pin is created).
  */
 export async function getChannelPins(channelId: string): Promise<MessageWithUser[]> {
-  const res = await apiFetch(`/api/v1/channels/${channelId}/pins`);
+  const res = await apiFetch(apiPath`/api/v1/channels/${channelId}/pins`);
   if (!res.ok) {
     throw new Error('Failed to fetch pinned messages');
   }
@@ -66,7 +67,7 @@ export async function getChannelPins(channelId: string): Promise<MessageWithUser
  * the first pin is created in a DM conversation).
  */
 export async function getPins(channelOrConversationId: string): Promise<MessageWithUser[]> {
-  const res = await apiFetch(`/api/v1/channels/${channelOrConversationId}/pins`);
+  const res = await apiFetch(apiPath`/api/v1/channels/${channelOrConversationId}/pins`);
   if (res.status === 404) {
     return [];
   }
