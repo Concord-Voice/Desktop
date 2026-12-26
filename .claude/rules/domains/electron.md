@@ -27,6 +27,7 @@ paths:
 - Validate all IPC senders via `event.senderFrame.url` in main process handlers
 - Expose minimal API surface via `contextBridge` — only what the renderer strictly needs
 - **Main-process auth requests:** `src/main/tokenManager.ts`, `src/main/ipc/sso.ts`, and `src/main/attestationService.ts` MUST route outbound HTTP through `authFetch` (`src/main/authFetch.ts`), never bare `net.fetch` (enforced by ESLint `no-restricted-syntax`). `authFetch` pins the target origin to `apiBase`, forces `redirect: 'error'`, applies a wall-clock timeout composed with any caller `AbortSignal`, and fails closed if `response.redirected`, `status` is 3xx, or a non-empty `response.url` has a different origin. Credential-included SSO calls pass `sessionFetchFor(sender.service)` so cookies remain isolated per service partition; auth calls using `guardedRequest` (`revokeExplicitSession`) pass `maxRedirects: 0`.
+- **Proactive refresh timer & guardedRequest settling:** `tokenManager.ts` clamps proactive refresh delays to `[remaining MIN_PROACTIVE_INTERVAL_MS cooldown, MAX_PROACTIVE_DELAY_MS (24 h)]` (never overflowing the 32-bit `setTimeout` limit) and rejects non-finite/non-positive JWT `exp` claims. `guardedRequest.ts` rejects and destroys sockets on HTTP `101`, `upgrade`, `information` (101), premature `close`, `aborted`, and deadline abort, destroying the per-hop `Agent` in `finally`; `main.ts` wraps `probeSelfHostedServer` network calls in `runBoundedServerProbe` (25 s hard timeout) so `probeInFlight` always releases.
 
 ## Package and capture hardening
 

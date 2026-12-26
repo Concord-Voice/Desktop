@@ -8,8 +8,9 @@ import {
   type ApiRequestContext,
 } from '../../services/system/requestContext';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { base64urlToBuffer, bufferToBase64url } from '../../utils/crypto/base64url';
+import { bufferToBase64url } from '../../utils/crypto/base64url';
 import { canRunWebAuthn, createCredential } from '../../utils/webauthnCeremony';
+import { parseCreationOptions } from '../../utils/webauthnOptions';
 import TOTPInput from '../Auth/TOTPInput';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
@@ -270,7 +271,7 @@ async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticato
   }
 }
 
-type CreationOptions = PublicKeyCredentialCreationOptions & Record<string, unknown>;
+type CreationOptions = PublicKeyCredentialCreationOptions;
 
 /** The backup codes verify-setup answers with; none for any other body. */
 function readBackupCodes(data: unknown): string[] {
@@ -289,24 +290,12 @@ function readTotpSetup(data: unknown): { otpauthUrl: string; secret: string } | 
     : null;
 }
 
-/** The creation options registration begin answers with, or null for any other body. */
-function readCreationOptions(data: unknown): CreationOptions | null {
-  if (typeof data !== 'object' || data === null || !('publicKey' in data)) return null;
-  const { publicKey } = data;
-  return typeof publicKey === 'object' && publicKey !== null
-    ? (publicKey as CreationOptions)
-    : null;
-}
-
-/** Convert base64url-encoded fields in WebAuthn options to ArrayBuffers. */
-function decodeWebAuthnOptions(options: CreationOptions): void {
-  options.challenge = base64urlToBuffer(options.challenge as unknown as string);
-  const user = options.user as unknown as Record<string, unknown>;
-  user.id = base64urlToBuffer(user.id as string);
-  if (options.excludeCredentials) {
-    for (const cred of options.excludeCredentials as Array<{ id: unknown }>) {
-      cred.id = base64urlToBuffer(cred.id as string);
-    }
+/** The creation options registration begin answers with, validated against the selected server RP. */
+function parseBeginCreationOptions(data: unknown, apiBase: string): CreationOptions | null {
+  try {
+    return parseCreationOptions(data, apiBase);
+  } catch {
+    return null;
   }
 }
 
@@ -714,8 +703,6 @@ const MFASetup: React.FC<MFASetupProps> = ({
     const ceremony = new AbortController();
     ceremonyRef.current = ceremony;
     try {
-      // Convert base64url fields for WebAuthn API
-      decodeWebAuthnOptions(options);
       const timeoutMessage =
         credentialType === 'platform'
           ? 'Registration timed out. Follow your device prompt and try again.'
@@ -751,7 +738,10 @@ const MFASetup: React.FC<MFASetupProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return result;
-    const options = result.kind === 'accepted' ? readCreationOptions(result.data) : null;
+    const options =
+      result.kind === 'accepted'
+        ? parseBeginCreationOptions(result.data, context.serverSelection.apiBase)
+        : null;
     if (options === null) return refuseBegin(result);
     // Show the "waiting for key" step before triggering the browser dialog
     setWebauthnStep('registering');

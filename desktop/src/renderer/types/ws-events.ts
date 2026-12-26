@@ -30,6 +30,7 @@
  */
 
 import { z } from 'zod';
+import { isSafeRelativeMediaPath } from '../services/system/runtimeServerBase';
 
 // ════════════════════════════════════════════════════════════════════════
 // 1. Reusable primitive schemas
@@ -65,8 +66,8 @@ const CapacityRefusalNonce = z
 export const MediaURL = z
   .string()
   .refine(
-    (s) => s.startsWith('/api/v1/media/') || s.startsWith('data:image/') || /^https?:\/\//.test(s),
-    { message: 'must be a /api/v1/media/* path, data:image/* URL, or http(s) URL' }
+    (s) => isSafeRelativeMediaPath(s) || s.startsWith('data:image/') || /^https?:\/\//.test(s),
+    { message: 'must be a safe /api/v1/media/* path, data:image/* URL, or http(s) URL' }
   );
 export const PresenceStatusSchema = z.enum(['online', 'offline', 'dnd', 'invisible']);
 

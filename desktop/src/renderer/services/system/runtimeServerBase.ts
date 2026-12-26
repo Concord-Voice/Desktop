@@ -69,6 +69,37 @@ export function apiUrl(path: string): string {
   return `${runtimeApiBase}${normalizedPath}`;
 }
 
+const RELATIVE_MEDIA_PREFIX = '/api/v1/media/';
+const ENCODED_UNSAFE_MEDIA_RE = /%(?:25)?(?:2e|2f|5c|00|0a|0d)|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+/**
+ * Validate a host-relative media path: must stay strictly under `/api/v1/media/`
+ * with no query, fragment, backslash, empty/dot segments, control chars, or
+ * encoded traversal sequences.
+ */
+export function isSafeRelativeMediaPath(path: string): boolean {
+  if (!path.startsWith(RELATIVE_MEDIA_PREFIX) || path.length <= RELATIVE_MEDIA_PREFIX.length) {
+    return false;
+  }
+  if (
+    path.includes('?') ||
+    path.includes('#') ||
+    path.includes('\\') ||
+    path.includes('//') ||
+    path.includes('..') ||
+    path.includes('/./') ||
+    path.endsWith('/.') ||
+    ENCODED_UNSAFE_MEDIA_RE.test(path)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function isSpaChunkAssetUrl(resolvedUrl: string): boolean {
   try {
     const parsed = new URL(resolvedUrl);
@@ -81,10 +112,9 @@ function isSpaChunkAssetUrl(resolvedUrl: string): boolean {
 export function mediaUrl(url?: string | null): string | undefined {
   if (!url) return undefined;
   if (url.startsWith('/')) {
-    const resolved = apiUrl(url);
-    return isSpaChunkAssetUrl(resolved) ? undefined : resolved;
+    return isSafeRelativeMediaPath(url) ? apiUrl(url) : undefined;
   }
-  if (url.startsWith('data:') || url.startsWith('blob:')) {
+  if (url.startsWith('data:image/') || url.startsWith('blob:')) {
     return url;
   }
   if (/^https?:\/\//i.test(url)) {
