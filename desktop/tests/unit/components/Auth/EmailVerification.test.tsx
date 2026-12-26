@@ -710,4 +710,54 @@ describe('EmailVerification', () => {
       );
     });
   });
+
+  describe('cross-origin pending registration guards', () => {
+    it('refuses to confirm when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({ apiBase: 'https://other.example' });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      const inputs = screen.getAllByRole('textbox');
+      for (let i = 0; i < 6; i++) {
+        fireEvent.change(inputs[i], { target: { value: String(i + 1) } });
+      }
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(
+        screen.getAllByText(
+          'This pending registration belongs to a different server. Please start over.'
+        ).length
+      ).toBeGreaterThan(0);
+    });
+
+    it('refuses to resend when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({
+        apiBase: 'https://other.example',
+        codeExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Send new code' }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses to cancel remotely when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({ apiBase: 'https://other.example' });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockOnCancel).toHaveBeenCalledOnce();
+    });
+  });
 });

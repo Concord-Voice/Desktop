@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { normalizeTokenOrigin, useAuthStore } from '@/renderer/stores/auth/authStore';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import { apiFetch } from '@/renderer/services/system/apiClient';
+import { stageRegistrationE2EESessionKeys } from '@/renderer/utils/crypto/persistE2EESessionKeys';
 import {
   resetRuntimeServerBase,
   setRuntimeServerBase,
@@ -91,6 +92,54 @@ describe('credential and registration origin binding', () => {
       const headers = new Headers(init.headers);
       expect(headers.get('Authorization')).toBe('Bearer sh-token');
       expect(headers.get('X-Session-ID')).toBe('sh-sid');
+    });
+
+    it('refuses to attach a session-only credential bound to a different server origin', async () => {
+      const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      useAuthStore.getState().beginAuthLifecycle(null, 'sh-sid', 'https://selfhosted.example');
+      expect(() => setRuntimeServerBase(API_BASE)).not.toThrow();
+
+      await expect(apiFetch('/api/v1/users/me')).rejects.toThrow(/origin/i);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('stageRegistrationE2EESessionKeys pre-v47 fallback', () => {
+    it('falls back to legacy persistE2EESessionKeys when stageRegistrationE2EEKeys is unavailable', async () => {
+      const origStage = window.electron.stageRegistrationE2EEKeys;
+      const origStore = window.electron.storeE2EEKeys;
+      const storeMock = vi.fn().mockResolvedValue(false);
+      (
+        window.electron as unknown as {
+          stageRegistrationE2EEKeys?: unknown;
+          storeE2EEKeys?: typeof storeMock;
+        }
+      ).stageRegistrationE2EEKeys = undefined;
+      (window.electron as unknown as { storeE2EEKeys?: typeof storeMock }).storeE2EEKeys =
+        storeMock;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        const nonce = await stageRegistrationE2EESessionKeys({
+          wrappingKeyBase64: 'wk',
+          preferencesKeyBase64: 'pk',
+          wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
+        });
+        expect(nonce).toBeNull();
+        expect(storeMock).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+        (
+          window.electron as unknown as {
+            stageRegistrationE2EEKeys: typeof origStage;
+            storeE2EEKeys: typeof origStore;
+          }
+        ).stageRegistrationE2EEKeys = origStage;
+        (window.electron as unknown as { storeE2EEKeys: typeof origStore }).storeE2EEKeys =
+          origStore;
+      }
     });
   });
 

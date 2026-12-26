@@ -1038,6 +1038,25 @@ async function handle401Recovery({
  *   each actual fetch, including auth and attestation retries. Use it when
  *   disposal, key epochs or deadlines must also fence publication after IPC.
  */
+function applyRequestAuthHeaders(
+  headers: Headers,
+  requestApiBase: string,
+  lifecycle: AuthLifecycleSnapshot
+): void {
+  if (lifecycle.accessToken || lifecycle.sessionId) {
+    assertTokenOriginMatches(requestApiBase, lifecycle.tokenOrigin);
+  }
+  if (lifecycle.accessToken) {
+    headers.set('Authorization', `Bearer ${lifecycle.accessToken}`);
+  }
+  // X-Session-ID is required by the attestation middleware to look up the
+  // per-session token record keyed by (session_id, machine_id). Omitting it
+  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
+  if (lifecycle.sessionId) {
+    headers.set('X-Session-ID', lifecycle.sessionId);
+  }
+}
+
 export async function apiFetch(
   path: string,
   init?: RequestInit,
@@ -1097,18 +1116,7 @@ export async function apiFetch(
   // with the credentials current at the fetch boundary instead of failing the
   // user action. The exact request lifecycle below still guards any delayed
   // 401 from tearing down a later rotation.
-  if (requestAuthLifecycle.accessToken || requestAuthLifecycle.sessionId) {
-    assertTokenOriginMatches(requestApiBase, requestAuthLifecycle.tokenOrigin);
-  }
-  if (requestAuthLifecycle.accessToken) {
-    headers.set('Authorization', `Bearer ${requestAuthLifecycle.accessToken}`);
-  }
-  // X-Session-ID is required by the attestation middleware to look up the
-  // per-session token record keyed by (session_id, machine_id). Omitting it
-  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
-  if (requestAuthLifecycle.sessionId) {
-    headers.set('X-Session-ID', requestAuthLifecycle.sessionId);
-  }
+  applyRequestAuthHeaders(headers, requestApiBase, requestAuthLifecycle);
 
   const response = await apiFetchRaw(
     requestApiBase,

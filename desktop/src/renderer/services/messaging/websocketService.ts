@@ -868,20 +868,24 @@ export class WebSocketService {
       signal,
     });
     if (!ticketRes.ok) {
-      if (ticketRes.status === 403) {
-        let body: unknown = null;
-        try {
-          body = await ticketRes.json();
-        } catch {
-          // Non-JSON ticket failures remain ordinary reconnectable failures.
-        }
-        const denial = parseClientVersionDenial(body);
-        if (denial) throw new ClientVersionTooOldTicketError(denial);
-      }
-      this.logTicketFetchFailure(ticketRes.status);
-      throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
+      await this.handleTicketHttpFailure(ticketRes);
     }
     return (await ticketRes.json()).ticket as string;
+  }
+
+  private async handleTicketHttpFailure(ticketRes: Response): Promise<never> {
+    if (ticketRes.status === 403) {
+      let body: unknown = null;
+      try {
+        body = await ticketRes.json();
+      } catch {
+        // Non-JSON ticket failures remain ordinary reconnectable failures.
+      }
+      const denial = parseClientVersionDenial(body);
+      if (denial) throw new ClientVersionTooOldTicketError(denial);
+    }
+    this.logTicketFetchFailure(ticketRes.status);
+    throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
   }
 
   private async handleClientVersionTicketDenial(
