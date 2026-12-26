@@ -141,7 +141,6 @@ async function runUpload(files: File[]): Promise<{ ids: string[] | undefined; st
 describe('attachment upload after a processed key_revocation', () => {
   beforeEach(() => {
     e2eeService.clearKeys();
-    (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
     useE2EEStore.getState().reset();
     useClientConfigStore.getState().setChunkedUploadCapability({ status: 'loading' });
     h.apiFetch.mockReset();

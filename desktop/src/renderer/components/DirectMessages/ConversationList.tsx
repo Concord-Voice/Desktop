@@ -27,6 +27,7 @@ import ServerTagBadge from '../common/ServerTagBadge';
 import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { subscribeSearchScopeInvalidations } from '../../services/messaging/searchService';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { errorMessage } from '../../utils/runtime/redactError';
@@ -890,6 +891,12 @@ const ConversationList: React.FC<ConversationListProps> = ({
         try {
           // The preview's own epoch: after a group member leaves, the last
           // message predates the rotation and the current key cannot open it.
+          if (
+            keyVersion &&
+            isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(convId) ?? 0)
+          ) {
+            throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+          }
           plaintext = keyVersion
             ? await e2eeService.decryptForChannelWithVersion(convId, ciphertext, keyVersion)
             : await e2eeService.decryptForChannel(convId, ciphertext);

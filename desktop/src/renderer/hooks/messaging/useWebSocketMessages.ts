@@ -36,7 +36,8 @@ import type {
 } from '../../types/ws-events';
 import type { ExpirationPolicy } from '../../services/messaging/expirationPolicyApi';
 import { e2eeService } from '../../services/e2ee/e2eeService';
-import { isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { createPermissionRefresh } from '../../services/system/permissionRefresh';
 import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
@@ -1149,9 +1150,15 @@ function decryptAndStoreMessageContent({
   }
 
   // Decrypt with the epoch the row is labelled with; 1 is not "current".
-  const decryptPromise = keyVersion
-    ? e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion)
-    : e2eeService.decryptForChannel(channelId, ciphertext);
+  const knownEpoch = e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0;
+  let decryptPromise: Promise<string>;
+  if (keyVersion && isEpochAboveCeiling(keyVersion, knownEpoch)) {
+    decryptPromise = Promise.reject(new E2EEKeyUnavailableError('NO_KEY_YET', false));
+  } else if (keyVersion) {
+    decryptPromise = e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion);
+  } else {
+    decryptPromise = e2eeService.decryptForChannel(channelId, ciphertext);
+  }
 
   decryptPromise
     .then((plaintext) => {
@@ -1624,6 +1631,37 @@ function handleMessageStorageCapacityRefusal(
   return true;
 }
 
+function decryptReplyPreview(
+  owner: MessageContentOperationOwner,
+  channelId: string,
+  messageId: string,
+  repliedTo: MessageWithStatus['replied_to'],
+  updateMessage: (channelId: string, messageId: string, updates: Partial<MessageWithStatus>) => void
+): void {
+  if (!repliedTo?.content || !e2eeService.isInitialized) return;
+  const replyOperation = beginMessageContentOperation(owner, channelId, messageId, 'reply-decrypt');
+  const rtKv = repliedTo.key_version;
+  const replyKnownEpoch = e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0;
+  if (rtKv && isEpochAboveCeiling(rtKv, replyKnownEpoch)) {
+    claimMessageContentOperation(replyOperation);
+    return;
+  }
+  const decryptFn = rtKv
+    ? e2eeService.decryptForChannelWithVersion(channelId, repliedTo.content, rtKv)
+    : e2eeService.decryptForChannel(channelId, repliedTo.content);
+  decryptFn
+    .then((plaintext) => {
+      if (!claimMessageContentOperation(replyOperation)) return;
+      updateMessage(channelId, messageId, {
+        replied_to: { ...repliedTo, content: plaintext },
+      });
+    })
+    .catch(() => {
+      claimMessageContentOperation(replyOperation);
+      // Keep the reply preview fail-closed and blank; never render ciphertext.
+    });
+}
+
 export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketService>) {
   const addMessage = useChatStore((s) => s.addMessage);
   const updateMessage = useChatStore((s) => s.updateMessage);
@@ -1783,30 +1821,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       // Decrypt replied_to content. `rt` is the normalized form from
       // baseMessage (display_name already coerced null → undefined), so
       // the spread below preserves the store-compatible shape.
-      const rt = baseMessage.replied_to;
-      if (rt?.content && e2eeService.isInitialized) {
-        const replyOperation = beginMessageContentOperation(
-          messageContentOperationOwner,
-          channelId,
-          baseMessage.id,
-          'reply-decrypt'
-        );
-        const rtKv = rt.key_version;
-        const decryptFn = rtKv
-          ? e2eeService.decryptForChannelWithVersion(channelId, rt.content, rtKv)
-          : e2eeService.decryptForChannel(channelId, rt.content);
-        decryptFn
-          .then((plaintext) => {
-            if (!claimMessageContentOperation(replyOperation)) return;
-            updateMessage(channelId, baseMessage.id, {
-              replied_to: { ...rt, content: plaintext },
-            });
-          })
-          .catch(() => {
-            claimMessageContentOperation(replyOperation);
-            // Keep the reply preview fail-closed and blank; never render ciphertext.
-          });
-      }
+      decryptReplyPreview(
+        messageContentOperationOwner,
+        channelId,
+        baseMessage.id,
+        baseMessage.replied_to,
+        updateMessage
+      );
 
       // NOTE: Unread tracking is handled exclusively by the 'unread_notify' handler
       // (server-level subscription). The 'message' event only arrives for the active

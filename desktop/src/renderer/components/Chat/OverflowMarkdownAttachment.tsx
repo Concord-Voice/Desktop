@@ -3,8 +3,10 @@ import { ChevronDown, ChevronUp, FileText, Loader2 } from 'lucide-react';
 import MarkdownContent from '../Markdown/MarkdownContent';
 import { apiFetch } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { formatFileSize } from '../../utils/crypto/attachmentCrypto';
 import {
+  AttachmentKeyEpochError,
   CHUNK_OVERHEAD_BYTES,
   decryptAttachmentBlob,
   ENVELOPE_HEADER_BYTES,
@@ -107,6 +109,12 @@ async function loadOverflowMarkdown(
     // Same epoch selection as AttachmentDisplay: a CSK rotation must not orphan
     // an overflow document that is otherwise perfectly readable.
     const keyVersion = parseKeyVersionHeader(response.headers.get('X-File-Key-Version'));
+    if (
+      keyVersion !== null &&
+      isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0)
+    ) {
+      throw new AttachmentKeyEpochError(`attachment key epoch above ceiling: ${keyVersion}`);
+    }
     const channelKey =
       keyVersion === null
         ? await e2eeService.getChannelKey(channelId)
@@ -138,6 +146,9 @@ async function loadOverflowMarkdown(
 
     return { kind: 'rendered', content: new TextDecoder('utf-8').decode(decrypted) };
   } catch (err) {
+    if (err instanceof AttachmentKeyEpochError) {
+      return { kind: 'preview-unavailable' };
+    }
     if (err instanceof AttachmentTooLargeError) {
       // Above the download ceiling nothing can open it; between the preview
       // and download ceilings it is merely too large to preview.

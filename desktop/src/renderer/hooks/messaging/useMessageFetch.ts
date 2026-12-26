@@ -4,7 +4,8 @@ import { useDMStore } from '../../stores/chat/dmStore';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
 import { e2eeService, type E2EEChannelOperationGuard } from '../../services/e2ee/e2eeService';
-import { isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import type { MessageWithStatus } from '../../types/chat';
 import { DMExpirationEventSchema, ISOTimestamp, UUID } from '../../types/ws-events';
 import {
@@ -21,8 +22,88 @@ import { isAbortError } from '../../services/system/requestContext';
 
 const DEFAULT_LIMIT = 50;
 const MAX_PAGINATION_RECONCILIATION_ATTEMPTS = 2;
+const MAX_VERSIONED_KEYS_PER_PAGE = 5;
+const MAX_PENDING_KEY_POLL_ATTEMPTS = 12;
+const MAX_PENDING_VERSION_PROBES = 2;
 /** A channel jump page: the list route's cap (`messages/handlers.go:223`). */
 const JUMP_PAGE_LIMIT = 100;
+
+interface VersionedKeyBatchState {
+  versionedKeys: Map<number, CryptoKey>;
+  skippedVersions: Set<number>;
+  failedVersionErrors: Map<number, unknown>;
+}
+
+function partitionPageVersions(
+  versions: Set<number>,
+  knownEpoch: number
+): { toFetch: number[]; skipped: Set<number> } {
+  const toFetch: number[] = [];
+  const skipped = new Set<number>();
+  for (const version of versions) {
+    if (isEpochAboveCeiling(version, knownEpoch) || toFetch.length >= MAX_VERSIONED_KEYS_PER_PAGE) {
+      skipped.add(version);
+    } else {
+      toFetch.push(version);
+    }
+  }
+  return { toFetch, skipped };
+}
+
+function collectPendingKeyTargets(messages: readonly MessageWithStatus[]): {
+  hasUnlabelled: boolean;
+  versions: Set<number>;
+} {
+  let hasUnlabelled = false;
+  const versions = new Set<number>();
+  for (const message of messages) {
+    if (!message.pendingKeys) continue;
+    if (message.key_version) {
+      versions.add(message.key_version);
+    } else {
+      hasUnlabelled = true;
+    }
+  }
+  return { hasUnlabelled, versions };
+}
+
+async function probePendingRowKeys(
+  channelId: string,
+  messages: readonly MessageWithStatus[]
+): Promise<'resolved' | 'pending' | 'exhausted'> {
+  const { hasUnlabelled, versions } = collectPendingKeyTargets(messages);
+  if (!hasUnlabelled && versions.size === 0) {
+    return 'exhausted';
+  }
+  if (hasUnlabelled) {
+    try {
+      await e2eeService.getChannelKey(channelId);
+      return 'resolved';
+    } catch {
+      // Fall through to check any labelled pending rows below.
+    }
+  }
+  const cachedVersion = e2eeService.getChannelKeyVersion?.(channelId) ?? 0;
+  const knownEpoch = Math.max(
+    e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0,
+    cachedVersion
+  );
+  const eligibleVersions = [...versions]
+    .filter((v) => !isEpochAboveCeiling(v, knownEpoch))
+    .slice(0, MAX_PENDING_VERSION_PROBES);
+  if (!hasUnlabelled && eligibleVersions.length === 0) {
+    return 'exhausted';
+  }
+  for (const version of eligibleVersions) {
+    try {
+      await e2eeService.getChannelKeyByVersion(channelId, version);
+      return 'resolved';
+    } catch {
+      // Still pending — keep polling up to the attempt cap.
+    }
+  }
+  return 'pending';
+}
 
 /**
  * How `loadUntil` ended (#3894). `found`: the row is in the store.
@@ -266,23 +347,33 @@ async function decryptContent(
   ciphertext: string,
   keyVersion: number | undefined,
   channelKey: CryptoKey | null,
-  versionedKeys: Map<number, CryptoKey>,
+  batch: VersionedKeyBatchState,
   operationGuard: E2EEChannelOperationGuard
 ): Promise<string> {
   operationGuard.assertCurrent();
   let plaintext: string;
   if (keyVersion) {
-    const vKey = versionedKeys.get(keyVersion);
+    const vKey = batch.versionedKeys.get(keyVersion);
     // A row labelled 1 that its own key cannot open may predate #2832. The
     // service owns that legacy fallback, so hand the row over rather than fail.
-    plaintext = vKey
-      ? await e2eeService.decryptWithKey(ciphertext, vKey, operationGuard).catch((err) => {
+    if (vKey) {
+      plaintext = await e2eeService
+        .decryptWithKey(ciphertext, vKey, operationGuard)
+        .catch((err) => {
           // A superseded operation is a fence, never a miss to retry.
           operationGuard.assertCurrent();
           if (keyVersion !== 1) throw err;
           return e2eeService.decryptForChannelWithVersion(channelId, ciphertext, 1);
-        })
-      : await e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion);
+        });
+    } else if (keyVersion === 1) {
+      plaintext = await e2eeService.decryptForChannelWithVersion(channelId, ciphertext, 1);
+    } else if (batch.failedVersionErrors.has(keyVersion)) {
+      throw batch.failedVersionErrors.get(keyVersion);
+    } else if (batch.skippedVersions.has(keyVersion)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    } else {
+      plaintext = await e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion);
+    }
   } else {
     plaintext = channelKey
       ? await e2eeService.decryptWithKey(ciphertext, channelKey, operationGuard)
@@ -348,9 +439,10 @@ async function decryptMessages(
     operationGuard.assertCurrent();
   }
 
-  // Pre-fetch each labelled key version ONCE to avoid N parallel
-  // getChannelKeyByVersion() calls. The current epoch is a cache hit there.
+  // Pre-fetch each eligible labelled key version ONCE, capped per page so a
+  // page of sender-chosen epochs cannot fan out unbounded key requests.
   const versionedKeys = new Map<number, CryptoKey>();
+  const failedVersionErrors = new Map<number, unknown>();
   const uniqueVersions = new Set<number>();
   for (const m of messages) {
     if (m.key_version) {
@@ -361,16 +453,26 @@ async function decryptMessages(
       uniqueVersions.add(rt.key_version);
     }
   }
+  const knownEpoch = e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0;
+  const { toFetch: versionsToFetch, skipped: skippedVersions } = partitionPageVersions(
+    uniqueVersions,
+    knownEpoch
+  );
   await Promise.all(
-    [...uniqueVersions].map(async (version) => {
+    versionsToFetch.map(async (version) => {
       try {
         const key = await e2eeService.getChannelKeyByVersion(channelId, version);
         versionedKeys.set(version, key);
-      } catch {
-        // Will be handled per-message in the decrypt loop below
+      } catch (err) {
+        failedVersionErrors.set(version, err);
       }
     })
   );
+  const versionBatch: VersionedKeyBatchState = {
+    versionedKeys,
+    skippedVersions,
+    failedVersionErrors,
+  };
   operationGuard.assertCurrent();
 
   const decryptedMessages = await Promise.all(
@@ -389,7 +491,7 @@ async function decryptMessages(
             rt.content,
             rt.key_version,
             channelKey,
-            versionedKeys,
+            versionBatch,
             operationGuard
           );
           decryptedRt = { ...rt, content: rtPlaintext };
@@ -405,7 +507,7 @@ async function decryptMessages(
           m.content,
           m.key_version,
           channelKey,
-          versionedKeys,
+          versionBatch,
           operationGuard
         );
         // E2EE GIF messages encrypt a JSON envelope; unwrap so the renderer
@@ -738,21 +840,46 @@ export function useMessageFetch(channelId: string | null, options: UseMessageFet
   // Retry key fetch when messages are stuck in pending state.
   // Only retry when E2EE is initialized — fail-closed also sets pendingKeys
   // but retrying without E2EE just wastes cycles.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const pendingPollAttemptsRef = useRef(0);
   const hasPendingKeys = messages.some((m) => m.pendingKeys);
   useEffect(() => {
-    if (!hasPendingKeys || !channelId || !e2eeService.isInitialized) return;
+    if (!hasPendingKeys || !channelId || !e2eeService.isInitialized) {
+      pendingPollAttemptsRef.current = 0;
+      return;
+    }
+    pendingPollAttemptsRef.current = 0;
 
+    const resetAttempts = (event: Event) => {
+      const deliveredId = (event as CustomEvent<{ channelId?: string }>).detail?.channelId;
+      if (deliveredId === channelId) {
+        pendingPollAttemptsRef.current = 0;
+      }
+    };
+    globalThis.addEventListener('e2ee-key-delivered', resetAttempts);
+
+    let cancelled = false;
     const interval = setInterval(async () => {
-      try {
-        await e2eeService.getChannelKey(channelId);
-        // Key is now available — re-fetch messages to decrypt using the cached key
+      pendingPollAttemptsRef.current += 1;
+      if (pendingPollAttemptsRef.current > MAX_PENDING_KEY_POLL_ATTEMPTS) {
+        clearInterval(interval);
+        return;
+      }
+      const outcome = await probePendingRowKeys(channelId, messagesRef.current);
+      if (cancelled) return;
+      if (outcome === 'resolved') {
         retryFetch();
-      } catch {
-        // Still pending — will retry
+      } else if (outcome === 'exhausted') {
+        clearInterval(interval);
       }
     }, 5000);
 
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      globalThis.removeEventListener('e2ee-key-delivered', resetAttempts);
+    };
   }, [channelId, hasPendingKeys, retryFetch]);
 
   // Fetch message history when channel changes or keys are delivered

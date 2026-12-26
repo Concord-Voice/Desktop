@@ -41,6 +41,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     createChannelOperationGuard: vi.fn(() => ({ assertCurrent: vi.fn() })),
     decryptForChannel: vi.fn().mockResolvedValue(null),
     decryptForChannelWithVersion: vi.fn().mockResolvedValue(null),
+    getHighestSeenKeyVersion: vi.fn(() => 0),
     invalidateChannelKey: vi.fn(),
     revokeChannelAccess: vi.fn(),
   },
@@ -3459,6 +3460,28 @@ describe('ConversationList', () => {
       await waitFor(() => expect(decryptMock).toHaveBeenCalledTimes(2));
       expect(decryptMock).toHaveBeenLastCalledWith('conv-1', 'cipher-2');
       await waitFor(() => expect(screen.getByText('second plaintext')).toBeInTheDocument());
+      (e2eeService as any).isInitialized = false;
+    });
+
+    it('settles an above-ceiling preview epoch as failed without calling decryptForChannelWithVersion', async () => {
+      (e2eeService as any).isInitialized = true;
+      vi.mocked(e2eeService.getHighestSeenKeyVersion).mockReturnValue(1);
+      const decryptVersionMock = vi.mocked(e2eeService.decryptForChannelWithVersion);
+      decryptVersionMock.mockClear();
+
+      useDMStore.setState({
+        conversations: [
+          makeConversation({ lastMessage: { ...lastMessage('cipher-hi'), keyVersion: 999 } }),
+        ],
+        fetchConversations: vi.fn().mockResolvedValue(undefined),
+      });
+      render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
+
+      await waitFor(() =>
+        expect(e2eeService.getHighestSeenKeyVersion).toHaveBeenCalledWith('conv-1')
+      );
+      expect(decryptVersionMock).not.toHaveBeenCalled();
+      vi.mocked(e2eeService.getHighestSeenKeyVersion).mockReturnValue(0);
       (e2eeService as any).isInitialized = false;
     });
   });

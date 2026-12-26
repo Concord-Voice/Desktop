@@ -41,6 +41,7 @@ import {
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
 import { fetchParticipantPublicKeys } from './participantPublicKeys';
 import { checkPendingKeyMembership, type PendingKeyLookups } from './pendingKeyMembership';
+import { VersionedKeyFetchBudget, isEpochAboveCeiling } from './versionedKeyFetchBudget';
 
 // Session lifetime — keys cached until explicit invalidation (rotation) or logout/close.
 // Lazy fetch + hold: each channel's key is fetched on first visit and held for the session.
@@ -49,6 +50,7 @@ const CHANNEL_KEY_CACHE_TTL = Number.MAX_SAFE_INTEGER;
 // not fetched again. Cleared early by invalidateChannelKey, which every
 // key-arrival path calls, so the window only ever delays a repeat refusal.
 const MISSING_KEY_BACKOFF_MS = 30_000;
+const MAX_KEY_MISS_BACKOFF_ENTRIES = 256;
 const PENDING_KEY_RETRY_DELAY_MS = 60_000;
 const PENDING_KEY_MAX_PAGES = 20;
 
@@ -256,7 +258,7 @@ class E2EEService {
   // stays at the auth surfaces (their pre-admit gates), keeping this service
   // auth-store-agnostic.
   private initAttemptSequence = 0;
-  private rateLimitedUntil: number = 0; // timestamp when rate limit expires
+  private readonly fetchBudget = new VersionedKeyFetchBudget();
 
   // #1878: authoritative CSK-rotation signal. Fires when a strictly-higher
   // channel key version is observed/cached — the sender re-base trigger. The
@@ -680,15 +682,7 @@ class E2EEService {
     const body = await safeJson<ErrorResponseShape>(res).catch((): ErrorResponseShape => ({}));
     this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
     if (res.status === 429) {
-      // Number.isFinite is load-bearing, not defensive dressing. Retry-After
-      // is spec-legal as an HTTP-date, which parseInt turns into NaN — and
-      // `Date.now() + NaN` is NaN, for which `Date.now() < NaN` is always
-      // false. The guard would then be silently INERT rather than falling back
-      // to the default beside it. (#1218 review; dmStore's copy of this read
-      // carries the same check.)
-      const parsed = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
-      const retryAfter = Number.isFinite(parsed) && parsed >= 0 ? parsed : 30;
-      this.rateLimitedUntil = Date.now() + retryAfter * 1000;
+      this.fetchBudget.recordGetRateLimit(channelId, res.headers.get('Retry-After'));
     }
     const code = body.code ?? 'NO_KEY_YET';
     const pending = body.pending ?? false;
@@ -853,8 +847,8 @@ class E2EEService {
       throw new E2EEKeyUnavailableError(miss.code, miss.pending, miss.successorEpoch);
     }
 
-    // If we're rate-limited, don't fire another request
-    if (Date.now() < this.rateLimitedUntil) {
+    // If this channel is rate-limited, don't fire another request
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
       throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
     }
 
@@ -915,12 +909,12 @@ class E2EEService {
     ) {
       return;
     }
-    this.keyMissBackoff.set(channelId, {
-      until: Date.now() + MISSING_KEY_BACKOFF_MS,
-      code: err.code,
-      pending: err.pending,
-      successorEpoch: err.successorEpoch,
-    });
+    // A 429 already recorded its own Retry-After lockout for this channel; do
+    // not also pollute keyMissBackoff with a 30s entry.
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
+      return;
+    }
+    this.recordKeyMiss(channelId, err);
     if (err.code !== 'REVOKED_EPOCH' || typeof globalThis.dispatchEvent !== 'function') return;
     const highestSeen = this.getHighestSeenKeyVersion(channelId);
     const newEpoch = err.successorEpoch ?? (highestSeen > 0 ? highestSeen + 1 : 0);
@@ -1012,14 +1006,13 @@ class E2EEService {
    *
    * Idempotent: server uses ON CONFLICT DO NOTHING.
    *
-   * Honors rateLimitedUntil per the existing pattern in getChannelKey
-   * (line 323-326) — no-op if rate-limited.
+   * Honors per-channel rewrap rate-limit state — no-op if rate-limited.
    *
    * Throws on non-2xx, non-429 responses; callers in the
    * fetchAndUnwrapChannelKey path use `.catch(() => {})` to ignore.
    */
   async requestRewrap(contextId: string): Promise<void> {
-    if (Date.now() < this.rateLimitedUntil) {
+    if (this.fetchBudget.isRewrapRateLimited(contextId)) {
       return;
     }
 
@@ -1028,10 +1021,7 @@ class E2EEService {
     });
 
     if (res.status === 429) {
-      // See throwKeyFetchError above for why the finite check matters.
-      const parsed = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
-      const retryAfter = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
-      this.rateLimitedUntil = Date.now() + retryAfter * 1000;
+      this.fetchBudget.recordRewrapRateLimit(contextId, res.headers.get('Retry-After'));
       return;
     }
 
@@ -1702,7 +1692,7 @@ class E2EEService {
   }
 
   async getChannelKeyByVersion(channelId: string, version: number): Promise<CryptoKey> {
-    if (!channelId) {
+    if (!channelId || !Number.isSafeInteger(version) || version < 1) {
       throw new E2EEKeyUnavailableError('INVALID_REQUEST', false);
     }
     const sessionGeneration = this.keySessionGeneration;
@@ -1719,18 +1709,8 @@ class E2EEService {
       );
     }
 
-    // A version the server just refused is not asked for again inside the
-    // backoff window, exactly as the current-key path does. Without it a row
-    // labelled with an epoch the caller never held re-fetched (and re-fired
-    // requestRewrap) on every re-decrypt, and one 429 from that stream set the
-    // shared rateLimitedUntil and failed every other channel's fetches.
     const missKey = `${channelId}:v${version}`;
-    this.assertVersionNotBackedOff(missKey);
-
-    // If we're rate-limited, don't fire another request
-    if (Date.now() < this.rateLimitedUntil) {
-      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
-    }
+    this.assertVersionFetchAdmissible(channelId, version, missKey);
 
     // Wait on an in-flight bare current-key fetch first so cold-start preview
     // decryption and chat-area loading don't issue a duplicate request when the
@@ -1750,10 +1730,7 @@ class E2EEService {
           channelGeneration
         );
       }
-      this.assertVersionNotBackedOff(missKey);
-      if (Date.now() < this.rateLimitedUntil) {
-        throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
-      }
+      this.assertVersionFetchAdmissible(channelId, version, missKey);
     }
 
     // #1878: by-version in-flight dedup lives in a dedicated map isolated from
@@ -1763,6 +1740,9 @@ class E2EEService {
     const inflight = this.pendingVersionedKeyFetches.get(dedupKey);
     if (inflight) {
       return inflight;
+    }
+    if (!this.fetchBudget.tryConsumeVersionedFetch(channelId)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
     }
     const fetchPromise = this.fetchChannelKeyByVersion(
       channelId,
@@ -1774,28 +1754,71 @@ class E2EEService {
     try {
       return await fetchPromise;
     } catch (err) {
-      // Record a real refusal only. A fetch that invalidation superseded
-      // rejects with the same code, and recording it would block the
-      // replacement fetch the invalidation started (see noteKeyMiss).
-      if (
-        err instanceof E2EEKeyUnavailableError &&
-        (err.code === 'NO_KEY_YET' || err.code === 'REVOKED_EPOCH') &&
-        sessionGeneration === this.keySessionGeneration &&
-        channelGeneration === this.getChannelKeyGeneration(channelId)
-      ) {
-        this.pruneExpiredKeyMisses();
-        this.keyMissBackoff.set(missKey, {
-          until: Date.now() + MISSING_KEY_BACKOFF_MS,
-          code: err.code,
-          pending: err.pending,
-          successorEpoch: err.successorEpoch,
-        });
-      }
+      this.recordVersionedKeyMiss(missKey, channelId, err, sessionGeneration, channelGeneration);
       throw err;
     } finally {
       if (this.pendingVersionedKeyFetches.get(dedupKey) === fetchPromise) {
         this.pendingVersionedKeyFetches.delete(dedupKey);
       }
+    }
+  }
+
+  private assertVersionWithinCeiling(channelId: string, version: number): void {
+    const knownEpoch = Math.max(
+      this.getHighestSeenKeyVersion(channelId),
+      this.getChannelKeyVersion(channelId)
+    );
+    if (isEpochAboveCeiling(version, knownEpoch)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    }
+  }
+
+  private assertVersionFetchAdmissible(channelId: string, version: number, missKey: string): void {
+    this.assertVersionWithinCeiling(channelId, version);
+    // A version the server just refused is not asked for again inside the
+    // backoff window, and a 429 locks out only the channel that triggered it.
+    this.assertVersionNotBackedOff(missKey);
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    }
+  }
+
+  private recordKeyMiss(key: string, err: E2EEKeyUnavailableError): void {
+    this.pruneExpiredKeyMisses();
+    if (!this.keyMissBackoff.has(key)) {
+      while (this.keyMissBackoff.size >= MAX_KEY_MISS_BACKOFF_ENTRIES) {
+        const oldestKey = this.keyMissBackoff.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        this.keyMissBackoff.delete(oldestKey);
+      }
+    }
+    this.keyMissBackoff.set(key, {
+      until: Date.now() + MISSING_KEY_BACKOFF_MS,
+      code: err.code,
+      pending: err.pending,
+      successorEpoch: err.successorEpoch,
+    });
+  }
+
+  private recordVersionedKeyMiss(
+    missKey: string,
+    channelId: string,
+    err: unknown,
+    sessionGeneration: number,
+    channelGeneration: number
+  ): void {
+    // Record a real refusal only. A fetch that invalidation superseded rejects
+    // with the same code, and a 429 already recorded its own Retry-After lockout.
+    if (
+      err instanceof E2EEKeyUnavailableError &&
+      (err.code === 'NO_KEY_YET' || err.code === 'REVOKED_EPOCH') &&
+      !this.fetchBudget.isGetRateLimited(channelId) &&
+      sessionGeneration === this.keySessionGeneration &&
+      channelGeneration === this.getChannelKeyGeneration(channelId)
+    ) {
+      this.recordKeyMiss(missKey, err);
     }
   }
 
@@ -2298,7 +2321,7 @@ class E2EEService {
     // Destruction marker for the init-commit fence (assertInitCommitCurrent):
     // bumped ONLY here, never in fencePendingOperations — see the field comment.
     this.keyClearGeneration += 1;
-    this.rateLimitedUntil = 0;
+    this.fetchBudget.reset();
     this.wrappingKey = null;
     this.preferencesKey = null;
     this.wrappedPrivateKey = '';

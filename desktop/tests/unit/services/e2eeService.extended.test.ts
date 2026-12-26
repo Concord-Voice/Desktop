@@ -63,8 +63,6 @@ describe('e2eeService — extended', () => {
 
   beforeEach(async () => {
     e2eeService.clearKeys();
-    // Reset rate limiter state (private field, not cleared by clearKeys)
-    (e2eeService as any).rateLimitedUntil = 0;
     vi.clearAllMocks();
     regKeys = await generateRegistrationKeys(testPassword);
   });
@@ -2264,8 +2262,21 @@ describe('e2eeService — extended', () => {
 
       await expect(e2eeService.getChannelKey('ch-rate')).rejects.toThrow('E2EE key unavailable');
 
-      // Subsequent request should also fail (rate limited)
-      await expect(e2eeService.getChannelKey('ch-rate-2')).rejects.toThrow('E2EE key unavailable');
+      // Same channel is suppressed locally without another network call.
+      const callsAfterLimit = mockApiFetch.mock.calls.length;
+      await expect(e2eeService.getChannelKey('ch-rate')).rejects.toThrow('E2EE key unavailable');
+      expect(mockApiFetch.mock.calls).toHaveLength(callsAfterLimit);
+
+      // An unrelated channel is unaffected by ch-rate's 429.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 1 } }),
+      } as unknown as Response);
+      await expect(e2eeService.getChannelKey('ch-rate-2')).resolves.toBeDefined();
     });
   });
 
@@ -2870,9 +2881,7 @@ describe('e2eeService — extended', () => {
       const newerWrappedKey = await wrapChannelKey(newerSessionKey, regKeys.publicKey);
       mockApiFetch.mockResolvedValueOnce(keyResponse(newerWrappedKey, 2));
 
-      await expect(
-        e2eeService.getChannelKey('ch-new-session-after-rate-limit')
-      ).resolves.toBeDefined();
+      await expect(e2eeService.getChannelKey('ch-prior-rate-limit')).resolves.toBeDefined();
       expect(mockApiFetch).toHaveBeenCalledTimes(2);
     });
   });

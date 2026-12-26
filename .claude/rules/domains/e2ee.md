@@ -143,12 +143,37 @@ row that falls back to the current key is an unlabelled one (0 or absent).
   epoch-1 error. An epoch-1 `NOT_MEMBER` is final before the current key is
   tried: a key still in the cache must not open a row the server has just
   refused.
+- Versioned key fetches go through `versionedKeyFetchBudget.ts` and
+  `e2eeService.getChannelKeyByVersion`. Requests for an epoch above
+  `knownEpoch + EPOCH_CEILING_MARGIN` (where `knownEpoch >= 1` and
+  `EPOCH_CEILING_MARGIN = 5`) are rejected immediately with
+  `E2EEKeyUnavailableError('NO_KEY_YET', false)` without touching the network,
+  budget, or `keyMissBackoff`. Uncached versioned fetches (both on cold
+  channels where `knownEpoch === 0` and on warm channels within the ceiling)
+  are bounded by per-channel (`6 / 60s`) and global (`20 / 60s`) sliding-window
+  budgets.
+- 429 lockouts are scoped per channel and split between key GET and `/rewrap`
+  POST (clamped finite `Retry-After`, max 300s, max 256 tracked channels), and
+  are cleared only on `clearKeys()` (never by `invalidateChannelKey`). A 429 on
+  one channel never blocks key fetches for unrelated channels, and 429 errors do
+  not write into `keyMissBackoff`.
 - The versioned fetch backs off a refused epoch exactly as the current-key path
   does (`keyMissBackoff`, keyed `<channel>:v<version>`, cleared by
-  `invalidateChannelKey`). Without it, every re-decrypt of a row labelled with an
-  epoch the caller never held re-fetches, and one 429 sets the shared
-  `rateLimitedUntil` and fails every other channel's key fetches. Labels are
-  sender-chosen, so expired entries are swept whenever a new one is recorded.
+  `invalidateChannelKey`, capped at 256 entries with FIFO eviction after
+  expiry sweeps). Labels are sender-chosen, so expired entries are swept
+  whenever a new one is recorded.
+- Caller surfaces enforce thin caps alongside the service choke point: history
+  pages (`useMessageFetch.ts`) cap versioned pre-fetches at 5 per page, skip
+  per-row re-fetch of failed/skipped `key_version > 1`, and cap pending-key
+  interval polls at 12 probing only pending epochs (at most 2 per tick); pinned
+  panels (`pinnedMessageUtils.tsx`) cap distinct versions at 5 and do not
+  re-fetch failed `kv > 1` per pin; attachment preloads
+  (`AttachmentDisplay.tsx`, `OverflowMarkdownAttachment.tsx`) fail terminally
+  with `AttachmentKeyEpochError` / `'preview-unavailable'` when
+  `X-File-Key-Version` exceeds the warm-channel ceiling; DM previews
+  (`ConversationList.tsx`) and live message/reply decrypts
+  (`useWebSocketMessages.ts`) reject above-ceiling epochs fail-closed before
+  calling `decryptForChannelWithVersion`.
 - Server side, a `?version` miss for any epoch other than the newest issued
   one answers `pending: false` and does not enroll or page holders. The pending
   queue is served only at the issued epoch, so no other can ever arrive. The

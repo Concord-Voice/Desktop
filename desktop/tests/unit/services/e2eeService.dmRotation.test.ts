@@ -72,7 +72,6 @@ describe('e2eeService — DM rotation', () => {
 
   beforeEach(async () => {
     e2eeService.clearKeys();
-    (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
     vi.clearAllMocks();
     regKeys = await generateRegistrationKeys(password);
     pubKeyBase64 = await exportPublicKey(regKeys.publicKey);

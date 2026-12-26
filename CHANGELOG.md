@@ -45,6 +45,7 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 
 ### Security
 
+- **Encryption:** Capped sender-chosen versioned channel key fetch fan-out with a per-channel epoch ceiling, per-channel and global sliding-window fetch budgets, bounded negative-cache storage, per-channel 429 lockouts (split between key GET and rewrap POST so one throttled channel no longer locks out others), bounded pending-key retries in history loading, and per-surface caps across history pages, pinned messages, attachment preloads, DM previews, and reply previews.
 - **Voice E2EE:** Bound voice consumer decrypt transforms and participant stream routing to one validated producer identity (closing mismatched consumers fail-closed), aligned legacy decrypt frame-key request budgets with the Worker's per-sender and global caps, and replaced channel-wide key invalidation in peer-triggered decrypt recovery with sender-only re-derivation under exponential backoff.
 - **Messaging:** Ignore duplicate `message` and `dm_message` WebSocket events for already-stored message IDs, and reject `message_update` / `dm_message_update` mutations targeting missing or system rows.
 - **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
