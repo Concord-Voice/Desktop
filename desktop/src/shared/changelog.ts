@@ -258,42 +258,25 @@ function scanSectionCategories(
   }
 }
 
-/**
- * Always produces a non-empty summary header covering major features, changes,
- * and bug fixes for the post-update changelog modal.
- */
+/** Summarize only releases in the upgrade range, even when the renderer trails the app. */
 export function buildReleaseSummary(
   sections: readonly ChangelogSection[],
-  currentVersion: string,
-  fallbackSections?: readonly ChangelogSection[]
+  currentVersion: string
 ): ReleaseSummary {
   const counts = { added: 0, changed: 0, fixed: 0, security: 0 };
   const highlights: string[] = [];
-
-  let effectiveSections: readonly ChangelogSection[];
-  if (sections.length > 0) {
-    effectiveSections = sections;
-  } else if (fallbackSections) {
-    effectiveSections = fallbackSections.slice(0, 1);
-  } else {
-    effectiveSections = [];
-  }
-
-  for (const section of effectiveSections) {
+  for (const section of sections) {
     scanSectionCategories(section.body, counts, highlights);
   }
 
-  const firstPreamble = effectiveSections.find((s) => s.preamble.trim().length > 0)?.preamble;
+  const current = sections.find((section) => compareSemver(section.version, currentVersion) === 0);
   let headline: string;
-  if (sections.length > 0 && firstPreamble) {
-    headline = firstPreamble;
-  } else if (sections.length > 0) {
-    const releaseWord = sections.length === 1 ? 'release' : 'releases';
-    headline = `Highlights from ${sections.length} ${releaseWord} up to v${currentVersion}.`;
-  } else if (firstPreamble) {
-    headline = `Updated to v${currentVersion}. Latest documented release highlights: ${firstPreamble}`;
+  if (current) {
+    headline = current.preamble || `Updated to v${currentVersion}.`;
+  } else if (sections.length) {
+    headline = `Updated to v${currentVersion}. Release notes for this version are unavailable. The details below cover earlier releases in this update.`;
   } else {
-    headline = `You've been updated to v${currentVersion}. Review the latest features, changes, and bug fixes in the changelog below.`;
+    headline = `Updated to v${currentVersion}. Release notes are unavailable right now.`;
   }
 
   return { headline, highlights, counts };

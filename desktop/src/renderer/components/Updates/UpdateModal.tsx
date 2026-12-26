@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef } from 'react';
 import { AlertTriangle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { z } from 'zod';
 import { useTopLayerDialog } from '../../hooks/ui/useTopLayerDialog';
 import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 import { ChangelogMarkdown } from '../ChangelogModal/ChangelogModal';
@@ -8,6 +9,24 @@ import SafeLink from '../Markdown/SafeLink';
 import './UpdateModal.css';
 
 const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
+
+const releaseDay = z.iso.date();
+const releaseTimestamp = z.iso.datetime({ offset: true });
+
+function formatReleaseDate(value: string | null): string | null {
+  if (!value) return null;
+  // Validate before Date can normalize an impossible day into the next month.
+  const dateOnly = releaseDay.safeParse(value).success;
+  if (!dateOnly && !releaseTimestamp.safeParse(value).success) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+
+  // A calendar date has no instant to convert. Keep its day in every time zone.
+  if (dateOnly) {
+    return date.toLocaleDateString(undefined, { dateStyle: 'short', timeZone: 'UTC' });
+  }
+  return date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
 
 function resolveUpdateModalHeading(phase: string, version: string): string {
   if (phase === 'rollback') return 'Update Issue';
@@ -169,6 +188,7 @@ export const UpdateModal: React.FC = () => {
       ? Math.min(100, Math.max(0, progress.percent))
       : 0;
   const heading = resolveUpdateModalHeading(phase, version);
+  const released = isRollback ? null : formatReleaseDate(releaseDate);
 
   return (
     <div className="update-modal-overlay">
@@ -189,9 +209,7 @@ export const UpdateModal: React.FC = () => {
               <h2 id={titleId} className="update-modal__title">
                 {heading}
               </h2>
-              {releaseDate && !isRollback && (
-                <p className="update-modal__subtitle">Released {releaseDate}</p>
-              )}
+              {released && <p className="update-modal__subtitle">Released {released}</p>}
             </div>
           </div>
           <button
