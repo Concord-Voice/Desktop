@@ -303,6 +303,7 @@ contextBridge.exposeInMainWorld('electron', {
     apiBase: string;
     accessToken?: string;
     serverUserId?: string;
+    registrationNonce?: string;
   }) =>
     ipcRenderer.invoke('auth:storeRefreshToken', data) as Promise<
       CredentialOwner | { status: 'rejected' }
@@ -360,6 +361,12 @@ contextBridge.exposeInMainWorld('electron', {
   // E2EE key persistence (safeStorage via main process). Resolves true when the
   // keys were persisted or intentionally skipped, false on a genuine write
   // failure (#1288) — the renderer surfaces a non-blocking warning on false.
+  stageRegistrationE2EEKeys: (data: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  }): Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }> =>
+    ipcRenderer.invoke('auth:stageRegistrationE2EEKeys', data),
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
@@ -1103,11 +1110,14 @@ export interface ElectronAPI {
     accessToken?: string;
     /** #86 T9: hashed in main into the connection's account key; never stored in clear. */
     serverUserId?: string;
+    /** Main-issued nonce from `stageRegistrationE2EEKeys` for signup key adoption. */
+    registrationNonce?: string;
   }) => Promise<CredentialOwner | { status: 'rejected' }>;
   restoreSession: () => Promise<{
     status: string;
     accessToken?: string;
     sessionId?: string;
+    apiBase?: string;
     e2eeKeys?: {
       wrappingKeyBase64: string;
       preferencesKeyBase64: string;
@@ -1143,6 +1153,12 @@ export interface ElectronAPI {
   // E2EE key persistence. Resolves true when the keys were persisted or
   // intentionally skipped (session-only / no safeStorage); false on a genuine
   // keychain/disk write failure (#1288).
+  // Optional on shells below IPC contract v47; callers fall back gracefully.
+  stageRegistrationE2EEKeys?: (data: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  }) => Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }>;
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;

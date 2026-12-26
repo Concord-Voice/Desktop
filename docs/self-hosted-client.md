@@ -114,6 +114,17 @@ with discovery) but are not supported for Apple sign-in, which requires HTTPS. T
 embedded Google client secret is never sent for non-hosted origins, and the
 `client_secret` parameter is omitted when empty or absent.
 
+**Token and pending-registration origin binding.** Access tokens record their canonical
+issuing HTTP(S) origin in `authStore.tokenOrigin` (populated automatically from the
+active server base or explicitly from `auth:restoreSession`'s `apiBase` reply).
+`apiFetch`, `apiFetchRaw`, retry-header builders, and `websocketService` (`createConnection`,
+`acquireTicket`, origin-tagged `ticketCache`, and `auth_renew`) refuse to attach or renew
+a token against a different origin. Pending registration records in `sessionStorage`
+persist their issuing `apiBase` (and main-issued `registrationNonce`); records that lack
+an origin or do not match the active server base are discarded on rehydrate/startup, and
+confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
+Session storage never mutates the runtime server base.
+
 ## Security keys and passkeys
 
 The app opens a small window to use a security key, Windows Hello or Touch ID. The window

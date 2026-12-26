@@ -24,7 +24,7 @@
 
 import { app, safeStorage, net } from 'electron';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { getMachineId } from './machineId';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from './authResponse';
@@ -77,9 +77,22 @@ interface PersistedE2EEKeys {
   keys: E2EEKeyMaterial;
 }
 
+export type StageRegistrationE2EEKeysResult =
+  { ok: true; registrationNonce: string } | { ok: false };
+
 interface StagedE2EEKeys {
   generation: number;
+  nonce: string;
   keys: E2EEKeyMaterial;
+}
+
+function timingSafeNonceEquals(candidate: string, expected: string): boolean {
+  const candidateBuf = Buffer.from(candidate, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (candidateBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(candidateBuf, expectedBuf);
 }
 
 interface RefreshOwnerSnapshot {
@@ -110,6 +123,8 @@ export interface StoreRefreshTokenInput {
    * never stored, logged or returned. Absent → this credential has no account key.
    */
   serverUserId?: string;
+  /** Main-issued nonce returned by `stageRegistrationE2EEKeys` for signup adoption. */
+  registrationNonce?: string;
 }
 
 export type RestoreRefreshTokenResult =
@@ -166,6 +181,7 @@ export interface ProfileCustody {
   clearTokens(): void;
   clearTokensIfOwner(owner: CredentialOwner): boolean;
   releaseCredentialReservation(): boolean;
+  stageRegistrationE2EEKeys(data: E2EEKeyMaterial): StageRegistrationE2EEKeysResult;
   storeE2EEKeys(data: E2EEKeyMaterial): boolean;
   storeE2EEKeysIfOwner(data: E2EEKeyMaterial, owner: CredentialOwner): Promise<boolean>;
   restoreE2EEKeys(): Promise<E2EEKeyMaterial | null>;
@@ -858,8 +874,12 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
   function storeRefreshToken(data: StoreRefreshTokenInput): CredentialOwner {
     // Derived before any state moves: a refused id throws with nothing changed.
     const accountKey = accountKeyOf(data);
-    const stagedKeys =
-      stagedE2EEKeys?.generation === credentialGeneration ? stagedE2EEKeys.keys : null;
+    const matchesStage =
+      stagedE2EEKeys !== null &&
+      stagedE2EEKeys.generation === credentialGeneration &&
+      typeof data.registrationNonce === 'string' &&
+      timingSafeNonceEquals(data.registrationNonce, stagedE2EEKeys.nonce);
+    const stagedKeys = matchesStage && stagedE2EEKeys !== null ? stagedE2EEKeys.keys : null;
     const owner = nextCredentialOwner();
     publishRefreshToken(data, owner, accountKey, stagedKeys);
     emitCredentialEvent('credential-start', owner);
@@ -1293,23 +1313,33 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
    * that used to be swallowed (#1288). In-memory key custody is preserved in all
    * cases — a persistence failure never drops the usable in-session keys (#1278).
    */
-  function storeE2EEKeys(data: E2EEKeyMaterial): boolean {
-    // The generic writer exists only for pre-credential registration staging.
-    // Once a credential or SSO reservation exists, accepting an unowned write
-    // could let a stale renderer continuation overwrite its successor's keys.
+  /**
+   * Stage E2EE key material for an in-progress registration and mint a
+   * single-use nonce that `storeRefreshToken` must echo to adopt the stage.
+   */
+  function stageRegistrationE2EEKeys(data: E2EEKeyMaterial): StageRegistrationE2EEKeysResult {
     if (inMemoryRefreshToken !== null || reservedCredentialOwner !== null) {
-      // #2394: make "the staging lane is held" distinguishable from a keychain
-      // failure in the main-process log. The renderer sees only `false` and
-      // cannot tell these apart, and before #2394 the surviving cause of a held
-      // lane was an orphaned SSO reservation — a bug, not an expected state.
-      // Never log the owner value or any key material (observability.md #1).
+      // Never log the owner value, nonce, or any key material.
       console.warn(
-        '[TokenManager] storeE2EEKeys refused — a credential or SSO reservation already holds the staging lane'
+        '[TokenManager] stageRegistrationE2EEKeys refused — a credential or SSO reservation already holds the staging lane'
       );
-      return false;
+      return { ok: false };
     }
-    stagedE2EEKeys = { generation: credentialGeneration, keys: data };
-    return true;
+    const nonce = randomUUID();
+    stagedE2EEKeys = { generation: credentialGeneration, nonce, keys: data };
+    return { ok: true, registrationNonce: nonce };
+  }
+
+  /**
+   * Legacy un-nonced staging entry point kept for pre-v47 SPA compatibility.
+   * Refuses to stage keys without a registration nonce so an abandoned signup
+   * cannot transfer E2EE custody to a subsequent login.
+   */
+  function storeE2EEKeys(_data: E2EEKeyMaterial): boolean {
+    console.warn(
+      '[TokenManager] storeE2EEKeys refused — un-nonced registration key staging is disabled'
+    );
+    return false;
   }
 
   /** Store E2EE keys only if the caller still owns the credential lifecycle. */
@@ -1540,6 +1570,7 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     clearTokens,
     clearTokensIfOwner,
     releaseCredentialReservation,
+    stageRegistrationE2EEKeys,
     storeE2EEKeys,
     storeE2EEKeysIfOwner,
     restoreE2EEKeys,

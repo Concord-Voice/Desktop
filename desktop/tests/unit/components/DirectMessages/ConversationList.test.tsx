@@ -1619,6 +1619,9 @@ describe('ConversationList', () => {
     it('uses the selected runtime origin for the authenticated icon request', async () => {
       const selectedBase = 'https://selected-api.example';
       setRuntimeServerBase(selectedBase);
+      useAuthStore
+        .getState()
+        .beginAuthLifecycle('test-token-2626', 'test-session-2626', selectedBase);
       await ensureMachineId(selectedBase);
       server.use(http.get(`${selectedBase}/api/v1/media/dm-icons/${iconId}`, () => pngResponse()));
       const { container } = mount();

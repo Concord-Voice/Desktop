@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usePendingRegistrationStore } from '../../stores/auth/pendingRegistrationStore';
-import { apiUrl } from '../../services/system/runtimeServerBase';
+import { captureRuntimeServerSelection } from '../../services/system/runtimeServerBase';
 import './ChangeEmail.css';
 
 interface Props {
@@ -22,7 +22,14 @@ interface ChangeEmailResult {
 }
 
 async function submitChangeEmail(pendingId: string, newEmail: string): Promise<ChangeEmailResult> {
-  const res = await fetch(apiUrl('/api/v1/auth/register/change-email'), {
+  const requestSelection = captureRuntimeServerSelection();
+  if (!usePendingRegistrationStore.getState().matchesOrigin(requestSelection.apiBase)) {
+    usePendingRegistrationStore.getState().clearPending();
+    return {
+      error: 'This pending registration belongs to a different server. Please start over.',
+    };
+  }
+  const res = await fetch(`${requestSelection.apiBase}/api/v1/auth/register/change-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pending_id: pendingId, new_email: newEmail }),

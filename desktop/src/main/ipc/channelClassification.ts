@@ -116,6 +116,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // Per connection: custody, credentials and documents come from the binding.
   'auth:storeRefreshToken': 'connection-bound',
   'auth:restoreSession': 'connection-bound',
+  'auth:stageRegistrationE2EEKeys': 'connection-bound',
   'auth:storeE2EEKeys': 'connection-bound',
   'auth:storeE2EEKeysIfOwner': 'connection-bound',
   'auth:refreshToken': 'connection-bound',

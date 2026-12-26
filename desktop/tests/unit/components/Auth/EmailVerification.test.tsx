@@ -165,6 +165,7 @@ describe('EmailVerification', () => {
 
   it('#86: publishes the confirmed user id as serverUserId', async () => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     const storeRefreshToken = vi.fn().mockResolvedValue(41);
     Object.defineProperty(globalThis, 'electron', {
       value: { ...globalThis.electron, storeRefreshToken },
@@ -193,6 +194,7 @@ describe('EmailVerification', () => {
 
   it('#86: omits serverUserId when the confirmation carries no usable user id', async () => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     const storeRefreshToken = vi.fn().mockResolvedValue(41);
     Object.defineProperty(globalThis, 'electron', {
       value: { ...globalThis.electron, storeRefreshToken },
@@ -218,6 +220,7 @@ describe('EmailVerification', () => {
     ['an over-length id', 'u'.repeat(257)],
   ])('#86: drops a serverUserId with %s and still admits the user', async (_label, badId) => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     // Mirrors main: a payload carrying a refused serverUserId is not stored.
     const storeRefreshToken = vi.fn(async (payload: { serverUserId?: string }) =>
       payload.serverUserId === undefined ? 41 : null
@@ -245,6 +248,7 @@ describe('EmailVerification', () => {
     const originAOwner = 101;
     const originBOwner = 202;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     let finishStore: (owner: number) => void = () => {
       throw new Error('Token-store resolver was not initialized.');
@@ -306,6 +310,7 @@ describe('EmailVerification', () => {
     const requestApiBase = 'https://origin-a.example';
     const originAOwner = 101;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     const clearTokensIfOwner = vi.fn().mockResolvedValue(true);
     const storeRefreshToken = vi.fn().mockImplementation(async () => {
@@ -340,6 +345,7 @@ describe('EmailVerification', () => {
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     const requestApiBase = 'https://origin-a.example';
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     let finishJson: (data: typeof MOCK_CONFIRM_SUCCESS) => void = () => {
       throw new Error('Response resolver was not initialized.');
@@ -383,11 +389,13 @@ describe('EmailVerification', () => {
     const requestApiBase = 'https://origin-a.example';
     const originAOwner = 101;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     const clearTokensIfOwner = vi.fn().mockResolvedValue(true);
     const storeRefreshToken = vi.fn().mockImplementation(async () => {
       setRuntimeServerBase('https://origin-b.example');
       setRuntimeServerBase(requestApiBase);
+      seedPendingStore();
       return originAOwner;
     });
     Object.defineProperty(globalThis, 'electron', {

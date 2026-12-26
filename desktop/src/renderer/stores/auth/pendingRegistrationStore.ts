@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
+import { getApiBase } from '../../services/system/runtimeServerBase';
+import { normalizeTokenOrigin } from './authStore';
 
 export interface PendingRegistrationResponse {
   pending_id: string;
@@ -14,6 +16,11 @@ export interface ResendResponse {
   resends_remaining: number;
 }
 
+export interface PendingRegistrationOriginOptions {
+  apiBase?: string;
+  registrationNonce?: string | null;
+}
+
 interface PendingRegistrationState {
   pendingId: string | null;
   email: string | null;
@@ -21,28 +28,47 @@ interface PendingRegistrationState {
   codeExpiresAt: string | null;
   resendsRemaining: number;
   lastResendAt: string | null;
+  /** Canonical HTTP(S) origin that issued `pendingId`, or null. */
+  apiBase: string | null;
+  /** Main-issued registration staging nonce bound to this pending signup. */
+  registrationNonce: string | null;
 
-  setPending: (data: PendingRegistrationResponse) => void;
+  setPending: (
+    data: PendingRegistrationResponse,
+    options?: PendingRegistrationOriginOptions
+  ) => void;
   updateAfterResend: (resp: ResendResponse) => void;
   updateEmail: (newEmail: string, codeExpiresAt: string) => void;
   clearPending: () => void;
   isExpired: () => boolean;
+  matchesOrigin: (apiBase?: string) => boolean;
 }
 
 const MAX_RESENDS = 4;
+
+const EMPTY_PENDING_STATE = {
+  pendingId: null,
+  email: null,
+  expiresAt: null,
+  codeExpiresAt: null,
+  resendsRemaining: MAX_RESENDS,
+  lastResendAt: null,
+  apiBase: null,
+  registrationNonce: null,
+};
 
 export const usePendingRegistrationStore = wrapStore(
   create<PendingRegistrationState>()(
     persist(
       (set, get) => ({
-        pendingId: null,
-        email: null,
-        expiresAt: null,
-        codeExpiresAt: null,
-        resendsRemaining: MAX_RESENDS,
-        lastResendAt: null,
+        ...EMPTY_PENDING_STATE,
 
-        setPending: (data) =>
+        setPending: (data, options) => {
+          const origin = normalizeTokenOrigin(options?.apiBase ?? getApiBase());
+          if (!origin) {
+            set({ ...EMPTY_PENDING_STATE });
+            return;
+          }
           set({
             pendingId: data.pending_id,
             email: data.email,
@@ -50,7 +76,10 @@ export const usePendingRegistrationStore = wrapStore(
             codeExpiresAt: data.code_expires_at,
             resendsRemaining: MAX_RESENDS,
             lastResendAt: null,
-          }),
+            apiBase: origin,
+            registrationNonce: options?.registrationNonce ?? null,
+          });
+        },
 
         updateAfterResend: (resp) =>
           set({
@@ -67,25 +96,29 @@ export const usePendingRegistrationStore = wrapStore(
             lastResendAt: null,
           }),
 
-        clearPending: () =>
-          set({
-            pendingId: null,
-            email: null,
-            expiresAt: null,
-            codeExpiresAt: null,
-            resendsRemaining: MAX_RESENDS,
-            lastResendAt: null,
-          }),
+        clearPending: () => set({ ...EMPTY_PENDING_STATE }),
 
         isExpired: () => {
           const { expiresAt } = get();
           if (!expiresAt) return false;
           return new Date(expiresAt).getTime() < Date.now();
         },
+
+        matchesOrigin: (apiBase = getApiBase()) => {
+          const storedOrigin = normalizeTokenOrigin(get().apiBase);
+          const currentOrigin = normalizeTokenOrigin(apiBase);
+          return storedOrigin !== null && currentOrigin !== null && storedOrigin === currentOrigin;
+        },
       }),
       {
         name: 'concord-pending-registration',
         storage: createJSONStorage(() => sessionStorage),
+        onRehydrateStorage: () => (state) => {
+          if (!state?.pendingId) return;
+          if (!state.apiBase || !state.matchesOrigin(getApiBase())) {
+            state.clearPending();
+          }
+        },
       }
     )
   )
