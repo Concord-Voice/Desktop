@@ -5,15 +5,19 @@
 .update-modal {
   width: min(560px, calc(100vw - 32px));
   max-height: min(82vh, 680px);
+  margin: auto;
   padding: 0;
   border: 1px solid var(--border-color);
   border-radius: 12px;
   background: var(--bg-primary);
   color: var(--text-primary);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.update-modal[open] {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 
 .update-modal::backdrop {
@@ -167,9 +171,26 @@
 }
 
 .update-modal__notes-content {
+  overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-primary);
+}
+
+.update-modal__notes-content :is(h2, h3, h4) {
+  margin-block: 16px 6px;
+}
+
+.update-modal__notes-content > :first-child {
+  margin-block-start: 0;
+}
+
+.update-modal__notes-content :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.update-modal__notes-content li + li {
+  margin-block-start: 4px;
 }
 
 .update-modal__notes-muted {

@@ -22,14 +22,17 @@ the line with a bold area tag, such as `**Voice:**`. Mark a breaking change with
 `**BREAKING**` after the tag. The category sets the recommended version bump:
 Added, Deprecated and Removed suggest a minor, and the rest suggest a patch. A
 **BREAKING** entry suggests a major (a minor before 1.0). Keep one summary of 1-3
-sentences above the categories. The post-update dialog shows only that summary.
+sentences above the categories. What’s New shows the installed version’s summary
+and expandable details for published releases since the last version seen.
+If the installed version has no entry yet, the dialog says its notes are
+unavailable and lists any earlier releases included in the update.
 Do not add a paragraph for each change. Edit the summary only when your change
 belongs in it, and write it if the section has none. Do not edit the
 `**N Total Changes**` line. The promoter recounts it when it cuts a release.
 
 ## [Prerelease]
 
-Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members.
+Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
 
 ### Added
 
@@ -39,6 +42,8 @@ Server admins and moderators can find members, manage roles and open profiles fr
 ### Fixed
 
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
+- **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
+- **What’s New:** Removed the repeated summary and limited the expandable details to releases included in your update. Use the View full changelog link for earlier releases.
 
 ## [0.6.3] - 2026-12-26
 
