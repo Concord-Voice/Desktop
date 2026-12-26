@@ -692,6 +692,13 @@ async function clearAttestationTokenSafe(): Promise<void> {
   }
 }
 
+interface AttestationRetryRequest {
+  path: string;
+  init?: RequestInit;
+  query?: ApiQueryParams;
+  assertBeforeDispatch?: () => void;
+}
+
 /**
  * Re-attest path: clear cached attestation token, fetch a fresh one, and
  * retry the request ONCE with the new token. If the mint returns null/empty
@@ -699,14 +706,12 @@ async function clearAttestationTokenSafe(): Promise<void> {
  */
 async function handleReattestPath(
   serverSelection: RuntimeServerSelection,
-  path: string,
-  init: RequestInit | undefined,
+  request: AttestationRetryRequest,
   response: Response,
   mid: string | null,
-  lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void,
-  query?: ApiQueryParams
+  lifecycle: AuthLifecycleSnapshot
 ): Promise<Response> {
+  const { path, init, query, assertBeforeDispatch } = request;
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
   if (!requestLifecycleIsCurrent(lifecycle, init?.signal)) return response;
   // Both IPC calls route through the *Safe wrappers so a frame-validation or
@@ -847,29 +852,18 @@ async function handleTerminalAttestationPath(
  */
 async function handle403Attestation(
   serverSelection: RuntimeServerSelection,
-  path: string,
-  init: RequestInit | undefined,
+  request: AttestationRetryRequest,
   response: Response,
   mid: string | null,
-  lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void,
-  query?: ApiQueryParams
+  lifecycle: AuthLifecycleSnapshot
 ): Promise<Response> {
+  const { init } = request;
   const body = await parseAttestationBody(response);
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
 
   if (body.code !== null && ATTESTATION_REATTEST_CODES.has(body.code)) {
     if (!requestLifecycleIsCurrent(lifecycle, init?.signal)) return response;
-    return handleReattestPath(
-      serverSelection,
-      path,
-      init,
-      response,
-      mid,
-      lifecycle,
-      assertBeforeDispatch,
-      query
-    );
+    return handleReattestPath(serverSelection, request, response, mid, lifecycle);
   }
 
   if (body.code !== null && isTerminalAttestationCode(body.code)) {
@@ -1017,13 +1011,10 @@ async function handle401Recovery({
   if (retryResponse.status !== 403) return retryResponse;
   return handle403Attestation(
     serverSelection,
-    path,
-    init,
+    { path, init, query, assertBeforeDispatch },
     retryResponse,
     mid,
-    refreshedLifecycle,
-    assertBeforeDispatch,
-    query
+    refreshedLifecycle
   );
 }
 
@@ -1142,13 +1133,10 @@ export async function apiFetch(
   if (response.status === 403) {
     return handle403Attestation(
       serverSelection,
-      path,
-      init,
+      { path, init, query: opts?.query, assertBeforeDispatch: opts?.assertBeforeDispatch },
       response,
       mid,
-      requestAuthLifecycle,
-      opts?.assertBeforeDispatch,
-      opts?.query
+      requestAuthLifecycle
     );
   }
 
