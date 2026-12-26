@@ -61,20 +61,30 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   const canMessage = Boolean(onSendMessage && currentUserId && !isSelf);
   const showActions = friendActionVisible || !!onViewFullProfile || canMessage;
   const [messageState, setMessageState] = useState<'ready' | 'opening' | 'failed'>('ready');
+  const openingMessageRef = useRef(false);
   const openMessage = async () => {
-    if (!canMessage || !onSendMessage || messageState === 'opening') return;
+    if (!canMessage || !onSendMessage || openingMessageRef.current) return;
+    openingMessageRef.current = true;
     setMessageState('opening');
     try {
       const opened = await onSendMessage();
-      if (opened) onClose();
-      else setMessageState('ready');
+      if (opened) {
+        onClose();
+        return;
+      }
+      openingMessageRef.current = false;
+      setMessageState('ready');
     } catch {
+      openingMessageRef.current = false;
       setMessageState('failed');
     }
   };
 
-  // Close on outside click or Escape
+  // Keep the profile available while its discard prompt and DM request settle. The prompt is
+  // portaled outside this card, so its confirmation click would otherwise look like an outside
+  // click and dismiss the card before a failed DM request can offer a retry.
   useEffect(() => {
+    if (messageState === 'opening') return;
     const handleClickOutside = (e: MouseEvent) => {
       if (e.target instanceof Node && cardRef.current && !cardRef.current.contains(e.target)) {
         onClose();
@@ -100,7 +110,7 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [onClose]);
+  }, [messageState, onClose]);
 
   // Measure actual card size and clamp to viewport with padding
   const PADDING = 8;

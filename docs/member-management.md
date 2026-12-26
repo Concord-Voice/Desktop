@@ -10,9 +10,7 @@ User IDs. You can also filter by status, role, and recent activity. Select a
 column heading to sort it. Selecting the same heading again reverses the
 order. The column headings remain visible while you scroll.
 
-The list can show when a member joined the server, when their account was
-created, when they were last visibly online, and their **Last Server
-Activity**. Dates depend on the server version and on your permissions.
+The list can show when a member joined the server and when their account was created if you have **Assign Roles**, **Kick Members**, or **View Member Activity**. **Last visibly online** and **Last Server Activity** require **View Member Activity**. Dates also depend on the server version.
 
 ## View a profile
 
@@ -45,10 +43,9 @@ Members with both **Kick Members** and **View Member Activity** can select
 and one of the available periods from 7 days through 1 year. The server shows
 a preview first. Select the members to remove, then confirm the exact batch.
 
-Pruning removes server membership only. It does not ban people, delete
-accounts, remove messages, or continue to another batch by itself. The server
-excludes accounts with unknown activity, protected roles, current visible
-presence, and members in server voice.
+Each preview contains at most 25 candidates. To get a fresh preview after it expires or is no longer available, return to **Prune members** and create another preview.
+
+Pruning removes server membership only. It does not ban people, delete accounts, remove messages, or continue to another batch by itself. The server excludes accounts with unknown activity, protected roles, and current visible presence. It checks again when you confirm, and protects anyone then participating in server voice.
 
 ## Privacy
 

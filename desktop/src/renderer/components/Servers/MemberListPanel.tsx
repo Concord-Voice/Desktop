@@ -572,7 +572,6 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
               <span>Activity</span>
               <select
                 value={activityFilter}
-                disabled={!canViewActivity}
                 onChange={(event) =>
                   setActivityFilter(
                     event.target.value as 'all' | 'visible_online' | 'server_activity'
@@ -588,7 +587,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
               <span>Inactive for</span>
               <select
                 value={activityPeriod}
-                disabled={!canViewActivity || activityFilter === 'all'}
+                disabled={activityFilter === 'all'}
                 onChange={(event) => setActivityPeriod(event.target.value as MemberPrunePeriod)}
               >
                 <option value="7d">7 days</option>

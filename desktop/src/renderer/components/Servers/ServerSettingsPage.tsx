@@ -593,7 +593,14 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const assignableRoles = serverRoles.filter((r) => !r.is_default);
 
   const handleOpenDirectMessage = async (userId: string): Promise<boolean> => {
-    if (!(await confirmDiscard())) return false;
+    if (
+      !(await confirmDiscard({
+        message:
+          'Opening a direct message leaves Server Settings. Your unsaved changes here will be lost.',
+      }))
+    ) {
+      return false;
+    }
     await useDMStore.getState().openDM(userId);
     closeOverlay();
     navigate('/app/dms');

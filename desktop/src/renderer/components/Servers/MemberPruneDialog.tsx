@@ -69,8 +69,9 @@ export default function MemberPruneDialog({
   onClose,
   onComplete,
 }: Readonly<MemberPruneDialogProps>) {
-  const bases = metadata.pruneBases.filter((item) => metadata.coverage[item] !== undefined);
-  const firstBasis = defaultBasis(bases);
+  const bases = metadata.pruneBases;
+  const available = bases.filter((item) => metadata.coverage[item]?.periods.length);
+  const firstBasis = defaultBasis(available.length ? available : bases);
   const [basis, setBasis] = useState<MemberPruneBasis>(firstBasis);
   const availablePeriod = (choice: MemberPruneBasis, preferred: MemberPrunePeriod) => {
     const options = metadata.coverage[choice]?.periods ?? [];

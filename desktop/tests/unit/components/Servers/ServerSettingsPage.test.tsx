@@ -3,6 +3,8 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import { mockServer, mockServer2 } from '../../../mocks/fixtures';
 import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import type { Role } from '@/renderer/types/server';
@@ -572,6 +574,82 @@ describe('ServerSettingsPage', () => {
     expect(screen.getAllByText('Server Info').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Content Safety').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Invite Code').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('ServerSettingsPage quick-profile direct messages', () => {
+  const openDM = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useServerStore.setState({ servers: [mockServer] });
+    useInviteStore.setState({ invites: {}, fetchInvites: vi.fn().mockResolvedValue(undefined) });
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': allPerms },
+      serverRoles: { 'server-1': mockRoles },
+      fetchRoles: vi.fn().mockResolvedValue(undefined),
+    });
+    useMemberStore.setState({
+      members: [
+        {
+          user_id: 'member-1',
+          username: 'recipient',
+          display_name: 'Recipient',
+          avatar_url: null,
+          roles: [],
+        },
+      ],
+      fetchMembers: vi.fn().mockResolvedValue(undefined),
+    });
+    useUserStore.setState({
+      user: { id: 'viewer-id', username: 'viewer', email: 'viewer@test.com', email_verified: true },
+    });
+    useDMStore.setState({ openDM: openDM as never });
+  });
+
+  const openDirtyQuickProfile = () => {
+    render(<ServerSettingsPage serverId="server-1" />);
+    fireEvent.change(screen.getByPlaceholderText('My Awesome Server'), {
+      target: { value: 'Renamed Server' },
+    });
+    fireEvent.click(screen.getByText('Members'));
+    fireEvent.click(screen.getByRole('button', { name: "View Recipient's profile" }));
+  };
+
+  it('keeps the real quick profile open when the viewer cancels its discard prompt', async () => {
+    openDirtyQuickProfile();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send Message' }));
+
+    const prompt = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+    expect(prompt).toHaveTextContent(
+      'Opening a direct message leaves Server Settings. Your unsaved changes here will be lost.'
+    );
+    const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+    fireEvent.mouseDown(cancel);
+    fireEvent.click(cancel);
+
+    expect(await screen.findByRole('button', { name: 'Send Message' })).toBeEnabled();
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).toBeNull();
+    expect(openDM).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Profile for Recipient' })).toBeInTheDocument();
+  });
+
+  it('shows a retryable error when opening fails after the viewer discards edits', async () => {
+    openDM.mockRejectedValueOnce(new Error('network'));
+    openDirtyQuickProfile();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send Message' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+    const discard = within(prompt).getByRole('button', { name: 'Discard Changes' });
+    // The prompt lives outside the card. Exercise its document mousedown handler too.
+    fireEvent.mouseDown(discard);
+    fireEvent.click(discard);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t open this conversation');
+    expect(openDM).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog', { name: 'Profile for Recipient' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send Message' })).toBeEnabled();
   });
 });
 

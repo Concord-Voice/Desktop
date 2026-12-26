@@ -97,14 +97,24 @@ async function responseBody(response: Response): Promise<unknown> {
   }
 }
 
-function coverage(value: unknown): MemberActivityCoverage | null {
+function coverage(value: unknown, serverTime: string): MemberActivityCoverage | null {
   const source = object(value);
   if (!source || !Array.isArray(source.periods)) return null;
   const periods = source.periods.map(period);
   if (periods.includes(null)) return null;
+  const observedSince = instant(source.observed_since);
+  const freshUntil = instant(source.fresh_until);
+  const now = Date.parse(serverTime);
+  if (
+    !observedSince ||
+    !freshUntil ||
+    Date.parse(observedSince) > now ||
+    Date.parse(freshUntil) <= now
+  )
+    return null;
   return {
-    observedSince: instant(source.observed_since),
-    freshUntil: instant(source.fresh_until),
+    observedSince,
+    freshUntil,
     periods: periods as MemberPrunePeriod[],
   };
 }
@@ -137,7 +147,7 @@ function management(value: unknown): MemberManagementMetadata {
   const rawCoverage = object(source.coverage) ?? {};
   const parsedCoverage: Partial<Record<MemberPruneBasis, MemberActivityCoverage>> = {};
   for (const key of MEMBER_PRUNE_BASES) {
-    const parsed = coverage(rawCoverage[key]);
+    const parsed = coverage(rawCoverage[key], serverTime);
     if (parsed) parsedCoverage[key] = parsed;
   }
   const members = source.members.map(managedMember);
@@ -145,7 +155,9 @@ function management(value: unknown): MemberManagementMetadata {
   return {
     serverTime,
     canViewActivity: source.can_view_activity,
-    pruneBases: rawBases as MemberPruneBasis[],
+    pruneBases: MEMBER_PRUNE_BASES.filter(
+      (key) => rawBases.includes(key) && parsedCoverage[key] !== undefined
+    ),
     coverage: parsedCoverage,
     members: members as ManagedMemberMetadata[],
   };

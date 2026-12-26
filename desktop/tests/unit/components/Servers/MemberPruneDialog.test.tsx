@@ -88,6 +88,28 @@ describe('MemberPruneDialog', () => {
     ).toBeInTheDocument();
   });
 
+  it('opens on a criterion with usable history and explains a shorter observation window', () => {
+    open({
+      metadata: {
+        ...metadata,
+        coverage: {
+          ...metadata.coverage,
+          server_activity: {
+            observedSince: metadata.serverTime,
+            freshUntil: '2026-12-26T12:01:00.000Z',
+            periods: [],
+          },
+        },
+      },
+    });
+    expect(screen.getByLabelText('Criterion')).toHaveValue('visible_online');
+    expect(screen.getByLabelText('Inactive for')).toHaveValue('7d');
+    expect(screen.getByRole('button', { name: 'Preview members' })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Criterion'), { target: { value: 'server_activity' } });
+    expect(screen.getByText(/No period has enough continuous history yet/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview members' })).toBeDisabled();
+  });
+
   it('selects the only supported seven-day period when switching to that basis', () => {
     open();
     fireEvent.change(screen.getByLabelText('Criterion'), { target: { value: 'visible_online' } });

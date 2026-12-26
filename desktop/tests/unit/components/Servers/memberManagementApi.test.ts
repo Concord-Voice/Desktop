@@ -66,6 +66,34 @@ describe('member management API contract', () => {
       signal: undefined,
     });
   });
+  it.each([
+    undefined,
+    { ...management.coverage.server_activity, periods: ['unknown'] },
+    { ...management.coverage.server_activity, observed_since: 'bad date' },
+    {
+      ...management.coverage.server_activity,
+      observed_since: management.coverage.server_activity.fresh_until,
+    },
+    { ...management.coverage.server_activity, fresh_until: management.server_time },
+  ])('omits advertised pruning without valid coverage (%j)', async (server_activity) => {
+    safeJsonMock.mockResolvedValue({ ...management, coverage: { server_activity } });
+    await expect(fetchMemberManagement('server-1')).resolves.toMatchObject({
+      pruneBases: [],
+      coverage: {},
+      members: [{ userId: 'user-1' }],
+    });
+  });
+  it('keeps only covered criteria, including valid observation without a complete period', async () => {
+    safeJsonMock.mockResolvedValue({
+      ...management,
+      prune_bases: ['server_activity', 'visible_online'],
+      coverage: { visible_online: { ...management.coverage.server_activity, periods: [] } },
+    });
+    await expect(fetchMemberManagement('server-1')).resolves.toMatchObject({
+      pruneBases: ['visible_online'],
+      coverage: { visible_online: { periods: [] } },
+    });
+  });
   it('does not accept malformed timestamps or unknown prune bases as management evidence', async () => {
     safeJsonMock.mockResolvedValue({
       ...management,
