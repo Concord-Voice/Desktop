@@ -87,6 +87,8 @@ export function isSafeRelativeMediaPath(path: string): boolean {
     path.includes('\\') ||
     path.includes('//') ||
     path.includes('..') ||
+    path.includes('/./') ||
+    path.endsWith('/.') ||
     ENCODED_UNSAFE_MEDIA_RE.test(path)
   ) {
     return false;

@@ -44,6 +44,8 @@ const WebAuthnServerOptionsSchema = z.union([
   z.object({ publicKey: WebAuthnRequestSchema }).transform(({ publicKey }) => publicKey),
 ]);
 
+const MAX_CREDENTIAL_DESCRIPTORS = 64;
+
 const WebAuthnCredentialDescriptorSchema = z.object({
   type: z.literal('public-key'),
   id: z.string().min(1).max(1366),
@@ -71,7 +73,10 @@ const WebAuthnCreationRequestSchema = z.object({
     )
     .min(1)
     .max(16),
-  excludeCredentials: z.array(WebAuthnCredentialDescriptorSchema).max(64).optional(),
+  excludeCredentials: z
+    .array(WebAuthnCredentialDescriptorSchema)
+    .max(MAX_CREDENTIAL_DESCRIPTORS)
+    .optional(),
   authenticatorSelection: z
     .object({
       authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
@@ -87,8 +92,6 @@ const WebAuthnCreationServerOptionsSchema = z.union([
   WebAuthnCreationRequestSchema,
   z.object({ publicKey: WebAuthnCreationRequestSchema }).transform(({ publicKey }) => publicKey),
 ]);
-
-const MAX_CREDENTIAL_DESCRIPTORS = 64;
 
 /** Parse and RP-bind server WebAuthn creation options, stripping extensions and unknown keys. */
 export function parseCreationOptions(

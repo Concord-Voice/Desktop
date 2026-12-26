@@ -132,7 +132,7 @@ function sendGuardedHttpRequest(params: SendGuardedRequestParams): Promise<http.
   const { mod, target, opts, lookup, agent, deadline } = params;
   return new Promise<http.IncomingMessage>((resolve, reject) => {
     let settled = false;
-    let activeReq: http.ClientRequest | undefined;
+    const reqRef: { current?: http.ClientRequest } = {};
 
     const cleanup = () => {
       deadline.removeEventListener('abort', onAbort);
@@ -150,7 +150,7 @@ function sendGuardedHttpRequest(params: SendGuardedRequestParams): Promise<http.
       if (settled) return;
       settled = true;
       cleanup();
-      activeReq?.destroy();
+      reqRef.current?.destroy();
       reject(err);
     };
     const onAbort = () => fail(new Error('request timed out'));
@@ -179,7 +179,7 @@ function sendGuardedHttpRequest(params: SendGuardedRequestParams): Promise<http.
         succeed(res);
       }
     );
-    activeReq = req;
+    reqRef.current = req;
     req.setTimeout(SOCKET_TIMEOUT_MS, () => fail(new Error('socket timeout')));
     req.on('information', (info) => {
       if (info.statusCode === 101) {

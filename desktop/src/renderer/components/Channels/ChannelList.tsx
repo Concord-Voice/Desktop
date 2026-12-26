@@ -563,7 +563,8 @@ const ChannelList: React.FC<ChannelListProps> = ({
       }
 
       const isSelf = inWindowDrag.participantUserId === currentUserId;
-      const livePerms = usePermissionStore.getState().serverPermissions[inWindowDrag.sourceServerId];
+      const livePerms =
+        usePermissionStore.getState().serverPermissions[inWindowDrag.sourceServerId];
       if (!isSelf && !hasPermission(livePerms, MOVE_MEMBERS)) return;
       if (!isValidParticipantDrop(channel, inWindowDrag)) return;
       void moveVoiceParticipant(
