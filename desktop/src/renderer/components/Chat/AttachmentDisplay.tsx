@@ -398,6 +398,19 @@ async function decryptResponse(
   return decryptAttachmentStream(body, length, channelKey, mimeType);
 }
 
+function reserveAutoPreloadBudget(declaredSize: number, autoLimit: number | undefined): number {
+  if (autoLimit === undefined) return 0;
+  if (declaredSize > autoLimit) {
+    throw new PreviewNeedsConsentError();
+  }
+  const reserve = declaredSize > 0 ? declaredSize : autoLimit;
+  if (reservedAutoPreloadBytes + reserve > AUTO_PRELOAD_BUDGET_BYTES) {
+    throw new PreviewNeedsConsentError();
+  }
+  reservedAutoPreloadBytes += reserve;
+  return reserve;
+}
+
 async function loadAndCache(
   fileId: string,
   channelId: string,
@@ -412,19 +425,8 @@ async function loadAndCache(
     throw new AttachmentTooLargeError(declaredSize);
   }
 
-  let reservedBytes = 0;
   const generation = blobCacheGeneration;
-  if (autoLimit !== undefined) {
-    if (declaredSize > autoLimit) {
-      throw new PreviewNeedsConsentError();
-    }
-    const reserve = declaredSize > 0 ? declaredSize : autoLimit;
-    if (reservedAutoPreloadBytes + reserve > AUTO_PRELOAD_BUDGET_BYTES) {
-      throw new PreviewNeedsConsentError();
-    }
-    reservedAutoPreloadBytes += reserve;
-    reservedBytes = reserve;
-  }
+  const reservedBytes = reserveAutoPreloadBudget(declaredSize, autoLimit);
 
   const controller = new AbortController();
   inFlightControllers.set(fileId, controller);

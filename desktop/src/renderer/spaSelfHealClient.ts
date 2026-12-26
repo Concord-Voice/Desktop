@@ -50,14 +50,13 @@ export function extractSelfHealAssetUrl(target: EventTarget | null): string | nu
   if (!target || typeof (target as Element).tagName !== 'string') return null;
   const tag = (target as Element).tagName.toUpperCase();
   if (tag === 'SCRIPT') {
-    const src = (target as HTMLScriptElement).src;
-    return src ? src : null;
+    return (target as HTMLScriptElement).src || null;
   }
   if (tag === 'LINK') {
     const link = target as HTMLLinkElement;
     const relTokens = (link.rel ?? '').trim().toLowerCase().split(/\s+/);
     if (!relTokens.some((token) => ALLOWED_LINK_RELS.has(token))) return null;
-    return link.href ? link.href : null;
+    return link.href || null;
   }
   return null;
 }
