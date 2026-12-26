@@ -143,7 +143,11 @@ if ! grep -qxF -- '/dist/renderer/index.html' <<<"$ENTRIES"; then
   echo "::error::app.asar is missing /dist/renderer/index.html"
   FAILURES=$((FAILURES + 1))
 else
-  (cd "$CSP_TMPDIR" && "$ASAR_BIN_ABS" extract-file "$ASAR_ABS" 'dist/renderer/index.html') || {
+  INDEX_ASAR_PATH='dist/renderer/index.html'
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) INDEX_ASAR_PATH='dist\renderer\index.html' ;;
+  esac
+  (cd "$CSP_TMPDIR" && "$ASAR_BIN_ABS" extract-file "$ASAR_ABS" "$INDEX_ASAR_PATH") || {
     echo "::error::Failed to extract dist/renderer/index.html from app.asar"
     FAILURES=$((FAILURES + 1))
   }
