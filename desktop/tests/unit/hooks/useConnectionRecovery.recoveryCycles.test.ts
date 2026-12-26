@@ -54,6 +54,8 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     getChannelKey: (...args: unknown[]) => getChannelKey(...args),
     getChannelKeyByVersion: vi.fn(),
     decryptWithKey: vi.fn(async (ciphertext: string) => ciphertext),
+    encryptPreferences: vi.fn(async () => 'encrypted-drafts'),
+    decryptPreferences: vi.fn(async () => ({ v: 1, drafts: {} })),
     decryptForChannel: (...args: [string, string]) => decryptForChannel(...args),
     decryptForChannelWithVersion: vi.fn(
       async (_channelId: string, ciphertext: string) => ciphertext

@@ -374,10 +374,14 @@ class KlipyClient {
     }
   }
 
-  /** Reset all internal state. Used by tests; not called from production code. */
-  _resetForTesting(): void {
+  /**
+   * Clear account-scoped session state on logout or account switch.
+   * Removes persisted customer_id, clears in-memory caches and timers, and
+   * bumps the generation counter so any in-flight request cannot repopulate
+   * the next account's session.
+   */
+  resetSession(): void {
     this.personalizationEnabled = false;
-    this.customerIdRevision = 0;
     this.cachedCustomerId = null;
     this.customerIdFailureAt = null;
     this.customerIdInFlight = null;
@@ -386,6 +390,18 @@ class KlipyClient {
     this.customerIdGeneration += 1;
     this._clearEphemeralTimer();
     this.ephemeralCustomerId = null;
+    try {
+      localStorage.removeItem(CUSTOMER_ID_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors during teardown.
+    }
+    this.notifyCustomerIdChanged();
+  }
+
+  /** Reset all internal state. Used by tests; not called from production code. */
+  _resetForTesting(): void {
+    this.customerIdRevision = 0;
+    this.resetSession();
   }
 
   /** Generate a fresh ephemeral ID, reset the 30-minute rotation timer, return the new ID. */

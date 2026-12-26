@@ -529,7 +529,9 @@ describe('AttachmentDisplay', () => {
     await user.click(screen.getByRole('button', { name: /download/i }));
 
     await waitFor(() => {
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/attach-2');
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/attach-2', {
+        signal: expect.any(AbortSignal),
+      });
     });
   });
 
@@ -604,7 +606,9 @@ describe('AttachmentDisplay', () => {
     await waitFor(() => {
       expect(container.querySelector('video')).toBeInTheDocument();
     });
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/vid-auto');
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/vid-auto', {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('renders rich placeholder with mime type and file size for video', () => {
@@ -1151,7 +1155,9 @@ describe('AttachmentDisplay download size guard (#2157)', () => {
     await waitFor(() =>
       expect(container.querySelector('img.attachment-image')).toBeInTheDocument()
     );
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/guard-200mib');
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/media/attachments/guard-200mib', {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('rejects on file_size without issuing a network request', async () => {
