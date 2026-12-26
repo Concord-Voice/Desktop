@@ -155,9 +155,16 @@ describe('ChangelogModal (presentational)', () => {
     );
     fireEvent.click(screen.getByText('View update details'));
     const region = await screen.findByRole('region', { name: /release notes/i });
-    expect(region).toHaveTextContent('v0.7.0');
-    expect(region).toHaveTextContent('v0.6.2');
-    expect(region).toHaveTextContent('v0.6.1');
+    expect(
+      screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+    ).toEqual([
+      expect.stringContaining('v0.7.0'),
+      expect.stringContaining('v0.6.2'),
+      expect.stringContaining('v0.6.1'),
+    ]);
+    expect(
+      screen.getAllByRole('heading', { level: 4 }).map((heading) => heading.textContent)
+    ).toEqual(['Added', 'Fixed', 'Changed', 'Security']);
     expect(region).toHaveTextContent('Current feature.');
     expect(region).toHaveTextContent('Intermediate release preamble.');
     expect(region).toHaveTextContent('Intermediate change.');

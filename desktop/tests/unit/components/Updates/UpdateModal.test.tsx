@@ -43,24 +43,27 @@ describe('UpdateModal', () => {
     });
     expect(await screen.findByText('Faster startup updates.')).toBeTruthy();
     expect(screen.getByText('Splash auto-update')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'Added' })).toBeInTheDocument();
     const link = screen.getByRole('link', { name: /view full changelog/i });
     expect(link.getAttribute('href')).toBe(
       'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md'
     );
   });
 
-  it('formats timestamp release dates with the renderer locale short date and time', () => {
-    const timestamp = '2026-12-24T02:30:16.000Z';
-    const expected = new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'short',
-      timeStyle: 'short',
-    }).format(new Date(timestamp));
-    useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: timestamp });
-    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+  it.each(['2026-12-24T02:30:16.000Z', '2028-02-29T23:45:16-04:00'])(
+    'formats %s with the renderer locale short date and time',
+    (timestamp) => {
+      const expected = new Intl.DateTimeFormat(undefined, {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(new Date(timestamp));
+      useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: timestamp });
+      useUpdateStatusStore.getState().setUpdateModalOpen(true);
 
-    render(<UpdateModal />);
-    expect(screen.getByText(`Released ${expected}`)).toBeInTheDocument();
-  });
+      render(<UpdateModal />);
+      expect(screen.getByText(`Released ${expected}`)).toBeInTheDocument();
+    }
+  );
 
   it('preserves a date-only release date as a local calendar day', () => {
     const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' }).format(
@@ -73,13 +76,16 @@ describe('UpdateModal', () => {
     expect(screen.getByText(`Released ${expected}`)).toBeInTheDocument();
   });
 
-  it('hides an invalid release date instead of rendering stale metadata', () => {
-    useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: 'not-a-date' });
-    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+  it.each(['not-a-date', '2026-02-31', '2026-02-29T12:00:00.000Z', '2026-04-31T23:15:00+03:00'])(
+    'hides the invalid release date %s',
+    (releaseDate) => {
+      useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate });
+      useUpdateStatusStore.getState().setUpdateModalOpen(true);
 
-    render(<UpdateModal />);
-    expect(screen.queryByText(/^Released /)).not.toBeInTheDocument();
-  });
+      render(<UpdateModal />);
+      expect(screen.queryByText(/^Released /)).not.toBeInTheDocument();
+    }
+  );
 
   it('triggers downloadUpdate when Download Update is clicked', async () => {
     useUpdateStatusStore.getState().setAvailable({ version: '1.2.3' });

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef } from 'react';
 import { AlertTriangle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { z } from 'zod';
 import { useTopLayerDialog } from '../../hooks/ui/useTopLayerDialog';
 import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 import { ChangelogMarkdown } from '../ChangelogModal/ChangelogModal';
@@ -9,13 +10,19 @@ import './UpdateModal.css';
 
 const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
 
+const releaseDay = z.iso.date();
+const releaseTimestamp = z.iso.datetime({ offset: true });
+
 function formatReleaseDate(value: string | null): string | null {
   if (!value) return null;
+  // Validate before Date can normalize an impossible day into the next month.
+  const dateOnly = releaseDay.safeParse(value).success;
+  if (!dateOnly && !releaseTimestamp.safeParse(value).success) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
 
   // A calendar date has no instant to convert. Keep its day in every time zone.
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+  if (dateOnly) {
     return date.toLocaleDateString(undefined, { dateStyle: 'short', timeZone: 'UTC' });
   }
   return date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });

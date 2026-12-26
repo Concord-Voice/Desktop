@@ -41,12 +41,15 @@ const ChangelogA: React.FC<ChangelogAProps> = ({ href, title, children }) => (
 // changelog prose like "@mention routing" is never tokenized into MentionChips.
 // rehype-sanitize with the shared strict schema remains the XSS defense; no raw
 // HTML passes through.
-export function ChangelogMarkdown({ content }: Readonly<{ content: string }>) {
+export function ChangelogMarkdown({
+  content,
+  categoryHeading = 'h3',
+}: Readonly<{ content: string; categoryHeading?: 'h3' | 'h4' }>) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[[rehypeSanitize, sanitizeSchema]]}
-      components={{ a: ChangelogA }}
+      components={{ a: ChangelogA, h3: categoryHeading }}
     >
       {content}
     </ReactMarkdown>
@@ -160,7 +163,7 @@ export function ChangelogModal({
                         v{label}
                         {date && <span className="changelog-modal__date"> — {date}</span>}
                       </h3>
-                      <ChangelogMarkdown content={content} />
+                      <ChangelogMarkdown content={content} categoryHeading="h4" />
                     </section>
                   );
                 })}

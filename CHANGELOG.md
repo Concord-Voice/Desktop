@@ -22,15 +22,17 @@ the line with a bold area tag, such as `**Voice:**`. Mark a breaking change with
 `**BREAKING**` after the tag. The category sets the recommended version bump:
 Added, Deprecated and Removed suggest a minor, and the rest suggest a patch. A
 **BREAKING** entry suggests a major (a minor before 1.0). Keep one summary of 1-3
-sentences above the categories. The post-update dialog shows the current summary
-above expandable details for each release since the last version seen.
+sentences above the categories. What’s New shows the installed version’s summary
+and expandable details for published releases since the last version seen.
+If the installed version has no entry yet, the dialog says its notes are
+unavailable and lists any earlier releases included in the update.
 Do not add a paragraph for each change. Edit the summary only when your change
 belongs in it, and write it if the section has none. Do not edit the
 `**N Total Changes**` line. The promoter recounts it when it cuts a release.
 
 ## [Prerelease]
 
-The update prompt now opens in the center of the window and shows the release time in your local time zone. What’s New shows only the releases since your last update.
+The update prompt now opens in the center of the window and shows the release time in your local time zone. What’s New shows the release notes you haven’t seen yet.
 
 ### Fixed
 
