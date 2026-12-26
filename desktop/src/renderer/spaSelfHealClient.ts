@@ -39,6 +39,28 @@ export function triggerChunkSelfHeal(
   });
 }
 
+const ALLOWED_LINK_RELS = new Set(['modulepreload', 'stylesheet']);
+
+/**
+ * Extract an asset URL only from element types whose failure can actually
+ * represent an SPA bundle/stylesheet load error. Media elements (`<img>`,
+ * `<video>`, `<audio>`) and non-asset `<link>` tags must never trigger self-heal.
+ */
+export function extractSelfHealAssetUrl(target: EventTarget | null): string | null {
+  if (!target || typeof (target as Element).tagName !== 'string') return null;
+  const tag = (target as Element).tagName.toUpperCase();
+  if (tag === 'SCRIPT') {
+    return (target as HTMLScriptElement).src || null;
+  }
+  if (tag === 'LINK') {
+    const link = target as HTMLLinkElement;
+    const relTokens = (link.rel ?? '').trim().toLowerCase().split(/\s+/);
+    if (!relTokens.some((token) => ALLOWED_LINK_RELS.has(token))) return null;
+    return link.href || null;
+  }
+  return null;
+}
+
 export function installSelfHealHandlers(): void {
   if (installed) return;
   installed = true;
@@ -46,11 +68,7 @@ export function installSelfHealHandlers(): void {
   globalThis.addEventListener(
     'error',
     (e: Event) => {
-      const target = e.target as HTMLScriptElement | HTMLLinkElement | null;
-      if (!target) return;
-
-      const url = (target as HTMLScriptElement).src ?? (target as HTMLLinkElement).href ?? '';
-
+      const url = extractSelfHealAssetUrl(e.target);
       if (!url || !SPA_CHUNK_URL_PATTERN.test(url)) return;
 
       // Cross-origin guard: SPA_CHUNK_URL_PATTERN is host-agnostic, so a

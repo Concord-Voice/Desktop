@@ -62,6 +62,7 @@ describe('spaSelfHealClient — renderer detection', () => {
 
   it('IPCs on link error matching SPA chunk URL pattern', () => {
     const link = document.createElement('link');
+    link.rel = 'stylesheet';
     link.href = 'https://api.concordvoice.chat/spa/abc1234/assets/main-Xyz.css';
     document.body.appendChild(link);
 
@@ -73,6 +74,27 @@ describe('spaSelfHealClient — renderer detection', () => {
       reason: 'chunk-load',
       url: 'https://api.concordvoice.chat/spa/abc1234/assets/main-Xyz.css',
     });
+  });
+
+  it('does NOT IPC on img, video, or non-asset link errors matching SPA chunk URL pattern', () => {
+    const assetUrl = 'https://api.concordvoice.chat/spa/abc1234/assets/main-Xyz.js';
+
+    const img = document.createElement('img');
+    img.src = assetUrl;
+    const video = document.createElement('video');
+    video.src = assetUrl;
+    const icon = document.createElement('link');
+    icon.rel = 'icon';
+    icon.href = assetUrl;
+
+    for (const el of [img, video, icon]) {
+      document.body.appendChild(el);
+      const event = new Event('error', { bubbles: false });
+      Object.defineProperty(event, 'target', { value: el, writable: false });
+      window.dispatchEvent(event);
+    }
+
+    expect(mockRequestSelfHeal).not.toHaveBeenCalled();
   });
 
   it('does NOT IPC on errors with non-SPA URLs', () => {

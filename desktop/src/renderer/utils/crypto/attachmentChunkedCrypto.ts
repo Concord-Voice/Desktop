@@ -816,6 +816,23 @@ class ExactReader {
     return true;
   }
 
+  /** One network read up to `maxBytes` without pre-allocating the full envelope. */
+  async readUpTo(maxBytes: number): Promise<Uint8Array | null> {
+    while (this.pending.length === 0) {
+      if (this.done || !(await this.pull())) return null;
+    }
+    const head = this.pending[0];
+    if (head.byteLength <= maxBytes) {
+      this.pending.shift();
+      this.pendingBytes -= head.byteLength;
+      return head;
+    }
+    const slice = head.subarray(0, maxBytes);
+    this.pending[0] = head.subarray(maxBytes);
+    this.pendingBytes -= maxBytes;
+    return slice;
+  }
+
   /** One network read into `pending`; `false` once the stream has ended. */
   private async pull(): Promise<boolean> {
     const { done, value } = await this.reader.read();
@@ -866,11 +883,26 @@ async function readLegacyWhole(
   if (declaredLength > LEGACY_MAX_ENVELOPE_BYTES) {
     throw new AttachmentIntegrityError('attachment is too large for the single-shot format');
   }
-  const whole = new Uint8Array(declaredLength);
-  whole.set(head, 0);
-  const complete = await reader.readInto(whole, head.byteLength, declaredLength - head.byteLength);
-  if (!complete || !(await reader.atEnd())) {
+  // Accumulate chunks incrementally so a stalled stream declaring a large size
+  // never triggers an up-front multi-megabyte allocation before bytes arrive.
+  const chunks: Uint8Array[] = [head];
+  let collected = head.byteLength;
+  while (collected < declaredLength) {
+    const piece = await reader.readUpTo(declaredLength - collected);
+    if (piece === null) {
+      throw new AttachmentIntegrityError('attachment length does not match its size');
+    }
+    chunks.push(piece);
+    collected += piece.byteLength;
+  }
+  if (!(await reader.atEnd())) {
     throw new AttachmentIntegrityError('attachment length does not match its size');
+  }
+  const whole = new Uint8Array(declaredLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return whole;
 }

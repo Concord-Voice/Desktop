@@ -335,6 +335,33 @@ function indexRow(m: BulkMessage, plain: DecryptResult | null, deps: PageDeps): 
   return ATTACHED[attachSearchRecord(record, deps.revision, deps.guard)];
 }
 
+/** Maximum times a single row may return `retry` while E2EE is initialized before advancing. */
+export const MAX_PENDING_SEARCH_WALKS = 3;
+const MAX_TRACKED_PENDING_SEARCH_ROWS = 1024;
+const pendingSearchRetries = new Map<string, number>();
+
+/** Reset tracked per-row pending search retry counts on logout/account reset. */
+export function resetSearchPendingRetries(): void {
+  pendingSearchRetries.clear();
+}
+
+function shouldStallOnRetry(scope: string, messageId: string): boolean {
+  if (!e2eeService.isInitialized) return true;
+  const key = `${scope}:${messageId}`;
+  const attempts = (pendingSearchRetries.get(key) ?? 0) + 1;
+  if (attempts >= MAX_PENDING_SEARCH_WALKS) {
+    pendingSearchRetries.delete(key);
+    return false;
+  }
+  pendingSearchRetries.delete(key);
+  pendingSearchRetries.set(key, attempts);
+  if (pendingSearchRetries.size > MAX_TRACKED_PENDING_SEARCH_ROWS) {
+    const oldest = pendingSearchRetries.keys().next().value;
+    if (oldest !== undefined) pendingSearchRetries.delete(oldest);
+  }
+  return true;
+}
+
 /** Decrypt one slice and index it into `page`, stopping at the first row the index refuses. */
 async function indexSlice(
   slice: readonly BulkMessage[],
@@ -349,11 +376,19 @@ async function indexSlice(
   );
   if (deps.signal.aborted) return;
   for (const [j, m] of slice.entries()) {
-    if (plain[j]?.kind === 'retry') {
-      page.stalled = true;
-      return;
+    const result = plain[j];
+    if (result?.kind === 'retry') {
+      if (shouldStallOnRetry(deps.scope, m.id)) {
+        page.stalled = true;
+        return;
+      }
+      page.lastHandled = m;
+      continue;
     }
-    const outcome = known[j] ? 'offered' : indexRow(m, plain[j], deps);
+    if (result !== null) {
+      pendingSearchRetries.delete(`${deps.scope}:${m.id}`);
+    }
+    const outcome = known[j] ? 'offered' : indexRow(m, result, deps);
     if (outcome === 'refused') {
       page.full = true;
       return;

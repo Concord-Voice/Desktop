@@ -37,6 +37,8 @@ import { z } from 'zod';
 
 export const UUID = z.string().uuid();
 export const ISOTimestamp = z.string().datetime({ offset: true });
+/** Upper bound on incoming message `content` wire strings (above composer cap + E2EE envelope). */
+export const MAX_WS_MESSAGE_CONTENT_LENGTH = 65_536;
 const CapacityRefusalNonce = z
   .string()
   .min(1)
@@ -112,7 +114,7 @@ const RepliedToSchema = z.object({
   user_id: UUID,
   username: z.string(),
   display_name: z.string().nullable().optional(),
-  content: z.string(),
+  content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
   key_version: z.number().int().nonnegative(),
 });
 
@@ -157,7 +159,7 @@ const DMConversationSummarySchema = z.object({
   participants: z.array(DMParticipantSchema).optional(),
   last_message: z
     .object({
-      content: z.string(),
+      content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
       user_id: UUID,
       created_at: ISOTimestamp,
       // A bad preview epoch is dropped, never allowed to reject the frame.
@@ -538,7 +540,7 @@ export const MessageSchema = z.object({
     display_name: z.string().nullable().optional(),
     avatar_url: z.string().nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
-    content: z.string(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
     key_version: z.number().int().nonnegative().optional(),
     embeds_suppressed: z.boolean().optional(),
     created_at: ISOTimestamp,
@@ -564,7 +566,7 @@ export const MessageUpdateSchema = z.object({
   data: z.object({
     id: UUID,
     channel_id: UUID,
-    content: z.string().optional(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
     key_version: z.number().int().nonnegative().optional(),
     embeds_suppressed: z.boolean().optional(),
     edited_at: ISOTimestamp.nullable().optional(),
@@ -697,7 +699,7 @@ export const DMMessageSchema = z.object({
     display_name: z.string().nullable().optional(),
     avatar_url: MediaURL.nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
-    content: z.string().optional(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
     key_version: z.number().int().nonnegative().optional(),
     gif_slug: z.string().optional(),
     attachments: z.array(MessageAttachmentSchema).optional(),
@@ -736,7 +738,7 @@ export const DMMessageUpdateSchema = z.object({
     conversation_id: UUID,
     channel_id: UUID.optional(),
     id: UUID,
-    content: z.string(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
     key_version: z.number().int().nonnegative().optional(),
     edited_at: ISOTimestamp.optional(),
     updated_at: ISOTimestamp.optional(),
@@ -786,7 +788,7 @@ export const DMUnreadNotifySchema = z.object({
     user_id: UUID.optional(), // cast-only; not in server emission
     last_message: z
       .object({
-        content: z.string().optional(),
+        content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
         user_id: UUID.optional(),
         username: z.string().optional(),
         created_at: ISOTimestamp.optional(),

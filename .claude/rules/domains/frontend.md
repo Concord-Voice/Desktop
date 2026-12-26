@@ -17,7 +17,14 @@ paths:
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
 - **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
-- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, and `concord:klipy-customer-id`. Async profile and invite actions (`updateProfile`, `fetchInvites`, `createInvite`, `revokeInvite`) capture lifecycle and server-selection snapshots before `await` and fence after every `await`.
+- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. Async profile and invite actions (`updateProfile`, `fetchInvites`, `createInvite`, `revokeInvite`) capture lifecycle and server-selection snapshots before `await` and fence after every `await`.
+- **Renderer resource limits:**
+  - `MarkdownContent` enforces an O(n) nesting-depth pre-scan (`MAX_MARKDOWN_NESTING_DEPTH = 32`) covering blockquotes, lists, brackets, parentheses, and emphasis markers (ignoring fenced code blocks) and wraps `<ReactMarkdown>` in a per-message `MarkdownErrorBoundary` that falls back to plain text and resets when `content` changes.
+  - WebSocket message `content` fields in `ws-events.ts` are capped at `MAX_WS_MESSAGE_CONTENT_LENGTH` (65,536 chars).
+  - `ttsService` tracks queued utterances explicitly (`MAX_QUEUE_SIZE = 3`), releases slots idempotently on `onend`/`onerror`, resets generation on `stop()`/`preview()`, and rate-limits bursts per sender (`MIN_INTERVAL_MS = 2000`, bounded at 256 senders).
+  - `inviteUrl` skips URL candidates longer than 2,048 characters before trimming or URL parsing.
+  - `spaSelfHealClient` triggers self-heal only on `<script>` (`.src`) and `<link rel="modulepreload|stylesheet">` (`.href`) same-origin errors; `mediaUrl()` rejects URLs matching `SPA_CHUNK_URL_PATTERN`.
+  - `AttachmentDisplay` enforces a process-wide `AUTO_PRELOAD_BUDGET_BYTES` (256 MiB) reservation budget across concurrent automatic viewport preloads, and `readLegacyWhole()` buffers legacy attachment envelopes incrementally before concatenating.
 
 ### `apiFetch` path and query construction
 
