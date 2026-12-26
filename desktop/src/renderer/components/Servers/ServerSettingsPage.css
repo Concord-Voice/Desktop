@@ -597,6 +597,25 @@ fieldset.server-settings-actions {
   background: var(--brand-fill);
 }
 
+.member-presence {
+  width: 10px;
+  height: 10px;
+  margin-left: -18px;
+  margin-top: 22px;
+  flex: 0 0 auto;
+  border: 2px solid var(--bg-primary);
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.member-presence--online {
+  background: var(--status-connected);
+}
+
+.member-presence--dnd {
+  background: var(--status-disconnected);
+}
+
 .member-name {
   font-size: calc(14px * var(--font-scale, 1));
   color: var(--text-primary);

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import React, { use, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { prefetchEligibility } from '../../services/system/friendEligibility';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
@@ -13,6 +13,9 @@ import { focusTargetIn } from '../ui/focusTarget';
 import { ModerationDialog } from '../Members/purgeOnModeration';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 import { memberAutocomplete } from '../Members/memberAutocomplete';
+import { ModalPortalHostContext } from '../ui/ModalContext';
+import { useMemberStore, type PresenceStatus } from '../../stores/chat/memberStore';
+import { useUserStore } from '../../stores/auth/userStore';
 
 /** A role toggle the server did not apply, and the line to show for it. */
 export interface MemberRoleRefusal {
@@ -44,6 +47,7 @@ function AddRoleDropdown({
   unassignedRoles: Role[];
   onToggleRole: (userId: string, roleId: string, hasRole: boolean) => void;
 }>) {
+  const portalHost = use(ModalPortalHostContext);
   const [showDropdown, setShowDropdown] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{
     x: number;
@@ -161,7 +165,7 @@ function AddRoleDropdown({
               </button>
             ))}
           </div>,
-          document.body
+          portalHost ?? document.body
         )}
     </div>
   );
@@ -188,6 +192,10 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
   const [moderationNotice, setModerationNotice] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [renderedAtMs] = useState(() => Date.now());
+  const currentUserId = useUserStore((state) => state.user?.id);
+  const selfStatus = useMemberStore((state) => state.selfStatus);
+  const userStatuses = useMemberStore((state) => state.userStatuses);
+  const onlineUserIds = useMemberStore((state) => state.onlineUserIds);
   const { isActive: isSearchActive, members: visibleMembers } = useMemo(
     () => memberAutocomplete(members, searchQuery),
     [members, searchQuery]
@@ -196,6 +204,16 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
   // The row that opened the ban or kick menu may be the member just removed, so
   // when verification closes with nothing to return to, focus goes to the list.
   const focusMemberList = useCallback(() => focusTargetIn(listRef.current), []);
+
+  const getMemberStatus = useCallback(
+    (userId: string): PresenceStatus => {
+      if (currentUserId === userId) return selfStatus;
+      const status = userStatuses.get(userId) ?? (onlineUserIds.has(userId) ? 'online' : 'offline');
+      // Invisible must remain indistinguishable from Offline to other members.
+      return status === 'invisible' ? 'offline' : status;
+    },
+    [currentUserId, onlineUserIds, selfStatus, userStatuses]
+  );
 
   const fullProfileMemberData = fullProfileUserId
     ? (members.find((m) => m.user_id === fullProfileUserId) ?? null)
@@ -285,6 +303,8 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
             ? new Date(member.timed_out_until).getTime()
             : 0;
           const isTimedOut = Number.isFinite(timedOutUntilMs) && timedOutUntilMs > renderedAtMs;
+          const status = getMemberStatus(member.user_id);
+          const statusLabel = status === 'dnd' ? 'do not disturb' : status;
 
           return (
             <li
@@ -318,6 +338,10 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
                     {initial}
                   </div>
                 )}
+                <span
+                  className={`member-presence member-presence--${status}`}
+                  aria-label={`${member.display_name || member.username} is ${statusLabel}`}
+                />
                 <div>
                   <span className="member-name">{member.display_name || member.username}</span>
                   {member.server_deafened && (
