@@ -5,6 +5,7 @@ import {
   type ProgressInfo,
 } from 'electron-updater';
 import { app, net, type WebContents } from 'electron';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PILOT_UPDATE_ENDPOINT_URL, UPDATE_ENDPOINT_URL } from '../shared/updateEndpoint';
@@ -109,7 +110,81 @@ let pendingUpdateVersion: string | null = null;
 // Captured artifact selection for the Windows and Linux install gates.
 // Every downloaded event advances its identity, including same-path reuse.
 let pendingDownloadedFile: string | null = null;
+let pendingExpectedSha512: string | null = null;
 let pendingGeneration = 0;
+let lastProgressLogPercent = -1;
+let lastProgressLogAt = 0;
+const PROGRESS_LOG_STEP_PERCENT = 10;
+const PROGRESS_LOG_INTERVAL_MS = 1_000;
+
+function resetProgressLogThrottle(): void {
+  lastProgressLogPercent = -1;
+  lastProgressLogAt = 0;
+}
+
+function sanitizeDisplayVersion(version: unknown): string {
+  if (typeof version !== 'string') return '';
+  return version.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64);
+}
+
+function toSafeUpdateErrorMessage(
+  subtype: 'cert-pin-failure' | 'publisher-failure' | undefined
+): string {
+  if (subtype === 'cert-pin-failure') {
+    return 'Update blocked: server certificate verification failed.';
+  }
+  if (subtype === 'publisher-failure') {
+    return 'Update blocked: installer signature verification failed.';
+  }
+  return 'Update failed. Check the update log for details and try again later.';
+}
+
+function urlBasename(rawUrl: string): string {
+  const clean = rawUrl.split(/[?#]/, 1)[0] ?? rawUrl;
+  return path.basename(clean);
+}
+
+function extractExpectedSha512(event: UpdateDownloadedEvent): string | null {
+  const files = (
+    event as UpdateDownloadedEvent & { files?: Array<{ url?: string; sha512?: string }> }
+  ).files;
+  if (Array.isArray(files) && files.length > 0) {
+    const base = event.downloadedFile ? path.basename(event.downloadedFile) : '';
+    const match =
+      files.find((f) => typeof f?.url === 'string' && urlBasename(f.url) === base) ??
+      (files.length === 1 ? files[0] : undefined);
+    if (typeof match?.sha512 === 'string' && match.sha512.trim() !== '') {
+      return match.sha512.trim();
+    }
+  }
+  const topLevel = (event as UpdateDownloadedEvent & { sha512?: unknown }).sha512;
+  return typeof topLevel === 'string' && topLevel.trim() !== '' ? topLevel.trim() : null;
+}
+
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+async function verifyFileSha512(
+  filePath: string,
+  expectedBase64: string
+): Promise<'verified' | 'tampered' | 'unavailable'> {
+  if (!BASE64_RE.test(expectedBase64)) return 'tampered';
+  const expectedBuf = Buffer.from(expectedBase64, 'base64');
+  if (expectedBuf.length !== 64) return 'tampered';
+  try {
+    const hash = createHash('sha512');
+    await new Promise<void>((resolve, reject) => {
+      const stream = fs.createReadStream(filePath);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('end', () => resolve());
+      stream.on('error', (err) => reject(err));
+    });
+    const actualBuf = hash.digest();
+    if (actualBuf.length !== expectedBuf.length) return 'tampered';
+    return timingSafeEqual(actualBuf, expectedBuf) ? 'verified' : 'tampered';
+  } catch {
+    return 'unavailable';
+  }
+}
 let activeUpdateChannel: UpdateChannel = 'stable';
 let pendingUpdateChannel: UpdateChannel = 'stable';
 let announcedUpdateChannel: UpdateChannel | null = null;
@@ -153,6 +228,7 @@ function clearRevokedPendingUpdate(version: string): void {
   if (pendingUpdateVersion === version && !installInFlight && downloadsInFlight === 0) {
     pendingUpdateVersion = null;
     pendingDownloadedFile = null;
+    pendingExpectedSha512 = null;
     pendingGeneration += 1;
     discardPreparedUpdate(requireLogger(), true);
     notifyTray(settledTrayState());
@@ -219,6 +295,7 @@ function rejectInstallForVersionFloor(targetVersion: string): void {
   logger?.error('SECURITY: Refusing install rejected by monotonic version floor');
   pendingUpdateVersion = null;
   pendingDownloadedFile = null;
+  pendingExpectedSha512 = null;
   pendingGeneration += 1;
   if (announcedUpdateVersion === targetVersion) {
     announcedUpdateVersion = null;
@@ -400,6 +477,7 @@ function revertPilotToStable(): void {
   if (!installInFlight && pendingUpdateChannel === 'pilot' && pendingUpdateVersion !== null) {
     pendingUpdateVersion = null;
     pendingDownloadedFile = null;
+    pendingExpectedSha512 = null;
     pendingUpdateChannel = 'stable';
     pendingGeneration += 1;
     if (logger) {
@@ -447,6 +525,7 @@ export function setUpdateChannel(newChannel: UpdateChannel): UpdateChannelSetRes
     if (pendingUpdateVersion !== null) {
       pendingUpdateVersion = null;
       pendingDownloadedFile = null;
+      pendingExpectedSha512 = null;
       pendingUpdateChannel = newChannel;
       pendingGeneration += 1;
       if (logger) {
@@ -736,7 +815,8 @@ function ensureUpdaterReady(): void {
     requireLogger().info(
       `Update available: v${app.getVersion()} → v${info.version} (released ${info.releaseDate ?? 'unknown'})`
     );
-    updateSplashStatus(`New flight plan detected: v${info.version}`);
+    resetProgressLogThrottle();
+    updateSplashStatus(`New flight plan detected: v${sanitizeDisplayVersion(info.version)}`);
     sendToRenderer('update:available', {
       version: info.version,
       releaseNotes: info.releaseNotes,
@@ -764,8 +844,18 @@ function ensureUpdaterReady(): void {
   });
 
   autoUpdater.on('download-progress', (progress: ProgressInfo) => {
-    const msg = `${progress.percent.toFixed(1)}% (${formatBytes(progress.transferred)}/${formatBytes(progress.total)})`;
-    requireLogger().info(`Download: ${msg}`);
+    const now = Date.now();
+    if (
+      progress.percent >= 100 ||
+      lastProgressLogPercent < 0 ||
+      progress.percent - lastProgressLogPercent >= PROGRESS_LOG_STEP_PERCENT ||
+      now - lastProgressLogAt >= PROGRESS_LOG_INTERVAL_MS
+    ) {
+      lastProgressLogPercent = progress.percent;
+      lastProgressLogAt = now;
+      const msg = `${progress.percent.toFixed(1)}% (${formatBytes(progress.transferred)}/${formatBytes(progress.total)})`;
+      requireLogger().info(`Download: ${msg}`);
+    }
     showSplashProgress(progress.percent);
     updateSplashStatus(`Fueling up... ${progress.percent.toFixed(0)}%`);
     sendToRenderer('update:download-progress', {
@@ -803,8 +893,10 @@ function ensureUpdaterReady(): void {
     pendingGeneration += 1;
     pendingUpdateVersion = event.version;
     pendingDownloadedFile = event.downloadedFile;
+    pendingExpectedSha512 = extractExpectedSha512(event);
     pendingUpdateChannel = downloadStartChannel ?? activeUpdateChannel;
     downloadStartChannel = null;
+    resetProgressLogThrottle();
     requireLogger().info(`Downloaded v${event.version} — ready to install`);
     showSplashProgress(100);
     updateSplashStatus('Ready for liftoff');
@@ -848,8 +940,9 @@ function ensureUpdaterReady(): void {
       requireLogger().error(`Error: ${msg}${error.stack ? '\n' + error.stack : ''}`);
       updateSplashError('Houston, we have a problem');
     }
+    resetProgressLogThrottle();
     sendToRenderer('update:error', {
-      message: msg,
+      message: toSafeUpdateErrorMessage(subtype),
       securityEvent: isSecurityEvent,
       subtype,
     });
@@ -940,10 +1033,10 @@ async function runUpdateCheck(
     if (handled?.kind === 'unauthenticated' && (origin === 'scheduled' || origin === 'startup')) {
       return;
     }
-    // Log for diagnostics, then rethrow so the IPC invoke rejects
-    // and the renderer can transition out of the "checking" state.
+    // Log raw sanitized diagnostics, then throw fixed copy so IPC callers
+    // never surface third-party error text directly in first-party UI.
     logger?.error(`Check failed: ${(error as Error).message}`);
-    throw error;
+    throw new Error('Update check failed. Please try again later.');
   } finally {
     activeCheckOrigin = null;
   }
@@ -1311,6 +1404,7 @@ function refuseUnverifiedWindowsInstaller(verdict: Exclude<WindowsVerification, 
   }
   pendingUpdateVersion = null;
   pendingDownloadedFile = null;
+  pendingExpectedSha512 = null;
   pendingGeneration += 1;
   discardPreparedUpdate(requireLogger());
   // The installer was discarded; the user must download again.
@@ -1340,7 +1434,7 @@ function refuseUnverifiedLinuxInstaller(
     requireLogger().error(`SECURITY: Linux update signature INVALID — ${result.reason}`);
     updateSplashError('Update blocked: signature verification failed');
     sendToRenderer('update:error', {
-      message: `Update blocked: ${result.reason}`,
+      message: 'Update blocked: installer signature verification failed.',
       securityEvent: true,
       subtype: 'signature-failure',
     });
@@ -1349,14 +1443,75 @@ function refuseUnverifiedLinuxInstaller(
   requireLogger().warn(`Linux update could not be verified — ${result.reason}`);
   updateSplashError('Update could not be verified — try again later');
   sendToRenderer('update:error', {
-    message: `Update could not be verified right now (${result.reason}). Please try again later, or download the latest from the official Releases page.`,
+    message:
+      'Update could not be verified right now. Please try again later, or download the latest from the official Releases page.',
   });
 }
 
+function refuseUnverifiedDarwinInstaller(verdict: 'tampered' | 'unavailable'): void {
+  if (verdict === 'tampered') {
+    requireLogger().error('SECURITY: macOS update sha512 verification failed');
+    updateSplashError('Update blocked: integrity verification failed');
+    sendToRenderer('update:error', {
+      message: 'Update blocked: installer integrity verification failed.',
+      securityEvent: true,
+      subtype: 'signature-failure',
+    });
+    return;
+  }
+  requireLogger().warn('macOS update integrity could not be verified right now');
+  updateSplashError('Update could not be verified — try again later');
+  sendToRenderer('update:error', {
+    message: 'Update could not be verified right now. Please download the update again and retry.',
+  });
+}
+
+async function verifyWindowsInstallGate(
+  downloadedFile: string | null,
+  targetVersion: string,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  // Cached NSIS bytes bypass the download hook in electron-updater 6.8.9.
+  // Re-establish trust in this session using the binary-owned publisher policy.
+  const verdict = downloadedFile
+    ? await verifyWindowsUpdateSignature(downloadedFile, ALLOWED_WINDOWS_PUBLISHERS, targetVersion)
+    : 'unavailable';
+  if (abandonStaleSelection()) return false;
+  if (verdict === 'verified') return true;
+  refuseUnverifiedWindowsInstaller(verdict);
+  return false;
+}
+
+async function verifyLinuxInstallGate(
+  downloadedFile: string | null,
+  targetVersion: string,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  const result = await verifyLinuxUpdateBeforeInstall(downloadedFile, targetVersion);
+  if (abandonStaleSelection()) return false;
+  if (result.verified) return true;
+  refuseUnverifiedLinuxInstaller(result);
+  return false;
+}
+
+async function verifyDarwinInstallGate(
+  downloadedFile: string | null,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  const verdict =
+    downloadedFile && pendingExpectedSha512
+      ? await verifyFileSha512(downloadedFile, pendingExpectedSha512)
+      : 'tampered';
+  if (abandonStaleSelection()) return false;
+  if (verdict === 'verified') return true;
+  refuseUnverifiedDarwinInstaller(verdict);
+  return false;
+}
+
 /**
- * Platform pre-install signature gate. Returns true only when installation may
- * proceed; every refusal (including a selection that changed during the await)
- * has already been reported to the renderer.
+ * Platform pre-install signature/integrity gate. Returns true only when
+ * installation may proceed; every refusal (including a selection that changed
+ * during the await) has already been reported to the renderer.
  */
 async function passesPlatformInstallGate(
   downloadedFile: string | null,
@@ -1364,28 +1519,13 @@ async function passesPlatformInstallGate(
   abandonStaleSelection: () => boolean
 ): Promise<boolean> {
   if (process.platform === 'win32') {
-    // Cached NSIS bytes bypass the download hook in electron-updater 6.8.9.
-    // Re-establish trust in this session using the binary-owned publisher policy.
-    const verdict = downloadedFile
-      ? await verifyWindowsUpdateSignature(
-          downloadedFile,
-          ALLOWED_WINDOWS_PUBLISHERS,
-          targetVersion
-        )
-      : 'unavailable';
-    if (abandonStaleSelection()) return false;
-    if (verdict !== 'verified') {
-      refuseUnverifiedWindowsInstaller(verdict);
-      return false;
-    }
+    return verifyWindowsInstallGate(downloadedFile, targetVersion, abandonStaleSelection);
   }
   if (process.platform === 'linux') {
-    const result = await verifyLinuxUpdateBeforeInstall(downloadedFile, targetVersion);
-    if (abandonStaleSelection()) return false;
-    if (!result.verified) {
-      refuseUnverifiedLinuxInstaller(result);
-      return false;
-    }
+    return verifyLinuxInstallGate(downloadedFile, targetVersion, abandonStaleSelection);
+  }
+  if (process.platform === 'darwin') {
+    return verifyDarwinInstallGate(downloadedFile, abandonStaleSelection);
   }
   return true;
 }
@@ -1396,6 +1536,7 @@ function refuseRevokedInstall(targetVersion: string, locallyBlocked: boolean): v
   );
   pendingUpdateVersion = null;
   pendingDownloadedFile = null;
+  pendingExpectedSha512 = null;
   pendingGeneration += 1;
   if (announcedUpdateVersion === targetVersion) {
     announcedUpdateVersion = null;

@@ -592,9 +592,11 @@ export async function finalizeUpdate(
     logger.info('Removed update sentinel');
   }
 
-  // 2. Delete backup (Linux AppImage; skipped if a newer install is preparing)
+  // 2. Delete backup (Linux AppImage only, verified non-symlink and realpath-contained)
   if (removeBackup && sentinel.backupPath) {
-    if (safeUnlink(sentinel.backupPath)) {
+    if (!isSafeAppImageBackupPath(sentinel.backupPath)) {
+      logger.warn('Skipping unsafe backup path during update finalization');
+    } else if (safeUnlink(sentinel.backupPath)) {
       logger.info(`Removed backup: ${sentinel.backupPath}`);
     }
   }
@@ -668,11 +670,16 @@ export async function runDeferredCleanup(logger: UpdateLogger): Promise<void> {
 
   logger.info('Running deferred post-update cleanup from previous session');
 
-  if (manifest.backupPath) safeUnlink(manifest.backupPath);
-  const cacheOutcome = purgePendingUpdateCache(logger);
-  if (manifest.logDir) {
-    pruneTrivialLogs(manifest.logDir, logger);
+  if (manifest.backupPath) {
+    if (!isSafeAppImageBackupPath(manifest.backupPath)) {
+      logger.warn('Skipping unsafe backup path during deferred cleanup');
+    } else {
+      safeUnlink(manifest.backupPath);
+    }
   }
+  const cacheOutcome = purgePendingUpdateCache(logger);
+  // Always use the logger's owned log directory — never trust manifest.logDir.
+  pruneTrivialLogs(logger.getLogDir(), logger);
   purgeUpdaterMetadata(logger);
 
   if (cacheOutcome === 'failed') {
@@ -685,18 +692,58 @@ export async function runDeferredCleanup(logger: UpdateLogger): Promise<void> {
 
 // ─── Internal helpers ────────────────────────────────────────────────────
 
-/** Remove empty or trivial log files from the log directory. */
+const UPDATE_LOG_FILENAME_RE = /^update-\d{4}-\d{2}-\d{2}\.log$/;
+
+/**
+ * Validate a Linux AppImage backup path before deletion:
+ * requires Linux, absolute `.AppImage.backup` path, non-symlink regular file,
+ * and exact realpath match with `${process.env.APPIMAGE}.backup`.
+ */
+export function isSafeAppImageBackupPath(candidate: string): boolean {
+  if (
+    process.platform !== 'linux' ||
+    typeof candidate !== 'string' ||
+    !path.isAbsolute(candidate) ||
+    !candidate.endsWith('.AppImage.backup') ||
+    !process.env.APPIMAGE ||
+    !path.isAbsolute(process.env.APPIMAGE)
+  ) {
+    return false;
+  }
+  try {
+    const stat = fs.lstatSync(candidate);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    const realParent = fs.realpathSync(path.dirname(candidate));
+    const realAppImage = fs.realpathSync(process.env.APPIMAGE);
+    return path.join(realParent, path.basename(candidate)) === `${realAppImage}.backup`;
+  } catch {
+    return false;
+  }
+}
+
+function pruneSingleLogIfTrivial(realLogDir: string, entry: string, logger: UpdateLogger): void {
+  if (!UPDATE_LOG_FILENAME_RE.test(entry)) return;
+  const fullPath = path.join(realLogDir, entry);
+  try {
+    const entryStat = fs.lstatSync(fullPath);
+    if (!entryStat.isFile() || entryStat.isSymbolicLink()) return;
+    if (path.dirname(fs.realpathSync(fullPath)) !== realLogDir) return;
+    if (isLogFileTrivial(fullPath) && safeUnlink(fullPath)) {
+      logger.info(`Pruned trivial log: ${entry}`);
+    }
+  } catch {
+    // Best effort per entry
+  }
+}
+
+/** Remove empty or trivial log files strictly contained within the real log directory. */
 function pruneTrivialLogs(logDir: string, logger: UpdateLogger): void {
   try {
-    const entries = fs.readdirSync(logDir);
-    for (const entry of entries) {
-      if (!entry.startsWith('update-') || !entry.endsWith('.log')) continue;
-      const fullPath = path.join(logDir, entry);
-      if (isLogFileTrivial(fullPath)) {
-        if (safeUnlink(fullPath)) {
-          logger.info(`Pruned trivial log: ${entry}`);
-        }
-      }
+    const dirStat = fs.lstatSync(logDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return;
+    const realLogDir = fs.realpathSync(logDir);
+    for (const entry of fs.readdirSync(realLogDir)) {
+      pruneSingleLogIfTrivial(realLogDir, entry, logger);
     }
   } catch {
     // Best effort — log directory may not exist
