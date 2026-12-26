@@ -4,9 +4,11 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { MemberManagementApiError } from '@/renderer/components/Servers/memberManagementApi';
 
+type MemberManagementModule = typeof import('@/renderer/components/Servers/memberManagementApi');
+
 const { fetchMemberManagement } = vi.hoisted(() => ({ fetchMemberManagement: vi.fn() }));
 vi.mock('@/renderer/components/Servers/memberManagementApi', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/renderer/components/Servers/memberManagementApi')>()),
+  ...(await importOriginal<MemberManagementModule>()),
   fetchMemberManagement,
 }));
 import { useMemberManagement } from '@/renderer/components/Servers/useMemberManagement';

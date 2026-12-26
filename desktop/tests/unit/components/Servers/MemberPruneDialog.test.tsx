@@ -4,13 +4,15 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import MemberPruneDialog from '@/renderer/components/Servers/MemberPruneDialog';
 import type { MemberManagementMetadata } from '@/renderer/components/Servers/memberManagementApi';
 
+type MemberManagementModule = typeof import('@/renderer/components/Servers/memberManagementApi');
+
 const { previewMemberPrune, confirmMemberPrune, getMemberPruneStatus } = vi.hoisted(() => ({
   previewMemberPrune: vi.fn(),
   confirmMemberPrune: vi.fn(),
   getMemberPruneStatus: vi.fn(),
 }));
 vi.mock('@/renderer/components/Servers/memberManagementApi', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/renderer/components/Servers/memberManagementApi')>()),
+  ...(await importOriginal<MemberManagementModule>()),
   previewMemberPrune,
   confirmMemberPrune,
   getMemberPruneStatus,
