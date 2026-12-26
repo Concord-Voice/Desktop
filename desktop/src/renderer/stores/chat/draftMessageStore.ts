@@ -48,10 +48,18 @@ function removePersistedDrafts(): void {
   }
 }
 
+function canEncryptDrafts(): boolean {
+  return e2eeService.isInitialized && typeof e2eeService.encryptPreferences === 'function';
+}
+
+function canDecryptDrafts(): boolean {
+  return e2eeService.isInitialized && typeof e2eeService.decryptPreferences === 'function';
+}
+
 function scheduleEncryptedPersist(drafts: Record<string, DraftContent>): void {
   const gen = ++persistenceGeneration;
   // Drafts stay memory-only while E2EE is locked so plaintext never hits disk.
-  if (!e2eeService.isInitialized) {
+  if (!canEncryptDrafts()) {
     pendingPersistPromise = null;
     return;
   }
@@ -64,7 +72,7 @@ function scheduleEncryptedPersist(drafts: Record<string, DraftContent>): void {
   const task = e2eeService
     .encryptPreferences(snapshot)
     .then((ciphertext) => {
-      if (gen !== persistenceGeneration || !e2eeService.isInitialized) return;
+      if (gen !== persistenceGeneration || !canEncryptDrafts()) return;
       const envelope: EncryptedDraftEnvelope = { v: 1, ciphertext };
       try {
         localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(envelope));
@@ -157,9 +165,7 @@ function canApplyRehydrate(
   guard?: { isCurrent: () => boolean }
 ): boolean {
   return (
-    capturedResetGen === resetGeneration &&
-    e2eeService.isInitialized &&
-    (!guard || guard.isCurrent())
+    capturedResetGen === resetGeneration && canDecryptDrafts() && (!guard || guard.isCurrent())
   );
 }
 
@@ -185,7 +191,7 @@ export async function rehydrateEncryptedDrafts(guard?: {
     removePersistedDrafts();
     return;
   }
-  if (!e2eeService.isInitialized) return;
+  if (!canDecryptDrafts()) return;
 
   let decrypted: unknown;
   try {
