@@ -70,7 +70,12 @@ export function apiUrl(path: string): string {
 }
 
 function isSpaChunkAssetUrl(resolvedUrl: string): boolean {
-  return SPA_CHUNK_URL_PATTERN.test(resolvedUrl);
+  try {
+    const parsed = new URL(resolvedUrl);
+    return SPA_CHUNK_URL_PATTERN.test(`${parsed.protocol}//${parsed.host}${parsed.pathname}`);
+  } catch {
+    return SPA_CHUNK_URL_PATTERN.test(resolvedUrl);
+  }
 }
 
 export function mediaUrl(url?: string | null): string | undefined {

@@ -109,6 +109,7 @@ describe('renderer resource limits', () => {
   describe('MarkdownContent nesting guard and error boundary', () => {
     it('flags deeply nested blockquotes, lists, brackets, parens, and emphasis', () => {
       expect(exceedsMarkdownNestingLimit('> '.repeat(2000) + 'hi')).toBe(true);
+      expect(exceedsMarkdownNestingLimit('> '.repeat(100) + '```')).toBe(true);
       expect(exceedsMarkdownNestingLimit('- '.repeat(200) + 'item')).toBe(true);
       expect(exceedsMarkdownNestingLimit('['.repeat(100) + 'x' + ']'.repeat(100))).toBe(true);
       expect(exceedsMarkdownNestingLimit('('.repeat(100) + 'x' + ')'.repeat(100))).toBe(true);
@@ -117,6 +118,9 @@ describe('renderer resource limits', () => {
 
     it('allows normal markdown and deep structures inside fenced code blocks', () => {
       expect(exceedsMarkdownNestingLimit('**bold** **bold** **bold** **bold**')).toBe(false);
+      expect(
+        exceedsMarkdownNestingLimit(Array.from({ length: 20 }, (_, i) => `**w${i}**`).join(', '))
+      ).toBe(false);
       expect(exceedsMarkdownNestingLimit('> quote level 1\n>> quote level 2')).toBe(false);
       const deepInCode = `\`\`\`\n${'> '.repeat(200)}not nested\n\`\`\``;
       expect(exceedsMarkdownNestingLimit(deepInCode)).toBe(false);
@@ -164,7 +168,7 @@ describe('renderer resource limits', () => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
       const { rerender, container } = render(
-        <MarkdownErrorBoundary content="fallback message">
+        <MarkdownErrorBoundary key="fallback" content="fallback message">
           <ThrowingChild shouldThrow />
         </MarkdownErrorBoundary>
       );
@@ -367,6 +371,7 @@ describe('renderer resource limits', () => {
       setRuntimeServerBase('https://homelab.lan');
       expect(mediaUrl('/spa/abc1234/assets/app-Xyz.js')).toBeUndefined();
       expect(mediaUrl('https://homelab.lan/spa/abc1234/assets/app-Xyz.js')).toBeUndefined();
+      expect(mediaUrl('HTTPS://homelab.lan/foo/../spa/abc1234/assets/app-Xyz.js')).toBeUndefined();
       expect(mediaUrl('/api/v1/media/avatar.png')).toBe(
         'https://homelab.lan/api/v1/media/avatar.png'
       );

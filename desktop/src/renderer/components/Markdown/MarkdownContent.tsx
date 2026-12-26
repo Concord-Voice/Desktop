@@ -44,9 +44,15 @@ function isWhitespace(ch: string | undefined): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === undefined;
 }
 
-function isFenceLine(line: string): string | null {
-  let i = 0;
-  while (i < line.length && (line[i] === ' ' || line[i] === '\t' || line[i] === '>')) i++;
+const ASCII_PUNCTUATION = new Set('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~');
+
+function isBoundary(ch: string | undefined): boolean {
+  return isWhitespace(ch) || (ch !== undefined && ASCII_PUNCTUATION.has(ch));
+}
+
+function isFenceLine(line: string, start = 0): string | null {
+  let i = start;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
   const ch = line[i];
   if (ch !== '`' && ch !== '~') return null;
   let count = 0;
@@ -124,10 +130,12 @@ function updateEmphasisDepth(
 
   const prevWs = isWhitespace(index > 0 ? line[index - 1] : undefined);
   const nextWs = isWhitespace(end < line.length ? line[end] : undefined);
+  const prevBoundary = isBoundary(index > 0 ? line[index - 1] : undefined);
+  const nextBoundary = isBoundary(end < line.length ? line[end] : undefined);
   let nextDepth = currentDepth;
-  if (!nextWs && prevWs) {
+  if (!nextWs && prevBoundary && !nextBoundary) {
     nextDepth += runLength;
-  } else if (nextWs && !prevWs) {
+  } else if (!prevWs && nextBoundary) {
     nextDepth = Math.max(0, nextDepth - runLength);
   }
   return { nextIndex: end, nextDepth, exceeded: nextDepth > maxDepth };
@@ -184,16 +192,17 @@ export function exceedsMarkdownNestingLimit(
     const lineEnd = content.indexOf('\n', lineStart);
     const sliceEnd = lineEnd === -1 ? content.length : lineEnd;
     const line = content.slice(lineStart, sliceEnd);
-    const fenceChar = isFenceLine(line);
+    const prefix = computeBlockPrefixDepth(line);
+    const fenceChar = isFenceLine(line, prefix.contentStart);
 
     if (activeFence !== null) {
       if (fenceChar === activeFence) activeFence = null;
+    } else if (prefix.depth > maxDepth) {
+      return true;
     } else if (fenceChar !== null) {
       activeFence = fenceChar;
-    } else {
-      const prefix = computeBlockPrefixDepth(line);
-      if (prefix.depth > maxDepth) return true;
-      if (lineExceedsInlineLimit(line, prefix.contentStart, maxDepth)) return true;
+    } else if (lineExceedsInlineLimit(line, prefix.contentStart, maxDepth)) {
+      return true;
     }
 
     if (lineEnd === -1) break;
