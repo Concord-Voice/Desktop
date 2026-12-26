@@ -107,6 +107,7 @@ export class BridgeMcpServer {
   private readonly registeredToolNames: string[] = [];
   private readonly toolHandlers = new Map<string, (args: unknown) => Promise<ToolResult>>();
   private readonly activeSessions = new Map<string, SessionStateMachine>();
+  private readonly eligibleEscalations = new Map<string, { agentRole: string; branch: string; consumed: boolean }>();
   private readonly worktreeManager: WorktreeManager;
   private readonly auditLedger: AuditLedger;
   private readonly runners: Record<HarnessType, HarnessRunner>;
@@ -201,28 +202,57 @@ export class BridgeMcpServer {
     return this.mcp.server.getClientVersion()?.name ?? "unknown-mcp-client";
   }
 
-  private async findEscalation(taskId: string): Promise<EscalationEvidence | null> {
+  private recordEligibleEscalation(sm: SessionStateMachine, result: RunnerResult): void {
+    if (
+      sm.getStatus() === "COMPLETED" &&
+      result.exitCode === 0 &&
+      evaluateEscalation({ agentRole: sm.agentRole, outputSummary: result.stdout })
+    ) {
+      this.eligibleEscalations.set(sm.sessionId, {
+        agentRole: sm.agentRole,
+        branch: sm.branch,
+        consumed: false,
+      });
+    }
+  }
+
+  private async findEscalation(taskId: string, requestedBranch?: string): Promise<EscalationEvidence | null> {
+    const tracked = this.eligibleEscalations.get(taskId);
+    if (!tracked || tracked.consumed) return null;
+    if (requestedBranch !== undefined && requestedBranch !== tracked.branch) return null;
     if (!this.auditLedger.verifyChain().ok) return null;
     for (const record of this.auditLedger.query({ taskId, limit: 200 })) {
       const role = field(record, "execution", "agentRole");
       const highSeverityFinding = field(record, "results", "highSeverityFinding");
       const status = field(record, "execution", "status");
-      if (typeof role !== "string" || highSeverityFinding !== true || status !== "COMPLETED") continue;
-      const evidence = { agentRole: role, outputSummary: "HIGH" };
+      if (role !== tracked.agentRole || highSeverityFinding !== true || status !== "COMPLETED") continue;
+      const evidence = { agentRole: tracked.agentRole, outputSummary: "ESCALATE: HIGH" };
       if (evaluateEscalation(evidence)) return evidence;
     }
     return null;
   }
 
   private existingContextPaths(contextFiles: readonly string[]): string[] {
+    let realRoot: string;
+    try {
+      realRoot = fs.realpathSync(this.repoRoot);
+    } catch {
+      return [];
+    }
+    const seen = new Set<string>();
     const out: string[] = [];
     for (const raw of contextFiles) {
       const rel = normalizeRepoPath(raw);
       if (rel === null) continue;
-      const abs = path.join(this.repoRoot, rel);
+      const abs = path.join(realRoot, rel);
       try {
         const real = fs.realpathSync(abs);
-        if (isStrictlyInside(fs.realpathSync(this.repoRoot), real)) out.push(rel);
+        if (!isStrictlyInside(realRoot, real)) continue;
+        const canonical = normalizeRepoPath(path.relative(realRoot, real).split(path.sep).join("/"));
+        if (canonical !== null && !seen.has(canonical)) {
+          seen.add(canonical);
+          out.push(canonical);
+        }
       } catch {
         // Nonexistent paths are not evidence.
       }
@@ -282,7 +312,7 @@ export class BridgeMcpServer {
         contextFiles: sm.contextFiles,
         dialogueHistory: sm.dialogueHistory.map((d) => ({ ...d })),
       },
-      results: { outputSummary: result.stdout || result.stderr },
+      results: { outputSummary: result.stdout },
     });
   }
 
@@ -397,6 +427,7 @@ export class BridgeMcpServer {
     });
     this.applyResult(sm, result);
     await this.audit(sm, "dispatch", result, config);
+    this.recordEligibleEscalation(sm, result);
     return text(this.sessionView(sm, result));
   }
 
@@ -416,7 +447,7 @@ export class BridgeMcpServer {
     }
     const decision = await evaluateActivationGate({
       paths: [...contextFiles, ...branchPaths],
-      escalation: args.escalation_task_id ? await this.findEscalation(args.escalation_task_id) : null,
+      escalation: args.escalation_task_id ? await this.findEscalation(args.escalation_task_id, args.branch) : null,
       elicit: this.elicitor,
       describeDispatch: `Role: red-team-critical\nBranch: ${branch}\nHarness: ${harness}\nPrompt (first 500 chars):\n${args.prompt.slice(0, 500)}`,
     });
@@ -425,6 +456,10 @@ export class BridgeMcpServer {
         admitted: false,
         detail: `Activation criteria not satisfied for red-team-critical: ${decision.detail}. Request rejected fail-closed.`,
       };
+    }
+    if (decision.criterion === "RC-3" && args.escalation_task_id) {
+      const tracked = this.eligibleEscalations.get(args.escalation_task_id);
+      if (tracked) tracked.consumed = true;
     }
     return { admitted: true, detail: `${decision.criterion}: ${decision.detail}` };
   }
@@ -458,6 +493,7 @@ export class BridgeMcpServer {
     });
     this.applyResult(sm, result);
     await this.audit(sm, "reply", result, config, args.reply);
+    this.recordEligibleEscalation(sm, result);
     return text(this.sessionView(sm, result));
   }
 

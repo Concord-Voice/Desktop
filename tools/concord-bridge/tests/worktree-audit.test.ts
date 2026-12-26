@@ -112,12 +112,26 @@ describe("Audit ledger", () => {
   it("records red-team severity after the persisted field limit without storing output", async () => {
     await ledger.writeEntry(entry("late-severity", {
       execution: { ...entry("late-severity").execution, agentRole: "red-team" },
-      results: { outputSummary: `${"x".repeat(16_100)} P0` },
+      results: { outputSummary: `${"x".repeat(16_100)}\nESCALATE: P0` },
     }));
 
     expect(ledger.query()[0].results).toEqual({ highSeverityFinding: true });
     expect(fs.readFileSync(ledger.ledgerPath, "utf-8")).not.toContain("P0");
     expect(ledger.verifyChain().ok).toBe(true);
+  });
+
+  it("sets highSeverityFinding false when status is not COMPLETED or exitCode is non-zero", async () => {
+    await ledger.writeEntry(entry("failed-run", {
+      execution: { ...entry("failed-run").execution, agentRole: "red-team", status: "FAILED", exitCode: 0 },
+      results: { outputSummary: "ESCALATE: P0" },
+    }));
+    await ledger.writeEntry(entry("nonzero-exit", {
+      execution: { ...entry("nonzero-exit").execution, agentRole: "red-team", status: "COMPLETED", exitCode: 1 },
+      results: { outputSummary: "ESCALATE: P0" },
+    }));
+
+    expect(ledger.query({ taskId: "failed-run" })[0].results).toEqual({ highSeverityFinding: false });
+    expect(ledger.query({ taskId: "nonzero-exit" })[0].results).toEqual({ highSeverityFinding: false });
   });
 
   it("projects only own OS signal names from v3 records", async () => {
@@ -134,7 +148,7 @@ describe("Audit ledger", () => {
       execution: { agentRole: "red-team", status: "COMPLETED", harnessUsed: "codex", modelResolved: "gpt-6-sol", failureReason: "legacyOpaqueA" },
       admission: { criterion: "RC-1: legacyOpaquePath" },
       worktree: { branch: "legacyOpaqueBranch", baseCommit: "a".repeat(40), headCommit: "b".repeat(40) },
-      prompt: { initialPrompt: "legacyOpaqueB", contextFiles: ["legacyOpaquePath"], dialogueHistory: [{ workerQuestion: "legacyOpaqueD" }] }, results: { outputSummary: "P1 legacyOpaqueC" }, prev_hash: GENESIS_HASH,
+      prompt: { initialPrompt: "legacyOpaqueB", contextFiles: ["legacyOpaquePath"], dialogueHistory: [{ workerQuestion: "legacyOpaqueD" }] }, results: { outputSummary: "ESCALATE: P1 legacyOpaqueC" }, prev_hash: GENESIS_HASH,
     };
     fs.writeFileSync(ledger.ledgerPath, JSON.stringify({ ...old, hash: computeHash(GENESIS_HASH, old) }) + "\n");
     const projected = ledger.query()[0];
