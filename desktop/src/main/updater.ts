@@ -139,6 +139,11 @@ function toSafeUpdateErrorMessage(
   return 'Update failed. Check the update log for details and try again later.';
 }
 
+function urlBasename(rawUrl: string): string {
+  const clean = rawUrl.split(/[?#]/, 1)[0] ?? rawUrl;
+  return path.basename(clean);
+}
+
 function extractExpectedSha512(event: UpdateDownloadedEvent): string | null {
   const files = (
     event as UpdateDownloadedEvent & { files?: Array<{ url?: string; sha512?: string }> }
@@ -146,7 +151,7 @@ function extractExpectedSha512(event: UpdateDownloadedEvent): string | null {
   if (Array.isArray(files) && files.length > 0) {
     const base = event.downloadedFile ? path.basename(event.downloadedFile) : '';
     const match =
-      files.find((f) => typeof f?.url === 'string' && path.basename(f.url) === base) ??
+      files.find((f) => typeof f?.url === 'string' && urlBasename(f.url) === base) ??
       (files.length === 1 ? files[0] : undefined);
     if (typeof match?.sha512 === 'string' && match.sha512.trim() !== '') {
       return match.sha512.trim();
@@ -156,10 +161,13 @@ function extractExpectedSha512(event: UpdateDownloadedEvent): string | null {
   return typeof topLevel === 'string' && topLevel.trim() !== '' ? topLevel.trim() : null;
 }
 
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
 async function verifyFileSha512(
   filePath: string,
   expectedBase64: string
 ): Promise<'verified' | 'tampered' | 'unavailable'> {
+  if (!BASE64_RE.test(expectedBase64)) return 'tampered';
   const expectedBuf = Buffer.from(expectedBase64, 'base64');
   if (expectedBuf.length !== 64) return 'tampered';
   try {
@@ -1458,6 +1466,48 @@ function refuseUnverifiedDarwinInstaller(verdict: 'tampered' | 'unavailable'): v
   });
 }
 
+async function verifyWindowsInstallGate(
+  downloadedFile: string | null,
+  targetVersion: string,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  // Cached NSIS bytes bypass the download hook in electron-updater 6.8.9.
+  // Re-establish trust in this session using the binary-owned publisher policy.
+  const verdict = downloadedFile
+    ? await verifyWindowsUpdateSignature(downloadedFile, ALLOWED_WINDOWS_PUBLISHERS, targetVersion)
+    : 'unavailable';
+  if (abandonStaleSelection()) return false;
+  if (verdict === 'verified') return true;
+  refuseUnverifiedWindowsInstaller(verdict);
+  return false;
+}
+
+async function verifyLinuxInstallGate(
+  downloadedFile: string | null,
+  targetVersion: string,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  const result = await verifyLinuxUpdateBeforeInstall(downloadedFile, targetVersion);
+  if (abandonStaleSelection()) return false;
+  if (result.verified) return true;
+  refuseUnverifiedLinuxInstaller(result);
+  return false;
+}
+
+async function verifyDarwinInstallGate(
+  downloadedFile: string | null,
+  abandonStaleSelection: () => boolean
+): Promise<boolean> {
+  const verdict =
+    downloadedFile && pendingExpectedSha512
+      ? await verifyFileSha512(downloadedFile, pendingExpectedSha512)
+      : 'tampered';
+  if (abandonStaleSelection()) return false;
+  if (verdict === 'verified') return true;
+  refuseUnverifiedDarwinInstaller(verdict);
+  return false;
+}
+
 /**
  * Platform pre-install signature/integrity gate. Returns true only when
  * installation may proceed; every refusal (including a selection that changed
@@ -1469,39 +1519,13 @@ async function passesPlatformInstallGate(
   abandonStaleSelection: () => boolean
 ): Promise<boolean> {
   if (process.platform === 'win32') {
-    // Cached NSIS bytes bypass the download hook in electron-updater 6.8.9.
-    // Re-establish trust in this session using the binary-owned publisher policy.
-    const verdict = downloadedFile
-      ? await verifyWindowsUpdateSignature(
-          downloadedFile,
-          ALLOWED_WINDOWS_PUBLISHERS,
-          targetVersion
-        )
-      : 'unavailable';
-    if (abandonStaleSelection()) return false;
-    if (verdict !== 'verified') {
-      refuseUnverifiedWindowsInstaller(verdict);
-      return false;
-    }
+    return verifyWindowsInstallGate(downloadedFile, targetVersion, abandonStaleSelection);
   }
   if (process.platform === 'linux') {
-    const result = await verifyLinuxUpdateBeforeInstall(downloadedFile, targetVersion);
-    if (abandonStaleSelection()) return false;
-    if (!result.verified) {
-      refuseUnverifiedLinuxInstaller(result);
-      return false;
-    }
+    return verifyLinuxInstallGate(downloadedFile, targetVersion, abandonStaleSelection);
   }
   if (process.platform === 'darwin') {
-    const verdict =
-      downloadedFile && pendingExpectedSha512
-        ? await verifyFileSha512(downloadedFile, pendingExpectedSha512)
-        : 'tampered';
-    if (abandonStaleSelection()) return false;
-    if (verdict !== 'verified') {
-      refuseUnverifiedDarwinInstaller(verdict);
-      return false;
-    }
+    return verifyDarwinInstallGate(downloadedFile, abandonStaleSelection);
   }
   return true;
 }

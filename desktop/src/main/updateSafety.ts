@@ -705,7 +705,8 @@ export function isSafeAppImageBackupPath(candidate: string): boolean {
     typeof candidate !== 'string' ||
     !path.isAbsolute(candidate) ||
     !candidate.endsWith('.AppImage.backup') ||
-    !process.env.APPIMAGE
+    !process.env.APPIMAGE ||
+    !path.isAbsolute(process.env.APPIMAGE)
   ) {
     return false;
   }
@@ -720,26 +721,29 @@ export function isSafeAppImageBackupPath(candidate: string): boolean {
   }
 }
 
+function pruneSingleLogIfTrivial(realLogDir: string, entry: string, logger: UpdateLogger): void {
+  if (!UPDATE_LOG_FILENAME_RE.test(entry)) return;
+  const fullPath = path.join(realLogDir, entry);
+  try {
+    const entryStat = fs.lstatSync(fullPath);
+    if (!entryStat.isFile() || entryStat.isSymbolicLink()) return;
+    if (path.dirname(fs.realpathSync(fullPath)) !== realLogDir) return;
+    if (isLogFileTrivial(fullPath) && safeUnlink(fullPath)) {
+      logger.info(`Pruned trivial log: ${entry}`);
+    }
+  } catch {
+    // Best effort per entry
+  }
+}
+
 /** Remove empty or trivial log files strictly contained within the real log directory. */
 function pruneTrivialLogs(logDir: string, logger: UpdateLogger): void {
   try {
     const dirStat = fs.lstatSync(logDir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return;
     const realLogDir = fs.realpathSync(logDir);
-    const entries = fs.readdirSync(realLogDir);
-    for (const entry of entries) {
-      if (!UPDATE_LOG_FILENAME_RE.test(entry)) continue;
-      const fullPath = path.join(realLogDir, entry);
-      try {
-        const entryStat = fs.lstatSync(fullPath);
-        if (!entryStat.isFile() || entryStat.isSymbolicLink()) continue;
-        if (path.dirname(fs.realpathSync(fullPath)) !== realLogDir) continue;
-        if (isLogFileTrivial(fullPath) && safeUnlink(fullPath)) {
-          logger.info(`Pruned trivial log: ${entry}`);
-        }
-      } catch {
-        // Best effort per entry
-      }
+    for (const entry of fs.readdirSync(realLogDir)) {
+      pruneSingleLogIfTrivial(realLogDir, entry, logger);
     }
   } catch {
     // Best effort — log directory may not exist
