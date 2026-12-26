@@ -9,7 +9,6 @@ import {
   buildReleaseSummary,
   parseChangelog,
   sectionsBetween,
-  stripUnreleasedSections,
   compareSemver,
   decideChangelogAction,
   type ChangelogSection,
@@ -23,21 +22,6 @@ import './ChangelogModal.css';
 
 /** Dedicated public CHANGELOG.md file on GitHub. */
 const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
-
-/**
- * Newest sections rendered in full; the rest collapse to an "earlier versions" line.
- *
- * Raising this costs no layout: `.changelog-modal__notes` is a fixed `50vh`
- * `overflow-y: auto` region and the actions row sits OUTSIDE it, so extra
- * sections lengthen the scroll and can never push "Got it" off-screen.
- *
- * 12 is the two-week number. The 0.2.x line shipped 35 releases in 40 days
- * (~6.1/week), so a user away one week skips ~6 and a user away two weeks skips
- * ~12 — this shows an ordinary vacation's worth in full and collapses only the
- * genuinely long absences, where the count plus "View full release notes" beats
- * an endless scroll. Re-derive it if the release cadence changes materially.
- */
-export const MAX_RENDERED_SECTIONS = 12;
 
 // Module-scope anchor override (same shape as MarkdownContent's MarkdownA —
 // defined at module scope so it isn't redeclared every render).
@@ -104,15 +88,11 @@ export function ChangelogModal({
     };
   }, [dialogRef, onDismiss]);
 
-  const visible = sections.slice(0, MAX_RENDERED_SECTIONS);
-  const earlierCount = sections.length - visible.length;
-  const releasedChangelog = useMemo(() => stripUnreleasedSections(changelogRaw), []);
-  const fallbackSections = useMemo(() => parseChangelog(releasedChangelog), [releasedChangelog]);
   const summaryInfo = useMemo(
-    () => buildReleaseSummary(sections, currentVersion, fallbackSections),
-    [sections, currentVersion, fallbackSections]
+    () => buildReleaseSummary(sections, currentVersion),
+    [sections, currentVersion]
   );
-  const [fullChangelogOpen, setFullChangelogOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   return (
     <div className="changelog-modal-overlay">
@@ -156,38 +136,38 @@ export function ChangelogModal({
             </ul>
           )}
         </section>
-        {visible.length > 0 && (
-          <section className="changelog-modal__notes" aria-label="Release notes">
-            {visible.map((s) => (
-              <section key={s.version} className="changelog-modal__section">
-                <h3>
-                  v{s.label}
-                  {s.date && <span className="changelog-modal__date"> — {s.date}</span>}
-                </h3>
-                <div className="changelog-modal__section-body">
-                  <ChangelogMarkdown content={s.preamble || s.body} />
-                </div>
+        {sections.length > 0 && (
+          <details
+            className="changelog-modal__disclosure"
+            open={detailsOpen}
+            onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
+          >
+            <summary className="changelog-modal__disclosure-summary">View update details</summary>
+            {detailsOpen && (
+              <section className="changelog-modal__disclosure-body" aria-label="Release notes">
+                {sections.map((section) => {
+                  // Only the current release has its preamble in the summary above.
+                  const { version, label, date, body, preamble } = section;
+                  const content =
+                    compareSemver(version, currentVersion) === 0 &&
+                    preamble &&
+                    body.startsWith(preamble)
+                      ? body.slice(preamble.length).trimStart()
+                      : body;
+                  return (
+                    <section key={label} className="changelog-modal__section">
+                      <h3>
+                        v{label}
+                        {date && <span className="changelog-modal__date"> — {date}</span>}
+                      </h3>
+                      <ChangelogMarkdown content={content} />
+                    </section>
+                  );
+                })}
               </section>
-            ))}
-            {earlierCount > 0 && (
-              <p className="changelog-modal__earlier">
-                …and {earlierCount} earlier version{earlierCount === 1 ? '' : 's'}.
-              </p>
             )}
-          </section>
+          </details>
         )}
-        <details
-          className="changelog-modal__disclosure"
-          open={fullChangelogOpen}
-          onToggle={(event) => setFullChangelogOpen(event.currentTarget.open)}
-        >
-          <summary className="changelog-modal__disclosure-summary">View Full Changelog</summary>
-          {fullChangelogOpen && (
-            <div className="changelog-modal__disclosure-body">
-              <ChangelogMarkdown content={releasedChangelog} />
-            </div>
-          )}
-        </details>
         <div className="changelog-modal__actions">
           <SafeLink href={FULL_NOTES_URL} title="View full changelog">
             View full changelog

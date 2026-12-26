@@ -9,6 +9,18 @@ import './UpdateModal.css';
 
 const FULL_NOTES_URL = 'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md';
 
+function formatReleaseDate(value: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+
+  // A calendar date has no instant to convert. Keep its day in every time zone.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return date.toLocaleDateString(undefined, { dateStyle: 'short', timeZone: 'UTC' });
+  }
+  return date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
+
 function resolveUpdateModalHeading(phase: string, version: string): string {
   if (phase === 'rollback') return 'Update Issue';
   if (phase === 'checking') return 'Checking for Updates';
@@ -169,6 +181,7 @@ export const UpdateModal: React.FC = () => {
       ? Math.min(100, Math.max(0, progress.percent))
       : 0;
   const heading = resolveUpdateModalHeading(phase, version);
+  const released = isRollback ? null : formatReleaseDate(releaseDate);
 
   return (
     <div className="update-modal-overlay">
@@ -189,9 +202,7 @@ export const UpdateModal: React.FC = () => {
               <h2 id={titleId} className="update-modal__title">
                 {heading}
               </h2>
-              {releaseDate && !isRollback && (
-                <p className="update-modal__subtitle">Released {releaseDate}</p>
-              )}
+              {released && <p className="update-modal__subtitle">Released {released}</p>}
             </div>
           </div>
           <button
