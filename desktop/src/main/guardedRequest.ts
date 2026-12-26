@@ -137,6 +137,32 @@ function readGuardedBody(res: http.IncomingMessage, cap: number): Promise<Buffer
   });
 }
 
+function resolveGuardedRedirect(
+  res: http.IncomingMessage,
+  status: number,
+  target: URL,
+  pinnedOrigin: string,
+  maxRedirects: number,
+  isOriginApproved: (origin: string) => boolean
+): URL | null {
+  if (status < 300 || status >= 400) return null;
+  if (maxRedirects === 0) {
+    res.resume();
+    throw new Error('redirects are not allowed');
+  }
+  if (!res.headers.location) return null;
+  res.resume();
+  const next = new URL(res.headers.location, target);
+  // Egress class first: it is the absolute denial and carries the more precise
+  // verdict (a tier-1 hop must report as tier 1, not as an origin change).
+  assertLiteralAdmissible(next, isOriginApproved);
+  // Then the pin — which gates the HOP, not the body. Checked after the read, it
+  // suppressed the response while the second origin had already served the request,
+  // so a redirect to any other admissible origin was still a real dial.
+  if (next.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
+  return next;
+}
+
 export async function guardedRequest(
   rawUrl: string,
   opts: GuardedRequestOptions
@@ -192,21 +218,16 @@ export async function guardedRequest(
     });
 
     const status = res.statusCode ?? 0;
-    if (status >= 300 && status < 400 && maxRedirects === 0) {
-      res.resume();
-      throw new Error('redirects are not allowed');
-    }
-    if (status >= 300 && status < 400 && res.headers.location) {
-      res.resume();
-      const next = new URL(res.headers.location, target);
-      // Egress class first: it is the absolute denial and carries the more precise
-      // verdict (a tier-1 hop must report as tier 1, not as an origin change).
-      assertLiteralAdmissible(next, opts.isOriginApproved);
-      // Then the pin — which gates the HOP, not the body. Checked after the read, it
-      // suppressed the response while the second origin had already served the request,
-      // so a redirect to any other admissible origin was still a real dial.
-      if (next.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
-      target = next; // re-run full admission next iteration
+    const nextTarget = resolveGuardedRedirect(
+      res,
+      status,
+      target,
+      pinnedOrigin,
+      maxRedirects,
+      opts.isOriginApproved
+    );
+    if (nextTarget) {
+      target = nextTarget; // re-run full admission next iteration
       continue;
     }
 
