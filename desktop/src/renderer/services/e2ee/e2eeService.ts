@@ -31,6 +31,7 @@ import {
   base64ToArrayBuffer,
 } from '../../utils/crypto/crypto';
 import { apiFetch, safeJson } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 import {
   DMRotationError,
   E2EEEpochClaimStaleError,
@@ -1287,10 +1288,13 @@ class E2EEService {
     cursor: string | null,
     sessionGeneration: number
   ): Promise<PendingKeyRequestsResponse | 'expired' | null> {
-    const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
     let res: Response;
     try {
-      res = await apiFetch(`/api/v1/e2ee/pending-keys${query}`);
+      res = await apiFetch(
+        '/api/v1/e2ee/pending-keys',
+        undefined,
+        cursor === null ? undefined : { query: { cursor } }
+      );
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return null;
       console.warn('[E2EE] pending-keys request failed', { error: (err as Error).message });
@@ -1864,7 +1868,9 @@ class E2EEService {
     channelGeneration: number
   ): Promise<CryptoKey> {
     // Fetch specific version from server
-    const res = await apiFetch(`/api/v1/e2ee/keys/${channelId}?version=${version}`);
+    const res = await apiFetch(apiPath`/api/v1/e2ee/keys/${channelId}`, undefined, {
+      query: { version },
+    });
     this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
     if (!res.ok) {
       await this.throwKeyFetchError(res, sessionGeneration, channelId, channelGeneration);

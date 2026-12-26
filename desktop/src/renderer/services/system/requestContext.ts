@@ -14,7 +14,7 @@
  * setup, once the account or server has changed since the capture.
  */
 import { useAuthStore } from '../../stores/auth/authStore';
-import { apiFetch, type AuthLifecycleSnapshot } from './apiClient';
+import { apiFetch, type ApiQueryParams, type AuthLifecycleSnapshot } from './apiClient';
 import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
@@ -72,7 +72,12 @@ export function isAbortError(err: unknown): boolean {
 export function apiFetchInContext(
   path: string,
   init: RequestInit,
-  context: ApiRequestContext | undefined
+  context: ApiRequestContext | undefined,
+  query?: ApiQueryParams
 ): Promise<Response> {
-  return context === undefined ? apiFetch(path, init) : apiFetch(path, init, { context });
+  if (context === undefined && query === undefined) return apiFetch(path, init);
+  return apiFetch(path, init, {
+    ...(context === undefined ? {} : { context }),
+    ...(query === undefined ? {} : { query }),
+  });
 }

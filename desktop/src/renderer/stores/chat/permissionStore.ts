@@ -6,6 +6,7 @@
 import type { StoreApi } from 'zustand';
 import { createStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
   apiFetchInContext,
   captureApiRequestContext,
@@ -1130,7 +1131,9 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     let result: EffectivePermissions;
     try {
       const res = await apiFetch(
-        `/api/v1/${collection}/${scope.id}/overrides/effective?${query.toString()}`
+        apiPath`/api/v1/${collection}/${scope.id}/overrides/effective`,
+        undefined,
+        { query }
       );
       result = res.ok ? parseEffectiveRead(await res.json()) : EFFECTIVE_ERROR;
     } catch {

@@ -3,6 +3,7 @@ import ConfirmActionModal from '../ui/ConfirmActionModal';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { ChannelGroup } from '../../types/chat';
 
 interface DeleteCategoryModalProps {
@@ -19,7 +20,7 @@ const DeleteCategoryModal: React.FC<DeleteCategoryModalProps> = ({ isOpen, group
     if (!activeServerId) return;
 
     const response = await apiFetch(
-      `/api/v1/servers/${activeServerId}/channel-groups/${group.id}`,
+      apiPath`/api/v1/servers/${activeServerId}/channel-groups/${group.id}`,
       { method: 'DELETE' }
     );
 

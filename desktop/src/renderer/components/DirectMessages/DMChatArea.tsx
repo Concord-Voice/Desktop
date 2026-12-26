@@ -38,6 +38,7 @@ import { useChatController } from '../../hooks/messaging/useChatController';
 import { useReadMarker } from '../../hooks/messaging/useReadMarker';
 import { useEditLastMessage } from '../../hooks/messaging/useEditLastMessage';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
   useVoiceStore,
   channelVoiceMemberFromApi,
@@ -403,7 +404,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
         const before = useVoiceStore.getState().activeDMCalls[activeConvId];
         try {
           const res = await apiFetch(
-            `/api/v1/dm/conversations/${activeConvId}/voice/participants`,
+            apiPath`/api/v1/dm/conversations/${activeConvId}/voice/participants`,
             { signal: probeController.signal }
           );
           if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
@@ -556,7 +557,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
     const gen = (gens.get(threadId) ?? 0) + 1; // this attempt's claim, see readGensRef
     gens.set(threadId, gen);
     clearUnread(threadId);
-    apiFetch(`/api/v1/dm/conversations/${threadId}/read`, { method: 'POST' })
+    apiFetch(apiPath`/api/v1/dm/conversations/${threadId}/read`, { method: 'POST' })
       .then((res) => {
         // apiFetch resolves a non-2xx; a 429 or 500 here left the local
         // count cleared with the server marker stale.
@@ -610,7 +611,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // success.
   const { markSeen, flush: flushSeen } = useReadMarker(async () => {
     if (!selectedThreadId) return;
-    const res = await apiFetch(`/api/v1/dm/conversations/${selectedThreadId}/read`, {
+    const res = await apiFetch(apiPath`/api/v1/dm/conversations/${selectedThreadId}/read`, {
       method: 'POST',
     });
     if (!res.ok) throw new Error(`read marker rejected: HTTP ${res.status}`);

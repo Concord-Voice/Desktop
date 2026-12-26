@@ -888,6 +888,17 @@ const callCapture = {
     trackDeviceCapture(navigator.mediaDevices.getDisplayMedia(options)),
 };
 
+const SAFE_VOICE_PARTICIPANT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const FORBIDDEN_PARTICIPANT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeVoiceParticipantId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    SAFE_VOICE_PARTICIPANT_ID_RE.test(id) &&
+    !FORBIDDEN_PARTICIPANT_KEYS.has(id)
+  );
+}
+
 class VoiceService {
   /** Explicit joins and leaves supersede any queued outage rejoin. */
   getVoiceActionGeneration(): number {
@@ -3957,24 +3968,26 @@ class VoiceService {
     const localUserId = useUserStore.getState().user?.id;
     const voiceState = useVoiceStore.getState();
     const { isMuted: selfMuted, isDeafened: selfDeafened } = voiceState;
-    const activeParticipants: VoiceParticipant[] = roomJoined.participants.map((p) => {
-      const producerState = producersByUser.get(p.userId);
-      const isSelf = p.userId === localUserId;
-      return {
-        userId: p.userId,
-        username: p.username,
-        displayName: p.displayName,
-        avatarUrl: p.avatarUrl,
-        isMuted: isSelf ? selfMuted : false,
-        isDeafened: isSelf ? selfDeafened : (p.isDeafened ?? false),
-        isTesting: p.isTesting ?? false,
-        serverMuted: isSelf && joinData.server_muted === true,
-        serverDeafened: isSelf && joinData.server_deafened === true,
-        isVideoOn: producerState?.isVideoOn ?? false,
-        isScreenSharing: producerState?.isScreenSharing ?? false,
-        isSpeaking: false,
-      };
-    });
+    const activeParticipants: VoiceParticipant[] = roomJoined.participants
+      .filter((p) => isSafeVoiceParticipantId(p.userId))
+      .map((p) => {
+        const producerState = producersByUser.get(p.userId);
+        const isSelf = p.userId === localUserId;
+        return {
+          userId: p.userId,
+          username: p.username,
+          displayName: p.displayName,
+          avatarUrl: p.avatarUrl,
+          isMuted: isSelf ? selfMuted : false,
+          isDeafened: isSelf ? selfDeafened : (p.isDeafened ?? false),
+          isTesting: p.isTesting ?? false,
+          serverMuted: isSelf && joinData.server_muted === true,
+          serverDeafened: isSelf && joinData.server_deafened === true,
+          isVideoOn: producerState?.isVideoOn ?? false,
+          isScreenSharing: producerState?.isScreenSharing ?? false,
+          isSpeaking: false,
+        };
+      });
     const activeUserIds = new Set(activeParticipants.map((p) => p.userId));
     const softDisconnectedPeers = this.buildSoftDisconnectedParticipantsFromCache(
       voiceState,
@@ -10736,6 +10749,7 @@ class VoiceService {
         // Upsert roster fields plus the optional authoritative reconnect flags.
         // Never default absent flags or media fields: the consume path may have
         // already populated them in the join-vs-consume race (#1873).
+        if (!isSafeVoiceParticipantId(userId)) return;
         useVoiceStore.getState().upsertParticipant(userId, {
           username,
           displayName,

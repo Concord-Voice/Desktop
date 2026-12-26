@@ -78,7 +78,9 @@ describe('e2eeService versioned key fetch budget and per-channel 429 lockout', (
         e2eeService.decryptForChannelWithVersion('attacked-ch', 'AAAA', i + 2)
       )
     );
-    const versionedCalls = mockApiFetch.mock.calls.filter(([u]) => String(u).includes('?version='));
+    const versionedCalls = mockApiFetch.mock.calls.filter(
+      ([, , opts]) => (opts as { query?: { version?: number } } | undefined)?.query?.version != null
+    );
     expect(versionedCalls).toHaveLength(CHANNEL_VERSIONED_FETCH_LIMIT);
 
     // Simulate a 429 on attacked-ch directly via getChannelKey.
@@ -104,7 +106,9 @@ describe('e2eeService versioned key fetch budget and per-channel 429 lockout', (
         e2eeService.decryptForChannelWithVersion(`dm-${i}`, 'AAAA', 4000 + i)
       )
     );
-    const versionedCalls = mockApiFetch.mock.calls.filter(([u]) => String(u).includes('?version='));
+    const versionedCalls = mockApiFetch.mock.calls.filter(
+      ([, , opts]) => (opts as { query?: { version?: number } } | undefined)?.query?.version != null
+    );
     expect(versionedCalls).toHaveLength(GLOBAL_VERSIONED_FETCH_LIMIT);
   });
 
@@ -114,16 +118,18 @@ describe('e2eeService versioned key fetch budget and per-channel 429 lockout', (
     const keyV2 = await generateChannelKey();
     const wrappedV2 = await wrapChannelKey(keyV2, regKeys.publicKey);
 
-    mockApiFetch.mockImplementation(async (url: unknown) => {
-      const target = String(url);
-      if (target === '/api/v1/e2ee/keys/warm-ch') {
-        return jsonResponse(200, { key: { wrapped_key: wrappedV5, key_version: 5 } });
+    mockApiFetch.mockImplementation(
+      async (url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+        const target = String(url);
+        if (target === '/api/v1/e2ee/keys/warm-ch' && opts?.query?.version === undefined) {
+          return jsonResponse(200, { key: { wrapped_key: wrappedV5, key_version: 5 } });
+        }
+        if (target === '/api/v1/e2ee/keys/warm-ch' && opts?.query?.version === 2) {
+          return jsonResponse(200, { key: { wrapped_key: wrappedV2, key_version: 2 } });
+        }
+        return jsonResponse(404, { code: 'NO_KEY_YET', pending: false });
       }
-      if (target === '/api/v1/e2ee/keys/warm-ch?version=2') {
-        return jsonResponse(200, { key: { wrapped_key: wrappedV2, key_version: 2 } });
-      }
-      return jsonResponse(404, { code: 'NO_KEY_YET', pending: false });
-    });
+    );
 
     await e2eeService.getChannelKey('warm-ch');
     mockApiFetch.mockClear();
@@ -136,7 +142,9 @@ describe('e2eeService versioned key fetch budget and per-channel 429 lockout', (
 
     // Legitimate historical epoch still loads cleanly.
     await expect(e2eeService.getChannelKeyByVersion('warm-ch', 2)).resolves.toBeDefined();
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/keys/warm-ch?version=2');
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/keys/warm-ch', undefined, {
+      query: { version: 2 },
+    });
   });
 
   it('does not pollute keyMissBackoff on 429 and caps keyMissBackoff at 256 entries', async () => {

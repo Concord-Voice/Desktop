@@ -8,7 +8,8 @@
  * and coverage writes go through the same backfill guard.
  */
 import { z } from 'zod';
-import { apiFetch, safeJson } from '../system/apiClient';
+import { apiFetch, safeJson, type ApiQueryParams } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 import { e2eeService } from '../e2ee/e2eeService';
 import { E2EEKeyUnavailableError, classifyError } from '../e2ee/e2eeErrors';
 import { unwrapGifEnvelope } from '../../utils/messaging/gifEnvelope';
@@ -114,6 +115,16 @@ export function buildBulkUrl(
   return `/api/v1/channels/${encodeURIComponent(scope)}/messages/bulk?${params.toString()}`;
 }
 
+function buildBulkRequest(
+  scope: string,
+  opts: { limit: number; before: string | null; since: string | null }
+): { path: string; query: URLSearchParams } {
+  const query = new URLSearchParams({ limit: String(opts.limit) });
+  if (opts.before) query.set('before', opts.before);
+  if (opts.since) query.set('since', opts.since);
+  return { path: apiPath`/api/v1/channels/${scope}/messages/bulk`, query };
+}
+
 // Ids are UUIDs (36 characters); the server caps usernames at 32 and display
 // names at 100 bytes. A row past these bounds is not an honest row, so the page fails.
 // An empty id would become an empty cursor, which drops `before` and fetches the
@@ -152,10 +163,14 @@ function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-async function fetchBulkPage(url: string, signal: AbortSignal): Promise<PageResult> {
+async function fetchBulkPage(
+  url: string,
+  signal: AbortSignal,
+  query?: ApiQueryParams
+): Promise<PageResult> {
   let res: Response;
   try {
-    res = await apiFetch(url, { signal });
+    res = await apiFetch(url, { signal }, query === undefined ? undefined : { query });
   } catch (err) {
     if (signal.aborted || isAbort(err)) throw err;
     return { kind: 'failed' };
@@ -569,11 +584,13 @@ async function fetchWindow(
 ): Promise<FetchedWindow | null> {
   if (!(await paced(deps.pacer, deps.signal))) return null;
   let revision = currentContentRevision();
-  const page = await fetchBulkPage(buildBulkUrl(scope, query), deps.signal);
+  const req = buildBulkRequest(scope, query);
+  const page = await fetchBulkPage(req.path, deps.signal, req.query);
   if (page.kind !== 'ok' || page.messages.length > 0) return { page, probed: false, revision };
   if (!(await paced(deps.pacer, deps.signal))) return null;
   revision = currentContentRevision();
-  const probe = await fetchBulkPage(buildBulkUrl(scope, { ...query, since: null }), deps.signal);
+  const probeReq = buildBulkRequest(scope, { ...query, since: null });
+  const probe = await fetchBulkPage(probeReq.path, deps.signal, probeReq.query);
   return { page: probe, probed: true, revision };
 }
 

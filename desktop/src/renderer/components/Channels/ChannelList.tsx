@@ -18,6 +18,7 @@ import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { Permissions, hasPermission, MOVE_MEMBERS } from '../../utils/policy/permissions';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
@@ -45,7 +46,9 @@ async function fetchLegacyVoiceChannelParticipants(
   setChannelVoiceMembers: (channelId: string, members: ChannelVoiceMember[]) => void
 ): Promise<void> {
   try {
-    const res = await apiFetch(`/api/v1/channels/${channelId}/voice/participants`, { signal });
+    const res = await apiFetch(apiPath`/api/v1/channels/${channelId}/voice/participants`, {
+      signal,
+    });
     if (
       isCancelled() ||
       !res.ok ||
@@ -633,7 +636,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
     if (!activeChannelId || !activeChannelLoaded) return;
     if (activeChannelIsNsfw && !canAccessNsfw) return;
     clearUnread(activeChannelId);
-    apiFetch(`/api/v1/channels/${activeChannelId}/read`, { method: 'POST' }).catch(() => {});
+    apiFetch(apiPath`/api/v1/channels/${activeChannelId}/read`, { method: 'POST' }).catch(() => {});
 
     // clearUnread reconciles the owning server from complete owned data and
     // newer cross-server counts; the retained generic map can belong elsewhere.
@@ -678,7 +681,9 @@ const ChannelList: React.FC<ChannelListProps> = ({
       setShowVoiceTextChat(opening);
       if (opening && linkedText) {
         clearUnread(linkedText.id);
-        apiFetch(`/api/v1/channels/${linkedText.id}/read`, { method: 'POST' }).catch(() => {});
+        apiFetch(apiPath`/api/v1/channels/${linkedText.id}/read`, { method: 'POST' }).catch(
+          () => {}
+        );
       }
     },
     [setActiveChannel, showVoiceTextChat, setShowVoiceTextChat, clearUnread]
@@ -811,7 +816,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
       let failed = false;
       let refusal: AnyRankRefusal | null = null;
       try {
-        const res = await apiFetch(`/api/v1/servers/${serverId}/channels/reorder`, {
+        const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/channels/reorder`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ channels: updates }),
@@ -913,7 +918,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
       Promise.all(
         filtered.map((g, i) =>
-          apiFetch(`/api/v1/servers/${activeServerId}/channel-groups/${g.id}`, {
+          apiFetch(apiPath`/api/v1/servers/${activeServerId}/channel-groups/${g.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ position: i }),
@@ -1030,7 +1035,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
     const count = unreadCounts.get(linked.id);
     if (count && count > 0) {
       clearUnread(linked.id);
-      apiFetch(`/api/v1/channels/${linked.id}/read`, { method: 'POST' }).catch(() => {});
+      apiFetch(apiPath`/api/v1/channels/${linked.id}/read`, { method: 'POST' }).catch(() => {});
     }
   }, [showVoiceTextChat, voiceChannelId, linkedTextByVoice, unreadCounts, clearUnread]);
 

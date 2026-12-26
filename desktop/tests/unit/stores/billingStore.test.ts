@@ -1405,8 +1405,8 @@ describe('useBillingStore — bundle plans and boost slots', () => {
       grace_until: '2027-01-12T00:00:00Z',
     });
 
-    const removed = await billing().removeSeatById('seat/1');
+    const removed = await billing().removeSeatById('seat-1');
     expect(removed).toEqual({ ok: true });
-    expect(deletedSeatId).toBe('seat/1');
+    expect(deletedSeatId).toBe('seat-1');
   });
 });

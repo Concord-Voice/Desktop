@@ -447,9 +447,11 @@ describe('e2eeService', () => {
           expect((err as E2EEKeyUnavailableError).pending).toBe(pending);
         }
 
-        // Verify the URL carried the version query param
+        // Verify the query carried the version param
         expect(mockApiFetch).toHaveBeenCalledWith(
-          expect.stringMatching(/\/api\/v1\/e2ee\/keys\/.*\?version=2/)
+          expect.stringMatching(/^\/api\/v1\/e2ee\/keys\//),
+          undefined,
+          { query: { version: 2 } }
         );
       }
     );
@@ -795,8 +797,8 @@ describe('e2eeService', () => {
       expect(a).toBeInstanceOf(CryptoKey);
       expect(b).toBeInstanceOf(CryptoKey);
       // Only ONE network request, and it carried version=5.
-      const versionedCalls = mockApiFetch.mock.calls.filter((c) =>
-        String(c[0]).includes('version=5')
+      const versionedCalls = mockApiFetch.mock.calls.filter(
+        (c) => (c[2] as { query?: { version?: number } } | undefined)?.query?.version === 5
       );
       expect(versionedCalls).toHaveLength(1);
     });
@@ -806,10 +808,12 @@ describe('e2eeService', () => {
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
 
       // getChannelKey returns version 1; getChannelKeyByVersion fetches version 5.
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const wrapVer = String(url).includes('version=5') ? 5 : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, wrapVer));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const wrapVer = opts?.query?.version === 5 ? 5 : 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, wrapVer));
+        }
+      );
 
       const [bare, versioned] = await Promise.all([
         e2eeService.getChannelKey('chan-collide'),
@@ -869,11 +873,12 @@ describe('e2eeService', () => {
     it('fires once with {channelId, keyVersion} when a strictly-higher version is cached', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -889,11 +894,12 @@ describe('e2eeService', () => {
     it('still fires after invalidateChannelKey when a real rotation re-observes a higher version (#1885 regression)', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -919,11 +925,12 @@ describe('e2eeService', () => {
     it('does not fire when invalidateChannelKey is followed by a same-version refetch', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -939,11 +946,12 @@ describe('e2eeService', () => {
     it('does not fire on equal or lower observed versions', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -959,11 +967,12 @@ describe('e2eeService', () => {
     it('exposes the monotonic highest-seen version for late media subscribers', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       expect(e2eeService.getHighestSeenKeyVersion('chan-late')).toBe(0);
       await e2eeService.getChannelKeyByVersion('chan-late', 7);
@@ -977,11 +986,12 @@ describe('e2eeService', () => {
     it('unsubscribe stops further events', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -996,11 +1006,12 @@ describe('e2eeService', () => {
     it('a throwing listener never breaks the key-fetch flow', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const off = e2eeService.onKeyRotation(() => {
         throw new Error('listener boom');

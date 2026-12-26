@@ -913,7 +913,9 @@ describe('DMChatArea', () => {
     });
     render(<DMChatArea selectedThreadId="conv-1" />);
     expect(mockApiFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/dm/conversations/conv-1/messages')
+      '/api/v1/dm/conversations/conv-1/messages',
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
     );
   });
 
@@ -2361,18 +2363,37 @@ describe('DMChatArea — jump routing (#3894)', () => {
       scrollToMessage: vi.fn((_id: string) => fakeList.mounted),
       scrollToBottomIfNear: vi.fn(),
     };
-    mockApiFetch.mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/dm/conversations/conv-1/messages')) {
-        if (url.includes('before=')) {
-          pageUrls.push(url);
-          fakeList.mounted = jumpPage.length > 0;
-          return { ok: true, json: async () => ({ messages: jumpPage }) } as Response;
+    mockApiFetch.mockImplementation(
+      async (
+        input: RequestInfo | URL,
+        _init?: RequestInit,
+        opts?: {
+          query?: URLSearchParams | Record<string, string | number | boolean | null | undefined>;
         }
-        return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+      ) => {
+        const base = String(input);
+        const search =
+          opts?.query instanceof URLSearchParams
+            ? opts.query.toString()
+            : opts?.query
+              ? new URLSearchParams(
+                  Object.entries(opts.query)
+                    .filter(([, v]) => v !== undefined && v !== null)
+                    .map(([k, v]) => [k, String(v)])
+                ).toString()
+              : '';
+        const url = search ? `${base}?${search}` : base;
+        if (url.includes('/dm/conversations/conv-1/messages')) {
+          if (url.includes('before=')) {
+            pageUrls.push(url);
+            fakeList.mounted = jumpPage.length > 0;
+            return { ok: true, json: async () => ({ messages: jumpPage }) } as Response;
+          }
+          return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+        }
+        return { ok: true, json: async () => ({ messages: [] }) } as Response;
       }
-      return { ok: true, json: async () => ({ messages: [] }) } as Response;
-    });
+    );
     render(<DMChatArea selectedThreadId="conv-1" />);
     return { pageUrls, fakeList };
   }
@@ -2484,13 +2505,21 @@ describe('DMChatArea — jump routing (#3894)', () => {
     const base = mockApiFetch.getMockImplementation();
     if (!base) throw new Error('installHistory set no fetch');
     let refused = 0;
-    mockApiFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (refused === 0 && String(input).includes('before=')) {
-        refused += 1;
-        throw new Error('network down');
+    mockApiFetch.mockImplementation(
+      async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+        opts?: { query?: URLSearchParams | { before?: string } }
+      ) => {
+        const before =
+          opts?.query instanceof URLSearchParams ? opts.query.get('before') : opts?.query?.before;
+        if (refused === 0 && before) {
+          refused += 1;
+          throw new Error('network down');
+        }
+        return base(input, init, opts);
       }
-      return base(input, init);
-    });
+    );
     // A failed older-page load sets `error` while all 50 rows stay loaded.
     await act(async () => {
       await (capturedMLProps.onLoadMore as () => Promise<void>)();

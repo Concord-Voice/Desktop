@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { Channel, ChannelGroup } from '../../types/chat';
+import { isValidUUID } from '../../utils/runtime/uuid';
 import { apiFetch } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { removeScope } from '../../services/messaging/searchService';
@@ -60,6 +61,35 @@ function mapChannel(row: Record<string, unknown>): Channel {
   } = row;
   const mapped = channel as unknown as Channel;
   return { ...mapped, expirationPolicy: parseExpirationPolicyFromListRow(row) };
+}
+
+const UNSAFE_GROUP_KEY_CHARS_RE = /[\\/?#%]/;
+
+function sanitizePersistedUUID(value: unknown): string | null {
+  return typeof value === 'string' && isValidUUID(value) ? value : null;
+}
+
+function sanitizeLastChannelByServer(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object') return {};
+  const result: Record<string, string> = {};
+  for (const [serverId, channelId] of Object.entries(value)) {
+    if (isValidUUID(serverId) && typeof channelId === 'string' && isValidUUID(channelId)) {
+      result[serverId] = channelId;
+    }
+  }
+  return result;
+}
+
+function sanitizeCollapsedGroups(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (groupKey): groupKey is string =>
+      typeof groupKey === 'string' &&
+      groupKey.length > 0 &&
+      groupKey !== '.' &&
+      groupKey !== '..' &&
+      !UNSAFE_GROUP_KEY_CHARS_RE.test(groupKey)
+  );
 }
 
 interface ChannelState {
@@ -622,6 +652,16 @@ export const useChannelStore = wrapStore(
             collapsedGroups: state.collapsedGroups,
           }),
           storage: createQuotaSafeStorage<Partial<ChannelState>>(),
+          merge: (persistedState, currentState) => {
+            const persisted = (persistedState ?? {}) as Partial<ChannelState>;
+            return {
+              ...currentState,
+              activeChannelId: sanitizePersistedUUID(persisted.activeChannelId),
+              currentServerId: sanitizePersistedUUID(persisted.currentServerId),
+              lastChannelByServer: sanitizeLastChannelByServer(persisted.lastChannelByServer),
+              collapsedGroups: sanitizeCollapsedGroups(persisted.collapsedGroups),
+            };
+          },
         }
       ),
       { name: 'ChannelStore' }

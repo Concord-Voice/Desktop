@@ -1633,7 +1633,7 @@ describe('ConversationList', () => {
     });
 
     it('encodes the complete conversation ID as one canonical route segment', async () => {
-      const conversationId = 'group/with?segments';
+      const conversationId = 'group?with#segments';
       installGroup({ id: conversationId });
       server.use(http.get(/\/api\/v1\/media\/dm-icons\//, () => pngResponse()));
       const { container } = mount();

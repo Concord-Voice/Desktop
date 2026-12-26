@@ -16,6 +16,13 @@ paths:
 - Use `persist` middleware only for data surviving app restart
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
+- **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
+
+### `apiFetch` path and query construction
+
+- Build dynamic `/api/v1/...` routes with `apiPath\`...\`` (`src/renderer/services/system/apiPath.ts`, re-exported from `apiClient.ts`), which rejects empty, `.`, `..`, and `[\\/?#%]` values, encodes each interpolated segment via `encodeURIComponent`, and validates the resulting route with `assertSafeApiPath`.
+- Never interpolate `?` or `#` into `apiFetch` paths. Pass query strings via structured `opts.query` (`URLSearchParams` or plain object).
+- `buildApiUrl` (called by `apiFetchRaw`) rejects any path containing `.`/`..` segments, encoded `%2e`/`%2f`/`%5c` (including double-encoded `%252e`/`%252f`/`%255c`), encoded control chars (`%00`–`%1f`, `%7f`), `?`, `#`, backslashes, or control characters, and verifies the resolved URL stays on `apiBase`'s origin.
 
 ### Unread reconciliation needs ownership and completeness
 
