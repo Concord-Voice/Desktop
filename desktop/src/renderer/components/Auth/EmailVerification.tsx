@@ -4,8 +4,8 @@ import LoadingSpinner from './LoadingSpinner';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { usePendingRegistrationStore } from '../../stores/auth/pendingRegistrationStore';
 import { revokeAbortedSession } from '../../services/system/apiClient';
+import { e2eeService } from '../../services/e2ee/e2eeService';
 import {
-  apiUrl,
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
@@ -117,12 +117,14 @@ async function admitVerifiedSession(params: {
     return;
   }
   let credentialOwner: CredentialOwner | null = null;
+  const registrationNonce = usePendingRegistrationStore.getState().registrationNonce;
   if (globalThis.electron?.storeRefreshToken) {
     const storedOwner = await globalThis.electron.storeRefreshToken({
       refreshToken: data.refresh_token,
       rememberMe: true,
       apiBase: requestApiBase,
       accessToken: data.access_token,
+      ...(registrationNonce ? { registrationNonce } : {}),
       ...confirmedServerUserId(data),
     });
     if (typeof storedOwner !== 'number') {
@@ -144,7 +146,9 @@ async function admitVerifiedSession(params: {
     await revokeAbortedSession(issuedSession);
     return;
   }
-  useAuthStore.getState().beginAuthLifecycle(data.access_token, data.session_id ?? null);
+  useAuthStore
+    .getState()
+    .beginAuthLifecycle(data.access_token, data.session_id ?? null, requestApiBase);
   useAuthStore.getState().setEmailVerified(true);
   useAuthStore.getState().setMfaSetupRequired?.(data.user?.mfa_setup_required === true);
   useAuthStore.getState().setSignupMfaPromptPending?.(true);
@@ -187,6 +191,11 @@ const EmailVerification: React.FC<EmailVerificationProps> = ({
       if (isVerifying || !pendingId) return;
       const requestSelection = captureRuntimeServerSelection();
       const requestApiBase = requestSelection.apiBase;
+      if (!usePendingRegistrationStore.getState().matchesOrigin(requestApiBase)) {
+        clearPending();
+        setError('This pending registration belongs to a different server. Please start over.');
+        return;
+      }
       const requestAuthGeneration = useAuthStore.getState().authGeneration;
       const requestIsCurrent = () =>
         runtimeServerSelectionIsCurrent(requestSelection) &&
@@ -238,11 +247,17 @@ const EmailVerification: React.FC<EmailVerificationProps> = ({
 
   const handleResend = async () => {
     if (resendCooldown > 0 || isResending || !pendingId) return;
+    const requestSelection = captureRuntimeServerSelection();
+    if (!usePendingRegistrationStore.getState().matchesOrigin(requestSelection.apiBase)) {
+      clearPending();
+      setError('This pending registration belongs to a different server. Please start over.');
+      return;
+    }
     setIsResending(true);
     setError('');
 
     try {
-      const response = await fetch(apiUrl('/api/v1/auth/register/resend'), {
+      const response = await fetch(`${requestSelection.apiBase}/api/v1/auth/register/resend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pending_id: pendingId }),
@@ -280,13 +295,21 @@ const EmailVerification: React.FC<EmailVerificationProps> = ({
 
   const handleCancel = async () => {
     if (!pendingId || isCancelling) return;
+    const requestSelection = captureRuntimeServerSelection();
+    if (!usePendingRegistrationStore.getState().matchesOrigin(requestSelection.apiBase)) {
+      e2eeService.clearKeys();
+      clearPending();
+      onCancel?.();
+      return;
+    }
     setIsCancelling(true);
     try {
-      const res = await fetch(apiUrl(`/api/v1/auth/register/${pendingId}`), {
+      const res = await fetch(`${requestSelection.apiBase}/api/v1/auth/register/${pendingId}`, {
         method: 'DELETE',
       });
       if (res.status === 204 || res.status === 404) {
         // 204 = deleted, 404 = already gone — both acceptable terminal states
+        e2eeService.clearKeys();
         clearPending();
         onCancel?.();
       } else {

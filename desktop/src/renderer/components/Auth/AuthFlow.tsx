@@ -8,6 +8,7 @@ import { useSSOStore } from '../../stores/auth/ssoStore';
 import { clientConfigService } from '../../services/system/clientConfigService';
 import { bootConnection } from '../../services/system/bootConnection';
 import {
+  getApiBase,
   resetRuntimeServerBase,
   setRuntimeServerBase,
 } from '../../services/system/runtimeServerBase';
@@ -125,7 +126,9 @@ const AuthFlow: React.FC = () => {
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
 
-  const hasPending = usePendingRegistrationStore((s) => s.pendingId !== null && !s.isExpired());
+  const hasPending = usePendingRegistrationStore(
+    (s) => s.pendingId !== null && !s.isExpired() && s.matchesOrigin(getApiBase())
+  );
 
   // SSO state takes priority over the standard step flow: when an OAuth callback
   // routes the user into a follow-up flow (passphrase setup for new SSO accounts,

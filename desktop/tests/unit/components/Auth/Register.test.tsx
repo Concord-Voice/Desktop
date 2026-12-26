@@ -76,6 +76,8 @@ describe('Register', () => {
   const onSuccess = vi.fn();
   const onSwitchToLogin = vi.fn();
 
+  const defaultStageRegistrationE2EEKeys = window.electron.stageRegistrationE2EEKeys;
+
   beforeEach(() => {
     vi.clearAllMocks();
     e2eeState.initialized = false;
@@ -88,10 +90,14 @@ describe('Register', () => {
   });
 
   afterEach(() => {
-    // Tests that exercise E2EE persistence override window.electron.storeE2EEKeys
-    // on the shared preload mock (tests/setup.ts). Remove the override so it
+    // Tests that exercise E2EE staging override window.electron.stageRegistrationE2EEKeys
+    // on the shared preload mock (tests/setup.ts). Restore the default so it
     // can't leak into later tests and make them order-dependent. (#1278 review.)
-    delete (window.electron as unknown as { storeE2EEKeys?: unknown }).storeE2EEKeys;
+    (
+      window.electron as unknown as {
+        stageRegistrationE2EEKeys: typeof defaultStageRegistrationE2EEKeys;
+      }
+    ).stageRegistrationE2EEKeys = defaultStageRegistrationE2EEKeys;
   });
 
   it('renders registration form', () => {
@@ -246,11 +252,14 @@ describe('Register', () => {
       }),
     });
 
-    // storeE2EEKeys is not in the default window.electron mock; add a spy so we
-    // can assert the session keys are persisted to the OS keychain.
-    const storeE2EEKeysMock = vi.fn().mockResolvedValue(undefined);
-    (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-      storeE2EEKeysMock;
+    // stageRegistrationE2EEKeys persists the staged keys bound to a main-issued
+    // nonce so EmailVerification can adopt them only after matching registration.
+    const stageKeysMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, registrationNonce: '12345678-1234-4123-8123-1234567890ab' });
+    (
+      window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+    ).stageRegistrationE2EEKeys = stageKeysMock;
 
     const user = userEvent.setup();
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
@@ -278,9 +287,9 @@ describe('Register', () => {
       );
     });
 
-    // Session keys must be persisted to the OS keychain (mirrors Login.tsx) so
-    // E2EE survives an app restart — otherwise the gate returns on next launch.
-    expect(storeE2EEKeysMock).toHaveBeenCalledWith({
+    // Session keys must be staged with the main process (mirrors Login.tsx
+    // persistence) so E2EE survives an app restart once registration completes.
+    expect(stageKeysMock).toHaveBeenCalledWith({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
       wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
@@ -339,13 +348,14 @@ describe('Register', () => {
   });
 
   it('keeps the in-memory E2EE session when only keychain persistence fails', async () => {
-    // initialize() succeeds but storeE2EEKeys() throws (e.g. keychain locked).
+    // initialize() succeeds but stageRegistrationE2EEKeys() throws (e.g. keychain locked).
     // clearKeys() must NOT be called — destroying the valid in-memory session
     // over a persistence failure would lose E2EE for the current session, not
     // just on restart (#1278 review, Gitar finding).
-    const storeE2EEKeysMock = vi.fn().mockRejectedValue(new Error('keychain locked'));
-    (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-      storeE2EEKeysMock;
+    const stageKeysMock = vi.fn().mockRejectedValue(new Error('keychain locked'));
+    (
+      window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+    ).stageRegistrationE2EEKeys = stageKeysMock;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 201,
@@ -372,7 +382,7 @@ describe('Register', () => {
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
-      expect(storeE2EEKeysMock).toHaveBeenCalled();
+      expect(stageKeysMock).toHaveBeenCalled();
     });
     expect(onSuccess).toHaveBeenCalledWith({
       pendingId: 'mock-pending-id',
@@ -629,9 +639,10 @@ describe('Register', () => {
       // #1278/#1288: registration already succeeded server-side, so a
       // recoverable persistence miss warns and nothing more. Turning it into a
       // general form error would be the regression.
-      const storeE2EEKeysMock = vi.fn().mockResolvedValue(false);
-      (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-        storeE2EEKeysMock;
+      const stageKeysMock = vi.fn().mockResolvedValue({ ok: false });
+      (
+        window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+      ).stageRegistrationE2EEKeys = stageKeysMock;
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       mockRegistrationSuccess();
 
@@ -648,7 +659,7 @@ describe('Register', () => {
           email: 'test@example.com',
         })
       );
-      expect(storeE2EEKeysMock).toHaveBeenCalled();
+      expect(stageKeysMock).toHaveBeenCalled();
       // The warn comes from persistE2EESessionKeys, not from Register — the
       // helper owns the warn policy (electron.md), and duplicating it at the
       // call site logged the same failure twice with different wording.

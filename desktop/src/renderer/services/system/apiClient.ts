@@ -12,7 +12,7 @@
  * handles refresh via safeStorage-encrypted token + net.fetch().
  */
 
-import { useAuthStore } from '../../stores/auth/authStore';
+import { normalizeTokenOrigin, useAuthStore } from '../../stores/auth/authStore';
 import {
   captureRuntimeServerSelection,
   getApiBase,
@@ -63,7 +63,16 @@ let proactiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 export interface AuthLifecycleSnapshot {
   accessToken: string | null;
   sessionId: string | null;
+  tokenOrigin: string | null;
   authGeneration: number;
+}
+
+function assertTokenOriginMatches(requestApiBase: string, tokenOrigin: string | null): void {
+  if (tokenOrigin === null) return;
+  const requestOrigin = normalizeTokenOrigin(requestApiBase);
+  if (requestOrigin === null || requestOrigin !== tokenOrigin) {
+    throw new Error('Access token origin does not match request server origin');
+  }
 }
 
 interface RefreshCooldown {
@@ -231,8 +240,8 @@ export function configureRefreshFailureReset(reset: RefreshFailureReset): void {
 }
 
 function captureAuthLifecycle(): AuthLifecycleSnapshot {
-  const { accessToken, sessionId, authGeneration } = useAuthStore.getState();
-  return { accessToken, sessionId, authGeneration };
+  const { accessToken, sessionId, tokenOrigin, authGeneration } = useAuthStore.getState();
+  return { accessToken, sessionId, tokenOrigin, authGeneration };
 }
 
 function authLifecyclesMatch(left: AuthLifecycleSnapshot, right: AuthLifecycleSnapshot): boolean {
@@ -282,6 +291,12 @@ function applyRefreshedCredentials(
   lifecycle: AuthLifecycleSnapshot,
   result: RefreshedCredentials
 ): boolean {
+  if (
+    lifecycle.tokenOrigin !== null &&
+    lifecycle.tokenOrigin !== normalizeTokenOrigin(getApiBase())
+  ) {
+    return false;
+  }
   const nextSessionId = result.sessionId ?? lifecycle.sessionId;
   if (result.previousSessionId !== undefined && result.previousSessionId !== lifecycle.sessionId) {
     return false;
@@ -533,6 +548,18 @@ function apiFetchRaw(
   if (requestUrl.origin !== apiBase) {
     throw new Error('API request escaped the selected server origin');
   }
+  // Defense-in-depth: refuse to dispatch a token/session bound to another origin.
+  const authState = useAuthStore.getState();
+  if (authState.tokenOrigin !== null && authState.tokenOrigin !== requestUrl.origin) {
+    const authHeader = headers.get('Authorization');
+    const sessionHeader = headers.get('X-Session-ID');
+    const sendsBoundBearer =
+      authState.accessToken !== null && authHeader === `Bearer ${authState.accessToken}`;
+    const sendsBoundSession = authState.sessionId !== null && sessionHeader === authState.sessionId;
+    if (sendsBoundBearer || sendsBoundSession) {
+      throw new Error('Access token origin does not match request server origin');
+    }
+  }
   assertBeforeDispatch?.();
   return fetch(requestUrl.href, {
     ...init,
@@ -632,14 +659,17 @@ async function parseAttestationBody(response: Response): Promise<AttestationFail
  * the retry guarantees a second 403 even with the fresh token.
  */
 async function buildAttestationRetryHeaders(
+  requestApiBase: string,
   init: RequestInit | undefined,
   mid: string | null,
   freshAttToken: string
 ): Promise<Headers> {
   const headers = new Headers(init?.headers);
-  const currentToken = useAuthStore.getState().accessToken;
+  const { accessToken: currentToken, sessionId, tokenOrigin } = useAuthStore.getState();
+  if (currentToken || sessionId) {
+    assertTokenOriginMatches(requestApiBase, tokenOrigin);
+  }
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
-  const sessionId = useAuthStore.getState().sessionId;
   if (sessionId) headers.set('X-Session-ID', sessionId);
   if (mid) headers.set('X-Machine-Id', mid);
   await setClientVersionHeader(headers);
@@ -698,7 +728,12 @@ async function handleReattestPath(
 
   // Retry ONCE with the fresh attestation token. Raw fetch — no re-attestation
   // recursion. A terminal denial on that one retry still needs its terminal UI.
-  const retryHeaders = await buildAttestationRetryHeaders(init, mid, fresh);
+  const retryHeaders = await buildAttestationRetryHeaders(
+    serverSelection.apiBase,
+    init,
+    mid,
+    fresh
+  );
   if (
     !runtimeServerSelectionIsCurrent(serverSelection) ||
     !requestLifecycleIsCurrent(lifecycle, init?.signal)
@@ -878,13 +913,15 @@ async function attempt401TokenRefresh(
 }
 
 async function build401RetryHeaders(
+  requestApiBase: string,
   init: RequestInit | undefined,
   newToken: string,
   mid: string | null
 ): Promise<Headers> {
   const headers = new Headers(init?.headers);
+  const { sessionId, tokenOrigin } = useAuthStore.getState();
+  assertTokenOriginMatches(requestApiBase, tokenOrigin);
   headers.set('Authorization', `Bearer ${newToken}`);
-  const sessionId = useAuthStore.getState().sessionId;
   if (sessionId) headers.set('X-Session-ID', sessionId);
   if (mid) headers.set('X-Machine-Id', mid);
   await setClientVersionHeader(headers);
@@ -959,7 +996,7 @@ async function handle401Recovery({
   // record without X-Session-ID, and would also reject a missing X-Attestation-Token.
   // Pull the current cached attestation token and rebuild all transient auth
   // headers. The lifecycle is checked again after this asynchronous lookup.
-  const retryHeaders = await build401RetryHeaders(init, newToken, mid);
+  const retryHeaders = await build401RetryHeaders(serverSelection.apiBase, init, newToken, mid);
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
   if (!refreshedRequestLifecycleIsCurrent(lifecycle, newToken, init?.signal)) {
     return response;
@@ -1001,6 +1038,25 @@ async function handle401Recovery({
  *   each actual fetch, including auth and attestation retries. Use it when
  *   disposal, key epochs or deadlines must also fence publication after IPC.
  */
+function applyRequestAuthHeaders(
+  headers: Headers,
+  requestApiBase: string,
+  lifecycle: AuthLifecycleSnapshot
+): void {
+  if (lifecycle.accessToken || lifecycle.sessionId) {
+    assertTokenOriginMatches(requestApiBase, lifecycle.tokenOrigin);
+  }
+  if (lifecycle.accessToken) {
+    headers.set('Authorization', `Bearer ${lifecycle.accessToken}`);
+  }
+  // X-Session-ID is required by the attestation middleware to look up the
+  // per-session token record keyed by (session_id, machine_id). Omitting it
+  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
+  if (lifecycle.sessionId) {
+    headers.set('X-Session-ID', lifecycle.sessionId);
+  }
+}
+
 export async function apiFetch(
   path: string,
   init?: RequestInit,
@@ -1060,15 +1116,7 @@ export async function apiFetch(
   // with the credentials current at the fetch boundary instead of failing the
   // user action. The exact request lifecycle below still guards any delayed
   // 401 from tearing down a later rotation.
-  if (requestAuthLifecycle.accessToken) {
-    headers.set('Authorization', `Bearer ${requestAuthLifecycle.accessToken}`);
-  }
-  // X-Session-ID is required by the attestation middleware to look up the
-  // per-session token record keyed by (session_id, machine_id). Omitting it
-  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
-  if (requestAuthLifecycle.sessionId) {
-    headers.set('X-Session-ID', requestAuthLifecycle.sessionId);
-  }
+  applyRequestAuthHeaders(headers, requestApiBase, requestAuthLifecycle);
 
   const response = await apiFetchRaw(
     requestApiBase,

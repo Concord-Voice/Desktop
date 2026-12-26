@@ -78,6 +78,7 @@ import { startBadgeSync } from './services/system/badgeSync';
 import { startTraySync } from './services/system/traySync';
 import { startTrayActionDispatcher } from './services/system/trayActionDispatcher';
 import { installCaptureRevocationHandler } from './services/voice/captureRevocation';
+import { getApiBase } from './services/system/runtimeServerBase';
 import { usePendingRegistrationStore } from './stores/auth/pendingRegistrationStore';
 // resetService is eagerly registered by main.tsx; local dynamic imports resolve
 // from that loaded module while avoiding direct feature-module cycles.
@@ -548,7 +549,7 @@ function App() {
   // state doesn't route the user to an unreachable verification screen.
   useEffect(() => {
     const pending = usePendingRegistrationStore.getState();
-    if (pending.pendingId && pending.isExpired()) {
+    if (pending.pendingId && (pending.isExpired() || !pending.matchesOrigin(getApiBase()))) {
       pending.clearPending();
     }
   }, []);
@@ -737,7 +738,13 @@ function App() {
         useE2EEStore
           .getState()
           .setNeedsSSOUnlock(pendingE2EEUnlock, pendingE2EEUnlock ? credentialOwner : undefined);
-        useAuthStore.getState().beginAuthLifecycle(result.accessToken, result.sessionId ?? null);
+        useAuthStore
+          .getState()
+          .beginAuthLifecycle(
+            result.accessToken,
+            result.sessionId ?? null,
+            result.apiBase ?? getApiBase()
+          );
 
         // Hydrate only after this credential owner's E2EE keys are ready. A
         // pending owner remains behind SSOEagerUnlock; that gate hydrates after

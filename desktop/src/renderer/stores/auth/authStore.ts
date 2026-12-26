@@ -1,8 +1,26 @@
 import { createStore } from '../../utils/runtime/createStore';
+import { getApiBase } from '../../services/system/runtimeServerBase';
+
+/**
+ * Canonical `http:`/`https:` origin for token and registration scoping, or
+ * null when the supplied value is missing or not a valid HTTP(S) URL.
+ */
+export function normalizeTokenOrigin(apiBase?: string | null): string | null {
+  if (!apiBase) return null;
+  try {
+    const parsed = new URL(apiBase);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 interface AuthState {
   accessToken: string | null;
   sessionId: string | null;
+  /** Canonical HTTP(S) origin that issued the active accessToken, or null. */
+  tokenOrigin: string | null;
   /**
    * Client-owned identity for the currently admitted auth lifecycle.
    *
@@ -49,7 +67,11 @@ interface AuthState {
    * for the SSO paths in #2424.
    */
   pendingE2EEUnlockGeneration: number | null;
-  beginAuthLifecycle: (accessToken: string, sessionId: string | null) => number;
+  beginAuthLifecycle: (
+    accessToken: string,
+    sessionId: string | null,
+    apiBase?: string | null
+  ) => number;
   /**
    * Start a new auth lifecycle iff `expectedGeneration` is still current, and
    * return the new generation (or null when a successor won the race).
@@ -68,14 +90,15 @@ interface AuthState {
   beginAuthLifecycleIfCurrent: (
     expectedGeneration: number,
     accessToken: string,
-    sessionId: string | null
+    sessionId: string | null,
+    apiBase?: string | null
   ) => number | null;
   rotateAuthCredentials: (
     expectedGeneration: number,
     accessToken: string,
     sessionId: string | null
   ) => boolean;
-  setAccessToken: (accessToken: string) => void;
+  setAccessToken: (accessToken: string, apiBase?: string | null) => void;
   setSessionId: (sessionId: string | null) => void;
   setRememberMe: (rememberMe: boolean) => void;
   setEmailVerified: (verified: boolean) => void;
@@ -91,6 +114,7 @@ interface AuthState {
 export const useAuthStore = createStore<AuthState>()((set) => ({
   accessToken: null,
   sessionId: null,
+  tokenOrigin: null,
   authGeneration: 0,
   rememberMe: true,
   emailVerified: true, // Default true for backward compat (existing sessions)
@@ -99,20 +123,27 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   hasMfaEnabled: null,
   loginNotice: null,
   pendingE2EEUnlockGeneration: null,
-  beginAuthLifecycle: (accessToken, sessionId) => {
+  beginAuthLifecycle: (accessToken, sessionId, apiBase = getApiBase()) => {
     let generation = 0;
+    const tokenOrigin = normalizeTokenOrigin(apiBase);
     set((state) => {
       generation = state.authGeneration + 1;
-      return { accessToken, sessionId, authGeneration: generation };
+      return { accessToken, sessionId, tokenOrigin, authGeneration: generation };
     });
     return generation;
   },
-  beginAuthLifecycleIfCurrent: (expectedGeneration, accessToken, sessionId) => {
+  beginAuthLifecycleIfCurrent: (
+    expectedGeneration,
+    accessToken,
+    sessionId,
+    apiBase = getApiBase()
+  ) => {
     let generation: number | null = null;
+    const tokenOrigin = normalizeTokenOrigin(apiBase);
     set((state) => {
       if (state.authGeneration !== expectedGeneration) return state;
       generation = state.authGeneration + 1;
-      return { accessToken, sessionId, authGeneration: generation };
+      return { accessToken, sessionId, tokenOrigin, authGeneration: generation };
     });
     return generation;
   },
@@ -128,10 +159,12 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   // Compatibility surface for token-only auth responses. Replacing a token
   // must also clear any prior session ID, otherwise an SSO successor can form
   // a mixed-account {new access token, old session ID} pair.
-  setAccessToken: (accessToken) => {
+  setAccessToken: (accessToken, apiBase = getApiBase()) => {
+    const tokenOrigin = normalizeTokenOrigin(apiBase);
     set((state) => ({
       accessToken,
       sessionId: null,
+      tokenOrigin,
       authGeneration: state.authGeneration + 1,
     }));
   },
@@ -160,6 +193,7 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
     set((state) => ({
       accessToken: null,
       sessionId: null,
+      tokenOrigin: null,
       authGeneration: state.authGeneration + 1,
       emailVerified: true,
       mfaSetupRequired: false,

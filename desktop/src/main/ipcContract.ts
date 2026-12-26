@@ -443,8 +443,18 @@ import type {
  *        `voice:consumePendingUpdateRejoin` (`connection-bound`), and closed-enum
  *        `tray:action` kind `'confirm-update-restart'`. Remote/older SPAs degrade
  *        cleanly with optional chaining. `SPA_MIN_CONTRACT` stays 19.
+ * - v47: Main-issued registration nonce binding for staged E2EE keys and
+ *        `apiBase` in `auth:restoreSession` replies: added
+ *        `auth:stageRegistrationE2EEKeys` (`connection-bound`), returning
+ *        `{ ok: true; registrationNonce: string } | { ok: false }`, and
+ *        optional `registrationNonce` on `auth:storeRefreshToken`. Legacy
+ *        `auth:storeE2EEKeys` stays registered and returns `false` so pre-v47
+ *        SPAs degrade safely to session-only keys. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 46;
+export const IPC_CONTRACT_VERSION = 47;
+
+export type StageRegistrationE2EEKeysResult =
+  { ok: true; registrationNonce: string } | { ok: false };
 
 export type {
   LinkPreviewAspectRatio,

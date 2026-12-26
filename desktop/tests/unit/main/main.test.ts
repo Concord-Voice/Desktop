@@ -337,7 +337,11 @@ vi.mock('../../../src/main/tokenManager', () => {
     clearTokens: vi.fn(),
     clearTokensIfOwner: vi.fn((owner: number) => owner === 41),
     getCapabilities: vi.fn(() => ({ safeStorage: true, secureKeychain: true })),
-    storeE2EEKeys: vi.fn(),
+    stageRegistrationE2EEKeys: vi.fn(() => ({
+      ok: true,
+      registrationNonce: '00000000-0000-4000-8000-000000000001',
+    })),
+    storeE2EEKeys: vi.fn(() => false),
     storeE2EEKeysIfOwner: vi.fn((_data: unknown, owner: number) => owner === 41),
     restoreE2EEKeys: vi.fn(async () => ({
       wrappingKeyBase64: 'key',

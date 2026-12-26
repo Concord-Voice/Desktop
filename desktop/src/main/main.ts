@@ -3676,6 +3676,7 @@ type RestoreSessionResult = {
   status: string;
   accessToken?: string;
   sessionId?: string;
+  apiBase?: string;
   e2eeKeys?: unknown;
   rememberMe?: boolean;
   credentialOwner?: CredentialOwner;
@@ -3770,12 +3771,15 @@ function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
+const REGISTRATION_NONCE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isStoreRefreshTokenPayload(data: unknown): data is {
   refreshToken: string;
   rememberMe: boolean;
   apiBase: string;
   accessToken?: string;
   serverUserId?: string;
+  registrationNonce?: string;
 } {
   return (
     isRecord(data) &&
@@ -3785,7 +3789,10 @@ function isStoreRefreshTokenPayload(data: unknown): data is {
     (data.accessToken === undefined ||
       (typeof data.accessToken === 'string' && data.accessToken.length <= MAX_TOKEN_LENGTH)) &&
     // #86 T9: renderer-supplied, so bounded and control-free; only ever hashed.
-    (data.serverUserId === undefined || isServerUserId(data.serverUserId))
+    (data.serverUserId === undefined || isServerUserId(data.serverUserId)) &&
+    (data.registrationNonce === undefined ||
+      (typeof data.registrationNonce === 'string' &&
+        REGISTRATION_NONCE_RE.test(data.registrationNonce)))
   );
 }
 
@@ -3881,6 +3888,7 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
         status: 'restored',
         accessToken: refreshResult.accessToken,
         sessionId: refreshResult.sessionId,
+        apiBase: sender.service.origin,
         e2eeKeys,
         rememberMe: restored.rememberMe,
         credentialOwner: state.credentialOwner,
@@ -3900,15 +3908,24 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
   return restore;
 });
 
+registerIpc(
+  'auth:stageRegistrationE2EEKeys',
+  'connection-bound',
+  (sender, _event, data: unknown) => {
+    if (!isStoreE2EEKeysPayload(data)) {
+      return rejectInvalidAuthPayload('auth:stageRegistrationE2EEKeys');
+    }
+    return sender.custody.stageRegistrationE2EEKeys(data);
+  }
+);
+
 registerIpc('auth:storeE2EEKeys', 'connection-bound', (sender, _event, data: unknown) => {
   if (!isStoreE2EEKeysPayload(data)) {
     return rejectInvalidAuthPayload('auth:storeE2EEKeys');
   }
 
-  // Surface persistence success/failure to the renderer (#1288) — a genuine
-  // keychain/disk write failure returns false rather than being swallowed.
-  // Staged in the SENDER's custody (#86 S2), so keys staged by one connection can only
-  // ever be adopted by that connection's own next credential, never by another's.
+  // Legacy un-nonced staging entry point kept for pre-v47 SPA compatibility.
+  // tokenManager.storeE2EEKeys refuses to stage without a registration nonce.
   return sender.custody.storeE2EEKeys(data);
 });
 

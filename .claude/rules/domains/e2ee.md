@@ -182,6 +182,14 @@ row that falls back to the current key is an unlabelled one (0 or absent).
   hand a failed epoch-1 row to `decryptForChannelWithVersion`, so that fallback
   still applies, and must assert its operation guard first so a fence is not
   retried as a miss.
+- Staged registration E2EE keys (written before email confirmation mints a
+  refresh credential) must go through `auth:stageRegistrationE2EEKeys` (IPC
+  contract v47), which binds the stage in `tokenManager` to a main-issued
+  `randomUUID()` registration nonce. `storeRefreshToken` adopts staged keys
+  only on matching `credentialGeneration` and constant-time nonce equality
+  (`crypto.timingSafeEqual`), and always clears the stage on publish,
+  `clearTokens`, and `restoreRefreshToken`. Un-nonced `auth:storeE2EEKeys`
+  returns `false` so older SPAs degrade safely to session-only keys.
 - Any surface that shows ciphertext needs the epoch next to it. The DM
   conversation-list preview carries `last_message.key_version` for this reason;
   without it the preview can only guess the current key. A notify

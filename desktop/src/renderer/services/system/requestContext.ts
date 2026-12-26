@@ -34,10 +34,10 @@ export interface ApiRequestContext {
  * a compile error here until this literal carries it too.
  */
 export function captureApiRequestContext(): ApiRequestContext {
-  const { accessToken, sessionId, authGeneration } = useAuthStore.getState();
+  const { accessToken, sessionId, tokenOrigin, authGeneration } = useAuthStore.getState();
   return {
     serverSelection: captureRuntimeServerSelection(),
-    authLifecycle: { accessToken, sessionId, authGeneration },
+    authLifecycle: { accessToken, sessionId, tokenOrigin, authGeneration },
   };
 }
 
