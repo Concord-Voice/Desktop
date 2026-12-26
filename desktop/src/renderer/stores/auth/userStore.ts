@@ -1113,6 +1113,9 @@ export const useUserStore = wrapStore(
           }
 
           if (response.status === 401) {
+            // Same-session 401s already caused apiFetch to call clearAccessToken()
+            // (advancing authGeneration while leaving accessToken null), so only
+            // suppress when a successor session holds a live accessToken.
             if (!isSameAuthLifecycle(lifecycle) && useAuthStore.getState().accessToken !== null) {
               void response.body?.cancel().catch(() => undefined);
               return;

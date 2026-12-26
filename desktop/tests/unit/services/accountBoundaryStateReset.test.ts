@@ -119,6 +119,39 @@ describe('account-boundary renderer state cleanup and encryption', () => {
       releaseFetch(jsonResponse({ invites: [{ id: 'stale', code: 'STALE' }] }, 200));
       await pendingFetch;
       expect(useInviteStore.getState().invites['srv-1']).toBeUndefined();
+
+      let releaseCreate!: (r: Response) => void;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              releaseCreate = resolve;
+            })
+        )
+      );
+      const pendingCreate = useInviteStore.getState().createInvite('srv-1');
+      await vi.waitFor(() => expect(releaseCreate).toBeTypeOf('function'));
+      useAuthStore.getState().beginAuthLifecycle('token-c', 'sess-c', API_BASE);
+      releaseCreate(jsonResponse({ invite: { id: 'stale-create', code: 'STALE-C' } }, 200));
+      await expect(pendingCreate).resolves.toBeNull();
+      expect(useInviteStore.getState().invites['srv-1']).toBeUndefined();
+
+      let releaseRevoke!: (r: Response) => void;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              releaseRevoke = resolve;
+            })
+        )
+      );
+      const pendingRevoke = useInviteStore.getState().revokeInvite('srv-1', 'inv-1');
+      await vi.waitFor(() => expect(releaseRevoke).toBeTypeOf('function'));
+      useAuthStore.getState().beginAuthLifecycle('token-d', 'sess-d', API_BASE);
+      releaseRevoke(jsonResponse({}, 200));
+      await expect(pendingRevoke).resolves.toBe(false);
     });
   });
 
@@ -270,22 +303,55 @@ describe('account-boundary renderer state cleanup and encryption', () => {
 
     it('fences an in-flight draft encryption write when gracefulReset runs before completion', async () => {
       let resolveEncrypt!: (value: string) => void;
+      const encryptPromise = new Promise<string>((resolve) => {
+        resolveEncrypt = resolve;
+      });
       vi.spyOn(e2eeService, 'isInitialized', 'get').mockReturnValue(true);
-      vi.spyOn(e2eeService, 'encryptPreferences').mockImplementation(
-        () =>
-          new Promise<string>((resolve) => {
-            resolveEncrypt = resolve;
-          })
-      );
+      vi.spyOn(e2eeService, 'encryptPreferences').mockReturnValue(encryptPromise);
 
       useDraftMessageStore
         .getState()
         .setDraft('dm-1', { text: 'in-flight', updatedAt: Date.now() });
       gracefulReset();
       resolveEncrypt('stale-ciphertext');
-      await flushDraftPersistence();
+      await encryptPromise;
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
 
       expect(localStorage.getItem('concord:draft-messages')).toBeNull();
+    });
+
+    it('merges restored drafts with a draft typed while rehydration is awaiting decryption', async () => {
+      const password = 'DraftMergePassword123!@#';
+      const regKeys = await generateRegistrationKeys(password);
+      await e2eeService.initialize(password, regKeys.wrappedPrivateKey, regKeys.keyDerivationSalt);
+
+      const now = Date.now();
+      useDraftMessageStore.getState().setDraft('old-ch', { text: 'persisted', updatedAt: now });
+      await flushDraftPersistence();
+
+      useDraftMessageStore.setState({ drafts: {} });
+      let releaseDecrypt!: (val: {
+        v: 1;
+        drafts: Record<string, { text: string; updatedAt: number }>;
+      }) => void;
+      vi.spyOn(e2eeService, 'decryptPreferences').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseDecrypt = resolve;
+          })
+      );
+
+      const rehydratePromise = rehydrateEncryptedDrafts();
+      await vi.waitFor(() => expect(releaseDecrypt).toBeTypeOf('function'));
+      useDraftMessageStore
+        .getState()
+        .setDraft('new-ch', { text: 'typed-live', updatedAt: now + 1 });
+      releaseDecrypt({ v: 1, drafts: { 'old-ch': { text: 'persisted', updatedAt: now } } });
+      await rehydratePromise;
+
+      expect(useDraftMessageStore.getState().getDraft('old-ch')?.text).toBe('persisted');
+      expect(useDraftMessageStore.getState().getDraft('new-ch')?.text).toBe('typed-live');
     });
   });
 

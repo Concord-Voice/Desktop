@@ -37,6 +37,7 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const FORBIDDEN_DRAFT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let persistenceGeneration = 0;
+let resetGeneration = 0;
 let pendingPersistPromise: Promise<void> | null = null;
 
 function removePersistedDrafts(): void {
@@ -119,7 +120,14 @@ function isValidDraftContent(value: unknown, now: number): value is DraftContent
 function sanitizeDecryptedDrafts(payload: unknown): Record<string, DraftContent> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
   const record = payload as Record<string, unknown>;
-  if (record.v !== 1 || !record.drafts || typeof record.drafts !== 'object') return {};
+  if (
+    record.v !== 1 ||
+    !record.drafts ||
+    typeof record.drafts !== 'object' ||
+    Array.isArray(record.drafts)
+  ) {
+    return {};
+  }
   const now = Date.now();
   const clean: Record<string, DraftContent> = {};
   for (const [key, value] of Object.entries(record.drafts as Record<string, unknown>)) {
@@ -144,6 +152,17 @@ function mergeDraftMaps(
   return merged;
 }
 
+function canApplyRehydrate(
+  capturedResetGen: number,
+  guard?: { isCurrent: () => boolean }
+): boolean {
+  return (
+    capturedResetGen === resetGeneration &&
+    e2eeService.isInitialized &&
+    (!guard || guard.isCurrent())
+  );
+}
+
 /**
  * Decrypt and restore persisted drafts for the currently unlocked session.
  * Any legacy plaintext or corrupt envelope is removed immediately.
@@ -151,7 +170,8 @@ function mergeDraftMaps(
 export async function rehydrateEncryptedDrafts(guard?: {
   isCurrent: () => boolean;
 }): Promise<void> {
-  const gen = persistenceGeneration;
+  if (guard && !guard.isCurrent()) return;
+  const capturedResetGen = resetGeneration;
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(DRAFT_STORAGE_KEY);
@@ -165,29 +185,22 @@ export async function rehydrateEncryptedDrafts(guard?: {
     removePersistedDrafts();
     return;
   }
-  if (!e2eeService.isInitialized || (guard && !guard.isCurrent())) return;
+  if (!e2eeService.isInitialized) return;
 
   let decrypted: unknown;
   try {
     decrypted = await e2eeService.decryptPreferences<DecryptedDraftPayload>(envelope.ciphertext);
   } catch {
-    if (gen === persistenceGeneration && (!guard || guard.isCurrent())) {
+    if (canApplyRehydrate(capturedResetGen, guard)) {
       removePersistedDrafts();
     }
     return;
   }
 
-  if (
-    gen !== persistenceGeneration ||
-    !e2eeService.isInitialized ||
-    (guard && !guard.isCurrent())
-  ) {
-    return;
-  }
+  if (!canApplyRehydrate(capturedResetGen, guard)) return;
   const restored = sanitizeDecryptedDrafts(decrypted);
   const current = useDraftMessageStore.getState().drafts;
-  const merged = mergeDraftMaps(restored, current);
-  useDraftMessageStore.setState({ drafts: merged });
+  useDraftMessageStore.setState({ drafts: mergeDraftMaps(restored, current) });
 }
 
 export const useDraftMessageStore = wrapStore(
@@ -197,6 +210,7 @@ export const useDraftMessageStore = wrapStore(
         drafts: {},
 
         setDraft: (targetId: string, content: DraftContent) => {
+          if (FORBIDDEN_DRAFT_KEYS.has(targetId)) return;
           const nextDrafts = { ...get().drafts, [targetId]: content };
           set({ drafts: nextDrafts });
           scheduleEncryptedPersist(nextDrafts);
@@ -218,6 +232,7 @@ export const useDraftMessageStore = wrapStore(
 
         clearAllDrafts: () => {
           persistenceGeneration += 1;
+          resetGeneration += 1;
           pendingPersistPromise = null;
           set({ drafts: {} });
           removePersistedDrafts();

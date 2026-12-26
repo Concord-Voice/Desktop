@@ -125,7 +125,10 @@ export const useInviteStore = wrapStore(
           set({ isLoading: true, error: null });
           try {
             const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/invites`);
-            if (!isInviteSessionCurrent(lifecycle, selection)) return;
+            if (!isInviteSessionCurrent(lifecycle, selection)) {
+              void res.body?.cancel().catch(() => undefined);
+              return;
+            }
             if (!res.ok) {
               const data = await res.json();
               if (!isInviteSessionCurrent(lifecycle, selection)) return;
@@ -157,7 +160,10 @@ export const useInviteStore = wrapStore(
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(opts || {}),
             });
-            if (!isInviteSessionCurrent(lifecycle, selection)) return null;
+            if (!isInviteSessionCurrent(lifecycle, selection)) {
+              void res.body?.cancel().catch(() => undefined);
+              return null;
+            }
             if (!res.ok) {
               const data = await res.json();
               if (!isInviteSessionCurrent(lifecycle, selection)) return null;
@@ -189,7 +195,10 @@ export const useInviteStore = wrapStore(
             const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/invites/${inviteId}`, {
               method: 'DELETE',
             });
-            if (!isInviteSessionCurrent(lifecycle, selection)) return false;
+            if (!isInviteSessionCurrent(lifecycle, selection)) {
+              void res.body?.cancel().catch(() => undefined);
+              return false;
+            }
             if (!res.ok) {
               const data = await res.json();
               if (!isInviteSessionCurrent(lifecycle, selection)) return false;
