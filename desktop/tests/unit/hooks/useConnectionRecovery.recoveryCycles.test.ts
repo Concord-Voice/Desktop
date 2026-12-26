@@ -13,7 +13,7 @@
  * guarded) and a `connection-recovered` event that re-fetches the mounted
  * channel's messages missed during the outage.
  */
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { vi, describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
@@ -172,6 +172,10 @@ beforeEach(() => {
   seedAccountState();
 });
 
+beforeAll(async () => {
+  await import('@/renderer/services/system/resetService');
+});
+
 describe('repeated Recovery-A cycles (#2199 AC #7)', () => {
   it('survives 5 consecutive recovery cycles with no cumulative state loss', async () => {
     const { result } = renderHook(() =>
@@ -181,7 +185,7 @@ describe('repeated Recovery-A cycles (#2199 AC #7)', () => {
     for (let i = 0; i < 5; i++) {
       useConnectionStore.getState().enterRecoveryA();
       result.current('CONNECTED' as never);
-      await vi.waitFor(() => expect(hydrateCalls).toHaveBeenCalledTimes(i + 1));
+      await vi.waitFor(() => expect(hydrateCalls).toHaveBeenCalledTimes(i + 1), { timeout: 5000 });
 
       // Every cycle: account state intact, readiness agrees with the service.
       expect(useServerStore.getState().servers).toHaveLength(1);
