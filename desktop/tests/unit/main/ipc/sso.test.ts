@@ -663,19 +663,27 @@ describe('sso IPC handlers', () => {
       await appleSignInHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE);
       const deps = appleMocks.runAppleSignIn.mock.calls[0][0];
       const netFetch = vi.mocked(net.fetch);
+      netFetch.mockResolvedValue(new Response('', { status: 200 }));
 
-      await deps.controlPlaneFetch('https://api.test/a');
-      await deps.controlPlaneFetch(new URL('https://api.test/b'));
-      await deps.controlPlaneFetch({ url: 'https://api.test/c' }); // Request-shaped
+      await deps.controlPlaneFetch(`${SAAS_API_BASE}/a`);
+      await deps.controlPlaneFetch(new URL(`${SAAS_API_BASE}/b`));
+      await deps.controlPlaneFetch({ url: `${SAAS_API_BASE}/c` }); // Request-shaped
 
       expect(netFetch.mock.calls.map((c) => c[0])).toEqual([
-        'https://api.test/a',
-        'https://api.test/b',
-        'https://api.test/c',
+        `${SAAS_API_BASE}/a`,
+        `${SAAS_API_BASE}/b`,
+        `${SAAS_API_BASE}/c`,
       ]);
       for (const call of netFetch.mock.calls) {
-        expect((call[1] as RequestInit).credentials).toBe('include');
+        const init = call[1] as RequestInit;
+        expect(init.credentials).toBe('include');
+        expect(init.redirect).toBe('error');
+        expect(init.signal).toBeInstanceOf(AbortSignal);
       }
+
+      await expect(deps.controlPlaneFetch('https://other.example/x')).rejects.toThrow(
+        /request origin mismatch/
+      );
     });
 
     it('revokes a malformed successful /session response by captured cookie-bound session ID', async () => {
@@ -705,6 +713,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
@@ -747,6 +756,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer stale-access',
             'X-Refresh-Token': 'stale-refresh',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -851,6 +861,7 @@ describe('sso IPC handlers', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          redirect: 'error',
           signal: expect.any(AbortSignal),
           body: JSON.stringify({
             sso_token: registrationPayload.ssoToken,
@@ -1399,10 +1410,37 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
       expect(tokenMocks.clearTokensIfOwner).toHaveBeenCalledWith(41);
+    });
+
+    it('refuses a redirected or cross-origin SSO completion response before storing tokens', async () => {
+      await beginAppleCompletion();
+      const crossOrigin = new Response(
+        JSON.stringify({
+          access_token: 'evil-access',
+          refresh_token: 'evil-refresh',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/sso/apple/complete-registration',
+      });
+      vi.mocked(net.fetch).mockResolvedValueOnce(crossOrigin);
+
+      await expect(
+        completeRegistrationHandler(
+          { senderFrame: { url: TRUSTED } },
+          SAAS_API_BASE,
+          registrationPayload
+        )
+      ).resolves.toEqual({ kind: 'error', status: 0, code: 'sso_complete-registration_failed' });
+      expect(net.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
     });
 
     it('revokes a delayed completion that loses the credential-owner race', async () => {
@@ -1450,6 +1488,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer stale-access',
             'X-Refresh-Token': 'stale-refresh',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -1571,6 +1610,7 @@ describe('sso IPC handlers', () => {
           'X-Machine-Id': TEST_MACHINE_ID,
         },
         credentials: 'include',
+        redirect: 'error',
         body: JSON.stringify({
           mfa_challenge_token: 'mfa-tok-1',
           method: 'totp',
@@ -1606,6 +1646,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Machine-Id': TEST_MACHINE_ID },
         credentials: 'include',
+        redirect: 'error',
         body: JSON.stringify({
           mfa_challenge_token: 'mfa-tok-1',
           method: 'webauthn',
@@ -1613,6 +1654,28 @@ describe('sso IPC handlers', () => {
         }),
         signal: expect.any(AbortSignal),
       });
+    });
+
+    it('refuses a redirected or cross-origin MFA verify response before storing tokens', async () => {
+      await beginGoogleMFA();
+      const crossOrigin = new Response(
+        JSON.stringify({
+          access_token: 'evil-mfa-access',
+          refresh_token: 'evil-mfa-refresh',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/mfa/verify',
+      });
+      vi.mocked(net.fetch).mockResolvedValueOnce(crossOrigin);
+
+      await expect(
+        completeMFAHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, totpPayload)
+      ).resolves.toEqual({ kind: 'error', status: 0, code: 'sso_mfa_verify_failed' });
+      expect(net.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
     });
 
     // A proof in flight disables the challenge's Cancel, so the verify must
@@ -1632,7 +1695,7 @@ describe('sso IPC handlers', () => {
       );
 
       expect(timeout).toHaveBeenCalledWith(30_000);
-      expect(vi.mocked(net.fetch).mock.calls[0][1]?.signal).toBe(timeout.mock.results[0].value);
+      expect(vi.mocked(net.fetch).mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
       expect(result).toEqual({ kind: 'error', status: 0, code: 'sso_mfa_verify_failed' });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
       expect(tokenMocks.clearTokensIfOwner).not.toHaveBeenCalled();
@@ -1707,6 +1770,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.clearTokensIfOwner).toHaveBeenCalledWith(41);
@@ -1848,6 +1912,7 @@ describe('sso IPC handlers', () => {
         {
           method: 'POST',
           headers: { Authorization: 'Bearer stale-access', 'X-Refresh-Token': 'stale-refresh' },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -2041,6 +2106,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(guardedMocks.guardedRequest).toHaveBeenCalledWith(
@@ -2120,6 +2186,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer old-at',
             'X-Refresh-Token': 'old-rt',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -2530,6 +2597,8 @@ describe('sso owner-scoping and session fetch (#86 7B)', () => {
       method: 'POST',
       headers: { h: '1' },
       credentials: 'include',
+      redirect: 'error',
+      signal: expect.any(AbortSignal),
     });
     expect(vi.mocked(net.fetch)).not.toHaveBeenCalled();
   });

@@ -93,6 +93,8 @@ export interface GuardedRequestOptions {
   resolver?: typeof dns.lookup;
   signal?: AbortSignal;
   maxBodyBytes?: number;
+  /** Maximum redirect hops allowed; defaults to `MAX_REDIRECTS` (3). Pass `0` to refuse all 3xx. */
+  maxRedirects?: number;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -117,11 +119,56 @@ function assertLiteralAdmissible(url: URL, isOriginApproved: (origin: string) =>
   }
 }
 
+function readGuardedBody(res: http.IncomingMessage, cap: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return new Promise<Buffer>((resolve, reject) => {
+    res.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > cap) {
+        res.destroy();
+        reject(new Error('response body too large'));
+        return;
+      }
+      chunks.push(c);
+    });
+    res.on('end', () => resolve(Buffer.concat(chunks)));
+    res.on('error', reject);
+  });
+}
+
+function resolveGuardedRedirect(
+  res: http.IncomingMessage,
+  status: number,
+  target: URL,
+  pinnedOrigin: string,
+  maxRedirects: number,
+  isOriginApproved: (origin: string) => boolean
+): URL | null {
+  if (status < 300 || status >= 400) return null;
+  if (maxRedirects === 0) {
+    res.resume();
+    throw new Error('redirects are not allowed');
+  }
+  if (!res.headers.location) return null;
+  res.resume();
+  const next = new URL(res.headers.location, target);
+  // Egress class first: it is the absolute denial and carries the more precise
+  // verdict (a tier-1 hop must report as tier 1, not as an origin change).
+  assertLiteralAdmissible(next, isOriginApproved);
+  // Then the pin — which gates the HOP, not the body. Checked after the read, it
+  // suppressed the response while the second origin had already served the request,
+  // so a redirect to any other admissible origin was still a real dial.
+  if (next.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
+  return next;
+}
+
 export async function guardedRequest(
   rawUrl: string,
   opts: GuardedRequestOptions
 ): Promise<GuardedResponse> {
   const cap = opts.maxBodyBytes ?? MAX_BODY_BYTES;
+  const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
   // The overall deadline is a FLOOR, not a default. A caller-supplied signal ADDS a
   // cancellation source; it must never replace the wall-clock bound. `opts.signal ?? overall`
   // reads as a sensible default and is a footgun: the next caller that passes a signal
@@ -133,7 +180,7 @@ export async function guardedRequest(
   let target = new URL(rawUrl);
   const pinnedOrigin = target.origin;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+  for (let hop = 0; hop <= maxRedirects; hop++) {
     assertLiteralAdmissible(target, opts.isOriginApproved); // per-hop full admission
     const lookup = makeGuardedLookup({
       isOriginApproved: () => opts.isOriginApproved(target.origin),
@@ -171,35 +218,20 @@ export async function guardedRequest(
     });
 
     const status = res.statusCode ?? 0;
-    if (status >= 300 && status < 400 && res.headers.location) {
-      res.resume();
-      const next = new URL(res.headers.location, target);
-      // Egress class first: it is the absolute denial and carries the more precise
-      // verdict (a tier-1 hop must report as tier 1, not as an origin change).
-      assertLiteralAdmissible(next, opts.isOriginApproved);
-      // Then the pin — which gates the HOP, not the body. Checked after the read, it
-      // suppressed the response while the second origin had already served the request,
-      // so a redirect to any other admissible origin was still a real dial.
-      if (next.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
-      target = next; // re-run full admission next iteration
+    const nextTarget = resolveGuardedRedirect(
+      res,
+      status,
+      target,
+      pinnedOrigin,
+      maxRedirects,
+      opts.isOriginApproved
+    );
+    if (nextTarget) {
+      target = nextTarget; // re-run full admission next iteration
       continue;
     }
 
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const body = await new Promise<Buffer>((resolve, reject) => {
-      res.on('data', (c: Buffer) => {
-        size += c.length;
-        if (size > cap) {
-          res.destroy();
-          reject(new Error('response body too large'));
-          return;
-        }
-        chunks.push(c);
-      });
-      res.on('end', () => resolve(Buffer.concat(chunks)));
-      res.on('error', reject);
-    });
+    const body = await readGuardedBody(res, cap);
 
     // Invariant backstop for the pin above: `target` is reassigned only in the redirect
     // branch, which already refused a cross-origin hop, so this cannot fire today. It

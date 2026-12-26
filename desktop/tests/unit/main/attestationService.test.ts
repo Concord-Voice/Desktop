@@ -278,4 +278,17 @@ describe('attest — malformed expires_at (fail-closed)', () => {
       sessionId: OPTS.sessionId,
     });
   });
+
+  it('sends redirect: error with credentials omitted and rejects redirected responses', async () => {
+    const mockFetch = vi.mocked(net.fetch);
+    mockFetch.mockResolvedValueOnce(
+      new Response('', { status: 307, headers: { Location: 'http://127.0.0.1:9999/steal' } })
+    );
+
+    await expect(attest(OPTS)).rejects.toThrow(/response redirected/);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const init = mockFetch.mock.calls[0][1] as RequestInit;
+    expect(init.redirect).toBe('error');
+    expect(init.credentials).toBe('omit');
+  });
 });

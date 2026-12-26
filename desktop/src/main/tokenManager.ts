@@ -13,7 +13,7 @@
  *   custody does can reach another's memory or files.
  * - Refresh token: encrypted on disk + held in main process memory
  * - Access token: returned to renderer via IPC, memory-only (never persisted)
- * - Token refresh: main process makes HTTP calls via net.fetch()
+ * - Token refresh: main process makes HTTP calls via authFetch() (redirect: 'error', origin-pinned)
  * - Tamper detection: safeStorage.decryptStringAsync() rejects on corrupted
  *   ciphertext; Linux files not under a keyring key (the hardcoded key is
  *   unauthenticated and forgeable) are refused before decryption the same way
@@ -22,12 +22,13 @@
  *   async disk writes after it are queued and re-check ownership after each await.
  */
 
-import { app, safeStorage, net } from 'electron';
+import { app, safeStorage } from 'electron';
 import path from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { getMachineId } from './machineId';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from './authResponse';
+import { authFetch } from './authFetch';
 import { clearAttestationToken } from './attestationService';
 import { encryptForDisk, isSecureStorageAvailable, isUnprotectedCiphertext } from './secureStorage';
 import type { CredentialOwner, RefreshResult } from './ipcContract';
@@ -1090,7 +1091,7 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
         // sufficient diagnostics; deriving a suffix correlation handle from
         // refresh-token bytes violates internal-reference
         const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
-        const response = await net.fetch(`${owner.apiBase}/api/v1/auth/refresh`, {
+        const response = await authFetch(owner.apiBase, '/api/v1/auth/refresh', {
           method: 'POST',
           headers: {
             'X-Refresh-Token': owner.refreshToken,
@@ -1205,11 +1206,16 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
         headers['X-Refresh-Token'] = refreshToken;
       }
 
-      await net.fetch(`${apiBase}/api/v1/auth/logout`, {
-        method: 'POST',
-        headers,
-        credentials: 'omit',
-      });
+      await authFetch(
+        apiBase,
+        '/api/v1/auth/logout',
+        {
+          method: 'POST',
+          headers,
+          credentials: 'omit',
+        },
+        { timeoutMs: 10_000 }
+      );
     } catch (err) {
       console.error('[TokenManager] Logout request failed:', errorMessage(err));
     }

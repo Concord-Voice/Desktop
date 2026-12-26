@@ -74,6 +74,7 @@ import { app, shell } from 'electron';
 import { getApiBaseUrl, PRODUCTION_API_BASE } from '../apiBaseUrl';
 import { firstPartyApiOrigin } from '../firstPartyOrigin';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from '../authResponse';
+import { authFetch } from '../authFetch';
 import {
   bindOwner,
   isOwnerCurrent,
@@ -451,6 +452,7 @@ async function revokeExplicitSession(
     await guardedRequest(`${apiBase}/api/v1/auth/logout`, {
       method: 'POST',
       headers,
+      maxRedirects: 0,
       // Same split as the probe: origin trust admitted this apiBase for credential
       // custody, but dialling a tier-2 address needs consent taken AT tier 2.
       isOriginApproved: (origin) => isTier2DialApproved(origin),
@@ -506,12 +508,16 @@ async function revokeCookieBoundSession(
 ): Promise<void> {
   if (!sessionId || !UUID_PATTERN.test(sessionId)) return;
   try {
-    await fetchFn(`${apiBase}/api/v1/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Session-ID': sessionId },
-      signal: AbortSignal.timeout(COOKIE_SESSION_REVOKE_TIMEOUT_MS),
-    });
+    await authFetch(
+      apiBase,
+      '/api/v1/auth/logout',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Session-ID': sessionId },
+      },
+      { fetchFn, timeoutMs: COOKIE_SESSION_REVOKE_TIMEOUT_MS }
+    );
   } catch {
     // Best effort; the session ID + cookie hash match prevents successor revoke.
   }
@@ -695,12 +701,19 @@ export function registerSSOIPC(): void {
 
   const controlPlaneFetch = (
     fetchFn: SessionFetch,
+    apiBase: string,
     sessionUrl: string,
     onSession: (sessionId: string | null) => void
   ): typeof fetch =>
     (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = resolveFetchUrl(input);
-      const response = await fetchFn(url, { ...init, credentials: 'include' });
+      const { redirect: _ignoredRedirect, ...restInit } = init ?? {};
+      const response = await authFetch(
+        apiBase,
+        url,
+        { ...restInit, credentials: 'include' },
+        { fetchFn }
+      );
       if (url === sessionUrl && response.ok) onSession(captureSessionId(response));
       return response;
     }) as typeof fetch;
@@ -793,15 +806,17 @@ export function registerSSOIPC(): void {
     const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetchFn(
-        `${completion.apiBase}/api/v1/auth/sso/${completion.provider}/${endpoint}`,
+      response = await authFetch(
+        completion.apiBase,
+        `/api/v1/auth/sso/${completion.provider}/${endpoint}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify(requestBody),
           signal,
-        }
+        },
+        { fetchFn }
       );
     } catch {
       return { kind: 'error', status: 0, code: `sso_${endpoint}_failed` };
@@ -883,23 +898,28 @@ export function registerSSOIPC(): void {
     const signal = AbortSignal.timeout(SSO_MFA_VERIFY_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetchFn(`${mfa.apiBase}/api/v1/auth/mfa/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          // Same device-binding header the renderer sent pre-#2424; main now
-          // owns the POST, so it supplies the machine id for this apiBase.
-          'X-Machine-Id': getMachineId(mfa.apiBase),
+      response = await authFetch(
+        mfa.apiBase,
+        '/api/v1/auth/mfa/verify',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            // Same device-binding header the renderer sent pre-#2424; main now
+            // owns the POST, so it supplies the machine id for this apiBase.
+            'X-Machine-Id': getMachineId(mfa.apiBase),
+          },
+          credentials: 'include',
+          body: JSON.stringify(requestBody),
+          // The renderer disables the challenge's Cancel while this proof is in
+          // flight, so it must settle. The bound lives HERE, where the
+          // credential is stored: a renderer-side timeout cannot stop main from
+          // storing a late credential that no session admits (#3423). It covers
+          // the body read too; a cut body parses to null and stores nothing.
+          signal,
         },
-        credentials: 'include',
-        body: JSON.stringify(requestBody),
-        // The renderer disables the challenge's Cancel while this proof is in
-        // flight, so it must settle. The bound lives HERE, where the
-        // credential is stored: a renderer-side timeout cannot stop main from
-        // storing a late credential that no session admits (#3423). It covers
-        // the body read too; a cut body parses to null and stores nothing.
-        signal,
-      });
+        { fetchFn, timeoutMs: SSO_MFA_VERIFY_TIMEOUT_MS }
+      );
     } catch {
       return { kind: 'error', status: 0, code: 'sso_mfa_verify_failed' };
     }
@@ -1268,6 +1288,7 @@ export function registerSSOIPC(): void {
           // Plan deviation D2.
           controlPlaneFetch: controlPlaneFetch(
             fetchFn,
+            apiBase,
             `${apiBase}/api/v1/auth/sso/apple/session`,
             onSession
           ),
@@ -1319,6 +1340,7 @@ export function registerSSOIPC(): void {
           // refresh-token cookie lands in this connection's jar (parity with Apple).
           controlPlaneFetch: controlPlaneFetch(
             fetchFn,
+            apiBase,
             `${apiBase}/api/v1/auth/sso/google/session`,
             onSession
           ),
