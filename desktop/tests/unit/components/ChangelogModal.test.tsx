@@ -77,7 +77,7 @@ const section = (version: string, body: string, preamble = ''): ChangelogSection
   version,
   label: version,
   date: '2026-07-01',
-  body: preamble ? `${preamble}\n\n${body}` : body,
+  body,
   preamble,
 });
 
