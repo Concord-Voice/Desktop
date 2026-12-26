@@ -16,6 +16,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { mockChannel } from '../../mocks/fixtures';
@@ -91,6 +92,7 @@ beforeEach(() => {
   mockInvalidateChannelKey.mockClear();
   mockRevokeChannelAccess.mockClear();
   useAuthStore.getState().setAccessToken('mock-token');
+  useUserStore.setState({ user: { id: UUID_USER, username: 'me' } as never });
   useChannelStore.getState().addChannel(mockChannel);
   useChatStore.setState({ isConnected: true });
 });
@@ -125,7 +127,12 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
   }
 
   const beInChannel = (channelId: string) =>
-    useVoiceStore.getState().setActiveChannel(channelId, 'voice', UUID_SERVER);
+    useVoiceStore.setState({
+      activeChannelId: channelId,
+      activeChannelName: 'voice',
+      activeServerId: UUID_SERVER,
+      connectionState: 'connected',
+    });
 
   it('joins the target on voice_move and does not leave first', async () => {
     beInChannel(UUID_FROM);
@@ -181,6 +188,26 @@ describe('useWebSocketMessages — voice_move handler (#487)', () => {
   it('ignores voice_move while a leave is in progress', async () => {
     beInChannel(UUID_FROM);
     mockIsLeaving.mockReturnValue(true);
+
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).not.toHaveBeenCalled();
+  });
+
+  it('ignores voice_move targeting another user', async () => {
+    beInChannel(UUID_FROM);
+    useUserStore.setState({
+      user: { id: '99999999-9999-4999-8999-999999999999', username: 'other' } as never,
+    });
+
+    await sendVoiceMove();
+
+    expect(mockJoinChannel).not.toHaveBeenCalled();
+  });
+
+  it('ignores voice_move when voice connectionState is disconnected', async () => {
+    beInChannel(UUID_FROM);
+    useVoiceStore.setState({ connectionState: 'disconnected' });
 
     await sendVoiceMove();
 

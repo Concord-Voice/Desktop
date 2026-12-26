@@ -25,6 +25,7 @@ interface FriendOrgState {
   setCategoryStyle: (id: string, style: { emoji?: string; color?: string | null }) => void;
   deleteCategory: (id: string) => void;
   assignFriend: (friendUserId: string, categoryId: string | null) => void;
+  removeFriend: (friendUserId: string) => void;
   reorderSections: (order: string[]) => void;
   pruneFriends: (validFriendUserIds: string[]) => void;
   _hydrate: (blob: FriendOrgBlob) => void;
@@ -89,6 +90,9 @@ export const useFriendOrgStore = createStore<FriendOrgState>()((set) => ({
 
   assignFriend: (friendUserId, categoryId) =>
     set((s) => ({ categories: reassignMember(s.categories, friendUserId, categoryId) })),
+
+  removeFriend: (friendUserId) =>
+    set((s) => ({ categories: reassignMember(s.categories, friendUserId, null) })),
 
   reorderSections: (order) => set({ sectionOrder: order }),
 

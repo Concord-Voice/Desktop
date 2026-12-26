@@ -1,6 +1,5 @@
 import { renderHook, act } from '@testing-library/react';
 import { useImageUpload } from '@/renderer/hooks/messaging/useImageUpload';
-import { API_BASE } from '@/renderer/config';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { vi } from 'vitest';
 
@@ -116,8 +115,9 @@ describe('useImageUpload', () => {
 
   describe('handleCropCancel', () => {
     it('clears pending state without changing preview', () => {
+      const existingPreview = 'data:image/png;base64,EXISTING';
       const { result } = renderHook(() =>
-        useImageUpload({ ...defaultOptions, initialUrl: '/existing.png' })
+        useImageUpload({ ...defaultOptions, initialUrl: existingPreview })
       );
 
       // Open crop
@@ -134,7 +134,7 @@ describe('useImageUpload', () => {
 
       expect(result.current.showCrop).toBe(false);
       expect(result.current.pendingFile).toBeNull();
-      expect(result.current.preview).toBe(`${API_BASE}/existing.png`);
+      expect(result.current.preview).toBe(existingPreview);
     });
   });
 
@@ -161,10 +161,11 @@ describe('useImageUpload', () => {
       expect(result.current.imageUrl).toBe('/uploaded.png');
 
       // Reset
-      act(() => result.current.reset('/new-initial.png'));
+      const newInitialPreview = 'data:image/png;base64,NEWINITIAL';
+      act(() => result.current.reset(newInitialPreview));
 
-      expect(result.current.preview).toBe(`${API_BASE}/new-initial.png`);
-      expect(result.current.imageUrl).toBe('/new-initial.png');
+      expect(result.current.preview).toBe(newInitialPreview);
+      expect(result.current.imageUrl).toBe(newInitialPreview);
       expect(result.current.removed).toBe(false);
       expect(result.current.pendingFile).toBeNull();
       expect(result.current.showCrop).toBe(false);
