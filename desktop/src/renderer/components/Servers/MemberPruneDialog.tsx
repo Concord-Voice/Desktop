@@ -132,6 +132,17 @@ export default function MemberPruneDialog({
       );
       return;
     }
+    if (next.status === 'preview') {
+      // A status read may precede a delayed confirmation. Keep the same
+      // server-owned preview and require explicit selection before retrying.
+      setReceipt(null);
+      setSelected(new Set());
+      setOutcomeUnknown(false);
+      setError(
+        'The server still shows this preview as unconfirmed. Review and select members again before retrying.'
+      );
+      return;
+    }
     setReceipt(next);
     setOutcomeUnknown(
       next.status !== 'completed' || next.results.some((item) => item.outcome === 'unconfirmed')
@@ -200,7 +211,8 @@ export default function MemberPruneDialog({
     }
   };
   const toggle = (userId: string, checked: boolean) => {
-    if (busy) return;
+    if (busy || outcomeUnknown) return;
+    setError(null);
     setSelected((current) => {
       const next = new Set(current);
       if (checked && next.size < 25) next.add(userId);

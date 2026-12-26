@@ -43,6 +43,8 @@ Members with both **Kick Members** and **View Member Activity** can select
 and one of the available periods from 7 days through 1 year. The server shows
 a preview first. Select the members to remove, then confirm the exact batch.
 
+If confirmation is interrupted, choose **Check status**. If the server still shows an unconfirmed preview, review the list and select members again. Desktop never resends a removal automatically.
+
 Each preview contains at most 25 candidates. To get a fresh preview after it expires or is no longer available, return to **Prune members** and create another preview.
 
 Pruning removes server membership only. It does not ban people, delete accounts, remove messages, or continue to another batch by itself. The server excludes accounts with unknown activity, protected roles, and current visible presence. It checks again when you confirm, and protects anyone then participating in server voice.

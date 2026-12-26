@@ -182,6 +182,34 @@ describe('MemberPruneDialog', () => {
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
   });
 
+  it('returns to review with no selection when the server still has an unconfirmed preview', async () => {
+    previewMemberPrune.mockResolvedValue(preview);
+    confirmMemberPrune.mockRejectedValue(new Error('request interrupted'));
+    getMemberPruneStatus.mockResolvedValue({
+      previewId: 'preview-1',
+      status: 'preview',
+      results: [],
+      counts: {},
+    });
+    const onComplete = vi.fn();
+    open({ onComplete });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview members' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Alpha Name/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove 1 member' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Check status' }));
+    expect(
+      await screen.findByText(/server still shows this preview as unconfirmed/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Pruning is still being confirmed.')).not.toBeInTheDocument();
+    const candidate = screen.getByRole('checkbox', { name: /Alpha Name/ });
+    expect(candidate).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Remove 0 members' })).toBeDisabled();
+    fireEvent.click(candidate);
+    expect(screen.getByRole('button', { name: 'Remove 1 member' })).toBeEnabled();
+    expect(confirmMemberPrune).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
   it('shows an unknown result as an unresolved state when both confirmation and receipt recovery fail', async () => {
     previewMemberPrune.mockResolvedValue(preview);
     confirmMemberPrune.mockRejectedValue(new Error('network interrupted'));
