@@ -1,3 +1,7 @@
+import { within } from '@testing-library/react';
+import { useMemberStore } from '@/renderer/stores/chat/memberStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { installTopLayerEmulation, SettingsStandIn } from '../../../helpers/topLayerEmulation';
 import { render, screen, fireEvent } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import MemberListPanel from '@/renderer/components/Servers/MemberListPanel';
@@ -133,10 +137,54 @@ const defaultProps = {
   ownerUserId: 'owner-1',
 };
 
+installTopLayerEmulation();
+
 describe('MemberListPanel', () => {
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
+  });
+
+  it('keeps the Add Role menu inside the native Settings dialog top layer', () => {
+    render(
+      <SettingsStandIn>
+        <MemberListPanel {...defaultProps} />
+      </SettingsStandIn>
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+    expect(dialog).toHaveAttribute('open');
+    const row = within(dialog).getByText('bob').closest('.member-row')!;
+    fireEvent.click(row.querySelector('.member-role-add-btn') as HTMLElement);
+    expect(screen.getByRole('menu', { hidden: true })).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('menu'),
+      'Add Role must be interactive inside the Settings modal'
+    ).toBeInTheDocument();
+  });
+
+  it('shows self online, peer DND and offline-equivalent invisible presence', () => {
+    useUserStore.getState().setUser({ id: 'u1', username: 'alice' });
+    useMemberStore.setState({
+      selfStatus: 'online',
+      userStatuses: new Map([
+        ['u2', 'dnd'],
+        ['u3', 'invisible'],
+      ]),
+      onlineUserIds: new Set(['u2']),
+    });
+    const members = [...mockMembers, { ...mockMembers[1], user_id: 'u3', username: 'Charlie' }];
+    render(<MemberListPanel {...defaultProps} members={members} />);
+    for (const [name, status] of [
+      ['Alice', 'online'],
+      ['bob', 'do not disturb'],
+      ['Charlie', 'offline'],
+    ]) {
+      const row = screen.getByText(name).closest('.member-row') as HTMLElement;
+      expect(
+        within(row).queryByLabelText(`${name} is ${status}`),
+        `${name} should be ${status}`
+      ).toBeInTheDocument();
+    }
   });
 
   it('renders column headers', () => {
