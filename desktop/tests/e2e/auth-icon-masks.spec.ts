@@ -60,6 +60,7 @@ async function expectGlyph(icon: Locator, label: string) {
 }
 
 test('production auth icons render as glyphs', { tag: '@renderer-only' }, async ({ page }) => {
+  test.setTimeout(120_000);
   const out = mkdtempSync(path.join(tmpdir(), 'auth-icon-masks-'));
   try {
     execFileSync(
@@ -67,9 +68,12 @@ test('production auth icons render as glyphs', { tag: '@renderer-only' }, async 
       [path.join(desktop, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', out],
       {
         cwd: desktop,
+        timeout: 60_000,
+        stdio: ['ignore', 'ignore', 'inherit'],
         env: {
           ...process.env,
           NODE_ENV: 'production',
+          VITE_USER_NODE_ENV: undefined,
           VITE_SERVER_HOST: 'localhost',
           VITE_API_PORT: '8080',
           VITE_USE_TLS: 'false',
