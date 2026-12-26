@@ -119,6 +119,24 @@ function assertLiteralAdmissible(url: URL, isOriginApproved: (origin: string) =>
   }
 }
 
+function readGuardedBody(res: http.IncomingMessage, cap: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return new Promise<Buffer>((resolve, reject) => {
+    res.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > cap) {
+        res.destroy();
+        reject(new Error('response body too large'));
+        return;
+      }
+      chunks.push(c);
+    });
+    res.on('end', () => resolve(Buffer.concat(chunks)));
+    res.on('error', reject);
+  });
+}
+
 export async function guardedRequest(
   rawUrl: string,
   opts: GuardedRequestOptions
@@ -192,21 +210,7 @@ export async function guardedRequest(
       continue;
     }
 
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const body = await new Promise<Buffer>((resolve, reject) => {
-      res.on('data', (c: Buffer) => {
-        size += c.length;
-        if (size > cap) {
-          res.destroy();
-          reject(new Error('response body too large'));
-          return;
-        }
-        chunks.push(c);
-      });
-      res.on('end', () => resolve(Buffer.concat(chunks)));
-      res.on('error', reject);
-    });
+    const body = await readGuardedBody(res, cap);
 
     // Invariant backstop for the pin above: `target` is reassigned only in the redirect
     // branch, which already refused a cross-origin hop, so this cannot fire today. It
