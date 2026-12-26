@@ -29,6 +29,17 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members.
+
+### Added
+
+- **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
+- **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
+
+### Fixed
+
+- **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
+
 ## [0.6.3] - 2026-12-26
 
 This release refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy. It also restores KLIPY GIFs and server-pushed configuration, reduces cold-start API and E2EE key requests, improves voice join recovery, and hardens API client, auth, encryption, and updater security.

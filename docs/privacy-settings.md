@@ -87,6 +87,10 @@ Your choices are enforced by the server, not by the app. Hiding a button in the
 client is a convenience; the server rejects a disallowed request regardless of
 what any client shows.
 
+Member profile cards in Server Settings offer a friend request only when the
+request is eligible. See [Managing server members](member-management.md) for
+the related profile and moderation controls.
+
 ## Who Can Send You Friend Requests
 
 Three modes, from most to least restrictive:

@@ -34,12 +34,23 @@ vi.mock('@/renderer/components/Permissions/PermissionGrid', () => ({
     value,
     onChange,
     mode,
+    categories,
   }: {
     value: bigint;
     onChange: (v: bigint) => void;
     mode: string;
+    categories?: Array<{ permissions: Array<{ key: string }> }>;
   }) => (
-    <div data-testid="permission-grid" data-mode={mode}>
+    <div
+      data-testid="permission-grid"
+      data-mode={mode}
+      data-permission-keys={
+        categories
+          ?.flatMap((group) => group.permissions)
+          .map((permission) => permission.key)
+          .join(',') ?? ''
+      }
+    >
       <button data-testid="set-perm" onClick={() => onChange(value | 1n)}>
         Set Perm
       </button>
@@ -209,6 +220,24 @@ describe('RoleEditorPanel', () => {
 
     const grid = screen.getByTestId('permission-grid');
     expect(grid).toHaveAttribute('data-mode', 'role');
+  });
+
+  it('hides View Member Activity from an older server role editor', () => {
+    render(<RoleEditorPanel {...defaultProps} memberActivityEnabled={false} />);
+    selectModerator();
+    expect(screen.getByTestId('permission-grid')).not.toHaveAttribute(
+      'data-permission-keys',
+      expect.stringContaining('VIEW_MEMBER_ACTIVITY')
+    );
+  });
+
+  it('shows View Member Activity only when the server advertises the capability', () => {
+    render(<RoleEditorPanel {...defaultProps} memberActivityEnabled />);
+    selectModerator();
+    expect(screen.getByTestId('permission-grid')).toHaveAttribute(
+      'data-permission-keys',
+      expect.stringContaining('VIEW_MEMBER_ACTIVITY')
+    );
   });
 
   it('save button calls onSaveRole with correct data', async () => {
