@@ -97,6 +97,7 @@ import {
 } from './selfHostedSessionRoute';
 import { handleChannelCacheProtocolRequest } from './spaCache/cacheProtocol';
 import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import { activeCeremonyOriginForSession } from './webauthnCeremony';
 import type { UpdateChannel } from '../shared/updateChannel';
 
 /**
@@ -125,32 +126,60 @@ export interface CaptureArbiter {
   ): boolean;
 }
 
-/** #87: off-document checks deny these outright (RC-5). Mirrors `CAPTURE_PERMISSIONS`. */
-const OFF_DOCUMENT_DENIED: ReadonlySet<string> = new Set(['media', 'display-capture']);
-
-/** Today's policy: deny `geolocation`, allow the rest. */
-const DENIED_PERMISSIONS: ReadonlySet<string> = new Set(['geolocation']);
-
-/** Device classes today's handler permits (`hid` carries WebAuthn security keys). */
-const PERMITTED_DEVICE_TYPES: ReadonlySet<string> = new Set([
-  'camera',
-  'microphone',
-  'speaker',
-  'hid',
+/** Explicit allowlist of non-capture, non-clipboard permissions used by the renderer. */
+const ALLOWED_PRIMARY_PERMISSIONS: ReadonlySet<string> = new Set([
+  'notifications',
+  'fullscreen',
+  'speaker-selection',
 ]);
+
+/** Capture permissions delegated to captureLeaseArbiter once installed. */
+const CAPTURE_DEFAULT_PERMISSIONS: ReadonlySet<string> = new Set(['media', 'display-capture']);
+
+/** Off-document (`wc === null`) permission checks allowed (Chromium notifications check). */
+const OFF_DOCUMENT_ALLOWED: ReadonlySet<string> = new Set(['notifications']);
+
+/** FIDO2/CTAP2 HID usage page (WebAuthn security keys only). */
+const FIDO_HID_USAGE_PAGE = 0xf1d0;
 
 /** One path segment: `profiles/<dirKey>/session` must not climb out of `profiles/`. */
 const SAFE_DIR_KEY = /^[0-9A-Za-z_-]+$/;
 
-function staticPolicyAllows(permission: string): boolean {
-  return !DENIED_PERMISSIONS.has(permission);
+function isFidoHidDevice(
+  device: { collections?: ReadonlyArray<{ usagePage?: number }> } | null | undefined
+): boolean {
+  return (
+    Array.isArray(device?.collections) &&
+    device.collections.some((c) => c?.usagePage === FIDO_HID_USAGE_PAGE)
+  );
 }
 
-/** An unbound requester (`ref === null`) is denied; otherwise today's policy. */
+function originOfUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function staticPolicyAllows(permission: string, ctx?: ArbiterContext): boolean {
+  if (CAPTURE_DEFAULT_PERMISSIONS.has(permission)) return true;
+  if (!ALLOWED_PRIMARY_PERMISSIONS.has(permission)) return false;
+  if (ctx !== undefined && (ctx.role !== 'primary' || ctx.isMainFrame !== true)) return false;
+  return true;
+}
+
+/** An unbound requester (`ref === null`) is denied; otherwise explicit allowlist. */
 export const defaultCaptureArbiter: CaptureArbiter = Object.freeze({
-  decide(ref: ConnectionRef | null, permission: string): boolean {
+  decide(
+    ref: ConnectionRef | null,
+    permission: string,
+    _details?: unknown,
+    ctx?: ArbiterContext
+  ): boolean {
     if (ref === null) return false;
-    return staticPolicyAllows(permission);
+    return staticPolicyAllows(permission, ctx);
   },
 });
 
@@ -277,10 +306,23 @@ function decideFor(
   }
 }
 
-/** An off-document check (`wc === null`): capture denied, the rest the static policy. */
+/** An off-document check (`wc === null`): explicit allowlist (`notifications` only). */
 function offDocumentCheckAllows(permission: string): boolean {
-  if (CLIPBOARD_PERMISSIONS.has(permission) || OFF_DOCUMENT_DENIED.has(permission)) return false;
-  return staticPolicyAllows(permission);
+  return OFF_DOCUMENT_ALLOWED.has(permission);
+}
+
+function isRequestingOriginPermitted(
+  wc: WebContents,
+  requestingOrigin: string,
+  deps: ConnectionSessionDeps
+): boolean {
+  if (!requestingOrigin) return true;
+  const record = boundRecord(wc, deps);
+  if (!record) return false;
+  const service = deps.getService(record.serviceId);
+  if (!service) return false;
+  const candidate = requestingOrigin.endsWith('/') ? requestingOrigin : `${requestingOrigin}/`;
+  return isPermittedFrameUrlForKind(candidate, service.kind, deps.remoteSpaOrigin());
 }
 
 /**
@@ -315,24 +357,39 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
 
   // Chromium queries this synchronously to verify grants; a document check resolves
   // its binding like a request. `null` is an off-document check (module header).
-  ses.setPermissionCheckHandler((wc, permission, _requestingOrigin, details) =>
-    wc === null
-      ? offDocumentCheckAllows(permission)
-      : decideFor(wc, permission, details, deps, 'check')
-  );
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    if (wc === null) return offDocumentCheckAllows(permission);
+    if (!isRequestingOriginPermitted(wc, requestingOrigin, deps)) return false;
+    return decideFor(wc, permission, details, deps, 'check');
+  });
 
-  // Device checks carry an origin and no webContents (module header).
-  ses.setDevicePermissionHandler((details) => PERMITTED_DEVICE_TYPES.has(details.deviceType));
+  // Device checks carry an origin and no webContents: grant HID only while a WebAuthn
+  // ceremony is active on this session, for that exact origin and a FIDO2 device.
+  ses.setDevicePermissionHandler((details) => {
+    if (details.deviceType !== 'hid') return false;
+    const ceremonyOrigin = activeCeremonyOriginForSession(ses);
+    if (!ceremonyOrigin || details.origin !== ceremonyOrigin) return false;
+    return isFidoHidDevice(
+      details.device as { collections?: ReadonlyArray<{ usagePage?: number }> } | null | undefined
+    );
+  });
 
-  // HID device selection: auto-select for WebAuthn hardware security keys in every
-  // connection, self-hosted views included.
+  // HID device selection: permit only FIDO2 security keys for the active WebAuthn
+  // ceremony's session and origin; never auto-select arbitrary HID devices.
   ses.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();
-    if (details.deviceList && details.deviceList.length > 0) {
-      callback(details.deviceList[0].deviceId);
-    } else {
+    const ceremonyOrigin = activeCeremonyOriginForSession(ses);
+    if (!ceremonyOrigin) {
       callback('');
+      return;
     }
+    const frameUrl = details.frame?.url;
+    if (!frameUrl || originOfUrl(frameUrl) !== ceremonyOrigin) {
+      callback('');
+      return;
+    }
+    const match = details.deviceList?.find((d) => isFidoHidDevice(d));
+    callback(match ? match.deviceId : '');
   });
 
   // A download opens the system Save dialog over the window that started it. A call pop-out is

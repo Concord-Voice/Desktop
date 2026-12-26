@@ -67,6 +67,7 @@
  */
 // `isIP` is imported as a NAMED binding, not a default `net` namespace: `net` is
 // already bound to Electron's `net` above/below, and a default import would shadow it.
+import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import { app, shell } from 'electron';
@@ -1049,10 +1050,23 @@ export function registerSSOIPC(): void {
   registerIpc(
     'sso:startLoopback',
     'connection-bound',
-    async (sender) => {
+    async (sender, _event, requestedState?: unknown) => {
+      let expectedState: string;
+      if (requestedState === undefined) {
+        expectedState = randomBytes(32).toString('base64url');
+      } else if (
+        typeof requestedState === 'string' &&
+        requestedState.length >= 16 &&
+        requestedState.length <= 512 &&
+        /^[A-Za-z0-9._~-]+$/.test(requestedState)
+      ) {
+        expectedState = requestedState;
+      } else {
+        throw new Error('sso:startLoopback: invalid expectedState');
+      }
       const id = sender.ref.connectionId;
       const owner = ownerNow(sender);
-      const handle = await startLoopback();
+      const handle = await startLoopback({ expectedState: () => expectedState });
       // Auto-cleanup if the promise settles outside an awaitCallback call —
       // e.g. the loopback timed out before the renderer wired up the await,
       // or a stale entry from a flow the renderer abandoned without sending
@@ -1070,7 +1084,7 @@ export function registerSSOIPC(): void {
       const superseded = active.get(id);
       active.set(id, { handle, owner });
       superseded?.handle.close();
-      return { port: handle.port, redirectURI: handle.redirectURI };
+      return { port: handle.port, redirectURI: handle.redirectURI, state: expectedState };
     },
     { refusal: rejectUntrusted('sso:startLoopback') }
   );

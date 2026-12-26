@@ -195,6 +195,44 @@ interface TimedJsonResult<T> {
  * `isUnexpectedBundled` / `isTransientRemoteFailure` classify on that string, so
  * letting a bare AbortError surface would silently reclassify every timeout.
  */
+const MAX_SPA_CONFIG_BYTES = 64 * 1024;
+const MAX_SPA_ENTRY_HTML_BYTES = 256 * 1024;
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Buffer> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+  }
+
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > maxBytes) {
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    return Buffer.from(arrayBuffer);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`response body exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
   timeoutMs: number
@@ -213,7 +251,15 @@ async function fetchJsonWithTimeout<T>(
       cache: 'no-store',
     });
     if (!response.ok) return { ok: false, status: response.status, data: null };
-    return { ok: true, status: response.status, data: (await response.json()) as T };
+    if (!response.body && typeof response.arrayBuffer !== 'function') {
+      const data = (await response.json()) as T;
+      if (Buffer.byteLength(JSON.stringify(data), 'utf8') > MAX_SPA_CONFIG_BYTES) {
+        throw new Error(`response body exceeded ${MAX_SPA_CONFIG_BYTES} bytes`);
+      }
+      return { ok: true, status: response.status, data };
+    }
+    const bytes = await readBoundedBytes(response, MAX_SPA_CONFIG_BYTES);
+    return { ok: true, status: response.status, data: JSON.parse(bytes.toString('utf8')) as T };
   } catch (err) {
     if (timedOut) throw new Error(`timeout after ${timeoutMs}ms`);
     throw err;
@@ -397,8 +443,7 @@ export async function hashEntryHtml(url: string): Promise<string | null> {
     if (!response.ok) {
       return null;
     }
-    const arrayBuffer = await response.arrayBuffer();
-    const bytes = Buffer.from(arrayBuffer);
+    const bytes = await readBoundedBytes(response, MAX_SPA_ENTRY_HTML_BYTES);
     return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
   } catch (err) {
     // Per internal-reference, never pass raw err to console.warn.

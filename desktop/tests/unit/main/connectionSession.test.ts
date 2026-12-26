@@ -333,7 +333,7 @@ describe('configureConnectionSession', () => {
     expect(served).toBe(response);
   });
 
-  it('attaches select-hid-device once per session', () => {
+  it('attaches select-hid-device once per session and denies outside an active ceremony', () => {
     const ses = h.mk('hid');
     configureConnectionSession(asSession(ses), service('selfhost', ses), makeDeps());
     const hid = ses.on.mock.calls.filter((c: unknown[]) => c[0] === 'select-hid-device');
@@ -342,7 +342,7 @@ describe('configureConnectionSession', () => {
     const cb = vi.fn();
     hid[0][1](event, { deviceList: [{ deviceId: 'd1' }] }, cb);
     expect(event.preventDefault).toHaveBeenCalled();
-    expect(cb).toHaveBeenCalledWith('d1');
+    expect(cb).toHaveBeenCalledWith('');
   });
 
   it('attaches will-download once per session', () => {

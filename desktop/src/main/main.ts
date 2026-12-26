@@ -101,6 +101,8 @@ import {
   loadApprovedSelfHostedOrigins,
 } from './selfHostedProfile';
 import { isServerUserId } from '../shared/serverUserId';
+import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
+import { type CredentialIdentity } from './tokenManager';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
 import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
@@ -413,7 +415,8 @@ function readDeveloperModePref(): boolean {
     return false;
   }
 }
-function writeDeveloperModePref(enabled: boolean): void {
+function writeDeveloperModePref(enabled: unknown): void {
+  if (typeof enabled !== 'boolean') return;
   try {
     fs.writeFileSync(devModePrefPath, JSON.stringify({ enabled }), 'utf-8');
   } catch (err) {
@@ -960,41 +963,40 @@ function resetDeepLinkGate(kind: DeepLinkKind, carry: boolean): void {
 // session's own token refreshes and advances only when a credential is MINTED or
 // CLEARED — so it means "which account", not "which token", which is exactly the
 // question here.
-let deepLinkOwner: CredentialOwner | null = null;
+let deepLinkOwner: CredentialIdentity | null = null;
 
-// The main-side half of the teardown fence, and the half that does not care what
-// the renderer is. `deeplink:forget` (v25) needs an SPA new enough to call it,
-// and spaLoader loads an older one indefinitely by design; this reads the
-// credential store every SPA must go through regardless of contract version.
-//
-// Fires ONLY on a different NON-NULL owner, and both halves of that are
-// load-bearing carve-outs documented in internal-reference:
-//
-//   tag null    — the code was queued before anyone signed in. It belongs to
-//                 nobody, and handing it to the account that signs in next IS
-//                 the feature (click invite → sign in → join).
-//   current null— credentials are gone but no owner has replaced them: an
-//                 aborted SSO, a cancelled account-link, an interrupted email
-//                 verification. Those are login-side and must NOT forget, or the
-//                 retry lands with the invite silently missing.
-//
-// Called at the three delivery entry points rather than inside emitDeepLink,
-// because drainPendingDeepLinks takes a `queue.splice(0)` snapshot first: a
-// forget from inside the loop empties the live queue while the snapshot it is
-// iterating survives, and every retained code delivers anyway.
+function sameDeepLinkIdentity(a: CredentialIdentity, b: CredentialIdentity): boolean {
+  return (
+    a.credentialOwner === b.credentialOwner &&
+    a.accountKey === b.accountKey &&
+    a.binding === b.binding
+  );
+}
+
 // #86: deep links are saas-only (§3.7), so the owner that fences them is the saas
 // custody's, never another connection's.
 function liveCredentialOwner(): CredentialOwner | null {
   return getService(SAAS_SERVICE_ID)?.custody.getCredentialCustodyState().credentialOwner ?? null;
 }
 
-function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialOwner | null): void {
+function liveDeepLinkIdentity(): CredentialIdentity | null {
+  const custody = getService(SAAS_SERVICE_ID)?.custody;
+  if (!custody) return null;
+  if (typeof custody.getCredentialIdentity === 'function') {
+    return custody.getCredentialIdentity();
+  }
+  const owner = custody.getCredentialCustodyState().credentialOwner;
+  return owner === null ? null : { credentialOwner: owner, accountKey: null, binding: '' };
+}
+
+function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialIdentity | null): void {
   // `known` lets a caller that has ALREADY read custody pass its reading in.
   // auth:restoreSession is the one that must: it re-verifies the owner across an
   // await for its own reasons, and an extra read here would both be redundant and
   // change how many times it observes custody.
-  const current = known === undefined ? liveCredentialOwner() : known;
-  if (deepLinkOwner === null || current === deepLinkOwner) return;
+  const current = known === undefined ? liveDeepLinkIdentity() : known;
+  if (deepLinkOwner === null || (current !== null && sameDeepLinkIdentity(current, deepLinkOwner)))
+    return;
   // `current === null` means credentials are gone with no successor. At a DRAIN
   // or FLUSH that is the login-side carve-out above and the queue must survive.
   // At an ARRIVAL it is separable without per-entry ownership, and separating it
@@ -1015,8 +1017,8 @@ function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialOwner 
 // Deliberately does not clear the tag when logged out — a pre-login code must
 // stay null-tagged so the carve-out above still applies to it at sign-in, and
 // resetting it would extend that exemption to a retained code (see the test).
-function noteDeepLinkOwner(known?: CredentialOwner | null): void {
-  const current = known === undefined ? liveCredentialOwner() : known;
+function noteDeepLinkOwner(known?: CredentialIdentity | null): void {
+  const current = known === undefined ? liveDeepLinkIdentity() : known;
   if (current !== null) deepLinkOwner = current;
 }
 
@@ -1657,8 +1659,19 @@ const connectionServiceDeps: RegisterServiceDeps = {
   // current and no other connection ever sees the token.
   makeCustody: (serviceId, origin) =>
     makeServiceCustody(serviceId, origin, (owner, accessToken, sessionId, previousSessionId) => {
+      const service = getService(owner);
+      if (!service) return;
       for (const record of liveConnections()) {
         if (record.serviceId !== owner) continue;
+        if (record.webContents.isDestroyed?.()) continue;
+        const recipientUrl = record.webContents.mainFrame?.url ?? record.webContents.getURL?.();
+        if (
+          typeof recipientUrl !== 'string' ||
+          recipientUrl === '' ||
+          !isPermittedFrameUrlForKind(recipientUrl, service.kind, getRemoteSpaBaseUrl())
+        ) {
+          continue;
+        }
         sendToConnection(refOf(record), 'auth:token-refreshed', {
           accessToken,
           sessionId,
@@ -2707,7 +2720,8 @@ registerIpc(
 registerIpc(
   'app:setHardwareAcceleration',
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => {
+  (_sender, _event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return;
     fs.writeFileSync(hwAccelPrefPath, JSON.stringify({ enabled }), 'utf-8');
   },
   { refusal: () => undefined }
@@ -3091,7 +3105,8 @@ registerIpc('app:getDeveloperMode', 'app-global-read', () => readDeveloperModePr
 registerIpc(
   'app:setDeveloperMode',
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => {
+  (_sender, _event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return;
     writeDeveloperModePref(enabled);
     // app-global-mutate (#86 §3.7): the foreground view's DevTools.
     const contents = foregroundWebContents();
@@ -3127,6 +3142,8 @@ export interface ApprovalDialogParams {
   host: string;
   address: string;
   decision: EgressDecision;
+  /** Full canonical server URL (scheme + host + port when non-default) from main-process data. */
+  origin?: string;
 }
 
 function addressClassSuffix(decision: EgressDecision): string {
@@ -3144,12 +3161,15 @@ export function buildApprovalDialogCopy(p: ApprovalDialogParams): {
   detail: string;
 } {
   const suffix = addressClassSuffix(p.decision);
+  const scope = p.origin ?? p.host;
+  const scopeLine = p.origin ? `Server:       ${p.origin}\n` : '';
   const message = `Trust ${p.host}?`;
   const detail =
     `Host:         ${p.host}\n` +
+    scopeLine +
     `Resolves to:  ${p.address}, ${suffix}\n\n` +
     `If you trust it, Concord Voice will store your sign-in on this device and ` +
-    `use ${p.host} to sign you in from now on.\n\n` +
+    `use ${scope} to sign you in from now on.\n\n` +
     `Concord Voice will remember this choice on this device.`;
   return { message, detail };
 }
@@ -3447,7 +3467,10 @@ async function settleProbe(
 
 const PROBE_NETWORK_HARD_TIMEOUT_MS = 25_000;
 
-async function runBoundedServerProbe(apiBase: string): Promise<SelfHostedProbeResult> {
+async function runBoundedServerProbe(
+  apiBase: string,
+  pinnedAddresses?: readonly string[]
+): Promise<SelfHostedProbeResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<SelfHostedProbeResult>((resolve) => {
     timer = setTimeout(
@@ -3461,7 +3484,12 @@ async function runBoundedServerProbe(apiBase: string): Promise<SelfHostedProbeRe
     );
   });
   try {
-    return await Promise.race([probeSelfHostedServer(apiBase), timeout]);
+    return await Promise.race([
+      pinnedAddresses
+        ? probeSelfHostedServer(apiBase, { pinnedAddresses })
+        : probeSelfHostedServer(apiBase),
+      timeout,
+    ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -3485,7 +3513,12 @@ async function handleProbeSelfHostedServer(
   }
 
   const parsed = new URL(normalized.apiBase);
-  const resolved: ResolveForDisplayResult = await resolveForDisplay(parsed.hostname);
+  const resolved: ResolveForDisplayResult = await resolveForDisplay(
+    parsed.hostname,
+    undefined,
+    undefined,
+    parsed.protocol
+  );
   if (!resolved.ok) return unresolvedProbeResult(resolved);
 
   // Consent is scoped to the address class the ceremony displayed. An origin approved
@@ -3555,6 +3588,7 @@ async function probeWithApprovalCeremony(
     // when the auth window does not yet exist.
     approved = await requestSelfHostedApproval(shellWindow(), {
       host,
+      origin: apiBase,
       // Every resolved address, not just the representative: the user consents to the
       // whole set the name answers with, so the whole set is what the dialog states.
       address: resolved.addresses.join(', '),
@@ -3576,7 +3610,7 @@ async function probeWithApprovalCeremony(
   beginPendingApproval(apiBase, resolved.address);
   let result: SelfHostedProbeResult;
   try {
-    result = await runBoundedServerProbe(apiBase);
+    result = await runBoundedServerProbe(apiBase, resolved.addresses);
   } finally {
     clearPendingApproval();
   }
@@ -3600,6 +3634,7 @@ type ConnectionOriginProbe =
       readonly needsApproval: boolean;
       readonly apiBase: string;
       readonly address: string;
+      readonly addresses: readonly string[];
       readonly dialog: Parameters<typeof requestSelfHostedApproval>[1];
     };
 
@@ -3611,8 +3646,14 @@ type ConnectionOriginProbe =
 async function probeConnectionOrigin(origin: string): Promise<ConnectionOriginProbe> {
   const normalized = normalizeSelfHostedUrl(origin);
   if (!normalized.ok || new URL(normalized.apiBase).origin !== origin) return { status: 'error' };
-  const host = new URL(origin).hostname;
-  const resolved: ResolveForDisplayResult = await resolveForDisplay(host);
+  const parsed = new URL(origin);
+  const host = parsed.hostname;
+  const resolved: ResolveForDisplayResult = await resolveForDisplay(
+    host,
+    undefined,
+    undefined,
+    parsed.protocol
+  );
   if (!resolved.ok) return { status: 'error' };
   const approvalTier = approvalTierForApiBase(normalized.apiBase);
   const needsApproval =
@@ -3622,7 +3663,13 @@ async function probeConnectionOrigin(origin: string): Promise<ConnectionOriginPr
     needsApproval,
     apiBase: normalized.apiBase,
     address: resolved.address,
-    dialog: { host, address: resolved.addresses.join(', '), decision: resolved.decision },
+    addresses: resolved.addresses,
+    dialog: {
+      host,
+      origin: normalized.apiBase,
+      address: resolved.addresses.join(', '),
+      decision: resolved.decision,
+    },
   };
 }
 
@@ -3640,7 +3687,7 @@ async function runConnectionCeremony(
   beginPendingApproval(probe.apiBase, probe.address);
   let result: SelfHostedProbeResult;
   try {
-    result = await probeSelfHostedServer(probe.apiBase);
+    result = await probeSelfHostedServer(probe.apiBase, { pinnedAddresses: probe.addresses });
   } finally {
     clearPendingApproval();
   }
@@ -3676,8 +3723,12 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
   // retained they must go rather than be adopted by whoever just signed in.
   // Deep links reach the saas connection only, so only its owner tags them (#86).
   if (sender.service.serviceId === SAAS_SERVICE_ID) {
-    fenceDeepLinksOnOwnerChange(false, credentialOwner);
-    noteDeepLinkOwner(credentialOwner);
+    const identity =
+      typeof sender.custody.getCredentialIdentity === 'function'
+        ? sender.custody.getCredentialIdentity()
+        : { credentialOwner, accountKey: null, binding: '' };
+    fenceDeepLinksOnOwnerChange(false, identity);
+    noteDeepLinkOwner(identity);
   }
   // Clear any cached restore result so subsequent restoreSession calls
   // (e.g. after HMR or renderer reload) use the fresh token, not a stale
@@ -3880,8 +3931,12 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     // identically — an asymmetry between them is a trap, and this is the ordering
     // whose inverse is a cross-account leak on the login path (covered there).
     if (isSaas) {
-      fenceDeepLinksOnOwnerChange(false, restoreOwner);
-      noteDeepLinkOwner(restoreOwner);
+      const identity =
+        typeof custody.getCredentialIdentity === 'function'
+          ? custody.getCredentialIdentity()
+          : { credentialOwner: restoreOwner, accountKey: null, binding: '' };
+      fenceDeepLinksOnOwnerChange(false, identity);
+      noteDeepLinkOwner(identity);
     }
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.

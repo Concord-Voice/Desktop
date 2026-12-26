@@ -2391,6 +2391,21 @@ describe('main.ts', () => {
       for (const word of FORBIDDEN) expect(text).not.toContain(word.toLowerCase());
       expect(detail).toContain('xn--bcher-kva.example'); // punycode preserved verbatim
     });
+
+    it('renders the canonical server URL when origin is provided without forbidden terms', async () => {
+      const { buildApprovalDialogCopy } = await import('../../../src/main/main');
+      const { classifyAddress } = await import('../../../src/main/egressPolicy');
+      const { message, detail } = buildApprovalDialogCopy({
+        host: 'concord.lan',
+        origin: 'https://concord.lan:8443',
+        address: '10.0.0.5',
+        decision: classifyAddress('10.0.0.5'),
+      });
+      expect(detail).toContain('Server:       https://concord.lan:8443');
+      expect(detail).toContain('use https://concord.lan:8443 to sign you in from now on.');
+      const text = `${message}\n${detail}`.toLowerCase();
+      for (const word of FORBIDDEN) expect(text).not.toContain(word.toLowerCase());
+    });
   });
 
   // Every assertion here locks #14a — "main introduces no trigger of its own" — and only
@@ -3362,16 +3377,31 @@ describe('main.ts', () => {
       expect(noLease).toHaveBeenCalledWith(false);
     });
 
-    it('allows notification requests', () => {
+    it('allows notification requests from primary main frame', () => {
       const callback = vi.fn();
-      sessionHandlers.permissionRequest!(mockWebContents, 'notifications', callback);
+      sessionHandlers.permissionRequest!(mockWebContents, 'notifications', callback, {
+        isMainFrame: true,
+      });
       expect(callback).toHaveBeenCalledWith(true);
     });
 
-    it('allows speaker-selection requests', () => {
+    it('allows speaker-selection requests from primary main frame', () => {
       const callback = vi.fn();
-      sessionHandlers.permissionRequest!(mockWebContents, 'speaker-selection', callback);
+      sessionHandlers.permissionRequest!(mockWebContents, 'speaker-selection', callback, {
+        isMainFrame: true,
+      });
       expect(callback).toHaveBeenCalledWith(true);
+    });
+
+    it('denies non-allowlisted permissions such as midi and openExternal', () => {
+      const midiCb = vi.fn();
+      sessionHandlers.permissionRequest!(mockWebContents, 'midi', midiCb, { isMainFrame: true });
+      expect(midiCb).toHaveBeenCalledWith(false);
+      const extCb = vi.fn();
+      sessionHandlers.permissionRequest!(mockWebContents, 'openExternal', extCb, {
+        isMainFrame: true,
+      });
+      expect(extCb).toHaveBeenCalledWith(false);
     });
 
     it('permission check denies geolocation', () => {
@@ -3380,38 +3410,33 @@ describe('main.ts', () => {
       expect(result).toBe(false);
     });
 
-    // #87 RC-5: a check with no document (`wc === null`) cannot name a lease holder, so
-    // capture is denied there; every other permission keeps the static policy.
-    it('an off-document permission check denies capture and keeps the static policy', () => {
+    // #87 RC-5: a check with no document (`wc === null`) allows only notifications.
+    it('an off-document permission check denies capture and non-notification permissions', () => {
       expect(sessionHandlers.permissionCheck!(null, 'media')).toBe(false);
       expect(sessionHandlers.permissionCheck!(null, 'display-capture')).toBe(false);
       expect(sessionHandlers.permissionCheck!(null, 'notifications')).toBe(true);
+      expect(sessionHandlers.permissionCheck!(null, 'speaker-selection')).toBe(false);
     });
 
-    it('permission check allows speaker-selection', () => {
-      const result = sessionHandlers.permissionCheck!(null, 'speaker-selection');
-      expect(result).toBe(true);
-    });
-
-    it('device permission allows camera/microphone/speaker/hid', () => {
+    it('device permission denies without an active WebAuthn ceremony', () => {
       expect(sessionHandlers.devicePermission).toBeDefined();
-      expect(sessionHandlers.devicePermission!({ deviceType: 'camera' })).toBe(true);
-      expect(sessionHandlers.devicePermission!({ deviceType: 'microphone' })).toBe(true);
-      expect(sessionHandlers.devicePermission!({ deviceType: 'speaker' })).toBe(true);
-      expect(sessionHandlers.devicePermission!({ deviceType: 'hid' })).toBe(true);
+      expect(sessionHandlers.devicePermission!({ deviceType: 'camera' })).toBe(false);
+      expect(sessionHandlers.devicePermission!({ deviceType: 'microphone' })).toBe(false);
+      expect(sessionHandlers.devicePermission!({ deviceType: 'speaker' })).toBe(false);
+      expect(sessionHandlers.devicePermission!({ deviceType: 'hid' })).toBe(false);
     });
 
     it('device permission denies unknown types', () => {
       expect(sessionHandlers.devicePermission!({ deviceType: 'serial' })).toBe(false);
     });
 
-    it('HID device selection picks first device', () => {
+    it('HID device selection denies when no WebAuthn ceremony is active', () => {
       expect(sessionHandlers.hidSelect).toBeDefined();
       const event = { preventDefault: vi.fn() };
       const callback = vi.fn();
       sessionHandlers.hidSelect!(event, { deviceList: [{ deviceId: 'dev-1' }] }, callback);
       expect(event.preventDefault).toHaveBeenCalled();
-      expect(callback).toHaveBeenCalledWith('dev-1');
+      expect(callback).toHaveBeenCalledWith('');
     });
 
     it('HID device selection returns empty when no devices', () => {

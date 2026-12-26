@@ -86,4 +86,31 @@ describe('main-process edge cases', () => {
     expect(MAX_PROACTIVE_DELAY_MS).toBe(24 * 60 * 60 * 1000);
     expect(MAX_PROACTIVE_DELAY_MS).toBeLessThan(2 ** 31 - 1);
   });
+
+  it('rejects cleartext http requests when a hostname resolves off loopback', async () => {
+    const fakeResolver = ((_host: string, _opts: unknown, cb: (...args: unknown[]) => void) => {
+      cb(null, [{ address: '93.184.216.34', family: 4 }]);
+    }) as never;
+
+    await expect(
+      guardedRequest('http://localhost:8080/api/v1/health', {
+        isOriginApproved: () => true,
+        resolver: fakeResolver,
+      })
+    ).rejects.toThrow(/egress denied/);
+  });
+
+  it('rejects requests whose resolved address is outside pinnedAddresses', async () => {
+    const fakeResolver = ((_host: string, _opts: unknown, cb: (...args: unknown[]) => void) => {
+      cb(null, [{ address: '93.184.216.34', family: 4 }]);
+    }) as never;
+
+    await expect(
+      guardedRequest('https://selfhost.example/api/v1/health', {
+        isOriginApproved: () => true,
+        resolver: fakeResolver,
+        pinnedAddresses: ['203.0.113.10'],
+      })
+    ).rejects.toThrow(/egress denied/);
+  });
 });
