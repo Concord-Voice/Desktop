@@ -119,6 +119,37 @@ describe('updateLogger', () => {
     });
   });
 
+  describe('sanitization and byte caps', () => {
+    it('escapes CR/LF/tabs, strips ANSI escapes and control chars, and caps line length', async () => {
+      const { sanitizeLogText, MAX_LOG_LINE_BYTES } = await loadModule();
+      const input = 'ok\x1b[31mRED\x1b[0m\n[2026-01-01] [INFO] forged\r\t\x00end';
+      const cleaned = sanitizeLogText(input);
+      expect(cleaned).not.toContain('\n');
+      expect(cleaned).not.toContain('\r');
+      expect(cleaned).not.toContain('\x1b');
+      expect(cleaned).not.toContain('\x00');
+      expect(cleaned).toContain('\\n[2026-01-01] [INFO] forged\\r\\t');
+      expect(cleaned).toContain('RED');
+
+      const oversized = 'A'.repeat(MAX_LOG_LINE_BYTES + 2000);
+      const truncated = sanitizeLogText(oversized);
+      expect(Buffer.byteLength(truncated, 'utf8')).toBeLessThanOrEqual(MAX_LOG_LINE_BYTES);
+      expect(truncated).toContain('[truncated]');
+    });
+
+    it('stops appending to the daily log file after MAX_DAILY_LOG_BYTES with one notice', async () => {
+      const { createUpdateLogger, MAX_DAILY_LOG_BYTES } = await loadModule();
+      const logger = createUpdateLogger();
+      const logPath = logger.getLogPath();
+      fs.writeFileSync(logPath, Buffer.alloc(MAX_DAILY_LOG_BYTES - 10, 'x'));
+      logger.info('first line triggers cap');
+      const sizeAfterCap = fs.statSync(logPath).size;
+      logger.info('second line must be suppressed');
+      expect(fs.statSync(logPath).size).toBe(sizeAfterCap);
+      expect(fs.readFileSync(logPath, 'utf8')).toContain('byte limit');
+    });
+  });
+
   describe('createUpdateLogger', () => {
     // Override resolveLogDir to point at our temp dir by setting platform env
     // We'll use macOS path since it's simplest

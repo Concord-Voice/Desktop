@@ -104,11 +104,18 @@ vi.mock('../../../src/main/verifyLinuxSignature', () => ({
   verifyLinuxArtifact: mockVerifyLinuxArtifact,
 }));
 
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+
+const MOCK_DARWIN_BYTES = Buffer.from('mock-darwin-zip');
+const MOCK_DARWIN_SHA512 = createHash('sha512').update(MOCK_DARWIN_BYTES).digest('base64');
+
 vi.mock('node:fs', () => ({
   default: {
     readFileSync: vi.fn().mockImplementation(() => {
       throw new Error('ENOENT');
     }),
+    createReadStream: vi.fn(() => Readable.from([MOCK_DARWIN_BYTES])),
     writeFileSync: vi.fn(),
     renameSync: vi.fn(),
     mkdirSync: vi.fn(),
@@ -117,6 +124,7 @@ vi.mock('node:fs', () => ({
   readFileSync: vi.fn().mockImplementation(() => {
     throw new Error('ENOENT');
   }),
+  createReadStream: vi.fn(() => Readable.from([MOCK_DARWIN_BYTES])),
   writeFileSync: vi.fn(),
   renameSync: vi.fn(),
   mkdirSync: vi.fn(),
@@ -489,13 +497,13 @@ describe('updater', () => {
       expect(mockLogger.info).toHaveBeenCalledWith('forceCheckForUpdates: user_triggered');
     });
 
-    it('propagates the rejection when the underlying check fails', async () => {
+    it('propagates a fixed error message when the underlying check fails', async () => {
       const { updater } = await loadModule();
       updater.initAutoUpdater(() => null);
       mockAutoUpdater.checkForUpdates.mockRejectedValueOnce(new Error('feed unreachable'));
 
       await expect(updater.forceCheckForUpdates('attestation_required')).rejects.toThrow(
-        'feed unreachable'
+        'Update check failed. Please try again later.'
       );
     });
   });
@@ -560,12 +568,15 @@ describe('updater', () => {
     }
 
     /** Arm a downloaded update (sets pendingUpdateVersion + pendingDownloadedFile). */
-    function armDownloaded(downloadedFile: string | undefined): void {
+    function armDownloaded(
+      downloadedFile: string | undefined,
+      sha512: string | undefined = MOCK_DARWIN_SHA512
+    ): void {
       const call = mockAutoUpdater.on.mock.calls.find(
         (c: unknown[]) => c[0] === 'update-downloaded'
       );
       if (!call) throw new Error("no 'update-downloaded' handler registered");
-      (call[1] as (e: unknown) => void)({ version: '2.0.0', downloadedFile });
+      (call[1] as (e: unknown) => void)({ version: '2.0.0', downloadedFile, sha512 });
     }
 
     it('refuses install + shows the security banner on a TAMPERED signature (linux)', async () => {
@@ -654,16 +665,34 @@ describe('updater', () => {
       }
     });
 
-    it('does NOT verify on darwin (mac path unchanged)', async () => {
+    it('does NOT run the Linux verifier on darwin, but verifies sha512', async () => {
       setPlatform('darwin');
       const updater = await import('../../../src/main/updater');
       updater.initAutoUpdater(() => mockWindow);
-      armDownloaded('/tmp/cache/ConcordVoice-2.0.0-macos.zip');
+      armDownloaded('/tmp/cache/ConcordVoice-2.0.0-macos.zip', MOCK_DARWIN_SHA512);
 
       await updater.safeQuitAndInstall();
 
       expect(mockVerifyLinuxArtifact).not.toHaveBeenCalled();
       expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledOnce();
+    });
+
+    it('blocks darwin install when sha512 is missing or mismatches', async () => {
+      setPlatform('darwin');
+      const updater = await import('../../../src/main/updater');
+      updater.initAutoUpdater(() => mockWindow);
+      armDownloaded('/tmp/cache/ConcordVoice-2.0.0-macos.zip', 'AAAA');
+
+      const handedOff = await updater.safeQuitAndInstall();
+      expect(handedOff).toBe(false);
+      expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+      expect(mockSend).toHaveBeenCalledWith(
+        'update:error',
+        expect.objectContaining({
+          securityEvent: true,
+          subtype: 'signature-failure',
+        })
+      );
     });
 
     it('releases the close-to-tray quit veto before quitAndInstall', async () => {
@@ -1603,6 +1632,7 @@ describe('updater', () => {
         getEventHandler('update-downloaded')({
           version: '2.0.0',
           downloadedFile: '/tmp/u.zip',
+          sha512: MOCK_DARWIN_SHA512,
         });
         const prep = deferred<boolean>();
         mockPrepareForUpdate.mockReturnValueOnce(prep.promise);
@@ -1645,6 +1675,7 @@ describe('updater', () => {
         getEventHandler('update-downloaded')({
           version: '2.0.0',
           downloadedFile: '/tmp/u.zip',
+          sha512: MOCK_DARWIN_SHA512,
         });
         mockDiscardPreparedUpdate.mockClear();
         mockSend.mockClear();
@@ -1701,6 +1732,7 @@ describe('updater', () => {
         getEventHandler('update-downloaded')({
           version: '2.0.0',
           downloadedFile: '/tmp/u.zip',
+          sha512: MOCK_DARWIN_SHA512,
         });
         mockDiscardPreparedUpdate.mockClear();
         mockSend.mockClear();
@@ -1962,7 +1994,9 @@ describe('updater', () => {
           getEventHandler('error')(err);
           throw err;
         });
-        await expect(updater.checkForUpdates()).rejects.toThrow('net::ERR_FAILED');
+        await expect(updater.checkForUpdates()).rejects.toThrow(
+          'Update check failed. Please try again later.'
+        );
         expect(mockSend).toHaveBeenCalledWith('update:error', {
           message: 'Sign in to Concord Voice to check for Pilot updates.',
         });
@@ -1998,7 +2032,9 @@ describe('updater', () => {
             throw err;
           });
 
-          await expect(updater.checkForUpdates()).rejects.toThrow('net::ERR_FAILED');
+          await expect(updater.checkForUpdates()).rejects.toThrow(
+            'Update check failed. Please try again later.'
+          );
           expect(mockSend).toHaveBeenCalledWith('update:error', {
             message: 'Could not reach the Pilot update service. Please try again later.',
           });
@@ -2102,6 +2138,7 @@ describe('updater', () => {
       getEventHandler('update-downloaded')({
         version: '2.0.0',
         downloadedFile: '/tmp/ConcordVoice-2.0.0.zip',
+        sha512: MOCK_DARWIN_SHA512,
       });
 
       const handedOff = await updater.safeQuitAndInstall();
@@ -2183,6 +2220,7 @@ describe('updater', () => {
         getEventHandler('update-downloaded')({
           version: '2.1.0',
           downloadedFile: '/tmp/ConcordVoice-2.1.0.zip',
+          sha512: MOCK_DARWIN_SHA512,
         });
         return ['/tmp/ConcordVoice-2.1.0.zip'];
       });
@@ -2543,6 +2581,57 @@ describe('updater', () => {
         else process.env.APPIMAGE = originalAppImage;
         if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
       }
+    });
+  });
+
+  describe('safe UI error copy and progress log throttling', () => {
+    const mockSend = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      webContents: { send: mockSend, isDestroyed: () => false },
+    } as never;
+
+    it('maps autoUpdater error events to fixed copy without leaking raw error text', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => win);
+      const onError = getEventHandler('error');
+
+      mockSend.mockClear();
+      onError(new Error('raw secret host internal-error.example/token'));
+      expect(mockSend).toHaveBeenLastCalledWith('update:error', {
+        message: 'Update failed. Check the update log for details and try again later.',
+        securityEvent: false,
+        subtype: undefined,
+      });
+
+      onError(new Error('ERR_CERT_AUTHORITY_INVALID from bad.example'));
+      expect(mockSend).toHaveBeenLastCalledWith('update:error', {
+        message: 'Update blocked: server certificate verification failed.',
+        securityEvent: true,
+        subtype: 'cert-pin-failure',
+      });
+
+      onError(new Error('publisher mismatch for foo.exe'));
+      expect(mockSend).toHaveBeenLastCalledWith('update:error', {
+        message: 'Update blocked: installer signature verification failed.',
+        securityEvent: true,
+        subtype: 'publisher-failure',
+      });
+    });
+
+    it('throttles rapid download-progress log writes until 10% step or 100%', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => win);
+      const onProgress = getEventHandler('download-progress');
+      mockLogger.info.mockClear();
+
+      for (const pct of [1, 2, 3, 4, 12, 100]) {
+        onProgress({ percent: pct, transferred: pct * 100, total: 10000, bytesPerSecond: 1000 });
+      }
+      const downloadLogs = mockLogger.info.mock.calls.filter(
+        (c) => typeof c[0] === 'string' && c[0].startsWith('Download:')
+      );
+      expect(downloadLogs).toHaveLength(3);
     });
   });
 });

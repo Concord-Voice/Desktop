@@ -562,23 +562,65 @@ describe('updateSafety', () => {
     });
 
     it('deletes backup file (Linux)', async () => {
-      const backupFile = path.join(tmpDir, 'app.AppImage.backup');
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'app.AppImage');
+      const backupFile = `${appImageFile}.backup`;
+      fs.writeFileSync(appImageFile, 'appimage');
       fs.writeFileSync(backupFile, 'backup');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
       const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
       fs.writeFileSync(sentinelFile, '{}');
 
-      const { finalizeUpdate } = await loadModule();
-      const logger = createMockLogger();
-      logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
 
-      await finalizeUpdate(logger, {
-        type: 'success',
-        fromVersion: '1.0.0',
-        toVersion: '2.0.0',
-        backupPath: backupFile,
-      });
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupFile,
+        });
 
-      expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(backupFile)).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
+    });
+
+    it('refuses to delete an arbitrary or symlinked backupPath', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'real.AppImage');
+      const victimFile = path.join(tmpDir, 'victim.txt');
+      fs.writeFileSync(appImageFile, 'appimage');
+      fs.writeFileSync(victimFile, 'keep me');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: victimFile,
+        });
+        expect(fs.existsSync(victimFile)).toBe(true);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unsafe backup path'));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
 
     it('handles already-cleaned backup gracefully', async () => {
@@ -886,9 +928,20 @@ describe('updateSafety', () => {
       expect(logger.info).not.toHaveBeenCalled();
     });
 
-    it('performs cleanup when cleanup file is stale (>1h)', async () => {
-      const backupFile = path.join(tmpDir, 'old.backup');
+    it('performs cleanup when cleanup file is stale (>1h) and ignores manifest.logDir', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'old.AppImage');
+      const backupFile = `${appImageFile}.backup`;
+      fs.writeFileSync(appImageFile, 'old-appimage');
       fs.writeFileSync(backupFile, 'old-backup');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      const attackerLogDir = path.join(tmpDir, 'attacker-logs');
+      fs.mkdirSync(attackerLogDir, { recursive: true });
+      const attackerLogFile = path.join(attackerLogDir, 'update-2026-01-01.log');
+      fs.writeFileSync(attackerLogFile, '');
 
       const cacheDir = createPendingCache();
       fs.writeFileSync(path.join(cacheDir, 'stale.exe'), 'stale');
@@ -896,22 +949,30 @@ describe('updateSafety', () => {
       const manifest = {
         backupPath: backupFile,
         cacheDirPath: cacheDir,
-        logDir: path.join(tmpDir, 'logs'),
+        logDir: attackerLogDir,
         timestamp: Date.now() - 2 * 60 * 60 * 1000, // 2 hours ago
       };
       fs.writeFileSync(path.join(userDataDir, 'update-cleanup.json'), JSON.stringify(manifest));
 
-      const { runDeferredCleanup } = await loadModule();
-      const logger = createMockLogger();
-      await runDeferredCleanup(logger);
+      try {
+        const { runDeferredCleanup } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+        await runDeferredCleanup(logger);
 
-      expect(fs.existsSync(backupFile)).toBe(false);
-      expect(fs.readdirSync(cacheDir)).toHaveLength(0);
-      expectCacheRootPreserved(cacheDir);
-      expect(fs.existsSync(path.join(userDataDir, 'update-cleanup.json'))).toBe(false);
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('Deferred cleanup complete')
-      );
+        expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(attackerLogFile)).toBe(true);
+        expect(fs.readdirSync(cacheDir)).toHaveLength(0);
+        expectCacheRootPreserved(cacheDir);
+        expect(fs.existsSync(path.join(userDataDir, 'update-cleanup.json'))).toBe(false);
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.stringContaining('Deferred cleanup complete')
+        );
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
 
     it('leaves fresh cleanup file alone (<1h)', async () => {
@@ -953,10 +1014,16 @@ describe('updateSafety', () => {
   describe('post-update stability window & crash-loop guard (#45)', () => {
     it('consumes update-sentinel.json on success and preserves AppImage .backup until confirmUpdateStability() runs', async () => {
       mockGetVersion.mockReturnValue('2.0.0');
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
       const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
-      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const appImageFile = path.join(tmpDir, 'ConcordVoice.AppImage');
+      const backupFile = `${appImageFile}.backup`;
       const logDir = path.join(tmpDir, 'logs');
       fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(appImageFile, 'appimage');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
       fs.writeFileSync(
         sentinelFile,
         JSON.stringify({
@@ -1006,6 +1073,9 @@ describe('updateSafety', () => {
         expect(stability.pendingFinalization).toBeNull();
         expect(stability.bootInProgress).toBe(false);
       } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
         _resetStabilityStateForTesting();
       }
     });
@@ -1493,6 +1563,48 @@ describe('updateSafety', () => {
       const logger = createMockLogger();
       expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(true);
       expect(fs.existsSync(lockFile)).toBe(false);
+    });
+  });
+
+  describe('symlink containment on backup and log cleanup', () => {
+    it('refuses a symlinked backupPath and skips symlinked log entries', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'sym.AppImage');
+      const targetFile = path.join(tmpDir, 'target.txt');
+      const backupLink = `${appImageFile}.backup`;
+      const logDir = path.join(tmpDir, 'sym-logs');
+      const logTarget = path.join(tmpDir, 'outside.log');
+      const logLink = path.join(logDir, 'update-2026-01-01.log');
+
+      fs.writeFileSync(appImageFile, 'appimage');
+      fs.writeFileSync(targetFile, 'must survive');
+      fs.symlinkSync(targetFile, backupLink);
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(logTarget, '');
+      fs.symlinkSync(logTarget, logLink);
+
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(logDir);
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupLink,
+        });
+        expect(fs.existsSync(targetFile)).toBe(true);
+        expect(fs.existsSync(logTarget)).toBe(true);
+        expect(fs.lstatSync(logLink).isSymbolicLink()).toBe(true);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
   });
 });
