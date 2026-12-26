@@ -554,6 +554,9 @@ interface PermissionState {
   // Servers whose last GET /servers/:id/roles advertised `voice_any_rank`.
   // Absent: the role editor offers no any-rank sub-toggle.
   roleVoiceAnyRank: Record<string, true>;
+  // Servers whose roles route permits the aggregate member-activity projection.
+  // The route capability is separate from the actor's permission bit.
+  roleViewMemberActivity: Record<string, true>;
   // What each override scope's last list GET advertised, keyed like
   // channelOverrides. Absent: not read yet, which counts as neither.
   overrideCapabilities: Record<string, OverrideCapabilities>;
@@ -653,6 +656,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   overrideCatalog: {},
   channelScopedManagement: {},
   roleVoiceAnyRank: {},
+  roleViewMemberActivity: {},
   overrideCapabilities: {},
   effectivePermissions: {},
 
@@ -677,6 +681,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       overrideCatalog: {},
       channelScopedManagement: {},
       roleVoiceAnyRank: {},
+      roleViewMemberActivity: {},
       overrideCapabilities: {},
       effectivePermissions: {},
     });
@@ -720,6 +725,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           state.roleVoiceAnyRank,
           serverId,
           advertises(data, 'voice_any_rank')
+        ),
+        roleViewMemberActivity: withServerFlag(
+          state.roleViewMemberActivity,
+          serverId,
+          advertises(data, 'view_member_activity')
         ),
       }));
       return true;
