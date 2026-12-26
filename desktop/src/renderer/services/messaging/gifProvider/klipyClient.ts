@@ -423,9 +423,13 @@ class KlipyClient {
     init?: RequestInit,
     assertBeforeDispatch?: () => void
   ): Promise<Response> {
-    return apiFetch(`${KLIPY_PROXY_BASE}${path}`, init, {
+    const queryIdx = path.indexOf('?');
+    const routePath = queryIdx === -1 ? path : path.slice(0, queryIdx);
+    const query = queryIdx === -1 ? undefined : new URLSearchParams(path.slice(queryIdx + 1));
+    return apiFetch(`${KLIPY_PROXY_BASE}${routePath}`, init, {
       authoritative: false,
       assertBeforeDispatch,
+      query,
     });
   }
 

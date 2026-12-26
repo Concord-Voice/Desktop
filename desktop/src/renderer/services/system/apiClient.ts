@@ -26,10 +26,12 @@ import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import type { TerminalAttestationCode } from '../../stores/auth/attestationFailureStore';
 import type { ApiRequestContext } from './requestContext';
+import { buildApiUrl, type ApiQueryParams } from './apiPath';
 import type { RefreshResult } from '../../../main/ipcContract';
 import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
 
 export { API_BASE } from '../../config';
+export { apiPath, type ApiQueryParams } from './apiPath';
 
 // ─── Machine ID cache (for X-Machine-Id header, #89) ─────────────────
 const cachedMachineIds = new Map<string, string>();
@@ -539,15 +541,10 @@ function apiFetchRaw(
   path: string,
   init: RequestInit | undefined,
   headers: Headers,
-  assertBeforeDispatch?: () => void
+  assertBeforeDispatch?: () => void,
+  query?: ApiQueryParams
 ): Promise<Response> {
-  if (!/^\/api\/v1\/[^\\\x00-\x1f\x7f]*$/.test(path)) {
-    throw new Error('API request path must be a relative service route');
-  }
-  const requestUrl = new URL(path, apiBase);
-  if (requestUrl.origin !== apiBase) {
-    throw new Error('API request escaped the selected server origin');
-  }
+  const requestUrl = buildApiUrl(apiBase, path, query);
   // Defense-in-depth: refuse to dispatch a token/session bound to another origin.
   const authState = useAuthStore.getState();
   if (authState.tokenOrigin !== null && authState.tokenOrigin !== requestUrl.origin) {
@@ -707,7 +704,8 @@ async function handleReattestPath(
   response: Response,
   mid: string | null,
   lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void
+  assertBeforeDispatch?: () => void,
+  query?: ApiQueryParams
 ): Promise<Response> {
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
   if (!requestLifecycleIsCurrent(lifecycle, init?.signal)) return response;
@@ -746,7 +744,8 @@ async function handleReattestPath(
     path,
     init,
     retryHeaders,
-    assertBeforeDispatch
+    assertBeforeDispatch,
+    query
   );
   if (retryResponse.status !== 403) return retryResponse;
 
@@ -853,7 +852,8 @@ async function handle403Attestation(
   response: Response,
   mid: string | null,
   lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void
+  assertBeforeDispatch?: () => void,
+  query?: ApiQueryParams
 ): Promise<Response> {
   const body = await parseAttestationBody(response);
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
@@ -867,7 +867,8 @@ async function handle403Attestation(
       response,
       mid,
       lifecycle,
-      assertBeforeDispatch
+      assertBeforeDispatch,
+      query
     );
   }
 
@@ -939,6 +940,7 @@ interface Recovery401Options {
   readonly authoritative: boolean;
   readonly lifecycle: AuthLifecycleSnapshot;
   readonly assertBeforeDispatch?: () => void;
+  readonly query?: ApiQueryParams;
 }
 
 /**
@@ -954,6 +956,7 @@ async function handle401Recovery({
   authoritative,
   lifecycle,
   assertBeforeDispatch,
+  query,
 }: Recovery401Options): Promise<Response> {
   // The response and any recovery work belong to the auth lifecycle that
   // issued the original request. Never let a held 401 adopt a later account.
@@ -1008,7 +1011,8 @@ async function handle401Recovery({
     path,
     init,
     retryHeaders,
-    assertBeforeDispatch
+    assertBeforeDispatch,
+    query
   );
   if (retryResponse.status !== 403) return retryResponse;
   return handle403Attestation(
@@ -1018,7 +1022,8 @@ async function handle401Recovery({
     retryResponse,
     mid,
     refreshedLifecycle,
-    assertBeforeDispatch
+    assertBeforeDispatch,
+    query
   );
 }
 
@@ -1064,6 +1069,7 @@ export async function apiFetch(
     authoritative?: boolean;
     context?: ApiRequestContext;
     assertBeforeDispatch?: () => void;
+    query?: ApiQueryParams;
   }
 ): Promise<Response> {
   const serverSelection = opts?.context?.serverSelection ?? captureRuntimeServerSelection();
@@ -1123,7 +1129,8 @@ export async function apiFetch(
     path,
     init,
     headers,
-    opts?.assertBeforeDispatch
+    opts?.assertBeforeDispatch,
+    opts?.query
   );
 
   // The response belongs to the invocation-time origin. A server switch while
@@ -1140,7 +1147,8 @@ export async function apiFetch(
       response,
       mid,
       requestAuthLifecycle,
-      opts?.assertBeforeDispatch
+      opts?.assertBeforeDispatch,
+      opts?.query
     );
   }
 
@@ -1158,6 +1166,7 @@ export async function apiFetch(
     authoritative: opts?.authoritative ?? true,
     lifecycle: requestAuthLifecycle,
     assertBeforeDispatch: opts?.assertBeforeDispatch,
+    query: opts?.query,
   });
 }
 

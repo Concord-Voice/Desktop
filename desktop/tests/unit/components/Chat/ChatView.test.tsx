@@ -250,7 +250,9 @@ describe('ChatView', () => {
     useChannelStore.setState({ activeChannelId: 'channel-1' });
     render(<ChatView />);
     expect(mockApiFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/channels/channel-1/messages')
+      '/api/v1/channels/channel-1/messages',
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
     );
   });
 
@@ -310,7 +312,11 @@ describe('ChatView', () => {
   it('changes view when channel switches', () => {
     useChannelStore.setState({ activeChannelId: 'channel-1' });
     const { rerender } = render(<ChatView />);
-    expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('channel-1'));
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('channel-1'),
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
+    );
     // Switch channel
     useChannelStore.setState({
       channels: [mockChannel, { ...mockChannel, id: 'channel-2', name: 'random' }],
@@ -318,7 +324,11 @@ describe('ChatView', () => {
     });
     rerender(<ChatView />);
     // Second channel should also fetch
-    expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('channel-2'));
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('channel-2'),
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
+    );
   });
 
   // ── Header rendering ──
@@ -815,18 +825,37 @@ describe('ChatView', () => {
         scrollToMessage: vi.fn((_id: string) => fakeList.mounted),
         scrollToBottomIfNear: vi.fn(),
       };
-      mockApiFetch.mockImplementation(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes('/channels/channel-1/messages')) {
-          if (url.includes('before=')) {
-            pageUrls.push(url);
-            fakeList.mounted = true;
-            return { ok: true, json: async () => ({ messages: jumpPageRows }) } as Response;
+      mockApiFetch.mockImplementation(
+        async (
+          input: RequestInfo | URL,
+          _init?: RequestInit,
+          opts?: {
+            query?: URLSearchParams | Record<string, string | number | boolean | null | undefined>;
           }
-          return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+        ) => {
+          const base = String(input);
+          const search =
+            opts?.query instanceof URLSearchParams
+              ? opts.query.toString()
+              : opts?.query
+                ? new URLSearchParams(
+                    Object.entries(opts.query)
+                      .filter(([, v]) => v !== undefined && v !== null)
+                      .map(([k, v]) => [k, String(v)])
+                  ).toString()
+                : '';
+          const url = search ? `${base}?${search}` : base;
+          if (url.includes('/channels/channel-1/messages')) {
+            if (url.includes('before=')) {
+              pageUrls.push(url);
+              fakeList.mounted = true;
+              return { ok: true, json: async () => ({ messages: jumpPageRows }) } as Response;
+            }
+            return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+          }
+          return { ok: true, json: async () => ({ messages: [] }) } as Response;
         }
-        return { ok: true, json: async () => ({ messages: [] }) } as Response;
-      });
+      );
       useChannelStore.setState({ activeChannelId: 'channel-1' });
       render(<ChatView />);
       return { pageUrls, fakeList };
@@ -929,13 +958,21 @@ describe('ChatView', () => {
       const base = mockApiFetch.getMockImplementation();
       if (!base) throw new Error('installHistory set no fetch');
       let refused = 0;
-      mockApiFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (refused === 0 && String(input).includes('before=')) {
-          refused += 1;
-          throw new Error('network down');
+      mockApiFetch.mockImplementation(
+        async (
+          input: RequestInfo | URL,
+          init?: RequestInit,
+          opts?: { query?: URLSearchParams | { before?: string } }
+        ) => {
+          const before =
+            opts?.query instanceof URLSearchParams ? opts.query.get('before') : opts?.query?.before;
+          if (refused === 0 && before) {
+            refused += 1;
+            throw new Error('network down');
+          }
+          return base(input, init, opts);
         }
-        return base(input, init);
-      });
+      );
       // A failed older-page load sets `error` while all 50 rows stay loaded.
       await act(async () => {
         await (capturedMessageListProps.onLoadMore as () => Promise<void>)();

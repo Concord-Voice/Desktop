@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { e2eeService, type E2EEChannelOperationGuard } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
@@ -531,13 +532,13 @@ async function decryptMessages(
 }
 
 function buildEndpoint(type: 'channel' | 'dm', channelId: string, limit: number, before?: string) {
-  const base =
+  const path =
     type === 'dm'
-      ? `/api/v1/dm/conversations/${channelId}/messages`
-      : `/api/v1/channels/${channelId}/messages`;
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (before) params.set('before', before);
-  return `${base}?${params}`;
+      ? apiPath`/api/v1/dm/conversations/${channelId}/messages`
+      : apiPath`/api/v1/channels/${channelId}/messages`;
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (before) query.set('before', before);
+  return { path, query };
 }
 
 class HistoryAccessDeniedError extends Error {}
@@ -625,7 +626,8 @@ async function loadOlderMessagesAttempt({
   const operationGuard = e2eeService.createChannelOperationGuard(channelId);
 
   try {
-    const res = await apiFetch(buildEndpoint(type, channelId, limit, before));
+    const endpoint = buildEndpoint(type, channelId, limit, before);
+    const res = await apiFetch(endpoint.path, undefined, { query: endpoint.query });
 
     // Channel, account or purge generation changed while the request was in
     // flight — discard results.
@@ -927,7 +929,8 @@ export function useMessageFetch(channelId: string | null, options: UseMessageFet
       historyFetchBegan(channelId);
       try {
         const operationGuard = e2eeService.createChannelOperationGuard(channelId);
-        const res = await apiFetch(buildEndpoint(type, channelId, limit));
+        const endpoint = buildEndpoint(type, channelId, limit);
+        const res = await apiFetch(endpoint.path, undefined, { query: endpoint.query });
         if (aborted) return;
 
         const rawMsgs = await readMessagePage(res, type, channelId, 'Failed to load messages');

@@ -559,7 +559,9 @@ describe('useMessageFetch', () => {
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
-        expect.stringContaining('/api/v1/dm/conversations/conv-1/messages')
+        '/api/v1/dm/conversations/conv-1/messages',
+        undefined,
+        expect.objectContaining({ query: expect.any(URLSearchParams) })
       );
     });
   });
@@ -588,7 +590,9 @@ describe('useMessageFetch', () => {
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
-        expect.stringContaining('/api/v1/channels/channel-1/messages')
+        '/api/v1/channels/channel-1/messages',
+        undefined,
+        expect.objectContaining({ query: expect.any(URLSearchParams) })
       );
     });
   });
@@ -739,7 +743,11 @@ describe('useMessageFetch', () => {
     });
 
     // Should have called with before= parameter
-    expect(mockApiFetch).toHaveBeenLastCalledWith(expect.stringContaining('before='));
+    const lastCall = mockApiFetch.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('/api/v1/channels/channel-1/messages');
+    expect(
+      (lastCall?.[2] as { query?: URLSearchParams } | undefined)?.query?.get('before')
+    ).toBeTruthy();
   });
 
   it('clears a pagination error after a successful pagination retry', async () => {

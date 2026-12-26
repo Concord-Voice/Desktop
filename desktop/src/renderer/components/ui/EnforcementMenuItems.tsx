@@ -1,6 +1,7 @@
 import { MicOff, HeadphoneOff, Lock } from 'lucide-react';
 import ContextMenu from './ContextMenu';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { VoiceReach } from '../../utils/policy/voiceActionReach';
 import './EnforcementMenuItems.css';
@@ -160,9 +161,9 @@ function computeVisibility(
 
 function buildBasePath(context: EnforcementContext, targetUserId: string): string {
   if (context.type === 'server') {
-    return `/api/v1/servers/${context.serverId}/voice/${targetUserId}`;
+    return apiPath`/api/v1/servers/${context.serverId}/voice/${targetUserId}`;
   }
-  return `/api/v1/dm/conversations/${context.conversationId}/voice/${targetUserId}`;
+  return apiPath`/api/v1/dm/conversations/${context.conversationId}/voice/${targetUserId}`;
 }
 
 export function EnforcementMenuItems({
@@ -196,7 +197,12 @@ export function EnforcementMenuItems({
     return null;
   }
 
-  const basePath = buildBasePath(context, targetUserId);
+  let basePath: string | null = null;
+  try {
+    basePath = buildBasePath(context, targetUserId);
+  } catch {
+    return null;
+  }
 
   return (
     <>

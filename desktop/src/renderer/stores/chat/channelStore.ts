@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { Channel, ChannelGroup } from '../../types/chat';
+import { isValidUUID } from '../../utils/runtime/uuid';
 import { apiFetch } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { removeScope } from '../../services/messaging/searchService';
@@ -622,6 +623,51 @@ export const useChannelStore = wrapStore(
             collapsedGroups: state.collapsedGroups,
           }),
           storage: createQuotaSafeStorage<Partial<ChannelState>>(),
+          merge: (persistedState, currentState) => {
+            const persisted = (persistedState ?? {}) as Partial<ChannelState>;
+            const activeChannelId =
+              typeof persisted.activeChannelId === 'string' &&
+              isValidUUID(persisted.activeChannelId)
+                ? persisted.activeChannelId
+                : null;
+            const currentServerId =
+              typeof persisted.currentServerId === 'string' &&
+              isValidUUID(persisted.currentServerId)
+                ? persisted.currentServerId
+                : null;
+            const lastChannelByServer: Record<string, string> = {};
+            if (
+              persisted.lastChannelByServer &&
+              typeof persisted.lastChannelByServer === 'object'
+            ) {
+              for (const [serverId, channelId] of Object.entries(persisted.lastChannelByServer)) {
+                if (
+                  isValidUUID(serverId) &&
+                  typeof channelId === 'string' &&
+                  isValidUUID(channelId)
+                ) {
+                  lastChannelByServer[serverId] = channelId;
+                }
+              }
+            }
+            const collapsedGroups: string[] = Array.isArray(persisted.collapsedGroups)
+              ? persisted.collapsedGroups.filter(
+                  (groupKey): groupKey is string =>
+                    typeof groupKey === 'string' &&
+                    groupKey.length > 0 &&
+                    groupKey !== '.' &&
+                    groupKey !== '..' &&
+                    !/[\\/?#%]/.test(groupKey)
+                )
+              : [];
+            return {
+              ...currentState,
+              activeChannelId,
+              currentServerId,
+              lastChannelByServer,
+              collapsedGroups,
+            };
+          },
         }
       ),
       { name: 'ChannelStore' }

@@ -13,6 +13,7 @@ import { useVoiceStore } from '../voice/voiceStore';
 import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import type { CallEventPayload } from '../../types/chat';
 import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
+import { isValidUUID } from '../../utils/runtime/uuid';
 import type { ServerTag } from '../../types/server';
 import {
   hasMalformedExpirationPolicyListRow,
@@ -1327,6 +1328,15 @@ export const useDMStore = wrapStore(
             activeConversationId: state.activeConversationId,
           }),
           storage: createQuotaSafeStorage<Partial<DMState>>(),
+          merge: (persistedState, currentState) => {
+            const persisted = (persistedState ?? {}) as Partial<DMState>;
+            const activeConversationId =
+              typeof persisted.activeConversationId === 'string' &&
+              isValidUUID(persisted.activeConversationId)
+                ? persisted.activeConversationId
+                : null;
+            return { ...currentState, activeConversationId };
+          },
         }
       ),
       { name: 'DMStore' }

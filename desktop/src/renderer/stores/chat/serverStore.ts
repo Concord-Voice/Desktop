@@ -11,6 +11,7 @@ import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
 import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { isValidUUID } from '../../utils/runtime/uuid';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -296,6 +297,14 @@ const serverStore = create<ServerState>()(
       {
         name: 'concord-servers',
         partialize: (state) => ({ activeServerId: state.activeServerId }),
+        merge: (persistedState, currentState) => {
+          const persisted = (persistedState ?? {}) as Partial<ServerState>;
+          const activeServerId =
+            typeof persisted.activeServerId === 'string' && isValidUUID(persisted.activeServerId)
+              ? persisted.activeServerId
+              : null;
+          return { ...currentState, activeServerId };
+        },
       }
     ),
     { name: 'ServerStore' }

@@ -4,6 +4,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import './CreateChannelModal.css';
 
 interface CreateCategoryModalProps {
@@ -66,7 +67,7 @@ const CreateCategoryModal: React.FC<CreateCategoryModalProps> = ({
     setError(null);
 
     try {
-      const response = await apiFetch(`/api/v1/servers/${activeServerId}/channel-groups`, {
+      const response = await apiFetch(apiPath`/api/v1/servers/${activeServerId}/channel-groups`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

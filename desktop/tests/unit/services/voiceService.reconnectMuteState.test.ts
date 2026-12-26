@@ -364,5 +364,31 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
       expect(useVoiceStore.getState().isMuted).toBe(true);
       expect(emitted('pause-producer')).toEqual([['pause-producer', { producerId: 'mic-1' }]]);
     });
+
+    it('drops unsafe userId payloads on buildParticipantList and user-joined while accepting safe IDs', async () => {
+      const built = svc.buildParticipantList(
+        {
+          participants: [
+            { userId: '../../../ban?x=', username: 'bad' },
+            { userId: 'safe_peer-1', username: 'good' },
+          ],
+          existingProducers: [],
+        },
+        {}
+      );
+      expect(built.map((p: { userId: string }) => p.userId)).toEqual(['safe_peer-1']);
+
+      await handler('user-joined')({
+        userId: '../../../ban?x=',
+        username: 'bad',
+      });
+      expect(useVoiceStore.getState().participants['../../../ban?x=']).toBeUndefined();
+
+      await handler('user-joined')({
+        userId: 'safe_peer-2',
+        username: 'safe_peer-2',
+      });
+      expect(useVoiceStore.getState().participants['safe_peer-2']).toBeDefined();
+    });
   });
 });

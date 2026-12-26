@@ -3245,12 +3245,13 @@ describe('dmStore expiration policy contract', () => {
   });
 
   it('rehydrates persisted navigation', async () => {
+    const convId = '33333333-3333-4333-8333-333333333333';
     localStorage.setItem(
       'concord:dm-store',
-      JSON.stringify({ state: { activeConversationId: 'conv-1' }, version: 0 })
+      JSON.stringify({ state: { activeConversationId: convId }, version: 0 })
     );
     await useDMStore.persist.rehydrate();
-    expect(useDMStore.getState().activeConversationId).toBe('conv-1');
+    expect(useDMStore.getState().activeConversationId).toBe(convId);
   });
 
   it.each([

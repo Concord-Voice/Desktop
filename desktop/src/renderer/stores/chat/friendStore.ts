@@ -515,7 +515,9 @@ export const useFriendStore = wrapStore(
         },
 
         searchUsers: async (query: string) => {
-          const response = await apiFetch(`/api/v1/users/search?q=${encodeURIComponent(query)}`);
+          const response = await apiFetch('/api/v1/users/search', undefined, {
+            query: { q: query },
+          });
           if (!response.ok) return [];
           const data = await safeJson<ApiUserSearchResponse>(response);
           return (data.users || []).map((u) => ({

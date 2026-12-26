@@ -814,16 +814,18 @@ describe('channelStore expiration policy contract', () => {
   });
 
   it('rehydrates persisted navigation', async () => {
+    const channelId = '22222222-2222-4222-8222-222222222222';
+    const serverId = '11111111-1111-4111-8111-111111111111';
     localStorage.setItem(
       'concord-channels',
       JSON.stringify({
-        state: { activeChannelId: 'channel-1', currentServerId: 'server-1' },
+        state: { activeChannelId: channelId, currentServerId: serverId },
         version: 0,
       })
     );
     await useChannelStore.persist.rehydrate();
-    expect(useChannelStore.getState().activeChannelId).toBe('channel-1');
-    expect(useChannelStore.getState().currentServerId).toBe('server-1');
+    expect(useChannelStore.getState().activeChannelId).toBe(channelId);
+    expect(useChannelStore.getState().currentServerId).toBe(serverId);
   });
 
   it.each([
