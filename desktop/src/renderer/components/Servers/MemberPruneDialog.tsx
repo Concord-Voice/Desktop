@@ -52,6 +52,15 @@ export interface MemberPruneDialogProps {
   onComplete?: () => void;
 }
 
+function defaultBasis(bases: readonly MemberPruneBasis[]): MemberPruneBasis {
+  if (bases.includes('server_activity')) return 'server_activity';
+  return bases[0] ?? 'server_activity';
+}
+
+function removeLabel(count: number): string {
+  return count === 1 ? 'Remove 1 member' : `Remove ${count} members`;
+}
+
 /** Mount for one open visit. A server-owned preview is the only removal scope. */
 export default function MemberPruneDialog({
   serverId,
@@ -61,9 +70,7 @@ export default function MemberPruneDialog({
   onComplete,
 }: Readonly<MemberPruneDialogProps>) {
   const bases = metadata.pruneBases.filter((item) => metadata.coverage[item] !== undefined);
-  const firstBasis = bases.includes('server_activity')
-    ? 'server_activity'
-    : (bases[0] ?? 'server_activity');
+  const firstBasis = defaultBasis(bases);
   const [basis, setBasis] = useState<MemberPruneBasis>(firstBasis);
   const availablePeriod = (choice: MemberPruneBasis, preferred: MemberPrunePeriod) => {
     const options = metadata.coverage[choice]?.periods ?? [];
@@ -248,7 +255,7 @@ export default function MemberPruneDialog({
               account.
             </p>
             <label>
-              Criterion
+              <span>Criterion</span>
               <select
                 value={basis}
                 disabled={busy}
@@ -267,7 +274,7 @@ export default function MemberPruneDialog({
                 : 'Invisible members can be active without appearing online.'}
             </p>
             <label>
-              Inactive for
+              <span>Inactive for</span>
               <select
                 value={period}
                 disabled={busy}
@@ -359,9 +366,7 @@ export default function MemberPruneDialog({
                       disabled={busy || selected.size === 0}
                       onClick={() => void confirm()}
                     >
-                      {busy
-                        ? 'Confirming…'
-                        : `Remove ${selected.size} member${selected.size === 1 ? '' : 's'}`}
+                      {busy ? 'Confirming…' : removeLabel(selected.size)}
                     </button>
                   </div>
                 )}

@@ -214,19 +214,20 @@ const SettingsAction: React.FC<SettingsActionProps> = ({
   compact,
   onOpenSettings,
   membersOnly,
-}) => (
-  <button
-    className="channel-action-item"
-    onClick={() => onOpenSettings?.(membersOnly ? 'members' : undefined)}
-    title={
-      compact ? (membersOnly ? 'Members' : 'Settings') : membersOnly ? 'Members' : 'Server settings'
-    }
-    aria-label={compact ? (membersOnly ? 'Members' : 'Settings') : undefined}
-  >
-    {membersOnly ? <Users size={16} /> : <Settings size={16} />}
-    {!compact && <span>{membersOnly ? 'Members' : 'Settings'}</span>}
-  </button>
-);
+}) => {
+  const label = membersOnly ? 'Members' : 'Settings';
+  return (
+    <button
+      className="channel-action-item"
+      onClick={() => onOpenSettings?.(membersOnly ? 'members' : undefined)}
+      title={compact || membersOnly ? label : 'Server settings'}
+      aria-label={compact ? label : undefined}
+    >
+      {membersOnly ? <Users size={16} /> : <Settings size={16} />}
+      {!compact && <span>{label}</span>}
+    </button>
+  );
+};
 
 const ServerActionBar: React.FC<ServerActionBarProps> = ({
   compact = false,

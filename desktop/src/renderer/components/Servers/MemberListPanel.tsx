@@ -74,17 +74,19 @@ function MemberDate({
   now = false,
 }: Readonly<{ label: string; value?: string | null; now?: boolean }>) {
   const date = value ? new Date(value) : null;
+  let content: React.ReactNode = 'Unknown';
+  if (now) {
+    content = 'Now';
+  } else if (date && Number.isFinite(date.getTime())) {
+    content = (
+      <time dateTime={value ?? undefined} title={preciseDate.format(date)}>
+        {dateFormat.format(date)}
+      </time>
+    );
+  }
   return (
     <td className="member-cell member-cell--date" data-label={label}>
-      {now ? (
-        'Now'
-      ) : date && Number.isFinite(date.getTime()) ? (
-        <time dateTime={value ?? undefined} title={preciseDate.format(date)}>
-          {dateFormat.format(date)}
-        </time>
-      ) : (
-        'Unknown'
-      )}
+      {content}
     </td>
   );
 }
@@ -168,9 +170,8 @@ function AddRoleDropdown({
       triggerRef.current?.focus();
       return;
     }
-    const nextIndex =
-      event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : null;
-    if (nextIndex === null || items.length === 0) return;
+    if (items.length === 0 || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+    const nextIndex = event.key === 'ArrowDown' ? index + 1 : index - 1;
     event.preventDefault();
     items[(nextIndex + items.length) % items.length]?.focus();
   };
@@ -251,6 +252,7 @@ function AddRoleDropdown({
             className="member-role-dropdown member-role-dropdown--portal"
             id={dropdownId}
             role="menu"
+            tabIndex={-1}
             style={{
               position: 'fixed',
               top: popoverPos.y,
@@ -424,14 +426,14 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
       revealRef.current?.querySelector('button')?.focus({ preventScroll: true });
       hide();
     };
-    const timeout = window.setTimeout(hide, 15_000);
+    const timeout = globalThis.setTimeout(hide, 15_000);
     window.addEventListener('blur', hide);
     document.addEventListener('scroll', hide, true);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
     document.addEventListener('keydown', escape, true);
     return () => {
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       window.removeEventListener('blur', hide);
       document.removeEventListener('scroll', hide, true);
       document.removeEventListener('pointerdown', outside, true);
@@ -541,7 +543,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
       )}
       <div className="member-list-toolbar">
         <label>
-          Status
+          <span>Status</span>
           <select
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value as 'all' | PresenceStatus)}
@@ -553,7 +555,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
           </select>
         </label>
         <label>
-          Roles
+          <span>Roles</span>
           <select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
             <option value="all">All roles</option>
             <option value="none">No custom role</option>
@@ -567,7 +569,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
         {canViewActivity && (
           <>
             <label>
-              Activity
+              <span>Activity</span>
               <select
                 value={activityFilter}
                 disabled={!canViewActivity}
@@ -583,7 +585,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
               </select>
             </label>
             <label>
-              Inactive for
+              <span>Inactive for</span>
               <select
                 value={activityPeriod}
                 disabled={!canViewActivity || activityFilter === 'all'}
@@ -601,7 +603,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
           </>
         )}
         <label className="member-compact-sort">
-          Sort by
+          <span>Sort by</span>
           <select
             value={activeSort}
             onChange={(event) => selectSort(event.target.value as RosterSortField)}
@@ -851,7 +853,7 @@ const MemberListPanel: React.FC<MemberListPanelProps> = ({
                           {roleRefusal.message}
                         </div>
                       )}
-                      {saving === member.user_id && <span role="status">Saving…</span>}
+                      {saving === member.user_id && <output>Saving…</output>}
                     </fieldset>
                   </td>
                   <MemberDate label="Joined" value={member.joined_at} />

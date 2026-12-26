@@ -49,7 +49,7 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   onViewFullProfile,
   onSendMessage,
 }) => {
-  const cardRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDialogElement>(null);
   const portalHost = use(ModalPortalHostContext);
   const presenceEntries = useRichPresenceStore((state) => state.otherByUser[member.user_id]);
   const activities = presentRemoteActivities(presenceEntries);
@@ -200,11 +200,10 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
   // Portaled like ui/Modal: rendered in place it inherited the font of the
   // area that opened it (Navigation or Messages, #2366) instead of Interface.
   return createPortal(
-    <div
+    <dialog
+      open
       ref={cardRef}
-      role="dialog"
       aria-label={`Profile for ${member.display_name || member.username}`}
-      tabIndex={-1}
       className="member-profile-card"
       {...scopeProps}
       style={{
@@ -379,7 +378,7 @@ const MemberProfileCard: React.FC<MemberProfileCardProps> = ({
           </>
         )}
       </div>
-    </div>,
+    </dialog>,
     portalHost ?? document.body
   );
 };

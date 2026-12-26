@@ -842,7 +842,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           </button>
         </div>
       )}
-      {rosterLoading && members.length === 0 && <p role="status">Loading members…</p>}
+      {rosterLoading && members.length === 0 && <output>Loading members…</output>}
       <MemberListPanel
         key={server.id}
         members={members}

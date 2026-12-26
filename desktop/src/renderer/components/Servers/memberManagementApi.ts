@@ -101,7 +101,7 @@ function coverage(value: unknown): MemberActivityCoverage | null {
   const source = object(value);
   if (!source || !Array.isArray(source.periods)) return null;
   const periods = source.periods.map(period);
-  if (periods.some((item) => item === null)) return null;
+  if (periods.includes(null)) return null;
   return {
     observedSince: instant(source.observed_since),
     freshUntil: instant(source.fresh_until),
@@ -124,7 +124,7 @@ function managedMember(value: unknown): ManagedMemberMetadata | null {
 }
 function management(value: unknown): MemberManagementMetadata {
   const source = object(value);
-  const serverTime = source ? instant(source.server_time) : null;
+  const serverTime = instant(source?.server_time);
   if (
     !source ||
     !serverTime ||
@@ -133,7 +133,7 @@ function management(value: unknown): MemberManagementMetadata {
   )
     return invalid();
   const rawBases = Array.isArray(source.prune_bases) ? source.prune_bases.map(basis) : [];
-  if (rawBases.some((item) => item === null)) return invalid();
+  if (rawBases.includes(null)) return invalid();
   const rawCoverage = object(source.coverage) ?? {};
   const parsedCoverage: Partial<Record<MemberPruneBasis, MemberActivityCoverage>> = {};
   for (const key of MEMBER_PRUNE_BASES) {
@@ -141,7 +141,7 @@ function management(value: unknown): MemberManagementMetadata {
     if (parsed) parsedCoverage[key] = parsed;
   }
   const members = source.members.map(managedMember);
-  if (members.some((item) => item === null)) return invalid();
+  if (members.includes(null)) return invalid();
   return {
     serverTime,
     canViewActivity: source.can_view_activity,
@@ -150,18 +150,40 @@ function management(value: unknown): MemberManagementMetadata {
     members: members as ManagedMemberMetadata[],
   };
 }
+function parseCandidates(values: unknown[]): MemberPruneCandidate[] {
+  const candidates: MemberPruneCandidate[] = [];
+  for (const raw of values) {
+    const candidate = object(raw);
+    const userId = string(candidate?.user_id);
+    const joinedAt = instant(candidate?.joined_at);
+    const username = string(candidate?.username);
+    const observedAt = instant(candidate?.observed_at);
+    const displayName = string(candidate?.display_name);
+    if (
+      !userId ||
+      !joinedAt ||
+      !username ||
+      !observedAt ||
+      (candidate?.display_name != null && !displayName)
+    )
+      return invalid();
+    if (candidates.some((item) => item.userId === userId)) return invalid();
+    candidates.push({ userId, joinedAt, username, displayName, observedAt });
+  }
+  return candidates;
+}
 function preview(value: unknown): MemberPrunePreview {
   const source = object(value);
-  const excluded = source ? object(source.excluded) : null;
-  const previewId = source ? string(source.preview_id) : null;
-  const parsedBasis = source ? basis(source.basis) : null;
-  const parsedPeriod = source ? period(source.period) : null;
-  const cutoff = source ? instant(source.cutoff) : null;
-  const expiresAt = source ? instant(source.expires_at) : null;
-  const eligibleTotal = source ? integer(source.eligible_total) : null;
-  const protectedCount = excluded ? integer(excluded.protected) : null;
-  const unknown = excluded ? integer(excluded.unknown) : null;
-  const recent = excluded ? integer(excluded.recent) : null;
+  const excluded = object(source?.excluded);
+  const previewId = string(source?.preview_id);
+  const parsedBasis = basis(source?.basis);
+  const parsedPeriod = period(source?.period);
+  const cutoff = instant(source?.cutoff);
+  const expiresAt = instant(source?.expires_at);
+  const eligibleTotal = integer(source?.eligible_total);
+  const protectedCount = integer(excluded?.protected);
+  const unknown = integer(excluded?.unknown);
+  const recent = integer(excluded?.recent);
   if (
     !source ||
     !previewId ||
@@ -177,25 +199,6 @@ function preview(value: unknown): MemberPrunePreview {
     source.candidates.length > Math.min(25, eligibleTotal)
   )
     return invalid();
-  const candidates: MemberPruneCandidate[] = [];
-  for (const raw of source.candidates) {
-    const candidate = object(raw);
-    const userId = candidate ? string(candidate.user_id) : null;
-    const joinedAt = candidate ? instant(candidate.joined_at) : null;
-    const username = candidate ? string(candidate.username) : null;
-    const observedAt = candidate ? instant(candidate.observed_at) : null;
-    const displayName = string(candidate?.display_name);
-    if (
-      !userId ||
-      !joinedAt ||
-      !username ||
-      !observedAt ||
-      (candidate?.display_name != null && !displayName)
-    )
-      return invalid();
-    if (candidates.some((item) => item.userId === userId)) return invalid();
-    candidates.push({ userId, joinedAt, username, displayName, observedAt });
-  }
   return {
     previewId,
     basis: parsedBasis,
@@ -204,26 +207,12 @@ function preview(value: unknown): MemberPrunePreview {
     expiresAt,
     eligibleTotal,
     excluded: { protected: protectedCount, unknown, recent },
-    candidates,
+    candidates: parseCandidates(source.candidates),
   };
 }
-function receipt(value: unknown): MemberPruneReceipt {
-  const source = object(value);
-  const counts = source ? object(source.counts) : null;
-  const previewId = source ? string(source.preview_id) : null;
-  const status = source?.status;
-  if (
-    !source ||
-    !counts ||
-    !previewId ||
-    !Array.isArray(source.results) ||
-    source.results.length > 25 ||
-    (status === 'preview') !== (source.results.length === 0) ||
-    (status !== 'preview' && status !== 'processing' && status !== 'completed')
-  )
-    return invalid();
+function parseResults(values: unknown[]): MemberPruneReceipt['results'] {
   const results: MemberPruneReceipt['results'] = [];
-  for (const raw of source.results) {
+  for (const raw of values) {
     const result = object(raw);
     const userId = result ? string(result.user_id) : null;
     const outcome = result?.outcome;
@@ -239,6 +228,24 @@ function receipt(value: unknown): MemberPruneReceipt {
     if (results.some((item) => item.userId === userId)) return invalid();
     results.push({ userId, outcome });
   }
+  return results;
+}
+function receipt(value: unknown): MemberPruneReceipt {
+  const source = object(value);
+  const counts = object(source?.counts);
+  const previewId = string(source?.preview_id);
+  const status = source?.status;
+  if (
+    !source ||
+    !counts ||
+    !previewId ||
+    !Array.isArray(source.results) ||
+    source.results.length > 25 ||
+    (status === 'preview') !== (source.results.length === 0) ||
+    (status !== 'preview' && status !== 'processing' && status !== 'completed')
+  )
+    return invalid();
+  const results = parseResults(source.results);
   if ((status === 'processing') !== results.some((item) => item.outcome === 'unconfirmed'))
     return invalid();
   const normalizedCounts: Record<string, number> = {};

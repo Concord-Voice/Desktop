@@ -86,13 +86,29 @@ const statusOrder: Record<PresenceStatus, number> = { online: 0, dnd: 1, invisib
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 const onlineNow = 1n << 100n;
 
-export function filterRoster(query: RosterQuery): ServerMember[] {
+function matchesRole(custom: ServerMember['roles'], filter: string): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'none') return custom.length === 0;
+  return custom.some((role) => role.role_id === filter);
+}
+
+function matchesActivity(
+  filter: RosterQuery['activityFilter'],
+  cutoff: bigint | null,
+  activity: bigint | null,
+  online: bigint | null
+): boolean {
+  if (filter === 'all') return true;
+  const observed = filter === 'server_activity' ? activity : online;
+  return cutoff !== null && observed !== null && observed < cutoff;
+}
+
+function rosterRows(query: RosterQuery) {
   const needle = query.searchQuery.trim().replace(/^@/, '').toLocaleLowerCase();
   const roles = new Map(
     query.assignableRoles.filter((role) => !role.is_default).map((role) => [role.id, role.name])
   );
   const cutoff = beforePeriod(query.serverTime, query.activityPeriod);
-  const direction = query.sortDirection === 'ascending' ? 1 : -1;
   const rows = [];
   for (const member of query.members) {
     const name = member.display_name || member.username;
@@ -104,21 +120,12 @@ export function filterRoster(query: RosterQuery): ServerMember[] {
     const status = query.getMemberStatus(member.user_id);
     if (query.statusFilter !== 'all' && status !== query.statusFilter) continue;
     const custom = member.roles.filter((r) => roles.has(r.role_id));
-    if (query.roleFilter === 'none' && custom.length > 0) continue;
-    if (
-      query.roleFilter !== 'all' &&
-      query.roleFilter !== 'none' &&
-      !custom.some((r) => r.role_id === query.roleFilter)
-    )
-      continue;
+    if (!matchesRole(custom, query.roleFilter)) continue;
     const data = query.metadataByMember.get(member.user_id);
     const activity = instant(data?.lastServerActivityAt);
     const online =
       status === 'online' || status === 'dnd' ? onlineNow : instant(data?.lastVisibleOnlineAt);
-    if (query.activityFilter !== 'all') {
-      const observed = query.activityFilter === 'server_activity' ? activity : online;
-      if (cutoff === null || observed === null || observed >= cutoff) continue;
-    }
+    if (!matchesActivity(query.activityFilter, cutoff, activity, online)) continue;
     rows.push({
       member,
       memberName: name,
@@ -133,24 +140,32 @@ export function filterRoster(query: RosterQuery): ServerMember[] {
       last_server_activity: activity,
     });
   }
+  return rows;
+}
+
+// A missing timestamp sorts after every known date in both directions.
+function compareTime(left: bigint | null, right: bigint | null, direction: number) {
+  if (left === right) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+  return left < right ? -direction : direction;
+}
+
+export function filterRoster(query: RosterQuery): ServerMember[] {
+  const rows = rosterRows(query);
   const field = query.sortField;
-  return rows
-    .sort((a, b) => {
-      let order = 0;
-      if (field === 'member')
-        order =
-          collator.compare(a.memberName, b.memberName) ||
-          collator.compare(a.member.username, b.member.username);
-      else if (field === 'roles') order = collator.compare(a.roles, b.roles);
-      else if (field === 'status') order = a.status - b.status;
-      else {
-        const left = a[field],
-          right = b[field];
-        if (left === null && right !== null) return 1;
-        if (right === null && left !== null) return -1;
-        if (left !== null && right !== null && left !== right) order = left < right ? -1 : 1;
-      }
-      return order * direction || a.member.user_id.localeCompare(b.member.user_id);
-    })
-    .map((row) => row.member);
+  const direction = query.sortDirection === 'ascending' ? 1 : -1;
+  rows.sort((a, b) => {
+    const tie = () => a.member.user_id.localeCompare(b.member.user_id);
+    if (field === 'member') {
+      const name =
+        collator.compare(a.memberName, b.memberName) ||
+        collator.compare(a.member.username, b.member.username);
+      return name * direction || tie();
+    }
+    if (field === 'roles') return collator.compare(a.roles, b.roles) * direction || tie();
+    if (field === 'status') return (a.status - b.status) * direction || tie();
+    return compareTime(a[field], b[field], direction) || tie();
+  });
+  return rows.map((row) => row.member);
 }

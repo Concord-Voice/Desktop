@@ -1,6 +1,9 @@
 /* ─── Member Profile Card ───────────────────────────────────────────────── */
 
 .member-profile-card {
+  margin: 0;
+  padding: 0;
+  color: var(--text-primary);
   display: flex;
   flex-direction: column;
   width: min(280px, calc(100vw - 16px));
