@@ -219,6 +219,10 @@ function evictOldestBlob(): boolean {
   return false;
 }
 
+/** Process-wide byte reservation ceiling for concurrent automatic viewport preloads. */
+export const AUTO_PRELOAD_BUDGET_BYTES = BLOB_CACHE_MAX_BYTES;
+let reservedAutoPreloadBytes = 0;
+
 /**
  * Abort in-flight attachment loads, revoke all cached and live decrypted Blob
  * URLs, and clear module-scope attachment cache state on account boundary
@@ -226,6 +230,7 @@ function evictOldestBlob(): boolean {
  */
 export function clearAttachmentBlobCache(): void {
   blobCacheGeneration += 1;
+  reservedAutoPreloadBytes = 0;
   for (const controller of inFlightControllers.values()) controller.abort();
   inFlightControllers.clear();
   for (const entry of blobUrlCache.values()) URL.revokeObjectURL(entry.url);
@@ -407,7 +412,20 @@ async function loadAndCache(
     throw new AttachmentTooLargeError(declaredSize);
   }
 
+  let reservedBytes = 0;
   const generation = blobCacheGeneration;
+  if (autoLimit !== undefined) {
+    if (declaredSize > autoLimit) {
+      throw new PreviewNeedsConsentError();
+    }
+    const reserve = declaredSize > 0 ? declaredSize : autoLimit;
+    if (reservedAutoPreloadBytes + reserve > AUTO_PRELOAD_BUDGET_BYTES) {
+      throw new PreviewNeedsConsentError();
+    }
+    reservedAutoPreloadBytes += reserve;
+    reservedBytes = reserve;
+  }
+
   const controller = new AbortController();
   inFlightControllers.set(fileId, controller);
   try {
@@ -456,6 +474,9 @@ async function loadAndCache(
     cacheBlobUrl(fileId, url, blob.size, animated);
     return { url, animated, bytes: blob.size };
   } finally {
+    if (reservedBytes > 0 && generation === blobCacheGeneration) {
+      reservedAutoPreloadBytes = Math.max(0, reservedAutoPreloadBytes - reservedBytes);
+    }
     if (inFlightControllers.get(fileId) === controller) {
       inFlightControllers.delete(fileId);
     }

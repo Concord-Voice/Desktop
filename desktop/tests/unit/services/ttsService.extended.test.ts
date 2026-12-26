@@ -33,9 +33,16 @@ Object.defineProperty(window, 'speechSynthesis', {
   writable: true,
 });
 
-import { speak, stop, getVoices, isSpeaking } from '@/renderer/services/system/ttsService';
+import {
+  speak,
+  stop,
+  getVoices,
+  isSpeaking,
+  resetTTSState,
+} from '@/renderer/services/system/ttsService';
 
 beforeEach(() => {
+  resetTTSState();
   vi.clearAllMocks();
   resetAllStores();
   useTTSSettingsStore.setState({

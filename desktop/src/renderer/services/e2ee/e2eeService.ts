@@ -1089,9 +1089,21 @@ class E2EEService {
     const wrappedKeys = new Map<string, string>();
 
     for (const [userId, publicKeyBase64] of memberPublicKeys) {
-      const publicKey = await importPublicKey(publicKeyBase64);
-      const wrapped = await wrapChannelKey(channelKey, publicKey);
-      wrappedKeys.set(userId, wrapped);
+      try {
+        const publicKey = await importPublicKey(publicKeyBase64);
+        const wrapped = await wrapChannelKey(channelKey, publicKey);
+        wrappedKeys.set(userId, wrapped);
+      } catch (err) {
+        console.warn(
+          '[E2EE] Skipping member with invalid public key during channel key creation:',
+          userId,
+          err instanceof Error ? err.message : 'unknown'
+        );
+      }
+    }
+
+    if (memberPublicKeys.size > 0 && wrappedKeys.size === 0) {
+      throw new Error('Failed to wrap channel key for any channel member');
     }
 
     return wrappedKeys;

@@ -62,6 +62,7 @@ describe('spaSelfHealClient — renderer detection', () => {
 
   it('IPCs on link error matching SPA chunk URL pattern', () => {
     const link = document.createElement('link');
+    link.rel = 'stylesheet';
     link.href = 'https://api.concordvoice.chat/spa/abc1234/assets/main-Xyz.css';
     document.body.appendChild(link);
 
