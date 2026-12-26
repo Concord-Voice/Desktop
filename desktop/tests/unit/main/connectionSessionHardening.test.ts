@@ -143,6 +143,10 @@ describe('connectionSession permission and WebAuthn HID hardening', () => {
     );
     expect(wrongOriginCb).toHaveBeenCalledWith('');
 
+    const missingFrameCb = vi.fn();
+    select({ preventDefault: vi.fn() }, { deviceList }, missingFrameCb);
+    expect(missingFrameCb).toHaveBeenCalledWith('');
+
     const validCb = vi.fn();
     select(
       { preventDefault: vi.fn() },

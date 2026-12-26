@@ -138,7 +138,7 @@ function createBillingExternalOpenGuard(): {
   recordUserInput(): void;
   tryOpen(rawUrl: string): void;
 } {
-  let lastUserInputAt = 0;
+  let lastUserInputAt: number | null = null;
   let totalOpens = 0;
   const recentOpens: number[] = [];
 
@@ -150,7 +150,7 @@ function createBillingExternalOpenGuard(): {
       const safeUrl = parseHttpsExternalUrl(rawUrl);
       if (!safeUrl) return;
       const now = Date.now();
-      if (now - lastUserInputAt > USER_GESTURE_FRESHNESS_MS) {
+      if (lastUserInputAt === null || now - lastUserInputAt > USER_GESTURE_FRESHNESS_MS) {
         console.warn('billing: blocked external open without recent user input');
         return;
       }
@@ -337,7 +337,7 @@ export function openBillingWindow(parent: BaseWindow | null, target: URL): Promi
       // Cmd/Ctrl+W closes. Escape is deliberately not bound (spec §12).
       // Also record recent user input for external-link gesture gating.
       contents.on('before-input-event', (event, input) => {
-        if (input.type === 'mouseDown' || input.type === 'keyDown') {
+        if ((input.type === 'mouseDown' || input.type === 'keyDown') && !input.isAutoRepeat) {
           externalOpenGuard.recordUserInput();
         }
         if (

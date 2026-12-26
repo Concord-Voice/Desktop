@@ -1058,7 +1058,7 @@ export function registerSSOIPC(): void {
         typeof requestedState === 'string' &&
         requestedState.length >= 16 &&
         requestedState.length <= 512 &&
-        /^[\x21-\x7e]+$/.test(requestedState)
+        /^[A-Za-z0-9._~-]+$/.test(requestedState)
       ) {
         expectedState = requestedState;
       } else {

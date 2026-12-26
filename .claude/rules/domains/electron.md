@@ -36,7 +36,7 @@ paths:
   - `billingWindow.ts` requires recent user input (`before-input-event`), strict credential-free `https:` URL parsing, and sliding-window/session rate limits on external opens.
   - `spaLoader.ts` enforces body byte caps (`64 KiB` config JSON, `256 KiB` entry HTML) before parsing/hashing.
   - `main.ts` fences retained deep-link codes on `{ credentialOwner, accountKey, binding }`, verifies `isPermittedFrameUrlForKind` before pushing `auth:token-refreshed`, displays the canonical server URL in `buildApprovalDialogCopy`, and validates `typeof enabled === 'boolean'` in `app:setHardwareAcceleration` / `app:setDeveloperMode`.
-  - `scripts/verify-asar-payload.sh` extracts `dist/renderer/index.html` from `app.asar` and fails if its `Content-Security-Policy` meta tag is missing or retains any `localhost`/`127.0.0.1` origin.
+  - `desktop/scripts/verify-asar-payload.sh` extracts `dist/renderer/index.html` from `app.asar` and fails if its `Content-Security-Policy` meta tag is missing or retains any `localhost`/`127.0.0.1`/`[::1]` origin.
 
 ## Package and capture hardening
 

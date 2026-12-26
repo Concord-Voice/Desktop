@@ -384,7 +384,7 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
       return;
     }
     const frameUrl = details.frame?.url;
-    if (frameUrl && originOfUrl(frameUrl) !== ceremonyOrigin) {
+    if (!frameUrl || originOfUrl(frameUrl) !== ceremonyOrigin) {
       callback('');
       return;
     }

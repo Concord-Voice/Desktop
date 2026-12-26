@@ -126,14 +126,24 @@ for suffix in '\.d\.[cm]?ts' '\.map'; do
 done
 
 # CSP check: assert the packaged renderer entry HTML has a Content-Security-Policy
-# meta tag and that no dev-only loopback origin (localhost / 127.0.0.1) survived build.
+# meta tag and that no dev-only loopback origin (localhost / 127.0.0.1 / [::1]) survived build.
 CSP_TMPDIR=$(mktemp -d)
 trap 'rm -rf "$CSP_TMPDIR"' EXIT
+ASAR_BIN_ABS="$ASAR_BIN"
+case "$ASAR_BIN_ABS" in
+  /*) ;;
+  */*) ASAR_BIN_ABS="$PWD/$ASAR_BIN_ABS" ;;
+esac
+ASAR_ABS="$ASAR"
+case "$ASAR_ABS" in
+  /*) ;;
+  *) ASAR_ABS="$PWD/$ASAR_ABS" ;;
+esac
 if ! grep -qxF -- '/dist/renderer/index.html' <<<"$ENTRIES"; then
   echo "::error::app.asar is missing /dist/renderer/index.html"
   FAILURES=$((FAILURES + 1))
 else
-  (cd "$CSP_TMPDIR" && "$ASAR_BIN" extract-file "$ASAR" 'dist/renderer/index.html') || {
+  (cd "$CSP_TMPDIR" && "$ASAR_BIN_ABS" extract-file "$ASAR_ABS" 'dist/renderer/index.html') || {
     echo "::error::Failed to extract dist/renderer/index.html from app.asar"
     FAILURES=$((FAILURES + 1))
   }
@@ -143,7 +153,7 @@ else
       echo "::error::dist/renderer/index.html in app.asar is missing a Content-Security-Policy meta tag."
       FAILURES=$((FAILURES + 1))
     else
-      CSP_LOOPBACK=$(grep -oiE '(https?|wss?)://(localhost|127\.0\.0\.1)(:[0-9*]+)?' "$EXTRACTED_INDEX" || true)
+      CSP_LOOPBACK=$(grep -oiE '(https?|wss?)://(localhost|127\.0\.0\.1|\[::1\])(:[0-9*]+)?' "$EXTRACTED_INDEX" || true)
       if [ -n "$CSP_LOOPBACK" ]; then
         echo "::error::dist/renderer/index.html in app.asar retains loopback CSP origin(s):"
         printf '%s\n' "$CSP_LOOPBACK"

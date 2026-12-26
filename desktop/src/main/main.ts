@@ -1666,8 +1666,8 @@ const connectionServiceDeps: RegisterServiceDeps = {
         if (record.webContents.isDestroyed?.()) continue;
         const recipientUrl = record.webContents.mainFrame?.url ?? record.webContents.getURL?.();
         if (
-          typeof recipientUrl === 'string' &&
-          recipientUrl !== '' &&
+          typeof recipientUrl !== 'string' ||
+          recipientUrl === '' ||
           !isPermittedFrameUrlForKind(recipientUrl, service.kind, getRemoteSpaBaseUrl())
         ) {
           continue;
@@ -3723,11 +3723,10 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
   // retained they must go rather than be adopted by whoever just signed in.
   // Deep links reach the saas connection only, so only its owner tags them (#86).
   if (sender.service.serviceId === SAAS_SERVICE_ID) {
-    const identity = sender.custody.getCredentialIdentity?.() ?? {
-      credentialOwner,
-      accountKey: null,
-      binding: '',
-    };
+    const identity =
+      typeof sender.custody.getCredentialIdentity === 'function'
+        ? sender.custody.getCredentialIdentity()
+        : { credentialOwner, accountKey: null, binding: '' };
     fenceDeepLinksOnOwnerChange(false, identity);
     noteDeepLinkOwner(identity);
   }
@@ -3932,11 +3931,10 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     // identically — an asymmetry between them is a trap, and this is the ordering
     // whose inverse is a cross-account leak on the login path (covered there).
     if (isSaas) {
-      const identity = custody.getCredentialIdentity?.() ?? {
-        credentialOwner: restoreOwner,
-        accountKey: null,
-        binding: '',
-      };
+      const identity =
+        typeof custody.getCredentialIdentity === 'function'
+          ? custody.getCredentialIdentity()
+          : { credentialOwner: restoreOwner, accountKey: null, binding: '' };
       fenceDeepLinksOnOwnerChange(false, identity);
       noteDeepLinkOwner(identity);
     }
