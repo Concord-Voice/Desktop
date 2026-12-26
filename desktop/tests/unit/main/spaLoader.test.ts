@@ -271,6 +271,53 @@ describe('spaLoader — defensive /api/v1/spa/ sentinel', () => {
     expect(result.mode).toBe('bundled');
     expect(result.reason).toMatch(/non-HTTPS protocol/);
   });
+
+  it('reads a real Response stream within the 64 KiB config cap', async () => {
+    const payload = JSON.stringify({
+      spaUrl: 'https://spa.concordvoice.chat/index.html',
+      spaIpcContract: 7,
+    });
+    mockNet.fetch.mockResolvedValueOnce(
+      new Response(payload, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const result = await resolveSpaSource('prerelease');
+    expect(result.mode).toBe('remote');
+  });
+
+  it('rejects a config response whose Content-Length exceeds 64 KiB', async () => {
+    mockNet.fetch.mockResolvedValueOnce(
+      new Response('{}', {
+        status: 200,
+        headers: { 'content-length': String(64 * 1024 + 1) },
+      })
+    );
+    const result = await resolveSpaSource('prerelease');
+    expect(result.mode).toBe('bundled');
+    expect(result.reason).toMatch(/exceeded 65536 bytes/);
+  });
+
+  it('cancels and rejects a streamed config response exceeding 64 KiB without Content-Length', async () => {
+    let cancelled = false;
+    let emitted = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        emitted += 1;
+        controller.enqueue(new Uint8Array(40 * 1024));
+        if (emitted >= 5) controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    mockNet.fetch.mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    const result = await resolveSpaSource('prerelease');
+    expect(result.mode).toBe('bundled');
+    expect(result.reason).toMatch(/exceeded 65536 bytes/);
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe('SPA_NO_CACHE_LOAD_OPTIONS', () => {

@@ -792,8 +792,10 @@ contextBridge.exposeInMainWorld('electron', {
   // auths.
   // #974: appleSignIn runs the whole Apple flow main-side; appleCancel tears it down.
   sso: {
-    startLoopback: (): Promise<{ port: number; redirectURI: string }> =>
-      ipcRenderer.invoke('sso:startLoopback'),
+    startLoopback: (
+      expectedState?: string
+    ): Promise<{ port: number; redirectURI: string; state: string }> =>
+      ipcRenderer.invoke('sso:startLoopback', expectedState),
     awaitCallback: (
       port: number
     ): Promise<{ code: string; state: string; appleUserData?: string }> =>

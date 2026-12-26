@@ -214,18 +214,29 @@ function egressDenialResult(err: EgressDeniedError): SelfHostedProbeResult {
   return error('origin_not_approved', '');
 }
 
+export interface ProbeSelfHostedOptions {
+  pinnedAddresses?: readonly string[];
+  fetcher?: ProbeFetch;
+}
+
 export async function probeSelfHostedServer(
   value: string,
-  fetcher: ProbeFetch = (url, init) =>
-    guardedRequest(url, {
-      method: 'GET',
-      headers: init.headers,
-      resolver: probeResolver,
-      // Dialling a tier-2 address needs an approval TAKEN AT tier 2, not merely
-      // origin trust minted by a ceremony that resolved to a public address.
-      isOriginApproved: (origin) => isTier2DialApproved(origin),
-    })
+  fetcherOrOpts?: ProbeFetch | ProbeSelfHostedOptions
 ): Promise<SelfHostedProbeResult> {
+  const opts: ProbeSelfHostedOptions =
+    typeof fetcherOrOpts === 'function' ? { fetcher: fetcherOrOpts } : (fetcherOrOpts ?? {});
+  const fetcher: ProbeFetch =
+    opts.fetcher ??
+    ((url, init) =>
+      guardedRequest(url, {
+        method: 'GET',
+        headers: init.headers,
+        resolver: probeResolver,
+        pinnedAddresses: opts.pinnedAddresses,
+        // Dialling a tier-2 address needs an approval TAKEN AT tier 2, not merely
+        // origin trust minted by a ceremony that resolved to a public address.
+        isOriginApproved: (origin) => isTier2DialApproved(origin),
+      }));
   const normalized = normalizeSelfHostedUrl(value);
   if (!normalized.ok) {
     return error(normalized.code, normalized.message);

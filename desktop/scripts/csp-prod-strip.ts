@@ -34,14 +34,23 @@ import type { Plugin } from 'vite';
  * to start with `localhost.`) is unaffected — only the bare loopback wildcard
  * forms match.
  */
+const LOOPBACK_CSP_TOKEN_RE =
+  /(?<=[ '";])(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1)(?::[0-9*]+)?(?=[ '";])/gi;
+
 export function stripLoopbackCspEntries(html: string): string {
-  return html
-    .replaceAll(' http://localhost:*', '')
-    .replaceAll(' http://127.0.0.1:*', '')
-    .replaceAll(' ws://localhost:*', '')
-    .replaceAll(' wss://localhost:*', '')
-    .replaceAll(' https://localhost:*', '')
-    .replaceAll(' ws://127.0.0.1:*', '');
+  return html.replace(LOOPBACK_CSP_TOKEN_RE, '').replaceAll(/ {2,}/g, ' ').replaceAll(/ ;/g, ';');
+}
+
+/** Return any dev-only loopback origin tokens still present in a CSP meta tag. */
+export function findLoopbackCspTokens(html: string): string[] {
+  const metaMatch =
+    /<meta\s+[^>]*http-equiv=(?:"Content-Security-Policy"|'Content-Security-Policy')[^>]*content=(?:"([^"]*)"|'([^']*)')[^>]*>/i.exec(
+      html
+    );
+  const content = metaMatch?.[1] ?? metaMatch?.[2];
+  if (!content) return [];
+  const matches = content.match(/(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1)(?::[0-9*]+)?/gi);
+  return matches ?? [];
 }
 
 /**

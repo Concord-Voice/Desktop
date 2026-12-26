@@ -78,6 +78,12 @@ interface PersistedE2EEKeys {
   keys: E2EEKeyMaterial;
 }
 
+export interface CredentialIdentity {
+  readonly credentialOwner: CredentialOwner;
+  readonly accountKey: AccountKey | null;
+  readonly binding: string;
+}
+
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
 
@@ -187,6 +193,8 @@ export interface ProfileCustody {
   storeE2EEKeysIfOwner(data: E2EEKeyMaterial, owner: CredentialOwner): Promise<boolean>;
   restoreE2EEKeys(): Promise<E2EEKeyMaterial | null>;
   getCredentialCustodyState(): CredentialCustodyState;
+  /** Main-process-only identity tuple (owner + account key + UUID binding). Never forward over IPC. */
+  getCredentialIdentity(): CredentialIdentity | null;
   getCredentialApiBase(): string | null;
   getCapabilities(): Promise<{ persistAvailable: boolean }>;
   /** R6 trigger for the connection registry. Returns the unsubscribe. */
@@ -1502,6 +1510,17 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     return { credentialOwner: credentialGeneration, pendingE2EEUnlock: !hasOwnedKeys };
   }
 
+  /** Main-process-only identity tuple for fencing retained state across owner/account changes. */
+  function getCredentialIdentity(): CredentialIdentity | null {
+    const hasCredential = inMemoryRefreshToken !== null && inMemoryApiBase !== '';
+    if (!hasCredential) return null;
+    return {
+      credentialOwner: credentialGeneration,
+      accountKey: inMemoryAccountKey,
+      binding: inMemoryCredentialBinding,
+    };
+  }
+
   /**
    * The API base this profile's credential belongs to: memory first, then this
    * profile's own meta file. Never another profile's, and never the pointer.
@@ -1597,6 +1616,7 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     storeE2EEKeysIfOwner,
     restoreE2EEKeys,
     getCredentialCustodyState,
+    getCredentialIdentity,
     getCredentialApiBase,
     getCapabilities,
     onCredentialEvent,

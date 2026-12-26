@@ -29,6 +29,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Security
+
+- **Main & IPC:** Switched session permissions to an explicit allowlist, restricted HID access to active FIDO2 WebAuthn ceremonies, enforced loopback-only cleartext HTTP and provisional probe address pinning, required OAuth `state` and request caps on SSO loopback listeners, gated billing external opens on recent user input and rate limits, capped SPA loader response bodies, strengthened deep-link and token-refresh sender checks, and added a packaged `app.asar` CSP loopback check.
+
 ## [0.6.3] - 2026-12-26
 
 This release refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy. It also restores KLIPY GIFs and server-pushed configuration, reduces cold-start API and E2EE key requests, improves voice join recovery, and hardens API client, auth, encryption, and updater security.

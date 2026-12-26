@@ -2828,6 +2828,21 @@ describe('sso one loopback per connection (#87 Task 5)', () => {
     expect(loopbackCount() - base).toBe(1);
   });
 
+  it('accepts a valid expectedState and rejects short or non-string values', async () => {
+    const valid = 'valid-state-value-123456';
+    const res = (await handler('sso:startLoopback')(ev(A.wc), valid)) as {
+      port: number;
+      state: string;
+    };
+    expect(res.state).toBe(valid);
+    await expect(handler('sso:startLoopback')(ev(A.wc), 'short')).rejects.toThrow(
+      'invalid expectedState'
+    );
+    await expect(handler('sso:startLoopback')(ev(A.wc), 12345)).rejects.toThrow(
+      'invalid expectedState'
+    );
+  });
+
   it("the superseded handle's late settle does not delete its successor", async () => {
     await start(A.wc);
     const second = await start(A.wc);

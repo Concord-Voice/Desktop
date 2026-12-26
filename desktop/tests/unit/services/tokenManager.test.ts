@@ -123,6 +123,7 @@ const {
   storeE2EEKeysIfOwner,
   restoreE2EEKeys,
   getCredentialCustodyState,
+  getCredentialIdentity,
   getCredentialApiBase,
   getCapabilities,
   stopProactiveRefresh,
@@ -2982,6 +2983,18 @@ describe.each([
       probe.resolve(Buffer.from('v11secure-storage-probe'));
 
       expect(await restoring).toMatchObject({ status: 'ok', token: 'rt-login' });
+    });
+
+    it('returns null from getCredentialIdentity when logged out and rotates binding across logins', () => {
+      expect(getCredentialIdentity()).toBeNull();
+      storeRefreshToken({ refreshToken: 'rt-1', rememberMe: false, apiBase: API });
+      const first = getCredentialIdentity();
+      expect(first).not.toBeNull();
+      expect(first?.binding.length).toBeGreaterThan(0);
+      storeRefreshToken({ refreshToken: 'rt-2', rememberMe: false, apiBase: API });
+      const second = getCredentialIdentity();
+      expect(second).not.toBeNull();
+      expect(second?.binding).not.toBe(first?.binding);
     });
   });
 });

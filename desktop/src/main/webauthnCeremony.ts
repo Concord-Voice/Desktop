@@ -190,7 +190,12 @@ function toResult(outcome: PageOutcome): WebAuthnCeremonyResult {
 const failed = (): WebAuthnCeremonyResult =>
   ceremonyError('UnknownError', 'The security key window could not open. Try again.');
 
-let current: { close(): void } | null = null;
+let current: { session: Session; origin: string; close(): void } | null = null;
+
+/** Returns the origin of the active WebAuthn ceremony for `ses`, or null. */
+export function activeCeremonyOriginForSession(ses: Session): string | null {
+  return current?.session === ses ? current.origin : null;
+}
 
 /** Closes the open window, if any; its ceremony settles as cancelled. */
 export function cancelCeremony(): void {
@@ -253,7 +258,7 @@ export function runCeremony(
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session },
       });
       const contents = view.webContents;
-      current = { close };
+      current = { session, origin: target.origin, close };
       win.once('close', () => {
         closing = true;
       });

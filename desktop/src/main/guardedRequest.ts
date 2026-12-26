@@ -51,13 +51,34 @@ export const probeResolver = ((
   limitedProbeLookup(host, dns.lookup, callback, options);
 }) as typeof dns.lookup;
 
+function isLoopbackDecision(decision: EgressDecision): boolean {
+  return decision.tier === 'tier2' && decision.reason === 'loopback';
+}
+
+function normalizeAddressForPin(address: string): string {
+  return address.replace(/^\[|\]$/g, '').toLowerCase();
+}
+
+function isAddressPinned(address: string, pinnedSet: ReadonlySet<string> | null): boolean {
+  return pinnedSet === null || pinnedSet.has(normalizeAddressForPin(address));
+}
+
+function buildPinnedSet(pinnedAddresses?: readonly string[]): ReadonlySet<string> | null {
+  if (!pinnedAddresses || pinnedAddresses.length === 0) return null;
+  return new Set(pinnedAddresses.map(normalizeAddressForPin));
+}
+
 // Validates EVERY resolved address (Happy Eyeballs dials past addresses[0]).
 // Denies wholesale; a mixed good/bad result is anomalous and the good half must not pass.
 export function makeGuardedLookup(deps: {
   isOriginApproved: () => boolean;
   resolver?: typeof dns.lookup;
+  protocol?: string;
+  pinnedAddresses?: readonly string[];
 }): net.LookupFunction {
   const resolver = deps.resolver ?? dns.lookup;
+  const pinnedSet = buildPinnedSet(deps.pinnedAddresses);
+  const requireLoopback = deps.protocol === 'http:';
   return ((hostname, opts, cb) => {
     resolver(hostname, { ...(opts as object), all: true }, (err, addrs) => {
       if (err) return cb(err, '', 0); // fail closed
@@ -69,6 +90,12 @@ export function makeGuardedLookup(deps: {
         const decision = classifyAddress(a.address);
         if (!isDialPermitted(decision, deps.isOriginApproved())) {
           return cb(new EgressDeniedError(decision), '', 0);
+        }
+        if (requireLoopback && !isLoopbackDecision(decision)) {
+          return cb(new EgressDeniedError(decision), '', 0);
+        }
+        if (!isAddressPinned(a.address, pinnedSet)) {
+          return cb(new EgressDeniedError({ tier: 'invalid', reason: 'pin_mismatch' }), '', 0);
         }
       }
       const all = (opts as { all?: boolean })?.all;
@@ -95,6 +122,8 @@ export interface GuardedRequestOptions {
   maxBodyBytes?: number;
   /** Maximum redirect hops allowed; defaults to `MAX_REDIRECTS` (3). Pass `0` to refuse all 3xx. */
   maxRedirects?: number;
+  /** Optional IP allowlist pinning a provisional probe to previously displayed addresses. */
+  pinnedAddresses?: readonly string[];
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -109,12 +138,22 @@ const OVERALL_TIMEOUT_MS = 10000;
 // rebind, so this IS connection time for that case; hostnames are decided at dial
 // time by makeGuardedLookup. Both paths compose on the one `isOriginApproved`
 // predicate.
-function assertLiteralAdmissible(url: URL, isOriginApproved: (origin: string) => boolean): void {
+function assertLiteralAdmissible(
+  url: URL,
+  isOriginApproved: (origin: string) => boolean,
+  pinnedSet: ReadonlySet<string> | null = null
+): void {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (net.isIP(host) !== 0) {
     const decision = classifyAddress(host);
     if (!isDialPermitted(decision, isOriginApproved(url.origin))) {
       throw new EgressDeniedError(decision);
+    }
+    if (url.protocol === 'http:' && !isLoopbackDecision(decision)) {
+      throw new EgressDeniedError(decision);
+    }
+    if (!isAddressPinned(host, pinnedSet)) {
+      throw new EgressDeniedError({ tier: 'invalid', reason: 'pin_mismatch' });
     }
   }
 }
@@ -251,7 +290,8 @@ function resolveGuardedRedirect(
   target: URL,
   pinnedOrigin: string,
   maxRedirects: number,
-  isOriginApproved: (origin: string) => boolean
+  isOriginApproved: (origin: string) => boolean,
+  pinnedSet: ReadonlySet<string> | null
 ): URL | null {
   if (status < 300 || status >= 400) return null;
   if (maxRedirects === 0) {
@@ -263,7 +303,7 @@ function resolveGuardedRedirect(
   const next = new URL(res.headers.location, target);
   // Egress class first: it is the absolute denial and carries the more precise
   // verdict (a tier-1 hop must report as tier 1, not as an origin change).
-  assertLiteralAdmissible(next, isOriginApproved);
+  assertLiteralAdmissible(next, isOriginApproved, pinnedSet);
   // Then the pin — which gates the HOP, not the body. Checked after the read, it
   // suppressed the response while the second origin had already served the request,
   // so a redirect to any other admissible origin was still a real dial.
@@ -277,6 +317,7 @@ export async function guardedRequest(
 ): Promise<GuardedResponse> {
   const cap = opts.maxBodyBytes ?? MAX_BODY_BYTES;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
+  const pinnedSet = buildPinnedSet(opts.pinnedAddresses);
   // The overall deadline is a FLOOR, not a default. A caller-supplied signal ADDS a
   // cancellation source; it must never replace the wall-clock bound. `opts.signal ?? overall`
   // reads as a sensible default and is a footgun: the next caller that passes a signal
@@ -289,10 +330,12 @@ export async function guardedRequest(
   const pinnedOrigin = target.origin;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    assertLiteralAdmissible(target, opts.isOriginApproved); // per-hop full admission
+    assertLiteralAdmissible(target, opts.isOriginApproved, pinnedSet); // per-hop full admission
     const lookup = makeGuardedLookup({
       isOriginApproved: () => opts.isOriginApproved(target.origin),
       resolver: opts.resolver,
+      protocol: target.protocol,
+      pinnedAddresses: opts.pinnedAddresses,
     });
     const isHttps = target.protocol === 'https:';
     const mod = isHttps ? https : http;
@@ -318,7 +361,8 @@ export async function guardedRequest(
         target,
         pinnedOrigin,
         maxRedirects,
-        opts.isOriginApproved
+        opts.isOriginApproved,
+        pinnedSet
       );
       if (nextTarget) {
         target = nextTarget; // re-run full admission next iteration
@@ -365,12 +409,17 @@ export const RESOLVE_DISPLAY_TIMEOUT_MS = 5000;
 export async function resolveForDisplay(
   host: string,
   resolver: typeof dns.lookup = dns.lookup,
-  timeoutMs: number = RESOLVE_DISPLAY_TIMEOUT_MS
+  timeoutMs: number = RESOLVE_DISPLAY_TIMEOUT_MS,
+  protocol?: string
 ): Promise<ResolveForDisplayResult> {
+  const requireLoopback = protocol === 'http:';
   const bare = host.replace(/^\[|\]$/g, '');
   if (net.isIP(bare) !== 0) {
     const decision = classifyAddress(bare);
     if (decision.tier === 'tier1') return { ok: false, kind: 'tier1', reason: decision.reason };
+    if (requireLoopback && !isLoopbackDecision(decision)) {
+      return { ok: false, kind: 'tier1', reason: 'https_required' };
+    }
     return { ok: true, address: bare, addresses: [bare], decision };
   }
   const lookup = new Promise<ResolveForDisplayResult>((resolve) => {
@@ -392,6 +441,9 @@ export async function resolveForDisplay(
         // we could not parse is a false statement to the user.
         if (decisions.some((d) => d.tier === 'invalid')) {
           return resolve({ ok: false, kind: 'unreachable' });
+        }
+        if (requireLoopback && decisions.some((d) => !isLoopbackDecision(d))) {
+          return resolve({ ok: false, kind: 'tier1', reason: 'https_required' });
         }
         // WHOLESALE, not list[0]. Classifying only the first entry let a name resolving to
         // [public, private] show "on the internet", record `tierAtApproval: 'public'`, and
