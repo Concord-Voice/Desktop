@@ -15,19 +15,12 @@ import {
 } from '@/renderer/services/system/apiPath';
 
 // Mock apiFetch with the real path-safety guard so query-in-path regressions fail loudly.
-const mockApiFetch = vi.fn<
-  (
-    path: string,
-    init?: RequestInit,
-    opts?: { query?: ApiQueryParams }
-  ) => Promise<Response>
->();
+const mockApiFetch =
+  vi.fn<
+    (path: string, init?: RequestInit, opts?: { query?: ApiQueryParams }) => Promise<Response>
+  >();
 vi.mock('@/renderer/services/system/apiClient', () => ({
-  apiFetch: (
-    path: string,
-    init?: RequestInit,
-    opts?: { query?: ApiQueryParams }
-  ) => {
+  apiFetch: (path: string, init?: RequestInit, opts?: { query?: ApiQueryParams }) => {
     assertSafeApiPath(path);
     return mockApiFetch(path, init, opts);
   },
@@ -304,9 +297,7 @@ describe('clientConfigService', () => {
         mockApiFetch.mockImplementation((path) =>
           Promise.resolve(
             jsonResponse(
-              path === '/api/v1/client/config'
-                ? payload
-                : serverCapabilitiesPayload(true)
+              path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload(true)
             )
           )
         );
@@ -331,9 +322,7 @@ describe('clientConfigService', () => {
       let payload: unknown = validConfig;
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
-          jsonResponse(
-            path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload()
-          )
+          jsonResponse(path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload())
         )
       );
       await clientConfigService.fetch();
@@ -366,9 +355,7 @@ describe('clientConfigService', () => {
           }
           return Promise.resolve(
             jsonResponse(
-              path === '/api/v1/client/config'
-                ? validConfig
-                : serverCapabilitiesPayload()
+              path === '/api/v1/client/config' ? validConfig : serverCapabilitiesPayload()
             )
           );
         });
@@ -393,9 +380,7 @@ describe('clientConfigService', () => {
       let payload: unknown = validConfig;
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
-          jsonResponse(
-            path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload()
-          )
+          jsonResponse(path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload())
         )
       );
       await clientConfigService.fetch();
@@ -739,9 +724,8 @@ describe('clientConfigService', () => {
       const oldFetch = clientConfigService.fetch();
       await flushFetchPath();
       const oldConfigSignal = (
-        mockApiFetch.mock.calls.find(
-          ([path]) => path === '/api/v1/client/config'
-        )?.[1] as RequestInit | undefined
+        mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/client/config')?.[1] as
+          RequestInit | undefined
       )?.signal;
       const oldCapabilitySignal = (
         mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/server/capabilities')?.[1] as
@@ -1103,9 +1087,9 @@ describe('clientConfigService', () => {
         const prereleaseQuery = mockApiFetch.mock.calls.find(
           ([path]) => path === '/api/v1/client/config'
         )?.[2]?.query;
-        expect(
-          prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : ''
-        ).toBe('channel=prerelease');
+        expect(prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : '').toBe(
+          'channel=prerelease'
+        );
         expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
 
         await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
@@ -1872,9 +1856,9 @@ describe('captured renderer discovery channel', () => {
       const prereleaseQuery = mockApiFetch.mock.calls.find(
         ([path]) => path === '/api/v1/client/config'
       )?.[2]?.query;
-      expect(
-        prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : ''
-      ).toBe('channel=prerelease');
+      expect(prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : '').toBe(
+        'channel=prerelease'
+      );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: 'https://preview.example.test/',
         spaIpcContract: 5,
@@ -2079,9 +2063,9 @@ describe('captured renderer discovery channel', () => {
         );
         expect(configCall).toBeDefined();
         const [path, , opts] = configCall ?? [];
-        expect(buildApiUrl('https://api.concordvoice.chat', path ?? '', opts?.query).toString()).toBe(
-          expectedUrl
-        );
+        expect(
+          buildApiUrl('https://api.concordvoice.chat', path ?? '', opts?.query).toString()
+        ).toBe(expectedUrl);
         expect(useClientConfigStore.getState().featureFlags.gifsEnabled).toBe(true);
       } finally {
         service.stop();
