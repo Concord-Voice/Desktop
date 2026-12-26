@@ -78,11 +78,11 @@ const SSOErrorScreen: React.FC = () => {
         style={{
           display: 'inline-block',
           backgroundColor: 'currentColor',
-          maskImage: `url(${iconUrl})`,
+          maskImage: `url("${iconUrl}")`,
           maskSize: 'contain',
           maskRepeat: 'no-repeat',
           maskPosition: 'center',
-          WebkitMaskImage: `url(${iconUrl})`,
+          WebkitMaskImage: `url("${iconUrl}")`,
           WebkitMaskSize: 'contain',
           WebkitMaskRepeat: 'no-repeat',
           WebkitMaskPosition: 'center',
