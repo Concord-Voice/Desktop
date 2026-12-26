@@ -44,6 +44,117 @@ const WebAuthnServerOptionsSchema = z.union([
   z.object({ publicKey: WebAuthnRequestSchema }).transform(({ publicKey }) => publicKey),
 ]);
 
+const WebAuthnCredentialDescriptorSchema = z.object({
+  type: z.literal('public-key'),
+  id: z.string().min(1).max(1366),
+  transports: z.array(AuthenticatorTransportSchema).max(6).optional(),
+});
+
+const WebAuthnCreationRequestSchema = z.object({
+  challenge: z.string().min(1).max(1024),
+  timeout: z.number().nonnegative().optional(),
+  rp: z.object({
+    id: z.string().min(1).max(253),
+    name: z.string().min(1).max(256),
+  }),
+  user: z.object({
+    id: z.string().min(1).max(1024),
+    name: z.string().min(1).max(256),
+    displayName: z.string().min(1).max(256),
+  }),
+  pubKeyCredParams: z
+    .array(
+      z.object({
+        type: z.literal('public-key'),
+        alg: z.number().int(),
+      })
+    )
+    .min(1)
+    .max(16),
+  excludeCredentials: z.array(WebAuthnCredentialDescriptorSchema).max(64).optional(),
+  authenticatorSelection: z
+    .object({
+      authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
+      residentKey: z.enum(['discouraged', 'preferred', 'required']).optional(),
+      requireResidentKey: z.boolean().optional(),
+      userVerification: z.enum(['discouraged', 'preferred', 'required']).optional(),
+    })
+    .optional(),
+  attestation: z.enum(['none', 'indirect', 'direct', 'enterprise']).optional(),
+});
+
+const WebAuthnCreationServerOptionsSchema = z.union([
+  WebAuthnCreationRequestSchema,
+  z.object({ publicKey: WebAuthnCreationRequestSchema }).transform(({ publicKey }) => publicKey),
+]);
+
+const MAX_CREDENTIAL_DESCRIPTORS = 64;
+
+/** Parse and RP-bind server WebAuthn creation options, stripping extensions and unknown keys. */
+export function parseCreationOptions(
+  serverOptions: unknown,
+  apiBase: string
+): PublicKeyCredentialCreationOptions {
+  const parsed = WebAuthnCreationServerOptionsSchema.safeParse(serverOptions);
+  if (!parsed.success) throw new Error('Server returned invalid WebAuthn options.');
+  const pk = parsed.data;
+  if (!rpIdBelongsTo(pk.rp.id, apiBase)) {
+    throw new Error('Server returned WebAuthn options for another server.');
+  }
+  const opts: PublicKeyCredentialCreationOptions = {
+    challenge: base64urlToBuffer(pk.challenge),
+    rp: { id: pk.rp.id, name: pk.rp.name },
+    user: {
+      id: base64urlToBuffer(pk.user.id),
+      name: pk.user.name,
+      displayName: pk.user.displayName,
+    },
+    pubKeyCredParams: pk.pubKeyCredParams.map(({ type, alg }) => ({ type, alg })),
+  };
+  if (pk.timeout !== undefined) opts.timeout = pk.timeout;
+  if (pk.excludeCredentials) {
+    opts.excludeCredentials = pk.excludeCredentials.map((cred) => ({
+      type: cred.type,
+      id: base64urlToBuffer(cred.id),
+      transports: cred.transports?.map((transport) => transport as AuthenticatorTransport),
+    }));
+  }
+  if (pk.authenticatorSelection) {
+    opts.authenticatorSelection = { ...pk.authenticatorSelection };
+  }
+  if (pk.attestation) {
+    opts.attestation = pk.attestation;
+  }
+  return opts;
+}
+
+/** Validate and strip already-decoded creation options before invoking `navigator.credentials.create`. */
+export function sanitizeCreationOptions(
+  options: PublicKeyCredentialCreationOptions,
+  apiBase: string
+): PublicKeyCredentialCreationOptions {
+  if (typeof options.rp?.id !== 'string' || !rpIdBelongsTo(options.rp.id, apiBase)) {
+    throw new Error('Server returned WebAuthn options for another server.');
+  }
+  if (
+    options.excludeCredentials &&
+    options.excludeCredentials.length > MAX_CREDENTIAL_DESCRIPTORS
+  ) {
+    throw new Error('Server returned invalid WebAuthn options.');
+  }
+  const safe: PublicKeyCredentialCreationOptions = {
+    challenge: options.challenge,
+    rp: { id: options.rp.id, name: options.rp.name },
+    user: options.user,
+    pubKeyCredParams: options.pubKeyCredParams,
+  };
+  if (options.timeout !== undefined) safe.timeout = options.timeout;
+  if (options.excludeCredentials) safe.excludeCredentials = options.excludeCredentials;
+  if (options.authenticatorSelection) safe.authenticatorSelection = options.authenticatorSelection;
+  if (options.attestation) safe.attestation = options.attestation;
+  return safe;
+}
+
 // The one known deployment whose relying party is not its API host: the
 // official service, API `api.concordvoice.chat` (main's PRODUCTION_API_BASE)
 // with rpId `concordvoice.chat`. A self-hosted server with that layout offers

@@ -3445,6 +3445,28 @@ async function settleProbe(
   return { status: 'opened-in-connection', serviceId: opened.serviceId };
 }
 
+const PROBE_NETWORK_HARD_TIMEOUT_MS = 25_000;
+
+async function runBoundedServerProbe(apiBase: string): Promise<SelfHostedProbeResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<SelfHostedProbeResult>((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve({
+          status: 'error',
+          code: 'unreachable',
+          message: 'Server probe timed out.',
+        }),
+      PROBE_NETWORK_HARD_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([probeSelfHostedServer(apiBase), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function handleProbeSelfHostedServer(
   url: unknown,
   sender: ConnectionSender
@@ -3479,7 +3501,7 @@ async function handleProbeSelfHostedServer(
     return probeWithApprovalCeremony(sender, normalized.apiBase, parsed.hostname, resolved);
   }
 
-  return settleProbe(sender, normalized.apiBase, await probeSelfHostedServer(normalized.apiBase));
+  return settleProbe(sender, normalized.apiBase, await runBoundedServerProbe(normalized.apiBase));
 }
 
 /** The probe's answer for a name `resolveForDisplay` did not resolve to a dialable set. */
@@ -3554,7 +3576,7 @@ async function probeWithApprovalCeremony(
   beginPendingApproval(apiBase, resolved.address);
   let result: SelfHostedProbeResult;
   try {
-    result = await probeSelfHostedServer(apiBase);
+    result = await runBoundedServerProbe(apiBase);
   } finally {
     clearPendingApproval();
   }

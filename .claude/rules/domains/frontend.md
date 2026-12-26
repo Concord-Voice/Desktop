@@ -25,6 +25,11 @@ paths:
   - `inviteUrl` skips URL candidates longer than 2,048 characters before trimming or URL parsing.
   - `spaSelfHealClient` triggers self-heal only on `<script>` (`.src`) and `<link rel="modulepreload|stylesheet">` (`.href`) same-origin errors; `mediaUrl()` rejects URLs matching `SPA_CHUNK_URL_PATTERN`.
   - `AttachmentDisplay` enforces a process-wide `AUTO_PRELOAD_BUDGET_BYTES` (256 MiB) reservation budget across concurrent automatic viewport preloads, and `readLegacyWhole()` buffers legacy attachment envelopes incrementally before concatenating.
+  - `handleVoiceMove` requires `msg.data.user_id === currentUserId`, `activeChannelId === from_channel_id`, `connectionState !== 'disconnected'`, and `!voiceService.isLeaving()`.
+  - `friend_removed` calls `friendOrgStore.removeFriend(userId)` before `friendsHydrated` is true, and runs full `pruneFriends()` only once hydrated.
+  - `ChannelList.handleParticipantDrop` requires an in-window `draggedParticipant` matching any transferred `dataTransfer` JSON and re-checks `isSelf || canMoveOthers` at drop time.
+  - WebAuthn creation options pass through `parseCreationOptions` (`MFASetup`) or `sanitizeCreationOptions` (`WebAuthnPrompt`) in `utils/webauthnOptions.ts`, binding `rp.id` to the selected server, capping `excludeCredentials` at 64, and stripping `extensions` / unknown keys.
+  - Relative media URLs in `useAuthenticatedMediaUrl`, `mediaUrl()`, and `MediaURL` are restricted strictly to safe `/api/v1/media/` paths (rejecting `?`, `#`, `..`, `//`, `\`, encoded traversal, and control chars); `useAuthenticatedMediaUrl` only falls back directly for `data:image/` and `blob:`.
 
 ### `apiFetch` path and query construction
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getApiBase } from '../../services/system/runtimeServerBase';
 import { createCredential } from '../../utils/webauthnCeremony';
-import { getAssertion } from '../../utils/webauthnOptions';
+import { getAssertion, rpIdBelongsTo, sanitizeCreationOptions } from '../../utils/webauthnOptions';
 
 /** Extract an error message from a WebAuthn ceremony failure. */
 function extractCeremonyErrorMessage(err: unknown): string {
@@ -62,8 +63,12 @@ const WebAuthnPrompt: React.FC<WebAuthnPromptProps> = ({
         let credential: Credential | null = null;
 
         if (creationOptions) {
-          credential = await createCredential(creationOptions, abortController.signal);
+          const safeOptions = sanitizeCreationOptions(creationOptions, getApiBase());
+          credential = await createCredential(safeOptions, abortController.signal);
         } else if (requestOptions) {
+          if (!requestOptions.rpId || !rpIdBelongsTo(requestOptions.rpId, getApiBase())) {
+            throw new Error('Server returned WebAuthn options for another server.');
+          }
           credential = await getAssertion(requestOptions, abortController.signal);
         }
 

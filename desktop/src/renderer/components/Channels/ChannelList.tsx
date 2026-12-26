@@ -539,24 +539,42 @@ const ChannelList: React.FC<ChannelListProps> = ({
     (e: React.DragEvent, channel: Channel) => {
       e.preventDefault();
       e.stopPropagation();
-      let dragged: DraggedParticipant | null = null;
-      try {
-        dragged = JSON.parse(e.dataTransfer.getData(PARTICIPANT_DND_MIME)) as DraggedParticipant;
-      } catch {
-        dragged = null;
-      }
+      const inWindowDrag = draggedParticipant;
       setDraggedParticipant(null);
       setParticipantDropTargetId(null);
-      if (!isValidParticipantDrop(channel, dragged) || !dragged) return;
+      if (!inWindowDrag) return;
+
+      const raw = e.dataTransfer.getData(PARTICIPANT_DND_MIME);
+      if (raw) {
+        let transferred: Partial<DraggedParticipant> | null = null;
+        try {
+          transferred = JSON.parse(raw) as Partial<DraggedParticipant>;
+        } catch {
+          return;
+        }
+        if (
+          !transferred ||
+          transferred.participantUserId !== inWindowDrag.participantUserId ||
+          transferred.sourceChannelId !== inWindowDrag.sourceChannelId ||
+          transferred.sourceServerId !== inWindowDrag.sourceServerId
+        ) {
+          return;
+        }
+      }
+
+      const isSelf = inWindowDrag.participantUserId === currentUserId;
+      const livePerms = usePermissionStore.getState().serverPermissions[inWindowDrag.sourceServerId];
+      if (!isSelf && !hasPermission(livePerms, MOVE_MEMBERS)) return;
+      if (!isValidParticipantDrop(channel, inWindowDrag)) return;
       void moveVoiceParticipant(
-        dragged.sourceServerId,
-        dragged.participantUserId,
+        inWindowDrag.sourceServerId,
+        inWindowDrag.participantUserId,
         channel.id
       ).catch(() => {
         // Server is authoritative; failures surface via voice_state_update / errors.
       });
     },
-    [isValidParticipantDrop]
+    [currentUserId, draggedParticipant, isValidParticipantDrop]
   );
 
   // Fetch channels when active server changes.

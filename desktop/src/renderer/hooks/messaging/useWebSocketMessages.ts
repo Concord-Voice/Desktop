@@ -774,11 +774,19 @@ function handleVoiceStateUpdate(
  * during the move could not cancel it.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
-  const { from_channel_id: fromChannelId, to_channel_id: toChannelId } = msg.data;
+  const { user_id: userId, from_channel_id: fromChannelId, to_channel_id: toChannelId } = msg.data;
+  const currentUserId = useUserStore.getState().user?.id;
+  const { activeChannelId, connectionState } = useVoiceStore.getState();
 
-  // A stale move: the user is no longer in that channel, or pressed Leave and is on the way
-  // out. Joining the target would put them back in a call they left.
-  if (useVoiceStore.getState().activeChannelId !== fromChannelId || voiceService.isLeaving()) {
+  // Require the move to target this signed-in user in their current live call.
+  if (
+    !currentUserId ||
+    userId !== currentUserId ||
+    !activeChannelId ||
+    activeChannelId !== fromChannelId ||
+    connectionState === 'disconnected' ||
+    voiceService.isLeaving()
+  ) {
     return;
   }
 
@@ -3314,12 +3322,18 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
     // msg.data narrowed to FriendRemovedPayload — user_id is schema-required.
     const unsubFriendRemoved = wsService.on('friend_removed', (msg) => {
-      useFriendStore.getState().removeFriendByUserId(msg.data.user_id);
-      // Prune the now-removed friend from any friend-org category (#324) — otherwise the
-      // stale userId persists in the encrypted blob forever (Gitar review on #1704). The
-      // store mutation re-pushes the blob via the friendOrgSync watcher.
-      const validFriendIds = useFriendStore.getState().friends.map((f) => f.userId);
-      useFriendOrgStore.getState().pruneFriends(validFriendIds);
+      const friendStore = useFriendStore.getState();
+      friendStore.removeFriendByUserId(msg.data.user_id);
+      const updated = useFriendStore.getState();
+      if (updated.friendsHydrated) {
+        // Full prune is safe only once the friend roster has hydrated.
+        const validFriendIds = updated.friends.map((f) => f.userId);
+        useFriendOrgStore.getState().pruneFriends(validFriendIds);
+      } else {
+        // Before hydration, remove only the explicitly removed friend so
+        // an empty roster cannot wipe existing category assignments.
+        useFriendOrgStore.getState().removeFriend(msg.data.user_id);
+      }
     });
 
     // msg.data narrowed to FriendCodeClaimedPayload.

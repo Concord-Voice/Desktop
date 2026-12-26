@@ -119,21 +119,129 @@ function assertLiteralAdmissible(url: URL, isOriginApproved: (origin: string) =>
   }
 }
 
-function readGuardedBody(res: http.IncomingMessage, cap: number): Promise<Buffer> {
+interface SendGuardedRequestParams {
+  mod: typeof http | typeof https;
+  target: URL;
+  opts: GuardedRequestOptions;
+  lookup: ReturnType<typeof makeGuardedLookup>;
+  agent: http.Agent | https.Agent;
+  deadline: AbortSignal;
+}
+
+function sendGuardedHttpRequest(params: SendGuardedRequestParams): Promise<http.IncomingMessage> {
+  const { mod, target, opts, lookup, agent, deadline } = params;
+  return new Promise<http.IncomingMessage>((resolve, reject) => {
+    let settled = false;
+    let activeReq: http.ClientRequest | undefined;
+
+    const cleanup = () => {
+      deadline.removeEventListener('abort', onAbort);
+    };
+    const succeed = (res: http.IncomingMessage) => {
+      if (settled) {
+        res.destroy();
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      activeReq?.destroy();
+      reject(err);
+    };
+    const onAbort = () => fail(new Error('request timed out'));
+
+    if (deadline.aborted) {
+      fail(new Error('request timed out'));
+      return;
+    }
+    deadline.addEventListener('abort', onAbort, { once: true });
+
+    const req = mod.request(
+      target,
+      {
+        method: opts.method ?? 'GET',
+        headers: opts.headers ?? { Accept: 'application/json' },
+        lookup,
+        agent,
+        signal: deadline,
+      },
+      (res) => {
+        if (res.statusCode === 101) {
+          res.destroy();
+          fail(new Error('unexpected 101 response'));
+          return;
+        }
+        succeed(res);
+      }
+    );
+    activeReq = req;
+    req.setTimeout(SOCKET_TIMEOUT_MS, () => fail(new Error('socket timeout')));
+    req.on('information', (info) => {
+      if (info.statusCode === 101) {
+        fail(new Error('unexpected 101 response'));
+      }
+    });
+    req.on('upgrade', (_res, socket) => {
+      socket.destroy();
+      fail(new Error('unexpected protocol upgrade'));
+    });
+    req.on('close', () => fail(new Error('request closed before response')));
+    req.on('error', (err) => fail(err instanceof Error ? err : new Error('request failed')));
+    req.end();
+  });
+}
+
+function readGuardedBody(
+  res: http.IncomingMessage,
+  cap: number,
+  deadline: AbortSignal
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   return new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      deadline.removeEventListener('abort', onAbort);
+    };
+    const succeed = (buf: Buffer) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(buf);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      res.destroy();
+      reject(err);
+    };
+    const onAbort = () => fail(new Error('request timed out'));
+
+    if (deadline.aborted) {
+      fail(new Error('request timed out'));
+      return;
+    }
+    deadline.addEventListener('abort', onAbort, { once: true });
+
     res.on('data', (c: Buffer) => {
       size += c.length;
       if (size > cap) {
-        res.destroy();
-        reject(new Error('response body too large'));
+        fail(new Error('response body too large'));
         return;
       }
       chunks.push(c);
     });
-    res.on('end', () => resolve(Buffer.concat(chunks)));
-    res.on('error', reject);
+    res.on('end', () => succeed(Buffer.concat(chunks)));
+    res.on('aborted', () => fail(new Error('response aborted')));
+    res.on('close', () => fail(new Error('response closed before end')));
+    res.on('error', (err) => fail(err instanceof Error ? err : new Error('response failed')));
   });
 }
 
@@ -196,54 +304,43 @@ export async function guardedRequest(
     // socket to a just-revoked origin would survive for the agent's idle timeout.
     // Pooling buys nothing here anyway: two short GETs for the probe, one POST for logout.
     const agent = new mod.Agent({ keepAlive: false });
-    // NOTE: do NOT set the `ca` option. Node's `ca` REPLACES the trust store; on macOS
-    // getCACertificates('system') is 41 certs disjoint from bundled and breaks every
-    // public-CA self-hosted server (measured, node 24.18.0). The default already consults
-    // the OS store (default == bundled ∪ system). See ADR-0035 §5.5.
-    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const req = mod.request(
+    try {
+      // NOTE: do NOT set the `ca` option. Node's `ca` REPLACES the trust store; on macOS
+      // getCACertificates('system') is 41 certs disjoint from bundled and breaks every
+      // public-CA self-hosted server (measured, node 24.18.0). The default already consults
+      // the OS store (default == bundled ∪ system). See ADR-0035 §5.5.
+      const res = await sendGuardedHttpRequest({ mod, target, opts, lookup, agent, deadline });
+
+      const status = res.statusCode ?? 0;
+      const nextTarget = resolveGuardedRedirect(
+        res,
+        status,
         target,
-        {
-          method: opts.method ?? 'GET',
-          headers: opts.headers ?? { Accept: 'application/json' },
-          lookup,
-          agent,
-          signal: deadline,
-        },
-        resolve
+        pinnedOrigin,
+        maxRedirects,
+        opts.isOriginApproved
       );
-      req.setTimeout(SOCKET_TIMEOUT_MS, () => req.destroy(new Error('socket timeout')));
-      req.on('error', reject);
-      req.end();
-    });
+      if (nextTarget) {
+        target = nextTarget; // re-run full admission next iteration
+        continue;
+      }
 
-    const status = res.statusCode ?? 0;
-    const nextTarget = resolveGuardedRedirect(
-      res,
-      status,
-      target,
-      pinnedOrigin,
-      maxRedirects,
-      opts.isOriginApproved
-    );
-    if (nextTarget) {
-      target = nextTarget; // re-run full admission next iteration
-      continue;
+      const body = await readGuardedBody(res, cap, deadline);
+
+      // Invariant backstop for the pin above: `target` is reassigned only in the redirect
+      // branch, which already refused a cross-origin hop, so this cannot fire today. It
+      // stays so a future hop that forgets the check still fails closed rather than
+      // silently returning another origin's body.
+      if (target.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        url: target.toString(),
+        json: async () => JSON.parse(body.toString('utf8')) as unknown,
+      };
+    } finally {
+      agent.destroy();
     }
-
-    const body = await readGuardedBody(res, cap);
-
-    // Invariant backstop for the pin above: `target` is reassigned only in the redirect
-    // branch, which already refused a cross-origin hop, so this cannot fire today. It
-    // stays so a future hop that forgets the check still fails closed rather than
-    // silently returning another origin's body.
-    if (target.origin !== pinnedOrigin) throw new Error('Probe response origin changed');
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      url: target.toString(),
-      json: async () => JSON.parse(body.toString('utf8')) as unknown,
-    };
   }
   throw new Error('too many redirects');
 }
