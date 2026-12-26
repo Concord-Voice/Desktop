@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { clientConfigPath } from '../../../shared/clientConfigDiscovery';
+import { CLIENT_CONFIG_PATH, clientConfigQuery } from '../../../shared/clientConfigDiscovery';
 import { isUpdateChannel, type UpdateChannel } from '../../../shared/updateChannel';
 import { apiFetch } from './apiClient';
 import {
@@ -31,6 +31,11 @@ const ServerConfigSchema = z.object({
   spaUrl: z.string().optional(),
   spaIpcContract: z.number().int().nonnegative().optional(),
 });
+
+function clientConfigFetchOptions(channel: UpdateChannel): { query: URLSearchParams } | undefined {
+  const query = clientConfigQuery(channel);
+  return query === undefined ? undefined : { query };
+}
 
 export class ClientConfigService {
   private readonly explicitDiscoveryChannel?: UpdateChannel;
@@ -168,9 +173,11 @@ export class ClientConfigService {
     const promise = (async () => {
       try {
         const launchChannel = await this.resolveLaunchChannel();
-        const res = await apiFetch(clientConfigPath(launchChannel), {
-          signal: controller.signal,
-        });
+        const res = await apiFetch(
+          CLIENT_CONFIG_PATH,
+          { signal: controller.signal },
+          clientConfigFetchOptions(launchChannel)
+        );
         if (!this.isCurrentConfigRequest(controller, generation)) return;
         if (!res.ok) {
           console.warn('[ClientConfig] Fetch failed');

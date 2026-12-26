@@ -8,14 +8,23 @@ import { renderHook } from '@testing-library/react';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
-// Mock apiFetch
+import {
+  assertSafeApiPath,
+  buildApiUrl,
+  type ApiQueryParams,
+} from '@/renderer/services/system/apiPath';
+
+// Mock apiFetch with the real path-safety guard so query-in-path regressions fail loudly.
+const mockApiFetch =
+  vi.fn<
+    (path: string, init?: RequestInit, opts?: { query?: ApiQueryParams }) => Promise<Response>
+  >();
 vi.mock('@/renderer/services/system/apiClient', () => ({
-  apiFetch: vi.fn(),
+  apiFetch: (path: string, init?: RequestInit, opts?: { query?: ApiQueryParams }) => {
+    assertSafeApiPath(path);
+    return mockApiFetch(path, init, opts);
+  },
 }));
-
-import { apiFetch } from '@/renderer/services/system/apiClient';
-
-const mockApiFetch = vi.mocked(apiFetch);
 const mockSpaCheckForUpdate = vi.fn();
 const mockSpaReloadLatest = vi.fn();
 const MISSING_ACTIVITY_HISTORY_CAPABILITY = Symbol('missing-activity-history-capability');
@@ -159,12 +168,20 @@ describe('clientConfigService', () => {
       await clientConfigService.fetch();
 
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/server/capabilities',
-        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) })
+        expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+        undefined
       );
       expect(useClientConfigStore.getState().serverCapabilities).toEqual({
         auth: { oauthProviders: ['google'] },
@@ -206,7 +223,7 @@ describe('clientConfigService', () => {
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
           jsonResponse(
-            path === '/api/v1/client/config?channel=stable'
+            path === '/api/v1/client/config'
               ? {
                   featureFlags: {},
                   mediaPlaneUrl: 'https://media.test/',
@@ -231,7 +248,7 @@ describe('clientConfigService', () => {
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
           jsonResponse(
-            path === '/api/v1/client/config?channel=stable'
+            path === '/api/v1/client/config'
               ? {
                   ...validConfig,
                   futureRoot: 'discard',
@@ -280,9 +297,7 @@ describe('clientConfigService', () => {
         mockApiFetch.mockImplementation((path) =>
           Promise.resolve(
             jsonResponse(
-              path === '/api/v1/client/config?channel=stable'
-                ? payload
-                : serverCapabilitiesPayload(true)
+              path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload(true)
             )
           )
         );
@@ -307,9 +322,7 @@ describe('clientConfigService', () => {
       let payload: unknown = validConfig;
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
-          jsonResponse(
-            path === '/api/v1/client/config?channel=stable' ? payload : serverCapabilitiesPayload()
-          )
+          jsonResponse(path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload())
         )
       );
       await clientConfigService.fetch();
@@ -335,16 +348,14 @@ describe('clientConfigService', () => {
       async (failure) => {
         let fail = false;
         mockApiFetch.mockImplementation((path) => {
-          if (path === '/api/v1/client/config?channel=stable' && fail) {
+          if (path === '/api/v1/client/config' && fail) {
             return failure === 'non-2xx'
               ? Promise.resolve({ ok: false, status: 503 } as Response)
               : Promise.reject(new Error('secret-sentinel'));
           }
           return Promise.resolve(
             jsonResponse(
-              path === '/api/v1/client/config?channel=stable'
-                ? validConfig
-                : serverCapabilitiesPayload()
+              path === '/api/v1/client/config' ? validConfig : serverCapabilitiesPayload()
             )
           );
         });
@@ -369,9 +380,7 @@ describe('clientConfigService', () => {
       let payload: unknown = validConfig;
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
-          jsonResponse(
-            path === '/api/v1/client/config?channel=stable' ? payload : serverCapabilitiesPayload()
-          )
+          jsonResponse(path === '/api/v1/client/config' ? payload : serverCapabilitiesPayload())
         )
       );
       await clientConfigService.fetch();
@@ -394,7 +403,7 @@ describe('clientConfigService', () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       mockApiFetch.mockImplementation((path) =>
         Promise.resolve(
-          path === '/api/v1/client/config?channel=stable'
+          path === '/api/v1/client/config'
             ? ({
                 ok: true,
                 json: () => Promise.reject(new SyntaxError('secret-sentinel')),
@@ -715,9 +724,8 @@ describe('clientConfigService', () => {
       const oldFetch = clientConfigService.fetch();
       await flushFetchPath();
       const oldConfigSignal = (
-        mockApiFetch.mock.calls.find(
-          ([path]) => path === '/api/v1/client/config?channel=stable'
-        )?.[1] as RequestInit | undefined
+        mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/client/config')?.[1] as
+          RequestInit | undefined
       )?.signal;
       const oldCapabilitySignal = (
         mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/server/capabilities')?.[1] as
@@ -751,7 +759,7 @@ describe('clientConfigService', () => {
         acceptedConfigRevision: 0,
       });
       expect(
-        mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/client/config?channel=stable')
+        mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/client/config')
       ).toHaveLength(2);
       expect(
         mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/server/capabilities')
@@ -1029,12 +1037,20 @@ describe('clientConfigService', () => {
       await flushFetchPath();
       expect(mockApiFetch).toHaveBeenCalledTimes(2);
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/server/capabilities',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        undefined
       );
       expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
 
@@ -1064,8 +1080,15 @@ describe('clientConfigService', () => {
         await vi.advanceTimersByTimeAsync(2_000);
         await flushFetchPath();
         expect(mockApiFetch).toHaveBeenCalledWith(
-          '/api/v1/client/config?channel=prerelease',
-          expect.objectContaining({ signal: expect.any(AbortSignal) })
+          '/api/v1/client/config',
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          { query: expect.any(URLSearchParams) }
+        );
+        const prereleaseQuery = mockApiFetch.mock.calls.find(
+          ([path]) => path === '/api/v1/client/config'
+        )?.[2]?.query;
+        expect(prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : '').toBe(
+          'channel=prerelease'
         );
         expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
 
@@ -1612,13 +1635,15 @@ describe('captured renderer discovery channel', () => {
         spaIpcContract: 0,
         minVersion: '0.2.0',
       });
-      const paths = mockApiFetch.mock.calls
-        .map(([path]) => path)
-        .filter((path) => path !== '/api/v1/server/capabilities');
-      expect(paths).toEqual([
-        '/api/v1/client/config?channel=prerelease',
-        '/api/v1/client/config?channel=prerelease',
-      ]);
+      const configCalls = mockApiFetch.mock.calls.filter(
+        ([path]) => path === '/api/v1/client/config'
+      );
+      expect(configCalls).toHaveLength(2);
+      expect(
+        configCalls.map(([, , opts]) =>
+          opts?.query instanceof URLSearchParams ? opts.query.toString() : opts?.query
+        )
+      ).toEqual(['channel=prerelease', 'channel=prerelease']);
     } finally {
       service.stop();
     }
@@ -1652,10 +1677,11 @@ describe('captured renderer discovery channel', () => {
         spaUrl: '',
         spaIpcContract: 0,
       });
-      const paths = mockApiFetch.mock.calls
-        .map(([path]) => path)
-        .filter((path) => path !== '/api/v1/server/capabilities');
-      expect(paths).toEqual(['/api/v1/client/config', '/api/v1/client/config']);
+      const configCalls = mockApiFetch.mock.calls.filter(
+        ([path]) => path === '/api/v1/client/config'
+      );
+      expect(configCalls).toHaveLength(2);
+      expect(configCalls.map(([, , opts]) => opts)).toEqual([undefined, undefined]);
       expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();
     } finally {
@@ -1717,13 +1743,15 @@ describe('captured renderer discovery channel', () => {
         spaUrl: 'https://preview.example.test/',
         spaIpcContract: 9,
       });
-      const configPaths = mockApiFetch.mock.calls
-        .map(([path]) => path)
-        .filter((path) => path !== '/api/v1/server/capabilities');
-      expect(configPaths).toEqual([
-        '/api/v1/client/config?channel=prerelease',
-        '/api/v1/client/config?channel=prerelease',
-      ]);
+      const configCalls = mockApiFetch.mock.calls.filter(
+        ([path]) => path === '/api/v1/client/config'
+      );
+      expect(configCalls).toHaveLength(2);
+      expect(
+        configCalls.map(([, , opts]) =>
+          opts?.query instanceof URLSearchParams ? opts.query.toString() : opts?.query
+        )
+      ).toEqual(['channel=prerelease', 'channel=prerelease']);
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
     } finally {
       service.stop();
@@ -1767,8 +1795,15 @@ describe('captured renderer discovery channel', () => {
 
       expect(getUpdateChannel).toHaveBeenCalledTimes(1);
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: '',
@@ -1814,8 +1849,15 @@ describe('captured renderer discovery channel', () => {
       await service.fetch();
 
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=prerelease',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const prereleaseQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(prereleaseQuery instanceof URLSearchParams ? prereleaseQuery.toString() : '').toBe(
+        'channel=prerelease'
       );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: 'https://preview.example.test/',
@@ -1856,7 +1898,8 @@ describe('captured renderer discovery channel', () => {
 
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/client/config',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        undefined
       );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: '',
@@ -1892,8 +1935,15 @@ describe('captured renderer discovery channel', () => {
       await service.fetch();
 
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: '',
@@ -1932,8 +1982,15 @@ describe('captured renderer discovery channel', () => {
 
       expect(getUpdateChannel).toHaveBeenCalledTimes(1);
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(useClientConfigStore.getState()).toMatchObject({
         spaUrl: '',
@@ -1966,14 +2023,55 @@ describe('captured renderer discovery channel', () => {
       await service.fetch();
 
       expect(mockApiFetch).toHaveBeenCalledWith(
-        '/api/v1/client/config?channel=stable',
-        expect.objectContaining({ signal: expect.any(AbortSignal) })
+        '/api/v1/client/config',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        { query: expect.any(URLSearchParams) }
+      );
+      const stableQuery = mockApiFetch.mock.calls.find(
+        ([path]) => path === '/api/v1/client/config'
+      )?.[2]?.query;
+      expect(stableQuery instanceof URLSearchParams ? stableQuery.toString() : '').toBe(
+        'channel=stable'
       );
       expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
     } finally {
       service.stop();
     }
   });
+
+  it.each([
+    ['stable', 'https://api.concordvoice.chat/api/v1/client/config?channel=stable'],
+    ['prerelease', 'https://api.concordvoice.chat/api/v1/client/config?channel=prerelease'],
+    ['pilot', 'https://api.concordvoice.chat/api/v1/client/config'],
+  ] as const)(
+    'passes assertSafeApiPath and builds the expected URL for %s while setting gifsEnabled',
+    async (channel, expectedUrl) => {
+      const service = new ClientConfigService(channel);
+      mockApiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          jsonResponse(
+            path === '/api/v1/server/capabilities' ? serverCapabilitiesPayload() : genericConfig
+          )
+        )
+      );
+
+      try {
+        await service.fetch();
+
+        const configCall = mockApiFetch.mock.calls.find(
+          ([path]) => path === '/api/v1/client/config'
+        );
+        expect(configCall).toBeDefined();
+        const [path, , opts] = configCall ?? [];
+        expect(
+          buildApiUrl('https://api.concordvoice.chat', path ?? '', opts?.query).toString()
+        ).toBe(expectedUrl);
+        expect(useClientConfigStore.getState().featureFlags.gifsEnabled).toBe(true);
+      } finally {
+        service.stop();
+      }
+    }
+  );
 });
 
 describe('phone MFA capability — THROUGH THE PARSER (#390)', () => {
