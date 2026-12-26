@@ -124,6 +124,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane serves the Airspace public server directory.
      *  Absent on older self-hosted servers, which have no directory routes. */
     airspaceSupported: z.boolean().optional(),
+    /** Versioned member-management supplement and pruning contract. Unsupported
+     *  versions still parse so they cannot discard unrelated capabilities. */
+    memberManagement: z.number().int().nonnegative().optional(),
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),

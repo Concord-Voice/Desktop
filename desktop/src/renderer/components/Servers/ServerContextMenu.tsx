@@ -47,6 +47,10 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
   const currentUserId = useUserStore((s) => s.user?.id);
   const serverPerms = usePermissionStore((s) => s.serverPermissions[server.id] ?? 0n);
   const canEdit = hasServerPerm(server.id, Permissions.MANAGE_SERVER);
+  const canAccessMembers =
+    hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) ||
+    hasServerPerm(server.id, Permissions.KICK) ||
+    hasServerPerm(server.id, Permissions.VIEW_MEMBER_ACTIVITY);
   const isOwner = currentUserId === server.owner_id;
   const canBoost =
     server.server_tier !== 'selfhost' &&
@@ -118,6 +122,29 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
           label="Server Settings"
           onClick={() => {
             onEditServer(server);
+            onClose();
+          }}
+        />
+      )}
+
+      {!canEdit && canAccessMembers && (
+        <ContextMenu.Item
+          icon={
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <circle cx="6" cy="6" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+              <path
+                d="M1 14c0-2.5 2.25-4.5 5-4.5s5 2 5 4.5M12 5v4M10 7h4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          }
+          label="Members"
+          onClick={() => {
+            useSettingsOverlayStore
+              .getState()
+              .openSettings('server', { serverId: server.id, section: 'members' });
             onClose();
           }}
         />

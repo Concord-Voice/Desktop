@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router';
 import { Compass } from 'lucide-react';
 import {
   useSettingsOverlayStore,
@@ -39,9 +40,11 @@ import {
   type WriteConfirmation,
 } from '../../stores/chat/permissionStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
+import { useDMStore } from '../../stores/chat/dmStore';
 import { Permissions, canManageServerSubscriptionSetup } from '../../utils/policy/permissions';
 import { serverEntitlementsFor } from '../../utils/policy/serverEntitlements';
 import {
+  useClientConfigStore,
   useServerTagsUnsupported,
   useAirspaceUnsupported,
   useVanityInvitesUnsupported,
@@ -96,6 +99,7 @@ interface ServerSettingsPageProps {
 
 const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => {
   const closeOverlay = useSettingsOverlayStore((s) => s.close);
+  const navigate = useNavigate();
   // The section the overlay was opened at (the verification-setup return,
   // #3456 §3.6a); omitted, General.
   const openedSection = useSettingsOverlayStore((s) => s.payload?.section) ?? 'general';
@@ -177,6 +181,13 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const canManageDirectory = canManageServer && !airspaceUnsupported;
   const canManageRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES) : false;
   const canAssignRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) : false;
+  const canKick = server ? hasServerPerm(server.id, Permissions.KICK) : false;
+  const hasViewActivityGrant = server
+    ? hasServerPerm(server.id, Permissions.VIEW_MEMBER_ACTIVITY)
+    : false;
+  const memberManagementSupported = useClientConfigStore(
+    (s) => s.serverCapabilities?.features.memberManagement === 1
+  );
   const invites = useInviteStore((state) => state.invites[serverId] ?? EMPTY_INVITES);
   const fetchInvites = useInviteStore((state) => state.fetchInvites);
   const createInvite = useInviteStore((state) => state.createInvite);
@@ -191,6 +202,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const unassignRole = usePermissionStore((s) => s.unassignRole);
   // From `GET /roles` only (voice-any-rank spec D1); the role editor offers the sub-toggles.
   const roleAnyRankEnabled = usePermissionStore((s) => s.roleVoiceAnyRank[serverId] === true);
+  const roleViewMemberActivity = usePermissionStore(
+    (s) => s.roleViewMemberActivity[serverId] === true
+  );
+  const canViewActivity = hasViewActivityGrant && memberManagementSupported;
+  const canAccessMembers = canAssignRoles || canKick || hasViewActivityGrant;
   const channelScopedManagement = usePermissionStore(
     (s) => s.channelScopedManagement[serverId] === true
   );
@@ -214,7 +230,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   );
 
   // Member store
-  const members = useMemberStore((s) => s.members);
+  const roster = useMemberStore((s) => s.members);
+  const rosterServer = useMemberStore((s) => s.membersServerId);
+  const rosterError = useMemberStore((s) => s.error);
+  const rosterLoading = useMemberStore((s) => s.isLoading);
+  const members = rosterServer && rosterServer !== serverId ? [] : roster;
   const fetchMembers = useMemberStore((s) => s.fetchMembers);
   // The one member whose last role toggle the server did not apply (Security#71).
   const [roleRefusal, setRoleRefusal] = useState<(MemberRoleRefusal & { serverId: string }) | null>(
@@ -226,6 +246,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     {
       id: 'general',
       label: 'General',
+      permCheck: canManageServer,
       icon: (
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
           <path
@@ -272,7 +293,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     {
       id: 'members',
       label: 'Members',
-      permCheck: canAssignRoles,
+      permCheck: canAccessMembers,
       icon: (
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
           <circle cx="7" cy="6" r="2.5" stroke="currentColor" strokeWidth="1.5" />
@@ -388,13 +409,45 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     }
   }, [activeSection, canManageRoles, serverId, fetchRoles]);
 
-  // Fetch members when members tab is active
+  // Fetch the server-scoped roster for every permitted member-management view.
   useEffect(() => {
-    if (serverId && activeSection === 'members' && canAssignRoles) {
+    if (serverId && activeSection === 'members' && canAccessMembers) {
       fetchMembers(serverId);
       fetchRoles(serverId);
     }
-  }, [activeSection, canAssignRoles, serverId, fetchMembers, fetchRoles]);
+  }, [activeSection, canAccessMembers, serverId, fetchMembers, fetchRoles]);
+
+  // A permission update can arrive while Settings is open. Never retain a pane
+  // after its grant has gone away, and never fall back to editable General for a moderator.
+  useEffect(() => {
+    const allowed =
+      (activeSection === 'general' && canManageServer) ||
+      (activeSection === 'airspace' && canManageDirectory) ||
+      (activeSection === 'roles' && canManageRoles) ||
+      (activeSection === 'members' && canAccessMembers) ||
+      (activeSection === 'boost' && canAccessBoost);
+    if (allowed) return;
+    if (canAccessMembers) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- permission loss must leave the forbidden pane immediately
+      setActiveSection('members');
+    } else if (canManageRoles) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- permission loss must leave the forbidden pane immediately
+      setActiveSection('roles');
+    } else if (canManageServer) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- permission loss must leave the forbidden pane immediately
+      setActiveSection('general');
+    } else {
+      closeOverlay();
+    }
+  }, [
+    activeSection,
+    canAccessBoost,
+    canAccessMembers,
+    canManageDirectory,
+    canManageRoles,
+    canManageServer,
+    closeOverlay,
+  ]);
 
   // Scroll-spy for subsection tracking (#483).
   useSectionObserver(contentRef, activeSection, setActiveSubsection);
@@ -538,6 +591,14 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   };
 
   const assignableRoles = serverRoles.filter((r) => !r.is_default);
+
+  const handleOpenDirectMessage = async (userId: string): Promise<boolean> => {
+    if (!(await confirmDiscard())) return false;
+    await useDMStore.getState().openDM(userId);
+    closeOverlay();
+    navigate('/app/dms');
+    return true;
+  };
 
   // ─── Section renderers ───
 
@@ -762,6 +823,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         onDeleteRole={handleDeleteRole}
         pageIsDirty={pageIsDirty}
         anyRankEnabled={roleAnyRankEnabled}
+        memberActivityEnabled={roleViewMemberActivity}
         anyRankEditable={anyRankEditable}
         viewerPermissions={viewerPermissions}
         channelScopedManagement={channelScopedManagement}
@@ -772,7 +834,17 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const renderMembersSection = () => (
     <div className="settings-section" id="section-member-list">
       <h2 className="settings-section-title">Member List</h2>
+      {rosterError && (
+        <div role="alert" className="member-role-alert">
+          Couldn’t refresh members. Changes may not be visible yet.{' '}
+          <button type="button" onClick={() => void fetchMembers(server.id)}>
+            Retry
+          </button>
+        </div>
+      )}
+      {rosterLoading && members.length === 0 && <output>Loading members…</output>}
       <MemberListPanel
+        key={server.id}
         members={members}
         assignableRoles={assignableRoles}
         onToggleRole={handleToggleRole}
@@ -780,6 +852,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         serverId={server.id}
         ownerUserId={server.owner_id}
         confirmDiscard={confirmDiscard}
+        canAssignRoles={canAssignRoles}
+        canViewActivity={canViewActivity}
+        canKick={canKick}
+        memberManagementSupported={memberManagementSupported}
+        onOpenDirectMessage={handleOpenDirectMessage}
       />
     </div>
   );
@@ -787,7 +864,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const renderSection = () => {
     switch (activeSection) {
       case 'general':
-        return renderGeneralSection();
+        return canManageServer ? renderGeneralSection() : null;
       case 'airspace':
         return canManageDirectory && server ? (
           <ServerDirectorySection
@@ -800,7 +877,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       case 'roles':
         return canManageRoles ? renderRolesSection() : null;
       case 'members':
-        return canAssignRoles ? renderMembersSection() : null;
+        return canAccessMembers ? renderMembersSection() : null;
       case 'boost':
         return canAccessBoost && server ? (
           <ServerBoostSection

@@ -1,3 +1,7 @@
+import { within } from '@testing-library/react';
+import { useMemberStore } from '@/renderer/stores/chat/memberStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { installTopLayerEmulation, SettingsStandIn } from '../../../helpers/topLayerEmulation';
 import { render, screen, fireEvent } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import MemberListPanel from '@/renderer/components/Servers/MemberListPanel';
@@ -5,6 +9,7 @@ import { vi } from 'vitest';
 import type { ServerMember } from '@/renderer/stores/chat/memberStore';
 import type { Role } from '@/renderer/types/server';
 import { prefetchEligibility } from '@/renderer/services/system/friendEligibility';
+import * as clipboard from '@/renderer/utils/ui/clipboard';
 import { openForeignModal } from '../../../helpers/foreignModal';
 
 // Mock heavy child dependencies so right-click surfaces a simple test double
@@ -46,6 +51,24 @@ vi.mock('@/renderer/components/Members/UserProfileModal', () => ({
 vi.mock('@/renderer/components/ui/ConfirmActionModal', () => ({
   default: ({ isOpen, title }: { isOpen: boolean; title: string }) =>
     isOpen ? <div data-testid="confirm-modal">{title}</div> : null,
+}));
+
+vi.mock('@/renderer/components/Members/MemberProfileCard', () => ({
+  default: ({
+    member,
+    onClose,
+    onSendMessage,
+  }: {
+    member: ServerMember;
+    onClose: () => void;
+    onSendMessage?: () => boolean | Promise<boolean>;
+  }) => (
+    <div data-testid="member-profile-card">
+      <span>{member.username}</span>
+      <button onClick={onClose}>Close quick profile</button>
+      {onSendMessage && <button onClick={() => void onSendMessage()}>Send Message</button>}
+    </div>
+  ),
 }));
 
 vi.mock('@/renderer/services/system/friendEligibility', () => ({
@@ -133,19 +156,171 @@ const defaultProps = {
   ownerUserId: 'owner-1',
 };
 
+installTopLayerEmulation();
+
 describe('MemberListPanel', () => {
   beforeEach(() => {
     resetAllStores();
     vi.clearAllMocks();
   });
 
-  it('renders column headers', () => {
+  it('keeps the Add Role menu inside the native Settings dialog top layer', () => {
+    render(
+      <SettingsStandIn>
+        <MemberListPanel {...defaultProps} />
+      </SettingsStandIn>
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+    expect(dialog).toHaveAttribute('open');
+    const row = within(dialog).getByText('bob').closest('.member-row')!;
+    fireEvent.click(row.querySelector('.member-role-add-btn') as HTMLElement);
+    expect(screen.getByRole('menu', { hidden: true })).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('menu'),
+      'Add Role must be interactive inside the Settings modal'
+    ).toBeInTheDocument();
+  });
+
+  it('shows self online, peer DND and offline-equivalent invisible presence', () => {
+    useUserStore.getState().setUser({ id: 'u1', username: 'alice' });
+    useMemberStore.setState({
+      selfStatus: 'online',
+      userStatuses: new Map([
+        ['u2', 'dnd'],
+        ['u3', 'invisible'],
+      ]),
+      onlineUserIds: new Set(['u2']),
+    });
+    const members = [...mockMembers, { ...mockMembers[1], user_id: 'u3', username: 'Charlie' }];
+    render(<MemberListPanel {...defaultProps} members={members} />);
+    for (const [name, status] of [
+      ['Alice', 'online'],
+      ['bob', 'do not disturb'],
+      ['Charlie', 'offline'],
+    ]) {
+      const row = screen.getByText(name).closest('.member-row') as HTMLElement;
+      expect(
+        within(row).queryByLabelText(`${name} is ${status}`),
+        `${name} should be ${status}`
+      ).toBeInTheDocument();
+    }
+  });
+
+  it('opens the member quick profile from either the name or avatar and warms eligibility', () => {
     render(<MemberListPanel {...defaultProps} />);
-    const header = document.querySelector('.settings-member-list-header');
-    expect(header).toBeInTheDocument();
-    const spans = document.querySelectorAll('.settings-member-list-header span');
-    expect(spans[0]).toHaveTextContent('User');
-    expect(spans[1]).toHaveTextContent('Roles');
+
+    const bobRow = screen.getByText('bob').closest('tr')!;
+    fireEvent.click(within(bobRow).getByRole('button', { name: "View bob's profile" }));
+    expect(screen.getByTestId('member-profile-card')).toHaveTextContent('bob');
+    expect(prefetchEligibility).toHaveBeenCalledWith('u2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close quick profile' }));
+    fireEvent.click(within(bobRow).getByRole('button', { name: 'bob' }));
+    expect(screen.getByTestId('member-profile-card')).toHaveTextContent('bob');
+    expect(prefetchEligibility).toHaveBeenCalledTimes(2);
+  });
+
+  it('delegates Send Message through the settings discard guard callback', () => {
+    const onOpenDirectMessage = vi.fn(() => true);
+    render(<MemberListPanel {...defaultProps} onOpenDirectMessage={onOpenDirectMessage} />);
+
+    const bobRow = screen.getByText('bob').closest('.member-row')!;
+    fireEvent.click(within(bobRow).getByRole('button', { name: "View bob's profile" }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send Message' }));
+
+    expect(onOpenDirectMessage).toHaveBeenCalledOnce();
+    expect(onOpenDirectMessage).toHaveBeenCalledWith('u2');
+  });
+
+  it('keeps the roster readable but removes role mutation controls without Assign Roles', () => {
+    render(<MemberListPanel {...defaultProps} canAssignRoles={false} />);
+
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Moderator role' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ Add Role' })).not.toBeInTheDocument();
+  });
+
+  it('keeps each User ID hidden until an explicit reveal and hides it on Escape and scroll', () => {
+    render(<MemberListPanel {...defaultProps} />);
+
+    const bobRow = screen.getByText('bob').closest('tr')!;
+    const reveal = within(bobRow).getByRole('button', { name: 'Reveal User ID for bob' });
+    expect(within(bobRow).queryByText('u2', { selector: 'code' })).not.toBeInTheDocument();
+    fireEvent.click(reveal);
+    expect(within(bobRow).getByText('u2', { selector: 'code' })).toBeInTheDocument();
+    expect(within(bobRow).getByRole('button', { name: 'Hide User ID for bob' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(within(bobRow).queryByText('u2', { selector: 'code' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(bobRow).getByRole('button', { name: 'Reveal User ID for bob' }));
+    fireEvent.scroll(document);
+    expect(within(bobRow).queryByText('u2', { selector: 'code' })).not.toBeInTheDocument();
+  });
+
+  it('copies a hidden User ID without rendering it or placing it in the status message', async () => {
+    const userId = '18dcd167-0699-4bcb-a82b-70470fceeb3b';
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue({ success: true });
+    const members = [{ ...mockMembers[1], user_id: userId }];
+    render(<MemberListPanel {...defaultProps} members={members} />);
+
+    const row = screen.getByText('bob').closest('tr')!;
+    expect(document.body).not.toHaveTextContent(userId);
+    fireEvent.click(within(row).getByRole('button', { name: 'Copy User ID for bob' }));
+    await screen.findByText('User ID copied.');
+    expect(copy).toHaveBeenCalledWith(userId);
+    expect(document.body).not.toHaveTextContent(userId);
+  });
+
+  it('exposes sortable semantic columns with exactly one active aria-sort', () => {
+    render(<MemberListPanel {...defaultProps} memberManagementSupported canViewActivity />);
+
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers.map((header) => header.textContent)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Member'),
+        expect.stringContaining('Status'),
+        expect.stringContaining('Roles'),
+        expect.stringContaining('Joined'),
+        expect.stringContaining('Account created'),
+        expect.stringContaining('Last visibly online'),
+        expect.stringContaining('Last Server Activity'),
+        expect.stringContaining('User ID'),
+      ])
+    );
+    expect(headers.filter((header) => header.getAttribute('aria-sort'))).toHaveLength(1);
+    expect(screen.getByRole('columnheader', { name: /Member/ })).toHaveAttribute(
+      'aria-sort',
+      'ascending'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Joined/ }));
+    expect(screen.getByRole('columnheader', { name: /Joined/ })).toHaveAttribute(
+      'aria-sort',
+      'ascending'
+    );
+    expect(headers.filter((header) => header.getAttribute('aria-sort'))).toHaveLength(1);
+  });
+
+  it('filters by visible status and reports the filtered member count', () => {
+    useMemberStore.setState({ userStatuses: new Map([['u2', 'online']]) });
+    render(<MemberListPanel {...defaultProps} />);
+
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'online' } });
+    expect(screen.getByText('bob')).toBeInTheDocument();
+    expect(screen.queryByText('Alice')).not.toBeInTheDocument();
+    expect(screen.getByText('1 member')).toBeInTheDocument();
+  });
+
+  it('renders semantic base column headers', () => {
+    render(<MemberListPanel {...defaultProps} />);
+    expect(screen.getByRole('columnheader', { name: /Member/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Status/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Roles/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Joined/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'User ID' })).toBeInTheDocument();
   });
 
   it('renders member list with names and avatars', () => {
@@ -156,7 +331,7 @@ describe('MemberListPanel', () => {
     expect(avatarDivs).toHaveLength(2);
   });
 
-  it('autocompletes the management roster after three characters without changing role actions', () => {
+  it('searches the management roster from the first character without changing role actions', () => {
     const members = [
       ...mockMembers,
       { ...mockMembers[1], user_id: 'u3', username: 'alicez', display_name: 'Zed' },
@@ -166,7 +341,7 @@ describe('MemberListPanel', () => {
     const search = screen.getByRole('searchbox', { name: 'Search members' });
 
     fireEvent.change(search, { target: { value: 'al' } });
-    expect(document.querySelectorAll('.member-row')).toHaveLength(4);
+    expect(document.querySelectorAll('.member-row')).toHaveLength(3);
 
     fireEvent.change(search, { target: { value: 'ALI' } });
     expect(

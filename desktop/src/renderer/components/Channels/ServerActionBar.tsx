@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { Plus, UserPlus, Settings } from 'lucide-react';
+import { Plus, UserPlus, Settings, Users } from 'lucide-react';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { Permissions, hasPermission } from '../../utils/policy/permissions';
@@ -15,7 +15,7 @@ interface ServerActionBarProps {
   server: ServerWithRole;
   onOpenCreateModal: () => void;
   onOpenCreateCategoryModal: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: 'members') => void;
 }
 
 interface AddActionProps {
@@ -58,7 +58,8 @@ interface InvitePopupContentProps {
 
 interface SettingsActionProps {
   compact: boolean;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: 'members') => void;
+  membersOnly: boolean;
 }
 
 const AddMenuContent: React.FC<AddMenuContentProps> = ({
@@ -209,17 +210,24 @@ const InviteAction: React.FC<InviteActionProps> = ({
   </>
 );
 
-const SettingsAction: React.FC<SettingsActionProps> = ({ compact, onOpenSettings }) => (
-  <button
-    className="channel-action-item"
-    onClick={onOpenSettings}
-    title={compact ? 'Settings' : 'Server settings'}
-    aria-label={compact ? 'Settings' : undefined}
-  >
-    <Settings size={16} />
-    {!compact && <span>Settings</span>}
-  </button>
-);
+const SettingsAction: React.FC<SettingsActionProps> = ({
+  compact,
+  onOpenSettings,
+  membersOnly,
+}) => {
+  const label = membersOnly ? 'Members' : 'Settings';
+  return (
+    <button
+      className="channel-action-item"
+      onClick={() => onOpenSettings?.(membersOnly ? 'members' : undefined)}
+      title={compact || membersOnly ? label : 'Server settings'}
+      aria-label={compact ? label : undefined}
+    >
+      {membersOnly ? <Users size={16} /> : <Settings size={16} />}
+      {!compact && <span>{label}</span>}
+    </button>
+  );
+};
 
 const ServerActionBar: React.FC<ServerActionBarProps> = ({
   compact = false,
@@ -247,7 +255,12 @@ const ServerActionBar: React.FC<ServerActionBarProps> = ({
   const canCreateChannel = hasPermission(serverPerms, Permissions.MANAGE_CHANNELS);
   const canInvite = hasPermission(serverPerms, Permissions.INVITE);
   const canManageServer = hasPermission(serverPerms, Permissions.MANAGE_SERVER);
-  const buttonCount = (canCreateChannel ? 1 : 0) + (canInvite ? 1 : 0) + (canManageServer ? 1 : 0);
+  const canAccessMembers =
+    hasPermission(serverPerms, Permissions.MANAGE_ROLES_ASSIGN) ||
+    hasPermission(serverPerms, Permissions.KICK) ||
+    hasPermission(serverPerms, Permissions.VIEW_MEMBER_ACTIVITY);
+  const canOpenSettings = canManageServer || canAccessMembers;
+  const buttonCount = (canCreateChannel ? 1 : 0) + (canInvite ? 1 : 0) + (canOpenSettings ? 1 : 0);
 
   const activeInvite = invites.find((inv) => {
     if (inv.is_revoked) return false;
@@ -399,11 +412,17 @@ const ServerActionBar: React.FC<ServerActionBarProps> = ({
         />
       )}
 
-      {(canCreateChannel || canInvite) && canManageServer && (
+      {(canCreateChannel || canInvite) && canOpenSettings && (
         <div className="channel-action-divider" />
       )}
 
-      {canManageServer && <SettingsAction compact={compact} onOpenSettings={onOpenSettings} />}
+      {canOpenSettings && (
+        <SettingsAction
+          compact={compact}
+          onOpenSettings={onOpenSettings}
+          membersOnly={!canManageServer}
+        />
+      )}
 
       <SendToFriendModal
         serverId={server.id}
