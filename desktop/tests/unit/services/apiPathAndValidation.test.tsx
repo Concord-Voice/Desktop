@@ -169,10 +169,11 @@ describe('apiPath and apiFetch route validation', () => {
     it('EnforcementMenuItems renders nothing and dispatches no fetch for traversal targetUserId', () => {
       const fetchMock = vi.fn();
       vi.stubGlobal('fetch', fetchMock);
+      const traversalTargetUserId = '../../../servers/srv-1/members/victim-user/ban?reason=x&';
 
       render(
         <EnforcementMenuItems
-          targetUserId="../../../servers/srv-1/members/victim-user/ban?reason=x&"
+          targetUserId={traversalTargetUserId}
           targetServerMuted={false}
           targetServerDeafened={false}
           targetIsMuted={false}
