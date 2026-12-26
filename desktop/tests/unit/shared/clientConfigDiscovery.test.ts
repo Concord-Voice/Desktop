@@ -22,6 +22,7 @@ describe('channel discovery policy', () => {
     'requests the exact %s stream and retains IPC',
     (channel) => {
       expect(clientConfigQuery(channel)?.toString()).toBe(`channel=${channel}`);
+      expect(clientConfigQuery(channel, 0)?.toString()).toBe(`channel=${channel}&ipc=0`);
       expect(clientConfigQuery(channel, 7)?.toString()).toBe(`channel=${channel}&ipc=7`);
       expect(clientConfigPath(channel)).toBe(`/api/v1/client/config?channel=${channel}`);
       expect(clientConfigPath(channel, 7)).toBe(`/api/v1/client/config?channel=${channel}&ipc=7`);
