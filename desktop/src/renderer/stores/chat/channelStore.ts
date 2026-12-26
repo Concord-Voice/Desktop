@@ -63,6 +63,35 @@ function mapChannel(row: Record<string, unknown>): Channel {
   return { ...mapped, expirationPolicy: parseExpirationPolicyFromListRow(row) };
 }
 
+const UNSAFE_GROUP_KEY_CHARS_RE = /[\\/?#%]/;
+
+function sanitizePersistedUUID(value: unknown): string | null {
+  return typeof value === 'string' && isValidUUID(value) ? value : null;
+}
+
+function sanitizeLastChannelByServer(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object') return {};
+  const result: Record<string, string> = {};
+  for (const [serverId, channelId] of Object.entries(value)) {
+    if (isValidUUID(serverId) && typeof channelId === 'string' && isValidUUID(channelId)) {
+      result[serverId] = channelId;
+    }
+  }
+  return result;
+}
+
+function sanitizeCollapsedGroups(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (groupKey): groupKey is string =>
+      typeof groupKey === 'string' &&
+      groupKey.length > 0 &&
+      groupKey !== '.' &&
+      groupKey !== '..' &&
+      !UNSAFE_GROUP_KEY_CHARS_RE.test(groupKey)
+  );
+}
+
 interface ChannelState {
   channels: Channel[];
   channelGroups: ChannelGroup[];
@@ -625,47 +654,12 @@ export const useChannelStore = wrapStore(
           storage: createQuotaSafeStorage<Partial<ChannelState>>(),
           merge: (persistedState, currentState) => {
             const persisted = (persistedState ?? {}) as Partial<ChannelState>;
-            const activeChannelId =
-              typeof persisted.activeChannelId === 'string' &&
-              isValidUUID(persisted.activeChannelId)
-                ? persisted.activeChannelId
-                : null;
-            const currentServerId =
-              typeof persisted.currentServerId === 'string' &&
-              isValidUUID(persisted.currentServerId)
-                ? persisted.currentServerId
-                : null;
-            const lastChannelByServer: Record<string, string> = {};
-            if (
-              persisted.lastChannelByServer &&
-              typeof persisted.lastChannelByServer === 'object'
-            ) {
-              for (const [serverId, channelId] of Object.entries(persisted.lastChannelByServer)) {
-                if (
-                  isValidUUID(serverId) &&
-                  typeof channelId === 'string' &&
-                  isValidUUID(channelId)
-                ) {
-                  lastChannelByServer[serverId] = channelId;
-                }
-              }
-            }
-            const collapsedGroups: string[] = Array.isArray(persisted.collapsedGroups)
-              ? persisted.collapsedGroups.filter(
-                  (groupKey): groupKey is string =>
-                    typeof groupKey === 'string' &&
-                    groupKey.length > 0 &&
-                    groupKey !== '.' &&
-                    groupKey !== '..' &&
-                    !/[\\/?#%]/.test(groupKey)
-                )
-              : [];
             return {
               ...currentState,
-              activeChannelId,
-              currentServerId,
-              lastChannelByServer,
-              collapsedGroups,
+              activeChannelId: sanitizePersistedUUID(persisted.activeChannelId),
+              currentServerId: sanitizePersistedUUID(persisted.currentServerId),
+              lastChannelByServer: sanitizeLastChannelByServer(persisted.lastChannelByServer),
+              collapsedGroups: sanitizeCollapsedGroups(persisted.collapsedGroups),
             };
           },
         }

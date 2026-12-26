@@ -59,6 +59,9 @@ describe('apiPath and apiFetch route validation', () => {
       '/api/v1/media/dm-icons/group%2Fwith%3Fsegments',
       '/api/v1/media/dm-icons/group%2fsegments',
       '/api/v1/media/dm-icons/group%5csegments',
+      '/api/v1/channels/%252e%252e/admin/ban',
+      '/api/v1/channels/%252f/admin/ban',
+      '/api/v1/channels/bad%0aheader/read',
     ])('rejects unsafe path %s', (badPath) => {
       expect(() => assertSafeApiPath(badPath)).toThrow();
     });
@@ -82,6 +85,8 @@ describe('apiPath and apiFetch route validation', () => {
       'srv-1/members/@me/leave?x=',
       'foo#bar',
       'foo?bar',
+      'foo%bar',
+      'foo\\bar',
     ])('rejects untrusted segment %j', (segment) => {
       expect(() => apiPath`/api/v1/channels/${segment}/read`).toThrow();
     });

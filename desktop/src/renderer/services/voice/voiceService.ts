@@ -888,6 +888,17 @@ const callCapture = {
     trackDeviceCapture(navigator.mediaDevices.getDisplayMedia(options)),
 };
 
+const SAFE_VOICE_PARTICIPANT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const FORBIDDEN_PARTICIPANT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeVoiceParticipantId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    SAFE_VOICE_PARTICIPANT_ID_RE.test(id) &&
+    !FORBIDDEN_PARTICIPANT_KEYS.has(id)
+  );
+}
+
 class VoiceService {
   /** Explicit joins and leaves supersede any queued outage rejoin. */
   getVoiceActionGeneration(): number {
@@ -3958,7 +3969,7 @@ class VoiceService {
     const voiceState = useVoiceStore.getState();
     const { isMuted: selfMuted, isDeafened: selfDeafened } = voiceState;
     const activeParticipants: VoiceParticipant[] = roomJoined.participants
-      .filter((p) => typeof p.userId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(p.userId))
+      .filter((p) => isSafeVoiceParticipantId(p.userId))
       .map((p) => {
         const producerState = producersByUser.get(p.userId);
         const isSelf = p.userId === localUserId;
@@ -10738,7 +10749,7 @@ class VoiceService {
         // Upsert roster fields plus the optional authoritative reconnect flags.
         // Never default absent flags or media fields: the consume path may have
         // already populated them in the join-vs-consume race (#1873).
-        if (typeof userId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(userId)) return;
+        if (!isSafeVoiceParticipantId(userId)) return;
         useVoiceStore.getState().upsertParticipant(userId, {
           username,
           displayName,

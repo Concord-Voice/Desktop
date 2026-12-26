@@ -20,9 +20,9 @@ paths:
 
 ### `apiFetch` path and query construction
 
-- Build dynamic `/api/v1/...` routes with `apiPath\`...\`` (`src/renderer/services/system/apiPath.ts`, re-exported from `apiClient.ts`), which encodes each interpolated segment via `encodeURIComponent` and rejects empty, `.`, and `..` values.
+- Build dynamic `/api/v1/...` routes with `apiPath\`...\`` (`src/renderer/services/system/apiPath.ts`, re-exported from `apiClient.ts`), which rejects empty, `.`, `..`, and `[\\/?#%]` values, encodes each interpolated segment via `encodeURIComponent`, and validates the resulting route with `assertSafeApiPath`.
 - Never interpolate `?` or `#` into `apiFetch` paths. Pass query strings via structured `opts.query` (`URLSearchParams` or plain object).
-- `buildApiUrl` (called by `apiFetchRaw`) rejects any path containing `.`/`..` segments, encoded `%2e`/`%2f`/`%5c`, `?`, `#`, backslashes, or control characters, and verifies the resolved URL stays on `apiBase`'s origin.
+- `buildApiUrl` (called by `apiFetchRaw`) rejects any path containing `.`/`..` segments, encoded `%2e`/`%2f`/`%5c` (including double-encoded `%252e`/`%252f`/`%255c`), encoded control chars (`%00`–`%1f`, `%7f`), `?`, `#`, backslashes, or control characters, and verifies the resolved URL stays on `apiBase`'s origin.
 
 ### Unread reconciliation needs ownership and completeness
 

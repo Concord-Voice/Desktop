@@ -370,6 +370,7 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
         {
           participants: [
             { userId: '../../../ban?x=', username: 'bad' },
+            { userId: '__proto__', username: 'proto' },
             { userId: 'safe_peer-1', username: 'good' },
           ],
           existingProducers: [],
@@ -383,6 +384,14 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
         username: 'bad',
       });
       expect(useVoiceStore.getState().participants['../../../ban?x=']).toBeUndefined();
+
+      await handler('user-joined')({
+        userId: '__proto__',
+        username: 'proto',
+      });
+      expect(
+        Object.prototype.hasOwnProperty.call(useVoiceStore.getState().participants, '__proto__')
+      ).toBe(false);
 
       await handler('user-joined')({
         userId: 'safe_peer-2',

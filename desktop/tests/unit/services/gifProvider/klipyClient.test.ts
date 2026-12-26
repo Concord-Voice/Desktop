@@ -12,11 +12,27 @@ import {
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
+import { serializeApiQuery, type ApiQueryParams } from '@/renderer/services/system/apiPath';
+
 // All KLIPY traffic now goes through the control-plane proxy via apiFetch.
 // There is no longer a "direct mode" — the renderer never speaks to api.klipy.com.
 const apiFetchMock = vi.fn();
 vi.mock('@/renderer/services/system/apiClient', () => ({
-  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+  apiFetch: (...args: unknown[]) => {
+    const [path, init, opts] = args as [
+      RequestInfo | URL,
+      RequestInit | undefined,
+      { query?: ApiQueryParams } | undefined,
+    ];
+    const base = String(path);
+    if (opts?.query !== undefined) {
+      expect(base).not.toContain('?');
+      const search = serializeApiQuery(opts.query);
+      const combined = search ? `${base}?${search}` : base;
+      return apiFetchMock(combined, init, opts);
+    }
+    return apiFetchMock(path, init, opts);
+  },
 }));
 
 function jsonResponse(body: unknown, status = 200): Response {

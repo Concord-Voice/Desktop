@@ -12,9 +12,9 @@ export type ApiQueryParams =
   URLSearchParams | Record<string, string | number | boolean | null | undefined>;
 
 const SAFE_API_PATH_RE = /^\/api\/v1\/[^\\\x00-\x1f\x7f]*$/;
-const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c/i;
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c|%252e|%252f|%255c|%0[0-9a-f]|%1[0-9a-f]|%7f/i;
 
-/** Throw if `path` is not a single-origin, traversal-free, query-free `/api/v1/` route. */
+/** Throw if `path` is not a relative, traversal-free, query-free `/api/v1/` route. */
 export function assertSafeApiPath(path: string): void {
   if (!SAFE_API_PATH_RE.test(path)) {
     throw new Error('API request path must be a relative service route');
@@ -31,8 +31,9 @@ export function assertSafeApiPath(path: string): void {
 }
 
 /**
- * Tagged-template builder that percent-encodes each interpolated path value and
- * validates the resulting route with `assertSafeApiPath`.
+ * Tagged-template builder that rejects empty, `.`, `..`, and `[\\/?#%]` segments,
+ * percent-encodes each interpolated path value, and validates the resulting route
+ * with `assertSafeApiPath`.
  */
 export function apiPath(
   strings: TemplateStringsArray,
