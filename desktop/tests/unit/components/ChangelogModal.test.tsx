@@ -3,7 +3,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '../../test-utils';
 import ChangelogModalHost, {
   ChangelogModal,
-  MAX_RENDERED_SECTIONS,
 } from '../../../src/renderer/components/ChangelogModal/ChangelogModal';
 import { useChangelogStore } from '../../../src/renderer/stores/ui/changelogStore';
 import { useAuthStore } from '../../../src/renderer/stores/auth/authStore';
@@ -11,6 +10,61 @@ import { useAttestationFailureStore } from '../../../src/renderer/stores/auth/at
 import { useClientConfigStore } from '../../../src/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 import type { ChangelogSection } from '../../../src/renderer/services/system/changelog';
+
+vi.mock('virtual:concord-changelog', () => ({
+  default: `# Changelog
+
+This introduction must never appear in an update prompt.
+
+## [Unreleased]
+
+Pending work must never appear in an update prompt.
+
+## [0.7.0] - 2026-12-24
+
+Current release preamble.
+
+### Added
+
+- Current feature.
+
+### Fixed
+
+- Current fix.
+
+## [0.6.2] - 2026-12-23
+
+Intermediate release preamble.
+
+### Changed
+
+- Intermediate change.
+
+## [0.6.1] - 2026-12-22
+
+Older release preamble.
+
+### Security
+
+- Older security update.
+
+## [0.6.0] - 2026-12-21
+
+Excluded old release preamble.
+
+### Fixed
+
+- Excluded old fix.
+
+## [0.7.1] - 2026-12-25
+
+Excluded newer release preamble.
+
+### Added
+
+- Excluded newer feature.
+`,
+}));
 
 // tests/setup.ts polyfills showModal(), and :modal matches only a dialog it
 // opened, so the dialog's modality is observable without a local stub.
@@ -23,7 +77,7 @@ const section = (version: string, body: string, preamble = ''): ChangelogSection
   version,
   label: version,
   date: '2026-07-01',
-  body,
+  body: preamble ? `${preamble}\n\n${body}` : body,
   preamble,
 });
 
@@ -44,34 +98,109 @@ describe('ChangelogModal (presentational)', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /got it/i }));
   });
 
-  it('renders the newest MAX_RENDERED_SECTIONS plus an "earlier versions" line', () => {
-    // Derived from the constant, not a literal, so a cadence-driven cap change
-    // does not need a matching edit here (the cap moved 3 → 12 for exactly that).
-    const overflow = 2;
-    const sections = Array.from({ length: MAX_RENDERED_SECTIONS + overflow }, (_, i) =>
-      section(`0.2.${100 - i}`, `notes for index ${i}`)
+  it('shows one current summary and aggregate counts above a collapsed details disclosure', () => {
+    render(
+      <ChangelogModal
+        currentVersion="0.7.0"
+        sections={[
+          section(
+            '0.7.0',
+            'Current release preamble.\n\n### Added\n- Current feature.\n\n### Fixed\n- Current fix.',
+            'Current release preamble.'
+          ),
+          section(
+            '0.6.2',
+            'Intermediate release preamble.\n\n### Changed\n- Intermediate change.',
+            'Intermediate release preamble.'
+          ),
+        ]}
+        onDismiss={() => {}}
+      />
     );
-    render(<ChangelogModal currentVersion="0.2.100" sections={sections} onDismiss={() => {}} />);
-
-    expect(screen.getByText('notes for index 0')).toBeInTheDocument();
-    expect(screen.getByText(`notes for index ${MAX_RENDERED_SECTIONS - 1}`)).toBeInTheDocument();
-    expect(screen.queryByText(`notes for index ${MAX_RENDERED_SECTIONS}`)).not.toBeInTheDocument();
-    expect(screen.getByText(new RegExp(`and ${overflow} earlier versions`))).toBeInTheDocument();
+    expect(screen.getAllByText('Current release preamble.')).toHaveLength(1);
+    expect(screen.getByText('1 new feature')).toBeInTheDocument();
+    expect(screen.getByText('1 change')).toBeInTheDocument();
+    expect(screen.getByText('1 bug fix')).toBeInTheDocument();
+    const details = screen
+      .getByText('View update details')
+      .closest('details') as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    expect(details.open).toBe(false);
+    expect(screen.queryByRole('region', { name: /release notes/i })).not.toBeInTheDocument();
   });
 
-  it('renders every section with no overflow line when the range fits the cap', () => {
-    // The point of raising the cap: an ordinary two-week absence (~12 releases
-    // at the measured 6.1/week) is shown in full rather than collapsed.
-    const sections = Array.from({ length: MAX_RENDERED_SECTIONS }, (_, i) =>
-      section(`0.2.${100 - i}`, `notes for index ${i}`)
+  it('expands a single disclosure with selected versions and release details', async () => {
+    render(
+      <ChangelogModal
+        currentVersion="0.7.0"
+        sections={[
+          section(
+            '0.7.0',
+            'Current release preamble.\n\n### Added\n- Current feature.\n\n### Fixed\n- Current fix.',
+            'Current release preamble.'
+          ),
+          section(
+            '0.6.2',
+            'Intermediate release preamble.\n\n### Changed\n- Intermediate change.',
+            'Intermediate release preamble.'
+          ),
+          section(
+            '0.6.1',
+            'Older release preamble.\n\n### Security\n- Older security update.',
+            'Older release preamble.'
+          ),
+        ]}
+        onDismiss={() => {}}
+      />
     );
-    render(<ChangelogModal currentVersion="0.2.100" sections={sections} onDismiss={() => {}} />);
-
-    expect(screen.getByText(`notes for index ${MAX_RENDERED_SECTIONS - 1}`)).toBeInTheDocument();
-    expect(screen.queryByText(/earlier version/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('View update details'));
+    const region = await screen.findByRole('region', { name: /release notes/i });
+    expect(region).toHaveTextContent('v0.7.0');
+    expect(region).toHaveTextContent('v0.6.2');
+    expect(region).toHaveTextContent('v0.6.1');
+    expect(region).toHaveTextContent('Current feature.');
+    expect(region).toHaveTextContent('Intermediate release preamble.');
+    expect(region).toHaveTextContent('Intermediate change.');
+    expect(region).toHaveTextContent('Older release preamble.');
+    expect(region).toHaveTextContent('Older security update.');
+    expect(screen.getAllByText('Current release preamble.')).toHaveLength(1);
   });
 
-  it('exposes the notes as a named region with keyboard-focusable link content', () => {
+  it('includes every release even when the upgrade spans more than twelve versions', async () => {
+    const versions = Array.from({ length: 14 }, (_, i) => `0.7.${14 - i}`);
+    const sections = versions.map((version) => section(version, `Changes for ${version}`));
+    render(<ChangelogModal currentVersion="0.7.14" sections={sections} onDismiss={() => {}} />);
+    fireEvent.click(screen.getByText('View update details'));
+    const region = await screen.findByRole('region', { name: /release notes/i });
+    for (const version of versions) {
+      expect(region).toContainElement(screen.getByText(`Changes for ${version}`));
+    }
+  });
+
+  it('shows compact fallback copy when sections are empty', () => {
+    render(<ChangelogModal currentVersion="0.2.21" sections={[]} onDismiss={() => {}} />);
+    expect(screen.getByText(/updated to v0\.2\.21/i)).toBeInTheDocument();
+    expect(document.querySelector('details')).toBeNull();
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+  });
+
+  it('does NOT render a MentionChip for mention-looking changelog text', async () => {
+    render(
+      <ChangelogModal
+        currentVersion="0.2.21"
+        sections={[
+          section('0.2.21', '@mention notification routing improvements\n\n### Fixed\n- Detail.'),
+        ]}
+        onDismiss={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByText('View update details'));
+    await screen.findByRole('region', { name: /release notes/i });
+    expect(document.querySelector('.mention-chip')).toBeNull();
+    expect(screen.getByText(/@mention notification routing/)).toBeInTheDocument();
+  });
+
+  it('renders legacy bodies and safe links only after details are opened', async () => {
     render(
       <ChangelogModal
         currentVersion="0.2.21"
@@ -81,28 +210,33 @@ describe('ChangelogModal (presentational)', () => {
         onDismiss={() => {}}
       />
     );
-    // <section aria-label> carries the implicit region role (Sonar S6819/S6845 —
-    // no role/tabIndex props); keyboard scrolling rides the focusable links.
-    const region = screen.getByRole('region', { name: /release notes/i });
-    expect(region.tagName).toBe('SECTION');
+    expect(screen.queryByText(/#2000/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('View update details'));
+    const region = await screen.findByRole('region', { name: /release notes/i });
     expect(region.querySelector('a')).not.toBeNull();
+    expect(screen.getByText(/#2000/)).toBeInTheDocument();
   });
 
-  it('shows compact fallback copy when sections are empty', () => {
-    render(<ChangelogModal currentVersion="0.2.21" sections={[]} onDismiss={() => {}} />);
-    expect(screen.getByText(/updated to v0\.2\.21/i)).toBeInTheDocument();
-  });
-
-  it('does NOT render a MentionChip for mention-looking changelog text', () => {
+  it('keeps expanded notes reachable from the dialog keyboard path', async () => {
     render(
       <ChangelogModal
-        currentVersion="0.2.21"
-        sections={[section('0.2.21', '@mention notification routing improvements')]}
+        currentVersion="0.2.40"
+        sections={[
+          section(
+            '0.2.40',
+            'Summary with no links.\n\n### Fixed\n- Detail.',
+            'Summary with no links.'
+          ),
+        ]}
         onDismiss={() => {}}
       />
     );
-    expect(document.querySelector('.mention-chip')).toBeNull();
-    expect(screen.getByText(/@mention notification routing/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('View update details'));
+    const notes = await screen.findByRole('region', { name: /release notes/i });
+    expect(notes).not.toHaveAttribute('tabindex');
+    expect(screen.getByRole('dialog')).toContainElement(
+      screen.getByRole('button', { name: /got it/i })
+    );
   });
 
   it('calls onDismiss when the close button is clicked', () => {
@@ -119,88 +253,12 @@ describe('ChangelogModal (presentational)', () => {
     expect(onDismiss).toHaveBeenCalled();
   });
 
-  it('keeps scrollable content reachable by keyboard (WCAG 2.1.1)', () => {
-    // Overflow lives on the DIALOG, so the scroll container contains the focused
-    // close button and arrow keys scroll it. A preamble carries no links, so
-    // moving overflow onto the notes region would put the scroll container
-    // outside the focus path — and making that region focusable would mean a
-    // tabIndex on a non-interactive element. Vitest runs with css:false, so the
-    // overflow itself is asserted by the stylesheet; this locks the DOM half.
-    render(
-      <ChangelogModal
-        currentVersion="0.2.40"
-        sections={[section('0.2.40', 'Detail.', 'Summary with no links at all.')]}
-        onDismiss={() => {}}
-      />
-    );
-    const notes = screen.getByRole('region', { name: /release notes/i });
-    expect(notes).not.toHaveAttribute('tabindex');
-    // The scroll container (the dialog) must own a focusable descendant.
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toContainElement(screen.getByRole('button', { name: /got it/i }));
-  });
-
-  it('renders the preamble and NOT the full detail body when a preamble exists', () => {
-    render(
-      <ChangelogModal
-        currentVersion="0.2.40"
-        sections={[section('0.2.40', 'Full STE detail bullet text.', 'Short brand summary.')]}
-        onDismiss={() => {}}
-      />
-    );
-    expect(screen.getAllByText('Short brand summary.').length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText('Full STE detail bullet text.')).not.toBeInTheDocument();
-  });
-
-  it('falls back to the body for entries predating the preamble convention', () => {
-    render(
-      <ChangelogModal
-        currentVersion="0.2.21"
-        sections={[section('0.2.21', 'Legacy body text.')]}
-        onDismiss={() => {}}
-      />
-    );
-    expect(screen.getByText('Legacy body text.')).toBeInTheDocument();
-  });
-
-  it('keeps a mixed range readable — preamble sections stay summarized alongside legacy ones', () => {
-    // sectionsBetween() concatenates EVERY skipped version, so a user upgrading
-    // across the convention boundary sees both shapes at once. The new sections
-    // must not regress to full bodies just because an older one has none.
-    render(
-      <ChangelogModal
-        currentVersion="0.2.41"
-        sections={[
-          section('0.2.41', 'Detail for 41.', 'Summary for 41.'),
-          section('0.2.40', 'Detail for 40.', 'Summary for 40.'),
-          section('0.2.39', 'Legacy detail for 39.'),
-        ]}
-        onDismiss={() => {}}
-      />
-    );
-    expect(screen.getAllByText('Summary for 41.').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Summary for 40.')).toBeInTheDocument();
-    expect(screen.getByText('Legacy detail for 39.')).toBeInTheDocument();
-    expect(screen.queryByText('Detail for 41.')).not.toBeInTheDocument();
-    expect(screen.queryByText('Detail for 40.')).not.toBeInTheDocument();
-  });
-
-  it('toggles View Full Changelog dropdown and links to CHANGELOG.md', () => {
+  it('links externally to the full changelog', () => {
     render(<ChangelogModal currentVersion="0.6.2" sections={[]} onDismiss={() => {}} />);
-    const link = screen.getByRole('link', { name: /view full changelog/i });
-    expect(link).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /view full changelog/i })).toHaveAttribute(
       'href',
       'https://github.com/Concord-Voice/Desktop/blob/main/CHANGELOG.md'
     );
-    const details = document.querySelector('.changelog-modal__disclosure') as HTMLDetailsElement;
-    expect(details).not.toBeNull();
-    details.open = true;
-    fireEvent(details, new Event('toggle'));
-    const body = document.querySelector('.changelog-modal__disclosure-body');
-    expect(body).not.toBeNull();
-    const headings = Array.from(body!.querySelectorAll('h2')).map((h) => h.textContent ?? '');
-    expect(headings.length).toBeGreaterThan(0);
-    expect(headings.some((h) => /prerelease|unreleased/i.test(h))).toBe(false);
   });
 });
 
@@ -235,6 +293,25 @@ describe('ChangelogModalHost (decision table + suppression)', () => {
     fireEvent.click(screen.getByRole('button', { name: /got it/i }));
     expect(useChangelogStore.getState().lastSeenVersion).toBe('0.2.21');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('selects only intermediate and current released notes for a skipped upgrade', async () => {
+    authenticate();
+    stubVersion('0.7.0');
+    useChangelogStore.getState().markSeen('0.6.0');
+    render(<ChangelogModalHost />);
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByText('View update details'));
+    const region = await screen.findByRole('region', { name: /release notes/i });
+    expect(region).toHaveTextContent('v0.7.0');
+    expect(region).toHaveTextContent('v0.6.2');
+    expect(region).toHaveTextContent('v0.6.1');
+    expect(region).not.toHaveTextContent('Current release preamble.');
+    expect(region).toHaveTextContent('Current feature.');
+    expect(region).not.toHaveTextContent('This introduction');
+    expect(region).not.toHaveTextContent('Pending work');
+    expect(region).not.toHaveTextContent('Excluded old release preamble.');
+    expect(region).not.toHaveTextContent('Excluded newer release preamble.');
   });
 
   it('equal versions: renders idle and leaves the store untouched', async () => {

@@ -49,6 +49,38 @@ describe('UpdateModal', () => {
     );
   });
 
+  it('formats timestamp release dates with the renderer locale short date and time', () => {
+    const timestamp = '2026-12-24T02:30:16.000Z';
+    const expected = new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+    useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: timestamp });
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+
+    render(<UpdateModal />);
+    expect(screen.getByText(`Released ${expected}`)).toBeInTheDocument();
+  });
+
+  it('preserves a date-only release date as a local calendar day', () => {
+    const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' }).format(
+      new Date(2026, 11, 24)
+    );
+    useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: '2026-12-24' });
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+
+    render(<UpdateModal />);
+    expect(screen.getByText(`Released ${expected}`)).toBeInTheDocument();
+  });
+
+  it('hides an invalid release date instead of rendering stale metadata', () => {
+    useUpdateStatusStore.getState().setAvailable({ version: '1.2.3', releaseDate: 'not-a-date' });
+    useUpdateStatusStore.getState().setUpdateModalOpen(true);
+
+    render(<UpdateModal />);
+    expect(screen.queryByText(/^Released /)).not.toBeInTheDocument();
+  });
+
   it('triggers downloadUpdate when Download Update is clicked', async () => {
     useUpdateStatusStore.getState().setAvailable({ version: '1.2.3' });
     useUpdateStatusStore.getState().setUpdateModalOpen(true);
