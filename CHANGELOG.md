@@ -31,7 +31,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [0.6.3] - 2026-12-26
 
-This prerelease refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy.
+This release refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy. It also restores KLIPY GIFs and server-pushed configuration, reduces cold-start API and E2EE key requests, improves voice join recovery, and hardens API client, auth, encryption, and updater security.
 
 ### Added
 
