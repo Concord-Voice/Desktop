@@ -125,6 +125,17 @@ an origin or do not match the active server base are discarded on rehydrate/star
 confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
 Session storage never mutates the runtime server base.
 
+**Main-process auth transport and cookie isolation.** Token refresh, logout, attestation,
+and SSO/MFA requests in the main process run through `authFetch`
+(`desktop/src/main/authFetch.ts`). `authFetch` pins the target URL to the approved
+`apiBase` origin, sets `redirect: 'error'` so no 3xx response triggers a second request,
+enforces a wall-clock timeout, and verifies that any non-empty `response.url` matches
+the expected origin before tokens are parsed or stored. Credentialed SSO/MFA calls pass
+the service's own session fetcher (`sessionFetchFor`) so cookies stay isolated in that
+service's session partition (`profiles/<sha256(origin)>/session` for self-hosted,
+default session for SaaS). Explicit-token logout via `guardedRequest` sets
+`maxRedirects: 0`.
+
 ## Security keys and passkeys
 
 The app opens a small window to use a security key, Windows Hello or Touch ID. The window

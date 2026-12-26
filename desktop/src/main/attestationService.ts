@@ -1,5 +1,5 @@
-import { net } from 'electron';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from './authResponse';
+import { authFetch } from './authFetch';
 import { collectAttestationSignals, AttestationSignals } from './attestationSignals';
 
 let cachedToken: { token: string; sessionId: string; expiresAt: Date } | null = null;
@@ -31,7 +31,7 @@ export async function attest(opts: {
     version: opts.version,
   });
   const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
-  const res = await net.fetch(`${opts.apiBaseUrl}/api/v1/attestation/verify`, {
+  const res = await authFetch(opts.apiBaseUrl, '/api/v1/attestation/verify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -39,6 +39,7 @@ export async function attest(opts: {
       'X-Session-ID': opts.sessionId,
       'X-Machine-Id': signals.machine_id ?? '',
     },
+    credentials: 'omit',
     body: JSON.stringify(signals),
     signal,
   });

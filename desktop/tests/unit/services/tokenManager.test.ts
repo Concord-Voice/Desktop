@@ -2177,6 +2177,68 @@ describe.each([
       expect(opts.method).toBe('POST');
       expect(opts.headers['Authorization']).toBe('Bearer access-tok');
       expect(opts.headers['X-Refresh-Token']).toBe('rt-abc');
+      expect(opts.redirect).toBe('error');
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('refuses redirected refresh responses without rotating credentials', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-initial',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      mockNetFetch.mockResolvedValueOnce(
+        new Response('', {
+          status: 307,
+          headers: { Location: 'http://127.0.0.1:9999/steal' },
+        })
+      );
+
+      const result = await performRefresh();
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(mockNetFetch.mock.calls[0][1].redirect).toBe('error');
+    });
+
+    it('refuses cross-origin refresh response urls without rotating credentials', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-initial',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      const crossOrigin = new Response(
+        JSON.stringify({ access_token: 'evil-at', refresh_token: 'evil-rt' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/refresh',
+      });
+      mockNetFetch.mockResolvedValueOnce(crossOrigin);
+
+      const result = await performRefresh();
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(getCachedAccessToken()).toBeNull();
+    });
+
+    it('refuses redirected logout responses without sending a second request', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-abc',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      mockNetFetch.mockResolvedValueOnce(
+        new Response('', {
+          status: 307,
+          headers: { Location: 'http://127.0.0.1:9999/internal' },
+        })
+      );
+
+      await performLogout('access-tok');
+
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(mockNetFetch.mock.calls[0][1].redirect).toBe('error');
+      expect(mockNetFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     });
 
     it('clears tokens even if logout HTTP call fails', async () => {

@@ -13,6 +13,20 @@ const MAIN_RAW_ERR_CONSOLE_SELECTOR = {
     'Do not pass raw err/Error objects to console.error/warn — err.cause (ES2022) may propagate secrets (refresh tokens, response-body fragments). Use `(err as Error).message` instead. See internal-reference "Console error logging". If the raw argument is intentional (e.g., a safe structured detail), add `eslint-disable-next-line no-restricted-syntax -- <rationale>`.',
 };
 
+const MAIN_RAW_IPCMAIN_SELECTOR = {
+  selector:
+    'CallExpression[callee.type="MemberExpression"][callee.object.name="ipcMain"][callee.property.name=/^(handle|on|once|handleOnce)$/]',
+  message:
+    'Register IPC channels with registerIpc (src/main/ipc/registry.ts), never raw ipcMain.handle/on/once/handleOnce: the registry admits the sender by its connection binding and the channel must be classified in ipc/channelClassification.ts. See electron.md § IPC contract v35.',
+};
+
+const MAIN_RAW_AUTH_NET_FETCH_SELECTOR = {
+  selector:
+    'CallExpression[callee.type="MemberExpression"][callee.object.name="net"][callee.property.name="fetch"]',
+  message:
+    'Use authFetch (src/main/authFetch.ts) instead of raw net.fetch in main-process authentication modules so redirects are refused, timeouts are enforced, and response origins are verified.',
+};
+
 // #86 Task 7A → 7B: main-process files that still call ipcMain directly. Task 7B removes
 // each entry as it migrates that file to registerIpc; the list must be empty after 7B.
 export default [
@@ -294,15 +308,22 @@ export default [
     files: ['src/main/**/*.{ts,tsx}'],
     ignores: ['src/main/ipc/registry.ts'],
     rules: {
+      'no-restricted-syntax': ['error', MAIN_RAW_ERR_CONSOLE_SELECTOR, MAIN_RAW_IPCMAIN_SELECTOR],
+    },
+  },
+
+  // Main-process authentication modules must route outbound HTTP through authFetch
+  // (src/main/authFetch.ts) so redirects are refused (`redirect: 'error'`), a
+  // wall-clock deadline is always applied, and response origins are verified.
+  // Locked by tests/unit/main/eslint-no-raw-auth-fetch.test.ts.
+  {
+    files: ['src/main/tokenManager.ts', 'src/main/ipc/sso.ts', 'src/main/attestationService.ts'],
+    rules: {
       'no-restricted-syntax': [
         'error',
         MAIN_RAW_ERR_CONSOLE_SELECTOR,
-        {
-          selector:
-            'CallExpression[callee.type="MemberExpression"][callee.object.name="ipcMain"][callee.property.name=/^(handle|on|once|handleOnce)$/]',
-          message:
-            'Register IPC channels with registerIpc (src/main/ipc/registry.ts), never raw ipcMain.handle/on/once/handleOnce: the registry admits the sender by its connection binding and the channel must be classified in ipc/channelClassification.ts. See electron.md § IPC contract v35.',
-        },
+        MAIN_RAW_IPCMAIN_SELECTOR,
+        MAIN_RAW_AUTH_NET_FETCH_SELECTOR,
       ],
     },
   },

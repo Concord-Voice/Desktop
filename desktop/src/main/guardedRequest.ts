@@ -93,6 +93,8 @@ export interface GuardedRequestOptions {
   resolver?: typeof dns.lookup;
   signal?: AbortSignal;
   maxBodyBytes?: number;
+  /** Maximum redirect hops allowed; defaults to `MAX_REDIRECTS` (3). Pass `0` to refuse all 3xx. */
+  maxRedirects?: number;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -122,6 +124,7 @@ export async function guardedRequest(
   opts: GuardedRequestOptions
 ): Promise<GuardedResponse> {
   const cap = opts.maxBodyBytes ?? MAX_BODY_BYTES;
+  const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
   // The overall deadline is a FLOOR, not a default. A caller-supplied signal ADDS a
   // cancellation source; it must never replace the wall-clock bound. `opts.signal ?? overall`
   // reads as a sensible default and is a footgun: the next caller that passes a signal
@@ -133,7 +136,7 @@ export async function guardedRequest(
   let target = new URL(rawUrl);
   const pinnedOrigin = target.origin;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+  for (let hop = 0; hop <= maxRedirects; hop++) {
     assertLiteralAdmissible(target, opts.isOriginApproved); // per-hop full admission
     const lookup = makeGuardedLookup({
       isOriginApproved: () => opts.isOriginApproved(target.origin),
@@ -171,6 +174,10 @@ export async function guardedRequest(
     });
 
     const status = res.statusCode ?? 0;
+    if (status >= 300 && status < 400 && maxRedirects === 0) {
+      res.resume();
+      throw new Error('redirects are not allowed');
+    }
     if (status >= 300 && status < 400 && res.headers.location) {
       res.resume();
       const next = new URL(res.headers.location, target);

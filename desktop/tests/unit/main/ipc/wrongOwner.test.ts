@@ -260,6 +260,8 @@ describe('S1: custody and fetch come from the sender binding alone', () => {
       method: 'POST',
       headers: { 'X-Test': '1' },
       credentials: 'include',
+      redirect: 'error',
+      signal: expect.any(AbortSignal),
     });
   });
 });
