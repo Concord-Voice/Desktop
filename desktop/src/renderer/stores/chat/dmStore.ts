@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
-import { apiFetch, apiPath } from '../../services/system/apiClient';
+import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';

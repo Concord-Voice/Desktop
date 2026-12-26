@@ -3,7 +3,8 @@ import { devtools, persist } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { Channel, ChannelGroup } from '../../types/chat';
 import { isValidUUID } from '../../utils/runtime/uuid';
-import { apiFetch, apiPath } from '../../services/system/apiClient';
+import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { removeScope } from '../../services/messaging/searchService';
 import {

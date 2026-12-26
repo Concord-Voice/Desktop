@@ -1,4 +1,5 @@
-import { apiFetch, apiPath, safeJson } from '../system/apiClient';
+import { apiFetch, safeJson } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 import type { MessageWithUser } from '../../types/chat';
 
 export interface PinResponse {
