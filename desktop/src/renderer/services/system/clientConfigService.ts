@@ -7,7 +7,7 @@
  */
 
 import { z } from 'zod';
-import { clientConfigPath } from '../../../shared/clientConfigDiscovery';
+import { CLIENT_CONFIG_PATH, clientConfigQuery } from '../../../shared/clientConfigDiscovery';
 import { isUpdateChannel, type UpdateChannel } from '../../../shared/updateChannel';
 import { apiFetch } from './apiClient';
 import {
@@ -168,9 +168,12 @@ export class ClientConfigService {
     const promise = (async () => {
       try {
         const launchChannel = await this.resolveLaunchChannel();
-        const res = await apiFetch(clientConfigPath(launchChannel), {
-          signal: controller.signal,
-        });
+        const query = clientConfigQuery(launchChannel);
+        const res = await apiFetch(
+          CLIENT_CONFIG_PATH,
+          { signal: controller.signal },
+          query === undefined ? undefined : { query }
+        );
         if (!this.isCurrentConfigRequest(controller, generation)) return;
         if (!res.ok) {
           console.warn('[ClientConfig] Fetch failed');
