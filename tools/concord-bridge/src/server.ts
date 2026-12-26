@@ -227,7 +227,11 @@ export class BridgeMcpServer {
       const status = field(record, "execution", "status");
       if (role !== tracked.agentRole || highSeverityFinding !== true || status !== "COMPLETED") continue;
       const evidence = { agentRole: tracked.agentRole, outputSummary: "ESCALATE: HIGH" };
-      if (evaluateEscalation(evidence)) return evidence;
+      if (evaluateEscalation(evidence)) {
+        // Reserve synchronously before awaiting evaluateActivationGate so concurrent calls cannot double-spend.
+        tracked.consumed = true;
+        return evidence;
+      }
     }
     return null;
   }
@@ -445,21 +449,24 @@ export class BridgeMcpServer {
         branchPaths = [];
       }
     }
+    const escalation = args.escalation_task_id
+      ? await this.findEscalation(args.escalation_task_id, args.branch)
+      : null;
     const decision = await evaluateActivationGate({
       paths: [...contextFiles, ...branchPaths],
-      escalation: args.escalation_task_id ? await this.findEscalation(args.escalation_task_id, args.branch) : null,
+      escalation,
       elicit: this.elicitor,
       describeDispatch: `Role: red-team-critical\nBranch: ${branch}\nHarness: ${harness}\nPrompt (first 500 chars):\n${args.prompt.slice(0, 500)}`,
     });
+    if (escalation && args.escalation_task_id && (!decision.admitted || decision.criterion !== "RC-3")) {
+      const tracked = this.eligibleEscalations.get(args.escalation_task_id);
+      if (tracked) tracked.consumed = false;
+    }
     if (!decision.admitted) {
       return {
         admitted: false,
         detail: `Activation criteria not satisfied for red-team-critical: ${decision.detail}. Request rejected fail-closed.`,
       };
-    }
-    if (decision.criterion === "RC-3" && args.escalation_task_id) {
-      const tracked = this.eligibleEscalations.get(args.escalation_task_id);
-      if (tracked) tracked.consumed = true;
     }
     return { admitted: true, detail: `${decision.criterion}: ${decision.detail}` };
   }

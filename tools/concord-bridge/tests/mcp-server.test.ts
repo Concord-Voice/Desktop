@@ -274,6 +274,25 @@ describe("Concord Bridge MCP server", () => {
       expect(replay.isError).toBe(true);
       expect(replay.content[0].text).toMatch(/human declined/);
 
+      // Concurrent dispatch attempts with the same escalation_task_id admit at most one.
+      const codexConcurrent = new FakeRunner([{ status: "COMPLETED", stdout: "ESCALATE: P1: race", exitCode: 0 }]);
+      const raceHarness = makeServer(repo, { codex: codexConcurrent, elicitor: async () => "declined" });
+      const raceRt = json(await raceHarness.server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
+      const [r1, r2] = await Promise.all([
+        raceHarness.server.executeTool("bridge_dispatch_task", {
+          agent_role: "red-team-critical",
+          prompt: "first",
+          escalation_task_id: String(raceRt.session_id),
+        }),
+        raceHarness.server.executeTool("bridge_dispatch_task", {
+          agent_role: "red-team-critical",
+          prompt: "second",
+          escalation_task_id: String(raceRt.session_id),
+        }),
+      ]);
+      const admittedCount = [r1, r2].filter((r) => !r.isError).length;
+      expect(admittedCount).toBe(1);
+
       for (const id of [String(minor.session_id), String(stderrOnly.session_id), String(failed.session_id), "dispatch_nonexistent"]) {
         const no = await server.executeTool("bridge_dispatch_task", { agent_role: "red-team-critical", prompt: "x", escalation_task_id: id });
         expect(no.content[0].text).toMatch(/human declined/);
