@@ -32,6 +32,11 @@ const ServerConfigSchema = z.object({
   spaIpcContract: z.number().int().nonnegative().optional(),
 });
 
+function clientConfigFetchOptions(channel: UpdateChannel): { query: URLSearchParams } | undefined {
+  const query = clientConfigQuery(channel);
+  return query === undefined ? undefined : { query };
+}
+
 export class ClientConfigService {
   private readonly explicitDiscoveryChannel?: UpdateChannel;
   private launchChannelPromise: Promise<UpdateChannel> | null = null;
@@ -168,11 +173,10 @@ export class ClientConfigService {
     const promise = (async () => {
       try {
         const launchChannel = await this.resolveLaunchChannel();
-        const query = clientConfigQuery(launchChannel);
         const res = await apiFetch(
           CLIENT_CONFIG_PATH,
           { signal: controller.signal },
-          query === undefined ? undefined : { query }
+          clientConfigFetchOptions(launchChannel)
         );
         if (!this.isCurrentConfigRequest(controller, generation)) return;
         if (!res.ok) {
