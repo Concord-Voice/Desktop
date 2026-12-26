@@ -3,7 +3,7 @@ import { devtools, persist } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { Channel, ChannelGroup } from '../../types/chat';
 import { isValidUUID } from '../../utils/runtime/uuid';
-import { apiFetch } from '../../services/system/apiClient';
+import { apiFetch, apiPath } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { removeScope } from '../../services/messaging/searchService';
 import {
@@ -385,7 +385,7 @@ export const useChannelStore = wrapStore(
             set(prepared.state);
 
             try {
-              const response = await apiFetch(`/api/v1/servers/${serverId}/channels`);
+              const response = await apiFetch(apiPath`/api/v1/servers/${serverId}/channels`);
               if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
                 return channelFetchResult(read, 'superseded');
               }

@@ -6,10 +6,14 @@ import {
   getPins,
 } from '@/renderer/services/messaging/pinService';
 
-vi.mock('@/renderer/services/system/apiClient', () => ({
-  apiFetch: vi.fn(),
-  safeJson: vi.fn(),
-}));
+vi.mock('@/renderer/services/system/apiClient', async () => {
+  const { apiPath } = await import('@/renderer/services/system/apiPath');
+  return {
+    apiFetch: vi.fn(),
+    apiPath,
+    safeJson: vi.fn(),
+  };
+});
 
 import { apiFetch, safeJson } from '@/renderer/services/system/apiClient';
 
@@ -69,6 +73,14 @@ describe('pinService', () => {
       mockSafeJson.mockResolvedValue({ error: 'Failed to unpin' });
 
       await expect(unpinMessage('msg-1')).rejects.toThrow('Failed to unpin');
+    });
+
+    it('rejects traversal and separator segments before issuing a request', async () => {
+      await expect(pinMessage('../admin')).rejects.toThrow();
+      await expect(unpinMessage('a/b')).rejects.toThrow();
+      await expect(getChannelPins('chan?x=1')).rejects.toThrow();
+      await expect(getPins('..')).rejects.toThrow();
+      expect(mockApiFetch).not.toHaveBeenCalled();
     });
   });
 

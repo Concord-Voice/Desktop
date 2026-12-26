@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
-import { apiFetch } from '../../services/system/apiClient';
+import { apiFetch, apiPath } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
@@ -971,6 +971,7 @@ export const useDMStore = wrapStore(
           },
 
           openDM: async (userId: string) => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch('/api/v1/dm/conversations', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -989,8 +990,10 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             await ensureE2EEKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             // Add to list if not already present
             set((state) => {
@@ -1005,6 +1008,7 @@ export const useDMStore = wrapStore(
           },
 
           createGroupDM: async (userIds: string[], name?: string) => {
+            const lifecycle = captureAuthLifecycle();
             const body: Record<string, unknown> = { user_ids: userIds };
             if (name) body.name = name;
 
@@ -1021,8 +1025,10 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             await ensureE2EEKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             set((state) => ({
               conversations: [conv, ...state.conversations],
@@ -1033,6 +1039,7 @@ export const useDMStore = wrapStore(
           },
 
           openPersonalThread: async () => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch('/api/v1/dm/conversations/personal', {
               method: 'POST',
             });
@@ -1044,11 +1051,13 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             // Ensure E2EE channel key exists for encrypted personal threads.
             // Not gated on isNewlyCreated — covers key distribution failures,
             // post-reset recovery, and first-open when E2EE wasn't ready at creation.
             await ensurePersonalThreadKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             set((state) => {
               const exists = state.conversations.some((c) => c.id === conv.id);
@@ -1225,16 +1234,23 @@ export const useDMStore = wrapStore(
             }),
 
           addGroupMember: async (conversationId: string, userId: string) => {
-            const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}/members`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ user_id: userId }),
-            });
+            const lifecycle = captureAuthLifecycle();
+            const response = await apiFetch(
+              apiPath`/api/v1/dm/conversations/${conversationId}/members`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: userId }),
+              }
+            );
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to add member');
             }
             const data = await response.json();
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (data.conversation) {
               const conv = mapConversation(data.conversation);
               markConversationFetchUpdate(conv.id, conv);
@@ -1246,7 +1262,7 @@ export const useDMStore = wrapStore(
 
           removeGroupMember: async (conversationId: string, userId: string) => {
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'DELETE',
               }
@@ -1265,7 +1281,7 @@ export const useDMStore = wrapStore(
             if (!userId) throw new Error('Not authenticated');
 
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'DELETE',
               }
@@ -1285,16 +1301,19 @@ export const useDMStore = wrapStore(
             userId: string,
             role: 'admin' | 'member'
           ) => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ role }),
               }
             );
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to update role');
             }
             // Optimistically update the participant's role
@@ -1312,13 +1331,17 @@ export const useDMStore = wrapStore(
           },
 
           deleteGroup: async (conversationId: string) => {
-            const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}`, {
+            const lifecycle = captureAuthLifecycle();
+            const response = await apiFetch(apiPath`/api/v1/dm/conversations/${conversationId}`, {
               method: 'DELETE',
             });
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to delete group');
             }
+            if (!isSameAuthLifecycle(lifecycle)) return;
             get().removeConversation(conversationId);
           },
         }),

@@ -45,6 +45,11 @@ interface PendingRegistrationState {
 }
 
 const MAX_RESENDS = 4;
+const PENDING_REGISTRATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function isValidPendingRegistrationId(value: unknown): value is string {
+  return typeof value === 'string' && PENDING_REGISTRATION_ID_RE.test(value);
+}
 
 const EMPTY_PENDING_STATE = {
   pendingId: null,
@@ -65,7 +70,7 @@ export const usePendingRegistrationStore = wrapStore(
 
         setPending: (data, options) => {
           const origin = normalizeTokenOrigin(options?.apiBase ?? getApiBase());
-          if (!origin) {
+          if (!origin || !isValidPendingRegistrationId(data.pending_id)) {
             set({ ...EMPTY_PENDING_STATE });
             return;
           }
@@ -115,7 +120,11 @@ export const usePendingRegistrationStore = wrapStore(
         storage: createJSONStorage(() => sessionStorage),
         onRehydrateStorage: () => (state) => {
           if (!state?.pendingId) return;
-          if (!state.apiBase || !state.matchesOrigin(getApiBase())) {
+          if (
+            !isValidPendingRegistrationId(state.pendingId) ||
+            !state.apiBase ||
+            !state.matchesOrigin(getApiBase())
+          ) {
             state.clearPending();
           }
         },

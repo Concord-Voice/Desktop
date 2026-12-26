@@ -6,6 +6,7 @@ import {
 } from '@/renderer/stores/chat/friendStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { resetAllStores } from '../../helpers/store-helpers';
+import { deferred } from '../../helpers/deferred';
 import { server } from '../../mocks/server';
 import { http, HttpResponse } from 'msw';
 
@@ -1101,6 +1102,134 @@ describe('friendStore', () => {
       expect(state.blockedUserIds).toHaveLength(0);
       expect(state.friendCodes).toHaveLength(0);
       expect(state.friendsHydrated).toBe(false);
+    });
+  });
+
+  // ── Path validation and auth lifecycle fencing ────────────────────────
+
+  describe('route segment validation and lifecycle fencing', () => {
+    it('rejects slash, traversal, and query segments in friend routes', async () => {
+      await expect(useFriendStore.getState().acceptRequest('../admin')).rejects.toThrow();
+      await expect(useFriendStore.getState().declineRequest('req/extra')).rejects.toThrow();
+      await expect(useFriendStore.getState().removeFriend('u?x=1')).rejects.toThrow();
+      await expect(useFriendStore.getState().blockUser('u#frag')).rejects.toThrow();
+      await expect(useFriendStore.getState().revokeFriendCode('..')).rejects.toThrow();
+      await expect(useFriendStore.getState().previewFriendCode('bad/code')).rejects.toThrow(
+        'Invalid friend code'
+      );
+      await expect(useFriendStore.getState().claimFriendCode('..')).rejects.toThrow(
+        'Invalid friend code'
+      );
+    });
+
+    it('drops stale fetchRequests, acceptRequest, blockUser, fetchFriendCodes, generateFriendCode, and revokeFriendCode writes after an auth lifecycle change', async () => {
+      const release = deferred();
+      const allStarted = deferred();
+      let startedCount = 0;
+      const markStarted = () => {
+        startedCount += 1;
+        if (startedCount === 6) allStarted.resolve();
+      };
+      server.use(
+        http.get(`${API_BASE}/api/v1/friends/requests`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({
+            requests: [
+              {
+                id: 'stale-req',
+                from_user_id: 'u-old',
+                from_username: 'old',
+                to_user_id: 'me',
+                to_username: 'me',
+                direction: 'received',
+                created_at: '2025-01-01T00:00:00Z',
+              },
+            ],
+          });
+        }),
+        http.patch(`${API_BASE}/api/v1/friends/request/:id`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({ message: 'Accepted' });
+        }),
+        http.post(`${API_BASE}/api/v1/friends/:userId/block`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({ message: 'Blocked' });
+        }),
+        http.get(`${API_BASE}/api/v1/friends/codes`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({
+            friend_codes: [
+              {
+                id: 'stale-code',
+                code: 'STALE123',
+                max_uses: 1,
+                use_count: 0,
+                expires_at: null,
+                is_revoked: false,
+                auto_accept: false,
+                created_at: '2025-01-01T00:00:00Z',
+              },
+            ],
+          });
+        }),
+        http.post(`${API_BASE}/api/v1/friends/codes`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({
+            friend_code: {
+              id: 'stale-gen',
+              code: 'GEN12345',
+              max_uses: 1,
+              use_count: 0,
+              expires_at: null,
+              is_revoked: false,
+              auto_accept: false,
+              created_at: '2025-01-01T00:00:00Z',
+            },
+          });
+        }),
+        http.delete(`${API_BASE}/api/v1/friends/codes/:id`, async () => {
+          markStarted();
+          await release.promise;
+          return HttpResponse.json({ message: 'Revoked' });
+        })
+      );
+
+      useFriendStore.setState({
+        friends: [mockFriend],
+        pendingRequests: [mockRequest],
+        friendCodes: [mockFriendCode],
+      });
+
+      const p1 = useFriendStore.getState().fetchRequests();
+      const p2 = useFriendStore.getState().acceptRequest('req-1');
+      const p3 = useFriendStore.getState().blockUser('user-2');
+      const p4 = useFriendStore.getState().fetchFriendCodes();
+      const p5 = useFriendStore.getState().generateFriendCode();
+      const p6 = useFriendStore.getState().revokeFriendCode('fc-1');
+
+      await allStarted.promise;
+
+      useAuthStore.getState().beginAuthLifecycle('token-new-account', 'session-new-account');
+      useFriendStore.setState({
+        friends: [mockFriend2],
+        pendingRequests: [],
+        blockedUserIds: [],
+        friendCodes: [{ ...mockFriendCode, id: 'fc-new', code: 'NEW12345' }],
+      });
+
+      release.resolve();
+      await Promise.all([p1, p2, p3, p4, p5, p6]);
+
+      const state = useFriendStore.getState();
+      expect(state.pendingRequests).toEqual([]);
+      expect(state.friends).toEqual([mockFriend2]);
+      expect(state.blockedUserIds).toEqual([]);
+      expect(state.friendCodes.map((fc) => fc.id)).toEqual(['fc-new']);
     });
   });
 });

@@ -666,6 +666,29 @@ describe('VoiceService', () => {
         expect(mockSocket.io.off).toHaveBeenCalledWith('reconnect_failed', expect.any(Function));
       });
     });
+
+    describe('emitAsync error bounding', () => {
+      it('caps oversized ack error strings and coerces non-string errors', async () => {
+        (voiceService as any).socket = mockSocket;
+        mockSocket.emit.mockImplementationOnce(
+          (_event: string, _data: unknown, cb: (response: unknown) => void) => {
+            cb({ error: 'e'.repeat(1200) });
+          }
+        );
+        await expect((voiceService as any).emitAsync('test-event')).rejects.toMatchObject({
+          message: `${'e'.repeat(512)}...`,
+        });
+
+        mockSocket.emit.mockImplementationOnce(
+          (_event: string, _data: unknown, cb: (response: unknown) => void) => {
+            cb({ error: { nested: true } });
+          }
+        );
+        await expect((voiceService as any).emitAsync('test-event')).rejects.toThrow(
+          'Voice request failed'
+        );
+      });
+    });
   });
 
   // ===== Singleton =====

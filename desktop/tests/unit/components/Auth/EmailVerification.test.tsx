@@ -759,5 +759,29 @@ describe('EmailVerification', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       expect(mockOnCancel).toHaveBeenCalledOnce();
     });
+
+    it('rejects tampered pendingId values in setPending and on cancel', async () => {
+      usePendingRegistrationStore.getState().setPending({
+        pending_id: '../admin',
+        email: 'a@example.com',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        code_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+
+      usePendingRegistrationStore.setState({
+        pendingId: 'id?foo=1',
+        email: 'a@example.com',
+        apiBase: 'https://chat.concordvoice.signin',
+      });
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockOnCancel).toHaveBeenCalledOnce();
+    });
   });
 });

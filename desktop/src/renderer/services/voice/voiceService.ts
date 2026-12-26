@@ -13133,7 +13133,12 @@ class VoiceService {
             // Preserve a typed `code` (e.g. #1878 'crypto_version_mismatch') on the
             // rejected error so callers can branch on it. emitAsync otherwise
             // discards every ack field but `error`; the bare Error loses the code.
-            const err = new Error(response.error) as Error & {
+            const maxErrorChars = 512;
+            const rawError =
+              typeof response.error === 'string' ? response.error : 'Voice request failed';
+            const boundedError =
+              rawError.length > maxErrorChars ? `${rawError.slice(0, maxErrorChars)}...` : rawError;
+            const err = new Error(boundedError) as Error & {
               code?: string;
               retryAfterSec?: number;
             };
