@@ -818,7 +818,7 @@ class ExactReader {
 
   /** One network read up to `maxBytes` without pre-allocating the full envelope. */
   async readUpTo(maxBytes: number): Promise<Uint8Array | null> {
-    if (this.pending.length === 0) {
+    while (this.pending.length === 0) {
       if (this.done || !(await this.pull())) return null;
     }
     const head = this.pending[0];

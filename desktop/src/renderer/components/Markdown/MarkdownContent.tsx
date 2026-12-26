@@ -133,9 +133,18 @@ function updateEmphasisDepth(
   return { nextIndex: end, nextDepth, exceeded: nextDepth > maxDepth };
 }
 
+function updateDelimiterDepth(
+  ch: string,
+  state: { bracketDepth: number; parenDepth: number }
+): void {
+  if (ch === '[') state.bracketDepth += 1;
+  else if (ch === ']') state.bracketDepth = Math.max(0, state.bracketDepth - 1);
+  else if (ch === '(') state.parenDepth += 1;
+  else if (ch === ')') state.parenDepth = Math.max(0, state.parenDepth - 1);
+}
+
 function lineExceedsInlineLimit(line: string, start: number, maxDepth: number): boolean {
-  let bracketDepth = 0;
-  let parenDepth = 0;
+  const delimiters = { bracketDepth: 0, parenDepth: 0 };
   let emphasisDepth = 0;
   let i = start;
 
@@ -145,23 +154,15 @@ function lineExceedsInlineLimit(line: string, start: number, maxDepth: number): 
       i += 2;
       continue;
     }
-    if (ch === '[') {
-      bracketDepth += 1;
-      if (bracketDepth > maxDepth) return true;
-    } else if (ch === ']') {
-      bracketDepth = Math.max(0, bracketDepth - 1);
-    } else if (ch === '(') {
-      parenDepth += 1;
-      if (parenDepth > maxDepth) return true;
-    } else if (ch === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-    } else if (EMPHASIS_MARKERS.has(ch)) {
+    if (EMPHASIS_MARKERS.has(ch)) {
       const updated = updateEmphasisDepth(line, i, ch, emphasisDepth, maxDepth);
       if (updated.exceeded) return true;
       emphasisDepth = updated.nextDepth;
       i = updated.nextIndex;
       continue;
     }
+    updateDelimiterDepth(ch, delimiters);
+    if (delimiters.bracketDepth > maxDepth || delimiters.parenDepth > maxDepth) return true;
     i += 1;
   }
 

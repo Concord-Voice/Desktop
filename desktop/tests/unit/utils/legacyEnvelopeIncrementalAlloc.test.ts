@@ -80,4 +80,24 @@ describe('legacy envelope incremental buffering', () => {
     );
     expect(await blob.text()).toBe('hello incremental legacy envelope');
   });
+
+  it('handles zero-byte stream chunks interleaved with legacy payload bytes', async () => {
+    const key = await generateTestKey();
+    const plaintext = new TextEncoder().encode('empty chunks ok');
+    const encrypted = new Uint8Array(await encryptFile(plaintext.buffer, key));
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encrypted.slice(0, 28));
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(encrypted.slice(28, 35));
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(encrypted.slice(35));
+        controller.close();
+      },
+    });
+
+    const blob = await decryptAttachmentStream(stream, encrypted.byteLength, key, 'text/plain');
+    expect(await blob.text()).toBe('empty chunks ok');
+  });
 });
