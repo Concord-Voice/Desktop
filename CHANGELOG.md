@@ -29,7 +29,20 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-This prerelease refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy.
+Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members.
+
+### Added
+
+- **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
+- **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
+
+### Fixed
+
+- **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
+
+## [0.6.3] - 2026-12-26
+
+This release refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy. It also restores KLIPY GIFs and server-pushed configuration, reduces cold-start API and E2EE key requests, improves voice join recovery, and hardens API client, auth, encryption, and updater security.
 
 ### Added
 
@@ -37,17 +50,17 @@ This prerelease refreshes the authentication and onboarding flow, adds passkey s
 - **MFA:** Added passkey sign-in (`passkey_token`) and WebAuthn passkey enrollment in Security Settings and post-signup MFA setup when supported by the server.
 - **MFA:** Added verified backup email management, primary email change confirmation, and Email MFA delivery target selection in **Settings → Security**.
 - **Compliance:** Added explicit Terms of Service and Privacy Policy acceptance checkboxes and links to registration and SSO passphrase setup, plus Mobile Verification Policy acceptance before enabling Phone MFA.
-- **Member list:** Quick profiles, instant search, filters, sortable dates, sticky column headings, and hidden User IDs with one-click copying. Compatible servers also support a reviewed selection of inactive members for removal.
 
 ### Fixed
 
 - **Auth:** Fixed an issue that displayed solid squares in place of the icons on the connection screen and single sign-on error screens.
+- **Client Config:** Passed the update channel query parameter to `GET /api/v1/client/config` via structured `opts.query` in `clientConfigService` so `apiFetch` path validation no longer rejects config polls and leaves KLIPY GIFs and server-pushed config unavailable.
 - **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
 - **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
-- **Server settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 
 ### Security
 
+- **Main & IPC:** Clamped proactive token refresh timer delays to 24 hours and enforced the remaining 10-second cooldown floor on every schedule; rejected HTTP `101` / upgrade / premature-close responses in `guardedRequest` and wrapped server-probe network calls in a hard timeout; bound `voice_move` to the signed-in user and an active live call; gated full `friend_removed` category pruning on `friendsHydrated` (removing only the named friend pre-hydration); bound voice-participant drag drops to the in-window drag state and re-checked `MOVE_MEMBERS`; added RP-binding and extension stripping for WebAuthn creation options (`parseCreationOptions` / `sanitizeCreationOptions`); and restricted relative media URLs strictly to safe `/api/v1/media/` paths without queries, fragments, or traversal sequences.
 - **Renderer:** Bounded markdown nesting depth with per-message error-boundary fallback, capped incoming WebSocket message content lengths, enforced TTS queue and per-sender rate limits, capped invite URL candidate lengths, buffered legacy attachment envelopes incrementally with a shared automatic-preload reservation budget, gated SPA self-heal triggers to script/stylesheet assets (and rejected SPA chunk paths in `mediaUrl`), isolated invalid member keys during channel key creation, and capped pending search-backfill retries per row.
 - **Privacy:** Cleared account-scoped renderer caches on logout and reset (`clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, and `concord:klipy-customer-id`), dropped cached server invites on fetch failure, fenced `updateProfile` and invite actions (`fetchInvites`, `createInvite`, `revokeInvite`) against auth-generation and runtime-server switches, and encrypted message drafts at rest using the session preferences key (memory-only while E2EE is locked).
 - **API Client:** Rejected dot segments, encoded traversal sequences (`%2e`, `%2f`, `%5c`), raw `?`, and `#` in `apiFetch` paths, added the `apiPath` segment-encoding helper and structured `opts.query` parameter across renderer callers, validated persisted navigation IDs as UUIDs on rehydrate (`serverStore`, `channelStore`, `dmStore`), and filtered unsafe peer participant IDs at voice-store entry.

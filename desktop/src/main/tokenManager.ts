@@ -212,6 +212,8 @@ export interface ProfileCustody {
 
 const PROACTIVE_BUFFER_SECONDS = 60; // Refresh 60s before JWT expiry
 const MIN_PROACTIVE_INTERVAL_MS = 10_000; // Rate limit: max 1 proactive refresh per 10s
+/** Upper bound on scheduled proactive refresh delay (well below 2^31-1 ms setTimeout limit). */
+export const MAX_PROACTIVE_DELAY_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_PROFILE_API_BASE = 'https://api.concordvoice.chat';
 
@@ -337,7 +339,9 @@ function decodeJwtExp(token: string): number | null {
     if (parts.length !== 3) return null;
     const payload = Buffer.from(parts[1], 'base64url').toString('utf-8');
     const claims = JSON.parse(payload) as { exp?: number };
-    return typeof claims.exp === 'number' ? claims.exp : null;
+    return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+      ? claims.exp
+      : null;
   } catch {
     return null;
   }
@@ -652,10 +656,22 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
    * Called after every successful refresh (renderer-initiated or proactive).
    */
   function scheduleProactiveTimer(delayMs: number): void {
+    if (proactiveTimer) {
+      clearTimeout(proactiveTimer);
+      proactiveTimer = null;
+    }
+    const sinceLastRefresh =
+      lastProactiveRefreshTimestamp > 0
+        ? Math.max(0, Date.now() - lastProactiveRefreshTimestamp)
+        : MIN_PROACTIVE_INTERVAL_MS;
+    const cooldownFloor = Math.max(0, MIN_PROACTIVE_INTERVAL_MS - sinceLastRefresh);
+    const boundedDelay = Number.isFinite(delayMs)
+      ? Math.min(Math.max(delayMs, cooldownFloor), MAX_PROACTIVE_DELAY_MS)
+      : MAX_PROACTIVE_DELAY_MS;
     proactiveTimer = setTimeout(() => {
       proactiveTimer = null;
       void doProactiveRefresh();
-    }, delayMs);
+    }, boundedDelay);
   }
 
   function scheduleProactiveRefresh(accessToken: string): void {

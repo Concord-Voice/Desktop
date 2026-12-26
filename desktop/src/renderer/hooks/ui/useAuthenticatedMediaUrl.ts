@@ -665,11 +665,7 @@ export function useAuthenticatedMediaUrl(source?: string | null): string | undef
   }, [authGeneration, hasSession, key, path, serverEpoch]);
 
   if (path) return hasSession ? loadedUrl : undefined;
-  if (
-    source?.startsWith('data:image/') ||
-    source?.startsWith('blob:') ||
-    (source?.startsWith('/') && !source.startsWith('/api/v1/media/'))
-  ) {
+  if (source?.startsWith('data:image/') || source?.startsWith('blob:')) {
     return resolveMediaUrl(source);
   }
   return undefined;
