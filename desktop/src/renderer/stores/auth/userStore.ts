@@ -1094,13 +1094,29 @@ export const useUserStore = wrapStore(
         },
 
         updateProfile: async (updates: UpdateProfileData) => {
+          // Fence the entire PATCH lifecycle against both server switches and
+          // same-server account switches so a delayed 401 or 200 can never
+          // mutate or tear down a successor session.
+          const lifecycle = captureAuthLifecycle();
+          const serverSelection = captureRuntimeServerSelection();
+          const isCurrent = () =>
+            isSameAuthLifecycle(lifecycle) && runtimeServerSelectionIsCurrent(serverSelection);
+
           const response = await apiFetch('/api/v1/users/me', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updates),
           });
+          if (!runtimeServerSelectionIsCurrent(serverSelection)) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
 
           if (response.status === 401) {
+            if (!isSameAuthLifecycle(lifecycle) && useAuthStore.getState().accessToken !== null) {
+              void response.body?.cancel().catch(() => undefined);
+              return;
+            }
             // Disk-token fate already decided by handleRefreshFailure
             // (rememberMe-aware); do NOT wipe persisted tokens here (#1768).
             useAuthStore.getState().clearAccessToken();
@@ -1108,7 +1124,13 @@ export const useUserStore = wrapStore(
             throw new Error('Session expired');
           }
 
+          if (!isCurrent()) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
+
           const text = await response.text();
+          if (!isCurrent()) return;
           let data;
           try {
             data = JSON.parse(text);

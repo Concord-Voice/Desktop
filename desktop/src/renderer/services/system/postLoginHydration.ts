@@ -20,6 +20,7 @@ import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useDMStore } from '../../stores/chat/dmStore';
+import { rehydrateEncryptedDrafts } from '../../stores/chat/draftMessageStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
 import { adoptSyncedAppearance, savedAppearance } from '../../stores/ui/draftSettingsStore';
@@ -99,6 +100,8 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
   await tryHydrateNotificationPrefs(guard);
   if (!isCurrent()) return;
   await useSubscriptionStore.getState().hydrate(guard);
+  if (!isCurrent()) return;
+  await rehydrateEncryptedDrafts(guard);
   if (!isCurrent()) return;
   await maybeSeedUpdateRecoveryPrompt(guard);
 }

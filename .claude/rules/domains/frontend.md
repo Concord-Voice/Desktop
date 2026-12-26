@@ -17,6 +17,7 @@ paths:
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
 - **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
+- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, and `concord:klipy-customer-id`. Async profile and invite writes (`updateProfile`, `fetchInvites`, `createInvite`, `revokeInvite`) must fence both before and after `await` on `isSameAuthLifecycle()` and `runtimeServerSelectionIsCurrent()`.
 
 ### `apiFetch` path and query construction
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { devtools, persist } from 'zustand/middleware';
+import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
+import { e2eeService } from '../../services/e2ee/e2eeService';
 
 export interface DraftContent {
   text: string;
@@ -21,58 +22,220 @@ interface DraftMessageState {
   clearStaleDrafts: (maxAgeMs?: number) => void;
 }
 
+interface EncryptedDraftEnvelope {
+  v: 1;
+  ciphertext: string;
+}
+
+interface DecryptedDraftPayload {
+  v: 1;
+  drafts: Record<string, DraftContent>;
+}
+
+const DRAFT_STORAGE_KEY = 'concord:draft-messages';
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const FORBIDDEN_DRAFT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+let persistenceGeneration = 0;
+let pendingPersistPromise: Promise<void> | null = null;
+
+function removePersistedDrafts(): void {
+  try {
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors during teardown or restricted contexts.
+  }
+}
+
+function scheduleEncryptedPersist(drafts: Record<string, DraftContent>): void {
+  const gen = ++persistenceGeneration;
+  // Drafts stay memory-only while E2EE is locked so plaintext never hits disk.
+  if (!e2eeService.isInitialized) {
+    pendingPersistPromise = null;
+    return;
+  }
+  if (Object.keys(drafts).length === 0) {
+    pendingPersistPromise = null;
+    removePersistedDrafts();
+    return;
+  }
+  const snapshot: DecryptedDraftPayload = { v: 1, drafts: { ...drafts } };
+  const task = e2eeService
+    .encryptPreferences(snapshot)
+    .then((ciphertext) => {
+      if (gen !== persistenceGeneration || !e2eeService.isInitialized) return;
+      const envelope: EncryptedDraftEnvelope = { v: 1, ciphertext };
+      try {
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(envelope));
+      } catch {
+        // Ignore quota errors so drafting continues in memory.
+      }
+    })
+    .catch(() => {
+      // Never fall back to plaintext persistence if encryption fails.
+    })
+    .finally(() => {
+      if (pendingPersistPromise === task) {
+        pendingPersistPromise = null;
+      }
+    });
+  pendingPersistPromise = task;
+}
+
+/** Await the latest queued encrypted draft write, if any. */
+export async function flushDraftPersistence(): Promise<void> {
+  if (pendingPersistPromise) {
+    await pendingPersistPromise;
+  }
+}
+
+function parseEncryptedEnvelope(raw: string): EncryptedDraftEnvelope | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).v === 1 &&
+      typeof (parsed as Record<string, unknown>).ciphertext === 'string' &&
+      ((parsed as Record<string, unknown>).ciphertext as string).length > 0
+    ) {
+      return parsed as EncryptedDraftEnvelope;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidDraftContent(value: unknown, now: number): value is DraftContent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.text !== 'string') return false;
+  if (typeof entry.updatedAt !== 'number' || !Number.isFinite(entry.updatedAt)) return false;
+  return now - entry.updatedAt < THIRTY_DAYS_MS;
+}
+
+function sanitizeDecryptedDrafts(payload: unknown): Record<string, DraftContent> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  const record = payload as Record<string, unknown>;
+  if (record.v !== 1 || !record.drafts || typeof record.drafts !== 'object') return {};
+  const now = Date.now();
+  const clean: Record<string, DraftContent> = {};
+  for (const [key, value] of Object.entries(record.drafts as Record<string, unknown>)) {
+    if (!FORBIDDEN_DRAFT_KEYS.has(key) && isValidDraftContent(value, now)) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
+function mergeDraftMaps(
+  persisted: Record<string, DraftContent>,
+  current: Record<string, DraftContent>
+): Record<string, DraftContent> {
+  const merged: Record<string, DraftContent> = { ...persisted };
+  for (const [key, value] of Object.entries(current)) {
+    const existing = merged[key];
+    if (!existing || value.updatedAt >= existing.updatedAt) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Decrypt and restore persisted drafts for the currently unlocked session.
+ * Any legacy plaintext or corrupt envelope is removed immediately.
+ */
+export async function rehydrateEncryptedDrafts(guard?: {
+  isCurrent: () => boolean;
+}): Promise<void> {
+  const gen = persistenceGeneration;
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  if (!raw) return;
+
+  const envelope = parseEncryptedEnvelope(raw);
+  if (!envelope) {
+    removePersistedDrafts();
+    return;
+  }
+  if (!e2eeService.isInitialized || (guard && !guard.isCurrent())) return;
+
+  let decrypted: unknown;
+  try {
+    decrypted = await e2eeService.decryptPreferences<DecryptedDraftPayload>(envelope.ciphertext);
+  } catch {
+    if (gen === persistenceGeneration && (!guard || guard.isCurrent())) {
+      removePersistedDrafts();
+    }
+    return;
+  }
+
+  if (
+    gen !== persistenceGeneration ||
+    !e2eeService.isInitialized ||
+    (guard && !guard.isCurrent())
+  ) {
+    return;
+  }
+  const restored = sanitizeDecryptedDrafts(decrypted);
+  const current = useDraftMessageStore.getState().drafts;
+  const merged = mergeDraftMaps(restored, current);
+  useDraftMessageStore.setState({ drafts: merged });
+}
 
 export const useDraftMessageStore = wrapStore(
   create<DraftMessageState>()(
     devtools(
-      persist(
-        (set, get) => ({
-          drafts: {},
+      (set, get) => ({
+        drafts: {},
 
-          setDraft: (targetId: string, content: DraftContent) => {
-            set({ drafts: { ...get().drafts, [targetId]: content } });
-          },
+        setDraft: (targetId: string, content: DraftContent) => {
+          const nextDrafts = { ...get().drafts, [targetId]: content };
+          set({ drafts: nextDrafts });
+          scheduleEncryptedPersist(nextDrafts);
+        },
 
-          clearDraft: (targetId: string) => {
-            const { [targetId]: _, ...rest } = get().drafts;
-            set({ drafts: rest });
-          },
+        clearDraft: (targetId: string) => {
+          const { [targetId]: _, ...rest } = get().drafts;
+          set({ drafts: rest });
+          scheduleEncryptedPersist(rest);
+        },
 
-          getDraft: (targetId: string) => {
-            return get().drafts[targetId];
-          },
+        getDraft: (targetId: string) => {
+          return get().drafts[targetId];
+        },
 
-          hasDraft: (targetId: string) => {
-            return targetId in get().drafts;
-          },
+        hasDraft: (targetId: string) => {
+          return targetId in get().drafts;
+        },
 
-          clearAllDrafts: () => {
-            set({ drafts: {} });
-          },
+        clearAllDrafts: () => {
+          persistenceGeneration += 1;
+          pendingPersistPromise = null;
+          set({ drafts: {} });
+          removePersistedDrafts();
+        },
 
-          clearStaleDrafts: (maxAgeMs: number = THIRTY_DAYS_MS) => {
-            const now = Date.now();
-            const drafts = get().drafts;
-            const fresh: Record<string, DraftContent> = {};
-            for (const [key, draft] of Object.entries(drafts)) {
-              if (now - draft.updatedAt < maxAgeMs) {
-                fresh[key] = draft;
-              }
+        clearStaleDrafts: (maxAgeMs: number = THIRTY_DAYS_MS) => {
+          const now = Date.now();
+          const drafts = get().drafts;
+          const fresh: Record<string, DraftContent> = {};
+          for (const [key, draft] of Object.entries(drafts)) {
+            if (now - draft.updatedAt < maxAgeMs) {
+              fresh[key] = draft;
             }
-            set({ drafts: fresh });
-          },
-        }),
-        {
-          name: 'concord:draft-messages',
-          partialize: (state) => ({ drafts: state.drafts }),
-          onRehydrateStorage: () => {
-            return (state) => {
-              state?.clearStaleDrafts();
-            };
-          },
-        }
-      ),
+          }
+          set({ drafts: fresh });
+          scheduleEncryptedPersist(fresh);
+        },
+      }),
       { name: 'DraftMessageStore' }
     )
   )

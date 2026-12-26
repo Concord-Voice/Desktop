@@ -9,10 +9,17 @@ import {
   ServerWithRole,
 } from '../../types/server';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
+  type AuthLifecycleSnapshot,
 } from '../../services/system/postLoginHydrationLifecycle';
+import {
+  captureRuntimeServerSelection,
+  runtimeServerSelectionIsCurrent,
+  type RuntimeServerSelection,
+} from '../../services/system/runtimeServerBase';
 import { useServerStore } from './serverStore';
 
 export type { InviteInfoResponse };
@@ -88,6 +95,22 @@ function isJoinedServerUsable(joined: JoinServerResponse | undefined): boolean {
   );
 }
 
+function isInviteSessionCurrent(
+  lifecycle: AuthLifecycleSnapshot,
+  selection: RuntimeServerSelection
+): boolean {
+  return isSameAuthLifecycle(lifecycle) && runtimeServerSelectionIsCurrent(selection);
+}
+
+function dropServerInvites(
+  invites: Record<string, ServerInviteWithCreator[]>,
+  serverId: string
+): Record<string, ServerInviteWithCreator[]> {
+  if (!(serverId in invites)) return invites;
+  const { [serverId]: _dropped, ...rest } = invites;
+  return rest;
+}
+
 export const useInviteStore = wrapStore(
   create<InviteState>()(
     devtools(
@@ -97,39 +120,51 @@ export const useInviteStore = wrapStore(
         error: null,
 
         fetchInvites: async (serverId: string) => {
+          const lifecycle = captureAuthLifecycle();
+          const selection = captureRuntimeServerSelection();
           set({ isLoading: true, error: null });
           try {
-            const res = await apiFetch(`/api/v1/servers/${serverId}/invites`);
+            const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/invites`);
+            if (!isInviteSessionCurrent(lifecycle, selection)) return;
             if (!res.ok) {
               const data = await res.json();
+              if (!isInviteSessionCurrent(lifecycle, selection)) return;
               throw new Error(data.error || 'Failed to fetch invites');
             }
             const data = await res.json();
+            if (!isInviteSessionCurrent(lifecycle, selection)) return;
             set((state) => ({
               invites: { ...state.invites, [serverId]: data.invites || [] },
               isLoading: false,
             }));
           } catch (error) {
-            set({
+            if (!isInviteSessionCurrent(lifecycle, selection)) return;
+            set((state) => ({
+              invites: dropServerInvites(state.invites, serverId),
               error: error instanceof Error ? error.message : 'Failed to fetch invites',
               isLoading: false,
-            });
+            }));
           }
         },
 
         createInvite: async (serverId: string, opts?: CreateInviteRequest) => {
+          const lifecycle = captureAuthLifecycle();
+          const selection = captureRuntimeServerSelection();
           set({ error: null });
           try {
-            const res = await apiFetch(`/api/v1/servers/${serverId}/invites`, {
+            const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/invites`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(opts || {}),
             });
+            if (!isInviteSessionCurrent(lifecycle, selection)) return null;
             if (!res.ok) {
               const data = await res.json();
+              if (!isInviteSessionCurrent(lifecycle, selection)) return null;
               throw new Error(data.error || 'Failed to create invite');
             }
             const data = await res.json();
+            if (!isInviteSessionCurrent(lifecycle, selection)) return null;
             const invite = data.invite as ServerInviteWithCreator;
 
             // Append to local cache
@@ -140,19 +175,24 @@ export const useInviteStore = wrapStore(
 
             return invite;
           } catch (error) {
+            if (!isInviteSessionCurrent(lifecycle, selection)) return null;
             set({ error: error instanceof Error ? error.message : 'Failed to create invite' });
             return null;
           }
         },
 
         revokeInvite: async (serverId: string, inviteId: string) => {
+          const lifecycle = captureAuthLifecycle();
+          const selection = captureRuntimeServerSelection();
           set({ error: null });
           try {
-            const res = await apiFetch(`/api/v1/servers/${serverId}/invites/${inviteId}`, {
+            const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/invites/${inviteId}`, {
               method: 'DELETE',
             });
+            if (!isInviteSessionCurrent(lifecycle, selection)) return false;
             if (!res.ok) {
               const data = await res.json();
+              if (!isInviteSessionCurrent(lifecycle, selection)) return false;
               throw new Error(data.error || 'Failed to revoke invite');
             }
 
@@ -171,6 +211,7 @@ export const useInviteStore = wrapStore(
 
             return true;
           } catch (error) {
+            if (!isInviteSessionCurrent(lifecycle, selection)) return false;
             set({ error: error instanceof Error ? error.message : 'Failed to revoke invite' });
             return false;
           }

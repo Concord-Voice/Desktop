@@ -12,6 +12,7 @@ import {
   Pause,
 } from 'lucide-react';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import {
@@ -115,6 +116,8 @@ const blobUrlCache = new Map<string, CachedBlob>();
 // the same file must still share one URL until the final surface releases it.
 const uncachedLiveBlobs = new Map<string, CachedBlob>();
 let cachedBytes = 0;
+let blobCacheGeneration = 0;
+const inFlightControllers = new Map<string, AbortController>();
 
 /**
  * File ids currently rendered by at least one active surface, with a count.
@@ -217,16 +220,14 @@ function evictOldestBlob(): boolean {
 }
 
 /**
- * Drop every cached blob and all derived accounting.
- *
- * Exported for tests ONLY. `blobUrlCache`, `cachedBytes`, `liveSurfaces` and
- * `inFlightLoads` are module scope, and Vitest isolates modules per FILE rather
- * than per test — so without this, every test in a file shares one cache and
- * the byte-budget assertions silently depend on what earlier tests left behind.
- * Production code must never call it: revoking urls a surface still renders is
- * exactly what `liveSurfaces` exists to prevent.
+ * Abort in-flight attachment loads, revoke all cached and live decrypted Blob
+ * URLs, and clear module-scope attachment cache state on account boundary
+ * transitions (logout / reset).
  */
-export function __resetBlobCacheForTests(): void {
+export function clearAttachmentBlobCache(): void {
+  blobCacheGeneration += 1;
+  for (const controller of inFlightControllers.values()) controller.abort();
+  inFlightControllers.clear();
   for (const entry of blobUrlCache.values()) URL.revokeObjectURL(entry.url);
   blobUrlCache.clear();
   for (const entry of uncachedLiveBlobs.values()) URL.revokeObjectURL(entry.url);
@@ -235,6 +236,15 @@ export function __resetBlobCacheForTests(): void {
   viewportSurfaces.clear();
   inFlightLoads.clear();
   cachedBytes = 0;
+}
+
+/**
+ * Drop every cached blob and all derived accounting.
+ *
+ * Retained for test suites; delegates to `clearAttachmentBlobCache()`.
+ */
+export function __resetBlobCacheForTests(): void {
+  clearAttachmentBlobCache();
 }
 
 function cacheBlobUrl(fileId: string, url: string, bytes: number, animated: boolean | null): void {
@@ -397,40 +407,59 @@ async function loadAndCache(
     throw new AttachmentTooLargeError(declaredSize);
   }
 
-  const response = await apiFetch(`/api/v1/media/attachments/${fileId}`);
-  const mimeType = response.headers.get('X-File-Mime-Type') || 'application/octet-stream';
-  let blob: Blob;
+  const generation = blobCacheGeneration;
+  const controller = new AbortController();
+  inFlightControllers.set(fileId, controller);
   try {
-    blob = await decryptResponse(response, channelId, declaredSize, mimeType, autoLimit);
-  } catch (err) {
-    // Release the connection on every early exit (a locked body rejects the
-    // cancel, which is fine: decryptAttachmentStream already released it).
-    await response.body?.cancel().catch(() => undefined);
-    throw err;
-  }
-
-  // Decide from the BYTES whether this actually animates, because `file_type`
-  // cannot: it is MIME-derived and persisted at upload, so an animated WebP or
-  // an APNG sent as `image/png` is stored as `photo` forever. Reads a bounded
-  // prefix via `slice`, never the whole blob — holding a Blob rather than an
-  // ArrayBuffer on this path is deliberate (a 1 GiB attachment must never be
-  // materialised contiguously) and sniffing must not undo that.
-  // Images only: a prefix read of a video buys nothing.
-  let animated: boolean | null = null;
-  if (mimeType.toLowerCase().startsWith('image/')) {
+    const response = await apiFetch(apiPath`/api/v1/media/attachments/${fileId}`, {
+      signal: controller.signal,
+    });
+    const mimeType = response.headers.get('X-File-Mime-Type') || 'application/octet-stream';
+    let blob: Blob;
     try {
-      const head = await blob.slice(0, ANIMATION_SNIFF_BYTES).arrayBuffer();
-      animated = detectAnimatedImage(new Uint8Array(head), mimeType);
-    } catch {
-      // A failed prefix read must not fail the attachment: the image is fine,
-      // we simply have no opinion, and `null` already means exactly that.
-      animated = null;
+      blob = await decryptResponse(response, channelId, declaredSize, mimeType, autoLimit);
+    } catch (err) {
+      // Release the connection on every early exit (a locked body rejects the
+      // cancel, which is fine: decryptAttachmentStream already released it).
+      await response.body?.cancel().catch(() => undefined);
+      throw err;
+    }
+
+    if (generation !== blobCacheGeneration || controller.signal.aborted) {
+      throw new DOMException('Attachment load aborted', 'AbortError');
+    }
+
+    // Decide from the BYTES whether this actually animates, because `file_type`
+    // cannot: it is MIME-derived and persisted at upload, so an animated WebP or
+    // an APNG sent as `image/png` is stored as `photo` forever. Reads a bounded
+    // prefix via `slice`, never the whole blob — holding a Blob rather than an
+    // ArrayBuffer on this path is deliberate (a 1 GiB attachment must never be
+    // materialised contiguously) and sniffing must not undo that.
+    // Images only: a prefix read of a video buys nothing.
+    let animated: boolean | null = null;
+    if (mimeType.toLowerCase().startsWith('image/')) {
+      try {
+        const head = await blob.slice(0, ANIMATION_SNIFF_BYTES).arrayBuffer();
+        animated = detectAnimatedImage(new Uint8Array(head), mimeType);
+      } catch {
+        // A failed prefix read must not fail the attachment: the image is fine,
+        // we simply have no opinion, and `null` already means exactly that.
+        animated = null;
+      }
+    }
+
+    if (generation !== blobCacheGeneration || controller.signal.aborted) {
+      throw new DOMException('Attachment load aborted', 'AbortError');
+    }
+
+    const url = URL.createObjectURL(blob);
+    cacheBlobUrl(fileId, url, blob.size, animated);
+    return { url, animated, bytes: blob.size };
+  } finally {
+    if (inFlightControllers.get(fileId) === controller) {
+      inFlightControllers.delete(fileId);
     }
   }
-
-  const url = URL.createObjectURL(blob);
-  cacheBlobUrl(fileId, url, blob.size, animated);
-  return { url, animated, bytes: blob.size };
 }
 
 async function fetchAndDecrypt(
@@ -467,7 +496,9 @@ async function fetchAndDecrypt(
   if (existing) return requireConsent(await existing);
 
   const load = loadAndCache(fileId, channelId, declaredSize, autoLimit).finally(() => {
-    inFlightLoads.delete(fileId);
+    if (inFlightLoads.get(fileId) === load) {
+      inFlightLoads.delete(fileId);
+    }
   });
   inFlightLoads.set(fileId, load);
   return requireConsent(await load);
