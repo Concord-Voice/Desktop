@@ -18,6 +18,7 @@ import { server } from '../../mocks/server';
 import { http, HttpResponse } from 'msw';
 import { buildReorderPayload } from '@/renderer/utils/policy/roleHierarchy';
 import type { RoleHierarchy } from '@/renderer/types/server';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 const API_BASE = 'http://localhost:8080';
 
@@ -408,6 +409,33 @@ describe('stale permission reads: the paths behind the ordering (#3406)', () => 
     resetAllStores();
     useAuthStore.getState().beginAuthLifecycle('token-a', 'session-a');
     usePermissionStore.getState().reset();
+  });
+
+  it('keeps the prior complete override list when negotiated page two fails', async () => {
+    useClientConfigStore.setState({
+      serverCapabilities: { features: { collectionPagesV1: true } },
+    } as never);
+    usePermissionStore.setState({
+      channelOverrides: { 'channel-1': [override('already-authorized', '1024')] },
+    });
+    server.use(
+      http.get(`${API_BASE}/api/v1/channels/channel-1/overrides`, ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        return cursor === null
+          ? HttpResponse.json({
+              overrides: [override('uncommitted-page-one', '2048')],
+              next_cursor: 'next',
+            })
+          : HttpResponse.json({ error: 'continuation unavailable' }, { status: 503 });
+      })
+    );
+
+    await usePermissionStore.getState().fetchChannelOverrides('channel-1');
+
+    expect(
+      usePermissionStore.getState().channelOverrides['channel-1']?.map((item) => item.id)
+    ).toEqual(['already-authorized']);
+    expect(usePermissionStore.getState().overrideReadStates['channel-1']?.status).toBe('error');
   });
 
   // A write that refetches is protected by its refetch landing later, until

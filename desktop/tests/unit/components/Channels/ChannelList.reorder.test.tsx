@@ -4,6 +4,7 @@ import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { mockChannel } from '../../../mocks/fixtures';
 import { deferred } from '../../../helpers/deferred';
@@ -50,6 +51,28 @@ function seedList(serverId = 'server-1') {
   });
 }
 
+function seedGroups(count: number, serverId = 'server-1') {
+  const now = '2026-12-27T00:00:00Z';
+  useChannelStore.setState({
+    channelGroups: Array.from({ length: count }, (_, position) => ({
+      id: `group-${position}`,
+      server_id: serverId,
+      name: `group ${position}`,
+      position,
+      created_at: now,
+      updated_at: now,
+    })),
+    channelGroupsOrderReady: true,
+    channelGroupsOrderRevision: 'order-1',
+  });
+}
+
+function setCollectionPages(enabled: boolean) {
+  useClientConfigStore.setState({
+    serverCapabilities: enabled ? ({ features: { collectionPagesV1: true } } as never) : null,
+  });
+}
+
 function renderList(compact = false) {
   return render(
     <ChannelList
@@ -80,6 +103,31 @@ function dropAlphaOnBeta() {
   fireEvent.dragStart(draggable('alpha'), { dataTransfer });
   fireEvent.dragOver(draggable('beta'), { dataTransfer });
   fireEvent.drop(list, { dataTransfer });
+}
+
+function dropGroupZeroAfterGroupOne() {
+  const store: Record<string, string> = {};
+  const dataTransfer = {
+    setData: (key: string, value: string) => {
+      store[key] = value;
+    },
+    getData: (key: string) => store[key] ?? '',
+    setDragImage: vi.fn(),
+    types: [] as string[],
+    effectAllowed: 'all',
+    dropEffect: 'none',
+  };
+  const source = screen.getByLabelText('group 0 channel group');
+  const target = screen.getByLabelText('group 1 channel group');
+  fireEvent.dragStart(source, { dataTransfer });
+  fireEvent.dragOver(target, { dataTransfer, clientY: 100 });
+  fireEvent.drop(target, { dataTransfer });
+}
+
+function groupPatchCalls() {
+  return mockApiFetch.mock.calls.filter(([url]) =>
+    /\/channel-groups\/group-\d+$/.test(String(url))
+  );
 }
 
 describe('ChannelList reorder refusals', () => {
@@ -364,5 +412,80 @@ describe('ChannelList reorder refusals', () => {
       await settle(saves[0], reply(false, { error: 'Forbidden' }));
       expect(fetchChannels).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('ChannelList negotiated category reorder', () => {
+  beforeEach(() => {
+    resetAllStores();
+    mockApiFetch.mockReset();
+    fetchChannels.mockReset();
+    seedList();
+  });
+
+  it('moves one category with one conditional request at the 500-group boundary', async () => {
+    // Mutation: negotiated ordering falls through to 500 legacy PATCH requests.
+    setCollectionPages(true);
+    seedGroups(500);
+    mockApiFetch.mockResolvedValue(
+      reply(true, {
+        channel_group: {
+          id: 'group-0',
+          server_id: 'server-1',
+          name: 'group 0',
+          position: 1,
+          created_at: '2026-12-27T00:00:00Z',
+          updated_at: '2026-12-27T00:00:00Z',
+        },
+        order_revision: 'order-2',
+      })
+    );
+    renderList();
+    fetchChannels.mockClear();
+    dropGroupZeroAfterGroupOne();
+    await waitFor(() => expect(groupPatchCalls()).toHaveLength(1));
+    const [, init] = groupPatchCalls()[0];
+    expect(init).toMatchObject({
+      method: 'PATCH',
+      body: JSON.stringify({ destination_rank: 1, order_revision: 'order-1' }),
+    });
+    await waitFor(() =>
+      expect(useChannelStore.getState().channelGroupsOrderRevision).toBe('order-2')
+    );
+    expect(fetchChannels).not.toHaveBeenCalled();
+  });
+
+  it('shows an order-changed explanation and re-reads after a conditional conflict', async () => {
+    // Mutation: a 409 leaves a stale group order or displays the server body.
+    setCollectionPages(true);
+    seedGroups(2);
+    mockApiFetch.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: () => Promise.resolve({ error: 'order_changed' }),
+    });
+    renderList();
+    fetchChannels.mockClear();
+    dropGroupZeroAfterGroupOne();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Channel group order changed. Reloading the current order.');
+    expect(fetchChannels).toHaveBeenCalledWith('server-1');
+    expect(groupPatchCalls()).toHaveLength(1);
+  });
+
+  it('keeps the legacy multi-update path for a server without the negotiated capability', async () => {
+    // Mutation: old servers receive the conditional rank payload they do not understand.
+    setCollectionPages(false);
+    seedGroups(2);
+    mockApiFetch.mockResolvedValue(reply(true));
+    renderList();
+    fetchChannels.mockClear();
+    dropGroupZeroAfterGroupOne();
+    await waitFor(() => expect(groupPatchCalls()).toHaveLength(2));
+    expect(groupPatchCalls().map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { position: 0 },
+      { position: 1 },
+    ]);
+    expect(fetchChannels).not.toHaveBeenCalled();
   });
 });

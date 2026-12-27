@@ -48,6 +48,14 @@ Trusted-device recovery uses a separate P-384 ECDH key exchange between the devi
 
 Direct-device link previews run through main-process guarded IPC (`linkPreview:fetch`, contract v41) with public-only DNS-pinned HTTPS fetches and zero renderer CSP loosening, keeping message URLs off Concord servers. The 4-state policy and domain exception lists use a purpose-tagged encrypted record (`link_preview_policy`) that is separate from the E2EE `PreferencesBlob`. When `features.linkPreviewPolicySync` is explicitly true, the renderer reads and conditionally writes that record through `/api/v1/users/me/link-preview-policy`; the server sees ciphertext only and sends `link_preview_policy_updated` with a version, so clients refetch rather than accept policy fields in an event. A missing record can import only a restricted legacy preference with both source versions checked in one transaction. Unknown capability, malformed data, decryption failure, or no verified choice remains Deny All. Password rotation includes this record as `sync_domains.link_preview_policy`; an older client that omits it is refused once a row exists, rather than leaving ciphertext under the old key.
 
+## Collection pages and reactions
+
+The renderer checks the connected server's `collectionPagesV1` capability. A paged refresh collects authorized rows in server order until the continuation is explicitly null. Channels and channel groups finish independently. Changes received during the refresh take precedence over older results. Revoked rows disappear immediately. A failed continuation cannot replace the list with a partial result.
+
+A group move sends the destination rank with the order revision from the complete list. If another user changed the order, refresh before moving again. A deferred DM preview means the latest message is available when the conversation opens. Its place in the list still reflects recent activity.
+
+A reaction chip toggles your reaction. **View reactions** opens the same viewer from the message or its context menu. On a supporting server, opening the viewer shows counts and requests no names. Selecting an emoji requests its people. More emoji and more people use independent pages. Closing the viewer discards those people. Older servers retain legacy reads.
+
 ## Interface and accessibility
 
 Each renderer keeps its own application state in Zustand stores. The React layout uses that state to show servers, channels, conversations, members, and calls. High Contrast changes the palette and focus rings. Reduce Animations limits motion. Supported shells apply interface scaling through the native page zoom bridge. See [the layout](../desktop/src/renderer/components/Layout/AppLayout.tsx), [stores](../desktop/src/renderer/stores), and [accessibility settings](../desktop/src/renderer/components/Settings/AccessibilitySection.tsx).

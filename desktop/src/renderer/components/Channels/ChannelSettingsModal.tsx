@@ -1,3 +1,4 @@
+import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AlertCircle, Eraser } from 'lucide-react';
 import Modal from '../ui/Modal';
@@ -89,6 +90,12 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   const purgeSelfScopeOnly = canPurge && !hasPermission(purgePerms, MANAGE_ALL_MESSAGES);
 
   const overrides: ChannelOverride[] = channelOverrides[channel.id] ?? [];
+  const negotiated = useCollectionPagesV1Enabled();
+  const readState = usePermissionStore((s) => s.overrideReadStates[channel.id]);
+  // Older servers render the existing editor immediately. A paged editor
+  // must never save a partial snapshot, including before the first effect.
+  const overrideReadState = readState ?? { status: 'idle' };
+  const overridesComplete = !negotiated || overrideReadState.status === 'complete';
   const roles = serverRoles[serverId] ?? [];
   // The server's advertised catalog, else the pinned fallback (#326 spec D2).
   const advertised = usePermissionStore((s) => s.overrideCatalog[channel.id]);
@@ -163,6 +170,7 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   const handleUpsert = (...args: OverrideUpsertArgs) => upsertChannelOverride(channel.id, ...args);
 
   const handleDelete = (overrideId: string) => deleteChannelOverride(channel.id, overrideId);
+  const retryOverrides = () => fetchChannelOverrides(channel.id);
 
   return (
     <Modal
@@ -220,6 +228,28 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         </div>
       )}
 
+      {!overridesComplete && (
+        <div
+          className="sync-error"
+          role={overrideReadState.status === 'error' ? 'alert' : 'status'}
+        >
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>
+            {overrideReadState.status === 'loading'
+              ? 'Loading permission overrides…'
+              : 'Permission overrides are unavailable until this list finishes loading.'}
+            {overrideReadState.status === 'error' && overrideReadState.retryAfter
+              ? ` Retry after ${overrideReadState.retryAfter}.`
+              : ''}
+          </span>
+          {overrideReadState.status !== 'loading' && (
+            <button type="button" onClick={retryOverrides}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       <OverridePanel
         overrides={overrides}
         roles={roles}
@@ -229,8 +259,8 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
         rankCeiling={rankCeiling}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
-        disabled={synced}
-        locked={isSyncPending}
+        disabled={synced || !overridesComplete}
+        locked={isSyncPending || !overridesComplete}
         onWritePendingChange={setIsOverrideWritePending}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.channel_upsert"

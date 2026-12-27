@@ -5,6 +5,15 @@ import { Channel, ChannelGroup } from '../../types/chat';
 import { isValidUUID } from '../../utils/runtime/uuid';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
+import {
+  isInvalidCollectionPageError,
+  readCollectionPage,
+} from '../../services/system/collectionPages';
+import {
+  isCollectionPagesV1Enabled,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
+import { captureApiRequestContext } from '../../services/system/requestContext';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { removeScope } from '../../services/messaging/searchService';
 import {
@@ -39,8 +48,12 @@ function purgeChannelAccessState(channelId: string): void {
 interface ChannelFetchJournal {
   serverId: string;
   removedChannelIds: Set<string>;
+  channelEvents: Map<string, Channel | null>;
+  channelUpdates: Map<string, Partial<Channel>>;
+  channelGroupEvents: Map<string, ChannelGroup | null>;
   discarded: boolean;
   viewDiscarded: boolean;
+  controller: AbortController;
 }
 
 const channelFetchJournals = new Set<ChannelFetchJournal>();
@@ -49,6 +62,25 @@ const hasLiveChannelFetch = () =>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+type ChannelRow = Record<string, unknown> & { id: string };
+
+function isChannelRow(value: unknown): value is ChannelRow {
+  return isRecord(value) && typeof value.id === 'string' && value.id.length > 0;
+}
+
+function isChannelGroup(value: unknown): value is ChannelGroup {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.server_id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.position === 'number' &&
+    typeof value.created_at === 'string' &&
+    typeof value.updated_at === 'string'
+  );
 }
 
 function mapChannel(row: Record<string, unknown>): Channel {
@@ -96,6 +128,12 @@ function sanitizeCollapsedGroups(value: unknown): string[] {
 interface ChannelState {
   channels: Channel[];
   channelGroups: ChannelGroup[];
+  /** A complete negotiated group list's conditional-write baseline. */
+  channelGroupsOrderRevision: string | null;
+  /** False until every negotiated group page has been staged and committed. */
+  channelGroupsOrderReady: boolean;
+  /** Structural group events advance this so the list can coalesce a reread. */
+  channelGroupRefreshEpoch: number;
   collapsedGroups: string[]; // group IDs that are collapsed (persisted)
   activeChannelId: string | null;
   currentServerId: string | null;
@@ -120,8 +158,10 @@ interface ChannelState {
 
   // Channel group actions
   addChannelGroup: (group: ChannelGroup) => void;
+  applyChannelGroupEvent: (group: ChannelGroup) => void;
   updateChannelGroup: (groupId: string, updates: Partial<ChannelGroup>) => void;
   removeChannelGroup: (groupId: string) => void;
+  applyChannelGroupMove: (group: ChannelGroup, orderRevision: string) => void;
   toggleGroupCollapsed: (groupId: string) => void;
   reorderChannels: (
     updates: { channel_id: string; group_id: string | null; position: number }[]
@@ -246,6 +286,8 @@ type FetchedChannels = {
   channels: Channel[];
   channelGroups: ChannelGroup[];
   invalidExpirationPolicyIds: Set<string>;
+  channelGroupsOrderRevision: string | null;
+  channelGroupsOrderReady: boolean;
 };
 
 function parseFetchedChannels(
@@ -271,7 +313,162 @@ function parseFetchedChannels(
         .filter((channel) => hasMalformedExpirationPolicyListRow(channel))
         .map((channel) => channel.id as string)
     ),
+    channelGroupsOrderRevision: null,
+    channelGroupsOrderReady: false,
   };
+}
+
+function metadataString(metadata: Record<string, unknown>, field: string): string | null {
+  const value = metadata[field];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function metadataCursor(
+  metadata: Record<string, unknown>,
+  field: string
+): string | null | undefined {
+  const value = metadata[field];
+  return value === null || (typeof value === 'string' && value.length > 0 && value.trim() === value)
+    ? value
+    : undefined;
+}
+
+function metadataGroups(metadata: Record<string, unknown>): ChannelGroup[] | null {
+  const groups = metadata.channel_groups;
+  return Array.isArray(groups) && groups.every(isChannelGroup) ? groups : null;
+}
+
+function appendUniqueRows<T extends { id: string }>(
+  destination: T[],
+  seen: Set<string>,
+  rows: T[]
+): void {
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    destination.push(row);
+  }
+}
+
+async function fetchPagedChannels(
+  serverId: string,
+  journal: ChannelFetchJournal
+): Promise<FetchedChannels> {
+  const path = apiPath`/api/v1/servers/${serverId}/channels`;
+  const groupPath = apiPath`/api/v1/servers/${serverId}/channel-groups`;
+  const context = captureApiRequestContext();
+  let restarted = false;
+
+  while (true) {
+    const channels: Channel[] = [];
+    const channelIds = new Set<string>();
+    const channelRows: ChannelRow[] = [];
+    const channelCursors = new Set<string>();
+    const groupCursors = new Set<string>();
+    const channelRowIds = new Set<string>();
+    try {
+      let page = await readCollectionPage<ChannelRow>({
+        path,
+        field: 'channels',
+        context,
+        signal: journal.controller.signal,
+        query: { page: 'v1' },
+        validateItem: isChannelRow,
+      });
+      appendUniqueRows(channelRows, channelRowIds, page.items);
+      const firstGroups = metadataGroups(page.metadata);
+      const groupCursor = metadataCursor(page.metadata, 'channel_groups_next_cursor');
+      const orderRevision = metadataString(page.metadata, 'channel_groups_order_revision');
+      if (firstGroups === null || groupCursor === undefined || orderRevision === null) {
+        throw new Error('Failed to load channel groups');
+      }
+      appendUniqueRows(channels, channelIds, page.items.map(mapChannel));
+
+      while (page.nextCursor !== null) {
+        if (channelCursors.has(page.nextCursor)) throw new Error('Repeated channel cursor');
+        channelCursors.add(page.nextCursor);
+        page = await readCollectionPage<ChannelRow>({
+          path,
+          field: 'channels',
+          context,
+          signal: journal.controller.signal,
+          query: { page: 'v1', cursor: page.nextCursor },
+          validateItem: isChannelRow,
+        });
+        appendUniqueRows(channelRows, channelRowIds, page.items);
+        appendUniqueRows(channels, channelIds, page.items.map(mapChannel));
+      }
+
+      const groups = [...firstGroups];
+      const groupIds = new Set(groups.map((group) => group.id));
+      let nextGroupCursor = groupCursor;
+      while (nextGroupCursor !== null) {
+        if (groupCursors.has(nextGroupCursor)) throw new Error('Repeated channel group cursor');
+        groupCursors.add(nextGroupCursor);
+        const groupPage = await readCollectionPage<ChannelGroup>({
+          path: groupPath,
+          field: 'channel_groups',
+          context,
+          signal: journal.controller.signal,
+          query: { page: 'v1', cursor: nextGroupCursor },
+          validateItem: isChannelGroup,
+        });
+        if (metadataString(groupPage.metadata, 'order_revision') !== orderRevision) {
+          throw new Error('Channel group order changed while loading');
+        }
+        appendUniqueRows(groups, groupIds, groupPage.items);
+        nextGroupCursor = groupPage.nextCursor;
+      }
+
+      return {
+        channels: channels.filter((channel) => !journal.removedChannelIds.has(channel.id)),
+        channelGroups: groups,
+        invalidExpirationPolicyIds: new Set(
+          channelRows
+            .filter((channel) => hasMalformedExpirationPolicyListRow(channel))
+            .map((channel) => channel.id as string)
+        ),
+        channelGroupsOrderRevision: orderRevision,
+        channelGroupsOrderReady: true,
+      };
+    } catch (error) {
+      if (
+        (channelCursors.size > 0 || groupCursors.size > 0) &&
+        isInvalidCollectionPageError(error) &&
+        !restarted
+      ) {
+        restarted = true;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+function reconcileChannelGroupEvents(
+  channelGroups: ChannelGroup[],
+  journal: ChannelFetchJournal
+): ChannelGroup[] {
+  if (journal.channelGroupEvents.size === 0) return channelGroups;
+  const byId = new Map(channelGroups.map((group) => [group.id, group]));
+  for (const [id, group] of journal.channelGroupEvents) {
+    if (group === null) byId.delete(id);
+    else byId.set(id, group);
+  }
+  return Array.from(byId.values()).sort((a, b) => a.position - b.position);
+}
+
+function reconcileChannelEvents(channels: Channel[], journal: ChannelFetchJournal): Channel[] {
+  const byId = new Map(channels.map((channel) => [channel.id, channel]));
+  for (const [id, channel] of journal.channelEvents) {
+    if (channel === null) byId.delete(id);
+    else byId.set(id, channel);
+  }
+  for (const [id, updates] of journal.channelUpdates) {
+    const channel = byId.get(id);
+    if (channel) byId.set(id, { ...channel, ...updates });
+  }
+  return Array.from(byId.values()).filter((channel) => !journal.removedChannelIds.has(channel.id));
 }
 
 function buildFetchedChannelCommit(
@@ -286,14 +483,16 @@ function buildFetchedChannelCommit(
     | 'activeChannelId'
     | 'channelIdsByServer'
     | 'invalidExpirationPolicyIds'
+    | 'channelGroupRefreshEpoch'
   >
 ): Partial<ChannelState> {
+  const fetchedChannels = reconcileChannelEvents(fetched.channels, journal);
   purgeMissingChannelAccessState(
     currentState.channelIdsByServer[requestedServerId] ?? [],
-    fetched.channels
+    fetchedChannels
   );
   const currentById = new Map(currentState.channels.map((channel) => [channel.id, channel]));
-  const channels = fetched.channels.map((channel) => {
+  const channels = fetchedChannels.map((channel) => {
     if (fetched.invalidExpirationPolicyIds.has(channel.id)) return channel;
     const expirationPolicy = mergeExpirationPolicy(
       currentById.get(channel.id)?.expirationPolicy,
@@ -323,11 +522,17 @@ function buildFetchedChannelCommit(
       currentState.currentServerId,
       requestedServerId,
       channels,
-      fetched.channelGroups,
+      reconcileChannelGroupEvents(fetched.channelGroups, journal),
       channelIdsByServer,
       activeChannelId
     ),
     invalidExpirationPolicyIds,
+    channelGroupsOrderRevision:
+      journal.channelGroupEvents.size === 0 ? fetched.channelGroupsOrderRevision : null,
+    channelGroupsOrderReady:
+      journal.channelGroupEvents.size === 0 && fetched.channelGroupsOrderReady,
+    channelGroupRefreshEpoch:
+      currentState.channelGroupRefreshEpoch + (journal.channelGroupEvents.size > 0 ? 1 : 0),
   };
 }
 
@@ -364,6 +569,9 @@ export const useChannelStore = wrapStore(
         (set, get) => ({
           channels: [],
           channelGroups: [],
+          channelGroupsOrderRevision: null,
+          channelGroupsOrderReady: false,
+          channelGroupRefreshEpoch: 0,
           collapsedGroups: [],
           activeChannelId: null,
           currentServerId: null,
@@ -378,33 +586,49 @@ export const useChannelStore = wrapStore(
             const journal: ChannelFetchJournal = {
               serverId,
               removedChannelIds: new Set(),
+              channelEvents: new Map(),
+              channelUpdates: new Map(),
+              channelGroupEvents: new Map(),
               discarded: false,
               viewDiscarded: false,
+              controller: new AbortController(),
             };
             channelFetchJournals.add(journal);
             const prepared = prepareChannelFetch(serverId, get());
             set(prepared.state);
 
             try {
-              const response = await apiFetch(apiPath`/api/v1/servers/${serverId}/channels`);
-              if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
-                return channelFetchResult(read, 'superseded');
-              }
-
-              if (!response.ok) {
-                const data = await response.json();
+              const negotiatedPages = isCollectionPagesV1Enabled(
+                useClientConfigStore.getState().serverCapabilities
+              );
+              let fetched: FetchedChannels | undefined;
+              if (negotiatedPages) {
+                fetched = await fetchPagedChannels(serverId, journal);
+              } else {
+                const response = await apiFetch(apiPath`/api/v1/servers/${serverId}/channels`, {
+                  signal: journal.controller.signal,
+                });
                 if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
                   return channelFetchResult(read, 'superseded');
                 }
-                throw new Error(data.error || 'Failed to load channels');
-              }
 
-              const data: unknown = await response.json();
+                if (!response.ok) {
+                  const data = await response.json();
+                  if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
+                    return channelFetchResult(read, 'superseded');
+                  }
+                  throw new Error(data.error || 'Failed to load channels');
+                }
+
+                const data: unknown = await response.json();
+                if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
+                  return channelFetchResult(read, 'superseded');
+                }
+                fetched = parseFetchedChannels(data, journal);
+              }
               if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
                 return channelFetchResult(read, 'superseded');
               }
-
-              const fetched = parseFetchedChannels(data, journal);
               if (!fetched) throw new Error('Failed to load channels');
               const committedState = get();
               set(
@@ -453,6 +677,10 @@ export const useChannelStore = wrapStore(
           },
 
           addChannel: (channel: Channel) => {
+            for (const journal of channelFetchJournals) {
+              if (journal.serverId === channel.server_id)
+                journal.channelEvents.set(channel.id, channel);
+            }
             set((state) => {
               // Deduplicate: API response + WS broadcast can both call addChannel
               if (state.channels.some((c) => c.id === channel.id)) return state;
@@ -468,6 +696,17 @@ export const useChannelStore = wrapStore(
           },
 
           updateChannel: (channelId: string, updates: Partial<Channel>) => {
+            const channel = get().channels.find((item) => item.id === channelId);
+            if (channel) {
+              for (const journal of channelFetchJournals) {
+                if (journal.serverId === channel.server_id) {
+                  journal.channelUpdates.set(channelId, {
+                    ...journal.channelUpdates.get(channelId),
+                    ...updates,
+                  });
+                }
+              }
+            }
             set((state) => ({
               channels: state.channels.map((c) => (c.id === channelId ? { ...c, ...updates } : c)),
             }));
@@ -476,6 +715,7 @@ export const useChannelStore = wrapStore(
           removeChannel: (channelId: string) => {
             for (const journal of channelFetchJournals) {
               journal.removedChannelIds.add(channelId);
+              journal.channelEvents.set(channelId, null);
             }
             const { activeChannelId, lastChannelByServer } = get();
 
@@ -498,7 +738,10 @@ export const useChannelStore = wrapStore(
 
           removeServerChannels: (serverId: string) => {
             for (const journal of channelFetchJournals) {
-              if (journal.serverId === serverId) journal.discarded = true;
+              if (journal.serverId === serverId) {
+                journal.discarded = true;
+                journal.controller.abort();
+              }
             }
             const state = get();
             const channelIds = new Set(state.channelIdsByServer[serverId] ?? []);
@@ -518,6 +761,9 @@ export const useChannelStore = wrapStore(
                 ? {
                     channels: [],
                     channelGroups: [],
+                    channelGroupsOrderRevision: null,
+                    channelGroupsOrderReady: false,
+                    channelGroupRefreshEpoch: 0,
                     activeChannelId: null,
                     currentServerId: null,
                     isLoading: false,
@@ -553,6 +799,9 @@ export const useChannelStore = wrapStore(
             set({
               channels: [],
               channelGroups: [],
+              channelGroupsOrderRevision: null,
+              channelGroupsOrderReady: false,
+              channelGroupRefreshEpoch: 0,
               activeChannelId: null,
               currentServerId: null,
               isLoading: false,
@@ -562,7 +811,10 @@ export const useChannelStore = wrapStore(
           },
 
           clearChannels: () => {
-            for (const journal of channelFetchJournals) journal.discarded = true;
+            for (const journal of channelFetchJournals) {
+              journal.discarded = true;
+              journal.controller.abort();
+            }
             const state = get();
             const channelIds = new Set([
               ...state.channels.map((channel) => channel.id),
@@ -573,6 +825,9 @@ export const useChannelStore = wrapStore(
             set({
               channels: [],
               channelGroups: [],
+              channelGroupsOrderRevision: null,
+              channelGroupsOrderReady: false,
+              channelGroupRefreshEpoch: 0,
               channelIdsByServer: {},
               activeChannelId: null,
               currentServerId: null,
@@ -591,6 +846,28 @@ export const useChannelStore = wrapStore(
                 channelGroups: [...state.channelGroups, group].sort(
                   (a, b) => a.position - b.position
                 ),
+                channelGroupsOrderRevision: null,
+                channelGroupsOrderReady: false,
+                channelGroupRefreshEpoch: state.channelGroupRefreshEpoch + 1,
+              };
+            });
+          },
+
+          applyChannelGroupEvent: (group: ChannelGroup) => {
+            for (const journal of channelFetchJournals) {
+              if (journal.serverId === group.server_id)
+                journal.channelGroupEvents.set(group.id, group);
+            }
+            set((state) => {
+              const exists = state.channelGroups.some((item) => item.id === group.id);
+              return {
+                channelGroups: (exists
+                  ? state.channelGroups.map((item) => (item.id === group.id ? group : item))
+                  : [...state.channelGroups, group]
+                ).sort((a, b) => a.position - b.position),
+                channelGroupsOrderRevision: null,
+                channelGroupsOrderReady: false,
+                channelGroupRefreshEpoch: state.channelGroupRefreshEpoch + 1,
               };
             });
           },
@@ -600,10 +877,16 @@ export const useChannelStore = wrapStore(
               channelGroups: state.channelGroups
                 .map((g) => (g.id === groupId ? { ...g, ...updates } : g))
                 .sort((a, b) => a.position - b.position),
+              channelGroupsOrderRevision: null,
+              channelGroupsOrderReady: false,
+              channelGroupRefreshEpoch: state.channelGroupRefreshEpoch + 1,
             }));
           },
 
           removeChannelGroup: (groupId: string) => {
+            for (const journal of channelFetchJournals) {
+              journal.channelGroupEvents.set(groupId, null);
+            }
             set((state) => ({
               channelGroups: state.channelGroups.filter((g) => g.id !== groupId),
               // Channels in this group become uncategorized (group_id = null)
@@ -611,7 +894,27 @@ export const useChannelStore = wrapStore(
                 c.group_id === groupId ? { ...c, group_id: null } : c
               ),
               collapsedGroups: state.collapsedGroups.filter((id) => id !== groupId),
+              channelGroupsOrderRevision: null,
+              channelGroupsOrderReady: false,
+              channelGroupRefreshEpoch: state.channelGroupRefreshEpoch + 1,
             }));
+          },
+
+          applyChannelGroupMove: (group: ChannelGroup, orderRevision: string) => {
+            set((state) => {
+              const current = state.channelGroups.find((item) => item.id === group.id);
+              if (!current) return state;
+              const ordered = state.channelGroups
+                .filter((item) => item.id !== group.id)
+                .sort((a, b) => a.position - b.position);
+              const destination = Math.max(0, Math.min(group.position, ordered.length));
+              ordered.splice(destination, 0, { ...current, ...group, position: destination });
+              return {
+                channelGroups: ordered.map((item, position) => ({ ...item, position })),
+                channelGroupsOrderRevision: orderRevision,
+                channelGroupsOrderReady: true,
+              };
+            });
           },
 
           toggleGroupCollapsed: (groupId: string) => {
@@ -623,6 +926,19 @@ export const useChannelStore = wrapStore(
           },
 
           reorderChannels: (updates) => {
+            const currentChannels = get().channels;
+            for (const update of updates) {
+              const channel = currentChannels.find((item) => item.id === update.channel_id);
+              if (!channel) continue;
+              for (const journal of channelFetchJournals) {
+                if (journal.serverId !== channel.server_id) continue;
+                journal.channelUpdates.set(update.channel_id, {
+                  ...journal.channelUpdates.get(update.channel_id),
+                  group_id: update.group_id,
+                  position: update.position,
+                });
+              }
+            }
             set((state) => {
               const channelMap = new Map(state.channels.map((c) => [c.id, c]));
               for (const u of updates) {

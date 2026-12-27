@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react'
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { VoiceDisconnectAvatar } from '../Voice/VoiceDisconnectBadge';
 import { useChannelStore } from '../../stores/chat/channelStore';
+import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import { useCanAccessNsfw } from '../../hooks/ui/useCanAccessNsfw';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
@@ -88,6 +89,44 @@ interface InsertPos {
   targetId: string;
   side: 'before' | 'after';
   targetType: 'channel' | 'category' | 'gap';
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function responseError(data: unknown, fallback: string): string {
+  const record = asRecord(data);
+  return typeof record?.error === 'string' && record.error.length > 0 ? record.error : fallback;
+}
+
+function isOrderChanged(data: unknown): boolean {
+  const record = asRecord(data);
+  return record?.error === 'order_changed' || record?.code === 'order_changed';
+}
+
+function parseChannelGroupMove(
+  data: unknown
+): { group: ChannelGroup; orderRevision: string } | null {
+  const record = asRecord(data);
+  const group = asRecord(record?.channel_group);
+  const orderRevision = record?.order_revision;
+  if (
+    !group ||
+    typeof group.id !== 'string' ||
+    typeof group.server_id !== 'string' ||
+    typeof group.name !== 'string' ||
+    typeof group.position !== 'number' ||
+    typeof group.created_at !== 'string' ||
+    typeof group.updated_at !== 'string' ||
+    typeof orderRevision !== 'string' ||
+    orderRevision.length === 0
+  ) {
+    return null;
+  }
+  return { group: group as unknown as ChannelGroup, orderRevision };
 }
 
 /** Parse the gap ID to determine a slot index within the sorted category list. */
@@ -266,6 +305,7 @@ const CategoryGroupHeader: React.FC<CategoryGroupHeaderProps> = React.memo(
       ref={(el) => itemRef(group.id, el)}
       className={`channel-group-header channel-group-header--collapsible ${isCategoryDragging ? 'dragging' : ''} ${isCategoryDragOver ? 'drag-over' : ''}`}
       aria-label={`${group.name} channel group`}
+      tabIndex={-1}
       draggable={canReorder}
       onDragStart={(e) => onDragStart(e, group.id, 'category')}
       onDragOver={(e) => {
@@ -355,6 +395,9 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const activeServerId = useServerStore((state) => state.activeServerId);
   const channels = useChannelStore((state) => state.channels);
   const channelGroups = useChannelStore((state) => state.channelGroups);
+  const channelGroupsOrderRevision = useChannelStore((state) => state.channelGroupsOrderRevision);
+  const channelGroupsOrderReady = useChannelStore((state) => state.channelGroupsOrderReady);
+  const channelGroupRefreshEpoch = useChannelStore((state) => state.channelGroupRefreshEpoch);
   const collapsedGroups = useChannelStore((state) => state.collapsedGroups);
   const toggleGroupCollapsed = useChannelStore((state) => state.toggleGroupCollapsed);
   const activeChannelId = useChannelStore((state) => state.activeChannelId);
@@ -365,6 +408,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const clearChannelView = useChannelStore((state) => state.clearChannelView);
   const reorderChannels = useChannelStore((state) => state.reorderChannels);
   const updateChannelGroup = useChannelStore((state) => state.updateChannelGroup);
+  const applyChannelGroupMove = useChannelStore((state) => state.applyChannelGroupMove);
   const unreadCounts = useUnreadStore((state) => state.unreadCounts);
   const clearUnread = useUnreadStore((state) => state.clearUnread);
   // Per-target mutes (#84) govern unread badges at RENDER time so the
@@ -383,6 +427,11 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const showVoiceTextChat = useVoiceStore((s) => s.showVoiceTextChat);
   const setShowVoiceTextChat = useVoiceStore((s) => s.setShowVoiceTextChat);
   const fetchedServerRef = useRef<string | null>(null);
+  const groupRefreshEpochRef = useRef(0);
+  const collectionPagesEnabledRef = useRef(false);
+  const collectionPagesV1Enabled = useClientConfigStore(
+    (state) => state.serverCapabilities?.features.collectionPagesV1 === true
+  );
 
   // DnD state
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -393,6 +442,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
     targetType: 'channel' | 'category' | 'gap';
   } | null>(null);
   const lastInsertRef = useRef<typeof dragInsertPos>(null);
+  const [pendingGroupMoveId, setPendingGroupMoveId] = useState<string | null>(null);
   // A drop the server refused because it would change "any rank" (Security#71),
   // for the server it was made on.
   const [moveRefusal, setMoveRefusal] = useState<{ serverId: string; message: string } | null>(
@@ -418,6 +468,11 @@ const ChannelList: React.FC<ChannelListProps> = ({
     (s) => (activeServerId ? s.serverPermissions[activeServerId] : undefined) ?? 0n
   );
   const canReorder = hasPermission(activeServerPerms, Permissions.MANAGE_CHANNELS);
+  const canReorderCategories =
+    canReorder &&
+    pendingGroupMoveId === null &&
+    (!collectionPagesV1Enabled ||
+      (channelGroupsOrderReady && channelGroupsOrderRevision !== 'over-limit'));
   const currentUserId = useUserStore((s) => s.user?.id);
 
   // ── Voice-participant interactivity (#487 Scope A/B) ──
@@ -598,6 +653,36 @@ const ChannelList: React.FC<ChannelListProps> = ({
     };
   }, [activeServerId, fetchChannels, clearChannelView]);
 
+  // A capability discovered after the legacy startup read must replace that
+  // snapshot with a complete negotiated one. Structural events advance the
+  // epoch, so many events during one traversal coalesce into one reread after
+  // the current request settles.
+  useEffect(() => {
+    if (!activeServerId || !collectionPagesV1Enabled) {
+      collectionPagesEnabledRef.current = false;
+      groupRefreshEpochRef.current = channelGroupRefreshEpoch;
+      return;
+    }
+    const capabilityChanged = !collectionPagesEnabledRef.current;
+    collectionPagesEnabledRef.current = true;
+    const groupOrderChanged = groupRefreshEpochRef.current !== channelGroupRefreshEpoch;
+    if (channelGroupsOrderReady) {
+      groupRefreshEpochRef.current = channelGroupRefreshEpoch;
+      return;
+    }
+    if (!isLoading && (capabilityChanged || groupOrderChanged)) {
+      groupRefreshEpochRef.current = channelGroupRefreshEpoch;
+      fetchChannels(activeServerId);
+    }
+  }, [
+    activeServerId,
+    channelGroupRefreshEpoch,
+    channelGroupsOrderReady,
+    collectionPagesV1Enabled,
+    fetchChannels,
+    isLoading,
+  ]);
+
   // Fetch voice participants for all voice channels when channel list loads
   // (legacy fallback only when the backend has not sent a global voice_roster_snapshot).
   useEffect(() => {
@@ -717,7 +802,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
   const handleDragStart = useCallback(
     (e: React.DragEvent, id: string, type: 'channel' | 'category') => {
-      if (!canReorder) return;
+      if (!canReorder || (type === 'category' && !canReorderCategories)) return;
       e.dataTransfer.setData('application/concord-channel', JSON.stringify({ id, type }));
       e.dataTransfer.effectAllowed = 'move';
       setDraggingId(id);
@@ -741,7 +826,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
         requestAnimationFrame(() => clone.remove());
       }
     },
-    [canReorder]
+    [canReorder, canReorderCategories]
   );
 
   const handleDragOver = useCallback(
@@ -919,7 +1004,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
 
   /** Handle a category being reordered via drop. */
   const handleCategoryDrop = useCallback(
-    (sourceId: string, insertPos: InsertPos) => {
+    async (sourceId: string, insertPos: InsertPos) => {
       if (!activeServerId) return;
       const sorted = [...channelGroups].sort((a, b) => a.position - b.position);
       const filtered = sorted.filter((g) => g.id !== sourceId);
@@ -930,6 +1015,62 @@ const ChannelList: React.FC<ChannelListProps> = ({
       const sourceGroup = channelGroups.find((g) => g.id === sourceId);
       if (!sourceGroup) return;
       filtered.splice(insertIdx, 0, sourceGroup);
+
+      if (collectionPagesV1Enabled) {
+        if (
+          !channelGroupsOrderReady ||
+          channelGroupsOrderRevision === null ||
+          channelGroupsOrderRevision === 'over-limit' ||
+          pendingGroupMoveId !== null
+        )
+          return;
+        if (sorted.findIndex((group) => group.id === sourceId) === insertIdx) return;
+        setPendingGroupMoveId(sourceId);
+        try {
+          const response = await apiFetch(
+            apiPath`/api/v1/servers/${activeServerId}/channel-groups/${sourceId}`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                destination_rank: insertIdx,
+                order_revision: channelGroupsOrderRevision,
+              }),
+            }
+          );
+          const data: unknown = await response.json().catch(() => null);
+          if (!response.ok) {
+            setMoveRefusal({
+              serverId: activeServerId,
+              message: isOrderChanged(data)
+                ? 'Channel group order changed. Reloading the current order.'
+                : responseError(data, 'Could not move channel group. Reloading the current order.'),
+            });
+            void fetchChannels(activeServerId);
+            return;
+          }
+          const move = parseChannelGroupMove(data);
+          if (!move) {
+            setMoveRefusal({
+              serverId: activeServerId,
+              message: 'Could not confirm the channel group move. Reloading the current order.',
+            });
+            void fetchChannels(activeServerId);
+            return;
+          }
+          applyChannelGroupMove(move.group, move.orderRevision);
+          itemRefs.current.get(sourceId)?.focus();
+        } catch {
+          setMoveRefusal({
+            serverId: activeServerId,
+            message: 'Could not confirm the channel group move. Reloading the current order.',
+          });
+          void fetchChannels(activeServerId);
+        } finally {
+          setPendingGroupMoveId(null);
+        }
+        return;
+      }
 
       filtered.forEach((g, i) => {
         updateChannelGroup(g.id, { position: i });
@@ -947,7 +1088,17 @@ const ChannelList: React.FC<ChannelListProps> = ({
         fetchChannels(activeServerId);
       });
     },
-    [activeServerId, channelGroups, updateChannelGroup, fetchChannels]
+    [
+      activeServerId,
+      applyChannelGroupMove,
+      channelGroups,
+      channelGroupsOrderReady,
+      channelGroupsOrderRevision,
+      collectionPagesV1Enabled,
+      fetchChannels,
+      pendingGroupMoveId,
+      updateChannelGroup,
+    ]
   );
 
   const handleDrop = useCallback(
@@ -1248,7 +1399,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
         )}
 
         {/* Error State */}
-        {error && channels.length === 0 && !isLoading && (
+        {error && !isLoading && (
           <div className="channel-list-error">
             <p>{error}</p>
             <button
@@ -1341,7 +1492,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
                       groupVoiceUsers={groupVoiceUsers}
                       isCategoryDragging={isCategoryDragging}
                       isCategoryDragOver={isCategoryDragOver}
-                      canReorder={canReorder}
+                      canReorder={canReorderCategories}
                       draggingType={draggingType}
                       onToggleCollapsed={toggleGroupCollapsed}
                       onContextMenu={onCategoryContextMenu}

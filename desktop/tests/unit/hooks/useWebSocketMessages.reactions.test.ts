@@ -138,6 +138,36 @@ describe('useWebSocketMessages — reaction handlers', () => {
     expect(msg?.reactions?.[0].me).toBe(true);
   });
 
+  it('preserves the viewer state for a count-only negotiated summary from another actor', () => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    useChatStore.getState().addMessage('channel-1', {
+      ...mockMessage,
+      reactions: [{ emoji: '👍', count: 1, users: [], me: true }],
+    });
+
+    const handler = ws.handlers.get('message_reaction_added')!;
+    act(() => {
+      handler({
+        type: 'message_reaction_added',
+        data: {
+          channel_id: 'channel-1',
+          message_id: 'msg-1',
+          emoji: '👍',
+          user_id: 'user-2',
+          reaction_summary: { emoji: '👍', count: 2, me: false },
+        },
+      });
+    });
+
+    const msg = useChatStore
+      .getState()
+      .messagesByChannel.get('channel-1')
+      ?.find((message) => message.id === 'msg-1');
+    expect(msg?.reactions?.[0]).toEqual({ emoji: '👍', count: 2, users: [], me: true });
+  });
+
   it('removes reaction group on message_reaction_removed with null summary', () => {
     const ws = createMockWsService();
     renderHook(() => useWebSocketMessages(ws as never));

@@ -7,6 +7,11 @@
 
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
+import { refreshReactionSummary } from '../../services/messaging/messageReactions';
+import {
+  isCollectionPagesV1Enabled,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
 import {
   MESSAGE_STORAGE_CAPACITY_ERROR,
   type Channel,
@@ -2113,9 +2118,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       summary: {
         emoji: string;
         count: number;
-        users: Array<{ user_id: string; username: string; display_name?: string }>;
+        users?: Array<{ user_id: string; username: string; display_name?: string }>;
         me: boolean;
-      } | null
+      } | null,
+      actorUserId: string
     ) => {
       const messages = useChatStore.getState().messagesByChannel.get(channelId);
       const message = messages?.find((m) => m.id === messageId);
@@ -2128,7 +2134,18 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       if (summary && summary.count > 0) {
         const idx = currentReactions.findIndex((r) => r.emoji === emoji);
         updatedReactions = [...currentReactions];
-        const withMe = { ...summary, me: summary.users.some((u) => u.user_id === selfId) };
+        const prior = idx >= 0 ? currentReactions[idx] : undefined;
+        const legacyMe = summary.users?.some((user) => user.user_id === selfId);
+        // A broadcast summary's `me` is scoped to the actor that caused it. It is only
+        // authoritative for this viewer when the actor is the viewer; another actor must
+        // not erase our own chip state merely because their summary says `me: false`.
+        const me =
+          actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
+        const withMe = isCollectionPagesV1Enabled(
+          useClientConfigStore.getState().serverCapabilities
+        )
+          ? { ...summary, users: undefined, me }
+          : { ...summary, users: summary.users ?? prior?.users ?? [], me };
         if (idx >= 0) {
           updatedReactions[idx] = withMe;
         } else {
@@ -2144,11 +2161,18 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Reaction handlers — msg.data narrowed to MessageReaction{Added,Removed}Payload.
     const unsubReactionAdded = wsService.on('message_reaction_added', (msg) => {
       const data = msg.data;
+      if (!data.reaction_summary || data.reaction_summary.emoji !== data.emoji) {
+        if (isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
+          void refreshReactionSummary(data.channel_id, data.message_id).catch(() => undefined);
+        }
+        return;
+      }
       applyReactionUpdate(
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id
       );
     });
 
@@ -2158,7 +2182,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id
       );
     });
 
@@ -2440,18 +2465,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const group = msg.data.channel_group as unknown as ChannelGroup;
       const activeServerId = useServerStore.getState().activeServerId;
       if (group.server_id === activeServerId) {
-        useChannelStore.getState().addChannelGroup(group);
+        useChannelStore.getState().applyChannelGroupEvent(group);
       }
     });
 
     // Channel group updated — msg.data narrowed to ChannelGroupUpdatedPayload.
     const unsubGroupUpdated = wsService.on('channel_group_updated', (msg) => {
-      const group = msg.data.channel_group;
-      useChannelStore.getState().updateChannelGroup(group.id, {
-        name: group.name,
-        position: group.position,
-        updated_at: group.updated_at,
-      });
+      const group = msg.data.channel_group as unknown as ChannelGroup;
+      if (group.server_id === useServerStore.getState().activeServerId) {
+        useChannelStore.getState().applyChannelGroupEvent(group);
+      }
     });
 
     // Channel group deleted — msg.data narrowed to ChannelGroupDeletedPayload.

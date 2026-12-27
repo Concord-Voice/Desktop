@@ -3,6 +3,7 @@ import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { clearIndex, indexMessage, isIndexed } from '@/renderer/services/messaging/searchService';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -153,6 +154,150 @@ describe('channelStore', () => {
   });
 
   describe('fetchChannels', () => {
+    const enableCollectionPages = () => {
+      useClientConfigStore.setState({
+        serverCapabilities: {
+          auth: { oauthProviders: [] },
+          features: { collectionPagesV1: true },
+        } as never,
+      });
+    };
+
+    it('stages independent channel and group cursors before publishing a negotiated list', async () => {
+      enableCollectionPages();
+      const requests: string[] = [];
+      const secondChannel = { ...mockEncryptedChannel, group_id: 'group-2' };
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/channels`, ({ request }) => {
+          const url = new URL(request.url);
+          requests.push(`${url.searchParams.get('page')}:${url.searchParams.get('cursor')}`);
+          if (url.searchParams.get('cursor') === 'channels-2') {
+            return HttpResponse.json({ channels: [secondChannel], next_cursor: null });
+          }
+          return HttpResponse.json({
+            channels: [mockChannel],
+            next_cursor: 'channels-2',
+            channel_groups: [
+              {
+                id: 'group-1',
+                server_id: 'server-1',
+                name: 'One',
+                position: 0,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+            channel_groups_next_cursor: 'groups-2',
+            channel_groups_order_revision: 'revision-1',
+          });
+        }),
+        http.get(`${API_BASE}/api/v1/servers/server-1/channel-groups`, ({ request }) => {
+          expect(new URL(request.url).searchParams.get('cursor')).toBe('groups-2');
+          return HttpResponse.json({
+            channel_groups: [
+              {
+                id: 'group-2',
+                server_id: 'server-1',
+                name: 'Two',
+                position: 1,
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+            next_cursor: null,
+            order_revision: 'revision-1',
+          });
+        })
+      );
+
+      await useChannelStore.getState().fetchChannels('server-1');
+
+      expect(requests).toEqual(['v1:null', 'v1:channels-2']);
+      expect(useChannelStore.getState().channels.map((channel) => channel.id)).toEqual([
+        mockChannel.id,
+        secondChannel.id,
+      ]);
+      expect(useChannelStore.getState().channelGroups.map((group) => group.id)).toEqual([
+        'group-1',
+        'group-2',
+      ]);
+      expect(useChannelStore.getState().channelGroupsOrderRevision).toBe('revision-1');
+      expect(useChannelStore.getState().channelGroupsOrderReady).toBe(true);
+    });
+
+    it('does not restart on an invalid first page', async () => {
+      enableCollectionPages();
+      let calls = 0;
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/channels`, () => {
+          calls++;
+          return HttpResponse.json({ code: 'invalid_page' }, { status: 400 });
+        })
+      );
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(calls).toBe(1);
+    });
+
+    it.each(['channels', 'channel-groups'])(
+      'discards a repeated %s cursor without publishing partial rows',
+      async (collection) => {
+        enableCollectionPages();
+        let calls = 0;
+        server.use(
+          http.get(`${API_BASE}/api/v1/servers/server-1/channels`, () => {
+            calls++;
+            return HttpResponse.json({
+              channels: [mockChannel],
+              next_cursor: collection === 'channels' && calls < 3 ? 'again' : null,
+              channel_groups: [],
+              channel_groups_next_cursor: collection === 'channel-groups' ? 'again' : null,
+              channel_groups_order_revision: 'revision-1',
+            });
+          }),
+          http.get(`${API_BASE}/api/v1/servers/server-1/channel-groups`, () => {
+            calls++;
+            return HttpResponse.json({
+              channel_groups: [],
+              order_revision: 'revision-1',
+              next_cursor: calls < 3 ? 'again' : null,
+            });
+          })
+        );
+        await useChannelStore.getState().fetchChannels('server-1');
+        expect(calls).toBe(2);
+        expect(useChannelStore.getState().channels).toHaveLength(0);
+      }
+    );
+
+    it('restarts a negotiated traversal once for an invalid continuation cursor', async () => {
+      enableCollectionPages();
+      let firstPageRequests = 0;
+      let continuationRequests = 0;
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/channels`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor');
+          if (cursor === 'bad-cursor') {
+            continuationRequests += 1;
+            return HttpResponse.json({ code: 'invalid_page' }, { status: 400 });
+          }
+          firstPageRequests += 1;
+          return HttpResponse.json({
+            channels: [mockChannel],
+            next_cursor: firstPageRequests === 1 ? 'bad-cursor' : null,
+            channel_groups: [],
+            channel_groups_next_cursor: null,
+            channel_groups_order_revision: 'revision-1',
+          });
+        })
+      );
+
+      await useChannelStore.getState().fetchChannels('server-1');
+
+      expect(firstPageRequests).toBe(2);
+      expect(continuationRequests).toBe(1);
+      expect(useChannelStore.getState().channels).toHaveLength(1);
+    });
+
     it('fetches channels from API and sets first text channel as active', async () => {
       await useChannelStore.getState().fetchChannels('server-1');
       const state = useChannelStore.getState();

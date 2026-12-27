@@ -97,3 +97,157 @@
 .reaction-chip-enter {
   animation: reactionPop 200ms ease-out;
 }
+
+.reaction-view-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: calc(12px * var(--font-scale, 1));
+  padding: 2px 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.reaction-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.reaction-view-btn:focus-visible,
+.reaction-chip:focus-visible,
+.reaction-add-btn:focus-visible,
+.reaction-viewer button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.reaction-toggle-error,
+.reaction-viewer-error {
+  color: var(--status-disconnected);
+  font-size: calc(12px * var(--font-scale, 1));
+  margin: 0;
+}
+
+.reaction-viewer {
+  position: fixed;
+  z-index: 300;
+  bottom: auto;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(400px, calc(100vh - 24px));
+  overflow-y: auto;
+  margin: 0;
+  padding: calc(12px * var(--sp, 1));
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  color: var(--text-primary);
+}
+
+.reaction-viewer-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.reaction-viewer-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: calc(22px * var(--font-scale, 1));
+  line-height: 1;
+}
+
+.reaction-viewer-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.reaction-viewer-instruction {
+  margin: calc(8px * var(--sp, 1)) 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.reaction-viewer-summary-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.reaction-viewer-summary {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  min-height: 30px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 3px 6px;
+}
+
+.reaction-viewer-summary:hover,
+.reaction-viewer-summary-selected {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 15%, var(--bg-tertiary));
+}
+
+.reaction-viewer-you {
+  color: var(--text-secondary);
+  font-size: calc(11px * var(--font-scale, 1));
+}
+
+.reaction-viewer-more,
+.reaction-viewer-people {
+  margin-top: calc(10px * var(--sp, 1));
+}
+
+.reaction-viewer-more > button,
+.reaction-viewer-people > button,
+.reaction-viewer-error button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  padding: 3px 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.reaction-viewer-people h3 {
+  font-size: calc(13px * var(--font-scale, 1));
+  margin: 0 0 4px;
+}
+
+.reaction-viewer-people ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.reaction-viewer-people li {
+  padding: 3px 0;
+  font-size: calc(13px * var(--font-scale, 1));
+  overflow-wrap: anywhere;
+}
+
+.reaction-custom-emoji {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction-chip-enter {
+    animation: none;
+  }
+}

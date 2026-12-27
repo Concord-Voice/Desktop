@@ -14,6 +14,7 @@ import { mockMessage } from '../../mocks/fixtures';
 import { http, HttpResponse } from 'msw';
 import { deferred } from '../../helpers/deferred';
 import { captureAuthLifecycle } from '@/renderer/services/system/postLoginHydrationLifecycle';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 const mockInvalidateChannelKey = vi.fn();
 const mockRevokeChannelAccess = vi.fn();
@@ -80,6 +81,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearIndex();
   useAuthStore.getState().setAccessToken('mock-token');
+  useClientConfigStore.setState({ serverCapabilities: null });
 });
 
 describe('dmStore', () => {
@@ -497,6 +499,81 @@ describe('dmStore', () => {
       expect(state.conversations).toHaveLength(1);
       expect(state.conversations[0].id).toBe('conv-api-1');
       expect(state.conversations[0].participants).toHaveLength(2);
+    });
+
+    it('commits negotiated pages in server order and preserves a deferred preview marker', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { features: { collectionPagesV1: true } },
+      } as never);
+      const row = (id: string, deferred = false) => ({
+        id,
+        is_group: false,
+        is_personal: false,
+        name: null,
+        participants: [],
+        last_message: null,
+        last_message_deferred: deferred,
+        unread_count: 0,
+        created_at: '2025-01-01T00:00:00Z',
+      });
+      const requests: string[] = [];
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor');
+          requests.push(cursor ?? 'first');
+          return cursor === null
+            ? HttpResponse.json({
+                conversations: [row('old-deferred', true)],
+                next_cursor: 'after-old',
+              })
+            : HttpResponse.json({ conversations: [row('newer')], next_cursor: null });
+        })
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(requests).toEqual(['first', 'after-old']);
+      expect(useDMStore.getState().conversations.map((conversation) => conversation.id)).toEqual([
+        'old-deferred',
+        'newer',
+      ]);
+      expect(useDMStore.getState().conversations[0].lastMessageDeferred).toBe(true);
+    });
+
+    it('retains the prior authorized list when a negotiated continuation fails', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { features: { collectionPagesV1: true } },
+      } as never);
+      useDMStore.getState().addConversation({ ...mockConversation, id: 'retained' });
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor');
+          return cursor === null
+            ? HttpResponse.json({
+                conversations: [
+                  {
+                    id: 'partial',
+                    is_group: false,
+                    is_personal: false,
+                    name: null,
+                    participants: [],
+                    last_message: null,
+                    unread_count: 0,
+                    created_at: '2025-01-01T00:00:00Z',
+                  },
+                ],
+                next_cursor: 'after-partial',
+              })
+            : HttpResponse.json({ error: 'page failed' }, { status: 503 });
+        })
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(useDMStore.getState().conversations.map((conversation) => conversation.id)).toEqual([
+        'retained',
+      ]);
+      expect(useDMStore.getState().error).toContain('Collection page request failed');
     });
 
     it('maps last_message from API response', async () => {

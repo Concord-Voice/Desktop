@@ -1,0 +1,100 @@
+import { useChatStore } from '../../stores/chat/chatStore';
+import { apiRequestContextIsCurrent, captureApiRequestContext } from '../system/requestContext';
+import { getNegotiatedReactions, toggleReaction } from './reactionService';
+
+function findMessage(channelId: string, messageId: string) {
+  return useChatStore
+    .getState()
+    .messagesByChannel.get(channelId)
+    ?.find((row) => row.id === messageId);
+}
+
+// One request per symbol per message across the chip row and picker. An ambiguous PUT
+// must never be repeated automatically: the operation would toggle it back.
+const pending = new Map<string, Promise<void>>();
+const refreshing = new Map<string, Promise<void>>();
+
+export function refreshReactionSummary(channelId: string, messageId: string): Promise<void> {
+  const context = captureApiRequestContext();
+  const key = JSON.stringify([context.authLifecycle.authGeneration, channelId, messageId]);
+  const active = refreshing.get(key);
+  if (active) return active;
+  const before = findMessage(channelId, messageId);
+  if (!before) return Promise.resolve();
+  const request = getNegotiatedReactions(messageId)
+    .then((page) => {
+      const current = findMessage(channelId, messageId);
+      if (
+        !current ||
+        current.reactions !== before.reactions ||
+        !apiRequestContextIsCurrent(context)
+      )
+        return;
+      useChatStore.getState().updateMessage(channelId, messageId, {
+        reactions: page.reactions,
+        reactions_next_cursor: page.nextCursor,
+      });
+    })
+    .finally(() => refreshing.delete(key));
+  refreshing.set(key, request);
+  return request;
+}
+
+export function toggleMessageReaction(
+  channelId: string | undefined,
+  messageId: string,
+  emoji: string,
+  negotiated: boolean
+): Promise<void> {
+  if (!negotiated) return toggleReaction(messageId, emoji).then(() => undefined);
+  const context = captureApiRequestContext();
+  const key = JSON.stringify([context.authLifecycle.authGeneration, channelId, messageId, emoji]);
+  const active = pending.get(key);
+  if (active) return active;
+  const original = channelId ? findMessage(channelId, messageId) : undefined;
+  const request = toggleReaction(messageId, emoji, { reactionSummary: true })
+    .then(
+      async (result) => {
+        if (!channelId || !original || !apiRequestContextIsCurrent(context)) return;
+        const current = findMessage(channelId, messageId);
+        if (!current) return;
+        // Absolute event counts win over an older HTTP response. A different
+        // symbol changing on the same message need not invalidate this one.
+        const prior = original.reactions?.find((row) => row.emoji === emoji);
+        const latest = current.reactions?.find((row) => row.emoji === emoji);
+        if (prior !== latest) {
+          if (Boolean(latest?.me) !== (result.action === 'added')) {
+            await refreshReactionSummary(channelId, messageId);
+          }
+          return;
+        }
+        const summary = result.reaction;
+        if ((!summary && result.action !== 'removed') || (summary && summary.emoji !== emoji)) {
+          await refreshReactionSummary(channelId, messageId);
+          return;
+        }
+        const rows = current.reactions ?? [];
+        const reactions = summary
+          ? latest
+            ? rows.map((row) => (row.emoji === emoji ? summary : row))
+            : [...rows, summary]
+          : rows.filter((row) => row.emoji !== emoji);
+        useChatStore.getState().updateMessage(channelId, messageId, { reactions });
+      },
+      async (error: unknown) => {
+        const refused =
+          error instanceof Error &&
+          'status' in error &&
+          typeof error.status === 'number' &&
+          error.status >= 400 &&
+          error.status < 500;
+        if (channelId && original && !refused && apiRequestContextIsCurrent(context)) {
+          await refreshReactionSummary(channelId, messageId).catch(() => undefined);
+        }
+        throw error;
+      }
+    )
+    .finally(() => pending.delete(key));
+  pending.set(key, request);
+  return request;
+}

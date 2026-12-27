@@ -282,6 +282,8 @@ function getConversationPreview(
   currentUserId: string,
   decryptedPreview: DecryptedPreview | undefined
 ): PreviewParts {
+  if (conv.lastMessageDeferred) return { body: 'Open to view latest message' };
+
   const last = conv.lastMessage;
   if (!last) return { body: '' };
 
@@ -711,6 +713,8 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // stays intact so un-muting reveals it instantly (epic #1029 close audit).
   const mutedDMs = useNotificationPrefsStore((s) => s.mutedDMs);
   const fetchConversations = useDMStore((s) => s.fetchConversations);
+  const isLoadingConversations = useDMStore((s) => s.isLoading);
+  const conversationError = useDMStore((s) => s.error);
   const openPersonalThread = useDMStore((s) => s.openPersonalThread);
   const currentUserId = useUserStore((s) => s.user?.id) || '';
   const authGeneration = useAuthStore((s) => s.authGeneration);
@@ -1143,6 +1147,15 @@ const ConversationList: React.FC<ConversationListProps> = ({
             title="Create Group DM"
           >
             <MessagesSquare size={16} />
+          </button>
+        </div>
+      )}
+
+      {conversationError && !isLoadingConversations && (
+        <div className="conversation-list-retry" role="alert">
+          <span>{conversationError}</span>
+          <button type="button" onClick={() => void fetchConversations()}>
+            Retry
           </button>
         </div>
       )}

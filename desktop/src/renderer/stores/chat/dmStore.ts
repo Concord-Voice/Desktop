@@ -3,6 +3,17 @@ import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
+import {
+  apiFetchInContext,
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import {
+  isInvalidCollectionPageError,
+  readCollectionPage,
+} from '../../services/system/collectionPages';
+import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
@@ -59,6 +70,8 @@ function purgeConversationAccessState(conversationId: string): void {
 
 interface ConversationFetchJournal {
   lifecycle: ReturnType<typeof captureAuthLifecycle>;
+  requestContext: ApiRequestContext;
+  controller: AbortController;
   baselineIds: Set<string>;
   removedIds: Set<string>;
   changedFieldsById: Map<string, Set<MutableConversationField>>;
@@ -147,6 +160,8 @@ export interface DMConversation {
   createdBy?: string;
   participants: DMParticipant[];
   lastMessage: DMLastMessage | null;
+  /** The server withheld the latest ciphertext until this conversation opens. */
+  lastMessageDeferred?: boolean;
   unreadCount: number;
   createdAt: string;
   expirationPolicy?: ExpirationPolicy;
@@ -170,6 +185,73 @@ function sortConversationsByActivity(conversations: DMConversation[]): DMConvers
     const bTime = b.lastMessage?.createdAt || b.createdAt;
     return new Date(bTime).getTime() - new Date(aTime).getTime();
   });
+}
+
+function isConversationListRow(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.id === 'string' && value.id !== '';
+}
+
+/** Read the complete negotiated DM collection before the store reconciles it.
+ * A restarted traversal always discards its staged rows, so a cursor-expiry
+ * response can never publish a prefix of the list. */
+async function fetchConversationCollection(
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<unknown> {
+  const path = '/api/v1/dm/conversations';
+  if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
+    const response = await apiFetchInContext(path, { signal }, context);
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => undefined);
+      const message = isRecord(body) && typeof body.error === 'string' ? body.error : '';
+      throw new Error(message || 'Failed to load conversations');
+    }
+    return response.json();
+  }
+
+  let mayRestart = true;
+  while (true) {
+    let requestingContinuation = false;
+    try {
+      const rows: Record<string, unknown>[] = [];
+      const rowIds = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+
+      while (true) {
+        requestingContinuation = cursor !== undefined;
+        const page = await readCollectionPage<Record<string, unknown>>({
+          path,
+          field: 'conversations',
+          context,
+          signal,
+          query: { page: 'v1', cursor },
+          validateItem: isConversationListRow,
+        });
+        if (!apiRequestContextIsCurrent(context)) {
+          throw new DOMException('Conversation request context changed', 'AbortError');
+        }
+        for (const row of page.items) {
+          if (!rowIds.has(row.id as string)) {
+            rowIds.add(row.id as string);
+            rows.push(row);
+          }
+        }
+        if (page.nextCursor === null) return { conversations: rows };
+        if (cursors.has(page.nextCursor)) {
+          throw new Error('Collection page response repeated a cursor');
+        }
+        cursors.add(page.nextCursor);
+        cursor = page.nextCursor;
+      }
+    } catch (error) {
+      if (mayRestart && requestingContinuation && isInvalidCollectionPageError(error)) {
+        mayRestart = false;
+        continue;
+      }
+      throw error;
+    }
+  }
 }
 
 function updateParticipantProfileInConversation(
@@ -650,7 +732,11 @@ function isConversationFetchSuperseded(
   journal: ConversationFetchJournal,
   lifecycle: ReturnType<typeof captureAuthLifecycle>
 ): boolean {
-  return journal.cleared || !isSameAuthLifecycle(lifecycle);
+  return (
+    journal.cleared ||
+    !isSameAuthLifecycle(lifecycle) ||
+    !apiRequestContextIsCurrent(journal.requestContext)
+  );
 }
 
 function supersededConversationFetchResult(
@@ -669,17 +755,6 @@ function unavailableConversationFetchResult(
     isSameAuthLifecycle(queuedRead.lifecycle) ? { kind: 'unavailable' } : { kind: 'superseded' }
   );
   return read ? { kind: 'unavailable' } : undefined;
-}
-
-async function responseError(
-  response: Response,
-  journal: ConversationFetchJournal,
-  lifecycle: ReturnType<typeof captureAuthLifecycle>
-): Promise<Error | undefined> {
-  const data: unknown = await response.json().catch(() => undefined);
-  if (isConversationFetchSuperseded(journal, lifecycle)) return undefined;
-  const message = isRecord(data) && typeof data.error === 'string' ? data.error : '';
-  return new Error(message || 'Failed to load conversations');
 }
 
 function expirationReadResult(
@@ -904,8 +979,12 @@ export const useDMStore = wrapStore(
             const expirationReaders = pendingExpirationReaders;
             pendingExpirationReaders = [];
             const requestLifecycle = captureAuthLifecycle();
+            const requestContext = captureApiRequestContext();
+            const controller = new AbortController();
             const journal: ConversationFetchJournal = {
               lifecycle: requestLifecycle,
+              requestContext,
+              controller,
               baselineIds: new Set(get().conversations.map((conversation) => conversation.id)),
               removedIds: new Set(),
               changedFieldsById: new Map(),
@@ -916,17 +995,7 @@ export const useDMStore = wrapStore(
             set({ isLoading: true, error: null });
 
             try {
-              const response = await apiFetch('/api/v1/dm/conversations');
-              if (isConversationFetchSuperseded(journal, requestLifecycle)) {
-                return supersededConversationFetchResult(journal, read);
-              }
-              if (!response.ok) {
-                const error = await responseError(response, journal, requestLifecycle);
-                if (!error) return supersededConversationFetchResult(journal, read);
-                throw error;
-              }
-
-              const data: unknown = await response.json();
+              const data = await fetchConversationCollection(requestContext, controller.signal);
               if (isConversationFetchSuperseded(journal, requestLifecycle)) {
                 return supersededConversationFetchResult(journal, read);
               }
@@ -1137,7 +1206,11 @@ export const useDMStore = wrapStore(
                   (c.lastMessage?.content === message.content
                     ? c.lastMessage.keyVersion
                     : undefined);
-                return { ...c, lastMessage: { ...message, keyVersion } };
+                return {
+                  ...c,
+                  lastMessage: { ...message, keyVersion },
+                  lastMessageDeferred: false,
+                };
               });
               return { conversations: sortConversationsByActivity(updated) };
             });
@@ -1149,7 +1222,9 @@ export const useDMStore = wrapStore(
               if (!exists) return state;
               markConversationFetchMutation(conversationId, 'lastMessage');
               const updated = state.conversations.map((c) =>
-                c.id === conversationId ? { ...c, lastMessage: message } : c
+                c.id === conversationId
+                  ? { ...c, lastMessage: message, lastMessageDeferred: false }
+                  : c
               );
               return { conversations: sortConversationsByActivity(updated) };
             }),
@@ -1200,6 +1275,7 @@ export const useDMStore = wrapStore(
             distributionLifecycleGeneration++;
             for (const journal of conversationFetchJournals) {
               journal.cleared = true;
+              journal.controller.abort();
               resolveExpirationReaders(journal.expirationReaders, () => ({ kind: 'superseded' }));
               journal.expirationReaders = [];
             }
@@ -1394,6 +1470,7 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
     iconUrl: (c.icon_url as string) || undefined,
     createdBy: (c.created_by as string) || undefined,
     participants,
+    lastMessageDeferred: c.last_message_deferred === true,
     lastMessage: lastMsg
       ? {
           content: lastMsg.content as string,

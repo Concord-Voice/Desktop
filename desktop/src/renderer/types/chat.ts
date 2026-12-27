@@ -105,6 +105,8 @@ export interface MessageWithUser extends Message {
   avatar_url?: string;
   server_tag?: ServerTag | null;
   reactions?: ReactionSummary[];
+  /** Opaque continuation for additional reaction symbols on this message (#578). */
+  reactions_next_cursor?: string | null;
   replied_to?: RepliedToMessage;
 }
 
@@ -128,11 +130,22 @@ export interface ReactionUser {
   display_name?: string;
 }
 
+/** Hydrated metadata for a custom-emoji reaction. */
+export interface CustomEmojiSummary {
+  id: string;
+  server_id: string;
+  name: string;
+  url: string;
+  is_animated: boolean;
+}
+
 export interface ReactionSummary {
   emoji: string;
   count: number;
-  users: ReactionUser[];
+  /** Only legacy responses carry the people list; negotiated summaries omit it. */
+  users?: ReactionUser[];
   me: boolean;
+  custom_emoji?: CustomEmojiSummary;
 }
 
 // --- Reply Types (for #170) ---

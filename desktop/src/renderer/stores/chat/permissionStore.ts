@@ -8,7 +8,14 @@ import { createStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
 import {
+  CollectionPageRequestError,
+  isInvalidCollectionPageError,
+  readCollectionPage,
+} from '../../services/system/collectionPages';
+import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
+import {
   apiFetchInContext,
+  apiRequestContextIsCurrent,
   captureApiRequestContext,
   isAbortError,
   type ApiRequestContext,
@@ -29,6 +36,10 @@ import {
   parseEffectivePermissions,
   parseExactPermissions,
 } from '../../utils/policy/permissions';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export interface ChannelOverride {
   id: string;
@@ -68,6 +79,13 @@ export interface OverrideCapabilities {
   readonly voiceAnyRank: boolean;
   readonly effectivePermissions: boolean;
 }
+
+/** A full override collection is not editable until its current generation has
+ * reached a terminal page. Existing rows may remain visible after a failure,
+ * but are deliberately not treated as a current editable snapshot. */
+export type OverrideReadState =
+  | { readonly status: 'idle' | 'loading' | 'complete' }
+  | { readonly status: 'error'; readonly retryAfter: string | null };
 
 /**
  * One target's effective permissions in one override scope, from the
@@ -500,6 +518,88 @@ function serverIdOfChannel(channelId: string): string | undefined {
   return useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id;
 }
 
+function isOverrideRow(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.id === 'string' && value.id !== '';
+}
+
+function sameCollectionMetadata(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>
+): boolean {
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  return Array.from(keys).every(
+    (key) => JSON.stringify(previous[key]) === JSON.stringify(next[key])
+  );
+}
+
+/** Stages every negotiated override page before a caller commits it. The list
+ * metadata controls which editor rows are legal, so inconsistent pages are a
+ * failed read rather than an arbitrary first/last-page selection. */
+async function readOverrideCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
+    const response = await apiFetchInContext(path, { signal }, context);
+    if (!response.ok)
+      throw new CollectionPageRequestError(
+        response.status,
+        undefined,
+        response.headers.get('Retry-After')
+      );
+    const body: unknown = await response.json();
+    if (!isRecord(body)) throw new Error('Override response has an invalid envelope');
+    if (body.overrides === null) return { ...body, overrides: [] };
+    if (!Array.isArray(body.overrides) || !body.overrides.every(isOverrideRow)) {
+      throw new Error('Override response has an invalid envelope');
+    }
+    return body;
+  }
+
+  let mayRestart = true;
+  while (true) {
+    let requestingContinuation = false;
+    try {
+      let metadata: Record<string, unknown> | undefined;
+      const overrides: Record<string, unknown>[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      while (true) {
+        requestingContinuation = cursor !== undefined;
+        const page = await readCollectionPage<Record<string, unknown>>({
+          path,
+          field: 'overrides',
+          context,
+          signal,
+          query: { page: 'v1', cursor },
+          validateItem: isOverrideRow,
+        });
+        if (!apiRequestContextIsCurrent(context)) {
+          throw new DOMException('Override request context changed', 'AbortError');
+        }
+        if (metadata === undefined) metadata = page.metadata;
+        else if (!sameCollectionMetadata(metadata, page.metadata)) {
+          throw new Error('Override collection page metadata changed');
+        }
+        overrides.push(...page.items);
+        if (page.nextCursor === null) return { ...metadata, overrides };
+        if (cursors.has(page.nextCursor)) {
+          throw new Error('Override collection page repeated a cursor');
+        }
+        cursors.add(page.nextCursor);
+        cursor = page.nextCursor;
+      }
+    } catch (error) {
+      if (mayRestart && requestingContinuation && isInvalidCollectionPageError(error)) {
+        mayRestart = false;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 function serverIdOfCategory(categoryId: string): string | undefined {
   return useChannelStore.getState().channelGroups.find((g) => g.id === categoryId)?.server_id;
 }
@@ -538,6 +638,9 @@ interface PermissionState {
   mfaRestrictedByServer: Record<string, true>;
   // Channel overrides keyed by channel ID
   channelOverrides: Record<string, ChannelOverride[]>;
+  // Full-read status keyed like channelOverrides. Error retains the prior
+  // authorized rows but gates edits until a successful retry publishes a whole list.
+  overrideReadStates: Record<string, OverrideReadState>;
   // Override writes and category syncs whose request has not settled, keyed
   // like channelOverrides: a channel id, or `category:<id>`. A sync is recorded
   // under its channel's key, since it replaces that channel's overrides. The
@@ -652,6 +755,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   channelPermissions: {},
   mfaRestrictedByServer: {},
   channelOverrides: {},
+  overrideReadStates: {},
   permissionWritesInFlight: {},
   overrideCatalog: {},
   channelScopedManagement: {},
@@ -677,6 +781,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       channelPermissions: {},
       mfaRestrictedByServer: {},
       channelOverrides: {},
+      overrideReadStates: {},
       permissionWritesInFlight: {},
       overrideCatalog: {},
       channelScopedManagement: {},
@@ -988,19 +1093,26 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
 
   fetchChannelOverrides: async (channelId: string) => {
     const lifecycle = captureAuthLifecycle();
+    const context = captureApiRequestContext();
     const ticket = beginRead(channelId);
+    set((state) => ({
+      overrideReadStates: { ...state.overrideReadStates, [channelId]: { status: 'loading' } },
+    }));
     try {
-      const res = await apiFetch(`/api/v1/channels/${channelId}/overrides`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!isSameAuthLifecycle(lifecycle)) return;
+      const data = await readOverrideCollection(
+        apiPath`/api/v1/channels/${channelId}/overrides`,
+        context,
+        new AbortController().signal
+      );
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(channelId, ticket);
       if (verdict === 'stale') await get().fetchChannelOverrides(channelId);
       if (verdict !== 'commit') return;
       set((state) => ({
+        overrideReadStates: { ...state.overrideReadStates, [channelId]: { status: 'complete' } },
         channelOverrides: {
           ...state.channelOverrides,
-          [channelId]: data.overrides ?? [],
+          [channelId]: data.overrides as unknown as ChannelOverride[],
         },
         overrideCatalog: withCatalog(state.overrideCatalog, channelId, data),
         overrideCapabilities: withOverrideCapabilities(state.overrideCapabilities, channelId, data),
@@ -1010,8 +1122,18 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           data
         ),
       }));
-    } catch {
-      // Network error
+    } catch (error) {
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
+      if (readSequence(channelId).next !== ticket) return;
+      set((state) => ({
+        overrideReadStates: {
+          ...state.overrideReadStates,
+          [channelId]: {
+            status: 'error',
+            retryAfter: error instanceof CollectionPageRequestError ? error.retryAfter : null,
+          },
+        },
+      }));
     }
   },
 
@@ -1054,19 +1176,27 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
 
   fetchCategoryOverrides: async (categoryId: string) => {
     const lifecycle = captureAuthLifecycle();
-    const ticket = beginRead(`category:${categoryId}`);
+    const context = captureApiRequestContext();
+    const scopeKey = `category:${categoryId}`;
+    const ticket = beginRead(scopeKey);
+    set((state) => ({
+      overrideReadStates: { ...state.overrideReadStates, [scopeKey]: { status: 'loading' } },
+    }));
     try {
-      const res = await apiFetch(`/api/v1/categories/${categoryId}/overrides`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!isSameAuthLifecycle(lifecycle)) return;
+      const data = await readOverrideCollection(
+        apiPath`/api/v1/categories/${categoryId}/overrides`,
+        context,
+        new AbortController().signal
+      );
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(`category:${categoryId}`, ticket);
       if (verdict === 'stale') await get().fetchCategoryOverrides(categoryId);
       if (verdict !== 'commit') return;
       set((state) => ({
+        overrideReadStates: { ...state.overrideReadStates, [scopeKey]: { status: 'complete' } },
         channelOverrides: {
           ...state.channelOverrides,
-          [`category:${categoryId}`]: data.overrides ?? [],
+          [`category:${categoryId}`]: data.overrides as unknown as ChannelOverride[],
         },
         overrideCatalog: withCatalog(state.overrideCatalog, `category:${categoryId}`, data),
         overrideCapabilities: withOverrideCapabilities(
@@ -1080,8 +1210,18 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           data
         ),
       }));
-    } catch {
-      // Network error
+    } catch (error) {
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
+      if (readSequence(scopeKey).next !== ticket) return;
+      set((state) => ({
+        overrideReadStates: {
+          ...state.overrideReadStates,
+          [scopeKey]: {
+            status: 'error',
+            retryAfter: error instanceof CollectionPageRequestError ? error.retryAfter : null,
+          },
+        },
+      }));
     }
   },
 
