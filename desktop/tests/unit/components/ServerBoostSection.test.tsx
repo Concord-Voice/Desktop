@@ -189,6 +189,39 @@ describe('ServerBoostSection', () => {
     expect(screen.getByTestId('server-boost-plan-mach3')).toHaveTextContent('$34.99/month');
   });
 
+  it("keeps plans available while another member's bundle boost is active", async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: {
+        tier: 'mach1',
+        status: 'active',
+        source: 'bundle_slot',
+        current_period_end: '2027-01-01T00:00:00Z',
+        cancel_at_period_end: false,
+        is_payer: false,
+        can_open_portal: false,
+        can_cancel_at_period_end: false,
+      },
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+
+    render(<ServerBoostSection server={baseServer} isOwner={true} />);
+
+    expect(await screen.findByTestId('server-boost-plan-mach1')).toBeInTheDocument();
+    expect(screen.getByTestId('server-active-subscription')).toHaveTextContent(
+      "Included with a member's bundle plan"
+    );
+  });
+
   it('hides Manage Billing for non-payer owner and hides delegation toggle for non-owners', async () => {
     vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
       server_id: baseServer.id,

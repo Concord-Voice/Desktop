@@ -697,7 +697,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
             </div>
           )}
 
-          {!sub && status?.can_setup_subscription && (
+          {status?.can_setup_subscription && (
             <div className="server-boost-picker" data-testid="server-boost-plans">
               {!launcherAvailable && (
                 <div className="settings-row">
