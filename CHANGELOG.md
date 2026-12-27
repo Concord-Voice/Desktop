@@ -42,6 +42,7 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Fixed
 
+- **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 - **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
 - **What’s New:** Removed the repeated summary and limited the expandable details to releases included in your update. Use the View full changelog link for earlier releases.

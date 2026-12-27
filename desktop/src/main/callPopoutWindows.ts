@@ -415,13 +415,24 @@ function ownPopout(record: ConnectionRecord, id: string): Popout | null {
   return popout && !popout.window.isDestroyed() ? popout : null;
 }
 
-/** `pip:setAlwaysOnTop`. True when applied. */
+/**
+ * Electron cannot keep a window on top in a native Wayland session, and does not report it.
+ * `--ozone-platform` picks the display backend; without it Electron follows the session type.
+ */
+function isNativeWayland(): boolean {
+  if (process.platform !== 'linux') return false;
+  const backend = app.commandLine.getSwitchValue('ozone-platform');
+  if (backend === '' || backend === 'auto') return process.env.XDG_SESSION_TYPE === 'wayland';
+  return backend === 'wayland';
+}
+
+/** `pip:setAlwaysOnTop`. True when applied, so a pin on native Wayland is refused. */
 export function setCallPopoutAlwaysOnTop(sender: ConnectionRecord, payload: unknown): boolean {
   if (!hasExactKeys(payload, ['id', 'flag'])) return false;
   const { id, flag } = payload;
   if (!isPipId(id) || typeof flag !== 'boolean') return false;
   const popout = ownPopout(sender, id);
-  if (!popout) return false;
+  if (!popout || (flag && isNativeWayland())) return false;
   popout.window.setAlwaysOnTop(flag);
   return true;
 }
