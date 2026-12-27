@@ -1169,7 +1169,12 @@ const ChannelList: React.FC<ChannelListProps> = ({
           destinationRank: prepared.destinationRank,
           orderRevision,
           onSuccess: (move) => {
-            if (!stillHere()) return;
+            // A live refresh may already have replaced the order used for this move.
+            if (
+              !stillHere() ||
+              useChannelStore.getState().channelGroupsOrderRevision !== orderRevision
+            )
+              return;
             applyChannelGroupMove(move.group, move.orderRevision);
             itemRefs.current.get(sourceId)?.focus();
           },

@@ -239,12 +239,12 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     return () => globalThis.clearTimeout(timeout);
   }, [now, people.error?.retryAt, summaryError?.retryAt]);
 
-  const visibleReactions = [
-    ...base,
-    ...extraReactions.filter(
-      (reaction) => !base.some((baseReaction) => baseReaction.emoji === reaction.emoji)
-    ),
-  ];
+  // Retire superseded overflow rows so removing a live row cannot reveal its old count.
+  const overflow = extraReactions.filter(
+    (reaction) => !base.some((row) => row.emoji === reaction.emoji)
+  );
+  if (overflow.length !== extraReactions.length) setExtraReactions(overflow);
+  const visibleReactions = [...base, ...overflow];
   const selected = visibleReactions.find((reaction) => reaction.emoji === selectedEmoji) ?? null;
 
   // Adjust the selection before committing a frame with a stale people list.

@@ -490,6 +490,30 @@ describe('ChannelList negotiated category reorder', () => {
     expect(useChannelStore.getState().channelGroups[0].id).toBe('group-0');
   });
 
+  it('keeps a newer order snapshot when a category move response arrives late', async () => {
+    setCollectionPages(true);
+    seedGroups(2);
+    const group = useChannelStore.getState().channelGroups[0];
+    const pending = deferred<ReturnType<typeof reply>>();
+    mockApiFetch.mockReturnValue(pending.promise);
+    renderList();
+    dropGroupZeroAfterGroupOne();
+    await waitFor(() => expect(groupPatchCalls()).toHaveLength(1));
+    act(() => {
+      useChannelStore.setState({ channelGroupsOrderRevision: 'order-3' });
+    });
+    await act(async () => {
+      pending.resolve(
+        reply(true, {
+          channel_group: { ...group, position: 1 },
+          order_revision: 'order-2',
+        })
+      );
+    });
+    expect(useChannelStore.getState().channelGroupsOrderRevision).toBe('order-3');
+    expect(useChannelStore.getState().channelGroups[0].id).toBe('group-0');
+  });
+
   it('moves one category with one conditional request at the 500-group boundary', async () => {
     // Mutation: negotiated ordering falls through to 500 legacy PATCH requests.
     setCollectionPages(true);

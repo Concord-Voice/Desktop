@@ -296,6 +296,31 @@ describe('ReactionViewer', () => {
     expect(getReactionUsers).toHaveBeenCalledTimes(1);
   });
 
+  it('retires an overflow summary once a live row supersedes it', async () => {
+    const { getNegotiatedReactions } =
+      await import('@/renderer/services/messaging/reactionService');
+    const extra = { emoji: '👀', count: 1, me: false };
+    vi.mocked(getNegotiatedReactions).mockResolvedValueOnce({
+      reactions: [extra],
+      nextCursor: null,
+    });
+    const props = {
+      messageId: 'message-1',
+      anchorRef: createAnchorRef(),
+      reactions,
+      reactionsNextCursor: 'more',
+      negotiated: true,
+      onClose: vi.fn(),
+    };
+    const view = render(<ReactionViewer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    expect(await screen.findByRole('button', { name: '👀, 1 reaction' })).toBeInTheDocument();
+    view.rerender(<ReactionViewer {...props} reactions={[...reactions, { ...extra, count: 2 }]} />);
+    expect(screen.getByRole('button', { name: '👀, 2 reactions' })).toBeInTheDocument();
+    view.rerender(<ReactionViewer {...props} />);
+    expect(screen.queryByRole('button', { name: /👀/ })).not.toBeInTheDocument();
+  });
+
   it('keeps both reads alive across close callback changes and uses the latest callback', async () => {
     const { getNegotiatedReactions, getReactionUsers } =
       await import('@/renderer/services/messaging/reactionService');
