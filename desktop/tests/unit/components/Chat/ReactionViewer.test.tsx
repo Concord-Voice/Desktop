@@ -352,6 +352,107 @@ describe('ReactionViewer', () => {
     expect(peopleSignal?.aborted).toBe(true);
   });
 
+  it('restarts expired people pagination for the selected emoji and replaces stale users', async () => {
+    const { getReactionUsers, ReactionRequestError } =
+      await import('@/renderer/services/messaging/reactionService');
+    vi.mocked(getReactionUsers)
+      .mockResolvedValueOnce({ users: [{ user_id: '1', username: 'Old' }], nextCursor: 'expired' })
+      .mockRejectedValueOnce(
+        new ReactionRequestError(400, 'Expired', 'invalid_page', undefined, undefined, null)
+      )
+      .mockResolvedValueOnce({ users: [{ user_id: '2', username: 'New' }], nextCursor: null });
+    render(
+      <ReactionViewer
+        messageId="message-1"
+        anchorRef={createAnchorRef()}
+        reactions={reactions}
+        negotiated
+        onClose={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '👍, 2 reactions' }));
+    expect(await screen.findByText('Old')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('New')).toBeInTheDocument();
+    expect(screen.queryByText('Old')).not.toBeInTheDocument();
+    expect(
+      vi.mocked(getReactionUsers).mock.calls.map(([, emoji, options]) => [emoji, options?.cursor])
+    ).toEqual([
+      ['👍', undefined],
+      ['👍', 'expired'],
+      ['👍', undefined],
+    ]);
+  });
+
+  it('replaces the original and overflow emoji after an expired summary continuation', async () => {
+    const { getNegotiatedReactions, ReactionRequestError } =
+      await import('@/renderer/services/messaging/reactionService');
+    vi.mocked(getNegotiatedReactions)
+      .mockResolvedValueOnce({
+        reactions: [{ emoji: '👀', count: 1, me: false }],
+        nextCursor: 'expired',
+      })
+      .mockRejectedValueOnce(
+        new ReactionRequestError(400, 'Expired', 'invalid_page', undefined, undefined, null)
+      )
+      .mockResolvedValueOnce({
+        reactions: [{ emoji: '👍', count: 4, me: false }],
+        nextCursor: null,
+      });
+    render(
+      <ReactionViewer
+        messageId="message-1"
+        anchorRef={createAnchorRef()}
+        reactions={reactions}
+        reactionsNextCursor="more"
+        negotiated
+        onClose={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    expect(await screen.findByRole('button', { name: '👀, 1 reaction' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    expect(await screen.findByRole('button', { name: '👍, 4 reactions' })).toBeInTheDocument();
+    expect(screen.queryByText('👀')).not.toBeInTheDocument();
+    expect(screen.queryByText('❤️')).not.toBeInTheDocument();
+    expect(
+      vi.mocked(getNegotiatedReactions).mock.calls.map(([, options]) => options?.cursor)
+    ).toEqual(['more', 'expired', undefined]);
+  });
+
+  it('stops after a failed summary restart and retries page one on demand', async () => {
+    const { getNegotiatedReactions, ReactionRequestError } =
+      await import('@/renderer/services/messaging/reactionService');
+    const expired = new ReactionRequestError(
+      400,
+      'Expired',
+      'invalid_page',
+      undefined,
+      undefined,
+      null
+    );
+    vi.mocked(getNegotiatedReactions)
+      .mockRejectedValueOnce(expired)
+      .mockRejectedValueOnce(expired)
+      .mockResolvedValueOnce({ reactions, nextCursor: null });
+    render(
+      <ReactionViewer
+        messageId="message-1"
+        anchorRef={createAnchorRef()}
+        reactions={reactions}
+        reactionsNextCursor="expired"
+        negotiated
+        onClose={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(
+      vi.mocked(getNegotiatedReactions).mock.calls.map(([, options]) => options?.cursor)
+    ).toEqual(['expired', undefined, undefined]);
+  });
+
   it('does not repeat a reaction-symbol continuation', async () => {
     const { getNegotiatedReactions } =
       await import('@/renderer/services/messaging/reactionService');

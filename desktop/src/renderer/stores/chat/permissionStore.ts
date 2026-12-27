@@ -33,10 +33,6 @@ import {
   parseExactPermissions,
 } from '../../utils/policy/permissions';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export interface ChannelOverride {
   id: string;
   channel_id: string;
@@ -515,32 +511,6 @@ function serverIdOfChannel(channelId: string): string | undefined {
   return useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id;
 }
 
-function isOverrideRow(value: unknown): value is Record<string, unknown> & { id: string } {
-  return isRecord(value) && typeof value.id === 'string' && value.id !== '';
-}
-
-async function readLegacyOverrideCollection(
-  path: string,
-  context: ApiRequestContext,
-  signal: AbortSignal
-): Promise<Record<string, unknown>> {
-  const response = await apiFetchInContext(path, { signal }, context);
-  if (!response.ok) {
-    throw new CollectionPageRequestError(
-      response.status,
-      undefined,
-      response.headers.get('Retry-After')
-    );
-  }
-  const body: unknown = await response.json();
-  if (!isRecord(body)) throw new Error('Override response has an invalid envelope');
-  if (body.overrides === null) return { ...body, overrides: [] };
-  if (!Array.isArray(body.overrides) || !body.overrides.every(isOverrideRow)) {
-    throw new Error('Override response has an invalid envelope');
-  }
-  return body;
-}
-
 /** Stages every negotiated override page before a caller commits it. The list
  * metadata controls which editor rows are legal, so inconsistent pages are a
  * failed read rather than an arbitrary first/last-page selection. */
@@ -552,18 +522,11 @@ async function readOverrideCollection(
   overrideWalks.get(scopeKey)?.abort();
   const controller = new AbortController();
   const { signal } = controller;
-  if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
-    return readLegacyOverrideCollection(path, context, signal);
-  }
-  overrideWalks.set(scopeKey, controller);
+  const negotiated = isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities);
+  if (negotiated) overrideWalks.set(scopeKey, controller);
   try {
-    const { readCollectionSnapshot, sameCollectionMetadata } =
-      await import('../../services/system/collectionPages');
-    const { items, metadata } = await readCollectionSnapshot(
-      { path, field: 'overrides', context, signal, validateItem: isOverrideRow },
-      sameCollectionMetadata
-    );
-    return { ...metadata, overrides: items };
+    const { readOverrideRows } = await import('../../services/system/collectionPages');
+    return await readOverrideRows(path, context, signal, negotiated);
   } finally {
     if (overrideWalks.get(scopeKey) === controller) overrideWalks.delete(scopeKey);
   }

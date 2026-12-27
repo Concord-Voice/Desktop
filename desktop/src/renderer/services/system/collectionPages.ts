@@ -245,7 +245,7 @@ export async function readCollectionSnapshot<T extends Row>(
   }
 }
 
-export function sameCollectionMetadata(
+function sameCollectionMetadata(
   previous: Record<string, unknown>,
   next: Record<string, unknown>
 ): boolean {
@@ -253,4 +253,45 @@ export function sameCollectionMetadata(
   return Array.from(keys).every(
     (key) => JSON.stringify(previous[key]) === JSON.stringify(next[key])
   );
+}
+
+function isOverrideRow(value: unknown): value is Record<string, unknown> & { id: string } {
+  return isRecord(value) && typeof value.id === 'string' && value.id !== '';
+}
+
+async function readLegacyOverrideCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  const response = await apiFetchInContext(path, { signal }, context);
+  if (!response.ok) {
+    throw new CollectionPageRequestError(
+      response.status,
+      undefined,
+      response.headers.get('Retry-After')
+    );
+  }
+  const body: unknown = await response.json();
+  if (!isRecord(body)) throw new Error('Override response has an invalid envelope');
+  if (body.overrides === null) return { ...body, overrides: [] };
+  if (!Array.isArray(body.overrides) || !body.overrides.every(isOverrideRow)) {
+    throw new Error('Override response has an invalid envelope');
+  }
+  return body;
+}
+
+export async function readOverrideRows(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal,
+  negotiated: boolean
+): Promise<Record<string, unknown>> {
+  assertCurrent({ path, field: 'overrides', context, signal });
+  if (!negotiated) return readLegacyOverrideCollection(path, context, signal);
+  const { items, metadata } = await readCollectionSnapshot(
+    { path, field: 'overrides', context, signal, validateItem: isOverrideRow },
+    sameCollectionMetadata
+  );
+  return { ...metadata, overrides: items };
 }

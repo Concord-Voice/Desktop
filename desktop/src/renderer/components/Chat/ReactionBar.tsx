@@ -79,7 +79,7 @@ const ReactionBar: React.FC<ReactionBarProps> = ({
     setShowEmojiPicker(true);
   }, []);
 
-  if (reactions.length === 0) return null;
+  if (!reactions.length && !reactionsNextCursor) return null;
 
   return (
     <div ref={barRef} className="reaction-bar">

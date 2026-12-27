@@ -316,7 +316,7 @@ function MessageOverlays({
   const requestDeleteHandler = canModify ? () => setShowDeleteModal(true) : undefined;
   const replyHandler = onReply?.bind(null, message);
   const pinHandler = onPinToggle?.bind(null, message);
-  const hasReactions = Boolean(message.reactions?.length);
+  const hasReactions = Boolean(message.reactions?.length || message.reactions_next_cursor);
   const collectionPagesV1Enabled = useCollectionPagesV1Enabled();
   const [reactionError, setReactionError] = useState<string | null>(null);
 

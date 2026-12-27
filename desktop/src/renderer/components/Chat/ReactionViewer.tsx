@@ -69,6 +69,26 @@ function retryAt(error: unknown): number | null {
   return Number.isFinite(date) && date > Date.now() ? date : null;
 }
 
+function invalidPage(error: unknown): boolean {
+  return (
+    error instanceof ReactionRequestError && error.status === 400 && error.code === 'invalid_page'
+  );
+}
+
+function advanceCursors(
+  seen: Set<string>,
+  cursor: string | null,
+  next: string | null,
+  kind: 'people' | 'symbol'
+): Set<string> {
+  const cursors = cursor === null ? new Set<string>() : new Set(seen).add(cursor);
+  if (next !== null) {
+    if (cursors.has(next)) throw new Error(`Reaction ${kind} continuation repeated`);
+    cursors.add(next);
+  }
+  return cursors;
+}
+
 function appendUniqueUsers(existing: ReactionUser[], incoming: ReactionUser[]): ReactionUser[] {
   const known = new Set(existing.map((user) => user.user_id));
   return [...existing, ...incoming.filter((user) => !known.has(user.user_id))];
@@ -112,7 +132,15 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   const summaryCursor =
     summaryCursorOverride === undefined ? reactionsNextCursor : summaryCursorOverride;
   const [summaryLoading, setSummaryLoading] = useState(false);
-  const [summaryError, setSummaryError] = useState<RetryableError | null>(null);
+  const [summaryError, setSummaryError] = useState<(RetryableError & { restart: boolean }) | null>(
+    null
+  );
+  const [restartedBase, setRestartedBase] = useState<{
+    original: ReactionSummary[];
+    rows: ReactionSummary[];
+  } | null>(null);
+  // A replacement page supersedes the original snapshot, never a newer live update.
+  const base = restartedBase?.original === reactions ? restartedBase.rows : reactions;
   const [selection, setSelection] = useState<ReactionSummary | null>(null);
   const selectedEmoji = selection?.emoji ?? null;
   const [people, setPeople] = useState<PeopleState>(EMPTY_PEOPLE);
@@ -137,6 +165,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     summaryCursorsRef.current = new Set();
     setSummaryLoading(false);
     setExtraReactions([]);
+    setRestartedBase(null);
     setSummaryCursorOverride(undefined);
     setSummaryError(null);
     setSelection(null);
@@ -211,9 +240,9 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   }, [now, people.error?.retryAt, summaryError?.retryAt]);
 
   const visibleReactions = [
-    ...reactions,
+    ...base,
     ...extraReactions.filter(
-      (reaction) => !reactions.some((baseReaction) => baseReaction.emoji === reaction.emoji)
+      (reaction) => !base.some((baseReaction) => baseReaction.emoji === reaction.emoji)
     ),
   ];
   const selected = visibleReactions.find((reaction) => reaction.emoji === selectedEmoji) ?? null;
@@ -236,13 +265,12 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   }, [messageId, resetMessageScope]);
 
   const loadPeople = useCallback(
-    async (emoji: string, cursor: string | null, append: boolean) => {
+    async function load(emoji: string, cursor: string | null, append: boolean): Promise<void> {
       if (append && cursor === null) return;
       cancelPeopleRequest();
       const request = peopleRequestRef.current;
       const controller = new AbortController();
       peopleControllerRef.current = controller;
-      const candidateCursors = append ? new Set(peopleCursorsRef.current) : new Set<string>();
       setPeople((current) => ({
         ...current,
         loading: true,
@@ -256,15 +284,12 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
           signal: controller.signal,
         });
         if (request !== peopleRequestRef.current || controller.signal.aborted) return;
-        if (cursor !== null) candidateCursors.add(cursor);
-        if (
-          page.nextCursor !== null &&
-          (page.nextCursor === cursor || candidateCursors.has(page.nextCursor))
-        ) {
-          throw new Error('Reaction people continuation repeated');
-        }
-        if (page.nextCursor !== null) candidateCursors.add(page.nextCursor);
-        peopleCursorsRef.current = candidateCursors;
+        peopleCursorsRef.current = advanceCursors(
+          peopleCursorsRef.current,
+          cursor,
+          page.nextCursor,
+          'people'
+        );
         setPeople((current) => ({
           users: append ? appendUniqueUsers(current.users, page.users) : page.users,
           nextCursor: page.nextCursor,
@@ -273,6 +298,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
         }));
       } catch (error) {
         if (request !== peopleRequestRef.current || controller.signal.aborted) return;
+        if (cursor !== null && invalidPage(error)) return load(emoji, null, false);
         setPeople((current) => ({
           ...current,
           loading: false,
@@ -311,47 +337,63 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     void loadPeople(selectedEmoji, people.error.cursor, people.error.append);
   }, [loadPeople, now, people.error, selectedEmoji]);
 
-  const loadMoreSummaries = useCallback(async () => {
-    if (!negotiated || summaryCursor === null || summaryLoading) return;
-    cancelSummaryRequest();
-    const request = summaryRequestRef.current;
-    const controller = new AbortController();
-    summaryControllerRef.current = controller;
-    setSummaryLoading(true);
-    setSummaryError(null);
-    const candidateCursors = new Set(summaryCursorsRef.current);
-    try {
-      const page = await getNegotiatedReactions(messageId, {
-        cursor: summaryCursor,
-        signal: controller.signal,
-      });
-      if (request !== summaryRequestRef.current || controller.signal.aborted) return;
-      candidateCursors.add(summaryCursor);
-      if (
-        page.nextCursor !== null &&
-        (page.nextCursor === summaryCursor || candidateCursors.has(page.nextCursor))
-      ) {
-        throw new Error('Reaction symbol continuation repeated');
+  const loadMoreSummaries = useCallback(
+    async function load(restart = summaryError?.restart ?? false): Promise<void> {
+      if (!negotiated || summaryCursor === null || summaryLoading) return;
+      cancelSummaryRequest();
+      const request = summaryRequestRef.current;
+      const controller = new AbortController();
+      summaryControllerRef.current = controller;
+      setSummaryLoading(true);
+      setSummaryError(null);
+      const cursor = restart ? null : summaryCursor;
+      try {
+        const page = await getNegotiatedReactions(messageId, {
+          cursor: cursor ?? undefined,
+          signal: controller.signal,
+        });
+        if (request !== summaryRequestRef.current || controller.signal.aborted) return;
+        summaryCursorsRef.current = advanceCursors(
+          summaryCursorsRef.current,
+          cursor,
+          page.nextCursor,
+          'symbol'
+        );
+        if (restart) {
+          setRestartedBase({ original: reactions, rows: page.reactions });
+          setExtraReactions([]);
+        } else {
+          setExtraReactions((current) => {
+            const known = new Set([...base, ...current].map((reaction) => reaction.emoji));
+            return [...current, ...page.reactions.filter((reaction) => !known.has(reaction.emoji))];
+          });
+        }
+        setSummaryCursorOverride(page.nextCursor);
+      } catch (error) {
+        if (request !== summaryRequestRef.current || controller.signal.aborted) return;
+        if (!restart && invalidPage(error)) return load(true);
+        setSummaryError({
+          message: describeError(error, 'Could not load more reactions.'),
+          retryAt: retryAt(error),
+          restart,
+        });
+      } finally {
+        if (request === summaryRequestRef.current && !controller.signal.aborted) {
+          setSummaryLoading(false);
+        }
       }
-      if (page.nextCursor !== null) candidateCursors.add(page.nextCursor);
-      summaryCursorsRef.current = candidateCursors;
-      setExtraReactions((current) => {
-        const known = new Set([...reactions, ...current].map((reaction) => reaction.emoji));
-        return [...current, ...page.reactions.filter((reaction) => !known.has(reaction.emoji))];
-      });
-      setSummaryCursorOverride(page.nextCursor);
-    } catch (error) {
-      if (request !== summaryRequestRef.current || controller.signal.aborted) return;
-      setSummaryError({
-        message: describeError(error, 'Could not load more reactions.'),
-        retryAt: retryAt(error),
-      });
-    } finally {
-      if (request === summaryRequestRef.current && !controller.signal.aborted) {
-        setSummaryLoading(false);
-      }
-    }
-  }, [cancelSummaryRequest, messageId, negotiated, reactions, summaryCursor, summaryLoading]);
+    },
+    [
+      base,
+      cancelSummaryRequest,
+      messageId,
+      negotiated,
+      reactions,
+      summaryCursor,
+      summaryError?.restart,
+      summaryLoading,
+    ]
+  );
 
   const peopleRetryCopy = people.error ? retryCopy(people.error.retryAt, now) : null;
   const summaryRetryCopy = summaryError ? retryCopy(summaryError.retryAt, now) : null;

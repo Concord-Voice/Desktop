@@ -175,18 +175,18 @@ function markConversationFetchUpdate(
   markConversationFetchMutation(conversationId, ...fields);
 }
 
-let orderRefresh = 0;
+let orderRefresh: ReturnType<typeof globalThis.setTimeout> | undefined;
 
 function cancelOrderRefresh(): void {
-  window.clearTimeout(orderRefresh);
-  orderRefresh = 0;
+  globalThis.clearTimeout(orderRefresh);
+  orderRefresh = undefined;
 }
 
 function scheduleOrderRefresh(): void {
   if (orderRefresh) return;
   const context = captureApiRequestContext();
-  orderRefresh = window.setTimeout(() => {
-    orderRefresh = 0;
+  orderRefresh = globalThis.setTimeout(() => {
+    orderRefresh = undefined;
     if (apiRequestContextIsCurrent(context)) void useDMStore.getState().fetchConversations();
   }, CONVERSATIONS_FRESH_MS);
 }
@@ -632,7 +632,11 @@ interface DMState {
    * Pass `null` to clear or roll back the stored `lastMessage` preview.
    * No-ops if the conversation isn't in state yet (covers initial-load races).
    */
-  bumpConversation: (conversationId: string, message: DMLastMessage | null) => void;
+  bumpConversation: (
+    conversationId: string,
+    message: DMLastMessage | null,
+    lastMessageDeferred?: boolean
+  ) => void;
   /** Add `by` (default 1) to a conversation's unread count. Both the failed
    *  open-time /read rollback and the leave-time unseen count ADD rather than
    *  set, so the order the two asynchronous writers land in cannot matter. */
@@ -884,20 +888,34 @@ function reconcileConversationResponse(
         withRetainedPreview
       );
     });
+  reconcileConversationOrder(conversations, currentState.conversations, journal, activity);
+
+  const activeConversationId =
+    currentState.activeConversationId &&
+    conversations.some((conversation) => conversation.id === currentState.activeConversationId)
+      ? currentState.activeConversationId
+      : null;
+
+  return { conversations, activeConversationId, invalidExpirationPolicyIds };
+}
+
+function reconcileConversationOrder(
+  conversations: DMConversation[],
+  current: DMConversation[],
+  journal: ConversationFetchJournal,
+  activity: Set<string>
+): void {
   const fetchedIds = new Set(conversations.map((conversation) => conversation.id));
 
   let changed = false;
-  for (const conversation of currentState.conversations) {
-    if (
-      !journal.baselineIds.has(conversation.id) ||
-      journal.changedFieldsById.get(conversation.id)?.has('lastMessage')
-    ) {
-      changed = true;
-      if (conversation.lastMessage || !journal.baselineIds.has(conversation.id))
-        activity.add(conversation.id);
-    }
-    if (fetchedIds.has(conversation.id)) continue;
-    if (!journal.baselineIds.has(conversation.id) && !journal.removedIds.has(conversation.id)) {
+  for (const conversation of current) {
+    const { id, lastMessage } = conversation;
+    const added = !journal.baselineIds.has(id);
+    const edited = journal.changedFieldsById.get(id)?.has('lastMessage');
+    if (added || edited) changed = true;
+    if (added || (edited && lastMessage)) activity.add(id);
+    if (fetchedIds.has(id)) continue;
+    if (added && !journal.removedIds.has(id)) {
       conversations.push(conversation);
       continue;
     }
@@ -908,14 +926,6 @@ function reconcileConversationResponse(
   }
 
   if (changed || activity.size) sortConversationsByActivity(conversations, activity, changed);
-
-  const activeConversationId =
-    currentState.activeConversationId &&
-    conversations.some((conversation) => conversation.id === currentState.activeConversationId)
-      ? currentState.activeConversationId
-      : null;
-
-  return { conversations, activeConversationId, invalidExpirationPolicyIds };
 }
 
 function finishConversationFetch(journal: ConversationFetchJournal): {
@@ -1212,15 +1222,13 @@ export const useDMStore = wrapStore(
             });
           },
 
-          bumpConversation: (conversationId: string, message: DMLastMessage | null) =>
+          bumpConversation: (conversationId, message, lastMessageDeferred = false) =>
             set((state) => {
               const exists = state.conversations.some((c) => c.id === conversationId);
               if (!exists) return state;
               markConversationFetchMutation(conversationId, 'lastMessage', 'lastMessageDeferred');
               const updated = state.conversations.map((c) =>
-                c.id === conversationId
-                  ? { ...c, lastMessage: message, lastMessageDeferred: false }
-                  : c
+                c.id === conversationId ? { ...c, lastMessage: message, lastMessageDeferred } : c
               );
               return {
                 conversations: sortConversationsByActivity(

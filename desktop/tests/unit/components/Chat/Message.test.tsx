@@ -196,6 +196,18 @@ describe('Message', () => {
     expect(container.querySelector('.message-grouped')).toBeInTheDocument();
   });
 
+  it('keeps the viewer and trigger while the next reaction page is available', async () => {
+    const props = { surfaceId: 's1', currentUserId: 'user-1', showAvatar: true };
+    const message = { ...mockMessage, reactions_next_cursor: 'older' };
+    const view = render(<Message {...props} message={{ ...message, reactions: [mockReaction] }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View reactions' }));
+    await screen.findByRole('dialog', { name: 'Message reactions' });
+    view.rerender(<Message {...props} message={{ ...message, reactions: [] }} />);
+    expect(screen.getByRole('button', { name: 'More emoji' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close reactions' }));
+    expect(screen.getByRole('button', { name: 'View reactions' })).toBeInTheDocument();
+  });
+
   it('opens the reaction viewer through the message context menu', async () => {
     render(
       <Message
