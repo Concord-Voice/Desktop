@@ -5,8 +5,9 @@ import { toggleMessageReaction } from '../../services/messaging/messageReactions
 import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import LazyEmojiPicker from '../EmojiPicker/LazyEmojiPicker';
 import { ReactionEmoji, reactionDisplayName } from './ReactionEmoji';
-import ReactionViewer from './ReactionViewer';
 import './ReactionBar.css';
+
+const ReactionViewer = React.lazy(() => import('./ReactionViewer'));
 
 export interface ReactionBarProps {
   channelId?: string;
@@ -130,14 +131,16 @@ const ReactionBar: React.FC<ReactionBarProps> = ({
         />
       )}
       {viewerOpen && (
-        <ReactionViewer
-          messageId={messageId}
-          anchorRef={barRef}
-          reactions={reactions}
-          reactionsNextCursor={reactionsNextCursor}
-          negotiated={collectionPagesV1Enabled}
-          onClose={closeViewer}
-        />
+        <React.Suspense fallback={null}>
+          <ReactionViewer
+            messageId={messageId}
+            anchorRef={barRef}
+            reactions={reactions}
+            reactionsNextCursor={reactionsNextCursor}
+            negotiated={collectionPagesV1Enabled}
+            onClose={closeViewer}
+          />
+        </React.Suspense>
       )}
     </div>
   );

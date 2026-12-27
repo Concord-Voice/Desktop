@@ -123,7 +123,7 @@ describe('ReactionBar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'View reactions' }));
 
-    expect(screen.getByRole('dialog', { name: 'Message reactions' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Message reactions' })).toBeInTheDocument();
     expect(getReactionUsers).not.toHaveBeenCalled();
   });
 
@@ -137,7 +137,7 @@ describe('ReactionBar', () => {
     render(<ReactionBar messageId="msg-1" reactions={reactions} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'View reactions' }));
-    const dialog = screen.getByRole('dialog', { name: 'Message reactions' });
+    const dialog = await screen.findByRole('dialog', { name: 'Message reactions' });
     fireEvent.click(within(dialog).getByText('👍').closest('button')!);
 
     await waitFor(() => {
