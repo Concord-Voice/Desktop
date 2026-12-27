@@ -1,3 +1,4 @@
+import { useEditorOverrides } from './useEditorOverrides';
 import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import React, { useEffect, useMemo } from 'react';
 import Modal from '../ui/Modal';
@@ -65,18 +66,15 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   // reads the viewer's server permissions (spec D8).
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
 
+  const retryOverrides = useEditorOverrides(isOpen, serverId, category.id, fetchCategoryOverrides);
   useEffect(() => {
-    if (isOpen) {
-      fetchCategoryOverrides(category.id);
-      fetchRoles(serverId);
-    }
-  }, [isOpen, category.id, serverId, fetchCategoryOverrides, fetchRoles]);
+    if (isOpen) fetchRoles(serverId);
+  }, [isOpen, serverId, fetchRoles]);
 
   const handleUpsert = (...args: OverrideUpsertArgs) =>
     upsertCategoryOverride(category.id, ...args);
 
   const handleDelete = (overrideId: string) => deleteCategoryOverride(category.id, overrideId);
-  const retryOverrides = () => fetchCategoryOverrides(category.id);
 
   return (
     <Modal

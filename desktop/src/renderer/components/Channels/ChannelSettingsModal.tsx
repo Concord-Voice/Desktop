@@ -1,3 +1,4 @@
+import { useEditorOverrides } from './useEditorOverrides';
 import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { AlertCircle, Eraser } from 'lucide-react';
@@ -123,12 +124,10 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
     rankCeiling = viewer?.kind === 'bounded' ? viewer.maxRolePosition : Number.NEGATIVE_INFINITY;
   }
 
+  const retryOverrides = useEditorOverrides(isOpen, serverId, channel.id, fetchChannelOverrides);
   useEffect(() => {
-    if (isOpen) {
-      fetchChannelOverrides(channel.id);
-      fetchRoles(serverId);
-    }
-  }, [isOpen, channel.id, serverId, fetchChannelOverrides, fetchRoles]);
+    if (isOpen) fetchRoles(serverId);
+  }, [isOpen, serverId, fetchRoles]);
 
   // Reset synced state when modal opens, and follow the stored flag after
   useEffect(() => {
@@ -170,7 +169,6 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
   const handleUpsert = (...args: OverrideUpsertArgs) => upsertChannelOverride(channel.id, ...args);
 
   const handleDelete = (overrideId: string) => deleteChannelOverride(channel.id, overrideId);
-  const retryOverrides = () => fetchChannelOverrides(channel.id);
 
   return (
     <Modal

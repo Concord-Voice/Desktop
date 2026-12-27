@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { render, screen, userEvent } from '../../test-utils';
+import { render, screen, userEvent, waitFor } from '../../test-utils';
 import Modal from '@/renderer/components/ui/Modal';
 import { http, HttpResponse } from 'msw';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
@@ -200,6 +200,31 @@ it('budgets channels and groups independently and retains the prior view on canc
     channelGroups: [],
     isLoading: false,
   });
+});
+
+it.each(['channel', 'category'])('retires a closed %s editor continuation', async (kind) => {
+  const editor = new AbortController();
+  let reads = 0;
+  const channel = kind === 'channel';
+  server.use(
+    http.get(channel ? overrides : api + '/categories/group-1/overrides', () => {
+      reads++;
+      return HttpResponse.json({
+        overrides: [{ id: 'row-' + reads }],
+        next_cursor: String(reads + 1),
+      });
+    })
+  );
+  const store = usePermissionStore.getState();
+  const pending = channel
+    ? store.fetchChannelOverrides('channel-1', editor.signal)
+    : store.fetchCategoryOverrides('group-1', editor.signal);
+  await screen.findByRole('dialog', { name: 'Load more permission overrides?' });
+  editor.abort();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await pending;
+  expect(reads).toBe(4);
+  expect(usePermissionStore.getState().channelOverrides).toEqual({});
 });
 
 it('dismisses a stale override prompt when a newer read starts', async () => {

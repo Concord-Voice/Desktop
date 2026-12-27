@@ -346,6 +346,48 @@ describe('channelStore', () => {
       });
     });
 
+    it('lets independent negotiated policy readers use the replacement snapshot', async () => {
+      enableCollectionPages();
+      const started = deferred();
+      const release = deferred();
+      let calls = 0;
+      server.use(
+        http.get(channelsUrl, async () => {
+          const revision = ++calls;
+          if (revision === 1) {
+            started.resolve();
+            await release.promise;
+          }
+          return HttpResponse.json({
+            ...page,
+            channels: [
+              {
+                ...mockChannel,
+                expiration_window_seconds: 86400,
+                expiration_updated_at: '2026-09-08T05:00:00Z',
+                expiration_revision: revision,
+                expiration_backfill_pending: false,
+              },
+            ],
+          });
+        })
+      );
+      const read = () =>
+        useChannelStore.getState().fetchChannels('server-1', {
+          targetId: mockChannel.id,
+          lifecycle: captureAuthLifecycle(),
+        });
+      const chat = read();
+      await started.promise;
+      try {
+        const modal = await read();
+        expect(modal).toMatchObject({ kind: 'fresh', policy: { revision: 2 } });
+        expect(await chat).toEqual(modal);
+      } finally {
+        release.resolve();
+      }
+    });
+
     it('discards an older traversal for the same server before it can replace a newer snapshot', async () => {
       enableCollectionPages();
       const started = deferred();

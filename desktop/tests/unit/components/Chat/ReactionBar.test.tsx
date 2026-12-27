@@ -127,6 +127,23 @@ describe('ReactionBar', () => {
     expect(getReactionUsers).not.toHaveBeenCalled();
   });
 
+  it('leaves outside focus in the composer after dismissing the viewer', async () => {
+    render(
+      <>
+        <ReactionBar messageId="msg-1" reactions={reactions} />
+        <textarea />
+      </>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'View reactions' }));
+    await screen.findByRole('dialog', { name: 'Message reactions' });
+    const composer = screen.getByRole('textbox');
+    fireEvent.mouseDown(composer);
+    composer.focus();
+    await new Promise(requestAnimationFrame);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(composer).toHaveFocus();
+  });
+
   it('requests only the selected emoji people page from the viewer', async () => {
     const { getReactionUsers } = await import('@/renderer/services/messaging/reactionService');
     vi.mocked(getReactionUsers).mockResolvedValue({ users: [], nextCursor: null });

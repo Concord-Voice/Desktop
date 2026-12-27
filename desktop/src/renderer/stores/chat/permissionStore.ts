@@ -517,11 +517,12 @@ function serverIdOfChannel(channelId: string): string | undefined {
 async function readOverrideCollection(
   path: string,
   context: ApiRequestContext,
-  scopeKey: string
+  scopeKey: string,
+  owner?: AbortSignal
 ): Promise<Record<string, unknown>> {
   overrideWalks.get(scopeKey)?.abort();
   const controller = new AbortController();
-  const { signal } = controller;
+  const signal = owner ? AbortSignal.any([owner, controller.signal]) : controller.signal;
   const negotiated = isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities);
   if (negotiated) overrideWalks.set(scopeKey, controller);
   try {
@@ -653,7 +654,7 @@ interface PermissionState {
   evictServerPermissions: (serverIds: readonly string[]) => void;
 
   // --- Channel overrides (SBAC) ---
-  fetchChannelOverrides: (channelId: string) => Promise<void>;
+  fetchChannelOverrides: (channelId: string, owner?: AbortSignal) => Promise<void>;
   upsertChannelOverride: (
     channelId: string,
     data: UpsertOverrideRequest,
@@ -662,7 +663,7 @@ interface PermissionState {
   deleteChannelOverride: (channelId: string, overrideId: string) => Promise<PermissionWriteOutcome>;
 
   // --- Category overrides ---
-  fetchCategoryOverrides: (categoryId: string) => Promise<void>;
+  fetchCategoryOverrides: (categoryId: string, owner?: AbortSignal) => Promise<void>;
   upsertCategoryOverride: (
     categoryId: string,
     data: UpsertOverrideRequest,
@@ -1031,7 +1032,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
 
   // ─── Channel Overrides (SBAC) ──────────────────────────────────────
 
-  fetchChannelOverrides: async (channelId: string) => {
+  fetchChannelOverrides: async (channelId: string, owner?: AbortSignal) => {
     const lifecycle = captureAuthLifecycle();
     const context = captureApiRequestContext();
     const ticket = beginRead(channelId);
@@ -1042,11 +1043,12 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       const data = await readOverrideCollection(
         apiPath`/api/v1/channels/${channelId}/overrides`,
         context,
-        channelId
+        channelId,
+        owner
       );
       if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(channelId, ticket);
-      if (verdict === 'stale') await get().fetchChannelOverrides(channelId);
+      if (verdict === 'stale') await get().fetchChannelOverrides(channelId, owner);
       if (verdict !== 'commit') return;
       set((state) => ({
         overrideReadStates: { ...state.overrideReadStates, [channelId]: { status: 'complete' } },
@@ -1115,7 +1117,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
 
   // ─── Category Overrides ────────────────────────────────────────────
 
-  fetchCategoryOverrides: async (categoryId: string) => {
+  fetchCategoryOverrides: async (categoryId: string, owner?: AbortSignal) => {
     const lifecycle = captureAuthLifecycle();
     const context = captureApiRequestContext();
     const scopeKey = `category:${categoryId}`;
@@ -1127,11 +1129,12 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       const data = await readOverrideCollection(
         apiPath`/api/v1/categories/${categoryId}/overrides`,
         context,
-        scopeKey
+        scopeKey,
+        owner
       );
       if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(`category:${categoryId}`, ticket);
-      if (verdict === 'stale') await get().fetchCategoryOverrides(categoryId);
+      if (verdict === 'stale') await get().fetchCategoryOverrides(categoryId, owner);
       if (verdict !== 'commit') return;
       set((state) => ({
         overrideReadStates: { ...state.overrideReadStates, [scopeKey]: { status: 'complete' } },

@@ -41,7 +41,9 @@ const ReactionBar: React.FC<ReactionBarProps> = ({
   const closeViewer = useCallback(() => {
     if (controlledViewerOpen === undefined) setUncontrolledViewerOpen(false);
     onViewerClose?.();
-    requestAnimationFrame(() => viewBtnRef.current?.focus());
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) viewBtnRef.current?.focus();
+    });
   }, [controlledViewerOpen, onViewerClose]);
 
   const openViewer = useCallback(() => {

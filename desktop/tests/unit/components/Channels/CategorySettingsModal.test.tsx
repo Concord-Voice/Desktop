@@ -217,8 +217,12 @@ describe('CategorySettingsModal', () => {
   });
 
   it('fetches category overrides and roles when opened', () => {
-    renderModal();
-    expect(mockFetchCategoryOverrides).toHaveBeenCalledWith('cat-1');
+    const view = renderModal();
+    expect(mockFetchCategoryOverrides).toHaveBeenCalledWith('cat-1', expect.any(AbortSignal));
+    const signal = mockFetchCategoryOverrides.mock.calls.at(-1)![1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    view.unmount();
+    expect(signal.aborted).toBe(true);
     expect(mockFetchRoles).toHaveBeenCalledWith('server-1');
   });
 

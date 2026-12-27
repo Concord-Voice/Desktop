@@ -81,7 +81,11 @@ function transferPolicyReaders(
   journal.readers = [];
 }
 
-function discardChannelFetches(serverId?: string, replacement?: ChannelFetchJournal): void {
+function discardChannelFetches(
+  serverId?: string,
+  replacement?: ChannelFetchJournal,
+  policyRefresh = false
+): void {
   for (const journal of channelFetchJournals) {
     if (serverId !== undefined && journal.serverId !== serverId) {
       if (replacement) discardChannelView(journal);
@@ -90,7 +94,14 @@ function discardChannelFetches(serverId?: string, replacement?: ChannelFetchJour
     if (replacement && journal.discarded) continue;
     journal.discarded = true;
     journal.viewController.abort();
-    if (replacement && !journal.paged && !journal.viewDiscarded && journal.readers.length) {
+    // A replacement policy read serves other open views too. Each hook
+    // still rejects results for its own superseded operations.
+    if (
+      replacement &&
+      !journal.viewDiscarded &&
+      journal.readers.length &&
+      (!journal.paged || policyRefresh)
+    ) {
       transferPolicyReaders(journal, replacement);
     } else {
       journal.controller.abort();
@@ -537,7 +548,7 @@ export const useChannelStore = wrapStore(
               paged,
               readers: [],
             };
-            discardChannelFetches(serverId, journal);
+            discardChannelFetches(serverId, journal, Boolean(read));
             channelFetchJournals.add(journal);
             if (!read) return loadChannelSnapshot(journal, read, get, set);
             return new Promise<ExpirationPolicyReadResult>((resolve, reject) => {
