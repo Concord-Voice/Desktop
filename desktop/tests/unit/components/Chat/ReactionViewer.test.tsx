@@ -241,6 +241,32 @@ describe('ReactionViewer', () => {
     expect(getReactionUsers).toHaveBeenCalledTimes(1);
   });
 
+  it('retires an in-flight people read when the selected count changes', async () => {
+    const { getReactionUsers } = await import('@/renderer/services/messaging/reactionService');
+    const people = deferred<Awaited<ReturnType<typeof getReactionUsers>>>();
+    vi.mocked(getReactionUsers).mockReturnValueOnce(people.promise);
+    const props = {
+      messageId: 'message-1',
+      anchorRef: createAnchorRef(),
+      reactions,
+      negotiated: true,
+      onClose: vi.fn(),
+    };
+    const view = render(<ReactionViewer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: '👍, 2 reactions' }));
+    const signal = vi.mocked(getReactionUsers).mock.calls.at(-1)?.[2]?.signal;
+    view.rerender(<ReactionViewer {...props} reactions={[{ ...reactions[0], count: 3 }]} />);
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByRole('button', { name: '👍, 3 reactions' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    people.resolve({ users: [{ user_id: 'user-1', username: 'Sam' }], nextCursor: null });
+    await people.promise;
+    expect(screen.queryByText('Sam')).not.toBeInTheDocument();
+    expect(getReactionUsers).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a selected overflow emoji through unrelated base-page updates', async () => {
     const { getNegotiatedReactions, getReactionUsers } =
       await import('@/renderer/services/messaging/reactionService');

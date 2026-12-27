@@ -223,13 +223,16 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   ];
   const selected = visibleReactions.find((reaction) => reaction.emoji === selectedEmoji) ?? null;
 
-  useEffect(() => {
-    if (!selection || (selected && summarySignature(selection) === summarySignature(selected)))
-      return;
-    cancelPeopleRequest();
+  // Adjust the selection before committing a frame with a stale people list.
+  if (selection && (!selected || summarySignature(selection) !== summarySignature(selected))) {
     setPeople(EMPTY_PEOPLE);
     setSelection(selected);
-  }, [cancelPeopleRequest, selected, selection]);
+  }
+
+  const peopleCleared = people === EMPTY_PEOPLE;
+  useLayoutEffect(() => {
+    if (peopleCleared) cancelPeopleRequest();
+  }, [cancelPeopleRequest, peopleCleared]);
 
   useEffect(() => {
     // A message ID change crosses the viewer's authorization boundary.
