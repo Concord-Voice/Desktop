@@ -8,6 +8,7 @@ import {
 } from '../../services/messaging/reactionService';
 import { ModalPortalHostContext } from '../ui/ModalContext';
 import { ReactionEmoji, reactionDisplayName } from './ReactionEmoji';
+import './ReactionViewer.css';
 
 interface ReactionViewerProps {
   messageId: string;
