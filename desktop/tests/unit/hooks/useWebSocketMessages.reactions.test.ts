@@ -271,6 +271,54 @@ describe('useWebSocketMessages — reaction handlers', () => {
     }
   );
 
+  it.each([true, false])(
+    'does not guess an unloaded peer reaction selection (included on refresh: %s)',
+    async (included) => {
+      const ws = createMockWsService();
+      const oldCapabilities = useClientConfigStore.getState().serverCapabilities;
+      useClientConfigStore.getState().setServerCapabilities({
+        auth: { oauthProviders: [] },
+        features: { collectionPagesV1: true },
+      });
+      try {
+        renderHook(() => useWebSocketMessages(ws as never));
+        const emoji = '👀';
+        const read = () => useChatStore.getState().messagesByChannel.get('channel-1')?.[0];
+        useChatStore.getState().addMessage('channel-1', {
+          ...mockMessage,
+          reactions: [],
+          reactions_next_cursor: 'more',
+        });
+        const reply = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+        vi.mocked(getNegotiatedReactions).mockReturnValueOnce(reply.promise);
+        act(() => {
+          ws.handlers.get('message_reaction_added')!({
+            type: 'message_reaction_added',
+            data: {
+              channel_id: 'channel-1',
+              message_id: 'msg-1',
+              user_id: 'user-2',
+              emoji,
+              reaction_summary: { emoji, count: 4, me: false },
+            },
+          });
+        });
+        const before = read()?.reactions;
+        const reactions = included ? [{ emoji, count: 4, me: true }] : [];
+        const nextCursor = included ? null : 'still-more';
+        await act(async () => {
+          reply.resolve({ reactions, nextCursor });
+        });
+        expect(before).toEqual([]);
+        expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+        expect(read()).toMatchObject({ reactions, reactions_next_cursor: nextCursor });
+      } finally {
+        useClientConfigStore.setState({ serverCapabilities: oldCapabilities });
+        vi.mocked(getNegotiatedReactions).mockReset();
+      }
+    }
+  );
+
   it('removes reaction group on message_reaction_removed with null summary', () => {
     const ws = createMockWsService();
     renderHook(() => useWebSocketMessages(ws as never));

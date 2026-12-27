@@ -2143,26 +2143,28 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const negotiated = isCollectionPagesV1Enabled(
         useClientConfigStore.getState().serverCapabilities
       );
-      if (summary?.emoji !== emoji) {
-        // A missing aggregate can also mean the post-write summary read failed.
-        if (negotiated) {
-          void refreshReactionSummary(channelId, messageId).catch(() => undefined);
-          return;
-        }
-        if (!removal || summary) return;
-      }
-      const messages = useChatStore.getState().messagesByChannel.get(channelId);
-      const message = messages?.find((m) => m.id === messageId);
+      const message = useChatStore
+        .getState()
+        .messagesByChannel.get(channelId)
+        ?.find((m) => m.id === messageId);
       if (!message) return;
 
-      const currentReactions = message.reactions || [];
+      const currentReactions = message.reactions ?? [];
       const selfId = useUserStore.getState().user?.id;
-      let updatedReactions;
+      const idx = currentReactions.findIndex((r) => r.emoji === emoji);
+      // A peer count cannot tell whether we selected a symbol on a later page.
+      // Keep it behind the cursor unless the viewer-specific read includes it.
+      const unknownViewer = idx < 0 && message.reactions_next_cursor && actorUserId !== selfId;
+      if (negotiated && (summary?.emoji !== emoji || (unknownViewer && summary.count > 0))) {
+        void refreshReactionSummary(channelId, messageId).catch(() => undefined);
+        return;
+      }
+      if (summary?.emoji !== emoji && (!removal || summary)) return;
 
+      let updatedReactions;
       if (summary && summary.count > 0) {
-        const idx = currentReactions.findIndex((r) => r.emoji === emoji);
         updatedReactions = [...currentReactions];
-        const prior = idx >= 0 ? currentReactions[idx] : undefined;
+        const prior = currentReactions[idx];
         const withMe = viewerReactionSummary(summary, prior, actorUserId, selfId, negotiated);
         if (idx >= 0) {
           updatedReactions[idx] = withMe;
