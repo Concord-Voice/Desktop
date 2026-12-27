@@ -70,6 +70,12 @@ npx playwright test
 npm run build && npm run test:e2e:electron
 ```
 
+## Collection compatibility checks
+
+Exercise both Electron and the web build with synthetic users on a legacy server and a server advertising `collectionPagesV1`. End channel and group pages at different points. Interrupt page two, remove access, then resume. Check that only authorized rows survive. Move a group after another user reorders the list and verify that the client refreshes without replaying the write. Check deferred DM previews retain their position.
+
+In channel and DM messages, open **View reactions** with the keyboard and with the context menu. On the negotiated path verify zero people reads on open and one filtered read on selection. Switch symbols during a slow response, load older symbols and another page of people, dismiss with Escape and check focus. Confirm that inspection never toggles a chip, a second user's event does not change your selection and existing chips remain usable at 20 distinct symbols. Repeat in all themes with reduced motion.
+
 ## Test Tools
 
 | Tool                            | Purpose                                                  |

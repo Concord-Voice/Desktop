@@ -253,6 +253,22 @@ describe('ConversationList', () => {
     expect(screen.getByText('Alice')).toBeInTheDocument();
   });
 
+  it('keeps the authorized list visible and offers a retry after a failed refresh', () => {
+    const fetchConversations = vi.fn().mockResolvedValue(undefined);
+    useDMStore.setState({
+      conversations: [makeConversation()],
+      isLoading: false,
+      error: 'Could not refresh conversations',
+      fetchConversations,
+    });
+    render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
+
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not refresh conversations');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(fetchConversations).toHaveBeenCalledTimes(1);
+  });
+
   it('updates a 1:1 DM row from live friend presence', async () => {
     useFriendStore.getState().addFriend({
       id: 'friendship-1',

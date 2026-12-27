@@ -18,10 +18,9 @@ import ServerTagBadge from '../common/ServerTagBadge';
 import MessageActions from './MessageActions';
 import ReactionBar from './ReactionBar';
 import ReplyPreviewBar from './ReplyPreviewBar';
-import MessageContextMenu from './MessageContextMenu';
 import LazyEmojiPicker from '../EmojiPicker/LazyEmojiPicker';
-import { toggleReaction } from '../../services/messaging/reactionService';
-import DeleteMessageModal from './DeleteMessageModal';
+import { toggleMessageReaction } from '../../services/messaging/messageReactions';
+import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import {
   getEmojiOnlyCount,
   getEmojiSizeClass,
@@ -52,6 +51,9 @@ import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import './Message.css';
 
 // Stable empty references to avoid infinite re-renders when DM context skips server data
+const DeleteMessageModal = React.lazy(() => import('./DeleteMessageModal'));
+const MessageContextMenu = React.lazy(() => import('./MessageContextMenu'));
+
 const EMPTY_MEMBERS: never[] = [];
 const EMPTY_ROLES: Record<string, never[]> = {};
 const EMPTY_DM_PARTICIPANTS: never[] = [];
@@ -278,6 +280,8 @@ function MessageOverlays({
   setContextMenu,
   reactionPicker,
   setReactionPicker,
+  reactionViewerOpen,
+  setReactionViewerOpen,
   onEdit,
   onDelete,
   onReply,
@@ -297,6 +301,8 @@ function MessageOverlays({
   setContextMenu: (v: { x: number; y: number } | null) => void;
   reactionPicker: { x: number; y: number } | null;
   setReactionPicker: (v: { x: number; y: number } | null) => void;
+  reactionViewerOpen: boolean;
+  setReactionViewerOpen: (v: boolean) => void;
   onEdit?: EditHandler;
   onDelete?: (messageId: string) => void;
   onReply?: (message: MessageWithStatus) => void;
@@ -308,9 +314,11 @@ function MessageOverlays({
   const editHandler = canEdit && onEdit ? () => setIsEditing(true) : undefined;
   const deleteHandler = canModify ? onDelete : undefined;
   const requestDeleteHandler = canModify ? () => setShowDeleteModal(true) : undefined;
-  const replyHandler = onReply ? () => onReply(message) : undefined;
-  const pinHandler = onPinToggle ? () => onPinToggle(message) : undefined;
-  const hasReactions = Boolean(message.reactions && message.reactions.length > 0);
+  const replyHandler = onReply?.bind(null, message);
+  const pinHandler = onPinToggle?.bind(null, message);
+  const hasReactions = Boolean(message.reactions?.length || message.reactions_next_cursor);
+  const collectionPagesV1Enabled = useCollectionPagesV1Enabled();
+  const [reactionError, setReactionError] = useState<string | null>(null);
 
   return (
     <>
@@ -329,45 +337,71 @@ function MessageOverlays({
         onReaction={(pos) => setReactionPicker(pos)}
       />
 
-      {hasReactions && <ReactionBar messageId={message.id} reactions={message.reactions ?? []} />}
-
-      {onDelete && (
-        <DeleteMessageModal
-          isOpen={showDeleteModal}
-          onClose={() => setShowDeleteModal(false)}
-          onConfirm={() => {
-            onDelete(message.id);
-            setShowDeleteModal(false);
-          }}
+      {hasReactions && (
+        <ReactionBar
+          channelId={message.channel_id}
+          messageId={message.id}
+          reactions={message.reactions ?? []}
+          reactionsNextCursor={message.reactions_next_cursor}
+          viewerOpen={reactionViewerOpen}
+          onViewerOpen={() => setReactionViewerOpen(true)}
+          onViewerClose={() => setReactionViewerOpen(false)}
         />
+      )}
+
+      {onDelete && showDeleteModal && (
+        <React.Suspense fallback={null}>
+          <DeleteMessageModal
+            isOpen
+            onClose={() => setShowDeleteModal(false)}
+            onConfirm={() => {
+              onDelete(message.id);
+              setShowDeleteModal(false);
+            }}
+          />
+        </React.Suspense>
       )}
 
       {contextMenu && (
-        <MessageContextMenu
-          message={message}
-          position={contextMenu}
-          isOwnMessage={isOwnMessage}
-          canModify={canModify}
-          onClose={() => setContextMenu(null)}
-          onEdit={editHandler}
-          onDelete={() => {
-            if (onDelete) {
-              setShowDeleteModal(true);
-            }
-          }}
-          onReaction={() => setReactionPicker(contextMenu)}
-          onReply={replyHandler}
-          onPin={pinHandler}
-          isPinned={!!message.pinned_at}
-          canPin={canPin}
-        />
+        <React.Suspense fallback={null}>
+          <MessageContextMenu
+            message={message}
+            position={contextMenu}
+            isOwnMessage={isOwnMessage}
+            canModify={canModify}
+            onClose={() => setContextMenu(null)}
+            onEdit={editHandler}
+            onDelete={() => setShowDeleteModal(Boolean(onDelete))}
+            onReaction={() => setReactionPicker(contextMenu)}
+            onViewReactions={hasReactions ? () => setReactionViewerOpen(true) : undefined}
+            onReply={replyHandler}
+            onPin={pinHandler}
+            isPinned={!!message.pinned_at}
+            canPin={canPin}
+          />
+        </React.Suspense>
       )}
 
+      {reactionError && (
+        <p role="alert" className="reaction-toggle-error">
+          {reactionError}
+        </p>
+      )}
       {reactionPicker && (
         <LazyEmojiPicker
           onSelect={(emoji: string) => {
             setReactionPicker(null);
-            toggleReaction(message.id, emoji).catch(() => {});
+            setReactionError(null);
+            void toggleMessageReaction(
+              message.channel_id,
+              message.id,
+              emoji,
+              collectionPagesV1Enabled
+            ).catch((error: unknown) => {
+              setReactionError(
+                error instanceof Error ? error.message : 'Could not update reaction.'
+              );
+            });
           }}
           onClose={() => setReactionPicker(null)}
           mode="popover"
@@ -635,6 +669,7 @@ const Message: React.FC<MessageProps> = ({
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [reactionPicker, setReactionPicker] = useState<{ x: number; y: number } | null>(null);
+  const [reactionViewerOpen, setReactionViewerOpen] = useState(false);
 
   // Keep a failed draft until cancel or resubmit. Otherwise, it mirrors the content while
   // not editing, and takes new content during editing only if the user has not changed the draft. An edit
@@ -855,6 +890,8 @@ const Message: React.FC<MessageProps> = ({
           setContextMenu={setContextMenu}
           reactionPicker={reactionPicker}
           setReactionPicker={setReactionPicker}
+          reactionViewerOpen={reactionViewerOpen}
+          setReactionViewerOpen={setReactionViewerOpen}
           onEdit={onEdit}
           onDelete={onDelete}
           onReply={onReply}

@@ -36,6 +36,7 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Added
 
+- **Chat** — View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
 - **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
 - **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
 

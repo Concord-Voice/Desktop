@@ -4,6 +4,10 @@ import { useDMStore } from '../../stores/chat/dmStore';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
+import {
+  isCollectionPagesV1Enabled,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
 import { e2eeService, type E2EEChannelOperationGuard } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
@@ -538,6 +542,9 @@ function buildEndpoint(type: 'channel' | 'dm', channelId: string, limit: number,
       : apiPath`/api/v1/channels/${channelId}/messages`;
   const query = new URLSearchParams({ limit: String(limit) });
   if (before) query.set('before', before);
+  if (isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
+    query.set('reaction_summary', 'v1');
+  }
   return { path, query };
 }
 

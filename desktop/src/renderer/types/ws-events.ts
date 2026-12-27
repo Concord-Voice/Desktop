@@ -101,12 +101,21 @@ const ReactionUserSchema = z.object({
   display_name: z.string().optional(),
 });
 
+const CustomEmojiSummarySchema = z.object({
+  id: UUID,
+  server_id: UUID,
+  name: z.string(),
+  url: z.string(),
+  is_animated: z.boolean(),
+});
+
 /** ReactionSummary — grouped reaction state for one emoji on one message. */
 const ReactionSummarySchema = z.object({
   emoji: z.string(),
   count: z.number().int().nonnegative(),
-  users: z.array(ReactionUserSchema),
+  users: z.array(ReactionUserSchema).optional(),
   me: z.boolean(),
+  custom_emoji: CustomEmojiSummarySchema.optional(),
 });
 
 /** RepliedToSummary — preview of a parent message attached to a reply. */

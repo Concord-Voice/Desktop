@@ -8,10 +8,19 @@
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
 import {
+  inheritReactionSelection,
+  refreshReactionSummary,
+} from '../../services/messaging/messageReactions';
+import {
+  isCollectionPagesV1Enabled,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
+import {
   MESSAGE_STORAGE_CAPACITY_ERROR,
   type Channel,
   type ChannelGroup,
   type MessageWithStatus,
+  type ReactionSummary,
 } from '../../types/chat';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -159,6 +168,23 @@ function shouldShowChannelDesktopNotification(
     isWindowFocused: document.hasFocus(),
     isActiveChannel: channelId === activeChannelId,
   });
+}
+
+function viewerReactionSummary(
+  summary: ReactionSummary,
+  prior: ReactionSummary | undefined,
+  actorUserId: string,
+  selfId: string | undefined,
+  negotiated: boolean
+): ReactionSummary {
+  const legacyMe = summary.users?.some((user) => user.user_id === selfId);
+  // A broadcast's me field belongs to the actor. Another user's change
+  // must preserve the viewer's state, even when the event omits users.
+  const me = actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
+  const users = negotiated ? undefined : (summary.users ?? prior?.users ?? []);
+  const row = { ...summary, users, me };
+  if (negotiated && actorUserId !== selfId) inheritReactionSelection(row, prior);
+  return row;
 }
 
 function buildOtherPresenceFromSnapshot(
@@ -2110,25 +2136,36 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       channelId: string,
       messageId: string,
       emoji: string,
-      summary: {
-        emoji: string;
-        count: number;
-        users: Array<{ user_id: string; username: string; display_name?: string }>;
-        me: boolean;
-      } | null
+      summary: ReactionSummary | null,
+      actorUserId: string,
+      removal = false
     ) => {
-      const messages = useChatStore.getState().messagesByChannel.get(channelId);
-      const message = messages?.find((m) => m.id === messageId);
+      const negotiated = isCollectionPagesV1Enabled(
+        useClientConfigStore.getState().serverCapabilities
+      );
+      const message = useChatStore
+        .getState()
+        .messagesByChannel.get(channelId)
+        ?.find((m) => m.id === messageId);
       if (!message) return;
 
-      const currentReactions = message.reactions || [];
+      const currentReactions = message.reactions ?? [];
       const selfId = useUserStore.getState().user?.id;
-      let updatedReactions;
+      const idx = currentReactions.findIndex((r) => r.emoji === emoji);
+      // A peer count cannot tell whether we selected a symbol on a later page.
+      // Keep it behind the cursor unless the viewer-specific read includes it.
+      const unknownViewer = idx < 0 && message.reactions_next_cursor && actorUserId !== selfId;
+      if (negotiated && (summary?.emoji !== emoji || (unknownViewer && summary.count > 0))) {
+        void refreshReactionSummary(channelId, messageId).catch(() => undefined);
+        return;
+      }
+      if (summary?.emoji !== emoji && (!removal || summary)) return;
 
+      let updatedReactions;
       if (summary && summary.count > 0) {
-        const idx = currentReactions.findIndex((r) => r.emoji === emoji);
         updatedReactions = [...currentReactions];
-        const withMe = { ...summary, me: summary.users.some((u) => u.user_id === selfId) };
+        const prior = currentReactions[idx];
+        const withMe = viewerReactionSummary(summary, prior, actorUserId, selfId, negotiated);
         if (idx >= 0) {
           updatedReactions[idx] = withMe;
         } else {
@@ -2148,7 +2185,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id
       );
     });
 
@@ -2158,7 +2196,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id,
+        true
       );
     });
 
@@ -2440,18 +2480,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const group = msg.data.channel_group as unknown as ChannelGroup;
       const activeServerId = useServerStore.getState().activeServerId;
       if (group.server_id === activeServerId) {
-        useChannelStore.getState().addChannelGroup(group);
+        useChannelStore.getState().applyChannelGroupEvent(group);
       }
     });
 
     // Channel group updated — msg.data narrowed to ChannelGroupUpdatedPayload.
     const unsubGroupUpdated = wsService.on('channel_group_updated', (msg) => {
-      const group = msg.data.channel_group;
-      useChannelStore.getState().updateChannelGroup(group.id, {
-        name: group.name,
-        position: group.position,
-        updated_at: group.updated_at,
-      });
+      const group = msg.data.channel_group as unknown as ChannelGroup;
+      if (group.server_id === useServerStore.getState().activeServerId) {
+        useChannelStore.getState().applyChannelGroupEvent(group);
+      }
     });
 
     // Channel group deleted — msg.data narrowed to ChannelGroupDeletedPayload.

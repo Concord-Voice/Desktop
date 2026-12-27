@@ -133,6 +133,10 @@ export const ServerCapabilitiesSchema = z.object({
     /** Most participants one group DM may hold, the creator included. Absent on
      *  older servers, which hold 10: read it through `selectMaxGroupDMMembers`. */
     maxGroupDMMembers: z.number().int().positive().optional().catch(undefined),
+    /** Versioned collection envelopes and cursor traversal. Only an explicit
+     *  true opts the renderer into `page=v1`; absent or false keeps the legacy
+     *  one-shot reads for older control planes. */
+    collectionPagesV1: z.boolean().optional(),
   }),
   /** User-visible settings a self-hosted operator changed from their defaults.
    *  Absent when there are none. An entry this build cannot read becomes null, so
@@ -303,6 +307,19 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
  *  server, a failed fetch, not yet loaded) reads false. */
 export function usePurgeKeepsPinned(): boolean {
   return useClientConfigStore((s) => s.serverCapabilities?.features.purgeKeepsPinned === true);
+}
+
+/** Whether the selected server explicitly negotiated cursor-based collection
+ * pages. Unknown, absent, and false deliberately retain the legacy endpoint
+ * behavior until the server advertises this version. */
+export function isCollectionPagesV1Enabled(
+  capabilities: ServerCapabilities | null | undefined
+): boolean {
+  return capabilities?.features.collectionPagesV1 === true;
+}
+
+export function useCollectionPagesV1Enabled(): boolean {
+  return useClientConfigStore((s) => isCollectionPagesV1Enabled(s.serverCapabilities));
 }
 
 /** Whether the connected server is CONFIRMED not to take `include_pinned` on a
