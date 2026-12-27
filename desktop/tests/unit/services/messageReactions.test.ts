@@ -4,7 +4,10 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { mockMessage } from '../../mocks/fixtures';
 import { deferred } from '../../helpers/deferred';
-import { toggleMessageReaction } from '@/renderer/services/messaging/messageReactions';
+import {
+  refreshReactionSummary,
+  toggleMessageReaction,
+} from '@/renderer/services/messaging/messageReactions';
 import {
   toggleReaction,
   getNegotiatedReactions,
@@ -81,6 +84,34 @@ describe('negotiated message reaction updates', () => {
     expect(read()).toEqual([added]);
     expect(toggleReaction).toHaveBeenCalledTimes(1);
     expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles the missing summary while preserving live edits, additions and removals', async () => {
+    const peer = { emoji: '👀', count: 2, me: true };
+    const removed = { emoji: '🐢', count: 1, me: false };
+    const live = { ...peer, count: 3 };
+    const created = { emoji: '✨', count: 1, me: false };
+    const store = useChatStore.getState();
+    store.updateMessage(message.channel_id, message.id, { reactions: [initial, peer, removed] });
+    const reply = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    vi.mocked(getNegotiatedReactions).mockReturnValueOnce(reply.promise);
+    const pending = refreshReactionSummary(message.channel_id, message.id);
+    store.updateMessage(message.channel_id, message.id, { reactions: [initial, live, created] });
+    reply.resolve({ reactions: [added, peer, removed], nextCursor: 'more' });
+    await pending;
+    expect(read()).toEqual([added, live, created]);
+    expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a newer absolute count for the same emoji during a refresh', async () => {
+    const reply = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    vi.mocked(getNegotiatedReactions).mockReturnValueOnce(reply.promise);
+    const pending = refreshReactionSummary(message.channel_id, message.id);
+    const live = { ...added, count: 4 };
+    useChatStore.getState().updateMessage(message.channel_id, message.id, { reactions: [live] });
+    reply.resolve({ reactions: [added], nextCursor: null });
+    await pending;
+    expect(read()).toEqual([live]);
   });
 
   it('does not reconcile a terminal refusal or change any chips', async () => {

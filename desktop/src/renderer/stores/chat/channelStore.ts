@@ -5,11 +5,7 @@ import { Channel, ChannelGroup } from '../../types/chat';
 import { isValidUUID } from '../../utils/runtime/uuid';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
-import {
-  type CollectionPageRequest,
-  isInvalidCollectionPageError,
-  readCollectionPage,
-} from '../../services/system/collectionPages';
+import type { CollectionPageRequest } from '../../services/system/collectionPages';
 import {
   isCollectionPagesV1Enabled,
   useClientConfigStore,
@@ -55,23 +51,50 @@ interface ChannelFetchJournal {
   discarded: boolean;
   viewDiscarded: boolean;
   controller: AbortController;
-  abortOnReplace: boolean;
+  viewController: AbortController;
+  paged: boolean;
+  readers: Array<{
+    read: ExpirationPolicyReadRequest;
+    resolve: (result: ExpirationPolicyReadResult) => void;
+  }>;
 }
 
 const channelFetchJournals = new Set<ChannelFetchJournal>();
 const hasLiveChannelFetch = () =>
   Array.from(channelFetchJournals).some((journal) => !journal.discarded && !journal.viewDiscarded);
 
-function discardChannelFetches(
-  serverId?: string,
-  reason: 'replaced' | 'revoked' = 'revoked'
+function discardChannelView(journal: ChannelFetchJournal): void {
+  journal.viewDiscarded = true;
+  journal.viewController.abort();
+}
+
+function transferPolicyReaders(
+  journal: ChannelFetchJournal,
+  replacement: ChannelFetchJournal
 ): void {
+  // Only the replacement may publish. Each policy hook still fences earlier
+  // operations from that same hook when it receives the shared result.
+  for (const reader of journal.readers) {
+    if (journal.removedChannelIds.has(reader.read.targetId)) reader.resolve({ kind: 'superseded' });
+    else replacement.readers.push(reader);
+  }
+  journal.readers = [];
+}
+
+function discardChannelFetches(serverId?: string, replacement?: ChannelFetchJournal): void {
   for (const journal of channelFetchJournals) {
-    if (serverId !== undefined && journal.serverId !== serverId) continue;
+    if (serverId !== undefined && journal.serverId !== serverId) {
+      if (replacement) discardChannelView(journal);
+      continue;
+    }
+    if (replacement && journal.discarded) continue;
     journal.discarded = true;
-    // A replacement fences publication immediately. Let independent single-request
-    // policy reads settle, but stop paged walks and always abort on access loss.
-    if (reason === 'revoked' || journal.abortOnReplace) journal.controller.abort();
+    journal.viewController.abort();
+    if (replacement && !journal.paged && !journal.viewDiscarded && journal.readers.length) {
+      transferPolicyReaders(journal, replacement);
+    } else {
+      journal.controller.abort();
+    }
   }
 }
 
@@ -83,19 +106,6 @@ type ChannelRow = Record<string, unknown> & { id: string };
 
 function isChannelRow(value: unknown): value is ChannelRow {
   return isRecord(value) && typeof value.id === 'string' && value.id.length > 0;
-}
-
-function isChannelGroup(value: unknown): value is ChannelGroup {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.id.length > 0 &&
-    typeof value.server_id === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.position === 'number' &&
-    typeof value.created_at === 'string' &&
-    typeof value.updated_at === 'string'
-  );
 }
 
 function mapChannel(row: Record<string, unknown>): Channel {
@@ -217,37 +227,20 @@ function canReportChannelFetchError(
   return !journal.discarded && !journal.viewDiscarded && currentServerId === requestedServerId;
 }
 
-function isChannelReadSuperseded(
-  journal: ChannelFetchJournal,
-  currentServerId: string | null,
-  requestedServerId: string,
-  read: ExpirationPolicyReadRequest | undefined
-): boolean {
-  return Boolean(
-    read &&
-    (journal.discarded ||
-      journal.viewDiscarded ||
-      currentServerId !== requestedServerId ||
-      !isSameAuthLifecycle(read.lifecycle))
-  );
-}
-
 function isChannelFetchSuperseded(
   journal: ChannelFetchJournal,
   currentServerId: string | null,
-  requestedServerId: string,
-  read: ExpirationPolicyReadRequest | undefined
+  read?: ExpirationPolicyReadRequest
 ): boolean {
   return (
-    journal.discarded || isChannelReadSuperseded(journal, currentServerId, requestedServerId, read)
+    journal.discarded ||
+    Boolean(
+      read &&
+      (journal.viewDiscarded ||
+        currentServerId !== journal.serverId ||
+        !isSameAuthLifecycle(read.lifecycle))
+    )
   );
-}
-
-function channelFetchResult(
-  read: ExpirationPolicyReadRequest | undefined,
-  kind: 'superseded' | 'unavailable'
-): ExpirationPolicyReadResult | undefined {
-  return read ? { kind } : undefined;
 }
 
 function prepareChannelFetch(
@@ -330,51 +323,6 @@ async function fetchLegacyChannels(
   return channelSnapshot(data.channels, groups, journal, null);
 }
 
-function metadataString(metadata: Record<string, unknown>, field: string): string | null {
-  const value = metadata[field];
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function metadataCursor(
-  metadata: Record<string, unknown>,
-  field: string
-): string | null | undefined {
-  const value = metadata[field];
-  return value === null || (typeof value === 'string' && value.length > 0 && value.trim() === value)
-    ? value
-    : undefined;
-}
-
-function metadataGroups(metadata: Record<string, unknown>): ChannelGroup[] | null {
-  const groups = metadata.channel_groups;
-  return Array.isArray(groups) && groups.every(isChannelGroup) ? groups : null;
-}
-
-// Each list owns its cursors and IDs, even when both paths return the same token.
-async function collectChannelPages<T extends { id: string }>(
-  request: CollectionPageRequest<T>,
-  items: T[],
-  cursor: string | null,
-  orderRevision?: string
-): Promise<T[]> {
-  const rows = new Map<string, T>();
-  const seen = new Set<string>();
-  while (true) {
-    for (const row of items) {
-      if (!rows.has(row.id)) rows.set(row.id, row);
-    }
-    if (cursor === null) return Array.from(rows.values());
-    if (seen.has(cursor)) throw new Error('Repeated channel collection cursor');
-    seen.add(cursor);
-    const page = await readCollectionPage<T>({ ...request, query: { page: 'v1', cursor } });
-    if (orderRevision !== undefined && page.metadata.order_revision !== orderRevision) {
-      throw new Error('Channel group order changed while loading');
-    }
-    items = page.items;
-    cursor = page.nextCursor;
-  }
-}
-
 async function fetchPagedChannels(journal: ChannelFetchJournal): Promise<FetchedChannels> {
   const context = captureApiRequestContext();
   const signal = journal.controller.signal;
@@ -387,34 +335,13 @@ async function fetchPagedChannels(journal: ChannelFetchJournal): Promise<Fetched
     validateItem: isChannelRow,
   };
 
-  for (let attempt = 0; ; attempt++) {
-    // The first request has no cursor. Only a continuation can restart the traversal.
-    const page = await readCollectionPage(request);
-    const firstGroups = metadataGroups(page.metadata);
-    const groupCursor = metadataCursor(page.metadata, 'channel_groups_next_cursor');
-    const revision = metadataString(page.metadata, 'channel_groups_order_revision');
-    if (firstGroups === null || groupCursor === undefined || revision === null) {
-      throw new Error('Failed to load channel groups');
-    }
-    try {
-      const rows = await collectChannelPages(request, page.items, page.nextCursor);
-      const groups = await collectChannelPages<ChannelGroup>(
-        {
-          path: apiPath`/api/v1/servers/${journal.serverId}/channel-groups`,
-          field: 'channel_groups',
-          context,
-          signal,
-          validateItem: isChannelGroup,
-        },
-        firstGroups,
-        groupCursor,
-        revision
-      );
-      return channelSnapshot(rows, groups, journal, revision);
-    } catch (error) {
-      if (attempt > 0 || !isInvalidCollectionPageError(error)) throw error;
-    }
-  }
+  const { readChannelPages } = await import('../../services/system/channelPages');
+  const { rows, groups, revision } = await readChannelPages(
+    request,
+    journal.serverId,
+    journal.viewController.signal
+  );
+  return channelSnapshot(rows, groups, journal, revision);
 }
 
 function reconcileChannelGroupEvents(
@@ -524,6 +451,43 @@ function channelReadResult(
   return policy ? { kind: 'fresh', policy } : { kind: 'superseded' };
 }
 
+async function loadChannelSnapshot(
+  journal: ChannelFetchJournal,
+  read: ExpirationPolicyReadRequest | undefined,
+  get: () => ChannelState,
+  set: (state: Partial<ChannelState>) => void
+): Promise<undefined> {
+  const { serverId } = journal;
+  const superseded = () => isChannelFetchSuperseded(journal, get().currentServerId, read);
+  let rows: Channel[] | undefined;
+  try {
+    const prepared = prepareChannelFetch(serverId, get());
+    set(prepared.state);
+    const fetched = journal.paged
+      ? await fetchPagedChannels(journal)
+      : await fetchLegacyChannels(journal, superseded);
+    if (!fetched || superseded()) return;
+    set(buildFetchedChannelCommit(journal, serverId, prepared.updatedLastChannel, fetched, get()));
+    rows = fetched.channels;
+  } catch (error) {
+    if (!superseded())
+      reportChannelFetchError(journal, get().currentServerId, serverId, error, set);
+  } finally {
+    channelFetchJournals.delete(journal);
+    set({ isLoading: hasLiveChannelFetch() });
+    const { channels, currentServerId } = get();
+    for (const reader of journal.readers) {
+      if (isChannelFetchSuperseded(journal, currentServerId, reader.read)) {
+        reader.resolve({ kind: 'superseded' });
+      } else {
+        reader.resolve(
+          rows ? channelReadResult(reader.read, rows, channels) : { kind: 'unavailable' }
+        );
+      }
+    }
+  }
+}
+
 function removeChannelFromServerIndex(
   channelIdsByServer: Record<string, string[]>,
   channelId: string
@@ -557,7 +521,6 @@ export const useChannelStore = wrapStore(
 
           fetchChannels: async (serverId: string, read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
-            discardChannelFetches(serverId, 'replaced');
             const paged = isCollectionPagesV1Enabled(
               useClientConfigStore.getState().serverCapabilities
             );
@@ -570,44 +533,17 @@ export const useChannelStore = wrapStore(
               discarded: false,
               viewDiscarded: false,
               controller: new AbortController(),
-              abortOnReplace: !read || paged,
+              viewController: new AbortController(),
+              paged,
+              readers: [],
             };
+            discardChannelFetches(serverId, journal);
             channelFetchJournals.add(journal);
-            const prepared = prepareChannelFetch(serverId, get());
-            set(prepared.state);
-
-            const superseded = () =>
-              isChannelFetchSuperseded(journal, get().currentServerId, serverId, read);
-            try {
-              const fetched = paged
-                ? await fetchPagedChannels(journal)
-                : await fetchLegacyChannels(journal, superseded);
-              if (!fetched || superseded()) return channelFetchResult(read, 'superseded');
-              const committedState = get();
-              set(
-                buildFetchedChannelCommit(
-                  journal,
-                  serverId,
-                  prepared.updatedLastChannel,
-                  fetched,
-                  committedState
-                )
-              );
-              if (!read) return undefined;
-              if (superseded()) {
-                return { kind: 'superseded' };
-              }
-              return channelReadResult(read, fetched.channels, get().channels);
-            } catch (error) {
-              if (superseded()) {
-                return channelFetchResult(read, 'superseded');
-              }
-              reportChannelFetchError(journal, get().currentServerId, serverId, error, set);
-              return channelFetchResult(read, 'unavailable');
-            } finally {
-              channelFetchJournals.delete(journal);
-              set({ isLoading: hasLiveChannelFetch() });
-            }
+            if (!read) return loadChannelSnapshot(journal, read, get, set);
+            return new Promise<ExpirationPolicyReadResult>((resolve, reject) => {
+              journal.readers.push({ read, resolve });
+              loadChannelSnapshot(journal, read, get, set).catch(reject);
+            });
           },
 
           applyExpirationPolicy: (targetId: string, policy: ExpirationPolicy) => {
@@ -743,7 +679,7 @@ export const useChannelStore = wrapStore(
             // No server is selected, but access to other known servers has not
             // been revoked. Clear only the rendered server view and preserve
             // per-server key/search/message/unread state.
-            for (const journal of channelFetchJournals) journal.viewDiscarded = true;
+            for (const journal of channelFetchJournals) discardChannelView(journal);
             set({
               channels: [],
               channelGroups: [],

@@ -28,6 +28,7 @@ import { describeAdminRefusal, type AnyRankRefusal } from '../Permissions/anyRan
 import { focusTargetIn } from '../ui/focusTarget';
 import { moveVoiceParticipant } from '../../services/voice/voiceParticipantApi';
 import { Channel, ChannelGroup } from '../../types/chat';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import ChannelItem, { type VoiceMemberInfo } from './ChannelItem';
 import VoiceParticipantContextMenu, {
@@ -498,9 +499,9 @@ function ChannelLoadState({
 function canMoveCategory(
   ready: boolean,
   revision: string | null,
-  pending: string | null
+  pending: boolean
 ): revision is string {
-  return ready && revision !== null && revision !== 'over-limit' && pending === null;
+  return ready && revision !== null && revision !== 'over-limit' && !pending;
 }
 
 interface ChannelListProps {
@@ -576,7 +577,15 @@ const ChannelList: React.FC<ChannelListProps> = ({
     targetType: 'channel' | 'category' | 'gap';
   } | null>(null);
   const lastInsertRef = useRef<typeof dragInsertPos>(null);
-  const [pendingGroupMoveId, setPendingGroupMoveId] = useState<string | null>(null);
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const [pendingMove, setPendingMove] = useState<{
+    serverId: string;
+    authGeneration: number;
+  } | null>(null);
+  const movingGroup =
+    pendingMove !== null &&
+    pendingMove.serverId === activeServerId &&
+    pendingMove.authGeneration === authGeneration;
   // A drop the server refused because it would change "any rank" (Security#71),
   // for the server it was made on.
   const [moveRefusal, setMoveRefusal] = useState<{ serverId: string; message: string } | null>(
@@ -605,8 +614,8 @@ const ChannelList: React.FC<ChannelListProps> = ({
   const canReorderCategories =
     canReorder &&
     (collectionPagesV1Enabled
-      ? canMoveCategory(channelGroupsOrderReady, channelGroupsOrderRevision, pendingGroupMoveId)
-      : pendingGroupMoveId === null);
+      ? canMoveCategory(channelGroupsOrderReady, channelGroupsOrderRevision, movingGroup)
+      : !movingGroup);
   const currentUserId = useUserStore((s) => s.user?.id);
 
   // ── Voice-participant interactivity (#487 Scope A/B) ──
@@ -775,6 +784,8 @@ const ChannelList: React.FC<ChannelListProps> = ({
     if (activeServerId) {
       if (channelFetchRef.current !== activeServerId) {
         channelFetchRef.current = activeServerId;
+        collectionPagesEnabledRef.current = collectionPagesV1Enabled;
+        groupRefreshEpochRef.current = channelGroupRefreshEpoch;
         fetchChannels(activeServerId);
       }
     } else {
@@ -785,7 +796,13 @@ const ChannelList: React.FC<ChannelListProps> = ({
       // Allow refetch if effect re-runs with a different serverId
       // (but NOT on StrictMode unmount — ref persists across remounts)
     };
-  }, [activeServerId, fetchChannels, clearChannelView]);
+  }, [
+    activeServerId,
+    fetchChannels,
+    clearChannelView,
+    collectionPagesV1Enabled,
+    channelGroupRefreshEpoch,
+  ]);
 
   // A capability discovered after the legacy startup read must replace that
   // snapshot with a complete negotiated one. Structural events advance the
@@ -797,17 +814,14 @@ const ChannelList: React.FC<ChannelListProps> = ({
       groupRefreshEpochRef.current = channelGroupRefreshEpoch;
       return;
     }
-    const capabilityChanged = !collectionPagesEnabledRef.current;
+    // Do not acknowledge discovery while a legacy request is still in flight.
+    if (isLoading) return;
+    const needsRefresh =
+      !collectionPagesEnabledRef.current ||
+      groupRefreshEpochRef.current !== channelGroupRefreshEpoch;
     collectionPagesEnabledRef.current = true;
-    const groupOrderChanged = groupRefreshEpochRef.current !== channelGroupRefreshEpoch;
-    if (channelGroupsOrderReady) {
-      groupRefreshEpochRef.current = channelGroupRefreshEpoch;
-      return;
-    }
-    if (!isLoading && (capabilityChanged || groupOrderChanged)) {
-      groupRefreshEpochRef.current = channelGroupRefreshEpoch;
-      fetchChannels(activeServerId);
-    }
+    groupRefreshEpochRef.current = channelGroupRefreshEpoch;
+    if (!channelGroupsOrderReady && needsRefresh) fetchChannels(activeServerId);
   }, [
     activeServerId,
     channelGroupRefreshEpoch,
@@ -1144,27 +1158,33 @@ const ChannelList: React.FC<ChannelListProps> = ({
       if (!prepared) return;
 
       const saveNegotiatedMove = async (orderRevision: string) => {
-        setPendingGroupMoveId(sourceId);
+        const moveScope = { serverId: activeServerId, ...captureAuthLifecycle() };
+        const stillHere = () =>
+          isSameAuthLifecycle(moveScope) &&
+          useServerStore.getState().activeServerId === activeServerId;
+        setPendingMove(moveScope);
         await saveNegotiatedCategoryMove({
           serverId: activeServerId,
           sourceId,
           destinationRank: prepared.destinationRank,
           orderRevision,
           onSuccess: (move) => {
+            if (!stillHere()) return;
             applyChannelGroupMove(move.group, move.orderRevision);
             itemRefs.current.get(sourceId)?.focus();
           },
           onFailure: (message) => {
+            if (!stillHere()) return;
             setMoveRefusal({ serverId: activeServerId, message });
             void fetchChannels(activeServerId);
           },
         });
-        setPendingGroupMoveId(null);
+        setPendingMove((pending) => (pending === moveScope ? null : pending));
       };
 
       if (collectionPagesV1Enabled) {
         const orderRevision = channelGroupsOrderRevision;
-        if (!canMoveCategory(channelGroupsOrderReady, orderRevision, pendingGroupMoveId)) return;
+        if (!canMoveCategory(channelGroupsOrderReady, orderRevision, movingGroup)) return;
         await saveNegotiatedMove(orderRevision);
         return;
       }
@@ -1193,7 +1213,7 @@ const ChannelList: React.FC<ChannelListProps> = ({
       channelGroupsOrderRevision,
       collectionPagesV1Enabled,
       fetchChannels,
-      pendingGroupMoveId,
+      movingGroup,
       updateChannelGroup,
     ]
   );

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '../../../test-utils';
+import { fireEvent, render, screen, waitFor } from '../../../test-utils';
+import { deferred } from '../../../helpers/deferred';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import ReactionViewer from '@/renderer/components/Chat/ReactionViewer';
 
@@ -238,6 +239,90 @@ describe('ReactionViewer', () => {
 
     await waitFor(() => expect(screen.queryByText('Sam')).not.toBeInTheDocument());
     expect(getReactionUsers).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a selected overflow emoji through unrelated base-page updates', async () => {
+    const { getNegotiatedReactions, getReactionUsers } =
+      await import('@/renderer/services/messaging/reactionService');
+    const people = deferred<Awaited<ReturnType<typeof getReactionUsers>>>();
+    vi.mocked(getNegotiatedReactions).mockResolvedValueOnce({
+      reactions: [{ emoji: '👀', count: 1, me: false }],
+      nextCursor: null,
+    });
+    vi.mocked(getReactionUsers).mockReturnValueOnce(people.promise);
+    const props = {
+      messageId: 'message-1',
+      anchorRef: createAnchorRef(),
+      reactions,
+      reactionsNextCursor: 'more',
+      negotiated: true,
+      onClose: vi.fn(),
+    };
+    const view = render(<ReactionViewer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    const overflow = await screen.findByRole('button', { name: '👀, 1 reaction' });
+    fireEvent.click(overflow);
+    view.rerender(<ReactionViewer {...props} reactions={[reactions[1]]} />);
+    expect(overflow).toHaveAttribute('aria-pressed', 'true');
+    people.resolve({ users: [{ user_id: 'user-3', username: 'Jo' }], nextCursor: null });
+    expect(await screen.findByText('Jo')).toBeInTheDocument();
+    expect(getReactionUsers).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps both reads alive across close callback changes and uses the latest callback', async () => {
+    const { getNegotiatedReactions, getReactionUsers } =
+      await import('@/renderer/services/messaging/reactionService');
+    const people = deferred<Awaited<ReturnType<typeof getReactionUsers>>>();
+    const symbols = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    vi.mocked(getReactionUsers).mockReturnValueOnce(people.promise);
+    vi.mocked(getNegotiatedReactions).mockReturnValueOnce(symbols.promise);
+    const props = {
+      messageId: 'message-1',
+      anchorRef: createAnchorRef(),
+      reactions,
+      reactionsNextCursor: 'more',
+      negotiated: true,
+      onClose: vi.fn(),
+    };
+    const view = render(<ReactionViewer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: '👍, 2 reactions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    const onClose = vi.fn();
+    view.rerender(<ReactionViewer {...props} onClose={onClose} />);
+    people.resolve({ users: [{ user_id: 'user-4', username: 'Max' }], nextCursor: null });
+    symbols.resolve({ reactions: [{ emoji: '👀', count: 1, me: false }], nextCursor: null });
+    expect(await screen.findByText('Max')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '👀, 1 reaction' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('aborts old reads and resets loading when the message changes or the viewer closes', async () => {
+    const { getNegotiatedReactions, getReactionUsers } =
+      await import('@/renderer/services/messaging/reactionService');
+    const symbols = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    const people = deferred<Awaited<ReturnType<typeof getReactionUsers>>>();
+    vi.mocked(getNegotiatedReactions).mockReturnValueOnce(symbols.promise);
+    vi.mocked(getReactionUsers).mockReturnValueOnce(people.promise);
+    const props = {
+      messageId: 'message-1',
+      anchorRef: createAnchorRef(),
+      reactions,
+      reactionsNextCursor: 'more',
+      negotiated: true,
+      onClose: vi.fn(),
+    };
+    const view = render(<ReactionViewer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+    const summarySignal = vi.mocked(getNegotiatedReactions).mock.calls[0][1]?.signal;
+    view.rerender(<ReactionViewer {...props} messageId="message-2" />);
+    expect(summarySignal?.aborted).toBe(true);
+    expect(screen.getByRole('button', { name: 'More emoji' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '👍, 2 reactions' }));
+    const peopleSignal = vi.mocked(getReactionUsers).mock.calls[0][2]?.signal;
+    view.unmount();
+    expect(peopleSignal?.aborted).toBe(true);
   });
 
   it('does not repeat a reaction-symbol continuation', async () => {

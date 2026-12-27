@@ -7,11 +7,7 @@ import type { StoreApi } from 'zustand';
 import { createStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
-import {
-  CollectionPageRequestError,
-  isInvalidCollectionPageError,
-  readCollectionPage,
-} from '../../services/system/collectionPages';
+import { CollectionPageRequestError } from '../../services/system/collectionPageContract';
 import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
 import {
   apiFetchInContext,
@@ -274,6 +270,7 @@ interface ReadSequence {
 }
 
 const readSequences = new Map<string, ReadSequence>();
+const overrideWalks = new Map<string, AbortController>();
 
 /**
  * Prefix of the effective-permission scopes, the effective override reads
@@ -518,7 +515,7 @@ function serverIdOfChannel(channelId: string): string | undefined {
   return useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id;
 }
 
-function isOverrideRow(value: unknown): value is Record<string, unknown> {
+function isOverrideRow(value: unknown): value is Record<string, unknown> & { id: string } {
   return isRecord(value) && typeof value.id === 'string' && value.id !== '';
 }
 
@@ -531,10 +528,6 @@ function sameCollectionMetadata(
     (key) => JSON.stringify(previous[key]) === JSON.stringify(next[key])
   );
 }
-
-type OverrideCollectionAttempt =
-  | { readonly metadata: Record<string, unknown>; readonly overrides: Record<string, unknown>[] }
-  | { readonly error: unknown; readonly requestedContinuation: boolean };
 
 async function readLegacyOverrideCollection(
   path: string,
@@ -558,85 +551,31 @@ async function readLegacyOverrideCollection(
   return body;
 }
 
-function isCurrentOverrideContext(context: ApiRequestContext): unknown {
-  return apiRequestContextIsCurrent(context)
-    ? null
-    : new DOMException('Override request context changed', 'AbortError');
-}
-
-async function readOverrideCollectionAttempt(
-  path: string,
-  context: ApiRequestContext,
-  signal: AbortSignal
-): Promise<OverrideCollectionAttempt> {
-  let metadata: Record<string, unknown> | undefined;
-  const overrides: Record<string, unknown>[] = [];
-  const cursors = new Set<string>();
-  let cursor: string | undefined;
-
-  while (true) {
-    const requestedContinuation = cursor !== undefined;
-    try {
-      const page = await readCollectionPage<Record<string, unknown>>({
-        path,
-        field: 'overrides',
-        context,
-        signal,
-        query: { page: 'v1', cursor },
-        validateItem: isOverrideRow,
-      });
-      const contextError = isCurrentOverrideContext(context);
-      if (contextError) return { error: contextError, requestedContinuation };
-      if (metadata === undefined) metadata = page.metadata;
-      else if (!sameCollectionMetadata(metadata, page.metadata)) {
-        return {
-          error: new Error('Override collection page metadata changed'),
-          requestedContinuation,
-        };
-      }
-      overrides.push(...page.items);
-      if (page.nextCursor === null) return { metadata, overrides };
-      if (cursors.has(page.nextCursor)) {
-        return {
-          error: new Error('Override collection page repeated a cursor'),
-          requestedContinuation,
-        };
-      }
-      cursors.add(page.nextCursor);
-      cursor = page.nextCursor;
-    } catch (error) {
-      return { error, requestedContinuation };
-    }
-  }
-}
-
-function shouldRestartOverrideCollection(attempt: OverrideCollectionAttempt): boolean {
-  return (
-    'error' in attempt &&
-    attempt.requestedContinuation &&
-    isInvalidCollectionPageError(attempt.error)
-  );
-}
-
-function overrideCollectionOrThrow(attempt: OverrideCollectionAttempt): Record<string, unknown> {
-  if ('metadata' in attempt) return { ...attempt.metadata, overrides: attempt.overrides };
-  throw attempt.error;
-}
-
 /** Stages every negotiated override page before a caller commits it. The list
  * metadata controls which editor rows are legal, so inconsistent pages are a
  * failed read rather than an arbitrary first/last-page selection. */
 async function readOverrideCollection(
   path: string,
   context: ApiRequestContext,
-  signal: AbortSignal
+  scopeKey: string
 ): Promise<Record<string, unknown>> {
+  overrideWalks.get(scopeKey)?.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
   if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
     return readLegacyOverrideCollection(path, context, signal);
   }
-  const first = await readOverrideCollectionAttempt(path, context, signal);
-  if (!shouldRestartOverrideCollection(first)) return overrideCollectionOrThrow(first);
-  return overrideCollectionOrThrow(await readOverrideCollectionAttempt(path, context, signal));
+  overrideWalks.set(scopeKey, controller);
+  try {
+    const { readCollectionSnapshot } = await import('../../services/system/collectionPages');
+    const { items, metadata } = await readCollectionSnapshot(
+      { path, field: 'overrides', context, signal, validateItem: isOverrideRow },
+      sameCollectionMetadata
+    );
+    return { ...metadata, overrides: items };
+  } finally {
+    if (overrideWalks.get(scopeKey) === controller) overrideWalks.delete(scopeKey);
+  }
 }
 
 function serverIdOfCategory(categoryId: string): string | undefined {
@@ -812,6 +751,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   // that follows an await (round 8): a continuation from the previous account
   // writes nothing.
   reset: () => {
+    for (const [key, walk] of overrideWalks) {
+      beginRead(key);
+      walk.abort();
+    }
+    overrideWalks.clear();
     clearPermissionReadSequences();
     set({
       serverRoles: {},
@@ -1099,7 +1043,10 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     // Raising the floor makes every read begun before now `stale`, and these
     // reads hold no local patch to reconcile, so a stale one simply writes
     // nothing. A read begun after this lands normally.
-    for (const channelId of channelIds) markWriteConfirmed(channelPermissionsScope(channelId));
+    for (const channelId of channelIds) {
+      overrideWalks.get(channelId)?.abort();
+      markWriteConfirmed(channelPermissionsScope(channelId));
+    }
     set((state) => {
       const cached = channelIds.filter((channelId) => channelId in state.channelPermissions);
       if (cached.length === 0) return state;
@@ -1141,7 +1088,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       const data = await readOverrideCollection(
         apiPath`/api/v1/channels/${channelId}/overrides`,
         context,
-        new AbortController().signal
+        channelId
       );
       if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(channelId, ticket);
@@ -1208,6 +1155,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
       markWriteConfirmed(channelId);
       set((state) => withoutOverride(state, channelId, overrideId));
+      if (overrideWalks.has(channelId)) await get().fetchChannelOverrides(channelId);
       return { ok: true } as const;
     }),
 
@@ -1225,7 +1173,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       const data = await readOverrideCollection(
         apiPath`/api/v1/categories/${categoryId}/overrides`,
         context,
-        new AbortController().signal
+        scopeKey
       );
       if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(`category:${categoryId}`, ticket);
@@ -1293,6 +1241,8 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
       markWriteConfirmed(`category:${categoryId}`);
       set((state) => withoutOverride(state, `category:${categoryId}`, overrideId));
+      if (overrideWalks.has(`category:${categoryId}`))
+        await get().fetchCategoryOverrides(categoryId);
       return { ok: true } as const;
     }),
 

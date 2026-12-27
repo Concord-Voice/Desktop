@@ -1013,6 +1013,54 @@ describe('dmStore', () => {
       expect(isIndexed('retained-dm-message')).toBe(true);
     });
 
+    it.each(['updateLastMessage', 'bumpConversation'] as const)(
+      'keeps a live preview from %s when a late page reports a deferred preview',
+      async (action) => {
+        useClientConfigStore.setState({
+          serverCapabilities: { features: { collectionPagesV1: true } },
+        } as never);
+        const started = deferred();
+        const release = deferred();
+        useDMStore.getState().addConversation({ ...mockConversation, lastMessageDeferred: true });
+        server.use(
+          http.get(`${API_BASE}/api/v1/dm/conversations`, async () => {
+            started.resolve();
+            await release.promise;
+            return HttpResponse.json({
+              conversations: [
+                {
+                  id: 'conv-1',
+                  is_group: false,
+                  is_personal: false,
+                  name: null,
+                  participants: [],
+                  last_message: null,
+                  last_message_deferred: true,
+                  unread_count: 0,
+                  created_at: '2025-01-01T00:00:00Z',
+                },
+              ],
+              next_cursor: null,
+            });
+          })
+        );
+        const fetching = useDMStore.getState().fetchConversations();
+        await started.promise;
+        useDMStore.getState()[action]('conv-1', {
+          content: 'live preview',
+          userId: 'user-1',
+          username: 'alice',
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+        release.resolve();
+        await fetching;
+        expect(useDMStore.getState().conversations[0]).toMatchObject({
+          lastMessage: { content: 'live preview' },
+          lastMessageDeferred: false,
+        });
+      }
+    );
+
     it('preserves newer message and unread updates while a stale response is in flight', async () => {
       const started = deferred();
       const release = deferred();

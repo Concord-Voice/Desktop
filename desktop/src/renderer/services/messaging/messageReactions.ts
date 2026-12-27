@@ -26,6 +26,24 @@ function updatedReactionRows(
 const pending = new Map<string, Promise<void>>();
 const refreshing = new Map<string, Promise<void>>();
 
+// Realtime updates replace only the affected row. Overlay those edits and
+// removals without discarding the entire refresh when a different emoji changes.
+function mergeReactionPage(
+  page: ReactionSummary[],
+  before: ReactionSummary[] = [],
+  current: ReactionSummary[] = []
+): ReactionSummary[] {
+  if (current === before) return page;
+  const prior = new Map(before.map((row) => [row.emoji, row]));
+  const merged = new Map(page.map((row) => [row.emoji, row]));
+  for (const row of current) {
+    if (prior.get(row.emoji) !== row) merged.set(row.emoji, row);
+    prior.delete(row.emoji);
+  }
+  for (const removed of prior.keys()) merged.delete(removed);
+  return [...merged.values()];
+}
+
 export function refreshReactionSummary(channelId: string, messageId: string): Promise<void> {
   const context = captureApiRequestContext();
   const key = JSON.stringify([context.authLifecycle.authGeneration, channelId, messageId]);
@@ -36,14 +54,9 @@ export function refreshReactionSummary(channelId: string, messageId: string): Pr
   const request = getNegotiatedReactions(messageId)
     .then((page) => {
       const current = findMessage(channelId, messageId);
-      if (
-        !current ||
-        current.reactions !== before.reactions ||
-        !apiRequestContextIsCurrent(context)
-      )
-        return;
+      if (!current || !apiRequestContextIsCurrent(context)) return;
       useChatStore.getState().updateMessage(channelId, messageId, {
-        reactions: page.reactions,
+        reactions: mergeReactionPage(page.reactions, before.reactions, current.reactions),
         reactions_next_cursor: page.nextCursor,
       });
     })

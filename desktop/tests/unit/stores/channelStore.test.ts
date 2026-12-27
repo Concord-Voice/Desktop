@@ -864,6 +864,70 @@ describe('channelStore expiration policy contract', () => {
     useAuthStore.getState().setAccessToken('mock-token');
   });
 
+  it.each(['commit', 'revoke', 'remove', 'clear'] as const)(
+    'settles independent legacy readers from the replacement after multiple refreshes (%s)',
+    async (outcome) => {
+      const first = deferred<void>();
+      const second = deferred<void>();
+      const third = deferred<void>();
+      const release = deferred<void>();
+      const finish = deferred<void>();
+      let visits = 0;
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/channels`, async () => {
+          const index = ++visits;
+          [first, second, third][index - 1].resolve();
+          await (index === 3 ? finish : release).promise;
+          return HttpResponse.json({
+            channels: [
+              {
+                ...mockChannel,
+                name: `snapshot-${index}`,
+                expiration_window_seconds: 86400,
+                expiration_updated_at: '2026-09-08T05:00:00Z',
+                expiration_revision: index,
+                expiration_backfill_pending: false,
+              },
+            ],
+          });
+        })
+      );
+      const store = useChannelStore.getState();
+      const read = () =>
+        store.fetchChannels('server-1', {
+          targetId: mockChannel.id,
+          lifecycle: captureAuthLifecycle(),
+        });
+      try {
+        const chat = read();
+        await first.promise;
+        const modal = read();
+        await second.promise;
+        const refresh = store.fetchChannels('server-1');
+        await third.promise;
+        if (outcome === 'revoke') store.removeServerChannels('server-1');
+        if (outcome === 'remove') store.removeChannel(mockChannel.id);
+        if (outcome === 'clear') store.clearChannelView();
+        finish.resolve();
+        await refresh;
+        const results = await Promise.all([chat, modal]);
+        if (outcome === 'commit') {
+          for (const result of results) {
+            expect(result).toMatchObject({ kind: 'fresh', policy: { revision: 3 } });
+          }
+          expect(useChannelStore.getState().channels[0].name).toBe('snapshot-3');
+        } else {
+          const kind = outcome === 'remove' ? 'missing' : 'superseded';
+          expect(results).toEqual([{ kind }, { kind }]);
+          expect(useChannelStore.getState().channels).toEqual([]);
+        }
+      } finally {
+        release.resolve();
+        finish.resolve();
+      }
+    }
+  );
+
   it('returns a fresh result only after the requested GET and preserves a live selection', async () => {
     useChannelStore.setState({ currentServerId: 'server-1', activeChannelId: 'channel-1' });
     const started = deferred();

@@ -1,5 +1,20 @@
+import {
+  CollectionPageRequestError,
+  isInvalidCollectionPageError,
+  MAX_PAGE_ROWS,
+} from './collectionPageContract';
+export {
+  CollectionPageRequestError,
+  isInvalidCollectionPageError,
+  MAX_PAGE_ROWS,
+} from './collectionPageContract';
 import type { ApiQueryParams } from './apiClient';
-import { apiFetchInContext, type ApiRequestContext } from './requestContext';
+import {
+  apiFetchInContext,
+  apiRequestContextIsCurrent,
+  type ApiRequestContext,
+} from './requestContext';
+import { AttachmentTooLargeError, readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 
 export interface CollectionPage<T> {
   readonly items: T[];
@@ -17,37 +32,15 @@ export interface CollectionPageRequest<T> {
   readonly validateItem?: (value: unknown) => value is T;
 }
 
-/** A non-2xx page response. Callers may restart a server-declared invalid page
- * once without conflating it with malformed JSON or a transport failure. */
-export class CollectionPageRequestError extends Error {
-  readonly status: number;
-  /** Server-declared refusal code, if the response used the API error envelope. */
-  readonly code: string | undefined;
-  /** Raw Retry-After header, retained for the collection owner to schedule a retry. */
-  readonly retryAfter: string | null;
-
-  constructor(status: number, code: string | undefined, retryAfter: string | null) {
-    super(`Collection page request failed (${status})`);
-    this.name = 'CollectionPageRequestError';
-    this.status = status;
-    this.code = code;
-    this.retryAfter = retryAfter;
-  }
-}
-
-export function isInvalidCollectionPageError(error: unknown): error is CollectionPageRequestError {
-  return (
-    error instanceof CollectionPageRequestError &&
-    error.status === 400 &&
-    error.code === 'invalid_page'
-  );
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const MAX_RETRY_AFTER_MS = 60_000;
+const MAX_PAGE_BYTES = 256 * 1024;
+// Four default-size pages cover the measured 151-row fixture. This limits
+// automatic work, including short pages, without limiting the complete list.
+const PAGES_PER_BURST = 4;
 
 function retryAfterDelayMs(retryAfter: string | null): number {
   const value = retryAfter?.trim();
@@ -93,13 +86,19 @@ function isTransientCollectionPageError(error: unknown): boolean {
   return error instanceof TypeError;
 }
 
-/**
- * Read and validate one negotiated collection page. This deliberately leaves
- * cursor traversal, duplicate policy, and cross-page metadata consistency to
- * each collection: those are endpoint contracts, not generic transport rules.
- */
+async function collectionJson(response: Response): Promise<unknown> {
+  try {
+    const bytes = await readBoundedBody(response, MAX_PAGE_BYTES);
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch (error) {
+    if (!(error instanceof AttachmentTooLargeError)) throw error;
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('Collection page exceeds the response size limit');
+  }
+}
+
 async function collectionPageError(response: Response): Promise<CollectionPageRequestError> {
-  const failure: unknown = await response.json().catch(() => undefined);
+  const failure: unknown = await collectionJson(response).catch(() => undefined);
   const code = isRecord(failure) && typeof failure.code === 'string' ? failure.code : undefined;
   return new CollectionPageRequestError(response.status, code, response.headers.get('Retry-After'));
 }
@@ -108,7 +107,7 @@ async function parseCollectionPage<T>(
   response: Response,
   request: CollectionPageRequest<T>
 ): Promise<CollectionPage<T>> {
-  const payload: unknown = await response.json();
+  const payload: unknown = await collectionJson(response);
   if (!isRecord(payload) || !Array.isArray(payload[request.field])) {
     throw new Error('Collection page response has an invalid envelope');
   }
@@ -121,6 +120,7 @@ async function parseCollectionPage<T>(
   }
 
   const items = payload[request.field] as unknown[];
+  if (items.length > MAX_PAGE_ROWS) throw new Error('Collection page has too many items');
   if (request.validateItem && !items.every(request.validateItem)) {
     throw new Error('Collection page response has an invalid item');
   }
@@ -134,7 +134,7 @@ async function readCollectionPageOnce<T>(
 ): Promise<CollectionPage<T>> {
   const response = await apiFetchInContext(
     request.path,
-    { signal: request.signal },
+    { signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]) },
     request.context,
     request.query
   );
@@ -166,5 +166,81 @@ export async function readCollectionPage<T>(
   } catch (error) {
     if (!isTransientCollectionPageError(error)) throw error;
     return retryCollectionPageOnce(request, error);
+  }
+}
+
+type Row = { id: string };
+type PageBudget = { pages: number };
+
+function assertCurrent(request: CollectionPageRequest<unknown>): void {
+  if (request.signal.aborted || !apiRequestContextIsCurrent(request.context)) {
+    throw new DOMException('Collection request changed', 'AbortError');
+  }
+}
+
+async function checkContinuation(
+  request: CollectionPageRequest<unknown>,
+  budget: PageBudget
+): Promise<void> {
+  assertCurrent(request);
+  if (budget.pages >= PAGES_PER_BURST) {
+    const { confirmCollectionContinuation } = await import('../../utils/ui/collectionContinuation');
+    await confirmCollectionContinuation(request);
+    budget.pages = 0;
+    assertCurrent(request);
+  }
+}
+
+/** Stage one logical list. A restart discards rows and cursors, but keeps its
+ * page budget. Channels and groups have independent budgets and first pages. */
+export async function collectPages<T extends Row>(
+  request: CollectionPageRequest<T>,
+  first: Pick<CollectionPage<T>, 'items' | 'nextCursor'>,
+  budget: PageBudget,
+  validateMetadata?: (metadata: Record<string, unknown>) => void
+): Promise<T[]> {
+  const rows = new Map<string, T>();
+  const seen = new Set<string>();
+  let current = first;
+  while (true) {
+    budget.pages++;
+    const size = rows.size;
+    for (const item of current.items) {
+      if (!rows.has(item.id)) rows.set(item.id, item);
+    }
+    const cursor = current.nextCursor;
+    if (cursor === null) return Array.from(rows.values());
+    if (seen.has(cursor)) throw new Error('Repeated collection cursor');
+    if (seen.size > 0 && rows.size === size) throw new Error('Collection page made no progress');
+    seen.add(cursor);
+    await checkContinuation(request, budget);
+    const page = await readCollectionPage({ ...request, query: { page: 'v1', cursor } });
+    assertCurrent(request);
+    validateMetadata?.(page.metadata);
+    current = page;
+  }
+}
+
+/** A failed initial request is final. An invalid continuation may restart once. */
+export async function readCollectionSnapshot<T extends Row>(
+  request: CollectionPageRequest<T>,
+  consistent?: (previous: Record<string, unknown>, next: Record<string, unknown>) => boolean
+): Promise<Pick<CollectionPage<T>, 'items' | 'metadata'>> {
+  const budget = { pages: 0 };
+  for (let attempt = 0; ; attempt++) {
+    const first = await readCollectionPage({ ...request, query: { page: 'v1' } });
+    assertCurrent(request);
+    try {
+      const items = await collectPages(request, first, budget, (metadata) => {
+        if (consistent && !consistent(first.metadata, metadata)) {
+          throw new Error('Collection page metadata changed');
+        }
+      });
+      assertCurrent(request);
+      return { items, metadata: first.metadata };
+    } catch (error) {
+      if (attempt > 0 || !isInvalidCollectionPageError(error)) throw error;
+      assertCurrent(request);
+    }
   }
 }

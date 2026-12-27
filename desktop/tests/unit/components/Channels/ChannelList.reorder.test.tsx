@@ -117,8 +117,10 @@ function dropGroupZeroAfterGroupOne() {
     effectAllowed: 'all',
     dropEffect: 'none',
   };
-  const source = screen.getByLabelText('group 0 channel group');
-  const target = screen.getByLabelText('group 1 channel group');
+  // The browser's transient drag preview lives outside the actual channel list.
+  const list = within(screen.getByLabelText('Server channels'));
+  const source = list.getByLabelText('group 0 channel group');
+  const target = list.getByLabelText('group 1 channel group');
   fireEvent.dragStart(source, { dataTransfer });
   fireEvent.dragOver(target, { dataTransfer, clientY: 100 });
   fireEvent.drop(target, { dataTransfer });
@@ -421,6 +423,71 @@ describe('ChannelList negotiated category reorder', () => {
     mockApiFetch.mockReset();
     fetchChannels.mockReset();
     seedList();
+  });
+
+  it('keeps a negotiated refresh pending through a legacy startup request', () => {
+    // Mutation: capability discovery consumes the transition while the list is loading.
+    setCollectionPages(false);
+    useChannelStore.setState({ isLoading: true, channelGroupsOrderReady: false });
+    renderList();
+    expect(fetchChannels).toHaveBeenCalledTimes(1);
+    fetchChannels.mockClear();
+    act(() => setCollectionPages(true));
+    expect(fetchChannels).not.toHaveBeenCalled();
+    act(() => useChannelStore.setState({ isLoading: false }));
+    expect(fetchChannels).toHaveBeenCalledExactlyOnceWith('server-1');
+    // A failed negotiated read should not trigger a retry loop.
+    act(() => useChannelStore.setState({ isLoading: true }));
+    act(() => useChannelStore.setState({ isLoading: false }));
+    expect(fetchChannels).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts only one read when the capability is already available on mount', () => {
+    setCollectionPages(true);
+    useChannelStore.setState({ channelGroupsOrderReady: false });
+    renderList();
+    expect(fetchChannels).toHaveBeenCalledExactlyOnceWith('server-1');
+  });
+
+  it.each([
+    ['server', 'refusal'],
+    ['server', 'success'],
+    ['server', 'network error'],
+    ['account', 'refusal'],
+    ['account', 'success'],
+  ])('ignores a late category save after switching %s (%s)', async (scope, outcome) => {
+    // Mutation: a stale callback restores the old server or changes the new view's order.
+    setCollectionPages(true);
+    seedGroups(2);
+    const group = useChannelStore.getState().channelGroups[0];
+    const pending = deferred<ReturnType<typeof reply>>();
+    mockApiFetch.mockReturnValue(pending.promise);
+    renderList();
+    dropGroupZeroAfterGroupOne();
+    await waitFor(() => expect(groupPatchCalls()).toHaveLength(1));
+    act(() => {
+      if (scope === 'server') {
+        seedList('server-2');
+        seedGroups(2, 'server-2');
+      } else {
+        useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+      }
+    });
+    fetchChannels.mockClear();
+    await act(async () => {
+      if (outcome === 'network error') pending.reject(new Error('offline'));
+      else
+        pending.resolve(
+          reply(outcome === 'success', {
+            channel_group: { ...group, position: 1 },
+            order_revision: 'stale',
+          })
+        );
+    });
+    expect(fetchChannels).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(useChannelStore.getState().channelGroupsOrderRevision).toBe('order-1');
+    expect(useChannelStore.getState().channelGroups[0].id).toBe('group-0');
   });
 
   it('moves one category with one conditional request at the 500-group boundary', async () => {

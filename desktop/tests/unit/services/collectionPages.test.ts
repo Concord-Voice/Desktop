@@ -25,21 +25,25 @@ describe('readCollectionPage', () => {
   afterEach(() => vi.useRealTimers());
 
   it.each(['', '   ', ' padded '])('rejects a blank or padded cursor %j', async (next_cursor) => {
-    fetchInContext.mockResolvedValue({
-      ok: true,
-      json: vi.fn().mockResolvedValue({ items: [], next_cursor }),
-    } as never);
+    fetchInContext.mockResolvedValue(Response.json({ items: [], next_cursor }));
 
     await expect(readCollectionPage(request)).rejects.toThrow('invalid cursor');
   });
 
+  it('accepts 100 items and rejects oversized pages before staging', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => i);
+    fetchInContext
+      .mockResolvedValueOnce(Response.json({ items, next_cursor: null }))
+      .mockResolvedValueOnce(Response.json({ items: [...items, 100], next_cursor: null }))
+      .mockResolvedValueOnce(Response.json({ items: ['x'.repeat(256 * 1024)], next_cursor: null }));
+    await expect(readCollectionPage(request)).resolves.toMatchObject({ items });
+    await expect(readCollectionPage(request)).rejects.toThrow('too many items');
+    await expect(readCollectionPage(request)).rejects.toThrow('response size limit');
+    expect(fetchInContext).toHaveBeenCalledTimes(3);
+  });
+
   it('preserves a typed invalid_page refusal for the caller one-restart policy', async () => {
-    fetchInContext.mockResolvedValue({
-      ok: false,
-      status: 400,
-      headers: new Headers(),
-      json: vi.fn().mockResolvedValue({ code: 'invalid_page' }),
-    } as never);
+    fetchInContext.mockResolvedValue(Response.json({ code: 'invalid_page' }, { status: 400 }));
 
     await expect(readCollectionPage(request)).rejects.toSatisfy((error: unknown) => {
       return (
@@ -49,10 +53,9 @@ describe('readCollectionPage', () => {
   });
 
   it('retries a transient page failure once', async () => {
-    fetchInContext.mockRejectedValueOnce(new TypeError('network failed')).mockResolvedValueOnce({
-      ok: true,
-      json: vi.fn().mockResolvedValue({ items: ['item-1'], next_cursor: null }),
-    } as never);
+    fetchInContext
+      .mockRejectedValueOnce(new TypeError('network failed'))
+      .mockResolvedValueOnce(Response.json({ items: ['item-1'], next_cursor: null }));
 
     await expect(readCollectionPage<string>(request)).resolves.toMatchObject({
       items: ['item-1'],
@@ -63,13 +66,15 @@ describe('readCollectionPage', () => {
 
   it('honors Retry-After before one 429 retry and preserves a later typed refusal', async () => {
     vi.useFakeTimers();
-    const refusal = {
-      ok: false,
-      status: 429,
-      headers: new Headers({ 'Retry-After': '17' }),
-      json: vi.fn().mockResolvedValue({ code: 'rate_limited' }),
-    } as never;
-    fetchInContext.mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal);
+    const refusal = () =>
+      Response.json(
+        { code: 'rate_limited' },
+        {
+          status: 429,
+          headers: { 'Retry-After': '17' },
+        }
+      );
+    fetchInContext.mockResolvedValueOnce(refusal()).mockResolvedValueOnce(refusal());
 
     const page = readCollectionPage(request);
     const rejection = expect(page).rejects.toEqual(
@@ -87,16 +92,8 @@ describe('readCollectionPage', () => {
 
   it('retries a 5xx page failure once without treating it as an invalid cursor', async () => {
     fetchInContext
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        headers: new Headers(),
-        json: vi.fn().mockResolvedValue({ code: 'unavailable' }),
-      } as never)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ items: ['recovered'], next_cursor: null }),
-      } as never);
+      .mockResolvedValueOnce(Response.json({ code: 'unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ items: ['recovered'], next_cursor: null }));
 
     await expect(readCollectionPage<string>(request)).resolves.toMatchObject({
       items: ['recovered'],
@@ -109,16 +106,16 @@ describe('readCollectionPage', () => {
     vi.useFakeTimers();
     const retryAt = new Date(Date.now() + 2_000).toUTCString();
     fetchInContext
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 429,
-        headers: new Headers({ 'Retry-After': retryAt }),
-        json: vi.fn().mockResolvedValue({ code: 'rate_limited' }),
-      } as never)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ items: ['after-wait'], next_cursor: null }),
-      } as never);
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'rate_limited' },
+          {
+            status: 429,
+            headers: { 'Retry-After': retryAt },
+          }
+        )
+      )
+      .mockResolvedValueOnce(Response.json({ items: ['after-wait'], next_cursor: null }));
 
     const page = readCollectionPage<string>(request);
     await vi.advanceTimersByTimeAsync(2_000);
@@ -128,12 +125,15 @@ describe('readCollectionPage', () => {
   });
 
   it('returns long cooldowns without retrying early', async () => {
-    fetchInContext.mockResolvedValue({
-      ok: false,
-      status: 429,
-      headers: new Headers({ 'Retry-After': '90' }),
-      json: vi.fn().mockResolvedValue({ code: 'rate_limited' }),
-    } as never);
+    fetchInContext.mockResolvedValue(
+      Response.json(
+        { code: 'rate_limited' },
+        {
+          status: 429,
+          headers: { 'Retry-After': '90' },
+        }
+      )
+    );
     await expect(readCollectionPage(request)).rejects.toMatchObject({
       status: 429,
       retryAfter: '90',
@@ -144,12 +144,15 @@ describe('readCollectionPage', () => {
   it('cancels a Retry-After delay without dispatching a second request', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
-    fetchInContext.mockResolvedValue({
-      ok: false,
-      status: 429,
-      headers: new Headers({ 'Retry-After': '30' }),
-      json: vi.fn().mockResolvedValue({ code: 'rate_limited' }),
-    } as never);
+    fetchInContext.mockResolvedValue(
+      Response.json(
+        { code: 'rate_limited' },
+        {
+          status: 429,
+          headers: { 'Retry-After': '30' },
+        }
+      )
+    );
 
     const page = readCollectionPage({ ...request, signal: controller.signal });
     await vi.advanceTimersByTimeAsync(0);

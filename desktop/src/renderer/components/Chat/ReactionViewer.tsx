@@ -1,4 +1,12 @@
-import React, { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, {
+  use,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactionSummary, ReactionUser } from '../../types/chat';
 import {
@@ -66,8 +74,7 @@ function appendUniqueUsers(existing: ReactionUser[], incoming: ReactionUser[]): 
   return [...existing, ...incoming.filter((user) => !known.has(user.user_id))];
 }
 
-function summarySignature(reaction: ReactionSummary | undefined): string | null {
-  if (!reaction) return null;
+function summarySignature(reaction: ReactionSummary): string {
   return `${reaction.count}:${reaction.me}:${reaction.custom_emoji?.id ?? ''}`;
 }
 
@@ -97,7 +104,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   const summaryRequestRef = useRef(0);
   const summaryControllerRef = useRef<AbortController | null>(null);
   const summaryCursorsRef = useRef(new Set<string>());
-  const previousBaseReactionsRef = useRef<ReactionSummary[] | null>(null);
+  const close = useEffectEvent(onClose);
   const [extraReactions, setExtraReactions] = useState<ReactionSummary[]>([]);
   const [summaryCursorOverride, setSummaryCursorOverride] = useState<string | null | undefined>(
     undefined
@@ -106,7 +113,8 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     summaryCursorOverride === undefined ? reactionsNextCursor : summaryCursorOverride;
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState<RetryableError | null>(null);
-  const [selectedEmoji, setSelectedEmoji] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ReactionSummary | null>(null);
+  const selectedEmoji = selection?.emoji ?? null;
   const [people, setPeople] = useState<PeopleState>(EMPTY_PEOPLE);
   const [now, setNow] = useState(() => Date.now());
 
@@ -127,11 +135,11 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     cancelSummaryRequest();
     peopleCursorsRef.current = new Set();
     summaryCursorsRef.current = new Set();
-    previousBaseReactionsRef.current = null;
+    setSummaryLoading(false);
     setExtraReactions([]);
     setSummaryCursorOverride(undefined);
     setSummaryError(null);
-    setSelectedEmoji(null);
+    setSelection(null);
     setPeople(EMPTY_PEOPLE);
   }, [cancelPeopleRequest, cancelSummaryRequest]);
 
@@ -173,12 +181,12 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     rootRef.current?.focus();
     const handlePointerDown = (event: MouseEvent) => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
-      onClose();
+      close();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        close();
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -189,7 +197,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [cancelPeopleRequest, cancelSummaryRequest, onClose]);
+  }, [cancelPeopleRequest, cancelSummaryRequest]);
 
   useEffect(() => {
     const deadlines: number[] = [];
@@ -207,23 +215,27 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     return () => globalThis.clearTimeout(timeout);
   }, [people.error?.retryAt, summaryError?.retryAt]);
 
+  const visibleReactions = [
+    ...reactions,
+    ...extraReactions.filter(
+      (reaction) => !reactions.some((baseReaction) => baseReaction.emoji === reaction.emoji)
+    ),
+  ];
+  const selected = visibleReactions.find((reaction) => reaction.emoji === selectedEmoji) ?? null;
+
+  useEffect(() => {
+    if (!selection || (selected && summarySignature(selection) === summarySignature(selected)))
+      return;
+    cancelPeopleRequest();
+    setPeople(EMPTY_PEOPLE);
+    setSelection(selected);
+  }, [cancelPeopleRequest, selected, selection]);
+
   useEffect(() => {
     // A message ID change crosses the viewer's authorization boundary.
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- Message scope reset clears authorized data.
     resetMessageScope();
   }, [messageId, resetMessageScope]);
-
-  useEffect(() => {
-    const previous = previousBaseReactionsRef.current;
-    previousBaseReactionsRef.current = reactions;
-    if (!previous || selectedEmoji === null) return;
-    const before = previous.find((reaction) => reaction.emoji === selectedEmoji);
-    const current = reactions.find((reaction) => reaction.emoji === selectedEmoji);
-    if (summarySignature(before) === summarySignature(current) && current) return;
-    cancelPeopleRequest();
-    setPeople(EMPTY_PEOPLE);
-    if (!current) setSelectedEmoji(null);
-  }, [cancelPeopleRequest, reactions, selectedEmoji]);
 
   const loadPeople = useCallback(
     async (emoji: string, cursor: string | null, append: boolean) => {
@@ -280,7 +292,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
 
   const selectReaction = useCallback(
     (reaction: ReactionSummary) => {
-      setSelectedEmoji(reaction.emoji);
+      setSelection(reaction);
       if (!negotiated) {
         cancelPeopleRequest();
         setPeople({ users: reaction.users ?? [], nextCursor: null, loading: false, error: null });
@@ -343,13 +355,6 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
     }
   }, [cancelSummaryRequest, messageId, negotiated, reactions, summaryCursor, summaryLoading]);
 
-  const visibleReactions = [
-    ...reactions,
-    ...extraReactions.filter(
-      (reaction) => !reactions.some((baseReaction) => baseReaction.emoji === reaction.emoji)
-    ),
-  ];
-  const selected = visibleReactions.find((reaction) => reaction.emoji === selectedEmoji) ?? null;
   const peopleRetryCopy = people.error ? retryCopy(people.error.retryAt, now) : null;
   const summaryRetryCopy = summaryError ? retryCopy(summaryError.retryAt, now) : null;
 

@@ -52,6 +52,8 @@ Direct-device link previews run through main-process guarded IPC (`linkPreview:f
 
 The renderer checks the connected server's `collectionPagesV1` capability. A paged refresh collects authorized rows in server order until the continuation is explicitly null. Channels and channel groups finish independently. Changes received during the refresh take precedence over older results. Revoked rows disappear immediately. A failed continuation cannot replace the list with a partial result.
 
+After four pages of a channel, group, conversation or override list, the renderer pauses if more rows remain. **Continue loading** resumes at the saved cursor for up to four more pages. **Cancel** discards the staged rows and leaves the last complete view in place. The user can continue until the list is complete.
+
 A group move sends the destination rank with the order revision from the complete list. If another user changed the order, refresh before moving again. A deferred DM preview means the latest message is available when the conversation opens. Its place in the list still reflects recent activity.
 
 A reaction chip toggles your reaction. **View reactions** opens the same viewer from the message or its context menu. On a supporting server, opening the viewer shows counts and requests no names. Selecting an emoji requests its people. More emoji and more people use independent pages. Closing the viewer discards those people. Older servers retain legacy reads.
