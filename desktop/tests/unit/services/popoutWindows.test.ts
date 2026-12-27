@@ -131,7 +131,7 @@ describe('opening a pop-out', () => {
 
     expect(openSpy.mock.calls).toEqual([['', 'concord-pip:call', 'popup']]);
     expect(popoutWindows.getSnapshot()).toEqual([
-      { id: 'call', kind: 'call', userId: undefined, win: children[0], pinned: true },
+      { id: 'call', kind: 'call', userId: undefined, win: children[0], pinned: true, canPin: true },
     ]);
     expect(onRefused).not.toHaveBeenCalled();
   });
@@ -142,7 +142,14 @@ describe('opening a pop-out', () => {
 
     expect(openSpy.mock.calls).toEqual([['', 'concord-pip:screen-user-7', 'popup']]);
     expect(popoutWindows.getSnapshot()).toEqual([
-      { id: 'screen-user-7', kind: 'screen', userId: 'user-7', win: children[0], pinned: true },
+      {
+        id: 'screen-user-7',
+        kind: 'screen',
+        userId: 'user-7',
+        win: children[0],
+        pinned: true,
+        canPin: true,
+      },
     ]);
     expect(onRefused).not.toHaveBeenCalled();
   });
