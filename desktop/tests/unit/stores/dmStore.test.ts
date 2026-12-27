@@ -355,6 +355,37 @@ describe('dmStore', () => {
     });
   });
 
+  it.each(['current', 'logout', 'clear'])(
+    'coalesces deferred order refreshes only for the current view (%s)',
+    (scope) => {
+      vi.useFakeTimers();
+      const original = useDMStore.getState().fetchConversations;
+      const fetchConversations = vi.fn().mockResolvedValue(undefined);
+      try {
+        useDMStore.setState({
+          conversations: [
+            { ...mockConversation, lastMessageDeferred: true },
+            { ...mockConversation2, lastMessageDeferred: true },
+            mockPersonalConv,
+          ],
+          fetchConversations,
+        });
+        const message = { content: 'live', userId: 'user-1', createdAt: '2026-01-01T00:00:00Z' };
+        useDMStore.getState().updateLastMessage('conv-personal', message);
+        useDMStore.getState().bumpConversation('conv-personal', message);
+        expect(fetchConversations).not.toHaveBeenCalled();
+        if (scope === 'logout') useAuthStore.getState().clearAccessToken();
+        if (scope === 'clear') useDMStore.getState().clearDMs();
+        vi.advanceTimersByTime(10000);
+        expect(fetchConversations).toHaveBeenCalledTimes(scope === 'current' ? 1 : 0);
+      } finally {
+        useDMStore.getState().clearDMs();
+        useDMStore.setState({ fetchConversations: original });
+        vi.useRealTimers();
+      }
+    }
+  );
+
   // ── Unread management ─────────────────────────────────────────────────
 
   describe('unread management', () => {
@@ -1021,25 +1052,27 @@ describe('dmStore', () => {
         } as never);
         const started = deferred();
         const release = deferred();
-        useDMStore.getState().addConversation({ ...mockConversation, lastMessageDeferred: true });
+        const rows = [mockConversation2, mockPersonalConv, mockConversation].map((row) => ({
+          ...row,
+          lastMessageDeferred: true,
+        }));
+        useDMStore.setState({ conversations: rows });
         server.use(
           http.get(`${API_BASE}/api/v1/dm/conversations`, async () => {
             started.resolve();
             await release.promise;
             return HttpResponse.json({
-              conversations: [
-                {
-                  id: 'conv-1',
-                  is_group: false,
-                  is_personal: false,
-                  name: null,
-                  participants: [],
-                  last_message: null,
-                  last_message_deferred: true,
-                  unread_count: 0,
-                  created_at: '2025-01-01T00:00:00Z',
-                },
-              ],
+              conversations: rows.map((row) => ({
+                id: row.id,
+                is_group: row.isGroup,
+                is_personal: row.isPersonal,
+                name: row.name,
+                participants: [],
+                last_message: null,
+                last_message_deferred: true,
+                unread_count: 0,
+                created_at: row.createdAt,
+              })),
               next_cursor: null,
             });
           })
@@ -1052,12 +1085,18 @@ describe('dmStore', () => {
           username: 'alice',
           createdAt: '2026-01-01T00:00:00Z',
         });
+        const order = () => useDMStore.getState().conversations.map((row) => row.id);
+        const liveOrder = order();
         release.resolve();
         await fetching;
+        const expected = ['conv-1', 'conv-2', 'conv-personal'];
+        expect(liveOrder).toEqual(expected);
+        expect(order()).toEqual(expected);
         expect(useDMStore.getState().conversations[0]).toMatchObject({
           lastMessage: { content: 'live preview' },
           lastMessageDeferred: false,
         });
+        useDMStore.getState().clearDMs();
       }
     );
 

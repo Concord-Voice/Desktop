@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { deferred } from '../../../helpers/deferred';
@@ -375,6 +376,50 @@ describe('ReactionViewer', () => {
       expect(screen.getByText('Reaction symbol continuation repeated')).toBeInTheDocument()
     );
     expect(screen.queryByText('👀')).not.toBeInTheDocument();
+  });
+
+  it('enables each throttled request at its own deadline without another click', async () => {
+    const { getReactionUsers, getNegotiatedReactions, ReactionRequestError } =
+      await import('@/renderer/services/messaging/reactionService');
+    const limited = (seconds: string) =>
+      new ReactionRequestError(429, 'Wait', 'rate_limited', undefined, undefined, seconds);
+    vi.mocked(getReactionUsers).mockRejectedValueOnce(limited('2'));
+    vi.mocked(getNegotiatedReactions).mockRejectedValueOnce(limited('5'));
+    vi.useFakeTimers();
+    try {
+      render(
+        <ReactionViewer
+          messageId="message-1"
+          anchorRef={createAnchorRef()}
+          reactions={reactions}
+          reactionsNextCursor="more"
+          negotiated
+          onClose={vi.fn()}
+        />
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '👍, 2 reactions' }));
+        fireEvent.click(screen.getByRole('button', { name: 'More emoji' }));
+      });
+      const more = screen.getByRole('button', { name: 'More emoji' });
+      const retries = screen.getAllByRole('button', { name: 'Retry' });
+      expect(retries).toHaveLength(2);
+      for (const button of retries) expect(button).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(more).toBeDisabled();
+      expect(retries.filter((button) => !button.hasAttribute('disabled'))).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(more).toBeEnabled();
+      for (const button of retries) expect(button).toBeEnabled();
+      expect(getReactionUsers).toHaveBeenCalledTimes(1);
+      expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('disables a selected-emoji retry until its rate-limit window ends', async () => {

@@ -1,4 +1,6 @@
-import { screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { render, screen, userEvent } from '../../test-utils';
+import Modal from '@/renderer/components/ui/Modal';
 import { http, HttpResponse } from 'msw';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
@@ -242,3 +244,52 @@ it('clears a paused category read on reset without restoring its status', async 
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(usePermissionStore.getState().overrideReadStates).toEqual({});
 });
+
+it.each(['Enter', 'Escape'])(
+  'keeps keyboard focus in the override prompt until %s and then restores the editor',
+  async (key) => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      createElement(Modal, {
+        title: 'Channel settings',
+        isOpen: true,
+        onClose,
+        children: createElement('button', null, 'Permissions'),
+      })
+    );
+    const invoker = screen.getByRole('button', { name: 'Permissions' });
+    invoker.focus();
+    const reads: number[] = [];
+    server.use(
+      http.get(overrides, ({ request }) => {
+        const n = pageNumber(request);
+        reads.push(n);
+        return HttpResponse.json({
+          overrides: [{ id: 'override-' + n }],
+          next_cursor: n === 5 ? null : String(n + 1),
+        });
+      })
+    );
+
+    const pending = usePermissionStore.getState().fetchChannelOverrides('channel-1');
+    const more = await screen.findByRole('button', { name: 'Continue loading' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+    await user.tab();
+    expect(more).toHaveFocus();
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(more).toHaveFocus();
+    await user.keyboard('{' + key + '}');
+    await pending;
+
+    expect(reads).toHaveLength(key === 'Enter' ? 5 : 4);
+    expect(more).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(invoker).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+  }
+);

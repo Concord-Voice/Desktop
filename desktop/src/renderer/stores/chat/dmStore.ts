@@ -175,8 +175,36 @@ function markConversationFetchUpdate(
   markConversationFetchMutation(conversationId, ...fields);
 }
 
-function sortConversationsByActivity(conversations: DMConversation[]): DMConversation[] {
+let orderRefresh = 0;
+
+function cancelOrderRefresh(): void {
+  window.clearTimeout(orderRefresh);
+  orderRefresh = 0;
+}
+
+function scheduleOrderRefresh(): void {
+  if (orderRefresh) return;
+  const context = captureApiRequestContext();
+  orderRefresh = window.setTimeout(() => {
+    orderRefresh = 0;
+    if (apiRequestContextIsCurrent(context)) void useDMStore.getState().fetchConversations();
+  }, CONVERSATIONS_FRESH_MS);
+}
+
+function sortConversationsByActivity(
+  conversations: DMConversation[],
+  changed: Set<string>,
+  refresh = !hasLiveConversationFetch()
+): DMConversation[] {
+  const deferred = conversations.some((row) => row.lastMessageDeferred);
+  if (deferred && refresh) scheduleOrderRefresh();
   return conversations.sort((a, b) => {
+    // Creation time says nothing about deferred activity. Only move live rows,
+    // preserving the server's relative order for everything else.
+    if (deferred) {
+      const delta = Number(changed.has(b.id)) - Number(changed.has(a.id));
+      if (delta || !changed.has(a.id)) return delta;
+    }
     const aTime = a.lastMessage?.createdAt || a.createdAt;
     const bTime = b.lastMessage?.createdAt || b.createdAt;
     return new Date(bTime).getTime() - new Date(aTime).getTime();
@@ -819,7 +847,7 @@ function reconcileConversationResponse(
     else delete invalidExpirationPolicyIds[row.id as string];
   }
 
-  let retainedOptimisticPreview = false;
+  const activity = new Set<string>();
   const conversations = rows
     .map((conversation) => mapConversation(conversation))
     .filter((conversation) => !journal.removedIds.has(conversation.id))
@@ -845,9 +873,9 @@ function reconcileConversationResponse(
         fetched.id,
         current.lastMessage
       );
-      if (keepsOptimisticPreview) retainedOptimisticPreview = true;
+      if (keepsOptimisticPreview) activity.add(fetched.id);
       const withRetainedPreview = keepsOptimisticPreview
-        ? { ...withExpirationPolicy, lastMessage: current.lastMessage }
+        ? { ...withExpirationPolicy, lastMessage: current.lastMessage, lastMessageDeferred: false }
         : withExpirationPolicy;
       const changedFields = journal.changedFieldsById.get(fetched.id);
       if (!changedFields) return withRetainedPreview;
@@ -858,7 +886,16 @@ function reconcileConversationResponse(
     });
   const fetchedIds = new Set(conversations.map((conversation) => conversation.id));
 
+  let changed = false;
   for (const conversation of currentState.conversations) {
+    if (
+      !journal.baselineIds.has(conversation.id) ||
+      journal.changedFieldsById.get(conversation.id)?.has('lastMessage')
+    ) {
+      changed = true;
+      if (conversation.lastMessage || !journal.baselineIds.has(conversation.id))
+        activity.add(conversation.id);
+    }
     if (fetchedIds.has(conversation.id)) continue;
     if (!journal.baselineIds.has(conversation.id) && !journal.removedIds.has(conversation.id)) {
       conversations.push(conversation);
@@ -870,16 +907,7 @@ function reconcileConversationResponse(
     discardConversationViewState(conversation.id);
   }
 
-  const hasPostFetchAddition = currentState.conversations.some(
-    (conversation) =>
-      !journal.baselineIds.has(conversation.id) && !journal.removedIds.has(conversation.id)
-  );
-  const hasChangedLastMessage = Array.from(journal.changedFieldsById.values()).some((fields) =>
-    fields.has('lastMessage')
-  );
-  if (hasChangedLastMessage || hasPostFetchAddition || retainedOptimisticPreview) {
-    sortConversationsByActivity(conversations);
-  }
+  if (changed || activity.size) sortConversationsByActivity(conversations, activity, changed);
 
   const activeConversationId =
     currentState.activeConversationId &&
@@ -943,6 +971,7 @@ export const useDMStore = wrapStore(
             if (cachedRead) return cachedRead;
             const queued = queueConversationFetch(read, get().isLoading);
             if (queued.queued) return queued.result;
+            cancelOrderRefresh();
             const expirationReaders = pendingExpirationReaders;
             pendingExpirationReaders = [];
             const requestLifecycle = captureAuthLifecycle();
@@ -1179,7 +1208,7 @@ export const useDMStore = wrapStore(
                   lastMessageDeferred: false,
                 };
               });
-              return { conversations: sortConversationsByActivity(updated) };
+              return { conversations: sortConversationsByActivity(updated, new Set([convId])) };
             });
           },
 
@@ -1193,7 +1222,12 @@ export const useDMStore = wrapStore(
                   ? { ...c, lastMessage: message, lastMessageDeferred: false }
                   : c
               );
-              return { conversations: sortConversationsByActivity(updated) };
+              return {
+                conversations: sortConversationsByActivity(
+                  updated,
+                  new Set(message ? [conversationId] : [])
+                ),
+              };
             }),
 
           incrementUnread: (convId: string, by = 1) => {
@@ -1227,6 +1261,7 @@ export const useDMStore = wrapStore(
           },
 
           clearDMs: () => {
+            cancelOrderRefresh();
             conversationRefetchQueued = false;
             lastAuthoritativeConversationFetch = null;
             resolveExpirationReaders(pendingExpirationReaders, () => ({ kind: 'superseded' }));

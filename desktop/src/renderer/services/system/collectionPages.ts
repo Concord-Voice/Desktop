@@ -244,3 +244,13 @@ export async function readCollectionSnapshot<T extends Row>(
     }
   }
 }
+
+export function sameCollectionMetadata(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>
+): boolean {
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  return Array.from(keys).every(
+    (key) => JSON.stringify(previous[key]) === JSON.stringify(next[key])
+  );
+}

@@ -5,12 +5,13 @@ import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
-import { refreshReactionSummary } from '@/renderer/services/messaging/messageReactions';
+import { getNegotiatedReactions } from '@/renderer/services/messaging/reactionService';
+import { deferred } from '../../helpers/deferred';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { mockChannel, mockMessage } from '../../mocks/fixtures';
 
-vi.mock('@/renderer/services/messaging/messageReactions', () => ({
-  refreshReactionSummary: vi.fn().mockResolvedValue(undefined),
+vi.mock('@/renderer/services/messaging/reactionService', () => ({
+  getNegotiatedReactions: vi.fn(),
 }));
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
@@ -176,7 +177,7 @@ describe('useWebSocketMessages — reaction handlers', () => {
 
   it.each([undefined, { emoji: 'different', count: 1, me: false }])(
     'reconciles an ambiguous negotiated removal without discarding the chip (%j)',
-    (summary) => {
+    async (summary) => {
       const ws = createMockWsService();
       const oldCapabilities = useClientConfigStore.getState().serverCapabilities;
       useClientConfigStore.getState().setServerCapabilities({
@@ -187,7 +188,8 @@ describe('useWebSocketMessages — reaction handlers', () => {
         renderHook(() => useWebSocketMessages(ws as never));
         const reactions = [{ emoji: '👍', count: 3, me: true }];
         useChatStore.getState().addMessage('channel-1', { ...mockMessage, reactions });
-        act(() => {
+        vi.mocked(getNegotiatedReactions).mockResolvedValueOnce({ reactions, nextCursor: null });
+        await act(async () => {
           ws.handlers.get('message_reaction_removed')!({
             type: 'message_reaction_removed',
             data: {
@@ -199,13 +201,72 @@ describe('useWebSocketMessages — reaction handlers', () => {
             },
           });
         });
-        expect(refreshReactionSummary).toHaveBeenCalledWith('channel-1', 'msg-1');
+        expect(getNegotiatedReactions).toHaveBeenCalledWith('msg-1');
         expect(useChatStore.getState().messagesByChannel.get('channel-1')?.[0].reactions).toEqual(
           reactions
         );
       } finally {
         useClientConfigStore.setState({ serverCapabilities: oldCapabilities });
-        vi.mocked(refreshReactionSummary).mockClear();
+        vi.mocked(getNegotiatedReactions).mockClear();
+      }
+    }
+  );
+
+  it.each([
+    { action: 'added', me: true, newerSelf: false },
+    { action: 'removed', me: false, newerSelf: false },
+    { action: 'added', me: true, newerSelf: true },
+    { action: 'removed', me: false, newerSelf: true },
+  ])(
+    'merges a peer count during a missing self $action summary (newer self event: $newerSelf)',
+    async ({ action, me, newerSelf }) => {
+      const ws = createMockWsService();
+      const oldCapabilities = useClientConfigStore.getState().serverCapabilities;
+      useClientConfigStore.getState().setServerCapabilities({
+        auth: { oauthProviders: [] },
+        features: { collectionPagesV1: true },
+      });
+      try {
+        renderHook(() => useWebSocketMessages(ws as never));
+        const emoji = '👍';
+        const store = useChatStore.getState();
+        store.addMessage('channel-1', {
+          ...mockMessage,
+          reactions: [{ emoji, count: 3, me: !me }],
+        });
+        const reply = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+        vi.mocked(getNegotiatedReactions).mockReturnValueOnce(reply.promise);
+        const data = { channel_id: 'channel-1', message_id: 'msg-1', emoji, user_id: 'user-1' };
+        act(() => {
+          const type = 'message_reaction_' + action;
+          ws.handlers.get(type)!({ type, data });
+          if (newerSelf) {
+            const reverse = me ? 'message_reaction_removed' : 'message_reaction_added';
+            ws.handlers.get(reverse)!({
+              type: reverse,
+              data: { ...data, reaction_summary: { emoji, count: 3, me: !me } },
+            });
+          }
+          for (const count of [5, 6]) {
+            ws.handlers.get('message_reaction_added')!({
+              type: 'message_reaction_added',
+              data: {
+                ...data,
+                user_id: 'user-' + count,
+                reaction_summary: { emoji, count, me: true },
+              },
+            });
+          }
+        });
+        expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          reply.resolve({ reactions: [{ emoji, count: me ? 4 : 2, me }], nextCursor: null });
+        });
+        const row = useChatStore.getState().messagesByChannel.get('channel-1')?.[0].reactions?.[0];
+        expect(row).toMatchObject({ emoji, count: 6, me: newerSelf ? !me : me });
+      } finally {
+        useClientConfigStore.setState({ serverCapabilities: oldCapabilities });
+        vi.mocked(getNegotiatedReactions).mockClear();
       }
     }
   );

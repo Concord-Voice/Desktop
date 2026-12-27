@@ -7,7 +7,10 @@
 
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
-import { refreshReactionSummary } from '../../services/messaging/messageReactions';
+import {
+  inheritReactionSelection,
+  refreshReactionSummary,
+} from '../../services/messaging/messageReactions';
 import {
   isCollectionPagesV1Enabled,
   useClientConfigStore,
@@ -179,7 +182,9 @@ function viewerReactionSummary(
   // must preserve the viewer's state, even when the event omits users.
   const me = actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
   const users = negotiated ? undefined : (summary.users ?? prior?.users ?? []);
-  return { ...summary, users, me };
+  const row = { ...summary, users, me };
+  if (negotiated && actorUserId !== selfId) inheritReactionSelection(row, prior);
+  return row;
 }
 
 function buildOtherPresenceFromSnapshot(
@@ -2138,7 +2143,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const negotiated = isCollectionPagesV1Enabled(
         useClientConfigStore.getState().serverCapabilities
       );
-      if (!summary || summary.emoji !== emoji) {
+      if (summary?.emoji !== emoji) {
         // A missing aggregate can also mean the post-write summary read failed.
         if (negotiated) {
           void refreshReactionSummary(channelId, messageId).catch(() => undefined);

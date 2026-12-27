@@ -519,16 +519,6 @@ function isOverrideRow(value: unknown): value is Record<string, unknown> & { id:
   return isRecord(value) && typeof value.id === 'string' && value.id !== '';
 }
 
-function sameCollectionMetadata(
-  previous: Record<string, unknown>,
-  next: Record<string, unknown>
-): boolean {
-  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
-  return Array.from(keys).every(
-    (key) => JSON.stringify(previous[key]) === JSON.stringify(next[key])
-  );
-}
-
 async function readLegacyOverrideCollection(
   path: string,
   context: ApiRequestContext,
@@ -567,7 +557,8 @@ async function readOverrideCollection(
   }
   overrideWalks.set(scopeKey, controller);
   try {
-    const { readCollectionSnapshot } = await import('../../services/system/collectionPages');
+    const { readCollectionSnapshot, sameCollectionMetadata } =
+      await import('../../services/system/collectionPages');
     const { items, metadata } = await readCollectionSnapshot(
       { path, field: 'overrides', context, signal, validateItem: isOverrideRow },
       sameCollectionMetadata

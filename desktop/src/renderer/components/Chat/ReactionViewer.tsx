@@ -200,20 +200,15 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   }, [cancelPeopleRequest, cancelSummaryRequest]);
 
   useEffect(() => {
-    const deadlines: number[] = [];
-    const peopleDeadline = people.error?.retryAt;
-    const summaryDeadline = summaryError?.retryAt;
-    if (typeof peopleDeadline === 'number' && peopleDeadline > Date.now()) {
-      deadlines.push(peopleDeadline);
-    }
-    if (typeof summaryDeadline === 'number' && summaryDeadline > Date.now()) {
-      deadlines.push(summaryDeadline);
-    }
-    if (deadlines.length === 0) return;
-    const nextDeadline = Math.min(...deadlines);
-    const timeout = globalThis.setTimeout(() => setNow(Date.now()), nextDeadline - Date.now());
+    const deadlines = [people.error?.retryAt, summaryError?.retryAt].filter(
+      (deadline): deadline is number => typeof deadline === 'number' && deadline > now
+    );
+    if (!deadlines.length) return;
+    // Refresh the clock at each deadline, even if both requests were throttled.
+    const delay = Math.max(0, Math.min(...deadlines) - Date.now());
+    const timeout = globalThis.setTimeout(() => setNow(Date.now()), delay);
     return () => globalThis.clearTimeout(timeout);
-  }, [people.error?.retryAt, summaryError?.retryAt]);
+  }, [now, people.error?.retryAt, summaryError?.retryAt]);
 
   const visibleReactions = [
     ...reactions,

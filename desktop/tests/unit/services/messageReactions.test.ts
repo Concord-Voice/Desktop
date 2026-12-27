@@ -114,6 +114,39 @@ describe('negotiated message reaction updates', () => {
     expect(read()).toEqual([live]);
   });
 
+  it('coalesces missing summaries during a read into one follow-up and skips the stale snapshot', async () => {
+    const first = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    const second = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    vi.mocked(getNegotiatedReactions)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const refresh = () => refreshReactionSummary(message.channel_id, message.id);
+    const pending = refresh();
+    expect(refresh()).toBe(pending);
+    expect(refresh()).toBe(pending);
+    expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+    first.resolve({ reactions: [], nextCursor: null });
+    await first.promise;
+    expect(read()).toEqual([initial]);
+    expect(getNegotiatedReactions).toHaveBeenCalledTimes(2);
+    second.resolve({ reactions: [added], nextCursor: null });
+    await pending;
+    expect(read()).toEqual([added]);
+    expect(getNegotiatedReactions).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards a queued follow-up when the message disappears', async () => {
+    const reply = deferred<Awaited<ReturnType<typeof getNegotiatedReactions>>>();
+    vi.mocked(getNegotiatedReactions).mockReturnValueOnce(reply.promise);
+    const pending = refreshReactionSummary(message.channel_id, message.id);
+    expect(refreshReactionSummary(message.channel_id, message.id)).toBe(pending);
+    useChatStore.getState().clearMessages(message.channel_id);
+    reply.resolve({ reactions: [added], nextCursor: null });
+    await pending;
+    expect(read()).toBeUndefined();
+    expect(getNegotiatedReactions).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reconcile a terminal refusal or change any chips', async () => {
     vi.mocked(toggleReaction).mockRejectedValueOnce(
       Object.assign(new Error('full'), { status: 409 })
