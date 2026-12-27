@@ -137,7 +137,7 @@ function negotiatedPage<T>(
 }
 
 function continuation(payload: unknown): string | null {
-  if (!isRecord(payload) || !Object.prototype.hasOwnProperty.call(payload, 'next_cursor')) {
+  if (!isRecord(payload) || !Object.hasOwn(payload, 'next_cursor')) {
     throw new Error('Reaction page response is missing its continuation');
   }
   const cursor = payload.next_cursor;

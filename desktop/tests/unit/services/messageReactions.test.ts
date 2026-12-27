@@ -37,6 +37,26 @@ describe('negotiated message reaction updates', () => {
     expect(read()).toEqual([added]);
   });
 
+  it('adds a summary for a newly-used emoji', async () => {
+    const newSummary = { emoji: '✨', count: 1, me: true };
+    vi.mocked(toggleReaction).mockResolvedValueOnce({
+      action: 'added',
+      reaction: newSummary,
+    });
+
+    await toggleMessageReaction(message.channel_id, message.id, newSummary.emoji, true);
+
+    expect(read()).toEqual([initial, newSummary]);
+  });
+
+  it('removes a summary when a negotiated toggle reports removal', async () => {
+    vi.mocked(toggleReaction).mockResolvedValueOnce({ action: 'removed' });
+
+    await press();
+
+    expect(read()).toEqual([]);
+  });
+
   it('does not overwrite an echo and a later count with an older HTTP result', async () => {
     const reply = deferred<Awaited<ReturnType<typeof toggleReaction>>>();
     vi.mocked(toggleReaction).mockReturnValueOnce(reply.promise);

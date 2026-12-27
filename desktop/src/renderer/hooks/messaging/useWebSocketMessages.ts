@@ -17,6 +17,7 @@ import {
   type Channel,
   type ChannelGroup,
   type MessageWithStatus,
+  type ReactionSummary,
 } from '../../types/chat';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -164,6 +165,21 @@ function shouldShowChannelDesktopNotification(
     isWindowFocused: document.hasFocus(),
     isActiveChannel: channelId === activeChannelId,
   });
+}
+
+function viewerReactionSummary(
+  summary: ReactionSummary,
+  prior: ReactionSummary | undefined,
+  actorUserId: string,
+  selfId: string | undefined,
+  negotiated: boolean
+): ReactionSummary {
+  const legacyMe = summary.users?.some((user) => user.user_id === selfId);
+  // A broadcast's me field belongs to the actor. Another user's change
+  // must preserve the viewer's state, even when the event omits users.
+  const me = actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
+  const users = negotiated ? undefined : (summary.users ?? prior?.users ?? []);
+  return { ...summary, users, me };
 }
 
 function buildOtherPresenceFromSnapshot(
@@ -2115,14 +2131,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       channelId: string,
       messageId: string,
       emoji: string,
-      summary: {
-        emoji: string;
-        count: number;
-        users?: Array<{ user_id: string; username: string; display_name?: string }>;
-        me: boolean;
-      } | null,
-      actorUserId: string
+      summary: ReactionSummary | null,
+      actorUserId: string,
+      removal = false
     ) => {
+      const negotiated = isCollectionPagesV1Enabled(
+        useClientConfigStore.getState().serverCapabilities
+      );
+      if (!summary || summary.emoji !== emoji) {
+        // A missing aggregate can also mean the post-write summary read failed.
+        if (negotiated) {
+          void refreshReactionSummary(channelId, messageId).catch(() => undefined);
+          return;
+        }
+        if (!removal || summary) return;
+      }
       const messages = useChatStore.getState().messagesByChannel.get(channelId);
       const message = messages?.find((m) => m.id === messageId);
       if (!message) return;
@@ -2135,17 +2158,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         const idx = currentReactions.findIndex((r) => r.emoji === emoji);
         updatedReactions = [...currentReactions];
         const prior = idx >= 0 ? currentReactions[idx] : undefined;
-        const legacyMe = summary.users?.some((user) => user.user_id === selfId);
-        // A broadcast summary's `me` is scoped to the actor that caused it. It is only
-        // authoritative for this viewer when the actor is the viewer; another actor must
-        // not erase our own chip state merely because their summary says `me: false`.
-        const me =
-          actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
-        const withMe = isCollectionPagesV1Enabled(
-          useClientConfigStore.getState().serverCapabilities
-        )
-          ? { ...summary, users: undefined, me }
-          : { ...summary, users: summary.users ?? prior?.users ?? [], me };
+        const withMe = viewerReactionSummary(summary, prior, actorUserId, selfId, negotiated);
         if (idx >= 0) {
           updatedReactions[idx] = withMe;
         } else {
@@ -2161,12 +2174,6 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // Reaction handlers — msg.data narrowed to MessageReaction{Added,Removed}Payload.
     const unsubReactionAdded = wsService.on('message_reaction_added', (msg) => {
       const data = msg.data;
-      if (!data.reaction_summary || data.reaction_summary.emoji !== data.emoji) {
-        if (isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
-          void refreshReactionSummary(data.channel_id, data.message_id).catch(() => undefined);
-        }
-        return;
-      }
       applyReactionUpdate(
         data.channel_id,
         data.message_id,
@@ -2183,7 +2190,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.message_id,
         data.emoji,
         data.reaction_summary ?? null,
-        data.user_id
+        data.user_id,
+        true
       );
     });
 

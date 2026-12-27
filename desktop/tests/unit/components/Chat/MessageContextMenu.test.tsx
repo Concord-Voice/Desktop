@@ -20,7 +20,8 @@ describe('MessageContextMenu', () => {
   const renderMenu = (
     canModify = true,
     onReaction?: () => void,
-    onEdit: (() => void) | null = mockOnEdit
+    onEdit: (() => void) | null = mockOnEdit,
+    onViewReactions?: () => void
   ) => {
     return render(
       <MessageContextMenu
@@ -32,6 +33,7 @@ describe('MessageContextMenu', () => {
         onEdit={onEdit ?? undefined}
         onDelete={mockOnDelete}
         onReaction={onReaction}
+        onViewReactions={onViewReactions}
       />
     );
   };
@@ -109,6 +111,25 @@ describe('MessageContextMenu', () => {
   it('renders Add Reaction even when canModify is false', () => {
     renderMenu(false, mockOnReaction);
     expect(screen.getByText('Add Reaction')).toBeInTheDocument();
+  });
+
+  it('only renders View reactions when the opener is available', () => {
+    renderMenu();
+    expect(screen.queryByText('View reactions')).not.toBeInTheDocument();
+
+    const onViewReactions = vi.fn();
+    renderMenu(true, undefined, mockOnEdit, onViewReactions);
+    expect(screen.getByText('View reactions')).toBeInTheDocument();
+  });
+
+  it('opens the reaction viewer callback and closes the menu', () => {
+    const onViewReactions = vi.fn();
+    renderMenu(true, undefined, mockOnEdit, onViewReactions);
+
+    fireEvent.click(screen.getByText('View reactions'));
+
+    expect(onViewReactions).toHaveBeenCalledTimes(1);
+    expect(mockOnClose).toHaveBeenCalledTimes(1);
   });
 
   it('Reply item is enabled when onReply provided', () => {

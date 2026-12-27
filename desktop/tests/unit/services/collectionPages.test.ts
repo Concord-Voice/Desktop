@@ -85,6 +85,48 @@ describe('readCollectionPage', () => {
     expect(fetchInContext).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a 5xx page failure once without treating it as an invalid cursor', async () => {
+    fetchInContext
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        headers: new Headers(),
+        json: vi.fn().mockResolvedValue({ code: 'unavailable' }),
+      } as never)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ items: ['recovered'], next_cursor: null }),
+      } as never);
+
+    await expect(readCollectionPage<string>(request)).resolves.toMatchObject({
+      items: ['recovered'],
+      nextCursor: null,
+    });
+    expect(fetchInContext).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors an HTTP-date Retry-After before retrying the same page', async () => {
+    vi.useFakeTimers();
+    const retryAt = new Date(Date.now() + 2_000).toUTCString();
+    fetchInContext
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'Retry-After': retryAt }),
+        json: vi.fn().mockResolvedValue({ code: 'rate_limited' }),
+      } as never)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ items: ['after-wait'], next_cursor: null }),
+      } as never);
+
+    const page = readCollectionPage<string>(request);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(page).resolves.toMatchObject({ items: ['after-wait'] });
+    expect(fetchInContext).toHaveBeenCalledTimes(2);
+  });
+
   it('returns long cooldowns without retrying early', async () => {
     fetchInContext.mockResolvedValue({
       ok: false,

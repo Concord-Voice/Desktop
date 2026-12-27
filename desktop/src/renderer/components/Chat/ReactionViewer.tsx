@@ -88,7 +88,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   negotiated,
   onClose,
 }) => {
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDialogElement>(null);
   const portalHost = use(ModalPortalHostContext);
   const [position, setPosition] = useState({ left: 8, top: 8 });
   const peopleRequestRef = useRef(0);
@@ -354,13 +354,17 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
   const summaryRetryCopy = summaryError ? retryCopy(summaryError.retryAt, now) : null;
 
   return createPortal(
-    <div
+    <dialog
       ref={rootRef}
       className="reaction-viewer"
-      role="dialog"
+      open
       aria-label="Message reactions"
       style={position}
       tabIndex={-1}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div className="reaction-viewer-header">
         <strong>Reactions</strong>
@@ -446,7 +450,7 @@ const ReactionViewer: React.FC<ReactionViewerProps> = ({
           )}
         </section>
       )}
-    </div>,
+    </dialog>,
     portalHost ?? document.body
   );
 };

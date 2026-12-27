@@ -18,11 +18,9 @@ import ServerTagBadge from '../common/ServerTagBadge';
 import MessageActions from './MessageActions';
 import ReactionBar from './ReactionBar';
 import ReplyPreviewBar from './ReplyPreviewBar';
-import MessageContextMenu from './MessageContextMenu';
 import LazyEmojiPicker from '../EmojiPicker/LazyEmojiPicker';
 import { toggleMessageReaction } from '../../services/messaging/messageReactions';
 import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
-import DeleteMessageModal from './DeleteMessageModal';
 import {
   getEmojiOnlyCount,
   getEmojiSizeClass,
@@ -53,6 +51,9 @@ import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import './Message.css';
 
 // Stable empty references to avoid infinite re-renders when DM context skips server data
+const DeleteMessageModal = React.lazy(() => import('./DeleteMessageModal'));
+const MessageContextMenu = React.lazy(() => import('./MessageContextMenu'));
+
 const EMPTY_MEMBERS: never[] = [];
 const EMPTY_ROLES: Record<string, never[]> = {};
 const EMPTY_DM_PARTICIPANTS: never[] = [];
@@ -313,9 +314,9 @@ function MessageOverlays({
   const editHandler = canEdit && onEdit ? () => setIsEditing(true) : undefined;
   const deleteHandler = canModify ? onDelete : undefined;
   const requestDeleteHandler = canModify ? () => setShowDeleteModal(true) : undefined;
-  const replyHandler = onReply ? () => onReply(message) : undefined;
-  const pinHandler = onPinToggle ? () => onPinToggle(message) : undefined;
-  const hasReactions = Boolean(message.reactions && message.reactions.length > 0);
+  const replyHandler = onReply?.bind(null, message);
+  const pinHandler = onPinToggle?.bind(null, message);
+  const hasReactions = Boolean(message.reactions?.length);
   const collectionPagesV1Enabled = useCollectionPagesV1Enabled();
   const [reactionError, setReactionError] = useState<string | null>(null);
 
@@ -348,37 +349,37 @@ function MessageOverlays({
         />
       )}
 
-      {onDelete && (
-        <DeleteMessageModal
-          isOpen={showDeleteModal}
-          onClose={() => setShowDeleteModal(false)}
-          onConfirm={() => {
-            onDelete(message.id);
-            setShowDeleteModal(false);
-          }}
-        />
+      {onDelete && showDeleteModal && (
+        <React.Suspense fallback={null}>
+          <DeleteMessageModal
+            isOpen
+            onClose={() => setShowDeleteModal(false)}
+            onConfirm={() => {
+              onDelete(message.id);
+              setShowDeleteModal(false);
+            }}
+          />
+        </React.Suspense>
       )}
 
       {contextMenu && (
-        <MessageContextMenu
-          message={message}
-          position={contextMenu}
-          isOwnMessage={isOwnMessage}
-          canModify={canModify}
-          onClose={() => setContextMenu(null)}
-          onEdit={editHandler}
-          onDelete={() => {
-            if (onDelete) {
-              setShowDeleteModal(true);
-            }
-          }}
-          onReaction={() => setReactionPicker(contextMenu)}
-          onViewReactions={hasReactions ? () => setReactionViewerOpen(true) : undefined}
-          onReply={replyHandler}
-          onPin={pinHandler}
-          isPinned={!!message.pinned_at}
-          canPin={canPin}
-        />
+        <React.Suspense fallback={null}>
+          <MessageContextMenu
+            message={message}
+            position={contextMenu}
+            isOwnMessage={isOwnMessage}
+            canModify={canModify}
+            onClose={() => setContextMenu(null)}
+            onEdit={editHandler}
+            onDelete={() => setShowDeleteModal(Boolean(onDelete))}
+            onReaction={() => setReactionPicker(contextMenu)}
+            onViewReactions={hasReactions ? () => setReactionViewerOpen(true) : undefined}
+            onReply={replyHandler}
+            onPin={pinHandler}
+            isPinned={!!message.pinned_at}
+            canPin={canPin}
+          />
+        </React.Suspense>
       )}
 
       {reactionError && (

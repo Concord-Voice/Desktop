@@ -86,15 +86,15 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
       width="wide"
     >
       {!overridesComplete && (
-        <div role={overrideReadState.status === 'error' ? 'alert' : 'status'}>
-          <p>
-            {overrideReadState.status === 'loading'
-              ? 'Loading permission overrides…'
-              : 'Permission overrides are unavailable until this list finishes loading.'}
-            {overrideReadState.status === 'error' && overrideReadState.retryAfter
-              ? ` Retry after ${overrideReadState.retryAfter}.`
-              : ''}
-          </p>
+        <div>
+          {overrideReadState.status === 'error' ? (
+            <div role="alert">
+              Permission overrides are unavailable until this list finishes loading.
+              {overrideReadState.retryAfter ? ` Retry after ${overrideReadState.retryAfter}.` : ''}
+            </div>
+          ) : (
+            <output aria-live="polite">Loading permission overrides…</output>
+          )}
           {overrideReadState.status !== 'loading' && (
             <button type="button" onClick={retryOverrides}>
               Retry

@@ -229,19 +229,23 @@ const ChannelSettingsModal: React.FC<ChannelSettingsModalProps> = ({
       )}
 
       {!overridesComplete && (
-        <div
-          className="sync-error"
-          role={overrideReadState.status === 'error' ? 'alert' : 'status'}
-        >
-          <AlertCircle size={16} aria-hidden="true" />
-          <span>
-            {overrideReadState.status === 'loading'
-              ? 'Loading permission overrides…'
-              : 'Permission overrides are unavailable until this list finishes loading.'}
-            {overrideReadState.status === 'error' && overrideReadState.retryAfter
-              ? ` Retry after ${overrideReadState.retryAfter}.`
-              : ''}
-          </span>
+        <div className="sync-error">
+          {overrideReadState.status === 'error' ? (
+            <div role="alert">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>
+                Permission overrides are unavailable until this list finishes loading.
+                {overrideReadState.retryAfter
+                  ? ` Retry after ${overrideReadState.retryAfter}.`
+                  : ''}
+              </span>
+            </div>
+          ) : (
+            <output aria-live="polite">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>Loading permission overrides…</span>
+            </output>
+          )}
           {overrideReadState.status !== 'loading' && (
             <button type="button" onClick={retryOverrides}>
               Retry

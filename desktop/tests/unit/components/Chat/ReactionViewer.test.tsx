@@ -29,6 +29,52 @@ describe('ReactionViewer', () => {
     vi.clearAllMocks();
   });
 
+  it('uses a native non-modal dialog, focuses it, and handles cancellation', async () => {
+    const onClose = vi.fn();
+    render(
+      <ReactionViewer
+        messageId="message-1"
+        anchorRef={createAnchorRef()}
+        reactions={reactions}
+        negotiated
+        onClose={onClose}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Message reactions' });
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog).toHaveAttribute('open');
+    expect(dialog).not.toHaveAttribute('role');
+    await waitFor(() => expect(dialog).toHaveFocus());
+
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows legacy reaction people without requesting negotiated pages', () => {
+    const legacy = [
+      {
+        emoji: '👍',
+        count: 1,
+        me: false,
+        users: [{ user_id: 'user-1', username: 'Sam' }],
+      },
+    ];
+    render(
+      <ReactionViewer
+        messageId="message-1"
+        anchorRef={createAnchorRef()}
+        reactions={legacy}
+        negotiated={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '👍, 1 reaction' }));
+
+    expect(screen.getByText('Sam')).toBeInTheDocument();
+  });
+
   it('does not fetch people until the user selects an emoji', async () => {
     const { getReactionUsers } = await import('@/renderer/services/messaging/reactionService');
     vi.mocked(getReactionUsers).mockResolvedValue({

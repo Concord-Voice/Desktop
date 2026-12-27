@@ -4,8 +4,14 @@ import { useChatStore } from '@/renderer/stores/chat/chatStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import { refreshReactionSummary } from '@/renderer/services/messaging/messageReactions';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { mockChannel, mockMessage } from '../../mocks/fixtures';
+
+vi.mock('@/renderer/services/messaging/messageReactions', () => ({
+  refreshReactionSummary: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
@@ -167,6 +173,42 @@ describe('useWebSocketMessages — reaction handlers', () => {
       ?.find((message) => message.id === 'msg-1');
     expect(msg?.reactions?.[0]).toEqual({ emoji: '👍', count: 2, users: [], me: true });
   });
+
+  it.each([undefined, { emoji: 'different', count: 1, me: false }])(
+    'reconciles an ambiguous negotiated removal without discarding the chip (%j)',
+    (summary) => {
+      const ws = createMockWsService();
+      const oldCapabilities = useClientConfigStore.getState().serverCapabilities;
+      useClientConfigStore.getState().setServerCapabilities({
+        auth: { oauthProviders: [] },
+        features: { collectionPagesV1: true },
+      });
+      try {
+        renderHook(() => useWebSocketMessages(ws as never));
+        const reactions = [{ emoji: '👍', count: 3, me: true }];
+        useChatStore.getState().addMessage('channel-1', { ...mockMessage, reactions });
+        act(() => {
+          ws.handlers.get('message_reaction_removed')!({
+            type: 'message_reaction_removed',
+            data: {
+              channel_id: 'channel-1',
+              message_id: 'msg-1',
+              user_id: 'user-2',
+              emoji: '👍',
+              reaction_summary: summary,
+            },
+          });
+        });
+        expect(refreshReactionSummary).toHaveBeenCalledWith('channel-1', 'msg-1');
+        expect(useChatStore.getState().messagesByChannel.get('channel-1')?.[0].reactions).toEqual(
+          reactions
+        );
+      } finally {
+        useClientConfigStore.setState({ serverCapabilities: oldCapabilities });
+        vi.mocked(refreshReactionSummary).mockClear();
+      }
+    }
+  );
 
   it('removes reaction group on message_reaction_removed with null summary', () => {
     const ws = createMockWsService();

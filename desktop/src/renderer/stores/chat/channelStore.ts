@@ -6,6 +6,7 @@ import { isValidUUID } from '../../utils/runtime/uuid';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
 import {
+  type CollectionPageRequest,
   isInvalidCollectionPageError,
   readCollectionPage,
 } from '../../services/system/collectionPages';
@@ -59,6 +60,14 @@ interface ChannelFetchJournal {
 const channelFetchJournals = new Set<ChannelFetchJournal>();
 const hasLiveChannelFetch = () =>
   Array.from(channelFetchJournals).some((journal) => !journal.discarded && !journal.viewDiscarded);
+
+function discardChannelFetches(serverId?: string): void {
+  for (const journal of channelFetchJournals) {
+    if (serverId !== undefined && journal.serverId !== serverId) continue;
+    journal.discarded = true;
+    journal.controller.abort();
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -194,19 +203,6 @@ function selectActiveChannelId(channels: Channel[], lastChannelId?: string): str
   return textChannels[0]?.id ?? null;
 }
 
-function buildFetchedChannelState(
-  journal: ChannelFetchJournal,
-  currentServerId: string | null,
-  requestedServerId: string,
-  channels: Channel[],
-  channelGroups: ChannelGroup[],
-  channelIdsByServer: Record<string, string[]>,
-  activeChannelId: string | null
-): Partial<ChannelState> {
-  if (journal.viewDiscarded || currentServerId !== requestedServerId) return { channelIdsByServer };
-  return { channels, channelGroups, channelIdsByServer, activeChannelId };
-}
-
 function canReportChannelFetchError(
   journal: ChannelFetchJournal,
   currentServerId: string | null,
@@ -290,32 +286,42 @@ type FetchedChannels = {
   channelGroupsOrderReady: boolean;
 };
 
-function parseFetchedChannels(
-  data: unknown,
-  journal: ChannelFetchJournal
-): FetchedChannels | undefined {
-  if (!isRecord(data) || !Array.isArray(data.channels)) return undefined;
-  if (
-    data.channels.some(
-      (channel) => !isRecord(channel) || typeof channel.id !== 'string' || channel.id === ''
-    )
-  ) {
-    return undefined;
-  }
-  const rows = data.channels.map((channel) => channel as Record<string, unknown>);
+function channelSnapshot(
+  rows: ChannelRow[],
+  channelGroups: ChannelGroup[],
+  journal: ChannelFetchJournal,
+  orderRevision: string | null
+): FetchedChannels {
   return {
-    channels: rows.map(mapChannel).filter((channel) => !journal.removedChannelIds.has(channel.id)),
-    channelGroups: Array.isArray(data.channel_groups)
-      ? (data.channel_groups as ChannelGroup[])
-      : [],
+    channels: rows.filter((row) => !journal.removedChannelIds.has(row.id)).map(mapChannel),
+    channelGroups,
     invalidExpirationPolicyIds: new Set(
-      rows
-        .filter((channel) => hasMalformedExpirationPolicyListRow(channel))
-        .map((channel) => channel.id as string)
+      rows.filter(hasMalformedExpirationPolicyListRow).map((row) => row.id)
     ),
-    channelGroupsOrderRevision: null,
-    channelGroupsOrderReady: false,
+    channelGroupsOrderRevision: orderRevision,
+    channelGroupsOrderReady: orderRevision !== null,
   };
+}
+
+async function fetchLegacyChannels(
+  journal: ChannelFetchJournal,
+  superseded: () => boolean
+): Promise<FetchedChannels | undefined> {
+  const response = await apiFetch(apiPath`/api/v1/servers/${journal.serverId}/channels`, {
+    signal: journal.controller.signal,
+  });
+  if (superseded()) return undefined;
+  const data: unknown = await response.json();
+  if (superseded()) return undefined;
+  if (!response.ok) {
+    const error = isRecord(data) && data.error;
+    throw new Error(typeof error === 'string' && error ? error : 'Failed to load channels');
+  }
+  if (!isRecord(data) || !Array.isArray(data.channels) || !data.channels.every(isChannelRow)) {
+    throw new Error('Failed to load channels');
+  }
+  const groups = Array.isArray(data.channel_groups) ? data.channel_groups : [];
+  return channelSnapshot(data.channels, groups, journal, null);
 }
 
 function metadataString(metadata: Record<string, unknown>, field: string): string | null {
@@ -338,109 +344,69 @@ function metadataGroups(metadata: Record<string, unknown>): ChannelGroup[] | nul
   return Array.isArray(groups) && groups.every(isChannelGroup) ? groups : null;
 }
 
-function appendUniqueRows<T extends { id: string }>(
-  destination: T[],
-  seen: Set<string>,
-  rows: T[]
-): void {
-  for (const row of rows) {
-    if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    destination.push(row);
+// Each list owns its cursors and IDs, even when both paths return the same token.
+async function collectChannelPages<T extends { id: string }>(
+  request: CollectionPageRequest<T>,
+  items: T[],
+  cursor: string | null,
+  orderRevision?: string
+): Promise<T[]> {
+  const rows = new Map<string, T>();
+  const seen = new Set<string>();
+  while (true) {
+    for (const row of items) {
+      if (!rows.has(row.id)) rows.set(row.id, row);
+    }
+    if (cursor === null) return Array.from(rows.values());
+    if (seen.has(cursor)) throw new Error('Repeated channel collection cursor');
+    seen.add(cursor);
+    const page = await readCollectionPage<T>({ ...request, query: { page: 'v1', cursor } });
+    if (orderRevision !== undefined && page.metadata.order_revision !== orderRevision) {
+      throw new Error('Channel group order changed while loading');
+    }
+    items = page.items;
+    cursor = page.nextCursor;
   }
 }
 
-async function fetchPagedChannels(
-  serverId: string,
-  journal: ChannelFetchJournal
-): Promise<FetchedChannels> {
-  const path = apiPath`/api/v1/servers/${serverId}/channels`;
-  const groupPath = apiPath`/api/v1/servers/${serverId}/channel-groups`;
+async function fetchPagedChannels(journal: ChannelFetchJournal): Promise<FetchedChannels> {
   const context = captureApiRequestContext();
-  let restarted = false;
+  const signal = journal.controller.signal;
+  const request: CollectionPageRequest<ChannelRow> = {
+    path: apiPath`/api/v1/servers/${journal.serverId}/channels`,
+    field: 'channels',
+    context,
+    signal,
+    query: { page: 'v1' },
+    validateItem: isChannelRow,
+  };
 
-  while (true) {
-    const channels: Channel[] = [];
-    const channelIds = new Set<string>();
-    const channelRows: ChannelRow[] = [];
-    const channelCursors = new Set<string>();
-    const groupCursors = new Set<string>();
-    const channelRowIds = new Set<string>();
+  for (let attempt = 0; ; attempt++) {
+    // The first request has no cursor. Only a continuation can restart the traversal.
+    const page = await readCollectionPage(request);
+    const firstGroups = metadataGroups(page.metadata);
+    const groupCursor = metadataCursor(page.metadata, 'channel_groups_next_cursor');
+    const revision = metadataString(page.metadata, 'channel_groups_order_revision');
+    if (firstGroups === null || groupCursor === undefined || revision === null) {
+      throw new Error('Failed to load channel groups');
+    }
     try {
-      let page = await readCollectionPage<ChannelRow>({
-        path,
-        field: 'channels',
-        context,
-        signal: journal.controller.signal,
-        query: { page: 'v1' },
-        validateItem: isChannelRow,
-      });
-      appendUniqueRows(channelRows, channelRowIds, page.items);
-      const firstGroups = metadataGroups(page.metadata);
-      const groupCursor = metadataCursor(page.metadata, 'channel_groups_next_cursor');
-      const orderRevision = metadataString(page.metadata, 'channel_groups_order_revision');
-      if (firstGroups === null || groupCursor === undefined || orderRevision === null) {
-        throw new Error('Failed to load channel groups');
-      }
-      appendUniqueRows(channels, channelIds, page.items.map(mapChannel));
-
-      while (page.nextCursor !== null) {
-        if (channelCursors.has(page.nextCursor)) throw new Error('Repeated channel cursor');
-        channelCursors.add(page.nextCursor);
-        page = await readCollectionPage<ChannelRow>({
-          path,
-          field: 'channels',
-          context,
-          signal: journal.controller.signal,
-          query: { page: 'v1', cursor: page.nextCursor },
-          validateItem: isChannelRow,
-        });
-        appendUniqueRows(channelRows, channelRowIds, page.items);
-        appendUniqueRows(channels, channelIds, page.items.map(mapChannel));
-      }
-
-      const groups = [...firstGroups];
-      const groupIds = new Set(groups.map((group) => group.id));
-      let nextGroupCursor = groupCursor;
-      while (nextGroupCursor !== null) {
-        if (groupCursors.has(nextGroupCursor)) throw new Error('Repeated channel group cursor');
-        groupCursors.add(nextGroupCursor);
-        const groupPage = await readCollectionPage<ChannelGroup>({
-          path: groupPath,
+      const rows = await collectChannelPages(request, page.items, page.nextCursor);
+      const groups = await collectChannelPages<ChannelGroup>(
+        {
+          path: apiPath`/api/v1/servers/${journal.serverId}/channel-groups`,
           field: 'channel_groups',
           context,
-          signal: journal.controller.signal,
-          query: { page: 'v1', cursor: nextGroupCursor },
+          signal,
           validateItem: isChannelGroup,
-        });
-        if (metadataString(groupPage.metadata, 'order_revision') !== orderRevision) {
-          throw new Error('Channel group order changed while loading');
-        }
-        appendUniqueRows(groups, groupIds, groupPage.items);
-        nextGroupCursor = groupPage.nextCursor;
-      }
-
-      return {
-        channels: channels.filter((channel) => !journal.removedChannelIds.has(channel.id)),
-        channelGroups: groups,
-        invalidExpirationPolicyIds: new Set(
-          channelRows
-            .filter((channel) => hasMalformedExpirationPolicyListRow(channel))
-            .map((channel) => channel.id as string)
-        ),
-        channelGroupsOrderRevision: orderRevision,
-        channelGroupsOrderReady: true,
-      };
+        },
+        firstGroups,
+        groupCursor,
+        revision
+      );
+      return channelSnapshot(rows, groups, journal, revision);
     } catch (error) {
-      if (
-        (channelCursors.size > 0 || groupCursors.size > 0) &&
-        isInvalidCollectionPageError(error) &&
-        !restarted
-      ) {
-        restarted = true;
-        continue;
-      }
-      throw error;
+      if (attempt > 0 || !isInvalidCollectionPageError(error)) throw error;
     }
   }
 }
@@ -467,6 +433,11 @@ function reconcileChannelEvents(channels: Channel[], journal: ChannelFetchJourna
   for (const [id, updates] of journal.channelUpdates) {
     const channel = byId.get(id);
     if (channel) byId.set(id, { ...channel, ...updates });
+  }
+  for (const channel of byId.values()) {
+    if (channel.group_id && journal.channelGroupEvents.get(channel.group_id) === null) {
+      byId.set(channel.id, { ...channel, group_id: null });
+    }
   }
   return Array.from(byId.values()).filter((channel) => !journal.removedChannelIds.has(channel.id));
 }
@@ -500,12 +471,6 @@ function buildFetchedChannelCommit(
     );
     return expirationPolicy ? { ...channel, expirationPolicy } : channel;
   });
-  const liveSelection =
-    currentState.currentServerId === requestedServerId ? currentState.activeChannelId : null;
-  const activeChannelId = selectActiveChannelId(
-    channels,
-    liveSelection ?? updatedLastChannel[requestedServerId]
-  );
   const channelIdsByServer = {
     ...currentState.channelIdsByServer,
     [requestedServerId]: channels.map((channel) => channel.id),
@@ -516,15 +481,18 @@ function buildFetchedChannelCommit(
       invalidExpirationPolicyIds[channel.id] = true;
     else delete invalidExpirationPolicyIds[channel.id];
   }
+  // A background read can still reconcile access for its own server, but order
+  // revisions and the selected channel belong to the currently visible view.
+  if (journal.viewDiscarded || currentState.currentServerId !== requestedServerId) {
+    return { channelIdsByServer, invalidExpirationPolicyIds };
+  }
   return {
-    ...buildFetchedChannelState(
-      journal,
-      currentState.currentServerId,
-      requestedServerId,
+    channels,
+    channelGroups: reconcileChannelGroupEvents(fetched.channelGroups, journal),
+    channelIdsByServer,
+    activeChannelId: selectActiveChannelId(
       channels,
-      reconcileChannelGroupEvents(fetched.channelGroups, journal),
-      channelIdsByServer,
-      activeChannelId
+      currentState.activeChannelId ?? updatedLastChannel[requestedServerId]
     ),
     invalidExpirationPolicyIds,
     channelGroupsOrderRevision:
@@ -583,6 +551,7 @@ export const useChannelStore = wrapStore(
 
           fetchChannels: async (serverId: string, read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
+            discardChannelFetches(serverId);
             const journal: ChannelFetchJournal = {
               serverId,
               removedChannelIds: new Set(),
@@ -597,39 +566,15 @@ export const useChannelStore = wrapStore(
             const prepared = prepareChannelFetch(serverId, get());
             set(prepared.state);
 
+            const superseded = () =>
+              isChannelFetchSuperseded(journal, get().currentServerId, serverId, read);
             try {
-              const negotiatedPages = isCollectionPagesV1Enabled(
+              const fetched = isCollectionPagesV1Enabled(
                 useClientConfigStore.getState().serverCapabilities
-              );
-              let fetched: FetchedChannels | undefined;
-              if (negotiatedPages) {
-                fetched = await fetchPagedChannels(serverId, journal);
-              } else {
-                const response = await apiFetch(apiPath`/api/v1/servers/${serverId}/channels`, {
-                  signal: journal.controller.signal,
-                });
-                if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
-                  return channelFetchResult(read, 'superseded');
-                }
-
-                if (!response.ok) {
-                  const data = await response.json();
-                  if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
-                    return channelFetchResult(read, 'superseded');
-                  }
-                  throw new Error(data.error || 'Failed to load channels');
-                }
-
-                const data: unknown = await response.json();
-                if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
-                  return channelFetchResult(read, 'superseded');
-                }
-                fetched = parseFetchedChannels(data, journal);
-              }
-              if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
-                return channelFetchResult(read, 'superseded');
-              }
-              if (!fetched) throw new Error('Failed to load channels');
+              )
+                ? await fetchPagedChannels(journal)
+                : await fetchLegacyChannels(journal, superseded);
+              if (!fetched || superseded()) return channelFetchResult(read, 'superseded');
               const committedState = get();
               set(
                 buildFetchedChannelCommit(
@@ -641,12 +586,12 @@ export const useChannelStore = wrapStore(
                 )
               );
               if (!read) return undefined;
-              if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
+              if (superseded()) {
                 return { kind: 'superseded' };
               }
               return channelReadResult(read, fetched.channels, get().channels);
             } catch (error) {
-              if (isChannelFetchSuperseded(journal, get().currentServerId, serverId, read)) {
+              if (superseded()) {
                 return channelFetchResult(read, 'superseded');
               }
               reportChannelFetchError(journal, get().currentServerId, serverId, error, set);
@@ -737,12 +682,7 @@ export const useChannelStore = wrapStore(
           },
 
           removeServerChannels: (serverId: string) => {
-            for (const journal of channelFetchJournals) {
-              if (journal.serverId === serverId) {
-                journal.discarded = true;
-                journal.controller.abort();
-              }
-            }
+            discardChannelFetches(serverId);
             const state = get();
             const channelIds = new Set(state.channelIdsByServer[serverId] ?? []);
             for (const channel of state.channels) {
@@ -811,10 +751,7 @@ export const useChannelStore = wrapStore(
           },
 
           clearChannels: () => {
-            for (const journal of channelFetchJournals) {
-              journal.discarded = true;
-              journal.controller.abort();
-            }
+            discardChannelFetches();
             const state = get();
             const channelIds = new Set([
               ...state.channels.map((channel) => channel.id),

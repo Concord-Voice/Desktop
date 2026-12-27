@@ -191,6 +191,109 @@ function isConversationListRow(value: unknown): value is Record<string, unknown>
   return isRecord(value) && typeof value.id === 'string' && value.id !== '';
 }
 
+type ConversationCollectionAttempt =
+  | { readonly rows: Record<string, unknown>[] }
+  | { readonly error: unknown; readonly requestedContinuation: boolean };
+
+function conversationPageQuery(cursor: string | undefined): {
+  page: 'v1';
+  cursor: string | undefined;
+} {
+  return { page: 'v1', cursor };
+}
+
+function appendConversationRows(
+  rows: Record<string, unknown>[],
+  rowIds: Set<string>,
+  pageRows: Record<string, unknown>[]
+): void {
+  for (const row of pageRows) {
+    if (rowIds.has(row.id as string)) continue;
+    rowIds.add(row.id as string);
+    rows.push(row);
+  }
+}
+
+async function readConversationCollectionAttempt(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<ConversationCollectionAttempt> {
+  const rows: Record<string, unknown>[] = [];
+  const rowIds = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+
+  while (true) {
+    const requestedContinuation = cursor !== undefined;
+    try {
+      const page = await readCollectionPage<Record<string, unknown>>({
+        path,
+        field: 'conversations',
+        context,
+        signal,
+        query: conversationPageQuery(cursor),
+        validateItem: isConversationListRow,
+      });
+      if (!apiRequestContextIsCurrent(context)) {
+        return {
+          error: new DOMException('Conversation request context changed', 'AbortError'),
+          requestedContinuation,
+        };
+      }
+      appendConversationRows(rows, rowIds, page.items);
+      if (page.nextCursor === null) return { rows };
+      if (cursors.has(page.nextCursor)) {
+        return {
+          error: new Error('Collection page response repeated a cursor'),
+          requestedContinuation,
+        };
+      }
+      cursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    } catch (error) {
+      return { error, requestedContinuation };
+    }
+  }
+}
+
+function shouldRestartConversationCollection(attempt: ConversationCollectionAttempt): boolean {
+  return (
+    'error' in attempt &&
+    attempt.requestedContinuation &&
+    isInvalidCollectionPageError(attempt.error)
+  );
+}
+
+function conversationRowsOrThrow(
+  attempt: ConversationCollectionAttempt
+): Record<string, unknown>[] {
+  if ('rows' in attempt) return attempt.rows;
+  throw attempt.error;
+}
+
+async function readNegotiatedConversationCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<Record<string, unknown>[]> {
+  const first = await readConversationCollectionAttempt(path, context, signal);
+  if (!shouldRestartConversationCollection(first)) return conversationRowsOrThrow(first);
+  return conversationRowsOrThrow(await readConversationCollectionAttempt(path, context, signal));
+}
+
+async function readLegacyConversationCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<unknown> {
+  const response = await apiFetchInContext(path, { signal }, context);
+  if (response.ok) return response.json();
+  const body: unknown = await response.json().catch(() => undefined);
+  const message = isRecord(body) && typeof body.error === 'string' ? body.error : '';
+  throw new Error(message || 'Failed to load conversations');
+}
+
 /** Read the complete negotiated DM collection before the store reconciles it.
  * A restarted traversal always discards its staged rows, so a cursor-expiry
  * response can never publish a prefix of the list. */
@@ -200,58 +303,9 @@ async function fetchConversationCollection(
 ): Promise<unknown> {
   const path = '/api/v1/dm/conversations';
   if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
-    const response = await apiFetchInContext(path, { signal }, context);
-    if (!response.ok) {
-      const body: unknown = await response.json().catch(() => undefined);
-      const message = isRecord(body) && typeof body.error === 'string' ? body.error : '';
-      throw new Error(message || 'Failed to load conversations');
-    }
-    return response.json();
+    return readLegacyConversationCollection(path, context, signal);
   }
-
-  let mayRestart = true;
-  while (true) {
-    let requestingContinuation = false;
-    try {
-      const rows: Record<string, unknown>[] = [];
-      const rowIds = new Set<string>();
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-
-      while (true) {
-        requestingContinuation = cursor !== undefined;
-        const page = await readCollectionPage<Record<string, unknown>>({
-          path,
-          field: 'conversations',
-          context,
-          signal,
-          query: { page: 'v1', cursor },
-          validateItem: isConversationListRow,
-        });
-        if (!apiRequestContextIsCurrent(context)) {
-          throw new DOMException('Conversation request context changed', 'AbortError');
-        }
-        for (const row of page.items) {
-          if (!rowIds.has(row.id as string)) {
-            rowIds.add(row.id as string);
-            rows.push(row);
-          }
-        }
-        if (page.nextCursor === null) return { conversations: rows };
-        if (cursors.has(page.nextCursor)) {
-          throw new Error('Collection page response repeated a cursor');
-        }
-        cursors.add(page.nextCursor);
-        cursor = page.nextCursor;
-      }
-    } catch (error) {
-      if (mayRestart && requestingContinuation && isInvalidCollectionPageError(error)) {
-        mayRestart = false;
-        continue;
-      }
-      throw error;
-    }
-  }
+  return { conversations: await readNegotiatedConversationCollection(path, context, signal) };
 }
 
 function updateParticipantProfileInConversation(

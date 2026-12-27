@@ -1,7 +1,7 @@
 .reaction-viewer {
   position: fixed;
   z-index: 300;
-  bottom: auto;
+  inset: auto;
   width: min(320px, calc(100vw - 24px));
   max-height: min(400px, calc(100vh - 24px));
   overflow-y: auto;

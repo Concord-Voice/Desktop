@@ -532,6 +532,97 @@ function sameCollectionMetadata(
   );
 }
 
+type OverrideCollectionAttempt =
+  | { readonly metadata: Record<string, unknown>; readonly overrides: Record<string, unknown>[] }
+  | { readonly error: unknown; readonly requestedContinuation: boolean };
+
+async function readLegacyOverrideCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  const response = await apiFetchInContext(path, { signal }, context);
+  if (!response.ok) {
+    throw new CollectionPageRequestError(
+      response.status,
+      undefined,
+      response.headers.get('Retry-After')
+    );
+  }
+  const body: unknown = await response.json();
+  if (!isRecord(body)) throw new Error('Override response has an invalid envelope');
+  if (body.overrides === null) return { ...body, overrides: [] };
+  if (!Array.isArray(body.overrides) || !body.overrides.every(isOverrideRow)) {
+    throw new Error('Override response has an invalid envelope');
+  }
+  return body;
+}
+
+function isCurrentOverrideContext(context: ApiRequestContext): unknown {
+  return apiRequestContextIsCurrent(context)
+    ? null
+    : new DOMException('Override request context changed', 'AbortError');
+}
+
+async function readOverrideCollectionAttempt(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<OverrideCollectionAttempt> {
+  let metadata: Record<string, unknown> | undefined;
+  const overrides: Record<string, unknown>[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+
+  while (true) {
+    const requestedContinuation = cursor !== undefined;
+    try {
+      const page = await readCollectionPage<Record<string, unknown>>({
+        path,
+        field: 'overrides',
+        context,
+        signal,
+        query: { page: 'v1', cursor },
+        validateItem: isOverrideRow,
+      });
+      const contextError = isCurrentOverrideContext(context);
+      if (contextError) return { error: contextError, requestedContinuation };
+      if (metadata === undefined) metadata = page.metadata;
+      else if (!sameCollectionMetadata(metadata, page.metadata)) {
+        return {
+          error: new Error('Override collection page metadata changed'),
+          requestedContinuation,
+        };
+      }
+      overrides.push(...page.items);
+      if (page.nextCursor === null) return { metadata, overrides };
+      if (cursors.has(page.nextCursor)) {
+        return {
+          error: new Error('Override collection page repeated a cursor'),
+          requestedContinuation,
+        };
+      }
+      cursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    } catch (error) {
+      return { error, requestedContinuation };
+    }
+  }
+}
+
+function shouldRestartOverrideCollection(attempt: OverrideCollectionAttempt): boolean {
+  return (
+    'error' in attempt &&
+    attempt.requestedContinuation &&
+    isInvalidCollectionPageError(attempt.error)
+  );
+}
+
+function overrideCollectionOrThrow(attempt: OverrideCollectionAttempt): Record<string, unknown> {
+  if ('metadata' in attempt) return { ...attempt.metadata, overrides: attempt.overrides };
+  throw attempt.error;
+}
+
 /** Stages every negotiated override page before a caller commits it. The list
  * metadata controls which editor rows are legal, so inconsistent pages are a
  * failed read rather than an arbitrary first/last-page selection. */
@@ -541,63 +632,11 @@ async function readOverrideCollection(
   signal: AbortSignal
 ): Promise<Record<string, unknown>> {
   if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
-    const response = await apiFetchInContext(path, { signal }, context);
-    if (!response.ok)
-      throw new CollectionPageRequestError(
-        response.status,
-        undefined,
-        response.headers.get('Retry-After')
-      );
-    const body: unknown = await response.json();
-    if (!isRecord(body)) throw new Error('Override response has an invalid envelope');
-    if (body.overrides === null) return { ...body, overrides: [] };
-    if (!Array.isArray(body.overrides) || !body.overrides.every(isOverrideRow)) {
-      throw new Error('Override response has an invalid envelope');
-    }
-    return body;
+    return readLegacyOverrideCollection(path, context, signal);
   }
-
-  let mayRestart = true;
-  while (true) {
-    let requestingContinuation = false;
-    try {
-      let metadata: Record<string, unknown> | undefined;
-      const overrides: Record<string, unknown>[] = [];
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-      while (true) {
-        requestingContinuation = cursor !== undefined;
-        const page = await readCollectionPage<Record<string, unknown>>({
-          path,
-          field: 'overrides',
-          context,
-          signal,
-          query: { page: 'v1', cursor },
-          validateItem: isOverrideRow,
-        });
-        if (!apiRequestContextIsCurrent(context)) {
-          throw new DOMException('Override request context changed', 'AbortError');
-        }
-        if (metadata === undefined) metadata = page.metadata;
-        else if (!sameCollectionMetadata(metadata, page.metadata)) {
-          throw new Error('Override collection page metadata changed');
-        }
-        overrides.push(...page.items);
-        if (page.nextCursor === null) return { ...metadata, overrides };
-        if (cursors.has(page.nextCursor)) {
-          throw new Error('Override collection page repeated a cursor');
-        }
-        cursors.add(page.nextCursor);
-        cursor = page.nextCursor;
-      }
-    } catch (error) {
-      if (mayRestart && requestingContinuation && isInvalidCollectionPageError(error)) {
-        mayRestart = false;
-        continue;
-      }
-      throw error;
-    }
-  }
+  const first = await readOverrideCollectionAttempt(path, context, signal);
+  if (!shouldRestartOverrideCollection(first)) return overrideCollectionOrThrow(first);
+  return overrideCollectionOrThrow(await readOverrideCollectionAttempt(path, context, signal));
 }
 
 function serverIdOfCategory(categoryId: string): string | undefined {

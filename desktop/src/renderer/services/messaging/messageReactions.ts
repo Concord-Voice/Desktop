@@ -1,3 +1,4 @@
+import type { ReactionSummary } from '../../types/chat';
 import { useChatStore } from '../../stores/chat/chatStore';
 import { apiRequestContextIsCurrent, captureApiRequestContext } from '../system/requestContext';
 import { getNegotiatedReactions, toggleReaction } from './reactionService';
@@ -7,6 +8,17 @@ function findMessage(channelId: string, messageId: string) {
     .getState()
     .messagesByChannel.get(channelId)
     ?.find((row) => row.id === messageId);
+}
+
+function updatedReactionRows(
+  rows: ReactionSummary[],
+  emoji: string,
+  latest: ReactionSummary | undefined,
+  summary: ReactionSummary | undefined
+): ReactionSummary[] {
+  if (!summary) return rows.filter((row) => row.emoji !== emoji);
+  if (latest) return rows.map((row) => (row.emoji === emoji ? summary : row));
+  return [...rows, summary];
 }
 
 // One request per symbol per message across the chip row and picker. An ambiguous PUT
@@ -74,11 +86,7 @@ export function toggleMessageReaction(
           return;
         }
         const rows = current.reactions ?? [];
-        const reactions = summary
-          ? latest
-            ? rows.map((row) => (row.emoji === emoji ? summary : row))
-            : [...rows, summary]
-          : rows.filter((row) => row.emoji !== emoji);
+        const reactions = updatedReactionRows(rows, emoji, latest, summary);
         useChatStore.getState().updateMessage(channelId, messageId, { reactions });
       },
       async (error: unknown) => {

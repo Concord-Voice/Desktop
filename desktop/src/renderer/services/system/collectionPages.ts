@@ -98,58 +98,73 @@ function isTransientCollectionPageError(error: unknown): boolean {
  * cursor traversal, duplicate policy, and cross-page metadata consistency to
  * each collection: those are endpoint contracts, not generic transport rules.
  */
+async function collectionPageError(response: Response): Promise<CollectionPageRequestError> {
+  const failure: unknown = await response.json().catch(() => undefined);
+  const code = isRecord(failure) && typeof failure.code === 'string' ? failure.code : undefined;
+  return new CollectionPageRequestError(response.status, code, response.headers.get('Retry-After'));
+}
+
+async function parseCollectionPage<T>(
+  response: Response,
+  request: CollectionPageRequest<T>
+): Promise<CollectionPage<T>> {
+  const payload: unknown = await response.json();
+  if (!isRecord(payload) || !Array.isArray(payload[request.field])) {
+    throw new Error('Collection page response has an invalid envelope');
+  }
+  const nextCursor = payload.next_cursor;
+  if (
+    nextCursor !== null &&
+    (typeof nextCursor !== 'string' || nextCursor.length === 0 || nextCursor.trim() !== nextCursor)
+  ) {
+    throw new Error('Collection page response has an invalid cursor');
+  }
+
+  const items = payload[request.field] as unknown[];
+  if (request.validateItem && !items.every(request.validateItem)) {
+    throw new Error('Collection page response has an invalid item');
+  }
+
+  const { [request.field]: _items, next_cursor: _nextCursor, ...metadata } = payload;
+  return { items: items as T[], nextCursor, metadata };
+}
+
+async function readCollectionPageOnce<T>(
+  request: CollectionPageRequest<T>
+): Promise<CollectionPage<T>> {
+  const response = await apiFetchInContext(
+    request.path,
+    { signal: request.signal },
+    request.context,
+    request.query
+  );
+  if (!response.ok) throw await collectionPageError(response);
+  return parseCollectionPage(response, request);
+}
+
+async function retryCollectionPageOnce<T>(
+  request: CollectionPageRequest<T>,
+  error: unknown
+): Promise<CollectionPage<T>> {
+  const delayMs =
+    error instanceof CollectionPageRequestError ? retryAfterDelayMs(error.retryAfter) : 0;
+  if (delayMs > MAX_RETRY_AFTER_MS) throw error;
+  await waitForRetry(delayMs, request.signal);
+  return readCollectionPageOnce(request);
+}
+
+/**
+ * Read and validate one negotiated collection page. This deliberately leaves
+ * cursor traversal, duplicate policy, and cross-page metadata consistency to
+ * each collection: those are endpoint contracts, not generic transport rules.
+ */
 export async function readCollectionPage<T>(
   request: CollectionPageRequest<T>
 ): Promise<CollectionPage<T>> {
-  let retried = false;
-
-  for (;;) {
-    try {
-      const response = await apiFetchInContext(
-        request.path,
-        { signal: request.signal },
-        request.context,
-        request.query
-      );
-      if (!response.ok) {
-        const failure: unknown = await response.json().catch(() => undefined);
-        const code =
-          isRecord(failure) && typeof failure.code === 'string' ? failure.code : undefined;
-        throw new CollectionPageRequestError(
-          response.status,
-          code,
-          response.headers.get('Retry-After')
-        );
-      }
-
-      const payload: unknown = await response.json();
-      if (!isRecord(payload) || !Array.isArray(payload[request.field])) {
-        throw new Error('Collection page response has an invalid envelope');
-      }
-      const nextCursor = payload.next_cursor;
-      if (
-        nextCursor !== null &&
-        (typeof nextCursor !== 'string' ||
-          nextCursor.length === 0 ||
-          nextCursor.trim() !== nextCursor)
-      ) {
-        throw new Error('Collection page response has an invalid cursor');
-      }
-
-      const items = payload[request.field] as unknown[];
-      if (request.validateItem && !items.every(request.validateItem)) {
-        throw new Error('Collection page response has an invalid item');
-      }
-
-      const { [request.field]: _items, next_cursor: _nextCursor, ...metadata } = payload;
-      return { items: items as T[], nextCursor, metadata };
-    } catch (error) {
-      if (retried || !isTransientCollectionPageError(error)) throw error;
-      retried = true;
-      const delayMs =
-        error instanceof CollectionPageRequestError ? retryAfterDelayMs(error.retryAfter) : 0;
-      if (delayMs > MAX_RETRY_AFTER_MS) throw error;
-      await waitForRetry(delayMs, request.signal);
-    }
+  try {
+    return await readCollectionPageOnce(request);
+  } catch (error) {
+    if (!isTransientCollectionPageError(error)) throw error;
+    return retryCollectionPageOnce(request, error);
   }
 }

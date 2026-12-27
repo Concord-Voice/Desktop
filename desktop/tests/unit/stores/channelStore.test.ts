@@ -163,6 +163,258 @@ describe('channelStore', () => {
       });
     };
 
+    const group = {
+      id: 'group-1',
+      server_id: 'server-1',
+      name: 'One',
+      position: 0,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const page = {
+      channels: [mockChannel],
+      next_cursor: null,
+      channel_groups: [group],
+      channel_groups_next_cursor: null,
+      channel_groups_order_revision: 'revision-1',
+    };
+    const channelsUrl = `${API_BASE}/api/v1/servers/server-1/channels`;
+    const groupsUrl = `${API_BASE}/api/v1/servers/server-1/channel-groups`;
+
+    it.each([
+      { channel_groups: [{ id: 'incomplete' }] },
+      { channel_groups: null },
+      { channel_groups_next_cursor: ' padded ' },
+      { channel_groups_next_cursor: undefined },
+      { channel_groups_order_revision: '' },
+    ])('rejects malformed group metadata %j and retains the last list', async (invalid) => {
+      enableCollectionPages();
+      useChannelStore.getState().addChannel(mockEncryptedChannel);
+      server.use(http.get(channelsUrl, () => HttpResponse.json({ ...page, ...invalid })));
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(useChannelStore.getState().channels).toEqual([mockEncryptedChannel]);
+      expect(useChannelStore.getState().error).toBe('Failed to load channel groups');
+    });
+
+    it('rejects mixed group revisions without replacing the committed channels or revision', async () => {
+      enableCollectionPages();
+      useChannelStore.setState({
+        currentServerId: 'server-1',
+        channels: [mockEncryptedChannel],
+        channelGroupsOrderRevision: 'last-complete',
+      });
+      server.use(
+        http.get(channelsUrl, () =>
+          HttpResponse.json({ ...page, channel_groups_next_cursor: 'more' })
+        ),
+        http.get(groupsUrl, () =>
+          HttpResponse.json({ channel_groups: [], order_revision: 'newer', next_cursor: null })
+        )
+      );
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(useChannelStore.getState()).toMatchObject({
+        channels: [mockEncryptedChannel],
+        channelGroupsOrderRevision: 'last-complete',
+        error: 'Channel group order changed while loading',
+      });
+    });
+
+    it('restarts both collections only once when a group continuation repeatedly expires', async () => {
+      enableCollectionPages();
+      let reads = 0;
+      server.use(
+        http.get(channelsUrl, () => {
+          reads++;
+          return HttpResponse.json({
+            ...page,
+            channel_groups_next_cursor: reads < 3 ? 'expired' : null,
+          });
+        }),
+        http.get(groupsUrl, () => HttpResponse.json({ code: 'invalid_page' }, { status: 400 }))
+      );
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(reads).toBe(2);
+      expect(useChannelStore.getState()).toMatchObject({
+        channels: [],
+        channelGroups: [],
+        channelGroupsOrderReady: false,
+      });
+      expect(useChannelStore.getState().error).toBeTruthy();
+    });
+
+    it('accepts the same cursor on independent lists and keeps the first row for each ID', async () => {
+      enableCollectionPages();
+      server.use(
+        http.get(channelsUrl, ({ request }) =>
+          new URL(request.url).searchParams.has('cursor')
+            ? HttpResponse.json({
+                channels: [{ ...mockChannel, name: 'duplicate' }],
+                next_cursor: null,
+              })
+            : HttpResponse.json({
+                ...page,
+                next_cursor: 'more',
+                channel_groups_next_cursor: 'more',
+              })
+        ),
+        http.get(groupsUrl, () =>
+          HttpResponse.json({
+            channel_groups: [{ ...group, name: 'duplicate' }],
+            order_revision: 'revision-1',
+            next_cursor: null,
+          })
+        )
+      );
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(useChannelStore.getState().channels.map((c) => c.name)).toEqual([mockChannel.name]);
+      expect(useChannelStore.getState().channelGroups).toEqual([group]);
+    });
+
+    it('replays live channel and group edits while the final page is in flight', async () => {
+      enableCollectionPages();
+      const state = useChannelStore.getState();
+      state.addChannel(mockChannel);
+      state.addChannelGroup(group);
+      const started = deferred();
+      const release = deferred();
+      server.use(
+        http.get(channelsUrl, () =>
+          HttpResponse.json({ ...page, channel_groups_next_cursor: 'more' })
+        ),
+        http.get(groupsUrl, async () => {
+          started.resolve();
+          await release.promise;
+          return HttpResponse.json({
+            channel_groups: [],
+            order_revision: 'revision-1',
+            next_cursor: null,
+          });
+        })
+      );
+      const pending = state.fetchChannels('server-1');
+      await started.promise;
+      const addedGroup = { ...group, id: 'new', position: 1 };
+      state.applyChannelGroupEvent({ ...group, name: 'renamed' });
+      state.applyChannelGroupEvent(addedGroup);
+      state.removeChannelGroup(group.id);
+      state.addChannel(mockEncryptedChannel);
+      state.updateChannel(mockChannel.id, { name: 'live edit' });
+      state.reorderChannels([{ channel_id: mockChannel.id, group_id: addedGroup.id, position: 2 }]);
+      release.resolve();
+      await pending;
+      expect(useChannelStore.getState()).toMatchObject({
+        channels: [
+          { id: mockChannel.id, name: 'live edit', position: 2, group_id: addedGroup.id },
+          { id: mockEncryptedChannel.id },
+        ],
+        channelGroups: [addedGroup],
+        channelGroupsOrderReady: false,
+        channelGroupsOrderRevision: null,
+      });
+    });
+
+    it('does not replace the selected server order with late metadata from the previous view', async () => {
+      enableCollectionPages();
+      const started = deferred();
+      const release = deferred();
+      server.use(
+        http.get(channelsUrl, async () => {
+          started.resolve();
+          await release.promise;
+          return HttpResponse.json(page);
+        }),
+        http.get(`${API_BASE}/api/v1/servers/server-2/channels`, () =>
+          HttpResponse.json({
+            ...page,
+            channels: [],
+            channel_groups: [],
+            channel_groups_order_revision: 'new-server',
+          })
+        )
+      );
+      const pending = useChannelStore.getState().fetchChannels('server-1');
+      await started.promise;
+      await useChannelStore.getState().fetchChannels('server-2');
+      release.resolve();
+      await pending;
+      expect(useChannelStore.getState()).toMatchObject({
+        currentServerId: 'server-2',
+        channels: [],
+        channelGroups: [],
+        channelGroupsOrderRevision: 'new-server',
+        channelIdsByServer: { 'server-1': [mockChannel.id] },
+      });
+    });
+
+    it('discards an older traversal for the same server before it can replace a newer snapshot', async () => {
+      enableCollectionPages();
+      const started = deferred();
+      const release = deferred();
+      let visits = 0;
+      server.use(
+        http.get(channelsUrl, async () => {
+          if (++visits === 1) {
+            started.resolve();
+            await release.promise;
+            return HttpResponse.json(page);
+          }
+          return HttpResponse.json({
+            ...page,
+            channels: [mockEncryptedChannel],
+            channel_groups_order_revision: 'newest',
+          });
+        })
+      );
+      const pending = useChannelStore.getState().fetchChannels('server-1', {
+        targetId: mockChannel.id,
+        lifecycle: captureAuthLifecycle(),
+      });
+      await started.promise;
+      await useChannelStore.getState().fetchChannels('server-1');
+      release.resolve();
+      await expect(pending).resolves.toEqual({ kind: 'superseded' });
+      expect(useChannelStore.getState()).toMatchObject({
+        channels: [{ id: mockEncryptedChannel.id }],
+        channelGroupsOrderRevision: 'newest',
+        error: null,
+        isLoading: false,
+      });
+    });
+
+    it('does not restore a deleted group reference from a pending channel page', async () => {
+      enableCollectionPages();
+      server.use(
+        http.get(channelsUrl, () => {
+          useChannelStore.getState().removeChannelGroup(group.id);
+          return HttpResponse.json({ ...page, channels: [{ ...mockChannel, group_id: group.id }] });
+        })
+      );
+      await useChannelStore.getState().fetchChannels('server-1');
+      expect(useChannelStore.getState()).toMatchObject({
+        channels: [{ id: mockChannel.id, group_id: null }],
+        channelGroups: [],
+        channelGroupsOrderReady: false,
+      });
+    });
+
+    it('applies a confirmed group move to the full order and ignores deleted groups', () => {
+      const second = { ...group, id: 'group-2', position: 1 };
+      const third = { ...group, id: 'group-3', position: 2 };
+      useChannelStore.setState({ channelGroups: [group, second, third] });
+      const state = useChannelStore.getState();
+      state.applyChannelGroupMove({ ...third, position: 0 }, 'confirmed');
+      state.applyChannelGroupMove({ ...group, id: 'unknown' }, 'other');
+      expect(useChannelStore.getState()).toMatchObject({
+        channelGroups: [
+          { id: third.id, position: 0 },
+          { id: group.id, position: 1 },
+          { id: second.id, position: 2 },
+        ],
+        channelGroupsOrderRevision: 'confirmed',
+        channelGroupsOrderReady: true,
+      });
+    });
+
     it('stages independent channel and group cursors before publishing a negotiated list', async () => {
       enableCollectionPages();
       const requests: string[] = [];
