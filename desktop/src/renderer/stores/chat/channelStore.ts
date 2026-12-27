@@ -55,17 +55,23 @@ interface ChannelFetchJournal {
   discarded: boolean;
   viewDiscarded: boolean;
   controller: AbortController;
+  abortOnReplace: boolean;
 }
 
 const channelFetchJournals = new Set<ChannelFetchJournal>();
 const hasLiveChannelFetch = () =>
   Array.from(channelFetchJournals).some((journal) => !journal.discarded && !journal.viewDiscarded);
 
-function discardChannelFetches(serverId?: string): void {
+function discardChannelFetches(
+  serverId?: string,
+  reason: 'replaced' | 'revoked' = 'revoked'
+): void {
   for (const journal of channelFetchJournals) {
     if (serverId !== undefined && journal.serverId !== serverId) continue;
     journal.discarded = true;
-    journal.controller.abort();
+    // A replacement fences publication immediately. Let independent single-request
+    // policy reads settle, but stop paged walks and always abort on access loss.
+    if (reason === 'revoked' || journal.abortOnReplace) journal.controller.abort();
   }
 }
 
@@ -551,7 +557,10 @@ export const useChannelStore = wrapStore(
 
           fetchChannels: async (serverId: string, read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
-            discardChannelFetches(serverId);
+            discardChannelFetches(serverId, 'replaced');
+            const paged = isCollectionPagesV1Enabled(
+              useClientConfigStore.getState().serverCapabilities
+            );
             const journal: ChannelFetchJournal = {
               serverId,
               removedChannelIds: new Set(),
@@ -561,6 +570,7 @@ export const useChannelStore = wrapStore(
               discarded: false,
               viewDiscarded: false,
               controller: new AbortController(),
+              abortOnReplace: !read || paged,
             };
             channelFetchJournals.add(journal);
             const prepared = prepareChannelFetch(serverId, get());
@@ -569,9 +579,7 @@ export const useChannelStore = wrapStore(
             const superseded = () =>
               isChannelFetchSuperseded(journal, get().currentServerId, serverId, read);
             try {
-              const fetched = isCollectionPagesV1Enabled(
-                useClientConfigStore.getState().serverCapabilities
-              )
+              const fetched = paged
                 ? await fetchPagedChannels(journal)
                 : await fetchLegacyChannels(journal, superseded);
               if (!fetched || superseded()) return channelFetchResult(read, 'superseded');
