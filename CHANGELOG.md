@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Adds the desktop SSO age-assurance pipeline and IPC handoff, degrading cleanly to DOB attestation when platform age APIs are unavailable.
+
+### Added
+
+- **Auth:** Added the SSO age-assurance provider abstraction, main-process band evaluator and raw-token discard pipeline, single-use `sso:consumePendingAgeAssurance` IPC handoff (contract v43; `SPA_MIN_CONTRACT` unchanged at 19), and post-E2EE-unlock submission with clean fallback to DOB attestation. (#50)
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
