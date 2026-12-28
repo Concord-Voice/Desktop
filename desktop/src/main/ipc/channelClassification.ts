@@ -131,6 +131,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'sso:completeLink': 'connection-bound',
   'sso:completeMFA': 'connection-bound',
   'sso:abandonReservation': 'connection-bound',
+  'sso:consumePendingAgeAssurance': 'connection-bound',
   'sso:appleCancel': 'connection-bound',
   'sso:googleCancel': 'connection-bound',
   'audiocap:stop': 'connection-bound',

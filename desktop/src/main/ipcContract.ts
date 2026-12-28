@@ -413,8 +413,14 @@ import type {
  *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
  *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
+ * - v43: SSO age assurance custody handoff (Desktop #50): adds zero-argument
+ *        `sso:consumePendingAgeAssurance` (`connection-bound`). Main evaluates
+ *        any provider age signal immediately, discards the raw token/bounds/`sub`,
+ *        and holds only derived booleans + non-sensitive metadata until E2EE and
+ *        user identity are ready. Additive; renderer feature-detects so pre-43
+ *        shells degrade cleanly to DOB attestation. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 42;
+export const IPC_CONTRACT_VERSION = 43;
 
 export type {
   LinkPreviewAspectRatio,

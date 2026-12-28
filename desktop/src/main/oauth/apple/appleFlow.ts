@@ -28,6 +28,9 @@ import { authRequestSignal, readAuthJson } from '../../authResponse';
 import type { AppleSignInErrorCode } from '../../../shared/appleSso';
 import type { startLoopback as startLoopbackFn, LoopbackHandle } from '../../ssoLoopback';
 
+import { collectAgeAssurance } from '../ageAssurance/collectAgeAssurance';
+import { defaultAppleAgeAssuranceAdapter } from '../ageAssurance/defaultAdapters';
+import type { AgeAssuranceProviderAdapter } from '../ageAssurance/types';
 import type { appleTokenCall as appleTokenCallFn } from './appleTokenCall';
 import { AppleFlowError } from './errors';
 import type { verifyAppleIDToken as verifyAppleIDTokenFn } from './idTokenVerifier';
@@ -61,6 +64,10 @@ export interface AppleFlowDeps {
   signClientSecret: typeof signClientSecretFn;
   appleTokenCall: typeof appleTokenCallFn;
   verifyIdToken: typeof verifyAppleIDTokenFn;
+  /** Optional provider age-assurance adapter (Desktop#50). Defaults to unavailable. */
+  ageAssuranceAdapter?: AgeAssuranceProviderAdapter;
+  /** Test seam — clock for assuredDate. */
+  now?: () => Date;
   /** Test seam — production callers omit (defaults to APPLE_FLOW_TIMEOUT_MS). */
   flowTimeoutMs?: number;
 }
@@ -271,7 +278,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
 
     // Local gate only (spec step 5): a tampered token never leaves the
     // device. The server re-derives identity itself at /session.
-    await retryOnce(
+    const verifiedClaims = await retryOnce(
       () =>
         deps.verifyIdToken({ idToken, clientId, expectedNonce: init.nonce, signal: abort.signal }),
       'apple_verification_unavailable'
@@ -286,7 +293,18 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
       flow.binding,
       abort.signal
     );
-    return mapSessionResponse(sessionBody);
+    const mapped = mapSessionResponse(sessionBody);
+    if (mapped.kind === 'error' || abort.signal.aborted) {
+      return mapped;
+    }
+    const ageAssurance = await collectAgeAssurance({
+      provider: 'apple',
+      verifiedSub: verifiedClaims.sub,
+      adapter: deps.ageAssuranceAdapter ?? defaultAppleAgeAssuranceAdapter,
+      signal: abort.signal,
+      now: deps.now,
+    });
+    return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
     return { kind: 'error', code: toErrorCode(err) };
   } finally {

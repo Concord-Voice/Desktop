@@ -45,6 +45,7 @@ import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
 import { hydratePostLogin } from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
+import { submitPendingSSOAgeAssurance } from './services/system/ageClaim/ssoAgeAssuranceService';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
@@ -218,6 +219,7 @@ function LaunchResetHost() {
 
 function AuthenticatedLayout() {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const authGeneration = useAuthStore((state) => state.authGeneration);
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const user = useUserStore((state) => state.user);
   const fetchUser = useUserStore((state) => state.fetchUser);
@@ -225,6 +227,8 @@ function AuthenticatedLayout() {
   // layout re-renders the moment e2eeService.initialize flips `ready=true`,
   // letting us fall through to <Outlet /> on the next render.
   const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
+  const e2eeReady = useE2EEStore((s) => s.ready);
+  const lastAssuranceAuthGenRef = useRef<number | null>(null);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const isInVoice =
@@ -280,6 +284,15 @@ function AuthenticatedLayout() {
     usePrivacyStore.getState().fetchPrivacy();
     void useAgeStatusStore.getState().fetchAgeStatus();
   }, [accessToken]);
+
+  // Desktop#50: consume any pending SSO age assurance once per authGeneration
+  // after E2EE is unlocked and user.id has loaded (closes the async user-fetch race).
+  useEffect(() => {
+    if (!accessToken || !emailVerified || !e2eeReady || needsSSOUnlock || !user?.id) return;
+    if (lastAssuranceAuthGenRef.current === authGeneration) return;
+    lastAssuranceAuthGenRef.current = authGeneration;
+    void submitPendingSSOAgeAssurance();
+  }, [accessToken, emailVerified, e2eeReady, needsSSOUnlock, user?.id, authGeneration]);
 
   const activeVoiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceIsDMCall = useVoiceStore((s) => s.isDMCall);

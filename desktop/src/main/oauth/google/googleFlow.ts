@@ -25,6 +25,9 @@ import { authRequestSignal, readAuthJson } from '../../authResponse';
 import type { SSOSignInErrorCode } from '../../../shared/sso';
 import type { startLoopback as startLoopbackFn, LoopbackHandle } from '../../ssoLoopback';
 
+import { collectAgeAssurance } from '../ageAssurance/collectAgeAssurance';
+import { defaultGoogleAgeAssuranceAdapter } from '../ageAssurance/defaultAdapters';
+import type { AgeAssuranceProviderAdapter } from '../ageAssurance/types';
 import { GoogleFlowError } from './errors';
 import type { googleTokenCall as googleTokenCallFn } from './googleTokenCall';
 import type { verifyGoogleIDToken as verifyGoogleIDTokenFn } from './idTokenVerifier';
@@ -60,6 +63,10 @@ export interface GoogleFlowDeps {
   startLoopback: typeof startLoopbackFn;
   googleTokenCall: typeof googleTokenCallFn;
   verifyIdToken: typeof verifyGoogleIDTokenFn;
+  /** Optional provider age-assurance adapter (Desktop#50). Defaults to unavailable. */
+  ageAssuranceAdapter?: AgeAssuranceProviderAdapter;
+  /** Test seam — clock for assuredDate. */
+  now?: () => Date;
   /** Test seam — production callers omit (defaults to GOOGLE_FLOW_TIMEOUT_MS). */
   flowTimeoutMs?: number;
 }
@@ -245,7 +252,7 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     });
 
     // Local gate only: a tampered token never leaves the device.
-    await deps.verifyIdToken({
+    const verifiedClaims = await deps.verifyIdToken({
       idToken,
       clientId,
       expectedNonce: init.nonce,
@@ -261,7 +268,18 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       flow.binding,
       abort.signal
     );
-    return mapSessionResponse(sessionBody);
+    const mapped = mapSessionResponse(sessionBody);
+    if (mapped.kind === 'error' || abort.signal.aborted) {
+      return mapped;
+    }
+    const ageAssurance = await collectAgeAssurance({
+      provider: 'google',
+      verifiedSub: verifiedClaims.sub,
+      adapter: deps.ageAssuranceAdapter ?? defaultGoogleAgeAssuranceAdapter,
+      signal: abort.signal,
+      now: deps.now,
+    });
+    return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
     return { kind: 'error', code: toErrorCode(err) };
   } finally {

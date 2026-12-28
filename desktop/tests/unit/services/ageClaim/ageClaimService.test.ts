@@ -232,4 +232,72 @@ describe('submitSignedAgeClaim', () => {
     expect(body).not.toHaveProperty('birthdate');
     expect(body).not.toHaveProperty('signal');
   });
+
+  it('omits assurance completely when not supplied', async () => {
+    await submitSignedAgeClaim({ signal: adultSignal });
+    const body = putCallBody();
+    expect(body).not.toHaveProperty('assurance');
+    expect(Object.hasOwn(body, 'assurance')).toBe(false);
+  });
+
+  it('attaches assurance JSON metadata without altering age-claim/v1 canonical bytes', async () => {
+    const derivedSignal = { kind: 'derived' as const, validAge: true, nsfwAuth: false };
+
+    await submitSignedAgeClaim({ signal: derivedSignal });
+    const unsignedBaselineBytes = new Uint8Array(
+      mockE2EE.signAgeClaim.mock.calls[0][0] as Uint8Array
+    );
+
+    mockApiFetch.mockClear();
+    mockE2EE.signAgeClaim.mockClear();
+
+    const subHash = 'c'.repeat(64);
+    const result = await submitSignedAgeClaim({
+      signal: derivedSignal,
+      assurance: {
+        provider: 'apple',
+        assuredDate: '2026-01-15',
+        subHash,
+        parentalSupervision: true,
+      },
+    });
+    expect(result).toEqual({ ok: true, validAge: true, nsfwAuth: false });
+
+    const withAssuranceBytes = new Uint8Array(mockE2EE.signAgeClaim.mock.calls[0][0] as Uint8Array);
+    expect(Array.from(withAssuranceBytes)).toEqual(Array.from(unsignedBaselineBytes));
+    const decodedCanonical = new TextDecoder().decode(withAssuranceBytes);
+    expect(decodedCanonical).not.toContain('assurance');
+    expect(decodedCanonical).not.toContain(subHash);
+
+    const body = putCallBody();
+    expect(body.assurance).toEqual({
+      provider: 'apple',
+      assured_date: '2026-01-15',
+      sub_hash: subHash,
+      parental_supervision: true,
+    });
+    expect(body).not.toHaveProperty('assurance_signature');
+    expect(JSON.stringify(body)).not.toContain('rawToken');
+  });
+
+  it('omits parental_supervision inside assurance when parentalSupervision is undefined', async () => {
+    const subHash = 'd'.repeat(64);
+    await submitSignedAgeClaim({
+      signal: { kind: 'derived', validAge: true, nsfwAuth: true },
+      assurance: {
+        provider: 'google',
+        assuredDate: '2026-01-15',
+        subHash,
+      },
+    });
+
+    const body = putCallBody();
+    const assurance = body.assurance as Record<string, unknown>;
+    expect(assurance).toEqual({
+      provider: 'google',
+      assured_date: '2026-01-15',
+      sub_hash: subHash,
+    });
+    expect(Object.hasOwn(assurance, 'parental_supervision')).toBe(false);
+  });
 });

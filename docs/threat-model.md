@@ -104,7 +104,7 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (82 classified, contract v37) and the one raw listener, `connection:whoAmI` | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the PiP, clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view or PiP | Every argument; sender frame state | |
+| S1 | IPC channels (87 classified, contract v43, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the PiP, clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view or PiP | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |
@@ -116,7 +116,7 @@ Ranked by value to an attacker.
 | S10 | Encrypted media frames | `desktop/src/renderer/services/e2ee/mediaEncryption.ts`, which calls the parsers in `desktop/src/renderer/services/e2ee/av1ObuParser.ts` and `desktop/src/renderer/services/e2ee/h264NalUnit.ts` | Call participants; media plane | Encoded frames | |
 | S11 | API, WebSocket and media-plane responses | `desktop/src/renderer/services/system/apiClient.ts`, `desktop/src/renderer/services/messaging/websocketService.ts` | Server | All response bodies and events | |
 | S12 | Recipient public keys | `desktop/src/renderer/services/e2ee/participantPublicKeys.ts` | Server | Key bytes and versions from `/api/v1/users/{id}/public-key` | |
-| S13 | Auth responses handled in main (refresh, SSO, MFA, attestation) | `desktop/src/main/tokenManager.ts`, `desktop/src/main/authResponse.ts`, `desktop/src/main/attestationService.ts` | Server; identity providers | JSON bodies, tokens | |
+| S13 | Auth responses handled in main (refresh, SSO, MFA, attestation, SSO age assurance) | `desktop/src/main/tokenManager.ts`, `desktop/src/main/authResponse.ts`, `desktop/src/main/attestationService.ts`, `desktop/src/main/oauth/ageAssurance/collectAgeAssurance.ts` | Server; identity providers; platform age APIs | JSON bodies, tokens, raw age signals (evaluated and discarded in main) | |
 | S14 | OAuth loopback listener on 127.0.0.1 | `desktop/src/main/ssoLoopback.ts` | Any local process; any page in the user's browser | Query and POST body | |
 | S15 | `concord:` deep links (invite, friend, account erasure) | `desktop/src/main/deepLink.ts` | Unauthenticated: any page or local process | URL | |
 | S16 | Self-hosted server probe and approval | `desktop/src/main/selfHostedProbe.ts`, `desktop/src/main/guardedRequest.ts`, `desktop/src/main/egressPolicy.ts`, `desktop/src/main/selfHostedApprovals.ts` | User-entered origin; that server | Origin, DNS answers, redirects, discovery JSON | |
@@ -148,7 +148,7 @@ Ranked by value to an attacker.
 | B12 | Payment page to app | Third-party page, main | Navigation result | No preload, in-memory partition, all permissions denied, host allowlist for the main frame | `desktop/src/main/billing/billingWindow.ts` |
 | B13 | Packaged app integrity | Local attacker, binary | Code loaded at start | Five Electron fuses, asar integrity, read back from the produced app in CI | `desktop/forge.config.ts`, `desktop/scripts/verify-packaged-app.mts` |
 | B14 | Contributor to CI authority | Fork PR, workflows | Tokens, attestation identity | Actions pinned by commit; `pull_request_target` jobs check out the base commit only; release workflow has attestation permissions and no secret, and attests build provenance and a CycloneDX SBOM for each artifact; the Semgrep job, which holds pull-request and code-scanning write grants, takes its scanner lock, rules and ignore file from a trusted commit (the protected workflow commit or the pull-request base), not from the pull-request tree | `.github/workflows/release.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/semgrep.yml`, `docs/release.md` |
-| B15 | OS and local processes to main | Browser pages, local processes, main | OAuth callback parameters; `concord:` URLs | Callback listener bound to 127.0.0.1 on an ephemeral port, one exact path, a body cap and a timeout; one `state` value compared in constant time; PKCE verifier made and kept in main. Deep links must match a closed scheme, host and code shape, and their channels are classed hosted-only | `desktop/src/main/ssoLoopback.ts`, `desktop/src/main/oauth/pkce.ts`, `desktop/src/main/deepLink.ts`, `desktop/src/main/ipc/channelClassification.ts` |
+| B15 | OS and local processes to main | Browser pages, local processes, main | OAuth callback parameters; `concord:` URLs; raw SSO age-assurance signals | Callback listener bound to 127.0.0.1 on an ephemeral port, one exact path, a body cap and a timeout; one `state` value compared in constant time; PKCE verifier made and kept in main. Deep links must match a closed scheme, host and code shape, and their channels are classed hosted-only. Any SSO age-assurance signal is evaluated and hashed (`subHash`) in main, discarding the raw token, numeric bounds, and OIDC `sub` before a single-use, owner-fenced `sso:consumePendingAgeAssurance` handoff | `desktop/src/main/ssoLoopback.ts`, `desktop/src/main/oauth/pkce.ts`, `desktop/src/main/oauth/ageAssurance/collectAgeAssurance.ts`, `desktop/src/main/deepLink.ts`, `desktop/src/main/ipc/channelClassification.ts` |
 
 ## Security objectives
 
@@ -238,7 +238,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract has moved through 37
+4. **W4. IPC surface that each release widens.** The contract has moved through 43
    versions. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.

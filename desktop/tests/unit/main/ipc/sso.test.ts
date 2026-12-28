@@ -2706,3 +2706,527 @@ describe('sso one loopback per connection (#87 Task 5)', () => {
     });
   });
 });
+
+import type { PendingSSOAgeAssurance } from '../../../../src/shared/sso';
+
+describe('sso:consumePendingAgeAssurance (Desktop#50)', () => {
+  const sessionFetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  const sampleAssurance: PendingSSOAgeAssurance = {
+    provider: 'apple',
+    validAge: true,
+    nsfwAuth: false,
+    assuredDate: '2026-06-19',
+    subHash: 'a'.repeat(64),
+  };
+  const supervisedAssurance: PendingSSOAgeAssurance = {
+    provider: 'google',
+    validAge: true,
+    nsfwAuth: false,
+    assuredDate: '2026-06-19',
+    subHash: 'b'.repeat(64),
+    parentalSupervision: true,
+  };
+
+  const bound = (origin: string, id: number) => {
+    const r = registerService(origin, {
+      makeSession: () => ({ fetch: sessionFetch }) as never,
+      makeCustody: () => tokenMocks as never,
+      isValidatedSelfHostedApiBase: () => true,
+    });
+    if (!r.ok) throw new Error(r.reason);
+    const wc = { id, mainFrame: { frameTreeNodeId: id } } as never;
+    const o = openConnection(r.service.serviceId, wc, null);
+    if (!o.ok) throw new Error(o.reason);
+    bindSender(wc, o.record.connectionId, 'primary');
+    return { wc, record: o.record };
+  };
+
+  const ev = (
+    wc: unknown,
+    frameOverrides: Partial<{
+      url: string;
+      parent: unknown;
+      frameTreeNodeId: number;
+      detached: boolean;
+    }> | null = {}
+  ) => {
+    const id = (wc as { mainFrame: { frameTreeNodeId: number } }).mainFrame.frameTreeNodeId;
+    return {
+      sender: wc,
+      senderFrame:
+        frameOverrides === null
+          ? null
+          : {
+              url: 'app://concord/index.html',
+              parent: null,
+              frameTreeNodeId: id,
+              detached: false,
+              ...frameOverrides,
+            },
+    };
+  };
+
+  const handler = (channel: string) => {
+    const c = [...mocked.handleSpy.mock.calls, ...mocked.onSpy.mock.calls].find(
+      (x) => x[0] === channel
+    );
+    if (!c) throw new Error(`${channel} not registered`);
+    return c[1] as (...a: unknown[]) => Promise<unknown>;
+  };
+
+  let A: ReturnType<typeof bound>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tokenMocks.reset();
+    sessionFetch.mockReset();
+    sessionFetch.mockImplementation(async () => new Response('{}', { status: 200 }));
+    _resetConnectionRegistryForTesting();
+    _resetIpcRegistryForTesting();
+    setRemoteSpaOriginSource(() => null);
+    A = bound(SAAS_API_BASE, 101);
+    setForeground(A.record.connectionId);
+    registerSSOIPC();
+  });
+
+  it('strips ageAssurance from SSOSignInResult across tokens, mfa_challenge, and sso_token variants', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    const appleTokens = await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(appleTokens).toEqual({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      sessionId: 'sid-1',
+      credentialOwner: 41,
+    });
+    expect(Object.hasOwn(appleTokens as object, 'ageAssurance')).toBe(false);
+    expect(JSON.stringify(appleTokens)).not.toContain(sampleAssurance.subHash);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const googleMfa = await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(googleMfa).toEqual({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      credentialOwner: 42,
+    });
+    expect(Object.hasOwn(googleMfa as object, 'ageAssurance')).toBe(false);
+    expect(JSON.stringify(googleMfa)).not.toContain(supervisedAssurance.subHash);
+
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'reg-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    const appleNewUser = await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(appleNewUser).toEqual({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'reg-1',
+      email: 'alice@example.com',
+    });
+    expect(Object.hasOwn(appleNewUser as object, 'ageAssurance')).toBe(false);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'link-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const googleLink = await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(googleLink).toEqual({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'link-1',
+      maskedEmail: 'a***@example.com',
+    });
+    expect(Object.hasOwn(googleLink as object, 'ageAssurance')).toBe(false);
+  });
+
+  it('rejects untrusted sender frames without deleting pending assurance', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    // Foreign origin
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { url: UNTRUSTED }))
+    ).rejects.toThrow(/untrusted/i);
+    // Non-main frame (subframe)
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { parent: { frameTreeNodeId: 99 } }))
+    ).rejects.toThrow(/untrusted/i);
+    // Detached frame
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { detached: true }))
+    ).rejects.toThrow(/untrusted/i);
+    // Null senderFrame
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc, null))).rejects.toThrow(
+      /untrusted/i
+    );
+    // PiP webContents bound to A
+    const pipWc = { id: 202, mainFrame: { frameTreeNodeId: 202 } } as never;
+    bindSender(pipWc, A.record.connectionId, 'pip');
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(pipWc))).rejects.toThrow(
+      /untrusted/i
+    );
+    // Unbound webContents
+    const unboundWc = { id: 303, mainFrame: { frameTreeNodeId: 303 } } as never;
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(unboundWc))).rejects.toThrow(
+      /untrusted/i
+    );
+
+    // Pending assurance survived all refused calls and is consumable by the trusted primary.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('consumes pending age assurance single-use only', async () => {
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at',
+      refreshToken: 'g-rt',
+      sessionId: 'g-sid',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('fences consume while pendingCompletion (new_user) is active, then returns it after completeRegistration', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'sso-token-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    // Pre-completion fence: returns null without deleting.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'reg-at',
+          refresh_token: 'reg-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeRegistration')(ev(A.wc), SAAS_API_BASE, registrationPayload)
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('preserves pending assurance across completeLink', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'link-at',
+          refresh_token: 'link-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, linkPayload)
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('fences consume across link-MFA holdLinkChallenge and completeMFA, then returns it', async () => {
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ mfa_challenge_token: 'link-mfa-tok', methods: ['totp'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, { ...linkPayload, provider: 'google' })
+    ).resolves.toMatchObject({ kind: 'mfa_challenge', credentialOwner: 41 });
+
+    // Still fenced while pendingMFA is active.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    // Non-terminal verify error keeps both pendingMFA and pendingAgeAssurance alive.
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error_code: 'mfa_code_invalid' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'link-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '000000',
+      })
+    ).resolves.toMatchObject({ kind: 'error', status: 401, code: 'mfa_code_invalid' });
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'mfa-at',
+          refresh_token: 'mfa-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'link-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+  });
+
+  it('fences consume across direct mfa_challenge until completeMFA succeeds', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'direct-mfa-tok',
+      methods: ['totp'],
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'mfa-at',
+          refresh_token: 'mfa-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'apple',
+        mfaChallengeToken: 'direct-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('clears pending assurance on onGenerationAdvanced', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    advanceGeneration(A.record.connectionId, 'document');
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+  });
+
+  it('clears prior pending assurance on a superseding signIn', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at-2',
+      refreshToken: 'g-rt-2',
+      sessionId: 'g-sid-2',
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('clears pending assurance on sso:abandonReservation only when released=true, preserving when released=false', async () => {
+    // released=true: reservation is active during sso_token/mfa_challenge -> abandon clears pendingAgeAssurance
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    expect(handler('sso:abandonReservation')(ev(A.wc))).toBe(true);
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // released=false: tokens already published -> abandon is a no-op and preserves pendingAgeAssurance
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at',
+      refreshToken: 'g-rt',
+      sessionId: 'g-sid',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    expect(handler('sso:abandonReservation')(ev(A.wc))).toBe(false);
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+  });
+
+  it('clears pending assurance on terminal completion errors (completeRegistration / holdLinkChallenge / completeMFA)', async () => {
+    // 1. Terminal malformed 2xx on completeRegistration
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'sso-token-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: 'partial-only' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeRegistration')(ev(A.wc), SAAS_API_BASE, registrationPayload)
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // 2. Terminal fail-closed on holdLinkChallenge (empty methods)
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ mfa_challenge_token: 'mfa-bad', methods: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, linkPayload)
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // 3. Terminal malformed 2xx on completeMFA
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-tok',
+      methods: ['totp'],
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const startedMfa = (await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE)) as {
+      credentialOwner: number;
+    };
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: 'missing-refresh-and-sid' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'mfa-tok',
+        credentialOwner: startedMfa.credentialOwner,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+  });
+});

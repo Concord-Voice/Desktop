@@ -12,6 +12,8 @@ import {
   type AppleFlowDeps,
 } from '@/main/oauth/apple/appleFlow';
 import { AppleFlowError } from '@/main/oauth/apple/errors';
+import { computeSubjectHash } from '@/main/oauth/ageAssurance/subjectHash';
+import type { AgeAssuranceProviderAdapter } from '@/main/oauth/ageAssurance/types';
 import type { LoopbackHandle, LoopbackResult } from '@/main/ssoLoopback';
 
 // redirect_uri models the server-built value post-#2306: the registered
@@ -628,5 +630,142 @@ describe('mapSessionResponse', () => {
       kind: 'error',
       code: 'sso_session_rejected',
     });
+  });
+});
+
+describe('runAppleSignIn — age assurance (Desktop#50)', () => {
+  const FIXED_NOW = new Date(Date.UTC(2026, 4, 10)); // 2026-05-10
+
+  function adultAdapter(): AgeAssuranceProviderAdapter {
+    return {
+      fetchAgeSignal: vi.fn(async () => ({
+        status: 'available',
+        signal: {
+          kind: 'apple_declared_age_range',
+          lowerBound: 18,
+          upperBound: null,
+          rawToken: 'RAW_APPLE_TOKEN_SENTINEL',
+        },
+      })),
+    };
+  }
+
+  it('omits ageAssurance when ageAssuranceAdapter is omitted', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const { deps } = makeDeps(lo);
+
+    const result = await runAppleSignIn(deps);
+    expect(result).toEqual({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'session-1',
+    });
+    expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+  });
+
+  it.each<{
+    label: string;
+    sessionBody: Record<string, unknown>;
+    expectedKind: 'tokens' | 'mfa_challenge' | 'sso_token';
+    expectedBranch?: 'new_user' | 'account_link';
+  }>([
+    {
+      label: 'tokens',
+      sessionBody: { access_token: 'at-1', refresh_token: 'rt-1', session_id: 'session-1' },
+      expectedKind: 'tokens',
+    },
+    {
+      label: 'mfa_challenge',
+      sessionBody: { mfa_challenge_token: 'mfa-1', methods: ['totp'] },
+      expectedKind: 'mfa_challenge',
+    },
+    {
+      label: 'sso_token (new_user)',
+      sessionBody: {
+        sso_registration_required: true,
+        sso_token: 'sso-reg-1',
+        email: 'a@x.test',
+      },
+      expectedKind: 'sso_token',
+      expectedBranch: 'new_user',
+    },
+    {
+      label: 'sso_token (account_link)',
+      sessionBody: {
+        account_link_available: true,
+        sso_token: 'sso-link-1',
+        masked_email: 'a***@x.test',
+      },
+      expectedKind: 'sso_token',
+      expectedBranch: 'account_link',
+    },
+  ])(
+    'attaches derived ageAssurance on $label when adapter provides a signal',
+    async ({ sessionBody, expectedKind, expectedBranch }) => {
+      const lo = makeLoopback();
+      deliverCallback(lo);
+      const { deps } = makeDeps(lo, { sessionBody });
+      deps.ageAssuranceAdapter = adultAdapter();
+      deps.now = () => FIXED_NOW;
+
+      const result = await runAppleSignIn(deps);
+      expect(result.kind).toBe(expectedKind);
+      if (expectedBranch && result.kind === 'sso_token') {
+        expect(result.branch).toBe(expectedBranch);
+      }
+      expect(result).toMatchObject({
+        ageAssurance: {
+          provider: 'apple',
+          validAge: true,
+          nsfwAuth: true,
+          assuredDate: '2026-05-10',
+          subHash: computeSubjectHash('apple', 's'),
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain('RAW_APPLE_TOKEN_SENTINEL');
+    }
+  );
+
+  it('NEVER attaches ageAssurance on error results', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const { deps } = makeDeps(lo, {
+      sessionStatus: 401,
+      sessionBody: { error_code: 'invalid_state' },
+    });
+    const adapter = adultAdapter();
+    deps.ageAssuranceAdapter = adapter;
+
+    const result = await runAppleSignIn(deps);
+    expect(result).toEqual({ kind: 'error', code: 'sso_session_rejected' });
+    expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+    expect(adapter.fetchAgeSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not fail SSO sign-in when ageAssuranceAdapter throws', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const lo = makeLoopback();
+      deliverCallback(lo);
+      const { deps } = makeDeps(lo);
+      deps.ageAssuranceAdapter = {
+        fetchAgeSignal: vi.fn(async () => {
+          throw new Error('native bridge crash');
+        }),
+      };
+
+      const result = await runAppleSignIn(deps);
+      expect(result).toEqual({
+        kind: 'tokens',
+        accessToken: 'at-1',
+        refreshToken: 'rt-1',
+        sessionId: 'session-1',
+      });
+      expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
