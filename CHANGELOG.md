@@ -42,6 +42,10 @@ Server admins and moderators can find members, manage roles and open profiles fr
 - **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
 - **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
 
+### Changed
+
+- **Settings:** Moved the inline Third-Party Services section out of About & Updates › Client Info into the Third-Party Attribution and Disclosure document (`NOTICE.md`) with structured Markdown formatting and tables, and updated cross-references to match.
+
 ### Fixed
 
 - **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
