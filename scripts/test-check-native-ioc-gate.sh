@@ -19,12 +19,14 @@ scaffold() {
   local d="$1"; rm -rf "$d"; mkdir -p "$d"
   cp "${ROOT}/.github/workflows/nightly-native-audiocap.yml" "${d}/nightly-native-audiocap.yml"
   printf '%s\n' "name: Native Audiocap" "$2" "jobs:" "  addon-build:" "    runs-on: ubuntu-latest" > "${d}/native-audiocap.yml"
-  printf '%s\n' "name: PR CI" "on:" "  pull_request:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$3" > "${d}/pr-ci.yml"
+  printf '%s\n' "name: Native Media" "$2" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${d}/native-media.yml"
+  printf '%s\n' "name: PR CI" "on:" "  pull_request:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$3" "$GOOD_MEDIA_NODE" > "${d}/pr-ci.yml"
   printf '%s\n' "name: Main CI" "on:" "  push:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$4" > "${d}/main-ci.yml"
 }
 
 GOOD_TRIGGER=$'on:\n  workflow_call:'
 GOOD_NODE=$'  native-audiocap:\n    needs: [ioc, detect-changes]\n    uses: ./.github/workflows/native-audiocap.yml'
+GOOD_MEDIA_NODE=$'  native-media:\n    needs: [ioc, detect-changes]\n    uses: ./.github/workflows/native-media.yml'
 
 check() { # $1 name, $2 expect(pass|fail)
   local d="${TMP}/wf"
@@ -42,7 +44,7 @@ check() { # $1 name, $2 expect(pass|fail)
   fi
   # A rejection must name its reason; an acceptance must state the invariant it
   # verified. Neither is something a crashed or stubbed-out script can produce.
-  local want='native-audiocap|needs: ioc|missing|reusable|parsed as empty|main-ci'
+  local want='native-audiocap|native-media|needs: ioc|missing|reusable|parsed as empty|main-ci'
   if grep -qE "$want" <<<"$out"; then
     printf '  %-56s ok (%s)\n' "$1" "$got"; pass=$((pass+1))
   else
@@ -119,10 +121,18 @@ check "list-form on: [workflow_call] is accepted" pass
 scaffold "${TMP}/wf" "$GOOD_TRIGGER" $'  native-audiocap:\n    needs: ioc\n    uses: ./.github/workflows/native-audiocap.yml' ""
 check "scalar (non-list) needs: ioc is accepted" pass
 
+# native-media.yml regressions must fail.
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" ""
+printf '%s\n' "name: Native Media" "on:" "  workflow_call:" "  pull_request:" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${TMP}/wf/native-media.yml"
+check "native-media regrows its own pull_request trigger" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" "$GOOD_MEDIA_NODE"
+check "main-ci regrows native-media node" fail
+
 echo
 # An assertion FLOOR: a suite whose helpers stop running would otherwise print
 # "passed 0, failed 0" and exit 0.
-MIN_CASES=15
+MIN_CASES=17
 if [ "$((pass + fail))" -lt "$MIN_CASES" ]; then
   echo "ONLY $((pass + fail)) cases ran; expected at least ${MIN_CASES}." >&2
   exit 1

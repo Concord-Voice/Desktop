@@ -9,6 +9,11 @@
  * The only transport normalization measured in the two-client v5 rig is one
  * exact empty leading AV1 temporal delimiter (12 00), which is discarded and
  * never reaches the decoder. Unknown codecs and older frame versions fail closed.
+ *
+ * Cross-platform parity: `native/concord-media` implements this exact v6 wire
+ * contract and frozen C ABI (`native/concord-media-ffi/include/concord_media_v6.h`).
+ * Both implementations are verified reciprocally against
+ * `desktop/tests/fixtures/concord-media-v6-vectors.json`.
  */
 
 import {
