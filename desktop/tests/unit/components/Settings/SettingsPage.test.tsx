@@ -810,4 +810,10 @@ describe('SettingsPage — content protection pending changes (#2468)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
     expect(electron.setContentProtection).not.toHaveBeenCalled();
   });
+
+  it('renders the shared ConnectionsManager when selecting Connections in settings nav', async () => {
+    render(<SettingsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
+    expect(await screen.findByTestId('connections-manager')).toBeInTheDocument();
+  });
 });

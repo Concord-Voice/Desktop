@@ -423,4 +423,12 @@ describe('AuthFlow', () => {
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(useSSOStore.getState().state.phase).toBe('idle');
   });
+
+  it('returns to connection selector when clicking Join Concord Voice in Self-Hosted view', async () => {
+    render(<AuthFlow />);
+    fireEvent.click(screen.getByText('Select Self-Hosted'));
+    const joinBtn = await screen.findByRole('button', { name: /Join Concord Voice/i });
+    fireEvent.click(joinBtn);
+    expect(screen.getByText('Select Hosted')).toBeInTheDocument();
+  });
 });

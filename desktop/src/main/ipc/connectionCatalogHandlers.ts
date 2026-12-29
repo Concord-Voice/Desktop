@@ -165,10 +165,10 @@ async function openCatalogConnection(
   deps: ConnectionCatalogDeps
 ): Promise<ConnectionCreateResult> {
   if (!isServiceId(serviceId)) return { status: 'rejected', reason: 'invalid-origin' };
-  const live = liveConnections().find(
+  const isLive = liveConnections().some(
     (record) => record.serviceId === serviceId && record.state !== 'disposed'
   );
-  if (live) {
+  if (isLive) {
     deps.activateConnection(serviceId);
     return { status: 'opened', serviceId };
   }

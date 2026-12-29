@@ -1694,7 +1694,7 @@ export function hasPersistedRememberedSession(origin: string): boolean {
   try {
     const paths = profilePathsForApiBase(expected);
     const meta = readMeta(paths.metaFile);
-    if (!meta || !meta.rememberMe) return false;
+    if (!meta?.rememberMe) return false;
     return canonicalHttpOrigin(meta.apiBase) === expected && fs.existsSync(paths.tokenFile);
   } catch {
     return false;

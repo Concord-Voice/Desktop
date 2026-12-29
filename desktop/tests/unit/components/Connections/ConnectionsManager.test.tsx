@@ -172,4 +172,86 @@ describe('ConnectionsManager (Desktop#88)', () => {
       await screen.findByText(/Saved connection management is unavailable in this app version/i)
     ).toBeInTheDocument();
   });
+
+  it('renders incompatible status with Check for Updates and handles Enter/Cancel inline rename', async () => {
+    const checkForUpdates = vi.fn().mockResolvedValue(undefined);
+    Object.assign(globalThis.electron ?? {}, { checkForUpdates });
+    const incompatibleEntry: ConnectionCatalogEntry = {
+      ...selfHostEntry,
+      isLive: false,
+      isForeground: false,
+      hasActiveSession: false,
+      persistence: 'signed-out',
+      reachability: {
+        status: 'incompatible',
+        checkedAt: '2026-12-29T00:00:00.000Z',
+        nextAllowedAt: 0,
+        reasons: ['desktop_too_old'],
+      },
+    };
+    list.mockResolvedValue({
+      status: 'ok',
+      entries: [{ ...saasEntry, hasActiveSession: true }, incompatibleEntry],
+    });
+
+    render(<ConnectionsManager mode="settings" />);
+
+    const updateBtn = await screen.findByRole('button', {
+      name: /Check for updates for Home Server/i,
+    });
+    fireEvent.click(updateBtn);
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Home Server/i }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(SELF_HOST_ID));
+
+    fireEvent.click(screen.getByRole('button', { name: /Switch to Concord Voice/i }));
+    await waitFor(() => expect(activate).toHaveBeenCalledWith(SAAS_SERVICE_ID));
+
+    fireEvent.click(screen.getByRole('button', { name: /Rename Home Server/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText(/Local label/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Rename Home Server/i }));
+    const input = screen.getByLabelText(/Local label/i);
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(setLabel).toHaveBeenCalledWith(SELF_HOST_ID, null));
+  });
+
+  it('closes Add Connection panel on Escape when saved servers exist and supports pre-login Back', async () => {
+    const onBack = vi.fn();
+    const onJoinConcordVoice = vi.fn();
+    render(
+      <ConnectionsManager
+        mode="pre-login"
+        onBack={onBack}
+        onJoinConcordVoice={onJoinConcordVoice}
+      />
+    );
+
+    expect(await screen.findByText('Home Server')).toBeInTheDocument();
+    const serverInput = await screen.findByLabelText(/Server URL/i);
+    expect(serverInput).toBeInTheDocument();
+
+    fireEvent.keyDown(serverInput, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Add self-hosted server/i })).toBeInTheDocument()
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Back to Connection Options/i }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    const joinButtons = screen.getAllByRole('button', { name: /Join Concord Voice/i });
+    fireEvent.click(joinButtons[joinButtons.length - 1]!);
+    expect(onJoinConcordVoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows error banner when listing saved connections fails', async () => {
+    list.mockResolvedValueOnce({ status: 'rejected', reason: 'not-foreground' });
+    render(<ConnectionsManager mode="settings" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Bring this connection to the front/i
+    );
+  });
 });

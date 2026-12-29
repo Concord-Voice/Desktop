@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ConnectionCatalogEntry } from '../../../shared/connectionCatalog';
 import {
   useConnectionsCatalog,
@@ -61,7 +61,6 @@ interface AddConnectionSectionProps {
   readonly hasSavedSelfHosted: boolean;
   readonly onShowAddForm: () => void;
   readonly onHideAddForm: () => void;
-  readonly onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
   readonly onConnected: (url: string) => void;
   readonly onBack?: () => void;
 }
@@ -72,39 +71,56 @@ const AddConnectionSection: React.FC<AddConnectionSectionProps> = ({
   hasSavedSelfHosted,
   onShowAddForm,
   onHideAddForm,
-  onKeyDown,
   onConnected,
   onBack,
-}) => (
-  <section id="section-add-connection" className="connections-section" onKeyDown={onKeyDown}>
-    <h3 className="connections-section-title">Add Connection</h3>
-    {!showAddForm && (
-      <div className="connections-footer-actions">
-        <button
-          type="button"
-          className="connection-btn connection-btn--primary"
-          onClick={onShowAddForm}
-        >
-          Add self-hosted server
-        </button>
-      </div>
-    )}
-    {showAddForm && (
-      <div className="connections-add-panel">
-        <ServerInput
-          onConnect={onConnected}
-          onBack={() => {
-            if (mode === 'pre-login' && !hasSavedSelfHosted && onBack) {
-              onBack();
-            } else {
-              onHideAddForm();
-            }
-          }}
-        />
-      </div>
-    )}
-  </section>
-);
+}) => {
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || !showAddForm || !hasSavedSelfHosted) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        event.preventDefault();
+        onHideAddForm();
+      }
+    };
+    el.addEventListener('keydown', handleKeyDown);
+    return () => el.removeEventListener('keydown', handleKeyDown);
+  }, [showAddForm, hasSavedSelfHosted, onHideAddForm]);
+
+  return (
+    <section ref={sectionRef} id="section-add-connection" className="connections-section">
+      <h3 className="connections-section-title">Add Connection</h3>
+      {!showAddForm && (
+        <div className="connections-footer-actions">
+          <button
+            type="button"
+            className="connection-btn connection-btn--primary"
+            onClick={onShowAddForm}
+          >
+            Add self-hosted server
+          </button>
+        </div>
+      )}
+      {showAddForm && (
+        <div className="connections-add-panel">
+          <ServerInput
+            onConnect={onConnected}
+            onBack={() => {
+              if (mode === 'pre-login' && !hasSavedSelfHosted && onBack) {
+                onBack();
+              } else {
+                onHideAddForm();
+              }
+            }}
+          />
+        </div>
+      )}
+    </section>
+  );
+};
 
 /**
  * Shared Connections manager used by both Settings > Connections and the
@@ -137,14 +153,6 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
       return;
     }
     void catalog.joinConcordVoice();
-  };
-
-  const handleAddKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && showAddForm && hasSavedSelfHosted) {
-      event.stopPropagation();
-      event.preventDefault();
-      setShowAddForm(false);
-    }
   };
 
   return (
@@ -204,7 +212,6 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
         hasSavedSelfHosted={hasSavedSelfHosted}
         onShowAddForm={() => setShowAddForm(true)}
         onHideAddForm={() => setShowAddForm(false)}
-        onKeyDown={handleAddKeyDown}
         onConnected={handleServerConnected}
         onBack={onBack}
       />
