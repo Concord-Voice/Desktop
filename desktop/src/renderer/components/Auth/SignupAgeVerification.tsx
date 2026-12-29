@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { parseDob } from '../Settings/NsfwContentGate';
 import { submitSignedAgeClaim } from '../../services/system/ageClaim/ageClaimService';
 import {
+  isAccountDisabledResult,
+  toAgeStatusMetadata,
+} from '../../services/system/ageClaim/ageClaimResultHelpers';
+import {
   AGE_REQUIREMENT_DISABLED_NOTICE,
   submitPendingSSOAgeAssurance,
 } from '../../services/system/ageClaim/ssoAgeAssuranceService';
@@ -92,7 +96,7 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
     });
     if (!apiRequestContextIsCurrent(context)) return;
 
-    if ((result.ok && !result.validAge) || (!result.ok && result.code === 'account_disabled')) {
+    if (isAccountDisabledResult(result)) {
       const { nuclearReset } = await import('../../services/system/resetService');
       if (!apiRequestContextIsCurrent(context)) return;
       useAgeStatusStore.getState().applyVerifiedClaim(false, false);
@@ -103,7 +107,9 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
     }
 
     if (result.ok) {
-      useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+      useAgeStatusStore
+        .getState()
+        .applyVerifiedClaim(true, result.nsfwAuth, toAgeStatusMetadata(result));
       useJurisdictionGateStore.getState().clearLevel1Gate();
       onComplete();
       return;

@@ -13,6 +13,7 @@ import {
   type ApiRequestContext,
 } from '../requestContext';
 import { submitSignedAgeClaim, type AgeClaimResult } from './ageClaimService';
+import { isAccountDisabledResult, toAgeStatusMetadata } from './ageClaimResultHelpers';
 import type { ObligationLevel } from '../../../../shared/age';
 
 export type SSOAgeAssuranceOutcome = 'verified' | 'disabled' | 'no_signal' | 'failed';
@@ -120,13 +121,15 @@ export async function submitPendingSSOAgeAssurance(options?: {
     return 'failed';
   }
 
-  if ((result.ok && !result.validAge) || (!result.ok && result.code === 'account_disabled')) {
+  if (isAccountDisabledResult(result)) {
     await handleAccountDisabled(context);
     return 'disabled';
   }
 
   if (result.ok) {
-    useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+    useAgeStatusStore
+      .getState()
+      .applyVerifiedClaim(true, result.nsfwAuth, toAgeStatusMetadata(result));
     return 'verified';
   }
   // Any non-disable error (exhausted retries or non-disable 403) degrades cleanly
