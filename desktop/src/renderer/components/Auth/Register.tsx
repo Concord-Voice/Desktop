@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import PasswordStrength from './PasswordStrength';
 import InfoTooltip from './InfoTooltip';
 import LoadingSpinner from './LoadingSpinner';
 import { SSOButton } from './SSOButton';
+import NegativeCertificationField from './NegativeCertificationField';
+import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
 import { ensureMachineId } from '../../services/system/apiClient';
@@ -14,6 +16,12 @@ import { e2eeService } from '../../services/e2ee/e2eeService';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { stageRegistrationE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import { abandonSSOReservation } from '../../services/system/ssoService';
+import { ensureAgeJurisdictionPolicyLoaded } from '../../services/system/ageClaim/jurisdictionPolicyService';
+import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
+import {
+  estimateJurisdictionObligation,
+  type NegativeCertificationResponse,
+} from '../../../shared/age';
 import { useClientConfigStore, useLegalUrls } from '../../stores/ui/clientConfigStore';
 import SafeLink from '../Markdown/SafeLink';
 import {
@@ -45,6 +53,7 @@ interface FormErrors {
   password?: string;
   confirmPassword?: string;
   ageConfirmed?: string;
+  negativeCertification?: string;
   termsAccepted?: string;
   privacyAccepted?: string;
   general?: string;
@@ -66,6 +75,9 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordsMatch, setPasswordsMatch] = useState(false);
+  const [negativeCertification, setNegativeCertification] =
+    useState<NegativeCertificationResponse>('unanswered');
+  const policy = useJurisdictionGateStore((state) => state.policy);
   const { begin: beginSSO } = useSSOFlow();
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
@@ -74,6 +86,19 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const showGoogleSSO = oauthProviders.includes('google');
   const showAppleSSO = oauthProviders.includes('apple');
   const hasDefaultSSO = showGoogleSSO || showAppleSSO;
+
+  useEffect(() => {
+    void ensureAgeJurisdictionPolicyLoaded();
+  }, []);
+
+  const jurisdiction = useMemo(
+    () => estimateJurisdictionObligation({ policy, negativeCertification }),
+    [policy, negativeCertification]
+  );
+  const isLevel2Blocked =
+    jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect';
+  const showNegativeCertification =
+    jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered';
 
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
@@ -115,6 +140,9 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
     }
 
     // Age & legal policy confirmations
+    if (jurisdiction.requiresNegativeCertification) {
+      newErrors.negativeCertification = 'Please confirm your residency status to continue';
+    }
     if (!formData.ageConfirmed) {
       newErrors.ageConfirmed = 'You must confirm you are at least 16 years old';
     }
@@ -132,6 +160,13 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrors({});
+
+    if (isLevel2Blocked) {
+      setErrors({
+        general: 'New account registration is unavailable for your region.',
+      });
+      return;
+    }
 
     if (!validateForm()) {
       return;
@@ -277,6 +312,9 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
         throw new Error('Registration interrupted because the server changed. Please try again.');
       }
 
+      useJurisdictionGateStore
+        .getState()
+        .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
       usePendingRegistrationStore.getState().setPending(data, {
         apiBase: requestSelection.apiBase,
         registrationNonce,
@@ -317,6 +355,40 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const handleConfirmPasswordBlur = validatePasswordMatch;
   const handlePasswordBlur = validatePasswordMatch;
 
+  const handleStartSSO = (provider: 'google' | 'apple') => {
+    if (isLevel2Blocked) return;
+    if (jurisdiction.requiresNegativeCertification) {
+      setErrors((prev) => ({
+        ...prev,
+        negativeCertification: 'Please confirm your residency status to continue',
+      }));
+      return;
+    }
+    useJurisdictionGateStore
+      .getState()
+      .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+    void beginSSO(provider);
+  };
+
+  if (isLevel2Blocked) {
+    return (
+      <div className="register-container">
+        <div className="register-content">
+          <div className="register-header">
+            <ConcordWordmark className="register-logo" />
+            <h2 className="register-title">Create Your Account</h2>
+          </div>
+          <Level2SignupBlock
+            gateAction={jurisdiction.gateAction as 'level_2_block' | 'level_2_redirect'}
+            verifierUrl={jurisdiction.verifierUrl}
+            onBack={onBack}
+            onSwitchToLogin={onSwitchToLogin}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="register-container">
       <div className="register-content">
@@ -336,14 +408,14 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
             {showGoogleSSO && (
               <SSOButton
                 provider="google"
-                onClick={() => beginSSO('google')}
+                onClick={() => handleStartSSO('google')}
                 disabled={isSubmitting}
               />
             )}
             {showAppleSSO && (
               <SSOButton
                 provider="apple"
-                onClick={() => beginSSO('apple')}
+                onClick={() => handleStartSSO('apple')}
                 disabled={isSubmitting}
               />
             )}
@@ -477,6 +549,29 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
           </div>
 
           {/* Age & Legal Policy Confirmations */}
+          {showNegativeCertification && (
+            <NegativeCertificationField
+              policy={policy}
+              value={negativeCertification}
+              onChange={(next) => {
+                setNegativeCertification(next);
+                if (errors.negativeCertification) {
+                  setErrors((prev) => ({ ...prev, negativeCertification: undefined }));
+                }
+              }}
+              vpnFlagged={jurisdiction.vpnFlagged}
+              disabled={isSubmitting}
+              error={errors.negativeCertification}
+            />
+          )}
+
+          {jurisdiction.gateAction === 'age_signal_required' && (
+            <output className="register-age-notice">
+              Your region requires an age check (via Google/Apple sign-in or date-of-birth
+              verification right after email confirmation) before completing onboarding.
+            </output>
+          )}
+
           <div className="form-group">
             <label className="checkbox-label">
               <input

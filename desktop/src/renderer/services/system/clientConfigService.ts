@@ -23,6 +23,7 @@ import {
   type ServerCapabilities,
 } from '../../stores/ui/clientConfigStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
+import { resetAgeJurisdictionPolicyCache } from './ageClaim/jurisdictionPolicyService';
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const STARTUP_DELAY_MS = 2_000; // 2s after mount — let auth + profile settle first
@@ -459,6 +460,7 @@ export class ClientConfigService {
     this.lastCapabilitiesGeneration = null;
     this.runtimeServerGeneration += 1;
     useClientConfigStore.getState().resetForRuntimeServer();
+    resetAgeJurisdictionPolicyCache();
     return Promise.all([
       this.fetchClientConfig(),
       this.refreshServerCapabilities({ force: true }),

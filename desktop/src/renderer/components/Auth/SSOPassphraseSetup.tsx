@@ -21,12 +21,20 @@
  * hasn't yet routed to it (Task 21 wires AuthFlow).
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import PasswordStrength from './PasswordStrength';
 import LoadingSpinner from './LoadingSpinner';
+import NegativeCertificationField from './NegativeCertificationField';
+import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOStore } from '../../stores/auth/ssoStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
+import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
+import { ensureAgeJurisdictionPolicyLoaded } from '../../services/system/ageClaim/jurisdictionPolicyService';
+import {
+  estimateJurisdictionObligation,
+  type NegativeCertificationResponse,
+} from '../../../shared/age';
 import { completeSSORegistration, SSOServiceError } from '../../services/system/ssoService';
 import { revokeAbortedSession, type AbortedSessionRef } from '../../services/system/apiClient';
 import {
@@ -147,13 +155,43 @@ const SSOPassphraseSetup: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tokenExpired, setTokenExpired] = useState(false);
+  const [negativeCertification, setNegativeCertification] =
+    useState<NegativeCertificationResponse>('unanswered');
+  const policy = useJurisdictionGateStore((s) => s.policy);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
+
+  useEffect(() => {
+    void ensureAgeJurisdictionPolicyLoaded();
+  }, []);
+
+  const jurisdiction = useMemo(
+    () => estimateJurisdictionObligation({ policy, negativeCertification }),
+    [policy, negativeCertification]
+  );
+  const isLevel2Blocked =
+    jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect';
+  const showNegativeCertification =
+    jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered';
 
   // Defensive: only render in the register_required phase. Routing into this
   // component happens in AuthFlow (Task 21); a wrong-state render would imply
   // a bug, but null-render is the safest fallback.
   if (state.phase !== 'register_required') {
     return null;
+  }
+
+  if (isLevel2Blocked) {
+    return (
+      <div className="sso-passphrase-setup">
+        <div className="sso-passphrase-setup__form">
+          <Level2SignupBlock
+            gateAction={jurisdiction.gateAction as 'level_2_block' | 'level_2_redirect'}
+            verifierUrl={jurisdiction.verifierUrl}
+            onBack={() => setSSOState({ phase: 'idle' })}
+          />
+        </div>
+      </div>
+    );
   }
 
   // Display name for the expiry copy + re-initiate button + intro line. This
@@ -165,6 +203,8 @@ const SSOPassphraseSetup: React.FC = () => {
   const matches = passphrase === confirm && passphrase.length > 0;
   const usernameValid = username.length >= 3;
   const valid =
+    !isLevel2Blocked &&
+    !jurisdiction.requiresNegativeCertification &&
     passphraseStrong &&
     matches &&
     usernameValid &&
@@ -174,9 +214,12 @@ const SSOPassphraseSetup: React.FC = () => {
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!valid || submitting) {
+    if (!valid || submitting || isLevel2Blocked) {
       return;
     }
+    useJurisdictionGateStore
+      .getState()
+      .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
     const requestSelection = captureRuntimeServerSelection();
     const requestAuthGeneration = useAuthStore.getState().authGeneration;
     const requestIsCurrent = () =>
@@ -440,6 +483,15 @@ const SSOPassphraseSetup: React.FC = () => {
         </div>
 
         <div className="sso-passphrase-setup__field">
+          {showNegativeCertification && (
+            <NegativeCertificationField
+              policy={policy}
+              value={negativeCertification}
+              onChange={setNegativeCertification}
+              vpnFlagged={jurisdiction.vpnFlagged}
+              disabled={submitting}
+            />
+          )}
           <label className="checkbox-label">
             <input
               type="checkbox"
