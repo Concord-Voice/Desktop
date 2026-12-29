@@ -490,6 +490,45 @@ export type PersistedConnectionGate = (
   | { readonly status: 'refused'; readonly reason: string }
 >;
 
+async function restoreSinglePersistedEntry(
+  win: Electron.BaseWindow,
+  entry: ConnectionsFileEntry,
+  url: string,
+  register: (origin: string) => ServiceRecord | null,
+  verifyBeforeRestore: PersistedConnectionGate | undefined,
+  beforeAttach: Promise<void> | undefined,
+  signalAttached: () => void
+): Promise<void> {
+  try {
+    let descriptor: ServiceDescriptorSnapshot | undefined;
+    if (verifyBeforeRestore) {
+      const gate = await verifyBeforeRestore(entry.origin);
+      if (shellWindow() !== win) return;
+      if (gate.status !== 'ok') {
+        console.warn(`[shellWindow] connection not restored (${gate.reason})`);
+        return;
+      }
+      descriptor = gate.descriptor;
+    }
+    const service = register(entry.origin);
+    if (service?.serviceId !== entry.serviceId) return;
+    if (descriptor) updateServiceDescriptor(service.serviceId, descriptor);
+    const result = await openPreparedConnectionView(
+      service.serviceId,
+      url,
+      loadUrl,
+      beforeAttach,
+      signalAttached
+    );
+    if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
+  } catch {
+    // Fixed text: a refusal names no origin. The caller does not await this restore.
+    console.warn('[shellWindow] connection not restored (view could not be opened)');
+  } finally {
+    signalAttached();
+  }
+}
+
 export async function restorePersistedConnections(
   userDataRoot: string,
   startupEntries: readonly ConnectionsFileEntry[],
@@ -511,29 +550,6 @@ export async function restorePersistedConnections(
     ) {
       continue;
     }
-    if (!verifyBeforeRestore) {
-      const service = register(entry.origin);
-      if (service?.serviceId !== entry.serviceId) continue;
-      const beforeAttach = lastAttached;
-      let signalAttached!: () => void;
-      const attached = new Promise<void>((resolve) => {
-        signalAttached = resolve;
-      });
-      lastAttached = beforeAttach ? beforeAttach.then(() => attached) : attached;
-      loads.push(
-        openPreparedConnectionView(service.serviceId, url, loadUrl, beforeAttach, signalAttached)
-          .then((result) => {
-            if (!result.ok)
-              console.warn(`[shellWindow] connection not restored (${result.reason})`);
-          })
-          .catch(() => {
-            // Fixed text: a refusal names no origin. The caller does not await this restore.
-            console.warn('[shellWindow] connection not restored (view could not be opened)');
-          })
-          .finally(signalAttached)
-      );
-      continue;
-    }
     const beforeAttach = lastAttached;
     let signalAttached!: () => void;
     const attached = new Promise<void>((resolve) => {
@@ -541,30 +557,15 @@ export async function restorePersistedConnections(
     });
     lastAttached = beforeAttach ? beforeAttach.then(() => attached) : attached;
     loads.push(
-      (async () => {
-        const gate = await verifyBeforeRestore(entry.origin);
-        if (shellWindow() !== win) return;
-        if (gate.status !== 'ok') {
-          console.warn(`[shellWindow] connection not restored (${gate.reason})`);
-          return;
-        }
-        const service = register(entry.origin);
-        if (service?.serviceId !== entry.serviceId) return;
-        if (gate.descriptor) updateServiceDescriptor(service.serviceId, gate.descriptor);
-        const result = await openPreparedConnectionView(
-          service.serviceId,
-          url,
-          loadUrl,
-          beforeAttach,
-          signalAttached
-        );
-        if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
-      })()
-        .catch(() => {
-          // Fixed text: a refusal names no origin. The caller does not await this restore.
-          console.warn('[shellWindow] connection not restored (view could not be opened)');
-        })
-        .finally(signalAttached)
+      restoreSinglePersistedEntry(
+        win,
+        entry,
+        url,
+        register,
+        verifyBeforeRestore,
+        beforeAttach,
+        signalAttached
+      )
     );
   }
   if (lastAttached) await lastAttached;

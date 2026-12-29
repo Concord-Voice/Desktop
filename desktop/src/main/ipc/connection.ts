@@ -291,6 +291,35 @@ async function openService(
   return { status: 'opened', serviceId };
 }
 
+async function verifyApprovedOriginDescriptor<P extends ConnectionProbe>(
+  deps: ConnectionIpcDeps<P>,
+  opener: ConnectionSender,
+  origin: string
+): Promise<
+  | { stopped: ConnectionCreateResult; descriptor?: never }
+  | { stopped?: never; descriptor?: ServiceDescriptorSnapshot }
+> {
+  if (!deps.probeDescriptor) return {};
+  const verified = await deps.probeDescriptor(origin);
+  const postProbeRefusal = openerRefusal(opener);
+  if (postProbeRefusal) return { stopped: rejected(postProbeRefusal) };
+  if (verified.status === 'incompatible') return { stopped: rejected('incompatible') };
+  if (verified.status !== 'ok') return { stopped: rejected('invalid-origin') };
+  const descriptor = verified.descriptor;
+  const identityCheck = verifyApprovedServiceIdentity(origin, descriptor?.service.id ?? null);
+  if (identityCheck.status === 'mismatch') {
+    return { stopped: rejected('service-identity-mismatch') };
+  }
+  if (identityCheck.status === 'ratchet-eligible' && descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(origin, descriptor.service.id, descriptor.service.displayName)
+    ) {
+      return { stopped: rejected('declined') };
+    }
+  }
+  return { descriptor };
+}
+
 async function runCreate<P extends ConnectionProbe>(
   deps: ConnectionIpcDeps<P>,
   opener: ConnectionSender,
@@ -305,26 +334,10 @@ async function runCreate<P extends ConnectionProbe>(
     const approval = await approve(deps, opener, origin, probed);
     if (approval.stopped) return approval.stopped;
     descriptor = approval.descriptor;
-  } else if (deps.probeDescriptor) {
-    const verified = await deps.probeDescriptor(origin);
-    const postProbeRefusal = openerRefusal(opener);
-    if (postProbeRefusal) return rejected(postProbeRefusal);
-    if (verified.status === 'incompatible') return rejected('incompatible');
-    if (verified.status !== 'ok') return rejected('invalid-origin');
+  } else {
+    const verified = await verifyApprovedOriginDescriptor(deps, opener, origin);
+    if (verified.stopped) return verified.stopped;
     descriptor = verified.descriptor;
-    const identityCheck = verifyApprovedServiceIdentity(origin, descriptor?.service.id ?? null);
-    if (identityCheck.status === 'mismatch') return rejected('service-identity-mismatch');
-    if (identityCheck.status === 'ratchet-eligible' && descriptor?.service.id) {
-      if (
-        !ratchetApprovedServiceIdentity(
-          origin,
-          descriptor.service.id,
-          descriptor.service.displayName
-        )
-      ) {
-        return rejected('declined');
-      }
-    }
   }
   return openService(deps, opener, origin, descriptor);
 }

@@ -55,6 +55,29 @@ export function extractStableDesktopBase(version: string): string | null {
   return trimmed.split('-pilot.')[0];
 }
 
+function evaluateVersionFloor(
+  actualVersion: string,
+  minFloor: string,
+  tooOldReason: CompatibilityRefusalReason
+): CompatibilityRefusalReason | null {
+  const cmp = compareDesktopClientVersionToStableFloor(actualVersion, minFloor);
+  if (cmp === null) {
+    const floorCheck = compareDesktopClientVersionToStableFloor(minFloor, minFloor);
+    return floorCheck === null ? 'invalid_compatibility_floor' : 'client_version_unverifiable';
+  }
+  return cmp < 0 ? tooOldReason : null;
+}
+
+function evaluateIpcContractFloor(
+  actualContract: number,
+  minIpcContract: number
+): CompatibilityRefusalReason | null {
+  if (!Number.isInteger(minIpcContract) || minIpcContract < 1) {
+    return 'invalid_compatibility_floor';
+  }
+  return actualContract < minIpcContract ? 'ipc_contract_too_old' : null;
+}
+
 export function evaluateServiceCompatibility(
   descriptor: ServiceDescriptorSnapshot,
   client: ClientCompatibilityInput
@@ -70,11 +93,9 @@ export function evaluateServiceCompatibility(
   const supported = descriptor.compatibility.supportedProtocolVersions;
   if (!supported.includes(SUPPORTED_PROTOCOL_VERSION)) {
     const maxSupported = Math.max(...supported);
-    if (maxSupported < SUPPORTED_PROTOCOL_VERSION) {
-      reasons.push('server_too_old');
-    } else {
-      reasons.push('protocol_unsupported');
-    }
+    reasons.push(
+      maxSupported < SUPPORTED_PROTOCOL_VERSION ? 'server_too_old' : 'protocol_unsupported'
+    );
     required.protocolVersion = descriptor.compatibility.protocolVersion;
   }
 
@@ -82,41 +103,25 @@ export function evaluateServiceCompatibility(
 
   if (minDesktopVersion !== null) {
     required.minDesktopVersion = minDesktopVersion;
-    const cmp = compareDesktopClientVersionToStableFloor(client.desktopVersion, minDesktopVersion);
-    if (cmp === null) {
-      const floorCheck = compareDesktopClientVersionToStableFloor(
-        minDesktopVersion,
-        minDesktopVersion
-      );
-      reasons.push(
-        floorCheck === null ? 'invalid_compatibility_floor' : 'client_version_unverifiable'
-      );
-    } else if (cmp < 0) {
-      reasons.push('desktop_version_too_old');
-    }
+    const reason = evaluateVersionFloor(
+      client.desktopVersion,
+      minDesktopVersion,
+      'desktop_version_too_old'
+    );
+    if (reason) reasons.push(reason);
   }
 
   if (minIpcContract !== null) {
     required.minIpcContract = minIpcContract;
-    if (!Number.isInteger(minIpcContract) || minIpcContract < 1) {
-      reasons.push('invalid_compatibility_floor');
-    } else if (client.ipcContractVersion < minIpcContract) {
-      reasons.push('ipc_contract_too_old');
-    }
+    const reason = evaluateIpcContractFloor(client.ipcContractVersion, minIpcContract);
+    if (reason) reasons.push(reason);
   }
 
   if (minSpaVersion !== null) {
     required.minSpaVersion = minSpaVersion;
     const spaBase = client.spaSemverBase ?? extractStableDesktopBase(client.desktopVersion) ?? '';
-    const cmp = compareDesktopClientVersionToStableFloor(spaBase, minSpaVersion);
-    if (cmp === null) {
-      const floorCheck = compareDesktopClientVersionToStableFloor(minSpaVersion, minSpaVersion);
-      reasons.push(
-        floorCheck === null ? 'invalid_compatibility_floor' : 'client_version_unverifiable'
-      );
-    } else if (cmp < 0) {
-      reasons.push('spa_version_too_old');
-    }
+    const reason = evaluateVersionFloor(spaBase, minSpaVersion, 'spa_version_too_old');
+    if (reason) reasons.push(reason);
   }
 
   return {

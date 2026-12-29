@@ -3459,6 +3459,24 @@ function parseSelfHostedProbeInput(raw: unknown): {
   };
 }
 
+async function ensurePairedMediaApproved(
+  sender: ConnectionSender,
+  origin: string,
+  clientConfig: unknown
+): Promise<boolean> {
+  if (!app.isPackaged) return true;
+  const mediaOrigin = parseAdvertisedMediaOrigin(clientConfig);
+  if (!mediaOrigin || mediaOrigin === origin || findSelfHostedMediaApproval(origin, mediaOrigin)) {
+    return true;
+  }
+  try {
+    await approvePairedMedia(sender, origin, mediaOrigin, false);
+  } catch {
+    console.warn('[selfHosted:probeServer] optional media approval could not be completed');
+  }
+  return isForegroundSender(sender);
+}
+
 /**
  * #86: a probe of the sender's OWN service returns as before. A successful probe of
  * any OTHER origin opens that origin in its own connection and activates it, so the
@@ -3476,20 +3494,8 @@ async function settleProbe(
     return result;
   }
   if (!isSenderCurrent(sender)) return probeRejected();
-  if (app.isPackaged) {
-    const mediaOrigin = parseAdvertisedMediaOrigin(result.clientConfig);
-    if (
-      mediaOrigin &&
-      mediaOrigin !== origin &&
-      !findSelfHostedMediaApproval(origin, mediaOrigin)
-    ) {
-      try {
-        await approvePairedMedia(sender, origin, mediaOrigin, false);
-      } catch {
-        console.warn('[selfHosted:probeServer] optional media approval could not be completed');
-      }
-      if (!isForegroundSender(sender)) return probeRejected();
-    }
+  if (!(await ensurePairedMediaApproved(sender, origin, result.clientConfig))) {
+    return probeRejected();
   }
   const opened = await openApprovedConnection(sender, origin, result.descriptor);
   if (opened.status !== 'opened') {
@@ -3500,28 +3506,24 @@ async function settleProbe(
   return { status: 'opened-in-connection', serviceId: opened.serviceId };
 }
 
-async function replaceApprovedServiceIdentity(
-  sender: ConnectionSender,
+async function confirmServiceIdentityReplacement(
   apiBase: string,
   resolved: Extract<ResolveForDisplayResult, { ok: true }>,
   pinnedServiceId: string,
-  result: Extract<SelfHostedProbeResult, { status: 'ok' }>
-): Promise<SelfHostedProbeResult> {
-  if (!isForegroundSender(sender)) return probeRejected();
+  observedLabel: string
+): Promise<'confirmed' | 'declined' | 'rejected' | 'budget_exhausted'> {
   const releaseModal = tryAcquireModal('self-hosted-approval');
   if (!releaseModal) {
     console.warn('[selfHosted:probeServer] refused — another ceremony is open');
-    return probeRejected();
+    return 'rejected';
   }
-  let confirmed = false;
   try {
     if (!consumeCeremonyToken()) {
       console.warn('[selfHosted:probeServer] refused — approval prompt budget exhausted');
-      return { status: 'error', code: 'too_many_prompts', message: '' };
+      return 'budget_exhausted';
     }
     const win = shellWindow();
-    if (!win) return probeRejected();
-    const observedLabel = result.descriptor?.service.id ?? 'unavailable (legacy/downgraded)';
+    if (!win) return 'rejected';
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Cancel', 'Replace Approval'],
@@ -3539,12 +3541,32 @@ async function replaceApprovedServiceIdentity(
         'Replacing approval clears saved sign-in and session data for this server only. Other connections are not affected.',
       ].join('\n'),
     });
-    confirmed = response === 1;
+    return response === 1 ? 'confirmed' : 'declined';
   } finally {
     releaseModal();
   }
+}
+
+async function replaceApprovedServiceIdentity(
+  sender: ConnectionSender,
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  result: Extract<SelfHostedProbeResult, { status: 'ok' }>
+): Promise<SelfHostedProbeResult> {
   if (!isForegroundSender(sender)) return probeRejected();
-  if (!confirmed) {
+  const observedLabel = result.descriptor?.service.id ?? 'unavailable (legacy/downgraded)';
+  const decision = await confirmServiceIdentityReplacement(
+    apiBase,
+    resolved,
+    pinnedServiceId,
+    observedLabel
+  );
+  if (decision === 'budget_exhausted') {
+    return { status: 'error', code: 'too_many_prompts', message: '' };
+  }
+  if (decision === 'rejected' || !isForegroundSender(sender)) return probeRejected();
+  if (decision === 'declined') {
     return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
   }
 

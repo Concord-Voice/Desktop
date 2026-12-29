@@ -267,6 +267,23 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
   };
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function extractLegacyDisplayName(server: Record<string, unknown>): string {
+  const rawName = typeof server.name === 'string' ? server.name.trim() : '';
+  if (rawName && rawName.length <= MAX_DISPLAY_NAME_LEN && !CONTROL_OR_BIDI_RE.test(rawName)) {
+    return rawName;
+  }
+  return 'Concord Voice';
+}
+
+function extractLegacyEnvelopeVersions(features: Record<string, unknown>): (2 | 3)[] | undefined {
+  if (!Array.isArray(features.attachmentEnvelopeVersions)) return undefined;
+  return features.attachmentEnvelopeVersions.filter((v): v is 2 | 3 => v === 2 || v === 3);
+}
+
 /**
  * Legacy Discovery Adapter: synthesizes a bounded descriptor from an older
  * server's `/api/v1/client/config` and `/api/v1/server/capabilities` payloads.
@@ -277,30 +294,14 @@ export function synthesizeLegacyServiceDescriptor(
   capabilities: Record<string, unknown>,
   hasMediaPlaneUrl: boolean
 ): ServiceDescriptorSnapshot {
-  const server =
-    typeof capabilities.server === 'object' && capabilities.server !== null
-      ? (capabilities.server as Record<string, unknown>)
-      : {};
-  const auth =
-    typeof capabilities.auth === 'object' && capabilities.auth !== null
-      ? (capabilities.auth as Record<string, unknown>)
-      : {};
-  const features =
-    typeof capabilities.features === 'object' && capabilities.features !== null
-      ? (capabilities.features as Record<string, unknown>)
-      : {};
-  const featureFlags =
-    typeof clientConfig.featureFlags === 'object' && clientConfig.featureFlags !== null
-      ? (clientConfig.featureFlags as Record<string, unknown>)
-      : {};
+  const server = asRecord(capabilities.server);
+  const auth = asRecord(capabilities.auth);
+  const features = asRecord(capabilities.features);
+  const featureFlags = asRecord(clientConfig.featureFlags);
 
   const rawMinVersion =
     typeof clientConfig.minVersion === 'string' ? clientConfig.minVersion.trim() : '';
-  const rawName = typeof server.name === 'string' ? server.name.trim() : '';
-  const displayName =
-    rawName && rawName.length <= MAX_DISPLAY_NAME_LEN && !CONTROL_OR_BIDI_RE.test(rawName)
-      ? rawName
-      : 'Concord Voice';
+  const displayName = extractLegacyDisplayName(server);
   const rawVersion =
     typeof server.version === 'string' && server.version.trim()
       ? server.version.trim().slice(0, MAX_STRING_LEN)
@@ -308,6 +309,7 @@ export function synthesizeLegacyServiceDescriptor(
   const instanceType = server.instanceType === 'self-hosted' ? 'self-hosted' : 'saas';
   const entitlementMode =
     features.entitlementMode === 'self-hosted-unlocked' ? 'self-hosted-unlocked' : 'saas';
+  const envelopeVersions = extractLegacyEnvelopeVersions(features);
 
   return {
     source: 'legacy-adapter',
@@ -344,13 +346,7 @@ export function synthesizeLegacyServiceDescriptor(
       voiceTiersSupported: features.voiceTiersSupported === true,
       entitlementMode,
       chunkedAttachmentUpload: features.chunkedAttachmentUpload === true,
-      ...(Array.isArray(features.attachmentEnvelopeVersions)
-        ? {
-            attachmentEnvelopeVersions: features.attachmentEnvelopeVersions.filter(
-              (v): v is 2 | 3 => v === 2 || v === 3
-            ),
-          }
-        : {}),
+      ...(envelopeVersions ? { attachmentEnvelopeVersions: envelopeVersions } : {}),
       mfaEnforcedDangerousActions: features.mfaEnforcedDangerousActions === true,
       purgeKeepsPinned: features.purgeKeepsPinned === true,
       expirationPinnedPolicySupported: features.expirationPinnedPolicySupported === true,

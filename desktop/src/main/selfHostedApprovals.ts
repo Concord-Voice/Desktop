@@ -131,8 +131,7 @@ export function appendApprovalRecord(record: ApprovalRecord): boolean {
     cache = null;
     const latest = findApprovalRecord(record.origin);
     return (
-      latest !== undefined &&
-      latest.approvedAt === record.approvedAt &&
+      latest?.approvedAt === record.approvedAt &&
       latest.tierAtApproval === record.tierAtApproval &&
       (latest.advertisedServiceId ?? null) === (record.advertisedServiceId ?? null)
     );

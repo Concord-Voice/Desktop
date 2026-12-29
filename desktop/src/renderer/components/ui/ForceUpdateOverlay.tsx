@@ -30,6 +30,97 @@ function isFloorRaised(current: string, dismissed: string): boolean {
   return cmp !== null ? cmp > 0 : current !== dismissed;
 }
 
+function resolveSelfHostedHost(boot: ReturnType<typeof bootConnection>): string | null {
+  if (boot.mode !== 'connection' || boot.identity.serviceId === SAAS_SERVICE_ID) return null;
+  try {
+    return new URL(boot.identity.apiOrigin).host;
+  } catch {
+    return boot.identity.apiOrigin;
+  }
+}
+
+function getDisplayBaseVersion(appVersion: string | null): string | null {
+  if (!appVersion) return null;
+  const stripped = appVersion.split(/[-+]/, 1)[0];
+  return /^\d+\.\d+\.\d+$/.test(stripped) ? stripped : null;
+}
+
+function pickEffectiveMinDesktopVersion(
+  minVersion: string,
+  descriptorMinDesktopVersion: string
+): string {
+  if (!minVersion) return descriptorMinDesktopVersion;
+  if (!descriptorMinDesktopVersion) return minVersion;
+  const cmp = compareDesktopClientVersionToStableFloor(descriptorMinDesktopVersion, minVersion);
+  return cmp !== null && cmp > 0 ? descriptorMinDesktopVersion : minVersion;
+}
+
+function evaluateConfigFloorUpdate(params: {
+  ready: boolean;
+  lastFetchedAt: number | null;
+  descriptorFetchedAt: number | null;
+  protocolIncompatible: boolean;
+  effectiveMinDesktopVersion: string;
+  minSpaVersion: string;
+  minIpcContract: number;
+  strictAppVersion: string | null | undefined;
+  displayBaseVersion: string | null;
+  ipcContractVersion: number | null;
+}): boolean {
+  if (!params.ready || !(params.lastFetchedAt || params.descriptorFetchedAt)) return false;
+  if (params.protocolIncompatible) return true;
+  const desktopVersionForFloor = params.strictAppVersion ?? params.displayBaseVersion;
+  if (params.effectiveMinDesktopVersion && desktopVersionForFloor) {
+    const cmp = compareDesktopClientVersionToStableFloor(
+      desktopVersionForFloor,
+      params.effectiveMinDesktopVersion
+    );
+    if (cmp !== null && cmp < 0) return true;
+  }
+  const spaBase =
+    (params.strictAppVersion ? extractStableDesktopBase(params.strictAppVersion) : null) ??
+    params.displayBaseVersion;
+  if (params.minSpaVersion && spaBase) {
+    const cmp = compareDesktopClientVersionToStableFloor(spaBase, params.minSpaVersion);
+    if (cmp !== null && cmp < 0) return true;
+  }
+  return (
+    params.minIpcContract > 0 &&
+    params.ipcContractVersion !== null &&
+    params.ipcContractVersion < params.minIpcContract
+  );
+}
+
+function isDismissedForFloors(
+  dismissedFloors: DismissedFloors | null,
+  effectiveMinDesktopVersion: string,
+  minSpaVersion: string,
+  minIpcContract: number,
+  protocolIncompatible: boolean
+): boolean {
+  if (dismissedFloors === null) return false;
+  return (
+    !isFloorRaised(effectiveMinDesktopVersion, dismissedFloors.minVersion) &&
+    !isFloorRaised(minSpaVersion, dismissedFloors.minSpaVersion) &&
+    minIpcContract <= dismissedFloors.minIpcContract &&
+    (!protocolIncompatible || dismissedFloors.protocolIncompatible)
+  );
+}
+
+function formatForceUpdateMessagePrefix(
+  isSelfHostedConnection: boolean,
+  selfHostedHost: string | null,
+  appVersion: string | null
+): string {
+  if (isSelfHostedConnection && selfHostedHost) {
+    return `${selfHostedHost} requires a newer version of Concord Voice`;
+  }
+  if (appVersion) {
+    return `Your version (v${appVersion}) is below the minimum required version`;
+  }
+  return 'This server requires an update';
+}
+
 const DOWNLOAD_URL = 'https://concordvoice.com/download';
 const ESCAPE_AFTER_FAILURES = 2;
 
@@ -64,14 +155,7 @@ const ForceUpdateOverlay: React.FC = () => {
   const boot = bootConnection();
   const isSelfHostedConnection =
     boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
-  const selfHostedHost = (() => {
-    if (!isSelfHostedConnection) return null;
-    try {
-      return new URL(boot.identity.apiOrigin).host;
-    } catch {
-      return boot.identity.apiOrigin;
-    }
-  })();
+  const selfHostedHost = resolveSelfHostedHost(boot);
 
   // Get current app version and IPC contract on mount
   useEffect(() => {
@@ -131,46 +215,32 @@ const ForceUpdateOverlay: React.FC = () => {
 
   const attestationRequiresUpdate =
     attestationVisible && attestationCode === 'CLIENT_VERSION_TOO_OLD';
-  const displayBaseVersion = (() => {
-    if (!appVersion) return null;
-    const stripped = appVersion.split(/[-+]/, 1)[0];
-    return /^\d+\.\d+\.\d+$/.test(stripped) ? stripped : null;
-  })();
-  const effectiveMinDesktopVersion = (() => {
-    if (!minVersion) return descriptorMinDesktopVersion;
-    if (!descriptorMinDesktopVersion) return minVersion;
-    const cmp = compareDesktopClientVersionToStableFloor(descriptorMinDesktopVersion, minVersion);
-    return cmp !== null && cmp > 0 ? descriptorMinDesktopVersion : minVersion;
-  })();
-  const desktopVersionForFloor = strictAppVersion ?? displayBaseVersion;
-  const desktopFloorCmp =
-    desktopVersionForFloor && effectiveMinDesktopVersion
-      ? compareDesktopClientVersionToStableFloor(desktopVersionForFloor, effectiveMinDesktopVersion)
-      : null;
-  const spaBase =
-    (strictAppVersion ? extractStableDesktopBase(strictAppVersion) : null) ?? displayBaseVersion;
-  const spaFloorCmp =
-    spaBase && minSpaVersion
-      ? compareDesktopClientVersionToStableFloor(spaBase, minSpaVersion)
-      : null;
-  const ipcFloorFailed =
-    minIpcContract > 0 && ipcContractVersion !== null && ipcContractVersion < minIpcContract;
-  const configRequiresUpdate = !!(
-    ready &&
-    (lastFetchedAt || descriptorFetchedAt) &&
-    (protocolIncompatible ||
-      (effectiveMinDesktopVersion && desktopFloorCmp !== null && desktopFloorCmp < 0) ||
-      (minSpaVersion && spaFloorCmp !== null && spaFloorCmp < 0) ||
-      ipcFloorFailed)
+  const displayBaseVersion = getDisplayBaseVersion(appVersion);
+  const effectiveMinDesktopVersion = pickEffectiveMinDesktopVersion(
+    minVersion,
+    descriptorMinDesktopVersion
   );
+  const configRequiresUpdate = evaluateConfigFloorUpdate({
+    ready,
+    lastFetchedAt,
+    descriptorFetchedAt,
+    protocolIncompatible,
+    effectiveMinDesktopVersion,
+    minSpaVersion,
+    minIpcContract,
+    strictAppVersion,
+    displayBaseVersion,
+    ipcContractVersion,
+  });
   const configOnlyRequiresUpdate = configRequiresUpdate && !attestationRequiresUpdate;
   const updateRequired = attestationRequiresUpdate || configRequiresUpdate;
-  const configOnlyDismissed =
-    dismissedFloors !== null &&
-    !isFloorRaised(effectiveMinDesktopVersion, dismissedFloors.minVersion) &&
-    !isFloorRaised(minSpaVersion, dismissedFloors.minSpaVersion) &&
-    minIpcContract <= dismissedFloors.minIpcContract &&
-    (!protocolIncompatible || dismissedFloors.protocolIncompatible);
+  const configOnlyDismissed = isDismissedForFloors(
+    dismissedFloors,
+    effectiveMinDesktopVersion,
+    minSpaVersion,
+    minIpcContract,
+    protocolIncompatible
+  );
   const configOnlyDismissalRearmed =
     configOnlyRequiresUpdate && dismissedFloors !== null && !configOnlyDismissed;
   const requiredVersion = attestationRequiresUpdate
@@ -308,11 +378,7 @@ const ForceUpdateOverlay: React.FC = () => {
             : 'Update Required'}
         </h2>
         <p id={descriptionId} className="force-update-message">
-          {isSelfHostedConnection && selfHostedHost
-            ? `${selfHostedHost} requires a newer version of Concord Voice`
-            : appVersion
-              ? `Your version (v${appVersion}) is below the minimum required version`
-              : 'This server requires an update'}
+          {formatForceUpdateMessagePrefix(isSelfHostedConnection, selfHostedHost, appVersion)}
           {requiredVersion && (
             <>
               {' '}

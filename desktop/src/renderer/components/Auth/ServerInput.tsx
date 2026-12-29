@@ -183,6 +183,69 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     };
   }, [state.k]);
 
+  const invalidFieldForEndpointError = (code: string): 'url' | 'port' | 'both' => {
+    if (code === 'invalid_port') return 'port';
+    if (code === 'port_conflict') return 'both';
+    return 'url';
+  };
+
+  const buildProbePayload = (apiBase: string, replaceIdentity: boolean) => {
+    const trimmedPort = serverPort.trim();
+    if (!trimmedPort && !replaceIdentity) return apiBase;
+    return {
+      url: apiBase,
+      ...(trimmedPort ? { port: trimmedPort } : {}),
+      ...(replaceIdentity ? { replaceIdentity: true } : {}),
+    };
+  };
+
+  const handleProbeOutcome = (
+    result:
+      | Awaited<ReturnType<NonNullable<typeof globalThis.electron>['selfHosted']['probeServer']>>
+      | undefined,
+    host: string
+  ) => {
+    if (!result) {
+      setState({ k: 'failed', text: STATIC_COPY.bridgeMissing });
+      return;
+    }
+    if (result.status === 'ok') {
+      onConnect(result.apiBase);
+      return;
+    }
+    // #86 Task 7B (contract v35): main opened the approved server in its own
+    // connection and activated it. This view is never re-homed, so it only settles.
+    if (result.status === 'opened-in-connection') {
+      setState({ k: 'idle' });
+      return;
+    }
+    if (result.status === 'incompatible') {
+      setState({ k: 'incompatible', host, reasons: result.reasons });
+      return;
+    }
+    if (result.code === 'address_not_allowed') {
+      // Never render `message` raw here — it is an enum token, not user-facing copy.
+      setState({ k: 'refused', text: REFUSAL_COPY[result.message] ?? GENERIC_REFUSAL });
+      return;
+    }
+    if (result.code === 'service_identity_mismatch') {
+      setState({ k: 'identity-mismatch', host });
+      return;
+    }
+    if (result.code === 'approval_declined') {
+      setState({ k: 'declined', host });
+      return;
+    }
+    // Tier 2 is the approvable case, so this is recoverable, not terminal. Main sends
+    // an empty message; the renderer owns the copy.
+    if (result.code === 'origin_not_approved') {
+      setState({ k: 'not-approved', host });
+      return;
+    }
+    const fail = FAIL_COPY[result.code];
+    setState({ k: 'failed', text: (fail ?? HOST_COPY.genericFail)(host) });
+  };
+
   const handleConnect = async (replaceIdentity = false) => {
     clearTimers();
 
@@ -198,16 +261,10 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
         port_conflict: STATIC_COPY.portConflict,
         https_required: STATIC_COPY.httpsRequired,
       };
-      const field =
-        normalized.code === 'invalid_port'
-          ? 'port'
-          : normalized.code === 'port_conflict'
-            ? 'both'
-            : 'url';
       setState({
         k: 'invalid',
         text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl,
-        field,
+        field: invalidFieldForEndpointError(normalized.code),
       });
       return;
     }
@@ -236,55 +293,10 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     );
 
     try {
-      const probePayload =
-        serverPort.trim() || replaceIdentity
-          ? {
-              url: normalized.apiBase,
-              ...(serverPort.trim() ? { port: serverPort.trim() } : {}),
-              ...(replaceIdentity ? { replaceIdentity: true } : {}),
-            }
-          : normalized.apiBase;
+      const probePayload = buildProbePayload(normalized.apiBase, replaceIdentity);
       const result = await globalThis.electron?.selfHosted?.probeServer(probePayload);
       clearTimers();
-      if (!result) {
-        setState({ k: 'failed', text: STATIC_COPY.bridgeMissing });
-        return;
-      }
-      if (result.status === 'ok') {
-        onConnect(result.apiBase);
-        return;
-      }
-      // #86 Task 7B (contract v35): main opened the approved server in its own
-      // connection and activated it. This view is never re-homed, so it only settles.
-      if (result.status === 'opened-in-connection') {
-        setState({ k: 'idle' });
-        return;
-      }
-      if (result.status === 'incompatible') {
-        setState({ k: 'incompatible', host, reasons: result.reasons });
-        return;
-      }
-      if (result.code === 'address_not_allowed') {
-        // Never render `message` raw here — it is an enum token, not user-facing copy.
-        setState({ k: 'refused', text: REFUSAL_COPY[result.message] ?? GENERIC_REFUSAL });
-        return;
-      }
-      if (result.code === 'service_identity_mismatch') {
-        setState({ k: 'identity-mismatch', host });
-        return;
-      }
-      if (result.code === 'approval_declined') {
-        setState({ k: 'declined', host });
-        return;
-      }
-      // Tier 2 is the approvable case, so this is recoverable, not terminal. Main sends
-      // an empty message; the renderer owns the copy.
-      if (result.code === 'origin_not_approved') {
-        setState({ k: 'not-approved', host });
-        return;
-      }
-      const fail = FAIL_COPY[result.code];
-      setState({ k: 'failed', text: (fail ?? HOST_COPY.genericFail)(host) });
+      handleProbeOutcome(result, host);
     } catch {
       clearTimers();
       setState({ k: 'failed', text: HOST_COPY.unreachable(host) });

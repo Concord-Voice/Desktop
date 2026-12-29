@@ -285,41 +285,11 @@ export class ClientConfigService {
           console.warn('[ClientConfig] Invalid config response');
           return;
         }
-        const data = parsed.data;
-        const prevState = useClientConfigStore.getState();
-        const prevSpaUrl = prevState.spaUrl;
-        const boot = bootConnection();
-        const isSelfHosted =
-          boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
-        const allowRemoteSpa = launchChannel === 'prerelease' && !isSelfHosted;
-        const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
-        const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
-        const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
-
-        const isFirstFetch = !prevState.lastFetchedAt;
-        const changed =
-          prevState.minVersion !== data.minVersion ||
-          prevSpaUrl !== nextSpaUrl ||
-          prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
-          prevState.spaIpcContract !== nextSpaIpcContract ||
-          JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
-          JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
-
-        useClientConfigStore.getState().setConfig(
-          {
-            minVersion: data.minVersion,
-            featureFlags: data.featureFlags,
-            mediaPlaneUrl: data.mediaPlaneUrl,
-            turn: nextTurn,
-            spaUrl: nextSpaUrl,
-            spaIpcContract: nextSpaIpcContract,
-          },
+        const { isFirstFetch, changed } = this.applyFetchedConfig(
+          parsed.data,
+          launchChannel,
           requestRevision
         );
-
-        if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
-          this.deferredSpaReload = true;
-        }
 
         const spaApplied = await this.checkAndApplySpaUpdate();
         if (spaApplied) {
@@ -347,6 +317,48 @@ export class ClientConfigService {
       }
     });
     return promise;
+  }
+
+  private applyFetchedConfig(
+    data: ReturnType<typeof ServerConfigSchema.parse>,
+    launchChannel: string,
+    requestRevision: number
+  ): { isFirstFetch: boolean; changed: boolean } {
+    const prevState = useClientConfigStore.getState();
+    const prevSpaUrl = prevState.spaUrl;
+    const boot = bootConnection();
+    const isSelfHosted = boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
+    const allowRemoteSpa = launchChannel === 'prerelease' && !isSelfHosted;
+    const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
+    const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
+    const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
+
+    const isFirstFetch = !prevState.lastFetchedAt;
+    const changed =
+      prevState.minVersion !== data.minVersion ||
+      prevSpaUrl !== nextSpaUrl ||
+      prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
+      prevState.spaIpcContract !== nextSpaIpcContract ||
+      JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
+      JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
+
+    useClientConfigStore.getState().setConfig(
+      {
+        minVersion: data.minVersion,
+        featureFlags: data.featureFlags,
+        mediaPlaneUrl: data.mediaPlaneUrl,
+        turn: nextTurn,
+        spaUrl: nextSpaUrl,
+        spaIpcContract: nextSpaIpcContract,
+      },
+      requestRevision
+    );
+
+    if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
+      this.deferredSpaReload = true;
+    }
+
+    return { isFirstFetch, changed };
   }
 
   async refreshServerCapabilities(options?: { force?: boolean }): Promise<void> {

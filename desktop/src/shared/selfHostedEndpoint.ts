@@ -44,7 +44,7 @@ const MAX_HOSTNAME_LENGTH = 253;
 const MAX_INPUT_LENGTH = 2048;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//;
 const PORT_RE = /^[1-9]\d{0,4}$/;
-const CONTROL_OR_SPACE_OR_BACKSLASH_RE = /[\u0000-\u001f\u007f\s\\]/u;
+const CONTROL_OR_SPACE_OR_BACKSLASH_RE = /[\u0000-\u0008\u000e-\u001f\u007f\s\\]/u;
 const IPV4_LOOPBACK_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const IPV6_ALLOWED_CHARS_RE = /^[0-9a-fA-F:.]+$/;
 
@@ -89,6 +89,35 @@ export function isLoopbackHttpAllowedHost(hostname: string): boolean {
   return isStrictIpv4Loopback(lower);
 }
 
+type AuthorityPortResult =
+  | { ok: true; portRaw: string | null }
+  | { ok: false; code: SelfHostedEndpointErrorCode; message: string };
+
+function extractBracketedAuthorityPort(authority: string): AuthorityPortResult {
+  const closeBracket = authority.indexOf(']');
+  if (closeBracket === -1) {
+    return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
+  }
+  const suffix = authority.slice(closeBracket + 1);
+  if (suffix === '') return { ok: true, portRaw: null };
+  if (suffix.startsWith(':')) return { ok: true, portRaw: suffix.slice(1) };
+  return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
+}
+
+function extractHostAuthorityPort(authority: string): AuthorityPortResult {
+  const firstColon = authority.indexOf(':');
+  const lastColon = authority.lastIndexOf(':');
+  if (firstColon !== -1 && firstColon !== lastColon) {
+    // Multiple colons outside brackets — ambiguous IPv6 with or without port.
+    return {
+      ok: false,
+      code: 'invalid_url',
+      message: 'Wrap IPv6 addresses in brackets when specifying a port.',
+    };
+  }
+  return { ok: true, portRaw: lastColon !== -1 ? authority.slice(lastColon + 1) : null };
+}
+
 /**
  * Extract raw authority and optional explicit port BEFORE `new URL()` strips `:443`/`:80`.
  */
@@ -115,35 +144,11 @@ function extractRawAuthorityPort(
     };
   }
 
-  let portRaw: string | null = null;
-  if (authority.startsWith('[')) {
-    const closeBracket = authority.indexOf(']');
-    if (closeBracket === -1) {
-      return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
-    }
-    const suffix = authority.slice(closeBracket + 1);
-    if (suffix === '') {
-      portRaw = null;
-    } else if (suffix.startsWith(':')) {
-      portRaw = suffix.slice(1);
-    } else {
-      return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
-    }
-  } else {
-    const firstColon = authority.indexOf(':');
-    const lastColon = authority.lastIndexOf(':');
-    if (firstColon !== -1 && firstColon !== lastColon) {
-      // Multiple colons outside brackets — ambiguous IPv6 with or without port.
-      return {
-        ok: false,
-        code: 'invalid_url',
-        message: 'Wrap IPv6 addresses in brackets when specifying a port.',
-      };
-    }
-    if (lastColon !== -1) {
-      portRaw = authority.slice(lastColon + 1);
-    }
-  }
+  const extracted = authority.startsWith('[')
+    ? extractBracketedAuthorityPort(authority)
+    : extractHostAuthorityPort(authority);
+  if (!extracted.ok) return extracted;
+  const { portRaw } = extracted;
 
   if (portRaw === null) {
     return { ok: true, explicitPort: null };
@@ -156,6 +161,52 @@ function extractRawAuthorityPort(
     return { ok: false, code: 'invalid_port', message: 'Enter a valid port between 1 and 65535.' };
   }
   return { ok: true, explicitPort: parsedPort };
+}
+
+function prependSchemeIfMissing(trimmedUrl: string): string | null {
+  if (SCHEME_RE.test(trimmedUrl)) return trimmedUrl;
+  const looksBareIpv6 =
+    !trimmedUrl.includes('[') &&
+    !trimmedUrl.includes(']') &&
+    !trimmedUrl.includes('/') &&
+    !trimmedUrl.includes('?') &&
+    !trimmedUrl.includes('#') &&
+    trimmedUrl.includes(':') &&
+    trimmedUrl.indexOf(':') !== trimmedUrl.lastIndexOf(':');
+  if (looksBareIpv6) {
+    return isBareIpv6Literal(trimmedUrl) ? `https://[${trimmedUrl}]` : null;
+  }
+  return `https://${trimmedUrl}`;
+}
+
+function validateNormalizedUrl(
+  parsed: URL,
+  explicitPort: number | null,
+  separatePort: number | null
+): NormalizedSelfHostedEndpoint | null {
+  if (parsed.username || parsed.password) {
+    return fail('credentials_not_allowed', 'Server URLs must not include usernames or passwords.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return fail('unsupported_scheme', 'Self-hosted servers must use HTTP or HTTPS.');
+  }
+  if (parsed.origin === 'null' || !parsed.hostname) {
+    return fail('invalid_url', 'Enter a valid self-hosted server URL.');
+  }
+  if (explicitPort === null && separatePort !== null) {
+    parsed.port = String(separatePort);
+  }
+  const unbracketedHostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (unbracketedHostname.length > MAX_HOSTNAME_LENGTH) {
+    return fail('invalid_url', 'Enter a valid self-hosted server URL.');
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHttpAllowedHost(parsed.hostname)) {
+    return fail(
+      'https_required',
+      'Self-hosted servers must use HTTPS unless the host is localhost.'
+    );
+  }
+  return null;
 }
 
 export function normalizeSelfHostedEndpoint(
@@ -183,24 +234,9 @@ export function normalizeSelfHostedEndpoint(
     }
   }
 
-  let withScheme: string;
-  if (SCHEME_RE.test(trimmedUrl)) {
-    withScheme = trimmedUrl;
-  } else if (
-    !trimmedUrl.includes('[') &&
-    !trimmedUrl.includes(']') &&
-    !trimmedUrl.includes('/') &&
-    !trimmedUrl.includes('?') &&
-    !trimmedUrl.includes('#') &&
-    trimmedUrl.includes(':') &&
-    trimmedUrl.indexOf(':') !== trimmedUrl.lastIndexOf(':')
-  ) {
-    if (!isBareIpv6Literal(trimmedUrl)) {
-      return fail('invalid_url', 'Enter a valid self-hosted server URL.');
-    }
-    withScheme = `https://[${trimmedUrl}]`;
-  } else {
-    withScheme = `https://${trimmedUrl}`;
+  const withScheme = prependSchemeIfMissing(trimmedUrl);
+  if (withScheme === null) {
+    return fail('invalid_url', 'Enter a valid self-hosted server URL.');
   }
 
   const rawPortCheck = extractRawAuthorityPort(withScheme);
@@ -223,33 +259,8 @@ export function normalizeSelfHostedEndpoint(
     return fail('invalid_url', 'Enter a valid self-hosted server URL.');
   }
 
-  if (parsed.username || parsed.password) {
-    return fail('credentials_not_allowed', 'Server URLs must not include usernames or passwords.');
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return fail('unsupported_scheme', 'Self-hosted servers must use HTTP or HTTPS.');
-  }
-
-  if (parsed.origin === 'null' || !parsed.hostname) {
-    return fail('invalid_url', 'Enter a valid self-hosted server URL.');
-  }
-
-  if (rawPortCheck.explicitPort === null && separatePort !== null) {
-    parsed.port = String(separatePort);
-  }
-
-  const unbracketedHostname = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (unbracketedHostname.length > MAX_HOSTNAME_LENGTH) {
-    return fail('invalid_url', 'Enter a valid self-hosted server URL.');
-  }
-
-  if (parsed.protocol === 'http:' && !isLoopbackHttpAllowedHost(parsed.hostname)) {
-    return fail(
-      'https_required',
-      'Self-hosted servers must use HTTPS unless the host is localhost.'
-    );
-  }
+  const validationFailure = validateNormalizedUrl(parsed, rawPortCheck.explicitPort, separatePort);
+  if (validationFailure) return validationFailure;
 
   const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
   const effectivePort = parsed.port ? Number(parsed.port) : defaultPort;

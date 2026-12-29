@@ -209,6 +209,121 @@ export interface ProbeSelfHostedOptions {
   ipcContractVersion?: number;
 }
 
+function mapProbeFetchError(
+  err: unknown,
+  fallbackCode: Extract<SelfHostedProbeResult, { status: 'error' }>['code'],
+  fallbackMessage: string
+): SelfHostedProbeResult {
+  if (err instanceof EgressDeniedError) {
+    return egressDenialResult(err);
+  }
+  if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
+    logProbeFailure('busy');
+    return error('busy', '');
+  }
+  logProbeFailure(fallbackCode);
+  return error(fallbackCode, fallbackMessage);
+}
+
+async function fetchDescriptorEndpoint(
+  apiBase: string,
+  fetcher: ProbeFetch
+): Promise<
+  | { kind: 'ok'; descriptor: ServiceDescriptorSnapshot }
+  | { kind: 'fallback' }
+  | { kind: 'error'; result: SelfHostedProbeResult }
+> {
+  try {
+    const rawDescriptor = await fetchJson(apiBase, '/api/v1/service/descriptor', fetcher);
+    const parsedDescriptor = parseServiceDescriptor(rawDescriptor);
+    if (!parsedDescriptor.ok) {
+      logProbeFailure(parsedDescriptor.reason);
+      return { kind: 'error', result: error(parsedDescriptor.reason, '') };
+    }
+    return { kind: 'ok', descriptor: parsedDescriptor.descriptor };
+  } catch (err) {
+    if (err instanceof HttpStatusError && LEGACY_FALLBACK_STATUSES.has(err.status)) {
+      return { kind: 'fallback' };
+    }
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'descriptor_failed',
+        'Could not load /api/v1/service/descriptor from the self-hosted server.'
+      ),
+    };
+  }
+}
+
+async function fetchLegacyDiscoveryEndpoints(
+  apiBase: string,
+  fetcher: ProbeFetch
+): Promise<
+  | {
+      kind: 'ok';
+      descriptor: ServiceDescriptorSnapshot;
+      clientConfig: Record<string, unknown>;
+      capabilities: Record<string, unknown>;
+    }
+  | { kind: 'error'; result: SelfHostedProbeResult }
+> {
+  let clientConfig: Record<string, unknown> | null;
+  try {
+    clientConfig = parseClientConfig(await fetchJson(apiBase, '/api/v1/client/config', fetcher));
+  } catch (err) {
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'client_config_failed',
+        'Could not load /api/v1/client/config from the self-hosted server.'
+      ),
+    };
+  }
+  if (!clientConfig) {
+    logProbeFailure('client_config_failed');
+    return {
+      kind: 'error',
+      result: error('client_config_failed', 'The server did not respond like a Concord server.'),
+    };
+  }
+
+  let capabilities: Record<string, unknown> | null;
+  try {
+    capabilities = parseCapabilities(
+      await fetchJson(apiBase, '/api/v1/server/capabilities', fetcher)
+    );
+  } catch (err) {
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'capabilities_failed',
+        'Could not load /api/v1/server/capabilities from the self-hosted server.'
+      ),
+    };
+  }
+  if (!capabilities) {
+    logProbeFailure('capabilities_failed');
+    return {
+      kind: 'error',
+      result: error('capabilities_failed', 'The server did not respond like a Concord server.'),
+    };
+  }
+
+  return {
+    kind: 'ok',
+    clientConfig,
+    capabilities,
+    descriptor: synthesizeLegacyServiceDescriptor(
+      clientConfig,
+      capabilities,
+      parseAdvertisedMediaOrigin(clientConfig) !== null
+    ),
+  };
+}
+
 export async function probeSelfHostedServer(
   value: string | SelfHostedProbeInput,
   fetcherOrOpts?: ProbeFetch | ProbeSelfHostedOptions,
@@ -237,100 +352,26 @@ export async function probeSelfHostedServer(
     return error(normalized.code, normalized.message);
   }
 
-  let descriptor: ServiceDescriptorSnapshot | null = null;
+  let descriptor: ServiceDescriptorSnapshot;
   let clientConfig: Record<string, unknown> | null = null;
   let capabilities: Record<string, unknown> | null = null;
 
   // Option A (Self-Hosted#112): try the dedicated versioned service descriptor first.
   // Fall back to the legacy endpoints ONLY on explicit 404/405/501.
-  let tryLegacyFallback = false;
-  try {
-    const rawDescriptor = await fetchJson(
-      normalized.apiBase,
-      '/api/v1/service/descriptor',
-      fetcher
-    );
-    const parsedDescriptor = parseServiceDescriptor(rawDescriptor);
-    if (!parsedDescriptor.ok) {
-      logProbeFailure(parsedDescriptor.reason);
-      return error(parsedDescriptor.reason, '');
-    }
-    descriptor = parsedDescriptor.descriptor;
-  } catch (err) {
-    if (err instanceof EgressDeniedError) {
-      return egressDenialResult(err);
-    }
-    if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
-      logProbeFailure('busy');
-      return error('busy', '');
-    }
-    if (err instanceof HttpStatusError && LEGACY_FALLBACK_STATUSES.has(err.status)) {
-      tryLegacyFallback = true;
-    } else {
-      logProbeFailure('descriptor_failed');
-      return error(
-        'descriptor_failed',
-        'Could not load /api/v1/service/descriptor from the self-hosted server.'
-      );
-    }
+  const primary = await fetchDescriptorEndpoint(normalized.apiBase, fetcher);
+  if (primary.kind === 'error') {
+    return primary.result;
   }
-
-  if (tryLegacyFallback) {
-    try {
-      clientConfig = parseClientConfig(
-        await fetchJson(normalized.apiBase, '/api/v1/client/config', fetcher)
-      );
-    } catch (err) {
-      if (err instanceof EgressDeniedError) {
-        return egressDenialResult(err);
-      }
-      if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
-        logProbeFailure('busy');
-        return error('busy', '');
-      }
-      logProbeFailure('client_config_failed');
-      return error(
-        'client_config_failed',
-        'Could not load /api/v1/client/config from the self-hosted server.'
-      );
+  if (primary.kind === 'ok') {
+    descriptor = primary.descriptor;
+  } else {
+    const legacy = await fetchLegacyDiscoveryEndpoints(normalized.apiBase, fetcher);
+    if (legacy.kind === 'error') {
+      return legacy.result;
     }
-    if (!clientConfig) {
-      logProbeFailure('client_config_failed');
-      return error('client_config_failed', 'The server did not respond like a Concord server.');
-    }
-
-    try {
-      capabilities = parseCapabilities(
-        await fetchJson(normalized.apiBase, '/api/v1/server/capabilities', fetcher)
-      );
-    } catch (err) {
-      if (err instanceof EgressDeniedError) {
-        return egressDenialResult(err);
-      }
-      if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
-        logProbeFailure('busy');
-        return error('busy', '');
-      }
-      logProbeFailure('capabilities_failed');
-      return error(
-        'capabilities_failed',
-        'Could not load /api/v1/server/capabilities from the self-hosted server.'
-      );
-    }
-    if (!capabilities) {
-      logProbeFailure('capabilities_failed');
-      return error('capabilities_failed', 'The server did not respond like a Concord server.');
-    }
-
-    descriptor = synthesizeLegacyServiceDescriptor(
-      clientConfig,
-      capabilities,
-      parseAdvertisedMediaOrigin(clientConfig) !== null
-    );
-  }
-
-  if (!descriptor) {
-    return error('descriptor_invalid', '');
+    descriptor = legacy.descriptor;
+    clientConfig = legacy.clientConfig;
+    capabilities = legacy.capabilities;
   }
 
   const compatibility = evaluateServiceCompatibility(descriptor, {
