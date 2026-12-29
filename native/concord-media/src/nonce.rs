@@ -9,9 +9,11 @@ pub trait NonceSource {
 }
 
 /// OS CSPRNG nonce source backed by `getrandom::fill`.
+#[cfg(feature = "os-rng")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsNonceSource;
 
+#[cfg(feature = "os-rng")]
 impl NonceSource for OsNonceSource {
     fn fill_nonce(&mut self, out: &mut [u8; 12]) -> Result<(), MediaError> {
         getrandom::fill(out).map_err(|_| MediaError::Internal)

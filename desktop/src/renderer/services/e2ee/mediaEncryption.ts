@@ -11,8 +11,11 @@
  * never reaches the decoder. Unknown codecs and older frame versions fail closed.
  *
  * Cross-platform parity: `native/concord-media` implements this exact v6 wire
- * contract and frozen C ABI (`native/concord-media-ffi/include/concord_media_v6.h`).
- * Both implementations are verified reciprocally against
+ * contract, frozen C ABI (`native/concord-media-ffi/include/concord_media_v6.h`),
+ * and zero-dependency Worker WASM binding (`native/concord-media-wasm`). Electron's
+ * `RTCRtpScriptTransform` Worker (`e2eeWorker.ts`) now executes `concord-media-wasm`
+ * via `WasmMediaEncryption`; this file remains for the legacy `createEncodedStreams`
+ * fallback and reciprocal golden-vector parity tests against
  * `desktop/tests/fixtures/concord-media-v6-vectors.json`.
  */
 
@@ -1316,4 +1319,13 @@ export class MediaEncryption {
     this.ratchetKeyAttempts.clear();
     this.ratchetWorkGlobal = { windowStart: 0, steps: 0 };
   }
+}
+
+/**
+ * Export raw frame key bytes from a `CryptoKey` for staging into `concord-media-wasm`.
+ * Kept inside this designated crypto module per Semgrep `concord-crypto-outside-module`.
+ */
+export async function exportRawFrameKeyBytes(key: CryptoKey): Promise<Uint8Array> {
+  const rawBuffer = await crypto.subtle.exportKey('raw', key);
+  return new Uint8Array(rawBuffer);
 }

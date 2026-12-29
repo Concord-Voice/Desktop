@@ -582,4 +582,39 @@ fn key_version_zero_rejected_in_core() {
         session.install_decrypt_key(0, 0, frame_key, PEER_A, 0),
         Err(MediaError::InvalidArg)
     );
+    assert_eq!(
+        session.install_encrypt_key(0, 0, frame_key, 0),
+        Err(MediaError::InvalidArg)
+    );
+}
+
+#[test]
+fn install_encrypt_key_supports_explicit_epoch_and_enforces_monotonic_version() {
+    let mut session = MediaSession::new();
+    let enc_key_v2 = [0x44u8; 32];
+    let peer_key_v1 = [0x55u8; 32];
+
+    session
+        .install_decrypt_key(1, 0, peer_key_v1, PEER_A, 0)
+        .unwrap();
+    session
+        .install_encrypt_key(2, 7, enc_key_v2, 1_000)
+        .unwrap();
+    assert_eq!(session.current_key_version().unwrap(), 2);
+    assert_eq!(session.current_key_id().unwrap(), 7);
+
+    // Version downgrade must fail closed.
+    assert_eq!(
+        session.install_encrypt_key(1, 8, enc_key_v2, 1_001),
+        Err(MediaError::VersionDowngrade)
+    );
+    assert_eq!(session.current_key_version().unwrap(), 2);
+    assert_eq!(session.current_key_id().unwrap(), 7);
+
+    // Zeroized context rejects install_encrypt_key.
+    session.zeroize_and_destroy();
+    assert_eq!(
+        session.install_encrypt_key(3, 0, enc_key_v2, 2_000),
+        Err(MediaError::Destroyed)
+    );
 }

@@ -8,6 +8,7 @@ Shared Rust crates for Concord Voice clients (Epic `#141`). Electron-only native
 |---|---|---|
 | `concord-media` | Pure-Rust Media E2EE v6 frame crypto core (schemes `1..5`, reserved `6` for HEVC `#77`) | `#![forbid(unsafe_code)]` |
 | `concord-media-ffi` | Panic-safe C11 ABI `staticlib` + frozen [`include/concord_media_v6.h`](concord-media-ffi/include/concord_media_v6.h) | FFI boundary only; `catch_unwind` on every `extern "C"` symbol |
+| `concord-media-wasm` | Zero-dependency `wasm32-unknown-unknown` `cdylib` for Electron's `e2eeWorker.ts` | Pure `i32`/`u32`/`f64` ABI; host `env.cm_random_bytes` CSPRNG; `key_buf` zeroized on return |
 
 ## Toolchain & Verification
 
@@ -21,7 +22,20 @@ cargo test --workspace
 cargo test -p concord-media --features test-utils
 cargo test -p concord-media --features test-utils --release --test fuzz_smoke -- --ignored
 cargo build -p concord-media-ffi --release --locked
+cargo test -p concord-media --no-default-features --locked
+cargo clippy -p concord-media-wasm --target wasm32-unknown-unknown --locked -- -D warnings
+cargo build -p concord-media-wasm --target wasm32-unknown-unknown --release --locked
 ```
+
+### WASM Worker Build & Benchmark (Wave 2)
+
+```bash
+cd desktop
+npm run build:wasm
+node tests/benchmarks/concord-media-wasm.bench.mjs
+```
+
+See [`docs/design/concord-media-wasm-tradeoffs.md`](../docs/design/concord-media-wasm-tradeoffs.md) for measured 1080p60/4K latency and key-custody trade-offs.
 
 ### C11 & C++20 Header Verification
 

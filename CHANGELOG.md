@@ -47,6 +47,7 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Changed
 
+- **Voice:** Switched the `RTCRtpScriptTransform` E2EE Worker (`e2eeWorker.ts`) to the shared pure-Rust `concord-media-wasm` v6 engine built from source (zero new npm/Cargo dependencies, unchanged worker protocol, legacy fallback preserved) with reciprocal TS/WASM golden-vector parity and a 1080p60/4K benchmark ([#149](https://github.com/Concord-Voice/Desktop/issues/149)).
 - **Settings:** Moved the inline Third-Party Services section out of About & Updates › Client Info into the Third-Party Attribution and Disclosure document (`NOTICE.md`) with structured Markdown formatting and tables, and updated cross-references to match.
 
 ### Fixed
