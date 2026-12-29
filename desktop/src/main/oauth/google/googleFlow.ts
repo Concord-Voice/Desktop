@@ -25,9 +25,18 @@ import { authRequestSignal, readAuthJson } from '../../authResponse';
 import type { SSOSignInErrorCode } from '../../../shared/sso';
 import type { startLoopback as startLoopbackFn, LoopbackHandle } from '../../ssoLoopback';
 
+import { collectAgeAssurance } from '../ageAssurance/collectAgeAssurance';
+import { defaultGoogleAgeAssuranceAdapter } from '../ageAssurance/defaultAdapters';
+import type { AgeAssuranceProviderAdapter } from '../ageAssurance/types';
 import { GoogleFlowError } from './errors';
 import type { googleTokenCall as googleTokenCallFn } from './googleTokenCall';
 import type { verifyGoogleIDToken as verifyGoogleIDTokenFn } from './idTokenVerifier';
+import {
+  resolveGoogleOAuthPolicy,
+  validateGoogleAuthorizeParams,
+  type GoogleOriginPolicy,
+  type OAuthRuntimePolicy,
+} from '../hostedOAuthPolicy';
 import { codeChallengeS256, generateCodeVerifier } from '../pkce';
 import { parseProviderAuthUrl } from '../providerAuthUrl';
 import {
@@ -42,12 +51,14 @@ export const GOOGLE_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
 
 export interface GoogleFlowDeps {
   apiBase: string;
+  /** Runtime policy supplied by Electron main; defaults to packaged rules. */
+  oauthPolicy?: OAuthRuntimePolicy;
   /**
-   * The Google client_id is NOT a dep — it is parsed from the server-built
-   * authorize URL (mirrors appleFlow), sourced from the control-plane's
-   * GOOGLE_CLIENT_ID config. There is no client-side client_id constant.
+   * Optional Google client_secret. Only forwarded to `/token` when the resolved
+   * origin policy sets `allowHostedClientSecret` (`hosted` or explicit dev
+   * first-party). Self-hosted flows always strip it.
    */
-  clientSecret: string;
+  clientSecret?: string;
   /**
    * fetch for control-plane calls. MUST be Electron net.fetch bound with
    * credentials:'include' so /session's Set-Cookie (the refresh token) lands
@@ -60,6 +71,10 @@ export interface GoogleFlowDeps {
   startLoopback: typeof startLoopbackFn;
   googleTokenCall: typeof googleTokenCallFn;
   verifyIdToken: typeof verifyGoogleIDTokenFn;
+  /** Optional provider age-assurance adapter (Desktop#50). Defaults to unavailable. */
+  ageAssuranceAdapter?: AgeAssuranceProviderAdapter;
+  /** Test seam — clock for assuredDate. */
+  now?: () => Date;
   /** Test seam — production callers omit (defaults to GOOGLE_FLOW_TIMEOUT_MS). */
   flowTimeoutMs?: number;
 }
@@ -94,6 +109,7 @@ interface InitiateResponse {
 
 async function initiate(
   deps: GoogleFlowDeps,
+  apiOrigin: string,
   redirectURI: string,
   codeChallenge: string,
   binding: string,
@@ -103,7 +119,7 @@ async function initiate(
   let res: Response;
   try {
     const qs = new URLSearchParams({ redirect_uri: redirectURI, code_challenge: codeChallenge });
-    res = await deps.controlPlaneFetch(`${deps.apiBase}/api/v1/auth/sso/google?${qs.toString()}`, {
+    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/google?${qs.toString()}`, {
       headers: { 'X-Concord-SSO-Client-Binding': binding },
       signal: requestSignal,
     });
@@ -128,24 +144,28 @@ async function initiate(
 }
 
 /**
- * Parses client_id out of the server-built Google authorize URL (mirrors
- * appleFlow.parseAuthUrl). The control-plane embeds GOOGLE_CLIENT_ID in the
- * authorize URL at /initiate time; the desktop never holds a client_id constant.
+ * Parses and origin-validates client_id out of the server-built Google
+ * authorize URL against the resolved origin policy.
  */
 function parseGoogleAuthUrl(
   authUrl: string,
-  redirectUri: string
+  redirectUri: string,
+  policy: GoogleOriginPolicy
 ): { clientId: string; url: string } {
   const parsed = parseProviderAuthUrl(authUrl, 'https://accounts.google.com/o/oauth2/v2/auth');
   if (!parsed) throw new GoogleFlowError('sso_initiate_failed', 'initiate');
   const clientId = parsed.searchParams.get('client_id') ?? '';
-  if (!clientId || parsed.searchParams.get('redirect_uri') !== redirectUri)
+  if (
+    !validateGoogleAuthorizeParams(policy, { clientId }) ||
+    parsed.searchParams.get('redirect_uri') !== redirectUri
+  )
     throw new GoogleFlowError('sso_initiate_failed', 'initiate');
   return { clientId, url: parsed.href };
 }
 
 async function postSession(
   deps: GoogleFlowDeps,
+  apiOrigin: string,
   args: { idToken: string; state: string },
   binding: string,
   signal: AbortSignal
@@ -154,7 +174,7 @@ async function postSession(
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
-    res = await deps.controlPlaneFetch(`${deps.apiBase}/api/v1/auth/sso/google/session`, {
+    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/google/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Concord-SSO-Client-Binding': binding },
       body: JSON.stringify(payload),
@@ -204,6 +224,9 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
   }, timeoutMs);
 
   try {
+    const policy = resolveGoogleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
+    if (!policy) throw new GoogleFlowError('sso_initiate_failed', 'policy');
+
     flow.binding = generateCodeVerifier(); // Independent 32-byte base64url secret for this SSO attempt.
     const verifier = generateCodeVerifier();
     const challenge = codeChallengeS256(verifier);
@@ -219,10 +242,17 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       throw new GoogleFlowError('sso_cancelled', 'loopback');
     }
 
-    const init = await initiate(deps, loopback.redirectURI, challenge, flow.binding, abort.signal);
+    const init = await initiate(
+      deps,
+      policy.apiOrigin,
+      loopback.redirectURI,
+      challenge,
+      flow.binding,
+      abort.signal
+    );
     if (!init.state) throw new GoogleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
-    const { clientId, url } = parseGoogleAuthUrl(init.auth_url, loopback.redirectURI);
+    const { clientId, url } = parseGoogleAuthUrl(init.auth_url, loopback.redirectURI, policy);
 
     await deps.openExternal(url);
 
@@ -238,17 +268,20 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       code: cb.code,
       codeVerifier: verifier,
       clientId,
-      clientSecret: deps.clientSecret,
+      // Defense in depth: never forward Concord's hosted secret for non-hosted origins.
+      clientSecret:
+        policy.allowHostedClientSecret && deps.clientSecret ? deps.clientSecret : undefined,
       redirectUri: loopback.redirectURI,
       fetchFn: deps.googleFetch,
       signal: abort.signal,
     });
 
     // Local gate only: a tampered token never leaves the device.
-    await deps.verifyIdToken({
+    const verifiedClaims = await deps.verifyIdToken({
       idToken,
       clientId,
       expectedNonce: init.nonce,
+      disallowedAudiences: policy.forbiddenClientIds,
       signal: abort.signal,
     });
 
@@ -257,11 +290,24 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
 
     const sessionBody = await postSession(
       deps,
+      policy.apiOrigin,
       { idToken, state: init.state },
       flow.binding,
       abort.signal
     );
-    return mapSessionResponse(sessionBody);
+    const mapped = mapSessionResponse(sessionBody);
+    if (mapped.kind === 'error' || abort.signal.aborted) {
+      return mapped;
+    }
+    const ageAssurance = await collectAgeAssurance({
+      provider: 'google',
+      verifiedSub: verifiedClaims.sub,
+      adapter: deps.ageAssuranceAdapter ?? defaultGoogleAgeAssuranceAdapter,
+      signal: abort.signal,
+      now: deps.now,
+    });
+    if (abort.signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
+    return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
     return { kind: 'error', code: toErrorCode(err) };
   } finally {

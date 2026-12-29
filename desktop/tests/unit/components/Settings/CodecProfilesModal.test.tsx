@@ -91,7 +91,7 @@ describe('CodecProfilesModal', () => {
     expect(dialog.textContent?.match(/™/g)).toHaveLength(2);
     expect(
       screen.getByText(
-        'Trademark notices and the software codecs Concord uses are listed in About & Updates, under Third-Party Services.'
+        'Trademark notices and the software codecs Concord uses are listed in About & Updates, under Third-Party Attribution and Disclosure.'
       )
     ).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(/patent/i);

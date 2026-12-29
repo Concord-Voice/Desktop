@@ -121,8 +121,12 @@ export const BILLING_COPY = {
   pastDueTitle: "Payment didn't go through",
   pastDueBody: "We'll keep trying, and you keep Supersonic meanwhile. Update your card to keep it.",
   foundersEnds: 'Your Founders rate ends with it.',
-  foundersChip: 'Founders rate',
+  foundersChip: 'Founders 50% off',
   foundersDiscount: '50% off while you stay subscribed. Canceling ends it.',
+  audienceIndividual: 'Individual',
+  audienceGroup: 'Group',
+  wingBoostNone: 'None',
+  compareFeaturesSummary: 'Compare included features',
   renewsAutomatically: 'Renews automatically until you cancel.',
   trialTerms:
     'Supersonic comes with a 30-day free trial. It starts billing when the trial ends unless you cancel before then. Any redeemed code credit reduces the first paid charge. Wing has no trial and starts billing today.',
@@ -328,6 +332,19 @@ const BOOST_TIER_DISPLAY: Record<BoostTier, string> = {
 export function boostTierDisplayName(tier: BoostTier): string {
   return BOOST_TIER_DISPLAY[tier];
 }
+
+export const SUPERSONIC_PERKS: readonly string[] = [
+  '1 GiB file uploads everywhere',
+  'High, Hi-Fi & Studio audio + Music Mode',
+  'Native webcam & screen share · Animated GIF avatar & banner',
+];
+
+export const MACH_BOOST_BULLET: Record<BoostTier, string> = {
+  mach1:
+    'Mach 1 boost: 1080p60 video floor, 256 MiB server uploads, 250 emoji, animated icon & banner',
+  mach2: 'Mach 2 boost: 1440p60 video floor, 512 MiB server uploads, 350 emoji, Server Tag',
+  mach3: 'Mach 3 boost: 4K60 video floor, 1 GiB server uploads, 500 emoji, Server Tag',
+};
 
 export const BOOST_SLOT_SERVER_FALLBACK = 'a server';
 

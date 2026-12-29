@@ -9,6 +9,29 @@
 import type { CredentialOwner } from '../main/ipcContract';
 import type { PhoneMfaOffer } from './phoneMfaOffer';
 
+export type AgeAssuranceProvider = 'apple' | 'google';
+
+/**
+ * Derived, renderer-safe SSO age assurance (Desktop#50). Contains zero raw
+ * provider tokens, zero numeric age bounds, and zero raw OIDC `sub`.
+ */
+export interface PendingSSOAgeAssurance {
+  readonly provider: AgeAssuranceProvider;
+  readonly validAge: boolean;
+  readonly nsfwAuth: boolean;
+  readonly assuredDate: string; // UTC YYYY-MM-DD
+  readonly subHash: string; // 64 lowercase hex SHA-256
+  readonly parentalSupervision?: boolean;
+}
+
+/** Optional metadata attached to PUT /api/v1/age/claim for SSO-assured claims (Self-Hosted#61 seam). */
+export interface AgeClaimAssuranceMetadata {
+  readonly provider: AgeAssuranceProvider;
+  readonly assuredDate: string;
+  readonly subHash: string;
+  readonly parentalSupervision?: boolean;
+}
+
 export type SSOSignInErrorCode =
   | 'sso_initiate_failed'
   | 'sso_cancelled'
@@ -63,6 +86,8 @@ export interface SSOCompleteRegistrationPayload {
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   publicKey: string;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
 }
 
 export interface SSOCompleteLinkPayload {
@@ -77,7 +102,7 @@ export interface SSOCompleteLinkPayload {
  * `/api/v1/auth/mfa/verify`, and conditionally stores the resulting credential
  * under that owner — no refresh token crosses back to the renderer. `code` is
  * the TOTP/backup value; `assertion` is the WebAuthn assertion collected by the
- * renderer's ceremony (main cannot perform `navigator.credentials.get`).
+ * renderer's ceremony, through main's security-key window on the bundled origins.
  */
 export interface SSOCompleteMFAPayload {
   provider: 'google' | 'apple';

@@ -6,12 +6,17 @@ import {
   getPins,
 } from '@/renderer/services/messaging/pinService';
 
-vi.mock('@/renderer/services/system/apiClient', () => ({
-  apiFetch: vi.fn(),
-  safeJson: vi.fn(),
-}));
+vi.mock('@/renderer/services/system/apiClient', async () => {
+  const { apiPath } = await import('@/renderer/services/system/apiPath');
+  return {
+    apiFetch: vi.fn(),
+    apiPath,
+    safeJson: vi.fn(),
+  };
+});
 
 import { apiFetch, safeJson } from '@/renderer/services/system/apiClient';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 const mockApiFetch = apiFetch as ReturnType<typeof vi.fn>;
 const mockSafeJson = safeJson as ReturnType<typeof vi.fn>;
@@ -19,6 +24,7 @@ const mockSafeJson = safeJson as ReturnType<typeof vi.fn>;
 describe('pinService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useClientConfigStore.setState({ serverCapabilities: null });
   });
 
   describe('pinMessage', () => {
@@ -69,6 +75,39 @@ describe('pinService', () => {
       mockSafeJson.mockResolvedValue({ error: 'Failed to unpin' });
 
       await expect(unpinMessage('msg-1')).rejects.toThrow('Failed to unpin');
+    });
+
+    it('rejects traversal and separator segments before issuing a request', async () => {
+      await expect(pinMessage('../admin')).rejects.toThrow();
+      await expect(unpinMessage('a/b')).rejects.toThrow();
+      await expect(getChannelPins('chan?x=1')).rejects.toThrow();
+      await expect(getPins('..')).rejects.toThrow();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('negotiated reaction summaries', () => {
+    it('requests summaries for channel pins only after collection-page capability is confirmed', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { features: { collectionPagesV1: true } },
+      } as never);
+      mockApiFetch.mockResolvedValue({ ok: true, status: 200 });
+      mockSafeJson.mockResolvedValue({ pinned_messages: [], count: 0 });
+
+      await getChannelPins('channel-1');
+
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/channel-1/pins', undefined, {
+        query: { reaction_summary: 'v1' },
+      });
+    });
+
+    it('keeps the legacy pin request shape when collection pages are unavailable', async () => {
+      mockApiFetch.mockResolvedValue({ ok: true, status: 200 });
+      mockSafeJson.mockResolvedValue({ pinned_messages: [], count: 0 });
+
+      await getPins('conv-123');
+
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/channels/conv-123/pins');
     });
   });
 

@@ -605,7 +605,7 @@ describe('ParticipantTile', () => {
 
     it('restores the prior volume in a DIFFERENT tile instance for the same user', () => {
       // The restore value used to live in a useRef, so it died with the tile.
-      // The same person renders in ParticipantGrid, UserFrameBar and PipWindow,
+      // The same person renders in ParticipantGrid and UserFrameBar,
       // and a remount alone resets a ref — a second tile then initialised from
       // volume 0, fell back to 100, and unmuting overwrote a deliberate 40.
       useAudioSettingsStore.setState({ perParticipantVolume: { 'user-1': 40 } });

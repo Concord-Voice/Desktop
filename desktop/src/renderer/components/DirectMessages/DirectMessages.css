@@ -315,6 +315,39 @@
 }
 
 /* Empty state */
+.conversation-list-retry {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--sp, 1));
+  margin: calc(8px * var(--sp, 1));
+  color: var(--error-color);
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.conversation-list-retry span {
+  min-width: 0;
+  flex: 1;
+}
+
+.conversation-list-retry button {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  padding: calc(4px * var(--sp, 1)) calc(8px * var(--sp, 1));
+}
+
+.conversation-list-retry button:hover {
+  border-color: var(--accent-primary);
+}
+
+.conversation-list-retry button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
 .conversation-list-empty {
   display: flex;
   flex-direction: column;
@@ -1666,7 +1699,13 @@
   color: var(--text-secondary);
 }
 
+/* Takes back the column gap while it has nothing to say. */
+.create-group-status:empty {
+  margin-bottom: calc(-10px * var(--sp, 1));
+}
+
 .create-group-limit {
+  display: block;
   font-size: calc(12px * var(--font-scale, 1));
   color: var(--text-secondary);
   text-align: center;

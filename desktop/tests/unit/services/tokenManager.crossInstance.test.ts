@@ -187,7 +187,7 @@ describe('tokenManager cross-instance isolation', () => {
       apiBase: ORIGIN_B,
     });
     expect(await B.storeE2EEKeysIfOwner(KEYS, ownerB)).toBe(true);
-    expect(A.storeE2EEKeys(KEYS)).toBe(true); // A has no credential: staging lane open
+    expect(A.stageRegistrationE2EEKeys(KEYS).ok).toBe(true); // A has no credential: staging lane open
     A.clearTokens();
     expect(await B.restoreE2EEKeys()).toEqual(KEYS);
   });

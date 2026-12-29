@@ -1,4 +1,5 @@
 import { useAuthStore } from '../../stores/auth/authStore';
+import { onRuntimeServerSelectionChange } from './runtimeServerBase';
 
 interface PostLoginHydrationRun {
   generation: number;
@@ -49,6 +50,7 @@ export function isSameAuthLifecycle(snapshot: AuthLifecycleSnapshot): boolean {
 let generation = 0;
 let activeController: AbortController | null = null;
 let activeAuthUnsubscribe: (() => void) | null = null;
+let activeServerUnsubscribe: (() => void) | null = null;
 
 /** Start one auth-bound hydration chain and supersede any older continuation. */
 export function beginPostLoginHydration(): PostLoginHydrationRun {
@@ -67,6 +69,9 @@ export function beginPostLoginHydration(): PostLoginHydrationRun {
     if (auth.accessToken === null || sessionChanged) {
       resetPostLoginHydrationLifecycle();
     }
+  });
+  activeServerUnsubscribe = onRuntimeServerSelectionChange(() => {
+    resetPostLoginHydrationLifecycle();
   });
   return { generation, controller };
 }
@@ -103,4 +108,6 @@ export function resetPostLoginHydrationLifecycle(): void {
   activeController = null;
   activeAuthUnsubscribe?.();
   activeAuthUnsubscribe = null;
+  activeServerUnsubscribe?.();
+  activeServerUnsubscribe = null;
 }

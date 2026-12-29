@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
+  Copy,
   Download,
   FileText,
   Film,
@@ -11,7 +12,9 @@ import {
   Pause,
 } from 'lucide-react';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import {
   parseKeyVersionHeader,
   AttachmentKeyEpochError,
@@ -37,6 +40,7 @@ import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useWindowFocus } from '../../hooks/ui/useWindowFocus';
 import { resolveGifPlayback } from '../../utils/ui/gifPlayback';
+import { copyImage, type ClipboardResult } from '../../utils/ui/clipboard';
 import { detectAnimatedImage, ANIMATION_SNIFF_BYTES } from '../../utils/ui/animatedImage';
 import OverflowMarkdownAttachment from './OverflowMarkdownAttachment';
 import ThemedMediaPlayer from './ThemedMediaPlayer';
@@ -79,7 +83,8 @@ const BLOB_CACHE_MAX_BYTES = 268_435_456;
  *  everything else exactly once.
  *
  *  Chunked uploads make this reachable: before them the upload ceiling held
- *  attachments to 128 MiB, and files up to 1 GiB are now normal uploads.
+ *  attachments to 128 MiB, and files up to 1 GiB (4 GiB on some self-hosted servers) are
+ *  now normal uploads.
  *
  *  A QUARTER was tried first and rejected on evidence. At 64 MiB the existing
  *  100 MiB eviction fixtures stopped being cached at all, which broke one test
@@ -111,6 +116,8 @@ const blobUrlCache = new Map<string, CachedBlob>();
 // the same file must still share one URL until the final surface releases it.
 const uncachedLiveBlobs = new Map<string, CachedBlob>();
 let cachedBytes = 0;
+let blobCacheGeneration = 0;
+const inFlightControllers = new Map<string, AbortController>();
 
 /**
  * File ids currently rendered by at least one active surface, with a count.
@@ -212,17 +219,20 @@ function evictOldestBlob(): boolean {
   return false;
 }
 
+/** Process-wide byte reservation ceiling for concurrent automatic viewport preloads. */
+export const AUTO_PRELOAD_BUDGET_BYTES = BLOB_CACHE_MAX_BYTES;
+let reservedAutoPreloadBytes = 0;
+
 /**
- * Drop every cached blob and all derived accounting.
- *
- * Exported for tests ONLY. `blobUrlCache`, `cachedBytes`, `liveSurfaces` and
- * `inFlightLoads` are module scope, and Vitest isolates modules per FILE rather
- * than per test — so without this, every test in a file shares one cache and
- * the byte-budget assertions silently depend on what earlier tests left behind.
- * Production code must never call it: revoking urls a surface still renders is
- * exactly what `liveSurfaces` exists to prevent.
+ * Abort in-flight attachment loads, revoke all cached and live decrypted Blob
+ * URLs, and clear module-scope attachment cache state on account boundary
+ * transitions (logout / reset).
  */
-export function __resetBlobCacheForTests(): void {
+export function clearAttachmentBlobCache(): void {
+  blobCacheGeneration += 1;
+  reservedAutoPreloadBytes = 0;
+  for (const controller of inFlightControllers.values()) controller.abort();
+  inFlightControllers.clear();
   for (const entry of blobUrlCache.values()) URL.revokeObjectURL(entry.url);
   blobUrlCache.clear();
   for (const entry of uncachedLiveBlobs.values()) URL.revokeObjectURL(entry.url);
@@ -231,6 +241,15 @@ export function __resetBlobCacheForTests(): void {
   viewportSurfaces.clear();
   inFlightLoads.clear();
   cachedBytes = 0;
+}
+
+/**
+ * Drop every cached blob and all derived accounting.
+ *
+ * Retained for test suites; delegates to `clearAttachmentBlobCache()`.
+ */
+export function __resetBlobCacheForTests(): void {
+  clearAttachmentBlobCache();
 }
 
 function cacheBlobUrl(fileId: string, url: string, bytes: number, animated: boolean | null): void {
@@ -345,6 +364,12 @@ async function decryptResponse(
   // client. Absent header = a row predating the attestation, where the current
   // key IS the right one.
   const keyVersion = parseKeyVersionHeader(response.headers.get('X-File-Key-Version'));
+  if (
+    keyVersion !== null &&
+    isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0)
+  ) {
+    throw new AttachmentKeyEpochError(`attachment key epoch above ceiling: ${keyVersion}`);
+  }
   const channelKey =
     keyVersion === null
       ? await e2eeService.getChannelKey(channelId)
@@ -373,6 +398,19 @@ async function decryptResponse(
   return decryptAttachmentStream(body, length, channelKey, mimeType);
 }
 
+function reserveAutoPreloadBudget(declaredSize: number, autoLimit: number | undefined): number {
+  if (autoLimit === undefined) return 0;
+  if (declaredSize > autoLimit) {
+    throw new PreviewNeedsConsentError();
+  }
+  const reserve = declaredSize > 0 ? declaredSize : autoLimit;
+  if (reservedAutoPreloadBytes + reserve > AUTO_PRELOAD_BUDGET_BYTES) {
+    throw new PreviewNeedsConsentError();
+  }
+  reservedAutoPreloadBytes += reserve;
+  return reserve;
+}
+
 async function loadAndCache(
   fileId: string,
   channelId: string,
@@ -387,40 +425,64 @@ async function loadAndCache(
     throw new AttachmentTooLargeError(declaredSize);
   }
 
-  const response = await apiFetch(`/api/v1/media/attachments/${fileId}`);
-  const mimeType = response.headers.get('X-File-Mime-Type') || 'application/octet-stream';
-  let blob: Blob;
-  try {
-    blob = await decryptResponse(response, channelId, declaredSize, mimeType, autoLimit);
-  } catch (err) {
-    // Release the connection on every early exit (a locked body rejects the
-    // cancel, which is fine: decryptAttachmentStream already released it).
-    await response.body?.cancel().catch(() => undefined);
-    throw err;
-  }
+  const generation = blobCacheGeneration;
+  const reservedBytes = reserveAutoPreloadBudget(declaredSize, autoLimit);
 
-  // Decide from the BYTES whether this actually animates, because `file_type`
-  // cannot: it is MIME-derived and persisted at upload, so an animated WebP or
-  // an APNG sent as `image/png` is stored as `photo` forever. Reads a bounded
-  // prefix via `slice`, never the whole blob — holding a Blob rather than an
-  // ArrayBuffer on this path is deliberate (a 1 GiB attachment must never be
-  // materialised contiguously) and sniffing must not undo that.
-  // Images only: a prefix read of a video buys nothing.
-  let animated: boolean | null = null;
-  if (mimeType.toLowerCase().startsWith('image/')) {
+  const controller = new AbortController();
+  inFlightControllers.set(fileId, controller);
+  try {
+    const response = await apiFetch(apiPath`/api/v1/media/attachments/${fileId}`, {
+      signal: controller.signal,
+    });
+    const mimeType = response.headers.get('X-File-Mime-Type') || 'application/octet-stream';
+    let blob: Blob;
     try {
-      const head = await blob.slice(0, ANIMATION_SNIFF_BYTES).arrayBuffer();
-      animated = detectAnimatedImage(new Uint8Array(head), mimeType);
-    } catch {
-      // A failed prefix read must not fail the attachment: the image is fine,
-      // we simply have no opinion, and `null` already means exactly that.
-      animated = null;
+      blob = await decryptResponse(response, channelId, declaredSize, mimeType, autoLimit);
+    } catch (err) {
+      // Release the connection on every early exit (a locked body rejects the
+      // cancel, which is fine: decryptAttachmentStream already released it).
+      await response.body?.cancel().catch(() => undefined);
+      throw err;
+    }
+
+    if (generation !== blobCacheGeneration || controller.signal.aborted) {
+      throw new DOMException('Attachment load aborted', 'AbortError');
+    }
+
+    // Decide from the BYTES whether this actually animates, because `file_type`
+    // cannot: it is MIME-derived and persisted at upload, so an animated WebP or
+    // an APNG sent as `image/png` is stored as `photo` forever. Reads a bounded
+    // prefix via `slice`, never the whole blob — holding a Blob rather than an
+    // ArrayBuffer on this path is deliberate (a 1 GiB attachment must never be
+    // materialised contiguously) and sniffing must not undo that.
+    // Images only: a prefix read of a video buys nothing.
+    let animated: boolean | null = null;
+    if (mimeType.toLowerCase().startsWith('image/')) {
+      try {
+        const head = await blob.slice(0, ANIMATION_SNIFF_BYTES).arrayBuffer();
+        animated = detectAnimatedImage(new Uint8Array(head), mimeType);
+      } catch {
+        // A failed prefix read must not fail the attachment: the image is fine,
+        // we simply have no opinion, and `null` already means exactly that.
+        animated = null;
+      }
+    }
+
+    if (generation !== blobCacheGeneration || controller.signal.aborted) {
+      throw new DOMException('Attachment load aborted', 'AbortError');
+    }
+
+    const url = URL.createObjectURL(blob);
+    cacheBlobUrl(fileId, url, blob.size, animated);
+    return { url, animated, bytes: blob.size };
+  } finally {
+    if (reservedBytes > 0 && generation === blobCacheGeneration) {
+      reservedAutoPreloadBytes = Math.max(0, reservedAutoPreloadBytes - reservedBytes);
+    }
+    if (inFlightControllers.get(fileId) === controller) {
+      inFlightControllers.delete(fileId);
     }
   }
-
-  const url = URL.createObjectURL(blob);
-  cacheBlobUrl(fileId, url, blob.size, animated);
-  return { url, animated, bytes: blob.size };
 }
 
 async function fetchAndDecrypt(
@@ -457,7 +519,9 @@ async function fetchAndDecrypt(
   if (existing) return requireConsent(await existing);
 
   const load = loadAndCache(fileId, channelId, declaredSize, autoLimit).finally(() => {
-    inFlightLoads.delete(fileId);
+    if (inFlightLoads.get(fileId) === load) {
+      inFlightLoads.delete(fileId);
+    }
   });
   inFlightLoads.set(fileId, load);
   return requireConsent(await load);
@@ -642,6 +706,37 @@ function availableSaveAction(canSaveImage: boolean, save: () => void): (() => vo
   return canSaveImage ? save : undefined;
 }
 
+const COPY_NOTE_MS = 2500;
+
+/** Copies an image and reports the result as a note that clears itself. */
+function useCopyImage(
+  url: string | null,
+  mimeType: string
+): {
+  copy: () => void;
+  copying: boolean;
+  note: string | null;
+} {
+  const [copying, setCopying] = useState(false);
+  const [result, setResult] = useState<ClipboardResult | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), COPY_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = useCallback(() => {
+    if (!url || copying) return;
+    setCopying(true);
+    setResult(null);
+    copyImage(url, mimeType)
+      .then(setResult)
+      .catch(() => undefined) // Unreachable: copyImage reports failure as a result.
+      .finally(() => setCopying(false));
+  }, [url, mimeType, copying]);
+  const note = result && (result.success ? 'Image copied' : (result.error ?? null));
+  return { copy, copying, note };
+}
+
 function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
   // Declared above the focus hook, which now takes it as its `enabled` gate.
   // `file_type` is MIME-derived and PERSISTED at upload, so it is wrong for two
@@ -722,7 +817,13 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     };
   }, []);
   urlRef.current = url;
-  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null;
+  const {
+    copy: handleCopyImage,
+    copying,
+    note: copyNote,
+  } = useCopyImage(url, attachment.mime_type);
+  // A copy still reads the url after its menu closes, so it holds the bytes too.
+  pinnedRef.current = focusWithin || lightboxOpen || menuPos !== null || copying;
 
   // Save the decrypted image to disk via the native Save-As dialog (#1729).
   // The blob is already decrypted in-renderer; read its bytes and hand them to
@@ -736,6 +837,13 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     () => saveImageAs(attachment.id, attachment.mime_type, url),
     [url, attachment.id, attachment.mime_type]
   );
+
+  // Stops here so the message's own menu does not open on top of this one.
+  const openImageMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenuPos({ x: e.clientX, y: e.clientY });
+  }, []);
 
   const load = useCallback(async () => {
     if (loadingRef.current || urlRef.current || awaitingClickRef.current) return;
@@ -838,7 +946,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
       urlRef.current = null;
       setUrl(null);
     }
-  }, [inView, focusWithin, lightboxOpen, menuPos, url]);
+  }, [inView, focusWithin, lightboxOpen, menuPos, copying, url]);
 
   // Compute the reserved box from pre-known summary dims when available, so
   // the optimistic message paints at the final size with no layout shift.
@@ -890,7 +998,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
     onBlur: () => setFocusWithin(false),
   };
 
-  return (
+  const inline = (
     <div
       ref={containerRef}
       className={
@@ -954,10 +1062,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           className="attachment-image-btn"
           aria-label="Open image in viewer"
           onClick={() => setLightboxOpen(true)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuPos({ x: e.clientX, y: e.clientY });
-          }}
+          onContextMenu={openImageMenu}
         >
           {!showLiveImage && stillUrl !== null && (
             <img
@@ -993,6 +1098,18 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           {pausedReason === 'hover' ? 'Hover to play' : 'Paused — Concord is in the background'}
         </div>
       )}
+      {/* Mounted before it has text: a live region that appears with its text is not spoken. */}
+      {url !== null && !lightboxOpen && (
+        <output className="attachment-copy-note">{copyNote}</output>
+      )}
+    </div>
+  );
+
+  // The viewer and menu sit outside the container: focus and hover bubble through a portal, and
+  // a menu item that unmounts while focused never blurs, which would leave the image pinned.
+  return (
+    <>
+      {inline}
       {lightboxOpen && url && (
         <ImageLightbox
           src={url}
@@ -1001,18 +1118,32 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           // hover gate, which deliberately does not reach a viewer the user
           // opened on purpose. Static photos are never paused.
           paused={isAnimated && !windowFocused}
-          onClose={() => setLightboxOpen(false)}
+          // With the menu open, Escape or a click outside closes only the menu.
+          onClose={() => (menuPos ? setMenuPos(null) : setLightboxOpen(false))}
+          onCopy={handleCopyImage}
+          copyNote={copyNote}
+          onImageContextMenu={openImageMenu}
           onSave={availableSaveAction(canSaveImage, handleSaveImage)}
         />
       )}
       {menuPos && (
         <ContextMenu position={menuPos} onClose={() => setMenuPos(null)}>
+          {!lightboxOpen && (
+            <ContextMenu.Item
+              icon={<Maximize2 size={16} />}
+              label="Open"
+              onClick={() => {
+                setMenuPos(null);
+                setLightboxOpen(true);
+              }}
+            />
+          )}
           <ContextMenu.Item
-            icon={<Maximize2 size={16} />}
-            label="Open"
+            icon={<Copy size={16} />}
+            label="Copy image"
             onClick={() => {
               setMenuPos(null);
-              setLightboxOpen(true);
+              handleCopyImage();
             }}
           />
           <ContextMenu.Item
@@ -1026,7 +1157,7 @@ function ImageAttachment({ attachment, channelId }: AttachmentItemProps) {
           />
         </ContextMenu>
       )}
-    </div>
+    </>
   );
 }
 
@@ -1284,7 +1415,7 @@ function FileAttachment({ attachment, channelId }: AttachmentItemProps) {
   // eviction can interleave because there is no `await` between the load
   // resolving and `a.click()`. That covers the interval BEFORE the click and
   // not the one after it: `a.click()` starts an asynchronous browser download
-  // that reads the blob over time, and for an attachment near the 1 GiB guard
+  // that reads the blob over time, and for an attachment near the 4 GiB guard
   // that read is long-lived. Another attachment loading during it would evict
   // and revoke the url mid-read (#2837 review, row 1).
   const [downloadedUrl, setDownloadedUrl] = useState<string | null>(null);

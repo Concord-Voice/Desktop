@@ -601,6 +601,25 @@ describe('initTray / destroyTray / isTrayActive (shell)', () => {
       expect(sent).toEqual([]);
     });
 
+    it('restart-update activates and emits confirm-update-restart when in voice', async () => {
+      const { trayModule, d, sent } = await inVoiceTray();
+      trayModule.applyTraySnapshot({ ...SNAP, voice: 'channel' });
+      trayModule.notifyTrayUpdate('ready');
+      findItem(lastTemplate(), 'restart-update')?.click?.();
+      expect(d.installUpdate).not.toHaveBeenCalled();
+      expect(d.createWindow).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([{ kind: 'confirm-update-restart' }]);
+    });
+
+    it('restart-update calls main directly when voice is none', async () => {
+      const { trayModule, d, sent } = await inVoiceTray();
+      trayModule.applyTraySnapshot({ ...SNAP, voice: 'none' });
+      trayModule.notifyTrayUpdate('ready');
+      findItem(lastTemplate(), 'restart-update')?.click?.();
+      expect(d.installUpdate).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+    });
+
     it('a rejected download / install is logged message-only and does not throw', async () => {
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const { trayModule } = await inVoiceTray({

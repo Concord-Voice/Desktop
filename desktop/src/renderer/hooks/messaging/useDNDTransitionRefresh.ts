@@ -5,6 +5,7 @@ import { useChannelStore } from '../../stores/chat/channelStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { hasUnmutedChannel } from '../../stores/ui/notificationPrefsStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { errorMessage } from '../../utils/runtime/redactError';
 
 /**
@@ -44,7 +45,7 @@ export function useDNDTransitionRefresh(): void {
       // do NOT wipe the existing counts before the fetch — keeping the
       // current state until the response lands avoids a flicker where
       // badges briefly disappear then reappear.
-      apiFetch(`/api/v1/servers/${activeServerId}/unread`)
+      apiFetch(apiPath`/api/v1/servers/${activeServerId}/unread`)
         .then(async (res) => {
           if (!res.ok) return;
           const data = (await res.json()) as {

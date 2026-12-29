@@ -11,22 +11,35 @@ Desktop reads the public phone-MFA capability before it displays phone controls.
 
 Existing phone factors remain visible when the authenticated status permits them, and authorized removal stays available independently of new enrollment. **Retry phone status** only refreshes this status. It does not send a verification message. Compatible older servers that omit both policy fields keep the established phone setup behavior.
 
+## Settings the operator changed
+
+A self-hosted operator can change defaults that people notice. The server lists those in
+`customizedSettings` on `/api/v1/server/capabilities`. Desktop knows one so far:
+
+- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down. Images still stop at 128 MiB, because Desktop needs the whole image in memory to remove its location and camera data.
+
+Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** shows it after that too. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
-- `/api/v1/client/config` and `/api/v1/server/capabilities` must both be reachable without authentication.
-- Non-localhost servers must use HTTPS.
+- `GET /api/v1/service/descriptor` (preferred, `schemaVersion: 1`, `protocolVersion: 1`), or legacy `/api/v1/client/config` and `/api/v1/server/capabilities`, must be reachable without authentication.
+- Non-localhost servers must use HTTPS (default port `443`).
 - The operating system or a public CA must trust the certificate.
 
 ## Connection Flow
 
 1. Choose **Self-Hosted** in the desktop connection selector.
-2. Enter the server origin, for example `https://concord.example.com`.
-3. The main process normalizes the origin and rejects credentials and unsafe
-   schemes. It then probes both public discovery endpoints with Electron
-   `net.fetch` and `credentials: 'omit'`.
-4. Only after a successful probe may the renderer route auth storage and runtime
-   API/WebSocket/media URLs to that origin.
+2. Enter the server address (domain, local-only name such as `voice.home.arpa` or `concord.local`, IPv4, or bracketed/bare IPv6) and an optional **Port** (defaults to `443`). If the address and port field specify different ports (including an explicit `:443` vs another port), discovery fails with a port-conflict error rather than picking one silently.
+3. The main process normalizes the endpoint and rejects credentials, unsafe schemes, overlong hostnames, and non-loopback HTTP. It probes `GET /api/v1/service/descriptor` via `guardedRequest` (no cookies, bounded body, same-origin redirects, dial-time SSRF guard). It falls back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on explicit HTTP `404`, `405`, or `501`.
+4. Only after a successful, compatible probe (and native approval for unapproved or tier-2 origins) may the renderer route auth storage and runtime API/WebSocket/media URLs to that origin.
+
+## Identity Pinning & Compatibility Refusal
+
+- **Origin-bound identity:** `serviceId` and `profiles/<sha256(origin)>/` remain derived solely from the canonical `URL.origin`. Self-advertised `instanceType: "saas"`, display name `"Concord Voice"`, or a reused `service.id` on another origin never inherits CVNet or another endpoint's authority.
+- **Anti-downgrade pinning (`self-hosted-approvals.json` v2):** Existing v1 approval records remain readable. Once an approved origin records a public `service.id` from `/api/v1/service/descriptor`, a later change (`uuid1 -> uuid2`) or disappearance (`uuid1 -> null` via legacy fallback) fails closed with `service_identity_mismatch`. An explicit **Review & Replace Server Approval** flow clears that origin's stored credentials and disposes its live view before saving the replacement approval, without affecting CVNet or other connections.
+- **Scoped compatibility floors:** Protocol version, minimum desktop version, minimum IPC contract (distinct from SaaS's `SPA_IPC_CONTRACT`), and minimum stable `X.Y.Z` SPA version are evaluated per service. Refusals affect only that service, never auto-download updates, offer an immediate **Switch to Concord Voice** exit on live self-hosted views, and handle unavailable future versions cleanly.
+- **Immutable updater:** `autoUpdater.allowDowngrade` is explicitly pinned to `false`, and `UPDATE_ENDPOINT_URL` / `HOSTED_SPA_ORIGIN` remain build-pinned constants. A self-hosted service can never redirect updates, change channels, disable signature checks, or select a remote SPA.
 
 SaaS remains the default. Self-hosted selection is session-scoped in the
 renderer. The client isolates the persisted refresh token, E2EE key material,
@@ -94,6 +107,81 @@ sign-in, its previous listener is closed. The listener also closes whenever its
 connection moves on: a reload, a lost renderer, a credential change or disposal. A
 listener is never shared between connections. Another connection's port, or a
 connection's own port from a listener that has since closed, is refused as unknown.
+
+**OAuth origin and audience binding.** Hosted Apple and Google client IDs, the
+hosted Apple bridge callback (`https://api.concordvoice.chat/auth/sso/apple/callback`),
+and the embedded hosted Google client secret are bound strictly to
+`https://api.concordvoice.chat`. Self-hosted servers must use their own OAuth client
+IDs and their own HTTPS Apple callback (`https://<origin>/auth/sso/apple/callback`).
+Loopback HTTP self-hosted origins remain supported for Google sign-in (consistent
+with discovery) but are not supported for Apple sign-in, which requires HTTPS. The
+embedded Google client secret is never sent for non-hosted origins, and the
+`client_secret` parameter is omitted when empty or absent.
+
+**Token and pending-registration origin binding.** Access tokens record their canonical
+issuing HTTP(S) origin in `authStore.tokenOrigin` (populated automatically from the
+active server base or explicitly from `auth:restoreSession`'s `apiBase` reply).
+`apiFetch`, `apiFetchRaw`, retry-header builders, and `websocketService` (`createConnection`,
+`acquireTicket`, origin-tagged `ticketCache`, and `auth_renew`) refuse to attach or renew
+a token against a different origin. Pending registration records in `sessionStorage`
+persist their issuing `apiBase` (and main-issued `registrationNonce`); records that lack
+an origin or do not match the active server base are discarded on rehydrate/startup, and
+confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
+Session storage never mutates the runtime server base.
+
+**Session restore binding (implementation status).** Historically, cold self-hosted
+session restores refreshed against the saved service while `auth:restoreSession` omitted
+`apiBase` and renderer startup fell back to the build-default CVNet origin (tracked in
+[Security#17](https://github.com/Concord-Voice/Security/issues/17), VulnHunter
+`VULN-008`, `VULN-090`, and `VULN-091`, and Design of Record §§2.1, 3–4). Those
+historical findings are preserved for record; the current implementation enforces binding
+end to end without changing `IPC_CONTRACT_VERSION` (49) or `SPA_MIN_CONTRACT` (19):
+
+- **Main & preload:** `RestoreSessionResult` is shared from
+  `desktop/src/main/ipcContract.ts` across main and preload. `tokenManager` re-checks
+  canonical origin ownership and packaged approval (`firstPartyApiOrigin()` for SaaS,
+  `isValidatedSelfHostedApiBase()` for self-hosted) for both disk and in-memory restores.
+  `auth:restoreSession` verifies sender origin ownership and self-hosted approval before
+  and after async steps, cross-checks `restored.apiBase` and the active profile origin
+  against `sender.service.origin`, and returns the validated canonical origin without
+  logging origins, tokens, or keys.
+- **Renderer startup:** `desktop/src/renderer/utils/auth/sessionRestore.ts` fails closed
+  on `unavailable` boot mode, rejected IPC calls, invalid `credentialOwner`, or missing,
+  malformed, non-HTTP(S), credential/path/query/fragment-bearing, or mismatched `apiBase`
+  values (using owner-fenced `clearTokensIfOwner` when an owner is present). In `legacy`
+  mode it binds `setRuntimeServerBase` and refreshes `clientConfigService` before E2EE
+  restore and `beginAuthLifecycleIfCurrent`; in `connection` mode it enforces exact
+  equality against the boot-immutable `bootConnection().identity.apiOrigin`.
+- **Supersession & unlock gating:** `e2eeService.initializeFromStoredKeys` accepts a
+  guard and teardown epoch and checks both before claiming `initAttemptSequence`.
+  `postLoginHydrationLifecycle` aborts active hydration on runtime server selection
+  changes. Concurrent sign-in, logout, teardown, or server switches fence late restore
+  commits and failure resets. While `needsSSOUnlock` is true, post-login hydration and
+  authenticated content effects (conversations, badge sync, privacy/age status, MFA
+  status) remain held until unlock completes.
+
+**Main-process auth transport and cookie isolation.** Token refresh, logout, attestation,
+and SSO/MFA requests in the main process run through `authFetch`
+(`desktop/src/main/authFetch.ts`). `authFetch` pins the target URL to the approved
+`apiBase` origin, sets `redirect: 'error'` so no 3xx response triggers a second request,
+enforces a wall-clock timeout, and verifies that any non-empty `response.url` matches
+the expected origin before tokens are parsed or stored. Credentialed SSO/MFA calls pass
+the service's own session fetcher (`sessionFetchFor`) so cookies stay isolated in that
+service's session partition (`profiles/<sha256(origin)>/session` for self-hosted,
+default session for SaaS). Explicit-token logout via `guardedRequest` sets
+`maxRedirects: 0`.
+
+## Security keys and passkeys
+
+The app opens a small window to use a security key, Windows Hello or Touch ID. The window
+names the server the key is for. Three things must be true of a self-hosted server:
+
+- Its address starts with `https://`. The app does not use security keys over plain http,
+  `http://localhost` included.
+- Its `WEBAUTHN_RP_ID` is exactly the host name you connect to. Otherwise sign-in does not
+  offer the key, and setup and confirmations fail.
+- Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
+  Otherwise the app asks for the key, and the server then refuses it.
 
 ## Voice and capture across connections
 

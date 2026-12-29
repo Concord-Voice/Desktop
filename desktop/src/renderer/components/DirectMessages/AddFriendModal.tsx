@@ -1,12 +1,14 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Copy, Check, UserPlus, Search, Trash2 } from 'lucide-react';
 import {
+  FRIEND_CODE_RE,
   useFriendStore,
   type FriendCodePreview,
   type SearchResult,
 } from '../../stores/chat/friendStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import Modal from '../ui/Modal';
 import { errorMessage } from '../../utils/runtime/redactError';
 import CustomSelect from '../ui/CustomSelect';
@@ -93,8 +95,9 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
 
   // Check whether a code is actually a server invite (not a friend code)
   const checkIfServerInvite = useCallback(async (code: string): Promise<boolean> => {
+    if (!FRIEND_CODE_RE.test(code)) return false;
     try {
-      const invRes = await apiFetch(`/api/v1/invites/${code}`);
+      const invRes = await apiFetch(apiPath`/api/v1/invites/${code}`);
       return invRes.ok;
     } catch {
       return false;
@@ -111,6 +114,10 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
 
       const trimmed = value.trim();
       if (trimmed.length !== 8) return;
+      if (!FRIEND_CODE_RE.test(trimmed)) {
+        setCodeError('Invalid code');
+        return;
+      }
 
       try {
         const preview = await previewFriendCode(trimmed);

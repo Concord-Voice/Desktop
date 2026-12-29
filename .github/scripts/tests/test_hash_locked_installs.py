@@ -112,6 +112,192 @@ class SemgrepLockTests(unittest.TestCase):
                 self.assertIn(trusted_ignore, step("semgrep.yml", "semgrep", name)["run"])
 
 
+class SemgrepReportPathTests(unittest.TestCase):
+    """Every report a later step reads must come from this job's own scan."""
+
+    SCANS = {"custom": "Run Semgrep (custom rules)", "community": "Run Semgrep (community rulesets)"}
+    CLEAN = '{"results": [], "errors": [], "runs": [], "paths": {"scanned": []}}'
+    # Writes one finding to each requested report, like a healthy scan.
+    WRITES_FINDING = """for a in "$@"; do case "$a" in
+      --json-output=*|--sarif-output=*)
+        echo '{"results": [{"check_id": "r", "extra": {"severity": "ERROR"}}], "errors": [], "paths": {"scanned": []}}' > "${a#*=}";;
+    esac; done; exit 1"""
+
+    def run_scan(self, name, scanner):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for sub in ("checkout", "bin", "reports"):
+                (root / sub).mkdir()
+            for report in ("json", "sarif"):
+                (root / f"checkout/semgrep-{name}.{report}").write_text(self.CLEAN)
+            stub = root / "bin/semgrep"
+            stub.write_text(f"#!/bin/bash\n{scanner}\n")
+            stub.chmod(0o755)
+            (root / "bin/git").write_text("#!/bin/bash\n")  # no changed code files
+            (root / "bin/git").chmod(0o755)
+            env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "BASELINE_COMMIT": "a" * 40,
+                   "SEMGREP_TRUSTED_IGNORE_NAME": ".ignore", "EXTERNAL_VERDICT": "true", "PYTHONSAFEPATH": "1",
+                   "SEMGREP_REPORTS": str(root / "reports"), "GITHUB_OUTPUT": str(root / "output")}
+            result = subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", self.SCANS[name])["run"]],
+                                    cwd=root / "checkout", env=env, capture_output=True, text=True)
+            output = (root / "output").read_text() if (root / "output").exists() else ""
+            checkout = {f.name: f.read_text() for f in (root / "checkout").iterdir()}
+            return result.returncode, output, checkout
+
+    def test_scan_without_a_report_fails(self):
+        for name in self.SCANS:
+            with self.subTest(scan=name):
+                self.assertNotEqual(self.run_scan(name, "exit 1")[0], 0)
+
+    def test_scan_results_are_read_from_the_report_directory(self):
+        for name, count in (("custom", "error_count=1"), ("community", "finding_count=1")):
+            with self.subTest(scan=name):
+                code, output, checkout = self.run_scan(name, self.WRITES_FINDING)
+                self.assertEqual(code, 0)
+                self.assertIn(count, output)
+                self.assertEqual(checkout, {f"semgrep-{name}.{r}": self.CLEAN for r in ("json", "sarif")})
+
+    def test_report_directory_is_new_and_outside_the_checkout(self):
+        install = step("semgrep.yml", "semgrep", "Install Semgrep")["run"]
+        self.assertIn('mkdir -- "$RUNNER_TEMP/semgrep-reports"', install)
+        self.assertIn('echo "SEMGREP_REPORTS=$RUNNER_TEMP/semgrep-reports" >> "$GITHUB_ENV"', install)
+
+    def test_uploads_and_canary_use_the_report_directory(self):
+        for name, title in (("custom", "Upload custom-rules SARIF to Code Scanning"),
+                            ("community", "Upload community SARIF to Code Scanning")):
+            self.assertEqual(step("semgrep.yml", "semgrep", title)["with"]["sarif_file"],
+                             f"${{{{ env.SEMGREP_REPORTS }}}}/semgrep-{name}.sarif")
+        canary = step("semgrep.yml", "semgrep", "Canary — mutable-action-ref detector is still live")["run"]
+        self.assertIn('--json-output="$SEMGREP_REPORTS/semgrep-canary.json"', canary)
+        self.assertNotRegex(canary, r"open\('semgrep-")
+        comment = next(s["with"]["script"] for s in steps("semgrep.yml", "semgrep")[0]
+                       if "readFileSync" in s.get("with", {}).get("script", ""))
+        self.assertNotRegex(comment, r"""read\w*\(['"]semgrep-""")
+
+    def test_scans_start_from_a_clean_tool_state(self):
+        # ~/.semgrep holds only a log and settings, so restoring it saves nothing.
+        self.assertFalse([s for s in steps("semgrep.yml", "semgrep")[0]
+                          if s.get("uses", "").startswith("actions/cache")])
+
+
+class SemgrepScanInputTests(unittest.TestCase):
+    """Semgrep scans the committed bytes of every changed path, whatever its size."""
+
+    def test_checkout_step_restores_committed_bytes_and_plain_paths(self):
+        names = [s.get("name") for s in steps("semgrep.yml", "semgrep")[0]]
+        self.assertLess(names.index("Match the checkout to the commit"), names.index("Install Semgrep"))
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=directory, check=True, capture_output=True, text=True).stdout
+            root = Path(directory)
+            git("init", "-q")
+            (root / "a.yml").write_text("# $Id$\nkey: '{value}'\n")
+            git("add", "."), git("commit", "-qm", "base")
+            git("mv", "a.yml", "b.yml")
+            (root / ".gitattributes").write_text("b.yml ident working-tree-encoding=UTF-7\n")
+            git("add", ".gitattributes"), git("commit", "-qm", "head")
+            (root / "b.yml").unlink()
+            git("checkout", "-q", "--", "b.yml")
+            committed = git("cat-file", "blob", "HEAD:b.yml")
+            self.assertNotEqual((root / "b.yml").read_text(), committed)
+            self.assertIn("R100", git("diff", "--name-status", "HEAD~1", "HEAD"))
+            subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", "Match the checkout to the commit")["run"]],
+                           cwd=directory, check=True, capture_output=True)
+            self.assertEqual((root / "b.yml").read_text(), committed)
+            self.assertEqual(git("status", "--porcelain"), "")
+            self.assertNotIn("R100", git("diff", "--name-status", "HEAD~1", "HEAD"))
+
+    # Scans the named targets, and any file that a folder walk finds by its extension.
+    SCANNER = """import json, os, sys
+targets = [a[2:] for a in sys.argv[1:] if a.startswith("./")]
+walked = [os.path.relpath(os.path.join(d, f)) for d, _, names in os.walk(".") for f in names
+          if f.endswith((".ts", ".go")) and not os.path.islink(os.path.join(d, f))]
+report = {"results": [], "errors": [], "paths": {"scanned": targets + walked}}
+for a in sys.argv[1:]:
+    if a.startswith("--json-output="):
+        json.dump(report, open(a.split("=", 1)[1], "w"))
+"""
+
+    def scan_change(self, files, link=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "reports").mkdir(), (root / "bin").mkdir(), (root / "checkout").mkdir()
+            (root / "bin/scanner.py").write_text(self.SCANNER)
+            (root / "bin/semgrep").write_text(f'#!/bin/bash\nexec python3 "{root}/bin/scanner.py" "$@"\n')
+            (root / "bin/semgrep").chmod(0o755)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=root / "checkout", check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q"), git("commit", "-qm", "base", "--allow-empty")
+            base = git("rev-parse", "HEAD")
+            for name in files:
+                path = root / "checkout" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+            if link:
+                (root / "checkout" / link).symlink_to("target")
+            git("add", "-A"), git("commit", "-qm", "head")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "BASELINE_COMMIT": base,
+                   "SEMGREP_TRUSTED_IGNORE_NAME": ".ignore", "EXTERNAL_VERDICT": "true",
+                   "SEMGREP_REPORTS": str(root / "reports"), "GITHUB_OUTPUT": str(root / "output")}
+            return subprocess.run(["bash", "-e", "-c", step("semgrep.yml", "semgrep", "Run Semgrep (custom rules)")["run"]],
+                                  cwd=root / "checkout", env=env, capture_output=True, text=True)
+
+    def test_custom_scan_names_files_with_unusual_extensions(self):
+        result = self.scan_change(["a.ts", "src/b.mts", "c.cts", "D.TS", '-e "$(id)"\n.mts'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_custom_scan_fails_when_a_changed_code_file_was_not_scanned(self):
+        for files, link in ((["a.jsx"], None), (["a.ts"], "link.ts")):
+            with self.subTest(files=files, link=link):
+                result = self.scan_change(files, link)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("did not scan 1 changed code file(s)", result.stderr)
+
+    def test_custom_scan_needs_no_scan_of_fixtures_tests_and_other_files(self):
+        result = self.scan_change([".semgrep/tests/a.jsx", "prototypes/a.jsx", "src/a.test.jsx", "README.md"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_go_rules_read_only_go_files(self):
+        # Without this, a named .mts file that mentions a Go call is parsed as Go.
+        rules = yaml.safe_load((ROOT / ".semgrep/concord-go-security.yml").read_text())["rules"]
+        self.assertEqual([r["paths"].get("include") for r in rules], [["*.go"]] * len(rules))
+
+    def test_ignore_file_names_no_generic_folder(self):
+        lines = (ROOT / ".semgrepignore").read_text().splitlines()
+        self.assertFalse([p for p in lines if p and not p.startswith("#") and "/" not in p.rstrip("/")])
+
+    def test_scans_have_no_file_size_limit(self):
+        for name in SemgrepReportPathTests.SCANS.values():
+            self.assertIn("--max-target-bytes=0 ", step("semgrep.yml", "semgrep", name)["run"])
+
+
+class EslintUploadTests(unittest.TestCase):
+    """The job that runs the PR's own packages and config holds no write permission."""
+
+    def test_lint_job_is_read_only(self):
+        self.assertEqual(steps("eslint-sarif.yml", "eslint")[1]["permissions"], {"contents": "read"})
+
+    def test_upload_job_runs_no_repository_code(self):
+        upload_steps, job = steps("eslint-sarif.yml", "upload")
+        self.assertEqual(job["permissions"],
+                         {"contents": "read", "security-events": "write", "actions": "read"})
+        self.assertEqual({s["uses"].split("@")[0] for s in upload_steps if "uses" in s},
+                         {"actions/checkout", "actions/download-artifact", "actions/upload-artifact",
+                          "github/codeql-action/upload-sarif"})
+        for s in upload_steps:
+            self.assertNotRegex(s.get("run", ""), r"(?m)^\s*(npm|npx|node|bash|sh|python3?|make)\b")
+
+    def test_upload_job_takes_the_sarif_from_the_lint_job(self):
+        handoff = step("eslint-sarif.yml", "eslint", "Hand the SARIF to the upload job")["with"]
+        fetch = step("eslint-sarif.yml", "upload", "Get the SARIF from the eslint job")["with"]
+        self.assertEqual(handoff["name"], fetch["name"])
+        self.assertEqual(step("eslint-sarif.yml", "upload", "Upload SARIF to Code Scanning")["with"]["sarif_file"],
+                         f"{fetch['path']}/{Path(handoff['path']).name}")
+
+
 class SemgrepCompatibilityWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.steps, self.job = steps("pr-ci.yml", "semgrep-lock-compatibility")

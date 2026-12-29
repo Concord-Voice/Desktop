@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { voiceService } from '../../../src/renderer/services/voice/voiceService';
 
 /** Reach into the singleton to seed a fake camera consumer + meta and a socket spy. */
@@ -79,9 +79,9 @@ describe('voiceService visibility-pause (#1541)', () => {
   it('removeRemoteVideoTile deregisters a tile without freezing other visible tiles', () => {
     const c = seedCameraConsumer(svc, 'cam-1', 'user-A');
     svc.setRemoteVideoVisibility('user-A', true, 'grid');
-    svc.setRemoteVideoVisibility('user-A', false, 'pip'); // a PiP frame, off-screen
+    svc.setRemoteVideoVisibility('user-A', false, 'pip'); // a pop-out card, off-screen
     expect(c.pause).not.toHaveBeenCalled();
-    // the PiP frame unmounts: deregister (NOT report-hidden) — grid still visible
+    // the pop-out card unmounts: deregister (NOT report-hidden) — grid still visible
     svc.removeRemoteVideoTile('user-A', 'pip');
     expect(c.pause).not.toHaveBeenCalled();
     // now the grid tile is the only one, and it is visible -> still running
@@ -121,6 +121,49 @@ describe('voiceService visibility-pause (#1541)', () => {
     expect(audio.pause).not.toHaveBeenCalled();
   });
 
+  it('hiding, removing and document changes never pause mic or screen-share audio', () => {
+    const seedAudio = (consumerId: string, source: 'mic' | 'screen-audio') => {
+      const audio = { id: consumerId, kind: 'audio' as const, pause: vi.fn(), resume: vi.fn() };
+      svc.consumers.set(consumerId, audio);
+      svc.consumerMeta.set(consumerId, {
+        source,
+        producerUserId: 'user-A',
+        producerId: 'p-' + consumerId,
+      });
+      return audio;
+    };
+    const audios = [seedAudio('aud-1', 'mic'), seedAudio('share-aud-1', 'screen-audio')];
+    const camera = seedCameraConsumer(svc, 'cam-1', 'user-A');
+    const shown = {
+      visible: true,
+      cssWidth: 400,
+      cssHeight: 300,
+      role: 'focus' as const,
+      focusedWindow: true,
+    };
+    const hidden = { ...shown, visible: false };
+
+    // A pop-out opens: its card and share report, then scroll away and close.
+    for (const source of ['camera', 'screen'] as const) {
+      svc.setRemoteVideoRenderState('user-A', 'popout', shown, source);
+      svc.setRemoteVideoRenderState('user-A', 'popout', hidden, source);
+    }
+    // Control: the hidden report did reach the pause machinery.
+    expect(camera.pause).toHaveBeenCalledTimes(1);
+    for (const source of ['camera', 'screen'] as const) {
+      svc.removeRemoteVideoTile('user-A', 'popout', source);
+    }
+    svc.handleDocumentVisibilityChange(true);
+    svc.setRemoteVideoVisibility('user-A', false, 'grid');
+    svc.removeRemoteVideoTile('user-A', 'grid');
+    svc.handleDocumentVisibilityChange(false);
+
+    for (const audio of audios) {
+      expect(audio.pause).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalledWith('pause-consumer', { consumerId: audio.id });
+    }
+  });
+
   it('render state emits set-preferred-layers for the owned camera consumer', () => {
     seedCameraConsumer(svc, 'cam-1', 'user-A');
     svc.setRemoteVideoRenderState('user-A', 'tile-1', {
@@ -137,32 +180,6 @@ describe('voiceService visibility-pause (#1541)', () => {
       visible: true,
       cssWidth: 1280,
       cssHeight: 720,
-      devicePixelRatio: 1,
-      role: 'focus',
-      focusedWindow: true,
-      pressureStepDown: false,
-    });
-  });
-
-  it('emitPreferredLayersForConsumer targets an EXPLICIT consumer id with a focus payload (#1924 PiP)', () => {
-    // The PiP window's own consumer is NOT in the main window's consumers map, so this
-    // must address the passed consumer id directly — never resolve by user (which would
-    // hit the main window's now-PAUSED screen consumer). A large focus tile drives
-    // spatialLayer 2, unsticking an H264/VP8 simulcast screen off layer 0.
-    svc.emitPreferredLayersForConsumer('pip-screen-consumer', {
-      visible: true,
-      cssWidth: 1920,
-      cssHeight: 1080,
-      role: 'focus',
-      focusedWindow: true,
-    });
-    expect(emit).toHaveBeenCalledWith('set-preferred-layers', {
-      consumerId: 'pip-screen-consumer',
-      spatialLayer: 2,
-      temporalLayer: 2,
-      visible: true,
-      cssWidth: 1920,
-      cssHeight: 1080,
       devicePixelRatio: 1,
       role: 'focus',
       focusedWindow: true,
@@ -370,5 +387,372 @@ describe('voiceService visibility-pause (#1541)', () => {
       focusedWindow: true,
       pressureStepDown: false,
     });
+  });
+});
+
+// ── The visibility rule (#1541; call pop-out rebuild, spec section 3.5) ──────
+
+type Source = 'camera' | 'screen';
+
+/** A surface that shows its source: intersecting, in a visible document. */
+const SHOWING = { visible: true, focusedWindow: true };
+/** A surface scrolled out of view in a visible document. */
+const OUT_OF_VIEW = { visible: false, focusedWindow: true };
+
+describe('voiceService visibility rule across documents (spec 3.5)', () => {
+  let svc: any;
+  let emit: ReturnType<typeof vi.fn>;
+  let mainHidden: boolean;
+
+  /** Change the main window's document and fire the real visibilitychange event. */
+  function setMainHidden(hidden: boolean) {
+    mainHidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  /** Report one surface the way useRenderStateReporter does. */
+  function report(
+    source: Source,
+    tileId: string,
+    state: { visible: boolean; focusedWindow: boolean },
+    userId = 'user-a'
+  ) {
+    svc.setRemoteVideoRenderState(
+      userId,
+      tileId,
+      { ...state, cssWidth: 320, cssHeight: 180, role: 'focus' },
+      source
+    );
+  }
+
+  function seed(source: Source, consumerId = `${source}-1`, userId = 'user-a') {
+    const consumer = seedCameraConsumer(svc, consumerId, userId);
+    svc.consumerMeta.set(consumerId, {
+      source,
+      producerUserId: userId,
+      producerId: 'p-' + consumerId,
+    });
+    return consumer;
+  }
+
+  /** The last pause/resume the SFU was told for a consumer; undefined when never told. */
+  function serverState(consumerId: string): string | undefined {
+    return emit.mock.calls
+      .filter(
+        ([event, body]) =>
+          (event === 'pause-consumer' || event === 'resume-consumer') &&
+          body.consumerId === consumerId
+      )
+      .at(-1)?.[0];
+  }
+
+  function expectPaused(
+    consumer: { id: string; paused: boolean },
+    paused: boolean,
+    reason = 'visibility'
+  ) {
+    expect(consumer.paused).toBe(paused);
+    expect(svc.pauseCoordinator.hasReason(consumer.id, reason)).toBe(paused);
+    if (paused) expect(serverState(consumer.id)).toBe('pause-consumer');
+    else expect(serverState(consumer.id)).not.toBe('pause-consumer');
+  }
+
+  beforeEach(() => {
+    svc = voiceService as any;
+    // Also drops the tile, render-state and main-document state of an earlier test.
+    svc.unregisterDocumentVisibilityListener();
+    svc.consumers.clear();
+    svc.consumerMeta.clear();
+    svc.pauseCoordinator.reset();
+    emit = vi.fn();
+    svc.socket = { emit };
+    mainHidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => mainHidden);
+    svc.registerDocumentVisibilityListener();
+  });
+
+  afterEach(() => {
+    svc.unregisterDocumentVisibilityListener();
+    svc.consumers.clear();
+    svc.consumerMeta.clear();
+    svc.pauseCoordinator.reset();
+    vi.restoreAllMocks();
+  });
+
+  const SURFACES = {
+    'no surface': [],
+    'one surface showing': [SHOWING],
+    'one surface not showing': [OUT_OF_VIEW],
+    'two surfaces, one showing': [SHOWING, OUT_OF_VIEW],
+  };
+
+  it.each<[Source, 'visible' | 'hidden', keyof typeof SURFACES, boolean]>([
+    ['camera', 'visible', 'no surface', false],
+    ['camera', 'visible', 'one surface showing', false],
+    ['camera', 'visible', 'one surface not showing', true],
+    ['camera', 'visible', 'two surfaces, one showing', false],
+    ['camera', 'hidden', 'no surface', true],
+    ['camera', 'hidden', 'one surface showing', false],
+    ['camera', 'hidden', 'one surface not showing', true],
+    ['camera', 'hidden', 'two surfaces, one showing', false],
+    ['screen', 'visible', 'no surface', false],
+    ['screen', 'visible', 'one surface showing', false],
+    ['screen', 'visible', 'one surface not showing', false],
+    ['screen', 'visible', 'two surfaces, one showing', false],
+    ['screen', 'hidden', 'no surface', true],
+    ['screen', 'hidden', 'one surface showing', false],
+    ['screen', 'hidden', 'one surface not showing', true],
+    ['screen', 'hidden', 'two surfaces, one showing', false],
+  ])('%s, main document %s, %s: paused is %s', (source, main, surfaces, paused) => {
+    const consumer = seed(source);
+    SURFACES[surfaces].forEach((state, i) => report(source, `tile-${i}`, state));
+
+    setMainHidden(main === 'hidden');
+
+    expectPaused(consumer, paused);
+  });
+
+  it('keeps a camera running when a pop-out shows it while the main window is minimized', () => {
+    const consumer = seed('camera');
+    report('camera', 'grid', SHOWING);
+    report('camera', 'popout', SHOWING);
+
+    setMainHidden(true);
+    // The grid card's own document is now hidden; it still intersects its viewport.
+    report('camera', 'grid', { visible: true, focusedWindow: false });
+
+    expectPaused(consumer, false);
+    expect(emit).not.toHaveBeenCalledWith('pause-consumer', { consumerId: consumer.id });
+  });
+
+  it.each([
+    ['scrolls out of view', OUT_OF_VIEW],
+    ['has its own document hidden', { visible: true, focusedWindow: false }],
+  ])('pauses the camera when the pop-out surface %s and the main window is hidden', (_n, state) => {
+    const consumer = seed('camera');
+    report('camera', 'popout', SHOWING);
+    setMainHidden(true);
+    expectPaused(consumer, false);
+
+    report('camera', 'popout', state);
+    expectPaused(consumer, true);
+
+    report('camera', 'popout', SHOWING);
+    expectPaused(consumer, false);
+  });
+
+  it('pauses and resumes a screen as its pop-out surface stops and starts showing it', () => {
+    const consumer = seed('screen');
+    setMainHidden(true);
+    expectPaused(consumer, true);
+
+    report('screen', 'popout', SHOWING);
+    expectPaused(consumer, false);
+
+    report('screen', 'popout', OUT_OF_VIEW);
+    expectPaused(consumer, true);
+  });
+
+  it('judges each producer by its own surfaces', () => {
+    const cameraA = seed('camera', 'camera-a', 'user-a');
+    const cameraB = seed('camera', 'camera-b', 'user-b');
+    const screenA = seed('screen', 'screen-a', 'user-a');
+    const screenB = seed('screen', 'screen-b', 'user-b');
+    report('camera', 'popout-cam', SHOWING, 'user-a');
+    report('screen', 'popout-screen', SHOWING, 'user-a');
+
+    setMainHidden(true);
+
+    expectPaused(cameraA, false);
+    expectPaused(screenA, false);
+    expectPaused(cameraB, true);
+    expectPaused(screenB, true);
+  });
+
+  it('a camera surface does not keep that user screen running, nor the reverse', () => {
+    const camera = seed('camera');
+    const screen = seed('screen');
+    report('camera', 'popout', SHOWING);
+    setMainHidden(true);
+    expectPaused(camera, false);
+    expectPaused(screen, true);
+
+    svc.removeRemoteVideoTile('user-a', 'popout', 'camera');
+    report('screen', 'popout-screen', SHOWING);
+    expectPaused(camera, true);
+    expectPaused(screen, false);
+  });
+
+  describe('removing a surface', () => {
+    it.each<[Source, boolean, boolean]>([
+      ['camera', true, true],
+      ['camera', false, false],
+      ['screen', true, true],
+      ['screen', false, false],
+    ])(
+      '%s, last showing surface removed, main hidden %s: paused is %s',
+      (source, hidden, paused) => {
+        const consumer = seed(source);
+        report(source, 'popout', SHOWING);
+        setMainHidden(hidden);
+        expectPaused(consumer, false);
+
+        svc.removeRemoteVideoTile('user-a', 'popout', source);
+
+        expectPaused(consumer, paused);
+      }
+    );
+
+    it.each<[Source, boolean]>([
+      ['camera', true],
+      // A screen ignores an out-of-view surface while the main window is visible.
+      ['screen', false],
+    ])(
+      '%s, showing surface removed beside an out-of-view one in a visible window: paused is %s',
+      (source, paused) => {
+        const consumer = seed(source);
+        report(source, 'popout', SHOWING);
+        report(source, 'grid', OUT_OF_VIEW);
+        expectPaused(consumer, false);
+
+        svc.removeRemoteVideoTile('user-a', 'popout', source);
+
+        expectPaused(consumer, paused);
+      }
+    );
+
+    it.each<Source>(['camera', 'screen'])(
+      '%s stays running while another showing surface remains',
+      (source) => {
+        const consumer = seed(source);
+        report(source, 'popout', SHOWING);
+        report(source, 'popout-2', SHOWING);
+        setMainHidden(true);
+
+        svc.removeRemoteVideoTile('user-a', 'popout', source);
+
+        expectPaused(consumer, false);
+      }
+    );
+  });
+
+  describe('main document visibilitychange', () => {
+    it('re-evaluates camera and screen consumers on hide and on restore', () => {
+      const camera = seed('camera');
+      const screen = seed('screen');
+
+      setMainHidden(true);
+      expectPaused(camera, true);
+      expectPaused(screen, true);
+
+      setMainHidden(false);
+      expectPaused(camera, false);
+      expectPaused(screen, false);
+      expect(serverState(camera.id)).toBe('resume-consumer');
+      expect(serverState(screen.id)).toBe('resume-consumer');
+    });
+
+    it.each<[Source, 'ignis' | 'stream-mute']>([
+      ['camera', 'ignis'],
+      ['screen', 'ignis'],
+      ['camera', 'stream-mute'],
+      ['screen', 'stream-mute'],
+    ])('clearing visibility on a %s consumer keeps its %s pause', (source, reason) => {
+      const consumer = seed(source);
+      svc.pauseCoordinator.addReason(consumer.id, reason);
+      setMainHidden(true);
+      expect(svc.pauseCoordinator.hasReason(consumer.id, 'visibility')).toBe(true);
+
+      setMainHidden(false);
+
+      expect(svc.pauseCoordinator.hasReason(consumer.id, 'visibility')).toBe(false);
+      expect(svc.pauseCoordinator.hasReason(consumer.id, reason)).toBe(true);
+      expect(consumer.paused).toBe(true);
+      expect(consumer.resume).not.toHaveBeenCalled();
+      // ignis holds local decode only; stream-mute holds the server side too.
+      expect(serverState(consumer.id)).toBe(
+        reason === 'ignis' ? 'resume-consumer' : 'pause-consumer'
+      );
+    });
+
+    it('a pop-out surface showing does not clear an ignis pause', () => {
+      const consumer = seed('camera');
+      svc.pauseCoordinator.addReason(consumer.id, 'ignis');
+      setMainHidden(true);
+
+      report('camera', 'popout', SHOWING);
+
+      expect(svc.pauseCoordinator.hasReason(consumer.id, 'visibility')).toBe(false);
+      expect(consumer.paused).toBe(true);
+    });
+  });
+
+  describe('registerDocumentVisibilityListener', () => {
+    /** Start over as a call that begins with the main window in the given state. */
+    function registerWith(hidden: boolean) {
+      svc.unregisterDocumentVisibilityListener();
+      mainHidden = hidden;
+      svc.registerDocumentVisibilityListener();
+    }
+
+    it.each([
+      ['hidden', true],
+      ['visible', false],
+    ])('registered while the main window is %s: a new camera paused is %s', (_n, hidden) => {
+      registerWith(hidden);
+      const consumer = seed('camera');
+
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'camera', 'user-a');
+
+      expectPaused(consumer, hidden);
+    });
+
+    it.each([
+      ['hidden', true],
+      ['visible', false],
+    ])('registered while the main window is %s: a new screen paused is %s', (_n, hidden) => {
+      registerWith(hidden);
+      const consumer = seed('screen');
+
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+
+      expectPaused(consumer, hidden);
+    });
+
+    it('leaves a new screen running when a surface already shows it', () => {
+      registerWith(true);
+      report('screen', 'popout', SHOWING);
+      const consumer = seed('screen');
+
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+
+      expectPaused(consumer, false);
+    });
+
+    it('resumes a new screen that started paused once a surface shows it', () => {
+      registerWith(true);
+      const consumer = seed('screen');
+      svc.applyInitialConsumerPauseReasons(consumer.id, 'screen', 'user-a');
+      expectPaused(consumer, true);
+
+      report('screen', 'popout', SHOWING);
+
+      expectPaused(consumer, false);
+    });
+
+    it.each([
+      ['hidden', true],
+      ['visible', false],
+    ])(
+      'registered while the main window is %s: a screen out of view is paused is %s',
+      (_n, hidden) => {
+        registerWith(hidden);
+        const consumer = seed('screen');
+
+        report('screen', 'popout', OUT_OF_VIEW);
+
+        expectPaused(consumer, hidden);
+      }
+    );
   });
 });

@@ -31,6 +31,7 @@ import {
   executeSoftDisconnectRejoin,
   dismissSoftDisconnectSlot,
 } from '@/renderer/services/voice/softDisconnectRejoin';
+import { VoiceJoinCancelledError } from '@/renderer/services/voice/voiceJoinCancelledError';
 import { advanceVoiceActionGeneration } from '@/renderer/services/voice/voiceActionGeneration';
 
 const SERVER_ID = '11111111-1111-4111-8111-111111111111';
@@ -419,6 +420,18 @@ describe('executeSoftDisconnectRejoin', () => {
       expect(current.channelName).toBe('Account B Room');
       expect(current.mode).toBe('countdown');
     }
+  });
+
+  it('clears the prompt when the user leaves during the rejoin', async () => {
+    useVoiceStore.getState().setSoftDisconnectPrompt(makeServerPrompt());
+    mockJoinChannel.mockImplementationOnce(async () => {
+      advanceVoiceActionGeneration();
+      throw new VoiceJoinCancelledError();
+    });
+
+    await executeSoftDisconnectRejoin();
+
+    expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
   });
 
   it('does not clobber store when voiceActionGeneration advances while joinChannel is in flight', async () => {

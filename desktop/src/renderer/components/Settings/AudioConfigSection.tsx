@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Lock } from 'lucide-react';
 import {
   useVoiceStore,
   AUDIO_QUALITY_TIERS,
@@ -141,8 +142,8 @@ const QualityTierLabels: React.FC<QualityTierLabelsProps> = ({
         >
           {config.label}
           {locked && (
-            <span className="settings-tier-lock-glyph" aria-label="Premium feature" role="img">
-              {'\u{1F512}'}
+            <span className="settings-tier-lock-glyph" aria-label="Supersonic feature" role="img">
+              <Lock size={11} aria-hidden="true" />
             </span>
           )}
         </button>
@@ -465,7 +466,8 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
     <>
       <h3 className="settings-subsection-title">Quality</h3>
       <p className="settings-section-description">
-        Higher quality uses more bandwidth. Premium tiers require a subscription.
+        Higher quality uses more bandwidth. High, Hi-Fi, and Studio tiers are included with
+        Supersonic.
       </p>
 
       <div className="settings-tier-slider-container">
@@ -511,7 +513,7 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
               <span key={line}>{line}</span>
             ))}
             {AUDIO_QUALITY_TIERS[qualityTier].premium && (
-              <span className="settings-quality-premium-badge">Premium</span>
+              <span className="settings-quality-premium-badge">Supersonic</span>
             )}
           </div>
         )}
@@ -519,13 +521,9 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
         {tierLockHinted && (
           <output className="settings-tier-lock-popover">
             <span className="settings-tier-lock-popover-text">
-              High-fidelity tiers need a subscription.
+              High, Hi-Fi, and Studio tiers are included with Supersonic.
             </span>
-            <PremiumChip
-              label="High / Hi-Fi / Studio"
-              onActivate={audioTierGate.onActivate}
-              id={audioTierGate.describedById}
-            />
+            <PremiumChip onActivate={audioTierGate.onActivate} id={audioTierGate.describedById} />
           </output>
         )}
       </div>

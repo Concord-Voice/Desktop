@@ -13,7 +13,7 @@ export type EgressDecision =
   | { tier: 'tier1'; reason: Tier1Reason }
   | { tier: 'tier2'; reason: Tier2Reason }
   | { tier: 'public' }
-  | { tier: 'invalid'; reason: 'unparseable' | 'empty' };
+  | { tier: 'invalid'; reason: 'unparseable' | 'empty' | 'pin_mismatch' };
 
 type Subnet = [addr: string, prefix: number, family: 'ipv4' | 'ipv6'];
 

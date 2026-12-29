@@ -1,6 +1,7 @@
 // MUST be the first import: pins userData before tokenManager/machineId/updater
 // capture app.getPath('userData') at module-load time. See pinUserDataPath.ts.
 import './pinUserDataPath';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
@@ -17,6 +18,7 @@ import { registerIpc, setRemoteSpaOriginSource } from './ipc/registry';
 import { crossCheckApiBase, type ConnectionSender } from './ipc/connectionSender';
 import { registerAudiocapIpc, revokeAudiocapShare } from './ipc/audiocap';
 import { registerBillingIpc } from './ipc/billing';
+import { registerWebAuthnIpc } from './ipc/webauthn';
 import { registerCaptureIpc } from './ipc/capture';
 import { registerWindowControlsIpc, getCachedClientBehavior } from './ipc/windowControls';
 import {
@@ -46,7 +48,7 @@ import {
 import { registerVersionInfoIpc } from './ipc/versionInfo';
 import { buildBrowserWindowConfig } from './browserWindowConfig';
 import { PRODUCTION_API_BASE } from './apiBaseUrl';
-import { pinFirstPartyApiOrigin } from './firstPartyOrigin';
+import { firstPartyApiOrigin, pinFirstPartyApiOrigin } from './firstPartyOrigin';
 import { revealLoadFailure } from './loadFailureVisibility';
 import { loadWindowState, attachWindowState } from './windowState';
 import { isWayland } from './waylandDetect';
@@ -63,8 +65,6 @@ import {
   protocol,
   screen,
   type BaseWindow,
-  type BrowserWindow,
-  type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
 import path from 'node:path';
@@ -100,8 +100,13 @@ import {
   commitSelfHostedApproval,
   isValidatedSelfHostedApiBase,
   loadApprovedSelfHostedOrigins,
+  ratchetApprovedServiceIdentity,
+  serviceIdForApiBase,
+  verifyApprovedServiceIdentity,
 } from './selfHostedProfile';
 import { isServerUserId } from '../shared/serverUserId';
+import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
+import { canonicalHttpOrigin, type CredentialIdentity } from './tokenManager';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
 import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
@@ -112,19 +117,42 @@ import {
   forceCheckForUpdates,
   downloadUpdate,
   safeQuitAndInstall,
-  getAllowPrerelease,
-  setAllowPrerelease,
+  getUpdateChannelState,
+  setUpdateChannel,
+  getAutoUpdateState,
+  setAutoUpdateEnabled,
+  fetchRemoteReleaseNotes,
+  runStartupSplashAutoUpdate,
+  startScheduledUpdateChecks,
   getUpdateLogger,
   getUpdateLogPath,
 } from './updater';
+import { consumePendingVoiceRejoin, savePendingVoiceRejoin } from './pendingVoiceRejoin';
+import { getLaunchUpdateChannel, initLaunchUpdateChannel } from './updateChannelPrefs';
+import {
+  isUpdateChannel,
+  UPDATE_GET_AUTO_UPDATE,
+  UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
+  UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
+  type UpdateChannel,
+  type UpdateChannelSetResult,
+} from '../shared/updateChannel';
 import { getBuildTag } from './buildInfo';
 import {
   checkUpdateSentinel,
-  finalizeUpdate,
   finalizeRollback,
   runDeferredCleanup,
+  beginUpdateStabilityWindow,
+  scheduleUpdateStabilityConfirmation,
+  recordEarlyCrash,
+  recordInstalledVersion,
+  markStabilityGracefulQuit,
   type SentinelResult,
 } from './updateSafety';
+import { clearRemoteSpaLatch, recordRemoteSpaCrash, SPA_CRASH_LOOP_REASON } from './spaCrashGuard';
 import {
   resolveSpaSource,
   isUnexpectedBundled,
@@ -137,20 +165,18 @@ import {
 } from './spaLoader';
 import { CONFIG_TIMEOUT_MS, SPA_RETRY_DELAYS_MS } from './spaTiming';
 import { getLiveDir } from './spaCache/cacheStore';
-import { populateCacheFromRemote } from './spaCache/populateCache';
-import { resolveCachedSpa } from './spaCache/resolveCachedSpa';
-import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import { populateChannelCacheFromRemote } from './spaCache/populateCache';
+import { resolveChannelCachedSpa } from './spaCache/resolveCachedSpa';
+import { SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
 import { handleDidFailLoad, handleSpaRequestSelfHeal } from './spaSelfHealMainFrame';
-import { buildRemotePipUrl, isValidPipOpenSender } from './pipUrl';
 import {
-  consumePipOpenToken,
-  isPipId,
-  isPipOpenOptions,
-  MAX_PIP_WINDOWS,
-  MAX_PIP_WINDOWS_PER_CONNECTION,
-  releasePipOpenBudget,
-} from './pipOpenPolicy';
-import { mintPipSessionToken } from './pipSession';
+  admitCallPopout,
+  callPopoutWindows,
+  destroyAllCallPopouts,
+  initCallPopouts,
+  returnToCall,
+  setCallPopoutAlwaysOnTop,
+} from './callPopoutWindows';
 import {
   extractInviteDeepLinkFromArgv,
   normalizeAccountErasureDeepLink,
@@ -162,7 +188,6 @@ import {
   getRemoteSpaBaseUrl,
   getRemoteSpaUrl,
   getSpaHash,
-  onSpaStateChange,
   setRemoteSpaState,
 } from './spaState';
 import {
@@ -172,11 +197,11 @@ import {
   getService,
   liveConnections,
   onGenerationAdvanced,
-  pipSpaOriginFor,
   recordFor,
   refOf,
   registerService,
   serviceMediaCapability,
+  updateServiceDescriptor,
   type RegisterServiceDeps,
   type ServiceRecord,
 } from './connectionRegistry';
@@ -190,13 +215,12 @@ import {
 import {
   activateConnection,
   broadcastToPrimaries,
-  createPipWindow,
   createShellWindow,
-  destroyPip,
   foregroundWebContents,
   installDevConnectionMenu,
   openConnectionView,
   initPersistedConnections,
+  disposeConnectionView,
   persistAddedConnections,
   restorePersistedConnections,
   saasPrimary,
@@ -206,20 +230,17 @@ import {
 } from './shellWindow';
 import { runConnectionMigration } from './connectionMigration';
 import { readApprovalsFile } from './selfHostedApprovals';
-import {
-  SAAS_SERVICE_ID,
-  type ConnectionId,
-  type ConnectionRef,
-  type ServiceId,
-} from '../shared/connectionIdentity';
+import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/connectionIdentity';
 import {
   IPC_CONTRACT_VERSION,
   type CredentialOwner,
+  type RestoreSessionResult,
   type SelfHostedMediaEndpointResult,
   type SelfHostedProbeResult,
 } from './ipcContract';
 import { registerIpcHandlers as registerPermissionHandlers } from './permissionManager';
 import {
+  consumeIntentionalRendererCrash,
   holderRef,
   initCaptureLease,
   isHolder,
@@ -246,6 +267,10 @@ import { summarizeGpuInfo } from './gpuInfo';
 // never data loss (#1314 review, Gitar). Acquiring the lock this early would
 // reorder unrelated startup and isn't worth the risk.
 migrateUserData();
+
+// Latch the immutable SPA/updater launch channel once before protocol registration,
+// updater initialization, or window creation (#95).
+initLaunchUpdateChannel();
 
 // Hydrate the in-memory validated-origin set from the durable approval store (#2354).
 // Trust is minted only by the native ceremony below; this replays prior decisions.
@@ -382,7 +407,7 @@ function applyContentProtectionAtCreation(
 function getContentProtectionWindows(): BaseWindow[] {
   const shell = shellWindow();
   const windows: BaseWindow[] = shell ? [shell] : [];
-  for (const { window } of pipWindows.values()) windows.push(window);
+  windows.push(...callPopoutWindows());
   return windows.filter((window) => !window.isDestroyed());
 }
 
@@ -397,7 +422,8 @@ function readDeveloperModePref(): boolean {
     return false;
   }
 }
-function writeDeveloperModePref(enabled: boolean): void {
+function writeDeveloperModePref(enabled: unknown): void {
+  if (typeof enabled !== 'boolean') return;
   try {
     fs.writeFileSync(devModePrefPath, JSON.stringify({ enabled }), 'utf-8');
   } catch (err) {
@@ -944,41 +970,40 @@ function resetDeepLinkGate(kind: DeepLinkKind, carry: boolean): void {
 // session's own token refreshes and advances only when a credential is MINTED or
 // CLEARED — so it means "which account", not "which token", which is exactly the
 // question here.
-let deepLinkOwner: CredentialOwner | null = null;
+let deepLinkOwner: CredentialIdentity | null = null;
 
-// The main-side half of the teardown fence, and the half that does not care what
-// the renderer is. `deeplink:forget` (v25) needs an SPA new enough to call it,
-// and spaLoader loads an older one indefinitely by design; this reads the
-// credential store every SPA must go through regardless of contract version.
-//
-// Fires ONLY on a different NON-NULL owner, and both halves of that are
-// load-bearing carve-outs documented in internal-reference:
-//
-//   tag null    — the code was queued before anyone signed in. It belongs to
-//                 nobody, and handing it to the account that signs in next IS
-//                 the feature (click invite → sign in → join).
-//   current null— credentials are gone but no owner has replaced them: an
-//                 aborted SSO, a cancelled account-link, an interrupted email
-//                 verification. Those are login-side and must NOT forget, or the
-//                 retry lands with the invite silently missing.
-//
-// Called at the three delivery entry points rather than inside emitDeepLink,
-// because drainPendingDeepLinks takes a `queue.splice(0)` snapshot first: a
-// forget from inside the loop empties the live queue while the snapshot it is
-// iterating survives, and every retained code delivers anyway.
+function sameDeepLinkIdentity(a: CredentialIdentity, b: CredentialIdentity): boolean {
+  return (
+    a.credentialOwner === b.credentialOwner &&
+    a.accountKey === b.accountKey &&
+    a.binding === b.binding
+  );
+}
+
 // #86: deep links are saas-only (§3.7), so the owner that fences them is the saas
 // custody's, never another connection's.
 function liveCredentialOwner(): CredentialOwner | null {
   return getService(SAAS_SERVICE_ID)?.custody.getCredentialCustodyState().credentialOwner ?? null;
 }
 
-function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialOwner | null): void {
+function liveDeepLinkIdentity(): CredentialIdentity | null {
+  const custody = getService(SAAS_SERVICE_ID)?.custody;
+  if (!custody) return null;
+  if (typeof custody.getCredentialIdentity === 'function') {
+    return custody.getCredentialIdentity();
+  }
+  const owner = custody.getCredentialCustodyState().credentialOwner;
+  return owner === null ? null : { credentialOwner: owner, accountKey: null, binding: '' };
+}
+
+function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialIdentity | null): void {
   // `known` lets a caller that has ALREADY read custody pass its reading in.
   // auth:restoreSession is the one that must: it re-verifies the owner across an
   // await for its own reasons, and an extra read here would both be redundant and
   // change how many times it observes custody.
-  const current = known === undefined ? liveCredentialOwner() : known;
-  if (deepLinkOwner === null || current === deepLinkOwner) return;
+  const current = known === undefined ? liveDeepLinkIdentity() : known;
+  if (deepLinkOwner === null || (current !== null && sameDeepLinkIdentity(current, deepLinkOwner)))
+    return;
   // `current === null` means credentials are gone with no successor. At a DRAIN
   // or FLUSH that is the login-side carve-out above and the queue must survive.
   // At an ARRIVAL it is separable without per-entry ownership, and separating it
@@ -999,8 +1024,8 @@ function fenceDeepLinksOnOwnerChange(atArrival = false, known?: CredentialOwner 
 // Deliberately does not clear the tag when logged out — a pre-login code must
 // stay null-tagged so the carve-out above still applies to it at sign-in, and
 // resetting it would extend that exemption to a retained code (see the test).
-function noteDeepLinkOwner(known?: CredentialOwner | null): void {
-  const current = known === undefined ? liveCredentialOwner() : known;
+function noteDeepLinkOwner(known?: CredentialIdentity | null): void {
+  const current = known === undefined ? liveDeepLinkIdentity() : known;
   if (current !== null) deepLinkOwner = current;
 }
 
@@ -1363,8 +1388,8 @@ type SpaLoadOutcome = 'remote' | 'cache' | 'bundled';
  * surface it to the splash error overlay. Always clears remote-SPA state first.
  */
 async function loadBundledFallback(contents: WebContents): Promise<'bundled'> {
-  // Clear state so PiP and origin-only consumers see a consistent "not in
-  // remote-SPA mode" signal even on re-entry.
+  // Clear state so its consumers see a consistent "not in remote-SPA mode" signal even
+  // on re-entry.
   setRemoteSpaState(null);
   try {
     await contents.loadURL('app://concord/index.html');
@@ -1387,7 +1412,10 @@ async function loadBundledFallback(contents: WebContents): Promise<'bundled'> {
  * fetches the cache's index.html via the protocol handler, which serves it).
  */
 async function tryCacheLoad(contents: WebContents): Promise<'cache' | null> {
-  const cached = resolveCachedSpa();
+  if (getLaunchUpdateChannel() !== 'prerelease') {
+    return null;
+  }
+  const cached = resolveChannelCachedSpa('prerelease');
   if (!cached) {
     return null;
   }
@@ -1405,8 +1433,8 @@ async function tryCacheLoad(contents: WebContents): Promise<'cache' | null> {
 
 /**
  * Apply a resolved SPA decision to a live window. Sets the remote-SPA state
- * BEFORE loadURL — load-bearing so the will-navigate gate, PiP, openExternal,
- * SSO, and versionInfo origin consumers key on the ACTUAL loaded origin — then
+ * BEFORE loadURL — load-bearing so the will-navigate gate, openExternal, SSO,
+ * and versionInfo origin consumers key on the ACTUAL loaded origin — then
  * navigates and best-effort-captures the entry HTML hash.
  *
  * Fallback order on a remote failure:
@@ -1434,13 +1462,14 @@ async function applySpaDecision(
       // Capture the entry HTML hash for client attestation (#677). Best-effort:
       // captureSpaHash never throws, so this cannot break the load path.
       await captureSpaHash('remote', decision.url);
-      // #1870: best-effort refresh the signed LKG cache from the live origin.
-      // Fire-and-forget — must NOT delay the visible load; swallow rejections.
-      try {
-        const origin = new URL(decision.url).origin + '/';
-        void populateCacheFromRemote(origin).catch(() => {});
-      } catch {
-        // Malformed decision.url — already loaded fine; just skip the refresh.
+      // #1870 / #95: best-effort refresh the signed v2 LKG cache for prerelease only.
+      if (getLaunchUpdateChannel() === 'prerelease') {
+        try {
+          const origin = new URL(decision.url).origin + '/';
+          void populateChannelCacheFromRemote(origin, 'prerelease').catch(() => {});
+        } catch {
+          // Malformed decision.url — already loaded fine; just skip the refresh.
+        }
       }
       return 'remote';
     } catch {
@@ -1500,6 +1529,34 @@ async function applySpaDecisionCarryingDeepLink(
 // (SPA_RETRY_DELAYS_MS is declared beside DEEP_LINK_CARRY_MAX_AGE_MS, which is
 // derived from it.)
 
+function getSaasCredentialApiBase(): string {
+  return getService(SAAS_SERVICE_ID)?.custody?.getCredentialApiBase?.() ?? '';
+}
+
+const SPA_DECISION_CACHE_MS = 15_000;
+let cachedSpaDecision: {
+  channel: UpdateChannel;
+  apiBase: string;
+  decision: SpaLoadDecision;
+  resolvedAt: number;
+} | null = null;
+
+function cacheSpaDecisionIfStable(
+  channel: UpdateChannel,
+  apiBaseBefore: string,
+  decision: SpaLoadDecision
+): void {
+  if (apiBaseBefore !== getSaasCredentialApiBase()) return;
+  if (decision.mode === 'remote' || !isUnexpectedBundled(decision.reason)) {
+    cachedSpaDecision = {
+      channel,
+      apiBase: apiBaseBefore,
+      decision,
+      resolvedAt: performance.now(),
+    };
+  }
+}
+
 function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
   if (attempt >= SPA_RETRY_DELAYS_MS.length) return;
   setTimeout(() => {
@@ -1508,6 +1565,7 @@ function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
       // prior retry or a manual reload succeeded — getRemoteSpaUrl is non-null
       // only when the remote SPA is loaded).
       if (contents.isDestroyed() || getRemoteSpaUrl() !== null) return;
+      cachedSpaDecision = null;
       const decision = await resolveSpaSource();
       if (decision.mode === 'remote' && decision.url) {
         console.debug('[SpaLoader/retry] remote SPA reachable on warm network — switching');
@@ -1530,7 +1588,10 @@ function scheduleSpaSourceRetry(contents: WebContents, attempt = 0): void {
  * to the bundled file on any failure. Extracted to keep createWindow simple.
  */
 async function loadPackagedRenderer(contents: WebContents): Promise<void> {
+  const launchChannel = getLaunchUpdateChannel();
+  const apiBaseBefore = getSaasCredentialApiBase();
   const decision = await resolveSpaSource();
+  cacheSpaDecisionIfStable(launchChannel, apiBaseBefore, decision);
   console.debug(`[SpaLoader] ${decision.mode}: ${decision.reason}`);
   await applySpaDecision(contents, decision);
 
@@ -1549,7 +1610,11 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
   // it had received — so it could not know whether proof of reachability
   // falsified the claim. The class decides both the copy and whether the
   // banner may be retracted; see SpaFallbackKind in shared/spaIpcTypes.ts.
-  if (decision.mode === 'bundled' && isUnexpectedBundled(decision.reason)) {
+  if (
+    getLaunchUpdateChannel() === 'prerelease' &&
+    decision.mode === 'bundled' &&
+    isUnexpectedBundled(decision.reason)
+  ) {
     const kind = classifyFallbackReason(decision.reason);
     // The document this load produced; a push to a successor is dropped (#86 §3.7).
     const binding = bindingFor(contents);
@@ -1564,7 +1629,10 @@ async function loadPackagedRenderer(contents: WebContents): Promise<void> {
     }, 2000);
     // Self-heal the cold-start race: retry on a warm network and switch to
     // remote if it becomes reachable (#1742 follow-up launch-time retry).
-    scheduleSpaSourceRetry(contents);
+    // Skip retry timers while the local SPA crash-loop latch is active (#45).
+    if (decision.reason !== SPA_CRASH_LOOP_REASON) {
+      scheduleSpaSourceRetry(contents);
+    }
   }
 }
 
@@ -1578,12 +1646,16 @@ const connectionSessionDeps: ConnectionSessionDeps = {
     return app.isPackaged;
   },
   bundleRoot: path.resolve(__dirname, '../renderer'),
+  get launchChannel() {
+    return getLaunchUpdateChannel();
+  },
   getLiveDir,
   remoteSpaOrigin: getRemoteSpaBaseUrl,
   bindingFor,
   recordFor,
   getService,
   foreground,
+  admitCallPopout,
 };
 
 /** `saas` keeps `defaultSession`; a self-hosted service gets its own `fromPath` session. */
@@ -1594,8 +1666,19 @@ const connectionServiceDeps: RegisterServiceDeps = {
   // current and no other connection ever sees the token.
   makeCustody: (serviceId, origin) =>
     makeServiceCustody(serviceId, origin, (owner, accessToken, sessionId, previousSessionId) => {
+      const service = getService(owner);
+      if (!service) return;
       for (const record of liveConnections()) {
         if (record.serviceId !== owner) continue;
+        if (record.webContents.isDestroyed?.()) continue;
+        const recipientUrl = record.webContents.mainFrame?.url ?? record.webContents.getURL?.();
+        if (
+          typeof recipientUrl !== 'string' ||
+          recipientUrl === '' ||
+          !isPermittedFrameUrlForKind(recipientUrl, service.kind, getRemoteSpaBaseUrl())
+        ) {
+          continue;
+        }
         sendToConnection(refOf(record), 'auth:token-refreshed', {
           accessToken,
           sessionId,
@@ -1744,6 +1827,38 @@ function wireConnectionView(contents: WebContents, service: ServiceRecord): void
       forgetErasureConfirmations();
     }
     console.error('[MAIN] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
+    handleRendererCrash(service, contents, details.reason);
+  });
+}
+
+function handleRendererCrash(service: ServiceRecord, contents: WebContents, reason: string): void {
+  const intentional = consumeIntentionalRendererCrash(contents);
+  if (intentional || reason === 'clean-exit') return;
+
+  recordEarlyCrash('renderer-gone', getUpdateLogger());
+
+  if (service.kind !== 'saas' || !app.isPackaged || getRemoteSpaUrl() === null) return;
+
+  const { tripped } = recordRemoteSpaCrash(app.getVersion());
+  if (!tripped) return;
+
+  if (contents.isDestroyed()) {
+    setRemoteSpaState(null);
+    return;
+  }
+  void loadBundledFallback(contents).then(() => {
+    setTimeout(() => {
+      if (contents.isDestroyed()) return;
+      const binding = bindingFor(contents);
+      const record = binding ? recordFor(binding.connectionId) : undefined;
+      const ref = record ? refOf(record) : null;
+      if (ref !== null) {
+        sendToConnection(ref, 'app:configFetchFailed', {
+          reason: SPA_FALLBACK_MESSAGE.rejected,
+          kind: 'rejected',
+        });
+      }
+    }, 2000);
   });
 }
 
@@ -1799,7 +1914,7 @@ const broadcastPushTarget = {
   webContents: { send: broadcastToPrimaries },
 };
 
-const createWindow = async (): Promise<void> => {
+const createWindow = async (): Promise<boolean> => {
   // Build the per-platform window config (#806). Pure factory so
   // each platform gets the correct titleBarStyle / titleBarOverlay shape:
   //   - darwin → hiddenInset (preserves traffic-light controls)
@@ -1927,18 +2042,20 @@ const createWindow = async (): Promise<void> => {
   if (!opened?.ok) {
     console.error('[MAIN] the saas connection could not be opened');
     revealLoadFailure(win, 'Could not load application — please reinstall');
-    return;
+    return false;
   }
   const contents = opened.record.webContents;
   // A quit during the saas load closed the window under it: there is nothing left to
   // restore views into, and its contents can no longer take DevTools.
-  if (shellWindow() === null || contents.isDestroyed()) return;
+  if (shellWindow() === null || contents.isDestroyed()) return false;
 
-  // One view per other persisted connection, then the last-foreground one is shown.
+  // One view per other persisted connection, verified against identity and compatibility
+  // floors before opening so no refresh token can reach a replaced or incompatible service.
   void restorePersistedConnections(
     app.getPath('userData'),
     startupConnections,
-    registerConnectionService
+    registerConnectionService,
+    verifySelfHostedConnectionForRestore
   );
 
   // Always open DevTools in dev mode regardless of load path.
@@ -1951,10 +2068,12 @@ const createWindow = async (): Promise<void> => {
   if (readDeveloperModePref() && !contents.isDevToolsOpened()) {
     contents.openDevTools({ mode: 'detach' });
   }
+  return true;
 };
 
-// Track rollback result so we can notify the renderer after window creation
+// Track rollback / crash-loop result so we can notify the renderer after window creation
 let rollbackResult: SentinelResult | null = null;
+let rollbackIsCrashLoop = false;
 
 /** The service a connection belongs to, or undefined once either is gone. */
 function serviceOfConnection(ref: ConnectionRef): ServiceRecord | undefined {
@@ -1982,8 +2101,102 @@ function runCaptureLeaseCeremony(
   return runCaptureCeremony(win, fromService, toService, signal);
 }
 
+function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger>): {
+  monitoringUpdateStability: boolean;
+  startupRollback: SentinelResult | null;
+  startupCrashLoop: boolean;
+  updateInProgress: boolean;
+} {
+  if (!updateLogger) {
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: false,
+    };
+  }
+  recordInstalledVersion(app.getVersion(), updateLogger);
+  runDeferredCleanup(updateLogger).catch(() => {});
+
+  const sentinelResult = checkUpdateSentinel(updateLogger);
+  if (sentinelResult.type === 'in-progress') {
+    updateLogger.info('Update install is still in progress; skipping rollback cleanup');
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: true,
+    };
+  }
+  if (sentinelResult.type === 'rollback') {
+    updateLogger.warn(
+      `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
+    );
+    finalizeRollback(updateLogger, sentinelResult).catch((err) => {
+      updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: sentinelResult,
+      startupCrashLoop: false,
+      updateInProgress: false,
+    };
+  }
+
+  const stability = beginUpdateStabilityWindow(sentinelResult, app.getVersion(), updateLogger);
+  if (stability.status === 'monitoring') {
+    updateLogger.info(
+      `Update v${stability.pendingFinalization.fromVersion} → v${stability.pendingFinalization.toVersion} entered 60s stability window`
+    );
+    return {
+      monitoringUpdateStability: true,
+      startupRollback: null,
+      startupCrashLoop: false,
+      updateInProgress: false,
+    };
+  }
+  if (stability.status === 'crash-loop') {
+    finalizeRollback(updateLogger, stability.crashLoopResult).catch((err) => {
+      updateLogger.error(`Crash-loop rollback cleanup failed: ${(err as Error).message}`);
+    });
+    return {
+      monitoringUpdateStability: false,
+      startupRollback: stability.crashLoopResult,
+      startupCrashLoop: true,
+      updateInProgress: false,
+    };
+  }
+  return {
+    monitoringUpdateStability: false,
+    startupRollback: null,
+    startupCrashLoop: false,
+    updateInProgress: false,
+  };
+}
+
+function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
+  if (!app.isPackaged) return;
+  const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
+  const icon = nativeImage.createFromPath(iconPath);
+  showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
+  if (!rollback) return;
+  updateSplashError(
+    isCrashLoop
+      ? `v${rollback.toVersion} crashed repeatedly on startup — blocked from reinstalling`
+      : `Update to v${rollback.toVersion} failed — rolled back to v${rollback.fromVersion}`
+  );
+}
+
+// Acquire single-instance lock before app.whenReady() so a losing process
+// never runs startup update safety or rollback cleanup.
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+}
+
 // App lifecycle handlers
 app.whenReady().then(async () => {
+  if (!gotTheLock) return;
   if (maybePromptMove()) return;
 
   configurePackagedTouchIdAuthenticator({
@@ -2040,6 +2253,12 @@ app.whenReady().then(async () => {
     openConnectionView,
     activateConnection,
     probe: probeConnectionOrigin,
+    probeDescriptor: async (origin) => {
+      const res = await probeSelfHostedServer(origin);
+      if (res.status === 'ok') return { status: 'ok', descriptor: res.descriptor };
+      if (res.status === 'incompatible') return { status: 'incompatible' };
+      return { status: 'error' };
+    },
     ceremony: runConnectionCeremony,
     writeConnections: persistAddedConnections,
     serviceDeps: connectionServiceDeps,
@@ -2105,7 +2324,7 @@ app.whenReady().then(async () => {
   // stubbable in tests rather than reached through a module import.
   //
   // The window provider (#3394 PR 1, R5) narrows admission from "a permitted origin" to
-  // "the main window's own main frame" -- a PiP shares the origin. Late-bound like
+  // "the main window's own main frame". Late-bound like
   // `registerWindowControlsIpc(() => mainWindow)`: `createWindow` has not run yet here, and
   // the `closed` handler nulls the variable. #86 Task 4: "the main window" is the saas
   // view until Task 7B binds the share's owner connection.
@@ -2130,6 +2349,8 @@ app.whenReady().then(async () => {
   registerCaptureIpc();
   // Billing launcher (#1305): sender-fenced, Stripe-host-validated, opens a modal sheet.
   registerBillingIpc(shellWindow);
+  // Security-key window: WebAuthn on the server's https origin (webauthnCeremony.ts).
+  registerWebAuthnIpc(shellWindow);
   // Status-aware tray (tray-status spec §4): any binding-admitted primary main frame + a
   // 20/s bucket per connection + exact shape; each connection's snapshot is kept, and the
   // tray shows trayOwner()'s or, with none, the foreground connection's (#86 B1).
@@ -2165,48 +2386,35 @@ app.whenReady().then(async () => {
     () => {
       isQuitting = true;
     },
-    notifyTrayUpdate
+    notifyTrayUpdate,
+    { deferScheduledChecks: true }
   );
 
   const updateLogger = getUpdateLogger();
-  if (updateLogger) {
-    // Check for deferred cleanup from a previous incomplete finalization
-    runDeferredCleanup(updateLogger).catch(() => {});
-
-    const sentinelResult = checkUpdateSentinel(updateLogger);
-    if (sentinelResult.type === 'success') {
-      updateLogger.info(
-        `Update validated: v${sentinelResult.fromVersion} → v${sentinelResult.toVersion}`
-      );
-      finalizeUpdate(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Post-update cleanup failed: ${(err as Error).message}`);
-      });
-    } else if (sentinelResult.type === 'rollback') {
-      updateLogger.warn(
-        `Update to v${sentinelResult.toVersion} failed, rolled back to v${sentinelResult.fromVersion}`
-      );
-      finalizeRollback(updateLogger, sentinelResult).catch((err) => {
-        updateLogger.error(`Rollback cleanup failed: ${(err as Error).message}`);
-      });
-      rollbackResult = sentinelResult;
-    }
+  const { monitoringUpdateStability, startupRollback, startupCrashLoop, updateInProgress } =
+    initStartupUpdateSafety(updateLogger);
+  if (startupRollback) {
+    rollbackResult = startupRollback;
+    rollbackIsCrashLoop = startupCrashLoop;
   }
 
-  // Show branded splash while the main window loads (#387)
-  if (app.isPackaged) {
-    const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
-    const icon = nativeImage.createFromPath(iconPath);
-    showSplash(icon.isEmpty() ? undefined : icon.toDataURL());
+  // Show branded splash while checking for startup updates and loading the window (#387)
+  showPackagedStartupSplash(rollbackResult, rollbackIsCrashLoop);
 
-    // If a rollback was detected, show error state on the splash while main window loads
-    if (rollbackResult) {
-      updateSplashError(
-        `Update to v${rollbackResult.toVersion} failed — rolled back to v${rollbackResult.fromVersion}`
-      );
-    }
+  const startupUpdateOutcome = await runStartupSplashAutoUpdate({
+    skipDueToRollbackOrCrashLoop: rollbackResult !== null || updateInProgress,
+  });
+  if (startupUpdateOutcome === 'installing') {
+    return;
   }
+  startScheduledUpdateChecks({
+    skipInitialDelayCheck: startupUpdateOutcome === 'checked',
+  });
 
-  void createWindow().then(() => {
+  void createWindow().then((loaded) => {
+    if (loaded && monitoringUpdateStability && updateLogger) {
+      scheduleUpdateStabilityConfirmation(updateLogger);
+    }
     drainPendingDeepLinks();
     setTimeout(drainPendingDeepLinks, 1000);
 
@@ -2262,16 +2470,19 @@ app.whenReady().then(async () => {
     installUpdate: safeQuitAndInstall,
   });
 
-  // Notify renderer of rollback after window is created (#384)
+  // Notify renderer of rollback or crash-loop block after window is created (#384, #45)
   if (rollbackResult) {
     // Capture to local const so TypeScript narrows through the setTimeout closure.
     const rollback = rollbackResult;
+    const isCrashLoop = rollbackIsCrashLoop;
     // Delay slightly to ensure renderer IPC listeners are registered
     setTimeout(() => {
       broadcastToPrimaries('update:rollback', {
         fromVersion: rollback.fromVersion,
         toVersion: rollback.toVersion,
-        message: `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
+        message: isCrashLoop
+          ? `Concord Voice v${rollback.toVersion} crashed repeatedly after updating and has been blocked from reinstalling. Please wait for a newer fixed release or reinstall v${rollback.fromVersion} manually.`
+          : `Update to v${rollback.toVersion} failed. You are still on v${rollback.fromVersion}.`,
       });
     }, 2000);
   }
@@ -2348,7 +2559,8 @@ app.on('window-all-closed', () => {
 // event, so release the close-to-tray veto at the update-specific hook too (#1897).
 electronAutoUpdater.on('before-quit-for-update', () => {
   isQuitting = true;
-  destroyPipWindowsForQuit();
+  destroyAllCallPopouts();
+  markStabilityGracefulQuit();
   // #87: abort an open capture-move dialog and disarm the handoff crash timer, so no
   // renderer is crashed during shutdown. Synchronous, like everything on this path.
   shutdownCaptureLeaseForQuit();
@@ -2363,7 +2575,8 @@ app.on('before-quit', () => {
   // Release the [X] close intercept's veto so the window can actually close and
   // the quit can complete — without this, app.quit() deadlocks (#1383).
   isQuitting = true;
-  destroyPipWindowsForQuit();
+  destroyAllCallPopouts();
+  markStabilityGracefulQuit();
   // #87: same as the update hook above.
   shutdownCaptureLeaseForQuit();
   // Reap the concord-audiocap capture child (#3195), on the same no-await terms
@@ -2393,6 +2606,7 @@ app.on('will-quit', () => {
 // Registering this listener disables Node's default crash behavior, so we must exit explicitly.
 process.on('uncaughtException', (error) => {
   const ul = getUpdateLogger();
+  recordEarlyCrash('uncaught-exception', ul);
   ul?.error(`Uncaught exception: ${error.message}\n${error.stack ?? ''}`);
   ul?.flush();
   // THE LOAD-BEARING HOOK (#3195). app.exit() fires NEITHER 'before-quit' NOR
@@ -2406,7 +2620,7 @@ process.on('uncaughtException', (error) => {
 // IPC Handlers. #86: every channel goes through registerIpc (ipc/registry.ts), which
 // admits the sender by its CHANNEL_CLASSES class before the handler runs. A refused
 // call answers the channel's own fail-closed value, never the payload it asked for.
-registerIpc('app:getVersion', 'pip-scoped', () => app.getVersion(), {
+registerIpc('app:getVersion', 'app-global-read', () => app.getVersion(), {
   refusal: () => '',
 });
 
@@ -2459,7 +2673,7 @@ registerIpc(
 
 // #199: a denied write must REJECT — cutSelection deletes text only after a successful
 // copy. app-global-mutate: only the foreground connection's bound primary main frame;
-// a PiP, a background view and a subframe are refused, and so is a non-string payload.
+// a background view and a subframe are refused, and so is a non-string payload.
 registerIpc(
   'clipboard:writeText',
   'app-global-mutate',
@@ -2521,7 +2735,8 @@ registerIpc(
 registerIpc(
   'app:setHardwareAcceleration',
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => {
+  (_sender, _event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return;
     fs.writeFileSync(hwAccelPrefPath, JSON.stringify({ enabled }), 'utf-8');
   },
   { refusal: () => undefined }
@@ -2607,12 +2822,18 @@ registerIpc(
   // refused regardless of state. Its document set spans both states this feature
   // covers: app://concord (the stranded bundled state) and the active remote origin.
   async (): Promise<SpaReloadResult> => {
+    const launchChannel = getLaunchUpdateChannel();
+    if (launchChannel !== 'prerelease') {
+      return { mode: 'bundled', changed: false };
+    }
     const saasContents = saasPrimary()?.webContents;
     if (!saasContents || saasContents.isDestroyed() || !app.isPackaged) {
       return { mode: 'bundled', changed: false };
     }
+    clearRemoteSpaLatch();
+    cachedSpaDecision = null;
     const before = getSpaHash();
-    const decision = await resolveSpaSource();
+    const decision = await resolveSpaSource(launchChannel);
     console.debug(`[SpaLoader/reload] ${decision.mode}: ${decision.reason}`);
     // Main initiated this swap (the renderer only TRIGGERED it), so a code already
     // delivered to the outgoing document is carried into its successor (#2363).
@@ -2664,8 +2885,29 @@ registerIpc(
         reason: 'dev mode',
       };
     }
+    const launchChannel = getLaunchUpdateChannel();
+    if (launchChannel !== 'prerelease') {
+      return {
+        currentMode: 'bundled',
+        remoteAvailable: false,
+        newerBytesAvailable: null,
+        reason: `${launchChannel} channel uses bundled renderer`,
+      };
+    }
     const currentMode = getRemoteSpaUrl() === null ? 'bundled' : 'remote';
-    const decision = await resolveSpaSource();
+    const currentApiBase = getSaasCredentialApiBase();
+    const cached = cachedSpaDecision;
+    const cacheAgeMs = cached !== null ? performance.now() - cached.resolvedAt : -1;
+    const useCached =
+      cached !== null &&
+      cached.channel === launchChannel &&
+      cached.apiBase === currentApiBase &&
+      cacheAgeMs >= 0 &&
+      cacheAgeMs < SPA_DECISION_CACHE_MS;
+    const decision = useCached ? cached.decision : await resolveSpaSource(launchChannel);
+    if (!useCached) {
+      cacheSpaDecisionIfStable(launchChannel, currentApiBase, decision);
+    }
     const remoteAvailable = decision.mode === 'remote' && !!decision.url;
     let newerBytesAvailable: boolean | null = null;
     if (remoteAvailable && decision.url) {
@@ -2794,14 +3036,71 @@ const NO_RESULT = { refusal: () => undefined };
 registerIpc('update:check', 'app-global-mutate', () => checkForUpdates(), NO_RESULT);
 registerIpc('update:download', 'app-global-mutate', () => downloadUpdate(), NO_RESULT);
 registerIpc('update:install', 'app-global-mutate', () => safeQuitAndInstall(), NO_RESULT);
-registerIpc('update:getAllowPrerelease', 'app-global-read', () => getAllowPrerelease(), {
-  refusal: () => false,
+registerIpc(UPDATE_GET_CHANNEL, 'app-global-read', () => getUpdateChannelState(), {
+  refusal: () => ({ channel: 'stable', launchChannel: 'stable' }),
 });
 registerIpc(
-  'update:setAllowPrerelease',
+  UPDATE_SET_CHANNEL,
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => setAllowPrerelease(enabled),
-  NO_RESULT
+  (sender, _event, channel: unknown): UpdateChannelSetResult => {
+    if (!isUpdateChannel(channel)) {
+      return { ok: false, reason: 'invalid-channel' };
+    }
+    if (channel === 'pilot' && sender.service.kind !== 'saas') {
+      return { ok: false, reason: 'not-saas' };
+    }
+    return setUpdateChannel(channel);
+  },
+  {
+    refusal: (reason): UpdateChannelSetResult => ({
+      ok: false,
+      reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
+    }),
+  }
+);
+registerIpc(UPDATE_GET_AUTO_UPDATE, 'app-global-read', () => getAutoUpdateState(), {
+  refusal: () => ({
+    enabled: true,
+    effective: true,
+    lockedByChannel: false,
+    channel: 'stable' as const,
+  }),
+});
+registerIpc(
+  UPDATE_SET_AUTO_UPDATE,
+  'app-global-mutate',
+  (_sender, _event, enabled: unknown): AutoUpdateSetResult => setAutoUpdateEnabled(enabled),
+  {
+    refusal: (reason): AutoUpdateSetResult => ({
+      ok: false,
+      reason: reason === 'not-foreground' ? 'not-foreground' : 'untrusted-sender',
+    }),
+  }
+);
+registerIpc(
+  UPDATE_GET_RELEASE_NOTES,
+  'app-global-read',
+  (_sender, _event, version: unknown) => fetchRemoteReleaseNotes(version),
+  {
+    refusal: async () => ({
+      version: '',
+      summary: '',
+      body: '',
+      source: 'unavailable' as const,
+    }),
+  }
+);
+registerIpc(
+  'voice:savePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, payload: unknown) => savePendingVoiceRejoin(sender.service.serviceId, payload),
+  { refusal: () => false }
+);
+registerIpc(
+  'voice:consumePendingUpdateRejoin',
+  'connection-bound',
+  (sender, _event, userId: unknown) => consumePendingVoiceRejoin(sender.service.serviceId, userId),
+  { refusal: () => null }
 );
 registerIpc('update:getLogPath', 'app-global-read', () => getUpdateLogPath(), {
   refusal: () => null,
@@ -2821,7 +3120,8 @@ registerIpc('app:getDeveloperMode', 'app-global-read', () => readDeveloperModePr
 registerIpc(
   'app:setDeveloperMode',
   'app-global-mutate',
-  (_sender, _event, enabled: boolean) => {
+  (_sender, _event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return;
     writeDeveloperModePref(enabled);
     // app-global-mutate (#86 §3.7): the foreground view's DevTools.
     const contents = foregroundWebContents();
@@ -2857,6 +3157,8 @@ export interface ApprovalDialogParams {
   host: string;
   address: string;
   decision: EgressDecision;
+  /** Full canonical server URL (scheme + host + port when non-default) from main-process data. */
+  origin?: string;
 }
 
 function addressClassSuffix(decision: EgressDecision): string {
@@ -2874,12 +3176,15 @@ export function buildApprovalDialogCopy(p: ApprovalDialogParams): {
   detail: string;
 } {
   const suffix = addressClassSuffix(p.decision);
+  const scope = p.origin ?? p.host;
+  const scopeLine = p.origin ? `Server:       ${p.origin}\n` : '';
   const message = `Trust ${p.host}?`;
   const detail =
     `Host:         ${p.host}\n` +
+    scopeLine +
     `Resolves to:  ${p.address}, ${suffix}\n\n` +
     `If you trust it, Concord Voice will store your sign-in on this device and ` +
-    `use ${p.host} to sign you in from now on.\n\n` +
+    `use ${scope} to sign you in from now on.\n\n` +
     `Concord Voice will remember this choice on this device.`;
   return { message, detail };
 }
@@ -3114,8 +3419,8 @@ function probeRejected(): SelfHostedProbeResult {
 }
 
 // #195 re-expressed for #86: "the active main window's main frame" is the FOREGROUND
-// connection's bound primary main frame (app-global-mutate). A background connection,
-// a PiP or a subframe is refused before any side effect: a probe can raise the native
+// connection's bound primary main frame (app-global-mutate). A background connection
+// or a subframe is refused before any side effect: a probe can raise the native
 // approval ceremony and open + activate another connection.
 registerIpc(
   'selfHosted:probeServer',
@@ -3137,6 +3442,42 @@ registerIpc(
   { refusal: async () => probeRejected() }
 );
 
+function parseSelfHostedProbeInput(raw: unknown): {
+  url: string;
+  port?: string;
+  replaceIdentity?: boolean;
+} | null {
+  if (typeof raw === 'string') return { url: raw };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.url !== 'string') return null;
+  if (obj.port !== undefined && typeof obj.port !== 'string') return null;
+  if (obj.replaceIdentity !== undefined && typeof obj.replaceIdentity !== 'boolean') return null;
+  return {
+    url: obj.url,
+    port: obj.port,
+    replaceIdentity: obj.replaceIdentity,
+  };
+}
+
+async function ensurePairedMediaApproved(
+  sender: ConnectionSender,
+  origin: string,
+  clientConfig: unknown
+): Promise<boolean> {
+  if (!app.isPackaged) return true;
+  const mediaOrigin = parseAdvertisedMediaOrigin(clientConfig);
+  if (!mediaOrigin || mediaOrigin === origin || findSelfHostedMediaApproval(origin, mediaOrigin)) {
+    return true;
+  }
+  try {
+    await approvePairedMedia(sender, origin, mediaOrigin, false);
+  } catch {
+    console.warn('[selfHosted:probeServer] optional media approval could not be completed');
+  }
+  return isForegroundSender(sender);
+}
+
 /**
  * #86: a probe of the sender's OWN service returns as before. A successful probe of
  * any OTHER origin opens that origin in its own connection and activates it, so the
@@ -3149,24 +3490,15 @@ async function settleProbe(
 ): Promise<SelfHostedProbeResult> {
   if (result?.status !== 'ok') return result;
   const origin = new URL(apiBase).origin;
-  if (origin === sender.service.origin) return result;
-  if (!isSenderCurrent(sender)) return probeRejected();
-  if (app.isPackaged) {
-    const mediaOrigin = parseAdvertisedMediaOrigin(result.clientConfig);
-    if (
-      mediaOrigin &&
-      mediaOrigin !== origin &&
-      !findSelfHostedMediaApproval(origin, mediaOrigin)
-    ) {
-      try {
-        await approvePairedMedia(sender, origin, mediaOrigin, false);
-      } catch {
-        console.warn('[selfHosted:probeServer] optional media approval could not be completed');
-      }
-      if (!isForegroundSender(sender)) return probeRejected();
-    }
+  if (origin === sender.service.origin) {
+    if (result.descriptor) updateServiceDescriptor(sender.service.serviceId, result.descriptor);
+    return result;
   }
-  const opened = await openApprovedConnection(sender, origin);
+  if (!isSenderCurrent(sender)) return probeRejected();
+  if (!(await ensurePairedMediaApproved(sender, origin, result.clientConfig))) {
+    return probeRejected();
+  }
+  const opened = await openApprovedConnection(sender, origin, result.descriptor);
   if (opened.status !== 'opened') {
     // Closed enum only: never the origin.
     console.warn(`[selfHosted:probeServer] not opened in a connection (${opened.reason})`);
@@ -3175,11 +3507,149 @@ async function settleProbe(
   return { status: 'opened-in-connection', serviceId: opened.serviceId };
 }
 
+async function confirmServiceIdentityReplacement(
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  observedLabel: string
+): Promise<'confirmed' | 'declined' | 'rejected' | 'budget_exhausted'> {
+  const releaseModal = tryAcquireModal('self-hosted-approval');
+  if (!releaseModal) {
+    console.warn('[selfHosted:probeServer] refused — another ceremony is open');
+    return 'rejected';
+  }
+  try {
+    if (!consumeCeremonyToken()) {
+      console.warn('[selfHosted:probeServer] refused — approval prompt budget exhausted');
+      return 'budget_exhausted';
+    }
+    const win = shellWindow();
+    if (!win) return 'rejected';
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Cancel', 'Replace Approval'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Server Identity Changed',
+      message: `The server at ${apiBase} presented a different service identity.`,
+      detail: [
+        `Origin: ${apiBase}`,
+        `Resolved address(es): ${resolved.addresses.join(', ')}`,
+        `Previously approved ID: ${pinnedServiceId}`,
+        `Observed ID: ${observedLabel}`,
+        '',
+        'Replacing approval clears saved sign-in and session data for this server only. Other connections are not affected.',
+      ].join('\n'),
+    });
+    return response === 1 ? 'confirmed' : 'declined';
+  } finally {
+    releaseModal();
+  }
+}
+
+async function replaceApprovedServiceIdentity(
+  sender: ConnectionSender,
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  result: Extract<SelfHostedProbeResult, { status: 'ok' }>
+): Promise<SelfHostedProbeResult> {
+  if (!isForegroundSender(sender)) return probeRejected();
+  const observedLabel = result.descriptor?.service.id ?? 'unavailable (legacy/downgraded)';
+  const decision = await confirmServiceIdentityReplacement(
+    apiBase,
+    resolved,
+    pinnedServiceId,
+    observedLabel
+  );
+  if (decision === 'budget_exhausted') {
+    return { status: 'error', code: 'too_many_prompts', message: '' };
+  }
+  if (decision === 'rejected' || !isForegroundSender(sender)) return probeRejected();
+  if (decision === 'declined') {
+    return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
+  }
+
+  const targetServiceId = serviceIdForApiBase(apiBase);
+  const existingCustody =
+    getService(targetServiceId)?.custody ??
+    connectionServiceDeps.makeCustody(targetServiceId, apiBase);
+  // Clear stored credentials for this origin only (even if no live view exists).
+  existingCustody.clearTokens();
+  // Dispose any live connection for this origin before committing the replacement.
+  for (const record of liveConnections()) {
+    if (record.serviceId === targetServiceId) {
+      disposeConnectionView(record.connectionId);
+    }
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+      allowIdentityReplacement: true,
+    })
+  ) {
+    return {
+      status: 'error',
+      code: 'approval_not_saved',
+      message: "Concord couldn't save your choice.",
+    };
+  }
+  if (apiBase === sender.service.origin && !isSenderCurrent(sender)) {
+    if (result.descriptor) updateServiceDescriptor(targetServiceId, result.descriptor);
+    const reopened = await openConnectionView(targetServiceId, 'app://concord/index.html');
+    if (reopened.ok && activateConnection(targetServiceId)) {
+      return { status: 'opened-in-connection', serviceId: targetServiceId };
+    }
+    activateConnection(SAAS_SERVICE_ID);
+    return {
+      status: 'ok',
+      apiBase,
+      clientConfig: result.clientConfig,
+      capabilities: result.capabilities,
+      descriptor: result.descriptor,
+    };
+  }
+  return settleProbe(sender, apiBase, result);
+}
+
+const PROBE_NETWORK_HARD_TIMEOUT_MS = 25_000;
+
+async function runBoundedServerProbe(
+  apiBase: string,
+  pinnedAddresses?: readonly string[]
+): Promise<SelfHostedProbeResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<SelfHostedProbeResult>((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve({
+          status: 'error',
+          code: 'unreachable',
+          message: 'Server probe timed out.',
+        }),
+      PROBE_NETWORK_HARD_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([
+      pinnedAddresses
+        ? probeSelfHostedServer(apiBase, { pinnedAddresses })
+        : probeSelfHostedServer(apiBase),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function handleProbeSelfHostedServer(
-  url: unknown,
+  rawInput: unknown,
   sender: ConnectionSender
 ): Promise<SelfHostedProbeResult> {
-  if (typeof url !== 'string') {
+  const probeInput = parseSelfHostedProbeInput(rawInput);
+  if (!probeInput) {
     return {
       status: 'error',
       code: 'invalid_url',
@@ -3187,13 +3657,21 @@ async function handleProbeSelfHostedServer(
     };
   }
 
-  const normalized = normalizeSelfHostedUrl(url);
+  const normalized = normalizeSelfHostedUrl(probeInput);
   if (!normalized.ok) {
     return { status: 'error', code: normalized.code, message: normalized.message };
   }
 
   const parsed = new URL(normalized.apiBase);
-  const resolved: ResolveForDisplayResult = await resolveForDisplay(parsed.hostname);
+  const displayHost = normalized.hasExplicitPort
+    ? `${parsed.hostname}:${normalized.effectivePort}`
+    : parsed.hostname;
+  const resolved: ResolveForDisplayResult = await resolveForDisplay(
+    parsed.hostname,
+    undefined,
+    undefined,
+    parsed.protocol
+  );
   if (!resolved.ok) return unresolvedProbeResult(resolved);
 
   // Consent is scoped to the address class the ceremony displayed. An origin approved
@@ -3206,10 +3684,85 @@ async function handleProbeSelfHostedServer(
     approvalTier === null || (resolved.decision.tier === 'tier2' && approvalTier !== 'tier2');
 
   if (needsApproval) {
-    return probeWithApprovalCeremony(sender, normalized.apiBase, parsed.hostname, resolved);
+    return probeWithApprovalCeremony(
+      sender,
+      normalized.apiBase,
+      displayHost,
+      resolved,
+      probeInput.replaceIdentity === true
+    );
   }
 
-  return settleProbe(sender, normalized.apiBase, await probeSelfHostedServer(normalized.apiBase));
+  const result = await runBoundedServerProbe(normalized.apiBase);
+  if (result.status !== 'ok') return result;
+
+  const observedServiceId = result.descriptor?.service.id ?? null;
+  const identityCheck = verifyApprovedServiceIdentity(normalized.apiBase, observedServiceId);
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(
+        normalized.apiBase,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return {
+        status: 'error',
+        code: 'approval_not_saved',
+        message: "Concord couldn't save your choice.",
+      };
+    }
+  } else if (identityCheck.status === 'mismatch') {
+    if (probeInput.replaceIdentity === true) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        normalized.apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+
+  return settleProbe(sender, normalized.apiBase, result);
+}
+
+async function verifySelfHostedConnectionForRestore(
+  origin: string
+): Promise<
+  | { readonly status: 'ok'; readonly descriptor?: ServiceDescriptorSnapshot }
+  | { readonly status: 'refused'; readonly reason: string }
+> {
+  const result = await runBoundedServerProbe(origin);
+  if (result.status === 'incompatible') {
+    return { status: 'refused', reason: 'incompatible' };
+  }
+  if (result.status !== 'ok') {
+    return {
+      status: 'refused',
+      reason: result.status === 'error' ? result.code || 'probe_failed' : 'probe_failed',
+    };
+  }
+  const identityCheck = verifyApprovedServiceIdentity(
+    origin,
+    result.descriptor?.service.id ?? null
+  );
+  if (identityCheck.status === 'mismatch') {
+    return { status: 'refused', reason: 'service-identity-mismatch' };
+  }
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(
+        origin,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return { status: 'refused', reason: 'approval-not-saved' };
+    }
+  }
+  return { status: 'ok', descriptor: result.descriptor };
 }
 
 /** The probe's answer for a name `resolveForDisplay` did not resolve to a dialable set. */
@@ -3237,7 +3790,8 @@ async function probeWithApprovalCeremony(
   sender: ConnectionSender,
   apiBase: string,
   host: string,
-  resolved: Extract<ResolveForDisplayResult, { ok: true }>
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  replaceIdentity = false
 ): Promise<SelfHostedProbeResult> {
   // The dialog speaks for the view the user is looking at: a hidden connection's
   // view never raises it (#86).
@@ -3263,6 +3817,7 @@ async function probeWithApprovalCeremony(
     // when the auth window does not yet exist.
     approved = await requestSelfHostedApproval(shellWindow(), {
       host,
+      origin: apiBase,
       // Every resolved address, not just the representative: the user consents to the
       // whole set the name answers with, so the whole set is what the dialog states.
       address: resolved.addresses.join(', '),
@@ -3271,8 +3826,8 @@ async function probeWithApprovalCeremony(
   } finally {
     releaseModal();
   }
-  // After every await: the view that asked must still be the one that is live.
-  if (!isSenderCurrent(sender)) return probeRejected();
+  // After every await: the view that asked must still be the foreground live one.
+  if (!isForegroundSender(sender)) return probeRejected();
   if (!approved) {
     return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
   }
@@ -3284,13 +3839,35 @@ async function probeWithApprovalCeremony(
   beginPendingApproval(apiBase, resolved.address);
   let result: SelfHostedProbeResult;
   try {
-    result = await probeSelfHostedServer(apiBase);
+    result = await runBoundedServerProbe(apiBase, resolved.addresses);
   } finally {
     clearPendingApproval();
   }
   if (result?.status !== 'ok') return result;
-  if (!isSenderCurrent(sender)) return probeRejected();
-  if (!commitSelfHostedApproval(apiBase, resolved.address)) {
+  if (!isForegroundSender(sender)) return probeRejected();
+  // Anti-downgrade guard on public->tier2 re-approval: verify pinned identity before commit.
+  const identityCheck = verifyApprovedServiceIdentity(
+    apiBase,
+    result.descriptor?.service.id ?? null
+  );
+  if (identityCheck.status === 'mismatch') {
+    if (replaceIdentity) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+    })
+  ) {
     return {
       status: 'error',
       code: 'approval_not_saved',
@@ -3308,6 +3885,7 @@ type ConnectionOriginProbe =
       readonly needsApproval: boolean;
       readonly apiBase: string;
       readonly address: string;
+      readonly addresses: readonly string[];
       readonly dialog: Parameters<typeof requestSelfHostedApproval>[1];
     };
 
@@ -3319,8 +3897,14 @@ type ConnectionOriginProbe =
 async function probeConnectionOrigin(origin: string): Promise<ConnectionOriginProbe> {
   const normalized = normalizeSelfHostedUrl(origin);
   if (!normalized.ok || new URL(normalized.apiBase).origin !== origin) return { status: 'error' };
-  const host = new URL(origin).hostname;
-  const resolved: ResolveForDisplayResult = await resolveForDisplay(host);
+  const parsed = new URL(origin);
+  const host = parsed.hostname;
+  const resolved: ResolveForDisplayResult = await resolveForDisplay(
+    host,
+    undefined,
+    undefined,
+    parsed.protocol
+  );
   if (!resolved.ok) return { status: 'error' };
   const approvalTier = approvalTierForApiBase(normalized.apiBase);
   const needsApproval =
@@ -3330,7 +3914,13 @@ async function probeConnectionOrigin(origin: string): Promise<ConnectionOriginPr
     needsApproval,
     apiBase: normalized.apiBase,
     address: resolved.address,
-    dialog: { host, address: resolved.addresses.join(', '), decision: resolved.decision },
+    addresses: resolved.addresses,
+    dialog: {
+      host,
+      origin: normalized.apiBase,
+      address: resolved.addresses.join(', '),
+      decision: resolved.decision,
+    },
   };
 }
 
@@ -3348,11 +3938,23 @@ async function runConnectionCeremony(
   beginPendingApproval(probe.apiBase, probe.address);
   let result: SelfHostedProbeResult;
   try {
-    result = await probeSelfHostedServer(probe.apiBase);
+    result = await probeSelfHostedServer(probe.apiBase, { pinnedAddresses: probe.addresses });
   } finally {
     clearPendingApproval();
   }
-  return result?.status === 'ok' ? { approved: true, address: probe.address } : { approved: false };
+  if (result?.status === 'ok') {
+    const identityCheck = verifyApprovedServiceIdentity(
+      probe.apiBase,
+      result.descriptor?.service.id ?? null
+    );
+    if (identityCheck.status === 'mismatch') {
+      return { approved: false, reason: 'service-identity-mismatch' };
+    }
+    return { approved: true, address: probe.address, descriptor: result.descriptor };
+  }
+  return result?.status === 'incompatible'
+    ? { approved: false, reason: 'incompatible' }
+    : { approved: false };
 }
 
 registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data: unknown) => {
@@ -3371,7 +3973,10 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
   });
   // A fresh sign-in must not adopt an ownerless startup erasure capability. Erasure
   // links are saas-only like every deep link (#86), so only a saas sign-in clears them.
-  if (sender.service.serviceId === SAAS_SERVICE_ID) clearErasureDelivery();
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+    clearErasureDelivery();
+  }
   // Main learns of a sign-in HERE and, for a cold start, nowhere else. App.tsx
   // signals invite-readiness from a mount effect before anyone has signed in, so
   // a startup code is DELIVERED while the owner is still null and the renderer's
@@ -3381,8 +3986,12 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
   // retained they must go rather than be adopted by whoever just signed in.
   // Deep links reach the saas connection only, so only its owner tags them (#86).
   if (sender.service.serviceId === SAAS_SERVICE_ID) {
-    fenceDeepLinksOnOwnerChange(false, credentialOwner);
-    noteDeepLinkOwner(credentialOwner);
+    const identity =
+      typeof sender.custody.getCredentialIdentity === 'function'
+        ? sender.custody.getCredentialIdentity()
+        : { credentialOwner, accountKey: null, binding: '' };
+    fenceDeepLinksOnOwnerChange(false, identity);
+    noteDeepLinkOwner(identity);
   }
   // Clear any cached restore result so subsequent restoreSession calls
   // (e.g. after HMR or renderer reload) use the fresh token, not a stale
@@ -3399,15 +4008,6 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
 // useEffect twice, causing two IPC calls.  Without dedup each call would
 // trigger a separate token rotation, wasting rotations and widening the
 // window for race conditions.
-type RestoreSessionResult = {
-  status: string;
-  accessToken?: string;
-  sessionId?: string;
-  e2eeKeys?: unknown;
-  rememberMe?: boolean;
-  credentialOwner?: CredentialOwner;
-  pendingE2EEUnlock?: boolean;
-};
 // Keyed by connection (#86): a shared promise would hand one connection's restored
 // access token to another connection's renderer. Each entry also carries the generation
 // that started it, and only a caller at that same generation joins it: a document that
@@ -3497,12 +4097,15 @@ function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
+const REGISTRATION_NONCE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isStoreRefreshTokenPayload(data: unknown): data is {
   refreshToken: string;
   rememberMe: boolean;
   apiBase: string;
   accessToken?: string;
   serverUserId?: string;
+  registrationNonce?: string;
 } {
   return (
     isRecord(data) &&
@@ -3512,7 +4115,10 @@ function isStoreRefreshTokenPayload(data: unknown): data is {
     (data.accessToken === undefined ||
       (typeof data.accessToken === 'string' && data.accessToken.length <= MAX_TOKEN_LENGTH)) &&
     // #86 T9: renderer-supplied, so bounded and control-free; only ever hashed.
-    (data.serverUserId === undefined || isServerUserId(data.serverUserId))
+    (data.serverUserId === undefined || isServerUserId(data.serverUserId)) &&
+    (data.registrationNonce === undefined ||
+      (typeof data.registrationNonce === 'string' &&
+        REGISTRATION_NONCE_RE.test(data.registrationNonce)))
   );
 }
 
@@ -3545,13 +4151,60 @@ function bindOwnerlessErasureLinks(owner: CredentialOwner): void {
   drainErasureConfirmations();
 }
 
+function allowedRestoreOriginFor(sender: ConnectionSender): string | null {
+  const origin = canonicalHttpOrigin(sender.service.origin);
+  if (origin === null || origin !== sender.service.origin) return null;
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    return !app.isPackaged || origin === firstPartyApiOrigin() ? origin : null;
+  }
+  if (sender.service.kind === 'selfhost') {
+    return isValidatedSelfHostedApiBase(origin) ? origin : null;
+  }
+  return null;
+}
+
+function noteSaasRestoreDeepLinks(
+  custody: ConnectionSender['custody'],
+  restoreOwner: CredentialOwner
+): void {
+  const identity =
+    typeof custody.getCredentialIdentity === 'function'
+      ? custody.getCredentialIdentity()
+      : { credentialOwner: restoreOwner, accountKey: null, binding: '' };
+  fenceDeepLinksOnOwnerChange(false, identity);
+  noteDeepLinkOwner(identity);
+}
+
+function isRestoreCommitCurrent(
+  sender: ConnectionSender,
+  currentOwner: CredentialOwner | null,
+  restoreOwner: CredentialOwner,
+  expectedOrigin: string,
+  fallbackApiBase: string
+): boolean {
+  const activeApiBase =
+    typeof sender.custody.getCredentialApiBase === 'function'
+      ? sender.custody.getCredentialApiBase()
+      : fallbackApiBase;
+  return (
+    isSenderCurrent(sender) &&
+    currentOwner === restoreOwner &&
+    allowedRestoreOriginFor(sender) === expectedOrigin &&
+    canonicalHttpOrigin(activeApiBase) === expectedOrigin
+  );
+}
+
 registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
   const connectionId = sender.ref.connectionId;
   const inFlight = restoreSessionByConnection.get(connectionId);
   if (inFlight?.generation === sender.ref.generation) return inFlight.promise;
 
   const isSaas = sender.service.serviceId === SAAS_SERVICE_ID;
+  const expectedOrigin = allowedRestoreOriginFor(sender);
   const restore: Promise<RestoreSessionResult> = (async () => {
+    if (expectedOrigin === null) {
+      return { status: 'no_session' };
+    }
     // The sender's own custody (#86), and every read below stays on it. Each await
     // is followed by a check that the connection is still at the generation that
     // asked, so a reload or a dispose in between abandons the restore.
@@ -3562,59 +4215,62 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     if (restored.status !== 'ok') {
       return { status: restored.status };
     }
+    if (
+      canonicalHttpOrigin(restored.apiBase) !== expectedOrigin ||
+      allowedRestoreOriginFor(sender) !== expectedOrigin
+    ) {
+      return { status: 'no_session' };
+    }
     const restoreOwner = ownerIfActive();
     if (restoreOwner === null) {
       return { status: 'refresh_failed' };
     }
-    // The other point at which main learns who is signed in — a remembered
-    // session restored at launch, where a startup deep link is likeliest of all.
     // Same order as the login path: fence a previous owner's retained codes, then
     // claim what remains.
-    //
-    // The FENCE half is unproven here and says so rather than pretending: at cold
-    // start the tag is null, so it is a no-op, and every path that would leave a
-    // previous owner's tag live before a restore also forgets. Dropping it alone
-    // leaves the suite green. It stays because the two auth points must behave
-    // identically — an asymmetry between them is a trap, and this is the ordering
-    // whose inverse is a cross-account leak on the login path (covered there).
-    if (isSaas) {
-      fenceDeepLinksOnOwnerChange(false, restoreOwner);
-      noteDeepLinkOwner(restoreOwner);
-    }
+    if (isSaas) noteSaasRestoreDeepLinks(custody, restoreOwner);
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.
     const refreshResult = await custody.performRefresh();
-    if (refreshResult.status === 'ok' && refreshResult.accessToken) {
-      // A fresh login may have replaced the restored credential after refresh
-      // resolved but before this continuation resumed. Verify the owner before
-      // reading keys so an old access token can never be paired with a
-      // successor's E2EE custody.
-      if (ownerIfActive() !== restoreOwner) {
-        return { status: 'refresh_failed' };
-      }
-      // Also restore E2EE keys if available. The restore awaits a decrypt, so a
-      // login can land inside it: the owner re-check after it is what keeps
-      // these keys paired with the access token above.
-      const e2eeKeys = await custody.restoreE2EEKeys();
-      const state = custody.getCredentialCustodyState();
-      if (!isSenderCurrent(sender) || state.credentialOwner !== restoreOwner) {
-        return { status: 'refresh_failed' };
-      }
-      // Only the saas restore verifies the owner an erasure link is fenced by: owner
-      // numbers are not unique across custodies (#86 S3), so a self-hosted restore
-      // must never bind a saas link.
-      if (isSaas) bindOwnerlessErasureLinks(restoreOwner);
-      return {
-        status: 'restored',
-        accessToken: refreshResult.accessToken,
-        sessionId: refreshResult.sessionId,
-        e2eeKeys,
-        rememberMe: restored.rememberMe,
-        credentialOwner: state.credentialOwner,
-        pendingE2EEUnlock: state.pendingE2EEUnlock,
-      };
+    if (refreshResult.status !== 'ok' || !refreshResult.accessToken) {
+      return { status: 'refresh_failed' };
     }
-    return { status: 'refresh_failed' };
+    // A fresh login may have replaced the restored credential after refresh
+    // resolved but before this continuation resumed. Verify the owner before
+    // reading keys so an old access token can never be paired with a
+    // successor's E2EE custody.
+    if (ownerIfActive() !== restoreOwner) {
+      return { status: 'refresh_failed' };
+    }
+    // Also restore E2EE keys if available. The restore awaits a decrypt, so a
+    // login can land inside it: the owner re-check after it is what keeps
+    // these keys paired with the access token above.
+    const e2eeKeys = await custody.restoreE2EEKeys();
+    const state = custody.getCredentialCustodyState();
+    if (
+      !isRestoreCommitCurrent(
+        sender,
+        state.credentialOwner,
+        restoreOwner,
+        expectedOrigin,
+        restored.apiBase
+      )
+    ) {
+      return { status: 'refresh_failed' };
+    }
+    // Only the saas restore verifies the owner an erasure link is fenced by: owner
+    // numbers are not unique across custodies (#86 S3), so a self-hosted restore
+    // must never bind a saas link.
+    if (isSaas) bindOwnerlessErasureLinks(restoreOwner);
+    return {
+      status: 'restored',
+      accessToken: refreshResult.accessToken,
+      sessionId: refreshResult.sessionId,
+      apiBase: expectedOrigin,
+      e2eeKeys,
+      rememberMe: restored.rememberMe,
+      credentialOwner: restoreOwner,
+      pendingE2EEUnlock: state.pendingE2EEUnlock,
+    };
   })().finally(() => {
     if (restoreSessionByConnection.get(connectionId)?.promise === restore) {
       restoreSessionByConnection.delete(connectionId);
@@ -3627,15 +4283,24 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
   return restore;
 });
 
+registerIpc(
+  'auth:stageRegistrationE2EEKeys',
+  'connection-bound',
+  (sender, _event, data: unknown) => {
+    if (!isStoreE2EEKeysPayload(data)) {
+      return rejectInvalidAuthPayload('auth:stageRegistrationE2EEKeys');
+    }
+    return sender.custody.stageRegistrationE2EEKeys(data);
+  }
+);
+
 registerIpc('auth:storeE2EEKeys', 'connection-bound', (sender, _event, data: unknown) => {
   if (!isStoreE2EEKeysPayload(data)) {
     return rejectInvalidAuthPayload('auth:storeE2EEKeys');
   }
 
-  // Surface persistence success/failure to the renderer (#1288) — a genuine
-  // keychain/disk write failure returns false rather than being swallowed.
-  // Staged in the SENDER's custody (#86 S2), so keys staged by one connection can only
-  // ever be adopted by that connection's own next credential, never by another's.
+  // Legacy un-nonced staging entry point kept for pre-v47 SPA compatibility.
+  // tokenManager.storeE2EEKeys refuses to stage without a registration nonce.
   return sender.custody.storeE2EEKeys(data);
 });
 
@@ -3678,7 +4343,10 @@ registerIpc(
     //
     // Deep links are saas-only (#86), so only a saas logout forgets them: a self-hosted
     // connection signing out must not wipe the saas connection's pending invite.
-    if (sender.service.serviceId === SAAS_SERVICE_ID) forgetDeliveredDeepLinks();
+    if (sender.service.serviceId === SAAS_SERVICE_ID) {
+      cachedSpaDecision = null;
+      forgetDeliveredDeepLinks();
+    }
     await sender.custody.performLogout(data?.accessToken);
     return undefined;
   }
@@ -3725,6 +4393,9 @@ registerIpc('auth:clearTokens', 'connection-bound', (sender, _event, opts: unkno
   // connection's profile, nor one chosen from disk or by default (the double-clear
   // class above, #86).
   sender.custody.clearTokens();
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+  }
   // Saas-only, as in `auth:logout`: another connection's clear never reaches saas's links.
   if (!keepDeepLinks && sender.service.serviceId === SAAS_SERVICE_ID) {
     forgetDeliveredDeepLinks();
@@ -3769,6 +4440,9 @@ registerIpc('auth:clearTokensIfOwner', 'connection-bound', (sender, _event, owne
   // would erase it and the retry would land with the invite silently gone.
   // That is #2363's own symptom on a new path.
   // S3 (#86): checked only against the sender's own custody, as for E2EE keys above.
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    cachedSpaDecision = null;
+  }
   return sender.custody.clearTokensIfOwner(owner);
 });
 
@@ -3797,367 +4471,27 @@ registerIpc(
   { refusal: () => '' }
 );
 
-// ─── PiP (Picture-in-Picture) Window Management ──────────────────────
-type PipWindowEntry = {
-  window: BrowserWindow;
-  /** The opener's document when the PiP opened; its pushes go there or nowhere. */
-  ownerRef: ConnectionRef;
-  ownerFrameTreeNodeId: number;
-  remoteSpaUrl: string | null;
-  /**
-   * #3104 D6 — the per-window capability that authenticates this PiP on the
-   * renderer-side `concord-pip` RPC channel. Minted here because the main
-   * process is the only out-of-band path between two renderers, and disclosed
-   * only by `pip:opened` (to the main window) and `pip:session` (to this PiP's
-   * own main frame). Never log it: the private reply channel is NAMED from it.
-   */
-  sessionToken: string;
-};
-/**
- * #86 RT4: the PiP namespace is per connection. Invariant: every entry is keyed
- * `<owner connectionId>:<renderer id>`, and every lookup builds its key from the
- * SENDER's own connectionId (`pipKey`), so a connection can neither collide with,
- * address nor observe another connection's PiP: a foreign id is exactly an absent
- * one. The key is injective because neither half can contain ':' (connection ids
- * are base64url; a PiP id must pass `isPipId`), and an id that fails `isPipId`
- * names no PiP at all. Iterating `values()` (quit, content protection, stale-origin
- * teardown) is process-wide on purpose.
- */
-const pipWindows = new Map<string, PipWindowEntry>();
-let lastPipOpenRejectionLog = -Infinity;
+// ─── Call pop-out windows (callPopoutWindows.ts) ──────────────────────
 
-function pipKey(connectionId: ConnectionId, id: unknown): string | null {
-  return isPipId(id) ? `${connectionId}:${id}` : null;
-}
-
-/** #86 RT5: the live PiPs one connection holds, counted against its own cap. */
-function livePipCountFor(connectionId: ConnectionId): number {
-  let count = 0;
-  for (const entry of pipWindows.values()) {
-    if (entry.ownerRef.connectionId === connectionId) count += 1;
-  }
-  return count;
-}
-
-// #86 RT5: a disposed connection's PiPs are destroyed by its teardown, whose 'closed'
-// runs forgetWindow; its open-rate history is dropped here.
-onGenerationAdvanced((id, _from, _to, reason) => {
-  if (reason === 'disposed') releasePipOpenBudget(id);
+initCallPopouts({
+  protectAtCreation: (window) =>
+    applyContentProtectionAtCreation(window, readContentProtectionPref(), 'call pop-out'),
+  readDeveloperModePref,
+  isQuitting: () => isQuitting,
 });
-
-/** Force-close PiP children during full-app shutdown so renderer unload guards cannot veto quit. */
-function destroyPipWindowsForQuit(): void {
-  for (const { window: pip } of pipWindows.values()) {
-    if (!pip.isDestroyed()) pip.destroy();
-  }
-}
-
-/**
- * Invariant: after every remote-SPA state write, no open PiP is pinned to a remote
- * origin other than the current one. Admission refuses such a PiP on every
- * pip-scoped channel, its own `pip:close` included, and the window is frameless,
- * so leaving it open would strand it until quit. The predicate is admission's own
- * (`pipSpaOriginFor` against the current origin), so a PiP is torn down exactly
- * when it would be refused: one that pinned nothing (bundled, cached, self-hosted)
- * is never touched, and one whose pin is still current (same origin, new hash)
- * stays open. Teardown is `destroyPip`, the path `disposeConnectionView` uses:
- * destroy() cannot be vetoed by a renderer beforeunload guard, and the 'closed'
- * it guarantees pushes `pip:closed` and drops the registry membership once.
- */
-function closePipsPinnedToStaleOrigin(): void {
-  const current = getRemoteSpaBaseUrl();
-  for (const { window: pip } of pipWindows.values()) {
-    if (pip.isDestroyed()) continue;
-    const pinned = pipSpaOriginFor(pip.webContents);
-    if (pinned !== null && pinned !== current) destroyPip(pip.webContents);
-  }
-}
-// setRemoteSpaState is the only writer of the remote-SPA origin, and runs this.
-onSpaStateChange(closePipsPinnedToStaleOrigin);
-
-/**
- * Resolve the PiP `id` names together with WHICH of the two permitted
- * relationships the sender holds. `pip:close` / `pip:setAlwaysOnTop` accept
- * either; `pip:session` accepts only the PiP's own main frame, because the
- * token it returns is a working capability rather than a window mutation.
- */
-type PipIpcEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
-
-/**
- * The remote-SPA URL a PiP opener of `serviceId` runs on: the current one for `saas`,
- * and null for any other service, which never loads the remote SPA (C7). An unknown
- * service gets null, which admits only the bundled and cached documents.
- */
-function remoteSpaUrlForService(serviceId: ServiceId | undefined): string | null {
-  return serviceId === SAAS_SERVICE_ID ? getRemoteSpaUrl() : null;
-}
-
-function resolvePipSender(
-  event: PipIpcEvent,
-  connectionId: ConnectionId,
-  id: unknown
-): { entry: PipWindowEntry; isPipMainFrame: boolean } | null {
-  const key = pipKey(connectionId, id);
-  if (key === null) return null;
-  const senderFrame = event.senderFrame;
-  if (!senderFrame) return null;
-  const entry = pipWindows.get(key);
-  if (!entry || entry.window.isDestroyed()) return null;
-  const isPipMainFrame =
-    event.sender === entry.window.webContents &&
-    senderFrame.frameTreeNodeId === entry.window.webContents.mainFrame.frameTreeNodeId;
-  // An owner frame is checked against its OWN service's remote origin, as at pip:open: a
-  // self-hosted owner stays on app://concord when the saas remote SPA turns on.
-  const ownerService = recordFor(entry.ownerRef.connectionId)?.serviceId;
-  if (
-    !isValidPipOpenSender(
-      senderFrame.url,
-      app.isPackaged,
-      isPipMainFrame ? entry.remoteSpaUrl : remoteSpaUrlForService(ownerService)
-    )
-  ) {
-    return null;
-  }
-  const isOwnerFrame = entry.ownerFrameTreeNodeId === senderFrame.frameTreeNodeId;
-  if (!isOwnerFrame && !isPipMainFrame) return null;
-  return { entry, isPipMainFrame };
-}
-
-/**
- * #86: the PiP `id` names, looked up in the sender's own connection's namespace
- * (RT4) and resolved as above. The binding is main-held, so a document of
- * connection B can never reach a PiP connection A opened, whatever ids or frame
- * ids the two happen to share. The owner re-check is defence in depth.
- */
-function resolveOwnedPip(
-  sender: ConnectionSender,
-  event: PipIpcEvent,
-  id: unknown
-): { entry: PipWindowEntry; isPipMainFrame: boolean } | null {
-  const resolved = resolvePipSender(event, sender.ref.connectionId, id);
-  if (resolved?.entry.ownerRef.connectionId !== sender.ref.connectionId) return null;
-  return resolved;
-}
-
-/** The origin of the remote-SPA URL a PiP loads, or null (none, unparseable, opaque). */
-function pipSpaOriginOf(url: string | null): string | null {
-  if (url === null) return null;
-  try {
-    const { origin } = new URL(url);
-    return origin === 'null' ? null : origin;
-  } catch {
-    return null;
-  }
-}
-
-/** Log a refused pip:open at most once per 5 s, then reject (#178). */
-function rejectPipOpen(): never {
-  const now = performance.now();
-  if (now - lastPipOpenRejectionLog >= 5_000) {
-    lastPipOpenRejectionLog = now;
-    console.warn('[pip:open] rejected — sender or options validation failed');
-  }
-  throw new Error('PiP could not be opened');
-}
-
-function getPipLoadUrl(id: string, pipRemoteUrl: string | null, openerOnCache: boolean): string {
-  if (!app.isPackaged) return `http://localhost:3001#/pip/${id}`;
-  // Tier 3: keep the remote SPA's `/spa/<sha>/` path; origin-only URLs fall through to
-  // nginx's catch-all and can reach the marketing site (#802).
-  if (pipRemoteUrl) return buildRemotePipUrl(pipRemoteUrl, id);
-  // #1870: a saas opener serving from the signed last-known-good cache needs a child on
-  // the SAME cache origin, not the possibly-older bundled asset. Derived from the live
-  // opener URL (stateless) so it cannot drift from the effective mode.
-  if (openerOnCache) return `${SPA_CACHE_SCHEME}://${SPA_CACHE_HOST}/index.html#/pip/${id}`;
-  // #830: PiP bundled mode loads via app:// for consistent origin.
-  return `app://concord/index.html#/pip/${id}`;
-}
-
-/** Re-focus an existing PiP only for the frame (and connection) that opened it (#178). */
-function focusExistingPip(
-  existing: PipWindowEntry,
-  ownerRef: ConnectionRef,
-  senderFrameId: number
-): void {
-  if (
-    existing.ownerFrameTreeNodeId !== senderFrameId ||
-    existing.ownerRef.connectionId !== ownerRef.connectionId ||
-    existing.window.isDestroyed()
-  )
-    throw new Error('PiP could not be opened');
-  existing.window.focus();
-}
-
-registerIpc(
-  'pip:open',
-  'app-global-mutate',
-  async (sender, event, opts: unknown): Promise<void> => {
-    // #178 re-expressed for #86: registerIpc admitted only the FOREGROUND connection's
-    // bound primary main frame (never a PiP, a subframe or a hidden view, which must
-    // not raise an always-on-top window); the PiP belongs to that opener connection.
-    // Defense-in-depth on top: the frame must also be a PiP-opener document and the
-    // options must match the closed schema.
-    const senderFrame = sender.frame;
-    const opener = sender.record;
-    // The remote SPA and its LKG cache are saas-only (C7): a self-hosted opener runs on
-    // app://concord whatever the remote-SPA state says, so it is validated, and its PiP
-    // loaded, with no remote origin. Checking it against the saas origin refused it.
-    const remoteUrl = remoteSpaUrlForService(opener.serviceId);
-    if (
-      !isValidPipOpenSender(senderFrame.url, app.isPackaged, remoteUrl) ||
-      !isPipOpenOptions(opts)
-    )
-      return rejectPipOpen();
-
-    const ownerRef = refOf(opener);
-    // #86 RT4: the opener's own namespace, so another connection's PiP of the same id
-    // is invisible here: no refusal, no focus, a fresh window.
-    const key = pipKey(ownerRef.connectionId, opts.id);
-    if (key === null) return rejectPipOpen();
-    const existing = pipWindows.get(key);
-    if (existing) return focusExistingPip(existing, ownerRef, senderFrame.frameTreeNodeId);
-
-    // Failed loads spend a token so retries cannot bypass the window-churn limit.
-    // #86 RT5: the token bucket and a window cap are per connection, so one connection
-    // cannot spend another's budget; the 12-window ceiling stays process-wide.
-    if (
-      pipWindows.size >= MAX_PIP_WINDOWS ||
-      livePipCountFor(ownerRef.connectionId) >= MAX_PIP_WINDOWS_PER_CONNECTION ||
-      !consumePipOpenToken(ownerRef.connectionId)
-    )
-      throw new Error('PiP could not be opened');
-
-    // Already null for a self-hosted opener (above): its PiP loads the bundled renderer.
-    const pipRemoteUrl = remoteUrl;
-    const openerOnCache =
-      opener.serviceId === SAAS_SERVICE_ID &&
-      opener.webContents.getURL().startsWith(`${SPA_CACHE_SCHEME}://${SPA_CACHE_HOST}/`);
-    const contentProtectionEnabled = readContentProtectionPref();
-    const sessionToken = mintPipSessionToken();
-    // #86 R8: built by shellWindow on the OPENER's session and bound 'pip' to its
-    // connection.
-    const pip = createPipWindow(
-      event.sender,
-      {
-        width: opts.width || 320,
-        height: opts.height || 240,
-        minWidth: 160,
-        minHeight: 120,
-        frame: false,
-        // #806: opt out of the OS-drawn drop shadow so the lightweight chrome
-        // visually reads as "floating glass" rather than "compact app window".
-        // On macOS this drops the standard window shadow; on Wayland and X11
-        // the compositor decides regardless. Safe on Windows (no-op).
-        hasShadow: false,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        resizable: true,
-        title: opts.title || 'Concord Voice PiP',
-        webPreferences: {
-          preload: path.join(__dirname, '../preload/preload.js'),
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-        },
-        backgroundColor: '#000',
-      },
-      // Pinned on the PiP's binding: its own frame keeps pip-scoped admission for
-      // the remote SPA only while this is still the current origin.
-      pipSpaOriginOf(pipRemoteUrl)
-    );
-    if (!pip) throw new Error('PiP could not be opened');
-    applyContentProtectionAtCreation(pip, contentProtectionEnabled, 'PiP window');
-
-    // A synchronous load failure must not leave an untracked native window.
-    let ready: Promise<void>;
-    try {
-      ready = pip.loadURL(getPipLoadUrl(opts.id, pipRemoteUrl, openerOnCache));
-    } catch {
-      if (!pip.isDestroyed()) pip.destroy();
-      throw new Error('PiP could not be opened');
-    }
-
-    pipWindows.set(key, {
-      window: pip,
-      ownerRef,
-      ownerFrameTreeNodeId: senderFrame.frameTreeNodeId,
-      remoteSpaUrl: pipRemoteUrl,
-      sessionToken,
-    });
-
-    const forgetWindow = () => {
-      if (pipWindows.get(key)?.window !== pip) return;
-      pipWindows.delete(key);
-      sendToConnection(ownerRef, 'pip:closed', { id: opts.id });
-    };
-    pip.on('closed', forgetWindow);
-
-    // #3104 D6 — deliberately a PUSH, symmetric with 'pip:closed' above. The
-    // opener's signaling proxy must already know the capability when the
-    // PiP's own renderer finishes booting and issues its first RPC; a pull would
-    // race that boot. The PiP window gets its copy by pulling 'pip:session'.
-    try {
-      sendToConnection(ownerRef, 'pip:opened', { id: opts.id, token: sessionToken });
-      await ready;
-      if (pip.isDestroyed()) throw new Error('PiP closed during load');
-    } catch {
-      if (!pip.isDestroyed()) pip.destroy();
-      forgetWindow();
-      throw new Error('PiP could not be opened');
-    }
-  },
-  // A refused sender rejects like every other refused open (#178): never a silent resolve.
-  { refusal: () => Promise.reject(new Error('PiP could not be opened')) }
-);
-
-registerIpc(
-  'pip:close',
-  'pip-scoped',
-  (sender, event, opts: { id: string }) => {
-    resolveOwnedPip(sender, event, opts.id)?.entry.window.close();
-  },
-  { refusal: () => undefined }
-);
 
 registerIpc(
   'pip:setAlwaysOnTop',
-  'pip-scoped',
-  (sender, event, opts: { id: string; flag: boolean }) => {
-    resolveOwnedPip(sender, event, opts.id)?.entry.window.setAlwaysOnTop(opts.flag);
-  },
-  { refusal: () => undefined }
+  'connection-bound',
+  (sender, _event, payload: unknown) => setCallPopoutAlwaysOnTop(sender.record, payload),
+  { refusal: () => false }
 );
 
-/**
- * #3104 D6 — disclose one PiP's session capability to that PiP alone.
- *
- * This is the whole trust boundary for the renderer-side `concord-pip` RPC
- * channel: `BroadcastChannel` reaches every same-origin document, so the proxy
- * in the main renderer can only distinguish a real PiP by a secret the PiP
- * could not have obtained on its own. `resolvePipSender` proves the caller is
- * this window's main frame (same `webContents`, same `frameTreeNodeId` as its
- * `mainFrame`, and a permitted frame URL), which no other document can forge.
- *
- * The OPENER frame is refused even though it passes the ownership check used by
- * `pip:close`: it already received the token on the `pip:opened` push, so a
- * second disclosure path would widen the surface for nothing.
- *
- * Fails closed to `null` on every other input. The renderer treats `null` as
- * "this window gets no PiP voice", never as "proceed unauthenticated".
- *
- * The token is never logged — the private reply channel is NAMED from it, so
- * printing it is equivalent to publishing it.
- */
 registerIpc(
-  'pip:session',
-  'pip-scoped',
-  (sender, event, opts: unknown): { token: string } | null => {
-    const id = (opts as { id?: unknown } | null | undefined)?.id;
-    const resolved = resolveOwnedPip(sender, event, id);
-    if (!resolved?.isPipMainFrame) return null;
-    return { token: resolved.entry.sessionToken };
-  },
-  { refusal: () => null }
+  'pip:return',
+  'app-global-mutate',
+  (sender, _event, payload: unknown) => returnToCall(sender.record, payload),
+  { refusal: () => false }
 );
 
 registerIpc(
@@ -4225,9 +4559,7 @@ registerIpc(
   { method: 'on' }
 );
 
-// Prevent multiple instances
-const gotTheLock = app.requestSingleInstanceLock();
-
+// Wire deep-link and second-instance handlers only in the primary instance.
 if (gotTheLock) {
   handleProtocolDeepLinksFromArgv(process.argv, 'argv');
 
@@ -4252,15 +4584,13 @@ if (gotTheLock) {
     // Someone tried to run a second instance, focus our window
     focusShellWindow();
   });
-} else {
-  app.quit();
 }
 
 /**
  * Whether `contents` is the live saas connection's own primary view (#86 RT3). A
  * did-fail-load is evidence about its own contents only, and self-heal reloads the
  * saas view and can clear the app-wide remote-SPA origin, so a self-hosted view, a
- * PiP or an unbound contents must not reach it. Resolved at each event.
+ * call pop-out or any other unbound contents must not reach it. Resolved at each event.
  */
 function isLiveSaasPrimary(contents: WebContents): boolean {
   const bound = boundRecordFor(contents);
@@ -4272,8 +4602,8 @@ function isLiveSaasPrimary(contents: WebContents): boolean {
 // a bound view may navigate only to the targets of its connection kind (packaged:
 // `app://concord` for every kind, the remote SPA origin and `spa-cache://concord`
 // for `saas` only; dev: any localhost), an https: target goes to the OS browser,
-// every in-app window.open is denied, and an unbound contents fails closed. The
-// billing sheet's own Stripe-only gate stays first (billing/billingWindow.ts).
+// every in-app window.open but a call pop-out is denied, and an unbound contents (a
+// call pop-out included) fails closed. The billing sheet's own Stripe-only gate stays first (billing/billingWindow.ts).
 app.on('web-contents-created', (_, contents) => {
   installNavigationGate(contents, connectionSessionDeps);
 

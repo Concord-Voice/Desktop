@@ -85,14 +85,18 @@ a directory except through `git worktree remove`.
 
 A `red-team-critical` dispatch is admitted only when one of these holds:
 
-- **RC-1 / RC-2.** A `context_files` entry that exists in the repository, or a
-  path changed on the requested existing `branch`, falls under the core-crypto
-  (RC-1) or key-custody (RC-2) prefixes in `src/gate/activation.ts`. Prompt
-  text is never inspected.
-- **RC-3.** `escalation_task_id` names a completed audit-ledger entry in a
-  valid hash chain, of a `red-team` run whose output reports a CRITICAL or
-  HIGH finding (`P0`/`P1`). This assumes only the trusted bridge can write the
-  ledger; its unkeyed hash chain cannot authenticate a writer.
+- **RC-1 / RC-2.** A `context_files` entry that exists in the repository
+  (canonicalized via `realpath` before prefix evaluation), or a path changed on
+  the requested existing `branch`, falls under the core-crypto (RC-1) or
+  key-custody (RC-2) prefixes in `src/gate/activation.ts`. Prompt text is never
+  inspected.
+- **RC-3.** `escalation_task_id` names a completed, zero-exit, in-process
+  `red-team` run tracked by this bridge instance (and recorded in a valid
+  audit-ledger hash chain) whose `stdout` contains a line-anchored structured
+  `ESCALATE:` or `SEVERITY:` marker (`P0`, `P1`, `CRITICAL`, or `HIGH`).
+  Escalations are single-use (consumed on RC-3 admission) and bound to the
+  originating branch when `branch` is specified; disk-only or forged ledger
+  entries are refused.
 - **RC-4.** None of the above holds, and a human approves through **MCP
   elicitation** (`elicitation/create`, a yes/no form). If the MCP client does
   not declare the elicitation capability, the request errors or times out (5
@@ -100,6 +104,6 @@ A `red-team-critical` dispatch is admitted only when one of these holds:
 
 The audit record stores the criterion that admitted the dispatch.
 
-RC-1 and RC-2 rest on paths the caller supplies. They route intent, and they
-are not an authorization boundary. RC-4 is the only criterion that a model
-cannot satisfy by itself.
+RC-1 and RC-2 rest on paths the caller supplies. They are intent-routing
+heuristics, not an authorization boundary. RC-4 is the only criterion that
+requires explicit human authorization and cannot be satisfied by a model alone.

@@ -49,10 +49,6 @@ vi.mock('@/renderer/components/Auth/RecoveryApprovalModal', () => ({
   default: () => <div data-testid="recovery-approval-modal" />,
 }));
 
-vi.mock('@/renderer/components/Settings/RecoveryCircle', () => ({
-  default: () => <div data-testid="recovery-circle" />,
-}));
-
 vi.mock('@/renderer/components/Settings/MFA.css', () => ({}));
 
 import MFATierSelector from '@/renderer/components/Settings/MFATierSelector';

@@ -6,12 +6,16 @@ import { SSOButton } from './SSOButton';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
 import { ensureMachineId } from '../../services/system/apiClient';
-import { apiUrl } from '../../services/system/runtimeServerBase';
+import {
+  captureRuntimeServerSelection,
+  runtimeServerSelectionIsCurrent,
+} from '../../services/system/runtimeServerBase';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
+import { stageRegistrationE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import { abandonSSOReservation } from '../../services/system/ssoService';
-import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
+import { useClientConfigStore, useLegalUrls } from '../../stores/ui/clientConfigStore';
+import SafeLink from '../Markdown/SafeLink';
 import {
   usePendingRegistrationStore,
   type PendingRegistrationResponse,
@@ -31,6 +35,8 @@ interface FormData {
   password: string;
   confirmPassword: string;
   ageConfirmed: boolean;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
 }
 
 interface FormErrors {
@@ -39,6 +45,8 @@ interface FormErrors {
   password?: string;
   confirmPassword?: string;
   ageConfirmed?: string;
+  termsAccepted?: string;
+  privacyAccepted?: string;
   general?: string;
 }
 
@@ -51,12 +59,15 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
     password: '',
     confirmPassword: '',
     ageConfirmed: false,
+    termsAccepted: false,
+    privacyAccepted: false,
   });
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordsMatch, setPasswordsMatch] = useState(false);
   const { begin: beginSSO } = useSSOFlow();
+  const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
   );
@@ -103,9 +114,15 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
       newErrors.confirmPassword = 'Passwords do not match';
     }
 
-    // Age confirmation
+    // Age & legal policy confirmations
     if (!formData.ageConfirmed) {
       newErrors.ageConfirmed = 'You must confirm you are at least 16 years old';
+    }
+    if (!formData.termsAccepted) {
+      newErrors.termsAccepted = 'You must accept the Terms of Service';
+    }
+    if (!formData.privacyAccepted) {
+      newErrors.privacyAccepted = 'You must accept the Privacy Policy';
     }
 
     setErrors(newErrors);
@@ -169,10 +186,11 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
 
       console.debug('Keys generated, registering with server...');
 
-      const machineId = await ensureMachineId();
+      const requestSelection = captureRuntimeServerSelection();
+      const machineId = await ensureMachineId(requestSelection.apiBase);
 
       // Register with backend
-      const response = await fetch(apiUrl('/api/v1/auth/register'), {
+      const response = await fetch(`${requestSelection.apiBase}/api/v1/auth/register`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -184,6 +202,8 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
           username: formData.username,
           password: formData.password,
           age_confirmation: formData.ageConfirmed,
+          terms_accepted: formData.termsAccepted,
+          privacy_accepted: formData.privacyAccepted,
           public_key: publicKeyBase64,
           wrapped_private_key: keys.wrappedPrivateKey,
           key_derivation_salt: keys.keyDerivationSalt,
@@ -243,9 +263,24 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
       //      the whole policy — registration already succeeded server-side, so
       //      failing it over a recoverable persistence miss would contradict
       //      #1278.
-      await persistE2EESessionKeys(e2eeService.getSessionKeys());
+      if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+        e2eeService.clearKeys();
+        throw new Error('Registration interrupted because the server changed. Please try again.');
+      }
 
-      usePendingRegistrationStore.getState().setPending(data);
+      const registrationNonce = await stageRegistrationE2EESessionKeys(
+        e2eeService.getSessionKeys()
+      );
+
+      if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+        e2eeService.clearKeys();
+        throw new Error('Registration interrupted because the server changed. Please try again.');
+      }
+
+      usePendingRegistrationStore.getState().setPending(data, {
+        apiBase: requestSelection.apiBase,
+        registrationNonce,
+      });
       onSuccess({ pendingId: data.pending_id, email: data.email });
     } catch (error) {
       console.error('Registration error:', errorMessage(error));
@@ -441,7 +476,7 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
             </div>
           </div>
 
-          {/* Age Confirmation */}
+          {/* Age & Legal Policy Confirmations */}
           <div className="form-group">
             <label className="checkbox-label">
               <input
@@ -453,6 +488,36 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
               <span className="checkbox-title">I confirm I am at least 16 years old</span>
             </label>
             {errors.ageConfirmed && <span className="form-error">{errors.ageConfirmed}</span>}
+          </div>
+
+          <div className="form-group">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={formData.termsAccepted}
+                onChange={handleChange('termsAccepted')}
+                disabled={isSubmitting}
+              />
+              <span className="checkbox-title">
+                I accept the <SafeLink href={termsUrl}>Terms of Service</SafeLink>
+              </span>
+            </label>
+            {errors.termsAccepted && <span className="form-error">{errors.termsAccepted}</span>}
+          </div>
+
+          <div className="form-group">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={formData.privacyAccepted}
+                onChange={handleChange('privacyAccepted')}
+                disabled={isSubmitting}
+              />
+              <span className="checkbox-title">
+                I accept the <SafeLink href={privacyPolicyUrl}>Privacy Policy</SafeLink>
+              </span>
+            </label>
+            {errors.privacyAccepted && <span className="form-error">{errors.privacyAccepted}</span>}
           </div>
 
           {/* General Error */}

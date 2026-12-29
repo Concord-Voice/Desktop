@@ -6,7 +6,7 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   refreshAccessToken: vi.fn(),
 }));
 
-import { nuclearReset } from '@/renderer/services/system/resetService';
+import { gracefulReset, nuclearReset } from '@/renderer/services/system/resetService';
 import { useAudioSettingsStore } from '@/renderer/stores/audio/audioSettingsStore';
 import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStore';
 import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
@@ -93,5 +93,18 @@ describe('nuclearReset preserves device-local settings (#1603)', () => {
       (layout?.sidebarProfiles as { dm?: { left?: { width?: number } } } | undefined)?.dm?.left
         ?.width
     ).toBe(320);
+  });
+
+  it('clears recent emoji history on nuclearReset while preserving it on gracefulReset', () => {
+    localStorage.setItem(
+      'concord-emoji-recent',
+      JSON.stringify([{ emoji: '😀', count: 1, lastUsed: 1 }])
+    );
+
+    gracefulReset();
+    expect(localStorage.getItem('concord-emoji-recent')).not.toBeNull();
+
+    nuclearReset();
+    expect(localStorage.getItem('concord-emoji-recent')).toBeNull();
   });
 });

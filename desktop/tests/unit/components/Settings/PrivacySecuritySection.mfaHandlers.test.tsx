@@ -499,7 +499,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
   });
 
-  it('onToggleRecoveryHardened PUTs {enabled, password, mfa_code} and resolves accepted', async () => {
+  it('onToggleRecoveryHardened PUTs the scoped email_phone policy with its step-up proof', async () => {
     const h = await renderAndCaptureHandlers();
     mockApiFetch.mockResolvedValueOnce(ok({ recovery_hardened: true }));
     await expect(h.onToggleRecoveryHardened(true, 'pw', '123456', ctx())).resolves.toEqual({
@@ -508,6 +508,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
     expect(lastBodyFor('/api/v1/mfa/recovery-hardened')).toEqual({
       enabled: true,
+      scope: 'email_phone',
       password: 'pw', // pragma: allowlist secret
       mfa_code: '123456',
     });

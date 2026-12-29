@@ -96,6 +96,11 @@ const NO_INDICATOR_BY_DESIGN = [
     selector: '.voice-view__voice-area:focus',
     reason: 'programmatic tabIndex=-1 focus target after a layout swap, not a control',
   },
+  {
+    file: 'components/Voice/PopoutFrame.css',
+    selector: '.popout:focus',
+    reason: 'programmatic tabIndex=-1 focus target when a pop-out opens, not a control',
+  },
 ];
 
 type Verdict = 'paints-nothing' | 'solid' | 'tint' | 'band' | 'exception' | 'offender';

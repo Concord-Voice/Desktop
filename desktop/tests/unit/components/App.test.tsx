@@ -15,6 +15,7 @@ import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { extractInviteCodes } from '@/renderer/utils/messaging/inviteUrl';
+import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 const mockDirectMessagesView = vi.hoisted(() => ({ shouldThrow: false }));
@@ -33,6 +34,9 @@ vi.mock('@/renderer/components/DirectMessages/DirectMessagesView', () => ({
     return <div data-testid="dm-view">DirectMessagesView</div>;
   },
 }));
+vi.mock('@/renderer/components/Airspace/AirspacePage', () => ({
+  default: () => <div data-testid="airspace-page">AirspacePage</div>,
+}));
 vi.mock('@/renderer/components/Settings/SettingsPage', () => ({
   default: () => <div data-testid="settings-page">SettingsPage</div>,
 }));
@@ -43,11 +47,11 @@ vi.mock('@/renderer/components/Settings/AccountErasureSection', () => ({
 vi.mock('@/renderer/components/Servers/ServerSettingsPage', () => ({
   default: () => <div data-testid="server-settings-page">ServerSettingsPage</div>,
 }));
-vi.mock('@/renderer/components/Voice/PipWindow', () => ({
-  default: () => <div data-testid="pip-window">PipWindow</div>,
-}));
 vi.mock('@/renderer/components/Voice/ParticipantGrid', () => ({
   AudioOutputs: () => <div data-testid="audio-outputs" />,
+}));
+vi.mock('@/renderer/components/Voice/PopoutHost', () => ({
+  default: () => <div data-testid="popout-host" />,
 }));
 vi.mock('@/renderer/hooks/messaging/useWebSocket', () => ({
   useWebSocket: vi.fn(),
@@ -58,7 +62,10 @@ vi.mock('@/renderer/components/ui/ConnectionLostOverlay', () => ({
 vi.mock('@/renderer/components/ui/ForceUpdateOverlay', () => ({
   default: () => null,
 }));
-vi.mock('@/renderer/components/ui/UpdateBanner', () => ({
+vi.mock('@/renderer/components/Updates/UpdateModal', () => ({
+  default: () => null,
+}));
+vi.mock('@/renderer/components/Updates/VoiceRestartConfirmDialog', () => ({
   default: () => null,
 }));
 vi.mock('@/renderer/components/Auth/MFAChallengeModal', async () => {
@@ -89,7 +96,11 @@ vi.mock('@/renderer/components/Auth/SSOEagerUnlock', () => ({
   ),
 }));
 vi.mock('@/renderer/services/system/clientConfigService', () => ({
-  clientConfigService: { start: vi.fn(), stop: vi.fn() },
+  clientConfigService: {
+    start: vi.fn(),
+    stop: vi.fn(),
+    resetAndRefreshRuntimeServer: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   detectCodecCapabilities: vi.fn().mockResolvedValue({}),
@@ -166,8 +177,10 @@ vi.mock('@/renderer/services/messaging/gifProvider/klipyProvider', () => ({
 }));
 
 const mockHydratePostLogin = vi.fn().mockResolvedValue(undefined);
+const mockMaybeSeedUpdateRecoveryPrompt = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/renderer/services/system/postLoginHydration', () => ({
   hydratePostLogin: (...args: unknown[]) => mockHydratePostLogin(...args),
+  maybeSeedUpdateRecoveryPrompt: (...args: unknown[]) => mockMaybeSeedUpdateRecoveryPrompt(...args),
 }));
 
 import App, { handleAppRootError, __resetRestoreSessionCalledForTesting } from '@/renderer/App';
@@ -260,22 +273,6 @@ describe('App', () => {
     render(<App />);
     expect(screen.queryByRole('dialog', { name: 'Unable to join voice' })).not.toBeInTheDocument();
     expect(screen.getByTestId('auth-flow')).toBeInTheDocument();
-  });
-
-  it('does not show the microphone join dialog in a PiP window', () => {
-    useVoiceStore.setState({ joinError: 'Choose another microphone and retry.' } as Parameters<
-      typeof useVoiceStore.setState
-    >[0]);
-    const originalHash = window.location.hash;
-    window.location.hash = '#/pip/pip-test';
-    try {
-      render(<App />);
-      expect(
-        screen.queryByRole('dialog', { name: 'Unable to join voice' })
-      ).not.toBeInTheDocument();
-    } finally {
-      window.location.hash = originalHash;
-    }
   });
 
   it('renders app container with correct class', () => {
@@ -397,6 +394,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -439,6 +437,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -453,7 +452,11 @@ describe('App', () => {
     });
     // E2EE initialized from the memory-restored keys, AND post-login state
     // hydrated — not the old authenticated-but-empty half-restore.
-    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(e2eeKeys);
+    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(
+      e2eeKeys,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
+      undefined
+    );
     await waitFor(() => expect(mockHydratePostLogin).toHaveBeenCalledTimes(1));
   });
 
@@ -470,6 +473,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -502,9 +506,11 @@ describe('App', () => {
   });
 
   it('gates a restored credential with pending E2EE custody before hydration', async () => {
+    const fetchConversations = vi.spyOn(useDMStore.getState(), 'fetchConversations');
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: true,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -518,10 +524,23 @@ describe('App', () => {
     });
     expect(mockInitializeFromStoredKeys).not.toHaveBeenCalled();
     expect(mockHydratePostLogin).not.toHaveBeenCalled();
+    expect(fetchConversations).not.toHaveBeenCalled();
     expect(useE2EEStore.getState()).toMatchObject({
       needsSSOUnlock: true,
       ssoCredentialOwner: 41,
     });
+    fetchConversations.mockRestore();
+  });
+
+  it('clears isRestoring when restoreSession rejects instead of hanging', async () => {
+    const restoreSession = vi.fn().mockRejectedValue(new Error('ipc refused'));
+    Object.assign(globalThis.electron ?? {}, { restoreSession });
+
+    render(<App />);
+
+    await waitFor(() => expect(mockGracefulReset).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('auth-flow')).toBeInTheDocument());
+    expect(useAuthStore.getState().accessToken).toBeNull();
   });
 
   // ── App structure ──
@@ -768,6 +787,110 @@ describe('App', () => {
 
     expect(screen.getByTestId('dm-view')).toBeInTheDocument();
     expect(screen.getByTestId('audio-outputs')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['/app', 'main-view'],
+    ['/app/dms', 'dm-view'],
+    ['/app/airspace', 'airspace-page'],
+  ])('mute and deafen shortcuts work in a call on %s', async (path, testId) => {
+    const { voiceService } = await import('@/renderer/services/voice/voiceService');
+    const toggleMute = vi.spyOn(voiceService, 'toggleMute').mockResolvedValue(undefined);
+    const toggleDeafen = vi.spyOn(voiceService, 'toggleDeafen').mockResolvedValue(undefined);
+    const originalPath = window.location.pathname;
+    window.history.pushState({}, '', path);
+    const press = (key: string) =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true }));
+    try {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+      render(<App />);
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+
+      press('m');
+      await waitFor(() => expect(toggleMute).toHaveBeenCalledTimes(1));
+      press('d');
+      await waitFor(() => expect(toggleDeafen).toHaveBeenCalledTimes(1));
+    } finally {
+      window.history.pushState({}, '', originalPath);
+      toggleMute.mockRestore();
+      toggleDeafen.mockRestore();
+    }
+  });
+
+  it('logs a redacted line when leaving an age-restricted channel fails', async () => {
+    const { voiceService } = await import('@/renderer/services/voice/voiceService');
+    const leave = vi
+      .spyOn(voiceService, 'leaveChannel')
+      .mockRejectedValue(new Error('leave\nfailed\u202e'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      authenticateUser();
+      useChannelStore.setState({ channels: [{ id: 'voice-1', is_nsfw: true } as never] });
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+
+      render(<App />);
+
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          '[App] Failed to leave an age-restricted channel:',
+          'leave failed '
+        )
+      );
+      expect(leave).toHaveBeenCalled();
+    } finally {
+      leave.mockRestore();
+      log.mockRestore();
+      // The next reset would revoke access per channel through the mocked E2EE service.
+      useChannelStore.setState({ channels: [] });
+    }
+  });
+
+  it.each(['connected', 'reconnecting'] as const)(
+    'mounts the call pop-out host while the call is %s',
+    (connectionState) => {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState });
+
+      render(<App />);
+
+      expect(screen.getByTestId('popout-host')).toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ['disconnected', 'voice-1'],
+    ['connecting', 'voice-1'],
+    ['error', 'voice-1'],
+    ['connected', null],
+  ] as const)(
+    'does not mount the call pop-out host when the state is %s and the channel is %s',
+    (connectionState, activeChannelId) => {
+      authenticateUser();
+      useVoiceStore.setState({ activeChannelId, connectionState });
+
+      render(<App />);
+
+      // Control: the authenticated layout, which would mount the host, is on screen.
+      expect(screen.getByTestId('dm-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('popout-host')).not.toBeInTheDocument();
+    }
+  );
+
+  it('keeps the same pop-out host through a reconnect and removes it when the call ends', () => {
+    authenticateUser();
+    useVoiceStore.setState({ activeChannelId: 'voice-1', connectionState: 'connected' });
+    render(<App />);
+    const host = screen.getByTestId('popout-host');
+
+    act(() => useVoiceStore.setState({ connectionState: 'reconnecting' }));
+    expect(screen.getByTestId('popout-host')).toBe(host);
+
+    act(() => useVoiceStore.setState({ connectionState: 'connected' }));
+    expect(screen.getByTestId('popout-host')).toBe(host);
+
+    act(() => useVoiceStore.getState().reset());
+    expect(screen.queryByTestId('popout-host')).not.toBeInTheDocument();
   });
 
   it('keeps voice audio outputs mounted if the active route crashes', () => {

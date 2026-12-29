@@ -11,6 +11,9 @@ const DETECTOR_REASONS = new Set([
 ]);
 const NORMALIZATION_REASONS = new Set(['normalized', 'pair-count', 'unpaired', 'field-absent', 'invalid-elapsed', 'sr-not-advanced']);
 
+// mediasoup's bandwidth probator: a fixed SSRC, and linked to its own Sender Report since 3.34.
+const PROBATOR_SSRC = 1234;
+
 /**
  * Creates the existing separate fault-control fork without touching the real
  * reports observed by the production sampler or independent witness.
@@ -21,7 +24,8 @@ export function createFaultControlFork({ slopeMsPerSec = 2 } = {}) {
   return (entries, elapsedMs) => {
     const copied = [...entries].map((entry) => entry && typeof entry === 'object' ? { ...entry } : entry);
     const inboundForKind = (kind) => copied.filter((entry) => entry && typeof entry === 'object' &&
-      entry.type === 'inbound-rtp' && entry.kind === kind && typeof entry.remoteId === 'string');
+      entry.type === 'inbound-rtp' && entry.kind === kind && entry.ssrc !== PROBATOR_SSRC &&
+      typeof entry.remoteId === 'string');
     const [audioIn] = inboundForKind('audio');
     const [videoIn] = inboundForKind('video');
     const linkedOutbound = (inbound) => copied.filter((entry) => entry && typeof entry === 'object' &&

@@ -2,6 +2,7 @@ import { dialog, type BaseWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { registerIpc } from './registry';
+import { tryAcquireModal } from '../modalMutex';
 import { SAVE_IMAGE_MAX_BYTES } from '../../shared/saveImage';
 
 /**
@@ -58,11 +59,24 @@ export function registerSaveImageHandler(windowProvider: WindowProvider): void {
           ? Buffer.from(bytes)
           : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-      const win = windowProvider();
-      const options = { defaultPath: safeImageName(suggestedName) };
-      const result = win
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showSaveDialog(options);
+      // One main-owned modal at a time (`modalMutex.ts`). While another is up this save raises
+      // no dialog and is answered as cancelled: the reason set of this reply is closed, and
+      // the image stays in the chat for a retry.
+      const releaseModal = tryAcquireModal('save-dialog');
+      if (!releaseModal) {
+        console.warn('[saveImage] another prompt is open; save not started');
+        return { ok: true, canceled: true };
+      }
+      let result: Electron.SaveDialogReturnValue;
+      try {
+        const win = windowProvider();
+        const options = { defaultPath: safeImageName(suggestedName) };
+        result = win
+          ? await dialog.showSaveDialog(win, options)
+          : await dialog.showSaveDialog(options);
+      } finally {
+        releaseModal();
+      }
       if (result.canceled || !result.filePath) {
         return { ok: true, canceled: true };
       }

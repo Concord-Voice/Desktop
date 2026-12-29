@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useId, useSyncExternalStore } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   MessageSquare,
   Users,
@@ -27,21 +27,14 @@ import ServerTagBadge from '../common/ServerTagBadge';
 import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { subscribeSearchScopeInvalidations } from '../../services/messaging/searchService';
-import { apiFetch } from '../../services/system/apiClient';
-import {
-  apiRequestContextIsCurrent,
-  captureApiRequestContext,
-  type ApiRequestContext,
-} from '../../services/system/requestContext';
-import {
-  captureRuntimeServerSelection,
-  onRuntimeServerSelectionChange,
-} from '../../services/system/runtimeServerBase';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { IDENTITY_MEDIA_TIMEOUT_MS, readIdentityMedia } from '../../utils/ui/identityMedia';
-import { useAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import {
+  useAuthenticatedGroupDmIconUrl,
+  useAuthenticatedMediaUrl,
+} from '../../hooks/ui/useAuthenticatedMediaUrl';
 import { describeMessagePreview, truncateSenderName } from '../../utils/messaging/messagePreview';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import CreateGroupModal from './CreateGroupModal';
@@ -75,60 +68,6 @@ interface ConversationAvatarProps {
   currentUserId: string;
   other?: DMParticipant;
   status: string;
-}
-
-interface GroupIconOwner {
-  conversationId: string;
-  source: string;
-  currentUserId: string;
-  context: ApiRequestContext;
-  controller: AbortController;
-  disposed: boolean;
-  objectUrl: string | null;
-}
-
-interface LoadedGroupIcon {
-  owner: GroupIconOwner;
-  url: string;
-}
-
-const supportedIconTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const normalizeIconType = (value: string) => value.split(';')[0].trim().toLowerCase();
-const readServerEpoch = () => captureRuntimeServerSelection().epoch;
-
-function disposeGroupIcon(owner: GroupIconOwner): void {
-  if (owner.disposed) return;
-  owner.disposed = true;
-  owner.controller.abort();
-  const url = owner.objectUrl;
-  owner.objectUrl = null;
-  if (url !== null) URL.revokeObjectURL(url);
-}
-
-function groupIconIdentityMatches(
-  owner: GroupIconOwner,
-  row: DMConversation | undefined,
-  userId: string
-): boolean {
-  return (
-    row?.id === owner.conversationId &&
-    row.isGroup &&
-    row.iconUrl === owner.source &&
-    userId === owner.currentUserId &&
-    apiRequestContextIsCurrent(owner.context)
-  );
-}
-
-function groupIconMatches(
-  owner: GroupIconOwner,
-  row: DMConversation | undefined,
-  userId: string
-): boolean {
-  return (
-    !owner.disposed &&
-    !owner.controller.signal.aborted &&
-    groupIconIdentityMatches(owner, row, userId)
-  );
 }
 
 /** Get display name for a conversation (other user's name for 1:1, group name for group) */
@@ -173,125 +112,18 @@ const ConversationAvatar: React.FC<ConversationAvatarProps> = ({
   status,
 }) => {
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
-  const [groupImage, setGroupImage] = useState<LoadedGroupIcon | null>(null);
-  const [ownershipRevision, setOwnershipRevision] = useState(0);
-  const groupOwnerRef = useRef<GroupIconOwner | null>(null);
-  const authGeneration = useAuthStore((state) => state.authGeneration);
-  const accountUserId = useUserStore((state) => state.user?.id ?? '');
-  const serverEpoch = useSyncExternalStore(
-    onRuntimeServerSelectionChange,
-    readServerEpoch,
-    readServerEpoch
+  const { url: groupIconUrl, reportDecodeError } = useAuthenticatedGroupDmIconUrl(
+    conv.id,
+    conv.iconUrl,
+    conv.isGroup,
+    currentUserId
   );
-  const conversationId = conv.id;
-  const isGroup = conv.isGroup;
-  const source = conv.iconUrl ?? '';
-
-  useEffect(() => {
-    if (!isGroup || !source || !currentUserId || currentUserId !== accountUserId) return;
-    const context = captureApiRequestContext();
-    if (!context.authLifecycle.accessToken) return;
-    const owner: GroupIconOwner = {
-      conversationId,
-      source,
-      currentUserId,
-      context,
-      controller: new AbortController(),
-      disposed: false,
-      objectUrl: null,
-    };
-    groupOwnerRef.current = owner;
-    const isIdentityCurrent = () =>
-      groupOwnerRef.current === owner &&
-      groupIconIdentityMatches(
-        owner,
-        useDMStore.getState().conversations.find((row) => row.id === owner.conversationId),
-        useUserStore.getState().user?.id ?? ''
-      );
-    const isCurrent = () =>
-      !owner.disposed && !owner.controller.signal.aborted && isIdentityCurrent();
-    let identityRetired = false;
-    const retireIfChanged = () => {
-      if (identityRetired || isIdentityCurrent()) return;
-      identityRetired = true;
-      disposeGroupIcon(owner);
-      setGroupImage((current) => (current?.owner === owner ? null : current));
-      // External transitions admit a fresh owner even after a failed request,
-      // and even when React batches source/group A to B to A into one render.
-      setOwnershipRevision((revision) => revision + 1);
-    };
-    const unsubscribeAuth = useAuthStore.subscribe(retireIfChanged);
-    const unsubscribeUser = useUserStore.subscribe(retireIfChanged);
-    const unsubscribeDM = useDMStore.subscribe(retireIfChanged);
-    const unsubscribeServer = onRuntimeServerSelectionChange(retireIfChanged);
-    void (async () => {
-      const timeout = setTimeout(() => owner.controller.abort(), IDENTITY_MEDIA_TIMEOUT_MS);
-      try {
-        const response = await apiFetch(
-          `/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`,
-          { signal: owner.controller.signal, cache: 'no-store' },
-          { context: owner.context }
-        );
-        if (!isCurrent()) return;
-        const contentType = normalizeIconType(response.headers.get('Content-Type') ?? '');
-        if (!response.ok || !supportedIconTypes.has(contentType)) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        const blob = await readIdentityMedia(response, contentType);
-        if (!isCurrent()) return;
-        if (blob.size === 0 || !supportedIconTypes.has(normalizeIconType(blob.type))) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        owner.objectUrl = URL.createObjectURL(blob);
-        if (!isCurrent()) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        setGroupImage({ owner, url: owner.objectUrl });
-      } catch {
-        disposeGroupIcon(owner);
-        setGroupImage((current) => (current?.owner === owner ? null : current));
-      } finally {
-        clearTimeout(timeout);
-      }
-    })();
-    return () => {
-      unsubscribeAuth();
-      unsubscribeUser();
-      unsubscribeDM();
-      unsubscribeServer();
-      if (groupOwnerRef.current === owner) groupOwnerRef.current = null;
-      disposeGroupIcon(owner);
-    };
-  }, [
-    conversationId,
-    isGroup,
-    source,
-    currentUserId,
-    accountUserId,
-    authGeneration,
-    serverEpoch,
-    ownershipRevision,
-  ]);
-
-  const displayedGroupImage =
-    groupImage &&
-    groupOwnerRef.current === groupImage.owner &&
-    currentUserId === accountUserId &&
-    groupIconMatches(groupImage.owner, conv, currentUserId)
-      ? groupImage
-      : null;
   const peerAvatarUrl = useAuthenticatedMediaUrl(other?.avatarUrl);
-  const avatarSrc = conv.isGroup ? displayedGroupImage?.url : peerAvatarUrl;
+  const avatarSrc = conv.isGroup ? groupIconUrl : peerAvatarUrl;
   const showImage = Boolean(avatarSrc && (conv.isGroup || avatarSrc !== failedAvatarUrl));
   const handleImageError = () => {
     if (conv.isGroup) {
-      const owner = displayedGroupImage?.owner;
-      if (!owner) return;
-      disposeGroupIcon(owner);
-      setGroupImage((current) => (current?.owner === owner ? null : current));
+      reportDecodeError();
     } else if (avatarSrc) {
       setFailedAvatarUrl(avatarSrc);
     }
@@ -450,6 +282,8 @@ function getConversationPreview(
   currentUserId: string,
   decryptedPreview: DecryptedPreview | undefined
 ): PreviewParts {
+  if (conv.lastMessageDeferred) return { body: 'Open to view latest message' };
+
   const last = conv.lastMessage;
   if (!last) return { body: '' };
 
@@ -879,6 +713,8 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // stays intact so un-muting reveals it instantly (epic #1029 close audit).
   const mutedDMs = useNotificationPrefsStore((s) => s.mutedDMs);
   const fetchConversations = useDMStore((s) => s.fetchConversations);
+  const isLoadingConversations = useDMStore((s) => s.isLoading);
+  const conversationError = useDMStore((s) => s.error);
   const openPersonalThread = useDMStore((s) => s.openPersonalThread);
   const currentUserId = useUserStore((s) => s.user?.id) || '';
   const authGeneration = useAuthStore((s) => s.authGeneration);
@@ -1059,6 +895,12 @@ const ConversationList: React.FC<ConversationListProps> = ({
         try {
           // The preview's own epoch: after a group member leaves, the last
           // message predates the rotation and the current key cannot open it.
+          if (
+            keyVersion &&
+            isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(convId) ?? 0)
+          ) {
+            throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+          }
           plaintext = keyVersion
             ? await e2eeService.decryptForChannelWithVersion(convId, ciphertext, keyVersion)
             : await e2eeService.decryptForChannel(convId, ciphertext);
@@ -1109,21 +951,60 @@ const ConversationList: React.FC<ConversationListProps> = ({
   );
 
   useEffect(() => {
-    for (const conv of conversations) {
-      if (conv.lastMessage?.content && !conv.lastMessage.plaintextPreview) {
-        // Re-decrypt if no cache entry, the ciphertext changed (new message), or
-        // the same ciphertext now carries a different epoch label.
-        const cached = decryptedPreviews[conv.id];
-        if (
-          !cached ||
-          cached.cipher !== conv.lastMessage.content ||
-          cached.keyVersion !== conv.lastMessage.keyVersion
-        ) {
-          decryptPreview(conv.id, conv.lastMessage.content, conv.lastMessage.keyVersion);
-        }
+    if (compact) return;
+    const queue = conversations.filter((conv) => {
+      if (!conv.lastMessage?.content || conv.lastMessage.plaintextPreview) return false;
+      const inFlightKey = `${conv.id}:${String(conv.lastMessage.keyVersion)}:${conv.lastMessage.content}`;
+      if (decryptingRef.current.has(inFlightKey)) return false;
+      const cached = decryptedPreviews[conv.id];
+      return (
+        !cached ||
+        cached.cipher !== conv.lastMessage.content ||
+        cached.keyVersion !== conv.lastMessage.keyVersion
+      );
+    });
+    if (queue.length === 0) return;
+
+    const MAX_CONCURRENT_PREVIEW_DECRYPTS = 3;
+    const availableSlots = Math.max(
+      0,
+      MAX_CONCURRENT_PREVIEW_DECRYPTS - decryptingRef.current.size
+    );
+    if (availableSlots === 0) return;
+
+    // Prioritize the active conversation so its preview settles alongside chat fetch.
+    if (selectedThreadId) {
+      const selectedIdx = queue.findIndex((c) => c.id === selectedThreadId);
+      if (selectedIdx > 0) {
+        const [selected] = queue.splice(selectedIdx, 1);
+        queue.unshift(selected);
       }
     }
-  }, [conversations, decryptedPreviews, decryptPreview]);
+
+    let cancelled = false;
+    let nextIndex = 0;
+
+    const runWorker = async () => {
+      while (!cancelled) {
+        const current = queue[nextIndex++];
+        if (!current?.lastMessage?.content) return;
+        await decryptPreview(
+          current.id,
+          current.lastMessage.content,
+          current.lastMessage.keyVersion
+        );
+      }
+    };
+
+    const workerCount = Math.min(availableSlots, queue.length);
+    for (let i = 0; i < workerCount; i++) {
+      void runWorker();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [compact, conversations, decryptedPreviews, decryptPreview, selectedThreadId]);
 
   // A key that had not ARRIVED yet leaves no cache entry at all — decryptPreview
   // deliberately commits nothing for a retryable miss, so the placeholder does
@@ -1132,6 +1013,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // re-armed the attempt until some unrelated store update happened to fire.
   // The same event `useMessageFetch` already listens for is the signal.
   useEffect(() => {
+    if (compact) return;
     const handler = (event: Event) => {
       const deliveredId = (event as CustomEvent<{ channelId?: string }>).detail?.channelId;
       if (!deliveredId) return;
@@ -1145,7 +1027,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
     };
     globalThis.addEventListener('e2ee-key-delivered', handler);
     return () => globalThis.removeEventListener('e2ee-key-delivered', handler);
-  }, [decryptPreview]);
+  }, [compact, decryptPreview]);
 
   // Separate personal thread from regular conversations
   const personalThread = conversations.find((c) => c.isPersonal);
@@ -1265,6 +1147,15 @@ const ConversationList: React.FC<ConversationListProps> = ({
             title="Create Group DM"
           >
             <MessagesSquare size={16} />
+          </button>
+        </div>
+      )}
+
+      {conversationError && !isLoadingConversations && (
+        <div className="conversation-list-retry" role="alert">
+          <span>{conversationError}</span>
+          <button type="button" onClick={() => void fetchConversations()}>
+            Retry
           </button>
         </div>
       )}

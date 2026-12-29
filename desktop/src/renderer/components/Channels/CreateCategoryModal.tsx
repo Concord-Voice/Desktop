@@ -3,7 +3,9 @@ import Modal from '../ui/Modal';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
+import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import './CreateChannelModal.css';
 
 interface CreateCategoryModalProps {
@@ -14,6 +16,19 @@ interface CreateCategoryModalProps {
 
 const NAME_MIN = 1;
 const NAME_MAX = 100;
+
+function createCategoryError(data: unknown): string {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    return 'Failed to create category';
+  }
+  const record = data as Record<string, unknown>;
+  if (record.error === 'collection_limit' || record.code === 'collection_limit') {
+    return 'This server has reached its category limit. Remove a category before creating another.';
+  }
+  return typeof record.error === 'string' && record.error.length > 0
+    ? record.error
+    : 'Failed to create category';
+}
 
 const CreateCategoryModal: React.FC<CreateCategoryModalProps> = ({
   isOpen,
@@ -28,6 +43,9 @@ const CreateCategoryModal: React.FC<CreateCategoryModalProps> = ({
   const activeServerId = useServerStore((state) => state.activeServerId);
   const addChannelGroup = useChannelStore((state) => state.addChannelGroup);
   const channelGroups = useChannelStore((state) => state.channelGroups);
+  const collectionPagesV1Enabled = useClientConfigStore(
+    (state) => state.serverCapabilities?.features.collectionPagesV1 === true
+  );
 
   const resetForm = () => {
     setName('');
@@ -66,19 +84,20 @@ const CreateCategoryModal: React.FC<CreateCategoryModalProps> = ({
     setError(null);
 
     try {
-      const response = await apiFetch(`/api/v1/servers/${activeServerId}/channel-groups`, {
+      const response = await apiFetch(apiPath`/api/v1/servers/${activeServerId}/channel-groups`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: trimmed,
-          position: channelGroups.length,
-        }),
+        body: JSON.stringify(
+          collectionPagesV1Enabled
+            ? { name: trimmed }
+            : { name: trimmed, position: channelGroups.length }
+        ),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to create category');
+        throw new Error(createCategoryError(data));
       }
 
       addChannelGroup(data.channel_group || data.group || data);

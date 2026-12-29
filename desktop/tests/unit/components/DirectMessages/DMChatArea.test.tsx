@@ -913,7 +913,9 @@ describe('DMChatArea', () => {
     });
     render(<DMChatArea selectedThreadId="conv-1" />);
     expect(mockApiFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/dm/conversations/conv-1/messages')
+      '/api/v1/dm/conversations/conv-1/messages',
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
     );
   });
 
@@ -1233,7 +1235,8 @@ describe('DMChatArea', () => {
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/dm/conversations/conv-1/messages/msg-1',
-        expect.objectContaining({ method: 'PATCH' })
+        expect.objectContaining({ method: 'PATCH' }),
+        { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
       );
     });
   });
@@ -1815,6 +1818,32 @@ describe('DMChatArea', () => {
 
   // --- Pin support ---
 
+  it('shows the live call only in the list, and drops it when the call ends (#98)', async () => {
+    useDMStore.setState({ conversations: [makeConversation()] });
+    render(<DMChatArea selectedThreadId="conv-1" />);
+    const callRows = () =>
+      (capturedMLProps.messages as Array<{ id: string; type?: string }>).filter(
+        (m) => m.type === 'call_event'
+      );
+    await waitFor(() => expect(capturedMLProps.isHistoryReady).toBe(true));
+    act(() =>
+      useDMStore.getState().applyCallEvent('conv-1', {
+        id: 'call-1',
+        createdAt: '2026-12-24T12:00:00Z',
+        payload: {
+          ring_id: 'call-1',
+          caller_user_id: 'user-2',
+          started_at: '2026-12-24T12:00:00Z',
+          status: 'started',
+          duration_seconds: 0,
+        },
+      })
+    );
+    expect(callRows().map((m) => m.id)).toEqual(['call-1']);
+    act(() => useDMStore.getState().endCall('conv-1', 'call-1'));
+    expect(callRows()).toEqual([]);
+  });
+
   it('passes onPinToggle and canPin to MessageList', () => {
     useDMStore.setState({
       conversations: [makeConversation()],
@@ -2335,18 +2364,37 @@ describe('DMChatArea — jump routing (#3894)', () => {
       scrollToMessage: vi.fn((_id: string) => fakeList.mounted),
       scrollToBottomIfNear: vi.fn(),
     };
-    mockApiFetch.mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/dm/conversations/conv-1/messages')) {
-        if (url.includes('before=')) {
-          pageUrls.push(url);
-          fakeList.mounted = jumpPage.length > 0;
-          return { ok: true, json: async () => ({ messages: jumpPage }) } as Response;
+    mockApiFetch.mockImplementation(
+      async (
+        input: RequestInfo | URL,
+        _init?: RequestInit,
+        opts?: {
+          query?: URLSearchParams | Record<string, string | number | boolean | null | undefined>;
         }
-        return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+      ) => {
+        const base = String(input);
+        const search =
+          opts?.query instanceof URLSearchParams
+            ? opts.query.toString()
+            : opts?.query
+              ? new URLSearchParams(
+                  Object.entries(opts.query)
+                    .filter(([, v]) => v !== undefined && v !== null)
+                    .map(([k, v]) => [k, String(v)])
+                ).toString()
+              : '';
+        const url = search ? `${base}?${search}` : base;
+        if (url.includes('/dm/conversations/conv-1/messages')) {
+          if (url.includes('before=')) {
+            pageUrls.push(url);
+            fakeList.mounted = jumpPage.length > 0;
+            return { ok: true, json: async () => ({ messages: jumpPage }) } as Response;
+          }
+          return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+        }
+        return { ok: true, json: async () => ({ messages: [] }) } as Response;
       }
-      return { ok: true, json: async () => ({ messages: [] }) } as Response;
-    });
+    );
     render(<DMChatArea selectedThreadId="conv-1" />);
     return { pageUrls, fakeList };
   }
@@ -2458,13 +2506,21 @@ describe('DMChatArea — jump routing (#3894)', () => {
     const base = mockApiFetch.getMockImplementation();
     if (!base) throw new Error('installHistory set no fetch');
     let refused = 0;
-    mockApiFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (refused === 0 && String(input).includes('before=')) {
-        refused += 1;
-        throw new Error('network down');
+    mockApiFetch.mockImplementation(
+      async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+        opts?: { query?: URLSearchParams | { before?: string } }
+      ) => {
+        const before =
+          opts?.query instanceof URLSearchParams ? opts.query.get('before') : opts?.query?.before;
+        if (refused === 0 && before) {
+          refused += 1;
+          throw new Error('network down');
+        }
+        return base(input, init, opts);
       }
-      return base(input, init);
-    });
+    );
     // A failed older-page load sets `error` while all 50 rows stay loaded.
     await act(async () => {
       await (capturedMLProps.onLoadMore as () => Promise<void>)();
@@ -2681,7 +2737,7 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     ).toBeInTheDocument();
   });
 
-  it('skips the open-time REST probe when hasVoiceRosterSnapshot already hydrated activeDMCalls', async () => {
+  it('reads only the live call at open time when hasVoiceRosterSnapshot already hydrated activeDMCalls', async () => {
     useDMStore.setState({ conversations: [makeConversation()] });
     useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
     useVoiceStore.getState().seedActiveDMCall('conv-1', ['user-2'], 2, {
@@ -2708,7 +2764,8 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     const participantProbeCalls = mockApiFetch.mock.calls.filter(([url]) =>
       String(url).includes('/voice/participants')
     );
-    expect(participantProbeCalls).toHaveLength(0);
+    // One request, for the live call row (#98). It never seeds or clears the roster.
+    expect(participantProbeCalls).toHaveLength(1);
     expect(
       useVoiceStore.getState().activeDMCalls['conv-1']?.participants['user-2']?.connectionState
     ).toBe('soft_disconnected');

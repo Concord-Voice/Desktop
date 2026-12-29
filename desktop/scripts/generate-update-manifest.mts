@@ -50,6 +50,7 @@ export interface Manifest {
   version: string;
   files: ManifestEntry[];
   releaseDate: string;
+  stagingPercentage?: number;
 }
 
 export class ManifestSchemaError extends Error {
@@ -81,6 +82,7 @@ export function buildManifest(opts: {
   version: string;
   files: string[];
   releaseDate?: string;
+  stagingPercentage?: number;
 }): Manifest {
   const releaseDate = opts.releaseDate ?? new Date().toISOString();
   const manifest: Manifest = {
@@ -103,6 +105,9 @@ export function buildManifest(opts: {
     }),
     releaseDate,
   };
+  if (opts.stagingPercentage !== undefined) {
+    manifest.stagingPercentage = opts.stagingPercentage;
+  }
   validateManifest(manifest);
   return manifest;
 }
@@ -114,7 +119,7 @@ export function renderManifestYaml(manifest: Manifest): string {
 /* istanbul ignore next -- CLI usage helper, only invoked from the entry shim below */
 function usage(): never {
   process.stderr.write(
-    'Usage: generate-update-manifest.mts <version> <output-yaml> <file> [<file> ...]\n'
+    'Usage: generate-update-manifest.mts [--staging-percentage <0..100>] <version> <output-yaml> <file> [<file> ...]\n'
   );
   process.exit(2);
 }
@@ -122,11 +127,21 @@ function usage(): never {
 /* istanbul ignore next -- thin CLI entry shim (argv parsing + exit codes); library
    functions buildManifest/renderManifestYaml/validateManifest are covered by tests */
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const [, , version, output, ...files] = process.argv;
+  const args = process.argv.slice(2);
+  let stagingPercentage: number | undefined;
+  if (args[0] === '--staging-percentage') {
+    const rawPct = args[1];
+    if (!rawPct || !/^(?:0|[1-9][0-9]?|100)$/.test(rawPct)) {
+      usage();
+    }
+    stagingPercentage = Number(rawPct);
+    args.splice(0, 2);
+  }
+  const [version, output, ...files] = args;
   if (!version || !output || files.length === 0) usage();
 
   try {
-    const manifest = buildManifest({ version, files });
+    const manifest = buildManifest({ version, files, stagingPercentage });
     const yaml = renderManifestYaml(manifest);
     writeFileSync(output, yaml);
     process.stdout.write(

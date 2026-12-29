@@ -43,6 +43,7 @@ describe('captureApiRequestContext', () => {
       accessToken: 'tok-a',
       sessionId: 'sid-a',
       authGeneration: 7,
+      tokenOrigin: null,
     });
     expect(context.serverSelection.apiBase).toBe(new URL(context.serverSelection.apiBase).origin);
   });

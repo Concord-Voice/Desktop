@@ -352,6 +352,11 @@ function onMenuClick(id: TrayMenuId, checked: boolean | undefined): void {
       runUpdateAction(deps?.downloadUpdate);
       return;
     case 'restart-update':
+      if (lastSnapshot !== null && lastSnapshot.voice !== 'none') {
+        activate();
+        sendAction({ kind: 'confirm-update-restart' });
+        return;
+      }
       runUpdateAction(deps?.installUpdate);
       return;
   }

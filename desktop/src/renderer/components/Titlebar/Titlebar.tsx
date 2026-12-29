@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Download, RefreshCw } from 'lucide-react';
 import './Titlebar.css';
 import { SPA_VERSION } from '../../config';
 import { compactSpaHash, formatClientVersion } from '../../utils/runtime/clientVersion';
+import { useUpdateStatusStore } from '../../stores/ui/updateStatusStore';
 
 const RENDERER_SPA_VERSION = compactSpaHash(SPA_VERSION) ? SPA_VERSION : null;
 
@@ -16,6 +18,12 @@ export const Titlebar: React.FC = () => {
   // two slices update independently and the formatter gates on appVersion.
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [spaHash, setSpaHash] = useState<string | null>(RENDERER_SPA_VERSION);
+  const updatePhase = useUpdateStatusStore((s) => s.phase);
+  const availableVersion = useUpdateStatusStore((s) => s.availableVersion);
+  const dismissedVersion = useUpdateStatusStore((s) => s.dismissedVersion);
+  const downloadPercent = useUpdateStatusStore((s) => s.progress?.percent ?? null);
+  const setUpdateModalOpen = useUpdateStatusStore((s) => s.setUpdateModalOpen);
+
   const platform =
     typeof navigator === 'undefined'
       ? ''
@@ -63,12 +71,46 @@ export const Titlebar: React.FC = () => {
 
   const versionText = formatClientVersion(appVersion, spaHash);
 
+  const showUpdateButton =
+    (updatePhase === 'available' && (!dismissedVersion || dismissedVersion !== availableVersion)) ||
+    updatePhase === 'downloading' ||
+    updatePhase === 'downloaded' ||
+    updatePhase === 'rollback';
+
+  let updateLabel = 'Update';
+  if (updatePhase === 'downloading') {
+    const pct = downloadPercent !== null ? Math.round(downloadPercent) : 0;
+    updateLabel = `Downloading ${pct}%`;
+  } else if (updatePhase === 'downloaded') {
+    updateLabel = 'Restart';
+  } else if (updatePhase === 'rollback') {
+    updateLabel = 'Update issue';
+  }
+
   return (
     <div className={`titlebar ${isMac ? 'titlebar--mac' : ''}`}>
       <div className="titlebar-center">
         <span className="titlebar-title">Concord Voice</span>
         {versionText && <span className="titlebar-version">{versionText}</span>}
       </div>
+      {showUpdateButton && (
+        <button
+          type="button"
+          className={`titlebar-update-btn titlebar-update-btn--${updatePhase}`}
+          aria-label={updateLabel}
+          title={updateLabel}
+          onClick={() => setUpdateModalOpen(true)}
+        >
+          <span className="titlebar-update-btn__icon" aria-hidden="true">
+            {updatePhase === 'rollback' && <AlertTriangle size={14} />}
+            {updatePhase === 'downloaded' && <RefreshCw size={14} />}
+            {(updatePhase === 'available' || updatePhase === 'downloading') && (
+              <Download size={14} />
+            )}
+          </span>
+          <span className="titlebar-update-btn__label">{updateLabel}</span>
+        </button>
+      )}
     </div>
   );
 };

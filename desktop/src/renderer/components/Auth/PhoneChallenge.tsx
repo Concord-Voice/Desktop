@@ -23,7 +23,7 @@ export function eligiblePhoneOffer(
 ): PhoneMfaOffer | undefined {
   if (
     !capability?.enabled ||
-    !methods.includes('sms') ||
+    !(methods.includes('sms') || methods.includes('email_phone')) ||
     (recovery && !capability.recoverySupported)
   )
     return;
@@ -71,6 +71,8 @@ function afterSend(previous: Delivery, result: DeliveryResult): Delivery {
       };
     case 'expired':
       return { ...previous, expiresAt: 0 };
+    case 'refused':
+      return { ...previous, message: result.message };
     case 'unconfirmed':
       return {
         ...previous,
@@ -120,6 +122,7 @@ function PhoneAttempt({
     const controller = new AbortController();
     pendingRef.current = controller;
     setSending(true);
+    setDelivery((previous) => ({ ...previous, message: '' }));
     const result = await requestPhoneDelivery(token, selection, route, controller.signal);
     if (controller.signal.aborted) return;
     pendingRef.current = null;
@@ -145,12 +148,16 @@ function PhoneAttempt({
           <PhoneRoutePicker
             routes={offer.routes}
             value={route}
-            onChange={setRoute}
+            onChange={(next) => {
+              setRoute(next);
+              setDelivery((previous) => ({ ...previous, message: '' }));
+            }}
             disabled={busy}
           />
           <p className="phone-delivery-disclosure">
-            You may receive an SMS on the first attempt, even if you choose WhatsApp. Message and
-            data rates may apply.
+            {offer.routes.includes('whatsapp') &&
+              'If WhatsApp cannot deliver a code, you may get it by text message instead. '}
+            Message and data rates may apply.
           </p>
         </>
       )}

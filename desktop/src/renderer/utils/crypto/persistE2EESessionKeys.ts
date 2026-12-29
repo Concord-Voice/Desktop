@@ -67,3 +67,41 @@ export async function persistE2EESessionKeys(
     return false;
   }
 }
+
+/**
+ * Stage E2EE session keys for a pending registration using a main-issued
+ * registration nonce so only the matching registration confirmation can adopt
+ * them. Falls back to `persistE2EESessionKeys` on pre-v47 desktop shells that
+ * do not expose `stageRegistrationE2EEKeys`.
+ *
+ * Warn-and-never-clear policy matches `persistE2EESessionKeys`.
+ */
+export async function stageRegistrationE2EESessionKeys(
+  sessionKeys: E2EESessionKeys | null
+): Promise<string | null> {
+  if (!sessionKeys) return null;
+  const electron = globalThis.electron;
+  if (!electron) return null;
+
+  if (typeof electron.stageRegistrationE2EEKeys !== 'function') {
+    await persistE2EESessionKeys(sessionKeys);
+    return null;
+  }
+
+  try {
+    const result = await electron.stageRegistrationE2EEKeys(sessionKeys);
+    if (result && typeof result === 'object' && 'ok' in result && result.ok) {
+      return result.registrationNonce;
+    }
+    console.warn(
+      'E2EE session keys did not persist (E2EE active for this session only; re-login on next launch to restore restart-survival).'
+    );
+    return null;
+  } catch (storeError) {
+    console.warn(
+      'Failed to invoke registration E2EE key staging (E2EE active for this session only):',
+      errorMessage(storeError)
+    );
+    return null;
+  }
+}

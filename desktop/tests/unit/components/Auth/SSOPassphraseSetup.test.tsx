@@ -12,10 +12,13 @@ import {
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 // Stub server-session cleanup so abort-path behavior is directly assertable.
-vi.mock('@/renderer/services/system/apiClient', async (orig) => ({
-  ...(await orig<typeof import('@/renderer/services/system/apiClient')>()),
-  revokeAbortedSession: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('@/renderer/services/system/apiClient', async (orig) => {
+  const actual = (await orig()) as typeof import('@/renderer/services/system/apiClient');
+  return {
+    ...actual,
+    revokeAbortedSession: vi.fn().mockResolvedValue(undefined),
+  };
+});
 
 // Mock crypto utilities so the test does not actually run RSA-4096 keygen
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
@@ -192,6 +195,11 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    expect(screen.getByRole('button', { name: /create account/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     expect(screen.getByRole('button', { name: /create account/i })).toBeEnabled();
   });
 
@@ -204,6 +212,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => expect(completeRegistration).toHaveBeenCalledTimes(1));
@@ -215,6 +226,8 @@ describe('SSOPassphraseSetup', () => {
       wrappedPrivateKey: 'bW9jay13cmFwcGVkLXByaXZhdGUta2V5', // pragma: allowlist secret
       keyDerivationSalt: 'bW9jay1zYWx0', // pragma: allowlist secret
       publicKey: 'bW9jay1wdWJsaWMta2V5', // pragma: allowlist secret
+      termsAccepted: true,
+      privacyAccepted: true,
     });
 
     await waitFor(() => {
@@ -246,6 +259,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => {
@@ -263,6 +279,9 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.change(screen.getByLabelText(/confirm passphrase/i), {
       target: { value: 'StrongPassphrase!12345' },
     });
+    fireEvent.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
   };
 

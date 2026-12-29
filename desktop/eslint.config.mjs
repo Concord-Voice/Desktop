@@ -13,6 +13,20 @@ const MAIN_RAW_ERR_CONSOLE_SELECTOR = {
     'Do not pass raw err/Error objects to console.error/warn — err.cause (ES2022) may propagate secrets (refresh tokens, response-body fragments). Use `(err as Error).message` instead. See internal-reference "Console error logging". If the raw argument is intentional (e.g., a safe structured detail), add `eslint-disable-next-line no-restricted-syntax -- <rationale>`.',
 };
 
+const MAIN_RAW_IPCMAIN_SELECTOR = {
+  selector:
+    'CallExpression[callee.type="MemberExpression"][callee.object.name="ipcMain"][callee.property.name=/^(handle|on|once|handleOnce)$/]',
+  message:
+    'Register IPC channels with registerIpc (src/main/ipc/registry.ts), never raw ipcMain.handle/on/once/handleOnce: the registry admits the sender by its connection binding and the channel must be classified in ipc/channelClassification.ts. See electron.md § IPC contract v35.',
+};
+
+const MAIN_RAW_AUTH_NET_FETCH_SELECTOR = {
+  selector:
+    'CallExpression[callee.type="MemberExpression"][callee.object.name="net"][callee.property.name="fetch"]',
+  message:
+    'Use authFetch (src/main/authFetch.ts) instead of raw net.fetch in main-process authentication modules so redirects are refused, timeouts are enforced, and response origins are verified.',
+};
+
 // #86 Task 7A → 7B: main-process files that still call ipcMain directly. Task 7B removes
 // each entry as it migrates that file to registerIpc; the list must be empty after 7B.
 export default [
@@ -294,15 +308,22 @@ export default [
     files: ['src/main/**/*.{ts,tsx}'],
     ignores: ['src/main/ipc/registry.ts'],
     rules: {
+      'no-restricted-syntax': ['error', MAIN_RAW_ERR_CONSOLE_SELECTOR, MAIN_RAW_IPCMAIN_SELECTOR],
+    },
+  },
+
+  // Main-process authentication modules must route outbound HTTP through authFetch
+  // (src/main/authFetch.ts) so redirects are refused (`redirect: 'error'`), a
+  // wall-clock deadline is always applied, and response origins are verified.
+  // Locked by tests/unit/main/eslint-no-raw-auth-fetch.test.ts.
+  {
+    files: ['src/main/tokenManager.ts', 'src/main/ipc/sso.ts', 'src/main/attestationService.ts'],
+    rules: {
       'no-restricted-syntax': [
         'error',
         MAIN_RAW_ERR_CONSOLE_SELECTOR,
-        {
-          selector:
-            'CallExpression[callee.type="MemberExpression"][callee.object.name="ipcMain"][callee.property.name=/^(handle|on|once|handleOnce)$/]',
-          message:
-            'Register IPC channels with registerIpc (src/main/ipc/registry.ts), never raw ipcMain.handle/on/once/handleOnce: the registry admits the sender by its connection binding and the channel must be classified in ipc/channelClassification.ts. See electron.md § IPC contract v35.',
-        },
+        MAIN_RAW_IPCMAIN_SELECTOR,
+        MAIN_RAW_AUTH_NET_FETCH_SELECTOR,
       ],
     },
   },
@@ -412,15 +433,13 @@ export default [
         // credential plus an `<expiry>:<userID>` username.
         //
         // Renderer-WIDE on purpose. This selector previously lived in a block
-        // scoped to `src/renderer/services/voice/**`, which was blind twice
-        // over: `voiceService.getIceServersForPip()` is public on the exported
-        // singleton, so any component / store / hook / error boundary can
-        // import it and log the credentialed list one directory over; and that
-        // narrower block REPLACED this block's `no-restricted-syntax` for its
-        // subtree (a scoped block replaces a rule key wholesale), silently
-        // turning off the two #754 bare-anchor and two #1586 resolveMediaUrl
-        // selectors there. Adding a scoped block under src/renderer/ is how
-        // both defects arise; add selectors here instead. Locked by
+        // scoped to `src/renderer/services/voice/**`. That missed any other
+        // renderer file that logs the list, and the narrower block REPLACED
+        // this block's `no-restricted-syntax` for its subtree (a scoped block
+        // replaces a rule key wholesale), silently turning off the two #754
+        // bare-anchor and two #1586 resolveMediaUrl selectors there. Adding a
+        // scoped block under src/renderer/ is how both defects arise; add
+        // selectors here instead. Locked by
         // tests/unit/main/eslint-ice-servers-console.test.ts.
         //
         // Descendant match with the sanctioned reducer carved out BY ANCESTRY,
@@ -431,21 +450,13 @@ export default [
         // this selector by construction — that is why the capture-time scrub
         // in logBufferService.ts is the PRIMARY control and this is defence in
         // depth. See internal-reference "ICE-server threading".
-        //
-        // #3104 D6 extends the alternation to the PiP session capability:
-        // `getPipSession` returns the token and `pipSessionChannelName` embeds
-        // it, so either in a console argument publishes the secret that names
-        // the private signaling channel. Both identifiers are distinctive, which
-        // is why they are listed and the bare local `token` is not — a
-        // renderer-wide selector on a generic name would be noise, and layer 1
-        // stays the primary control.
         {
           selector:
             'CallExpression[callee.object.name="console"] ' +
-            'Identifier[name=/^(iceServers|pipIceServers|getIceServersForPip|getPipSession|pipSessionChannelName)$/]' +
+            'Identifier[name="iceServers"]' +
             ':not(CallExpression[callee.name="describeIceServers"] *)',
           message:
-            'NC-1: do not pass the ICE-server list — or anything derived from it, including voiceService.getIceServersForPip() — to console.*. Entries carry live HMAC TURN credentials and every console method is captured into the bug-report buffer that reaches a PUBLIC repo. Log describeIceServers(list) instead, which emits scheme and count only. See internal-reference "ICE-server threading" (NC-1).',
+            'NC-1: do not pass the ICE-server list — or anything derived from it — to console.*. Entries carry live HMAC TURN credentials and every console method is captured into the bug-report buffer that reaches a PUBLIC repo. Log describeIceServers(list) instead, which emits scheme and count only. See internal-reference "ICE-server threading" (NC-1).',
         },
       ],
     },
@@ -505,11 +516,12 @@ export default [
       '@eslint-community/eslint-comments/require-description': 'off',
     },
   },
-  // Plain Node tooling has no TS project; keep syntax/rule lint without
-  // adding default TS projects (which also slows down application lint).
+  // Plain Node tooling and the web client's config and entry have no TS project;
+  // keep syntax/rule lint without adding default TS projects (which also slows
+  // down application lint).
   {
     ...tseslint.configs.disableTypeChecked,
-    files: ['tools/**/*.cjs', 'tools/**/*.mjs'],
+    files: ['tools/**/*.cjs', 'tools/**/*.mjs', 'vite.web.config.ts', 'web/**/*.ts'],
     rules: {
       ...tseslint.configs.disableTypeChecked.rules,
       ...eslintReact.configs['disable-type-checked'].rules,
