@@ -57,6 +57,7 @@ import {
 } from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
+import { useJurisdictionGateStore } from './stores/auth/jurisdictionGateStore';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
@@ -298,7 +299,14 @@ function AuthenticatedLayout() {
     lastAssuranceAuthGenRef.current = authGeneration;
     if (typeof globalThis.electron?.sso?.consumePendingAgeAssurance !== 'function') return;
     void import('./services/system/ageClaim/ssoAgeAssuranceService').then(
-      ({ submitPendingSSOAgeAssurance }) => submitPendingSSOAgeAssurance()
+      ({ submitPendingSSOAgeAssurance }) =>
+        submitPendingSSOAgeAssurance({
+          jurisdictionObligation: useJurisdictionGateStore.getState().obligationLevel,
+        }).then((outcome) => {
+          if (outcome === 'verified') {
+            useJurisdictionGateStore.getState().clearLevel1Gate();
+          }
+        })
     );
   }, [
     accessToken,

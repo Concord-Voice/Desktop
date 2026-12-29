@@ -1,0 +1,53 @@
+.neg-cert-field {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: var(--surface-elevated, rgba(255, 255, 255, 0.04));
+}
+
+.neg-cert-field__legend {
+  padding: 0 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+}
+
+.neg-cert-field__description {
+  margin: 0 0 6px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.78));
+}
+
+.neg-cert-field__list {
+  margin: 0 0 10px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+}
+
+.neg-cert-field__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.neg-cert-field__option:last-of-type {
+  margin-bottom: 0;
+}
+
+.neg-cert-field__option input {
+  margin-top: 2px;
+}
+
+.neg-cert-field__error {
+  display: block;
+  margin-top: 8px;
+  font-size: 0.75rem;
+  color: var(--text-danger, #ff6b6b);
+}

@@ -10,6 +10,43 @@ import { abandonSSOReservation } from '@/renderer/services/system/ssoService';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
+import type * as SharedAgeModule from '@/shared/age';
+
+const mockEstimateJurisdiction = vi.hoisted(() =>
+  vi.fn(() => ({
+    obligationLevel: 0 as const,
+    confidence: 'high' as const,
+    obligationSources: ['client' as const],
+    conflictFlag: false,
+    vpnFlagged: false,
+    requiresNegativeCertification: false,
+    gateAction: 'checkbox' as const,
+    policyVersion: '2026-12-28.1',
+  }))
+);
+
+vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => ({
+  ensureAgeJurisdictionPolicyLoaded: vi.fn().mockResolvedValue({
+    policy_version: '2026-12-28.1',
+    obligation_schema_version: 'v1',
+    jurisdictions: [],
+    vpn_policy: {
+      requires_negative_certification: true,
+      forces_level_2: false,
+      confidence_cap: 'medium',
+    },
+    level_2_policy: { action: 'block' },
+  }),
+  resetAgeJurisdictionPolicyCache: vi.fn(),
+}));
+
+vi.mock('@/shared/age', async (importOriginal) => {
+  const actual = await importOriginal<typeof SharedAgeModule>();
+  return {
+    ...actual,
+    estimateJurisdictionObligation: mockEstimateJurisdiction,
+  };
+});
 // Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);

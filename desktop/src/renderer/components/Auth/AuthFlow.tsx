@@ -5,6 +5,8 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore, UserProfile } from '../../stores/auth/userStore';
 import { usePendingRegistrationStore } from '../../stores/auth/pendingRegistrationStore';
 import { useSSOStore } from '../../stores/auth/ssoStore';
+import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
+import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { clientConfigService } from '../../services/system/clientConfigService';
 import { bootConnection } from '../../services/system/bootConnection';
 import {
@@ -23,6 +25,7 @@ import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
 const ConnectionsManager = lazy(() => import('../Connections/ConnectionsManager'));
 const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
+const SignupAgeVerification = lazy(() => import('./SignupAgeVerification'));
 import ssoErrorExpiredIcon from '../../assets/auth/sso-error-expired.svg';
 import ssoErrorCancelledIcon from '../../assets/auth/sso-error-cancelled.svg';
 import ssoErrorUnavailableIcon from '../../assets/auth/sso-error-unavailable.svg';
@@ -103,6 +106,7 @@ type AuthStep =
   | 'hosted-login'
   | 'email-verification'
   | 'change-email'
+  | 'age-verification'
   | 'mfa-setup'
   | 'forgot-password';
 
@@ -126,6 +130,10 @@ const AuthFlow: React.FC = () => {
   const loginNotice = useAuthStore((state) => state.loginNotice);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
+  const pendingLevel1Gate = useJurisdictionGateStore((state) => state.pendingLevel1Gate);
+  const ageStatus = useAgeStatusStore((state) => state.status);
+  const needsLevel1AgeGate =
+    pendingLevel1Gate && !(ageStatus.state === 'verified' && ageStatus.validAge);
 
   const hasPending = usePendingRegistrationStore(
     (s) => s.pendingId !== null && !s.isExpired() && s.matchesOrigin(getApiBase())
@@ -143,6 +151,9 @@ const AuthFlow: React.FC = () => {
   const getInitialStep = (): AuthStep => {
     if (hasPending) return 'email-verification';
     if (accessToken && !emailVerified) return 'email-verification';
+    if (accessToken && emailVerified && needsLevel1AgeGate) {
+      return 'age-verification';
+    }
     if (accessToken && emailVerified && (mfaSetupRequired || signupMfaPromptPending)) {
       return 'mfa-setup';
     }
@@ -157,11 +168,14 @@ const AuthFlow: React.FC = () => {
     if (accessToken && !emailVerified) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: transitions to email-verification step when store flips emailVerified after session restore; not a render loop
       setStep('email-verification');
+    } else if (accessToken && emailVerified && needsLevel1AgeGate) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: enforces mandatory Level 1 age gate before completing onboarding
+      setStep('age-verification');
     } else if (accessToken && emailVerified && (mfaSetupRequired || signupMfaPromptPending)) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: transitions to in-pane MFA setup when server gates account or post-signup prompt is active
       setStep('mfa-setup');
     }
-  }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending]);
+  }, [accessToken, emailVerified, needsLevel1AgeGate, mfaSetupRequired, signupMfaPromptPending]);
 
   // Desktop#50: ensure a staged loginNotice (e.g. underage disablement after
   // nuclearReset) routes SaaS users off connection-select onto hosted-login
@@ -252,8 +266,22 @@ const AuthFlow: React.FC = () => {
   };
 
   const handleVerificationSuccess = () => {
+    const gate = useJurisdictionGateStore.getState();
+    const age = useAgeStatusStore.getState().status;
+    if (gate.pendingLevel1Gate && !(age.state === 'verified' && age.validAge)) {
+      setStep('age-verification');
+      return;
+    }
     console.debug('Email verified, transitioning to MFA setup pane');
     setStep('mfa-setup');
+  };
+
+  const handleAgeVerificationComplete = () => {
+    if (mfaSetupRequired || signupMfaPromptPending) {
+      setStep('mfa-setup');
+      return;
+    }
+    navigate('/app/dms');
   };
 
   const handleLoginSuccess = (data: {
@@ -397,6 +425,14 @@ const AuthFlow: React.FC = () => {
             onDone={() => setStep('email-verification')}
             onCancel={() => setStep('email-verification')}
           />
+        </div>
+      )}
+
+      {step === 'age-verification' && (
+        <div key="age-verification" className="auth-screen">
+          <Suspense fallback={null}>
+            <SignupAgeVerification onComplete={handleAgeVerificationComplete} />
+          </Suspense>
         </div>
       )}
 
