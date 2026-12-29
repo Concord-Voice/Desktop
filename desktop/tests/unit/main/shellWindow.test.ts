@@ -1235,4 +1235,28 @@ describe('restorePersistedConnections (#86 Task 6)', () => {
       warn.mockRestore();
     }
   });
+
+  it('refuses to register or open a persisted self-hosted view when verifyBeforeRestore fails and falls back to saas', async () => {
+    const saas = register(SAAS_ORIGIN);
+    await mustOpen(saas.serviceId);
+    const a = register(SELF_A);
+    const registerSpy = vi.fn((o: string) => register(o) as never);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await restorePersistedConnections(
+        '/user-data',
+        [entryFor(a, at(3))],
+        registerSpy,
+        vi.fn().mockResolvedValue({ status: 'refused', reason: 'service-identity-mismatch' })
+      );
+      expect(registerSpy).not.toHaveBeenCalled();
+      expect(h.state.views).toHaveLength(1);
+      expect(foreground()?.serviceId).toBe(saas.serviceId);
+      expect(warn).toHaveBeenCalledWith(
+        '[shellWindow] connection not restored (service-identity-mismatch)'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

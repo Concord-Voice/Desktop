@@ -316,7 +316,15 @@ async function runCreate<P extends ConnectionProbe>(
     const identityCheck = verifyApprovedServiceIdentity(origin, descriptor?.service.id ?? null);
     if (identityCheck.status === 'mismatch') return rejected('service-identity-mismatch');
     if (identityCheck.status === 'ratchet-eligible' && descriptor?.service.id) {
-      ratchetApprovedServiceIdentity(origin, descriptor.service.id, descriptor.service.displayName);
+      if (
+        !ratchetApprovedServiceIdentity(
+          origin,
+          descriptor.service.id,
+          descriptor.service.displayName
+        )
+      ) {
+        return rejected('declined');
+      }
     }
   }
   return openService(deps, opener, origin, descriptor);

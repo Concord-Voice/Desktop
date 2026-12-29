@@ -198,6 +198,11 @@ interface ClientConfigState extends ClientConfig {
   acceptedConfigRevision: number;
   beginConfigRequest: () => number;
   setConfig: (config: ClientConfig, requestRevision: number) => void;
+  applyDescriptorFallbackConfig: (fallback: {
+    featureFlags: FeatureFlags;
+    mediaPlaneUrl: string;
+    turn: TURNConfig;
+  }) => void;
   setServiceDescriptor: (descriptor: ServiceDescriptorSnapshot | null) => void;
   setCompatibilityFloors: (floors: {
     minDesktopVersion?: string;
@@ -239,6 +244,16 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
+  applyDescriptorFallbackConfig: (fallback) => {
+    const cur = get();
+    if (cur.lastFetchedAt !== null) return;
+    set({
+      featureFlags:
+        Object.keys(cur.featureFlags).length === 0 ? fallback.featureFlags : cur.featureFlags,
+      mediaPlaneUrl: cur.mediaPlaneUrl || fallback.mediaPlaneUrl,
+      turn: cur.turn.host || cur.turn.realm ? cur.turn : fallback.turn,
+    });
+  },
   setServiceDescriptor: (serviceDescriptor) => set({ serviceDescriptor }),
   setCompatibilityFloors: (floors) =>
     set({

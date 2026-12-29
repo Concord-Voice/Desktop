@@ -1,6 +1,7 @@
 // MUST be the first import: pins userData before tokenManager/machineId/updater
 // capture app.getPath('userData') at module-load time. See pinUserDataPath.ts.
 import './pinUserDataPath';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
@@ -1939,11 +1940,13 @@ const createWindow = async (): Promise<void> => {
   // restore views into, and its contents can no longer take DevTools.
   if (shellWindow() === null || contents.isDestroyed()) return;
 
-  // One view per other persisted connection, then the last-foreground one is shown.
+  // One view per other persisted connection, verified against identity and compatibility
+  // floors before opening so no refresh token can reach a replaced or incompatible service.
   void restorePersistedConnections(
     app.getPath('userData'),
     startupConnections,
-    registerConnectionService
+    registerConnectionService,
+    verifySelfHostedConnectionForRestore
   );
 
   // Always open DevTools in dev mode regardless of load path.
@@ -3348,11 +3351,19 @@ async function handleProbeSelfHostedServer(
   const observedServiceId = result.descriptor?.service.id ?? null;
   const identityCheck = verifyApprovedServiceIdentity(normalized.apiBase, observedServiceId);
   if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
-    ratchetApprovedServiceIdentity(
-      normalized.apiBase,
-      result.descriptor.service.id,
-      result.descriptor.service.displayName
-    );
+    if (
+      !ratchetApprovedServiceIdentity(
+        normalized.apiBase,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return {
+        status: 'error',
+        code: 'approval_not_saved',
+        message: "Concord couldn't save your choice.",
+      };
+    }
   } else if (identityCheck.status === 'mismatch') {
     if (probeInput.replaceIdentity === true) {
       return replaceApprovedServiceIdentity(
@@ -3367,6 +3378,40 @@ async function handleProbeSelfHostedServer(
   }
 
   return settleProbe(sender, normalized.apiBase, result);
+}
+
+async function verifySelfHostedConnectionForRestore(
+  origin: string
+): Promise<
+  | { readonly status: 'ok'; readonly descriptor?: ServiceDescriptorSnapshot }
+  | { readonly status: 'refused'; readonly reason: string }
+> {
+  const result = await probeSelfHostedServer(origin);
+  if (result.status === 'incompatible') {
+    return { status: 'refused', reason: 'incompatible' };
+  }
+  if (result.status !== 'ok') {
+    return {
+      status: 'refused',
+      reason: result.status === 'error' ? result.code || 'probe_failed' : 'probe_failed',
+    };
+  }
+  const identityCheck = verifyApprovedServiceIdentity(origin, result.descriptor?.service.id ?? null);
+  if (identityCheck.status === 'mismatch') {
+    return { status: 'refused', reason: 'service-identity-mismatch' };
+  }
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(
+        origin,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return { status: 'refused', reason: 'approval-not-saved' };
+    }
+  }
+  return { status: 'ok', descriptor: result.descriptor };
 }
 
 /** The probe's answer for a name `resolveForDisplay` did not resolve to a dialable set. */

@@ -102,6 +102,24 @@ describe('serviceDescriptor', () => {
     expect(legacy.compatibility.minSpaVersion).toBeNull();
     expect(legacy.capabilities.media).toBe(true);
     expect(legacy.capabilities.gifsEnabled).toBe(true);
+    expect(legacy.auth.oauthProviders).toEqual([]);
+    expect(legacy.media.turn).toEqual({ host: '', realm: '' });
+  });
+
+  it('preserves auth.oauthProviders and media.turn on parsed descriptors', () => {
+    const res = parseServiceDescriptor({
+      ...VALID_DESCRIPTOR,
+      auth: { ...VALID_DESCRIPTOR.auth, oauthProviders: ['google', 'apple'] },
+      media: {
+        signalingUrl: 'https://media.example.com',
+        turn: { host: 'turn.example.com', realm: 'example' },
+      },
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.descriptor.auth.oauthProviders).toEqual(['google', 'apple']);
+      expect(res.descriptor.media.turn).toEqual({ host: 'turn.example.com', realm: 'example' });
+    }
   });
 
   it('rejects U+061C, U+200E, and U+200F bidi control characters in displayName', () => {

@@ -97,6 +97,7 @@ const ServiceDescriptorPayloadSchema = z.object({
     mfaMethods: z.array(z.string().max(32)).max(16),
     passkeysSupported: z.boolean(),
     oauthProviders: z.array(z.string().max(32)).max(16),
+    phoneMfa: z.unknown().optional(),
   }),
   capabilities: z.object({
     media: z.boolean(),
@@ -146,6 +147,10 @@ export interface ServiceDescriptorSnapshot {
     readonly emailVerificationRequired: boolean;
     readonly mfaRequiredAtSignup: boolean;
   };
+  readonly auth: {
+    readonly oauthProviders: readonly string[];
+    readonly phoneMfa?: unknown;
+  };
   readonly capabilities: {
     readonly media: boolean;
     readonly gifsEnabled: boolean;
@@ -153,6 +158,7 @@ export interface ServiceDescriptorSnapshot {
     readonly voiceTiersSupported: boolean;
     readonly entitlementMode: 'saas' | 'self-hosted-unlocked';
     readonly chunkedAttachmentUpload: boolean;
+    readonly attachmentEnvelopeVersions?: readonly (2 | 3)[];
     readonly mfaEnforcedDangerousActions: boolean;
     readonly purgeKeepsPinned: boolean;
     readonly expirationPinnedPolicySupported: boolean;
@@ -160,9 +166,14 @@ export interface ServiceDescriptorSnapshot {
     readonly vanityInvitesSupported: boolean;
     readonly airspaceSupported: boolean;
     readonly linkPreviewPolicySync: boolean;
+    readonly activityHistorySupported?: boolean;
   };
   readonly media: {
     readonly signalingUrl: string | null;
+    readonly turn: {
+      readonly host: string;
+      readonly realm: string;
+    };
   };
 }
 
@@ -215,6 +226,10 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
         emailVerificationRequired: d.registration.emailVerificationRequired,
         mfaRequiredAtSignup: d.registration.mfaRequiredAtSignup,
       },
+      auth: {
+        oauthProviders: [...d.auth.oauthProviders],
+        ...(d.auth.phoneMfa !== undefined ? { phoneMfa: d.auth.phoneMfa } : {}),
+      },
       capabilities: {
         media: d.capabilities.media,
         gifsEnabled: d.capabilities.gifsEnabled,
@@ -222,6 +237,13 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
         voiceTiersSupported: d.capabilities.voiceTiersSupported,
         entitlementMode: d.capabilities.entitlementMode,
         chunkedAttachmentUpload: d.capabilities.chunkedAttachmentUpload,
+        ...(d.capabilities.attachmentEnvelopeVersions !== undefined
+          ? {
+              attachmentEnvelopeVersions: d.capabilities.attachmentEnvelopeVersions.filter(
+                (v): v is 2 | 3 => v === 2 || v === 3
+              ),
+            }
+          : {}),
         mfaEnforcedDangerousActions: d.capabilities.mfaEnforcedDangerousActions,
         purgeKeepsPinned: d.capabilities.purgeKeepsPinned,
         expirationPinnedPolicySupported: d.capabilities.expirationPinnedPolicySupported,
@@ -229,9 +251,16 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
         vanityInvitesSupported: d.capabilities.vanityInvitesSupported,
         airspaceSupported: d.capabilities.airspaceSupported,
         linkPreviewPolicySync: d.capabilities.linkPreviewPolicySync,
+        ...(d.capabilities.activityHistorySupported !== undefined
+          ? { activityHistorySupported: d.capabilities.activityHistorySupported }
+          : {}),
       },
       media: {
         signalingUrl: d.media.signalingUrl?.trim() || null,
+        turn: {
+          host: d.media.turn.host ?? '',
+          realm: d.media.turn.realm ?? '',
+        },
       },
     },
   };
@@ -301,6 +330,12 @@ export function synthesizeLegacyServiceDescriptor(
       emailVerificationRequired: auth.emailVerificationRequired !== false,
       mfaRequiredAtSignup: auth.mfaRequiredAtSignup === true,
     },
+    auth: {
+      oauthProviders: Array.isArray(auth.oauthProviders)
+        ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
+        : [],
+      ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
+    },
     capabilities: {
       media: hasMediaPlaneUrl,
       gifsEnabled: featureFlags.gifsEnabled === true,
@@ -308,6 +343,13 @@ export function synthesizeLegacyServiceDescriptor(
       voiceTiersSupported: features.voiceTiersSupported === true,
       entitlementMode,
       chunkedAttachmentUpload: features.chunkedAttachmentUpload === true,
+      ...(Array.isArray(features.attachmentEnvelopeVersions)
+        ? {
+            attachmentEnvelopeVersions: features.attachmentEnvelopeVersions.filter(
+              (v): v is 2 | 3 => v === 2 || v === 3
+            ),
+          }
+        : {}),
       mfaEnforcedDangerousActions: features.mfaEnforcedDangerousActions === true,
       purgeKeepsPinned: features.purgeKeepsPinned === true,
       expirationPinnedPolicySupported: features.expirationPinnedPolicySupported === true,
@@ -315,12 +357,29 @@ export function synthesizeLegacyServiceDescriptor(
       vanityInvitesSupported: features.vanityInvitesSupported === true,
       airspaceSupported: features.airspaceSupported === true,
       linkPreviewPolicySync: features.linkPreviewPolicySync === true,
+      ...(typeof features.activityHistorySupported === 'boolean'
+        ? { activityHistorySupported: features.activityHistorySupported }
+        : {}),
     },
     media: {
       signalingUrl:
         typeof clientConfig.mediaPlaneUrl === 'string' && clientConfig.mediaPlaneUrl.trim()
           ? clientConfig.mediaPlaneUrl.trim()
           : null,
+      turn: {
+        host:
+          typeof clientConfig.turn === 'object' &&
+          clientConfig.turn !== null &&
+          typeof (clientConfig.turn as Record<string, unknown>).host === 'string'
+            ? ((clientConfig.turn as Record<string, unknown>).host as string)
+            : '',
+        realm:
+          typeof clientConfig.turn === 'object' &&
+          clientConfig.turn !== null &&
+          typeof (clientConfig.turn as Record<string, unknown>).realm === 'string'
+            ? ((clientConfig.turn as Record<string, unknown>).realm as string)
+            : '',
+      },
     },
   };
 }

@@ -1752,4 +1752,78 @@ describe('refreshServiceDescriptor', () => {
       expect(state.descriptorFetchedAt).toBeNull();
     }
   });
+
+  it('populates renderer capabilities and fallback config on descriptor-only servers even when legacy endpoints 404', async () => {
+    mockApiFetch.mockReset();
+    useClientConfigStore.getState().resetForRuntimeServer();
+
+    const descriptorBody = {
+      schemaVersion: 1,
+      protocolVersion: 1,
+      service: {
+        id: '11111111-1111-4111-8111-111111111111',
+        displayName: 'Home Voice',
+        version: '0.6.0',
+        instanceType: 'self-hosted',
+      },
+      compatibility: {
+        protocolVersion: 1,
+        supportedProtocolVersions: [1],
+      },
+      registration: {
+        mode: 'open',
+        emailVerificationRequired: false,
+        mfaRequiredAtSignup: false,
+      },
+      auth: {
+        mfaMethods: ['totp'],
+        passkeysSupported: false,
+        oauthProviders: ['google', 'github'],
+      },
+      capabilities: {
+        media: true,
+        gifsEnabled: true,
+        e2eeEnforcedEverywhere: true,
+        voiceTiersSupported: false,
+        entitlementMode: 'self-hosted-unlocked',
+        chunkedAttachmentUpload: true,
+        mfaEnforcedDangerousActions: true,
+        purgeKeepsPinned: false,
+        expirationPinnedPolicySupported: false,
+        serverTagsSupported: false,
+        vanityInvitesSupported: false,
+        airspaceSupported: false,
+        linkPreviewPolicySync: false,
+      },
+      media: {
+        signalingUrl: 'https://media.home.example',
+        turn: { host: 'turn.home.example', realm: 'home' },
+      },
+    };
+
+    const configDef = deferred<Response>();
+    const capDef = deferred<Response>();
+    const descDef = deferred<Response>();
+    mockApiFetch
+      .mockImplementationOnce(() => configDef.promise)
+      .mockImplementationOnce(() => capDef.promise)
+      .mockImplementationOnce(() => descDef.promise);
+
+    const fetchPromise = clientConfigService.fetch();
+    // Descriptor resolves FIRST; legacy endpoints 404 AFTER.
+    descDef.resolve(jsonResponse(descriptorBody));
+    await flushFetchPath();
+    configDef.resolve(errorResponse(404));
+    capDef.resolve(errorResponse(404));
+    await fetchPromise;
+
+    const state = useClientConfigStore.getState();
+    expect(state.serverCapabilities?.auth.oauthProviders).toEqual(['google', 'github']);
+    expect(state.chunkedUploadCapability).toEqual({ status: 'supported' });
+    expect(state.mfaEnforcementCapability).toEqual({ status: 'supported' });
+    expect(state.featureFlags.gifsEnabled).toBe(true);
+    expect(state.mediaPlaneUrl).toBe('https://media.home.example');
+    expect(state.turn).toEqual({ host: 'turn.home.example', realm: 'home' });
+    expect(state.lastFetchedAt).toBeNull();
+  });
 });

@@ -46,6 +46,7 @@ export class ClientConfigService {
   private configAbortController: AbortController | null = null;
   private capabilityAbortController: AbortController | null = null;
   private descriptorAbortController: AbortController | null = null;
+  private descriptorCapabilitiesGeneration = -1;
   private runtimeServerGeneration = 0;
   private spaCheckPromise: Promise<boolean> | null = null;
   private lastSpaCheckAt = Number.NEGATIVE_INFINITY;
@@ -177,6 +178,38 @@ export class ClientConfigService {
           SUPPORTED_PROTOCOL_VERSION
         ),
       });
+      const capParsed = ServerCapabilitiesSchema.safeParse({
+        auth: {
+          oauthProviders: [...descriptor.auth.oauthProviders],
+          ...(descriptor.auth.phoneMfa !== undefined ? { phoneMfa: descriptor.auth.phoneMfa } : {}),
+        },
+        features: {
+          ...(descriptor.capabilities.activityHistorySupported !== undefined
+            ? { activityHistorySupported: descriptor.capabilities.activityHistorySupported }
+            : {}),
+          chunkedAttachmentUpload: descriptor.capabilities.chunkedAttachmentUpload,
+          ...(descriptor.capabilities.attachmentEnvelopeVersions !== undefined
+            ? {
+                attachmentEnvelopeVersions: [...descriptor.capabilities.attachmentEnvelopeVersions],
+              }
+            : {}),
+          mfaEnforcedDangerousActions: descriptor.capabilities.mfaEnforcedDangerousActions,
+          purgeKeepsPinned: descriptor.capabilities.purgeKeepsPinned,
+          expirationPinnedPolicySupported: descriptor.capabilities.expirationPinnedPolicySupported,
+          serverTagsSupported: descriptor.capabilities.serverTagsSupported,
+          vanityInvitesSupported: descriptor.capabilities.vanityInvitesSupported,
+          linkPreviewPolicySync: descriptor.capabilities.linkPreviewPolicySync,
+        },
+      });
+      if (capParsed.success) {
+        this.descriptorCapabilitiesGeneration = generation;
+        this.applyServerCapabilities(capParsed.data);
+      }
+      store.applyDescriptorFallbackConfig({
+        featureFlags: { gifsEnabled: descriptor.capabilities.gifsEnabled },
+        mediaPlaneUrl: descriptor.media.signalingUrl ?? '',
+        turn: descriptor.media.turn,
+      });
     } catch {
       // Non-fatal: background poll never triggers updater or blocks other connections.
     } finally {
@@ -290,33 +323,27 @@ export class ClientConfigService {
       });
       if (!this.isCurrentCapabilityRequest(controller, generation)) return;
       if (!res.ok) {
-        this.setCapabilityError();
+        if (this.descriptorCapabilitiesGeneration !== generation) {
+          this.setCapabilityError();
+        }
         return;
       }
 
       const parsed = ServerCapabilitiesSchema.safeParse(await res.json());
       if (!this.isCurrentCapabilityRequest(controller, generation)) return;
       if (!parsed.success) {
-        this.setCapabilityError();
+        if (this.descriptorCapabilitiesGeneration !== generation) {
+          this.setCapabilityError();
+        }
         return;
       }
 
-      const capabilities: ServerCapabilities = parsed.data;
-      const store = useClientConfigStore.getState();
-      store.setServerCapabilities(capabilities);
-      store.setActivityHistoryCapability(
-        capabilities.features.activityHistorySupported === true
-          ? { status: 'supported' }
-          : { status: 'confirmed-unsupported' }
-      );
-      store.setChunkedUploadCapability(
-        capabilities.features.chunkedAttachmentUpload === true
-          ? { status: 'supported' }
-          : { status: 'confirmed-unsupported' }
-      );
-      store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
+      this.applyServerCapabilities(parsed.data);
     } catch {
-      if (this.isCurrentCapabilityRequest(controller, generation)) {
+      if (
+        this.isCurrentCapabilityRequest(controller, generation) &&
+        this.descriptorCapabilitiesGeneration !== generation
+      ) {
         this.setCapabilityError();
       }
     } finally {
@@ -324,6 +351,22 @@ export class ClientConfigService {
         this.capabilityAbortController = null;
       }
     }
+  }
+
+  private applyServerCapabilities(capabilities: ServerCapabilities): void {
+    const store = useClientConfigStore.getState();
+    store.setServerCapabilities(capabilities);
+    store.setActivityHistoryCapability(
+      capabilities.features.activityHistorySupported === true
+        ? { status: 'supported' }
+        : { status: 'confirmed-unsupported' }
+    );
+    store.setChunkedUploadCapability(
+      capabilities.features.chunkedAttachmentUpload === true
+        ? { status: 'supported' }
+        : { status: 'confirmed-unsupported' }
+    );
+    store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
   }
 
   resetAndRefreshRuntimeServer(): Promise<void> {

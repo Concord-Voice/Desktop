@@ -718,3 +718,23 @@ describe('connection:serviceDescriptor', () => {
     expect(await call('connection:serviceDescriptor', ev(a.wc))).toBeNull();
   });
 });
+
+describe('connection:create probeDescriptor & ratchet fail-closed', () => {
+  it('refuses incompatible or mismatched origins on already-approved probeDescriptor path', async () => {
+    const saas = conn(SAAS_ORIGIN, 30);
+    setForeground(saas.record.connectionId);
+    const localDeps = {
+      ...deps,
+      probe: vi.fn().mockResolvedValue({ status: 'ok', needsApproval: false }),
+      probeDescriptor: vi.fn().mockResolvedValue({
+        status: 'incompatible',
+        reasons: ['desktop_version_too_old'],
+      }),
+    };
+    _resetIpcRegistryForTesting();
+    handlers.clear();
+    registerConnectionIpc(localDeps as never);
+    const res = await call('connection:create', ev(saas.wc), NEW);
+    expect(res).toEqual({ status: 'rejected', reason: 'incompatible' });
+  });
+});
