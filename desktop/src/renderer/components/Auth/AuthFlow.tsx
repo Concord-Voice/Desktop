@@ -123,6 +123,7 @@ const AuthFlow: React.FC = () => {
   const navigate = useNavigate();
   const accessToken = useAuthStore((state) => state.accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
+  const loginNotice = useAuthStore((state) => state.loginNotice);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
 
@@ -145,6 +146,7 @@ const AuthFlow: React.FC = () => {
     if (accessToken && emailVerified && (mfaSetupRequired || signupMfaPromptPending)) {
       return 'mfa-setup';
     }
+    if (loginNotice) return 'hosted-login';
     return homeStep();
   };
 
@@ -160,6 +162,16 @@ const AuthFlow: React.FC = () => {
       setStep('mfa-setup');
     }
   }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending]);
+
+  // Desktop#50: ensure a staged loginNotice (e.g. underage disablement after
+  // nuclearReset) routes SaaS users off connection-select onto hosted-login
+  // where Login renders the notice banner.
+  useEffect(() => {
+    if (loginNotice && step === 'connection-select') {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: routes SaaS home step to hosted-login so loginNotice is visible
+      setStep('hosted-login');
+    }
+  }, [loginNotice, step]);
 
   const handleConnectionSelect = (mode: ConnectionMode) => {
     if (mode === 'hosted') {

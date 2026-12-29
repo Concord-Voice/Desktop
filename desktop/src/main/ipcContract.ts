@@ -450,8 +450,14 @@ import type {
  *        optional `registrationNonce` on `auth:storeRefreshToken`. Legacy
  *        `auth:storeE2EEKeys` stays registered and returns `false` so pre-v47
  *        SPAs degrade safely to session-only keys. `SPA_MIN_CONTRACT` stays 19.
+ * - v48: SSO age assurance custody handoff (Desktop #50): adds zero-argument
+ *        `sso:consumePendingAgeAssurance` (`connection-bound`). Main evaluates
+ *        any provider age signal immediately, discards the raw token/bounds/`sub`,
+ *        and holds only derived booleans + non-sensitive metadata until E2EE and
+ *        user identity are ready. Additive; renderer feature-detects so pre-48
+ *        shells degrade cleanly to DOB attestation. `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 47;
+export const IPC_CONTRACT_VERSION = 48;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
