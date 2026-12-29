@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { parseDob } from '../Settings/NsfwContentGate';
 import { submitSignedAgeClaim } from '../../services/system/ageClaim/ageClaimService';
-import { AGE_REQUIREMENT_DISABLED_NOTICE } from '../../services/system/ageClaim/ssoAgeAssuranceService';
+import {
+  AGE_REQUIREMENT_DISABLED_NOTICE,
+  submitPendingSSOAgeAssurance,
+} from '../../services/system/ageClaim/ssoAgeAssuranceService';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
@@ -36,8 +39,35 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
   const [day, setDay] = useState('');
   const [pendingSignal, setPendingSignal] = useState<BirthdateSignal | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingSso, setCheckingSso] = useState(
+    () => typeof globalThis.electron?.sso?.consumePendingAgeAssurance === 'function'
+  );
   const [error, setError] = useState<string | null>(null);
   const [now] = useState(() => new Date());
+
+  useEffect(() => {
+    if (!checkingSso) return;
+    let active = true;
+    const context = captureApiRequestContext();
+    const obligationLevel = useJurisdictionGateStore.getState().obligationLevel;
+    void submitPendingSSOAgeAssurance({
+      jurisdictionObligation: obligationLevel >= 1 ? obligationLevel : 1,
+    }).then((outcome) => {
+      if (!active || !apiRequestContextIsCurrent(context)) return;
+      if (outcome === 'verified') {
+        useJurisdictionGateStore.getState().clearLevel1Gate();
+        onComplete();
+        return;
+      }
+      if (outcome === 'disabled') {
+        return;
+      }
+      setCheckingSso(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [checkingSso, onComplete]);
 
   const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +113,20 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
     setError(ERROR_COPY[result.code] ?? 'Could not submit age verification. Please try again.');
     setSubmitting(false);
   };
+
+  if (checkingSso) {
+    return (
+      <div className="signup-age-gate">
+        <div className="signup-age-gate__card">
+          <h2 className="signup-age-gate__title">Checking age verification</h2>
+          <p className="signup-age-gate__intro">
+            Completing your age check using your sign-in provider…
+          </p>
+          <LoadingSpinner size="small" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="signup-age-gate">
