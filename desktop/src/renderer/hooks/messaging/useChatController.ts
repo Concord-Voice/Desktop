@@ -325,12 +325,8 @@ function applyEditedMessage(
   }
 }
 
-function logEditFailure(isDM: boolean, err: unknown): void {
-  if (isDM) {
-    console.error('Failed to edit DM message:', (err as Error).message);
-  } else {
-    console.error('Failed to edit message:', (err as Error).message);
-  }
+function logEditFailure(label: string, err: unknown): void {
+  console.error(label, (err as Error).message);
 }
 
 export function useChatController(ctx: ChatContext) {
@@ -462,7 +458,7 @@ export function useChatController(ctx: ChatContext) {
         return { saved: true, outcome: { kind: 'success' } };
       } catch (err) {
         if (isAbortError(err)) return { saved: false, outcome: { kind: 'aborted' } };
-        logEditFailure(isDM, err);
+        logEditFailure(isDM ? 'Failed to edit DM message:' : 'Failed to edit message:', err);
         if (step !== undefined) reportIfShowing(() => ({ view: 'failed' }));
         return { saved: false, outcome: { kind: 'transport' } };
       }
