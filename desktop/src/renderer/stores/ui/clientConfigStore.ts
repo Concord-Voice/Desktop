@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createStore } from '../../utils/runtime/createStore';
+import type { ServiceDescriptorSnapshot } from '../../../shared/serviceDescriptor';
 
 // Mirrors the backend ClientConfigResponse from services/control-plane/internal/clientconfig/handlers.go
 
@@ -182,6 +183,10 @@ interface ClientConfig {
 
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
+  serviceDescriptor: ServiceDescriptorSnapshot | null;
+  minIpcContract: number;
+  minSpaVersion: string;
+  protocolIncompatible: boolean;
   activityHistoryCapability: ActivityHistoryCapabilityState;
   chunkedUploadCapability: ChunkedUploadCapabilityState;
   /** Set by the capabilities fetch on both paths, like the two above. */
@@ -191,6 +196,12 @@ interface ClientConfigState extends ClientConfig {
   acceptedConfigRevision: number;
   beginConfigRequest: () => number;
   setConfig: (config: ClientConfig, requestRevision: number) => void;
+  setServiceDescriptor: (descriptor: ServiceDescriptorSnapshot | null) => void;
+  setCompatibilityFloors: (floors: {
+    minIpcContract: number;
+    minSpaVersion: string;
+    protocolIncompatible: boolean;
+  }) => void;
   setServerCapabilities: (capabilities: ServerCapabilities | null) => void;
   setActivityHistoryCapability: (capability: ActivityHistoryCapabilityState) => void;
   setChunkedUploadCapability: (capability: ChunkedUploadCapabilityState) => void;
@@ -206,6 +217,10 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaUrl: '',
   spaIpcContract: 0,
   serverCapabilities: null,
+  serviceDescriptor: null,
+  minIpcContract: 0,
+  minSpaVersion: '',
+  protocolIncompatible: false,
   activityHistoryCapability: { status: 'loading' },
   chunkedUploadCapability: { status: 'loading' },
   mfaEnforcementCapability: { status: 'loading' },
@@ -219,6 +234,8 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
+  setServiceDescriptor: (serviceDescriptor) => set({ serviceDescriptor }),
+  setCompatibilityFloors: (floors) => set({ ...floors }),
   setServerCapabilities: (serverCapabilities) => set({ serverCapabilities }),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
   setChunkedUploadCapability: (chunkedUploadCapability) => set({ chunkedUploadCapability }),
@@ -232,6 +249,10 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaUrl: '',
       spaIpcContract: 0,
       serverCapabilities: null,
+      serviceDescriptor: null,
+      minIpcContract: 0,
+      minSpaVersion: '',
+      protocolIncompatible: false,
       activityHistoryCapability: { status: 'loading' },
       chunkedUploadCapability: { status: 'loading' },
       mfaEnforcementCapability: { status: 'loading' },

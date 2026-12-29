@@ -56,6 +56,7 @@ import {
 } from '../shared/connectionIdentity';
 import { dirKeyForApiBase, serviceIdForApiBase } from './selfHostedProfile';
 import type { ProfileCustody } from './tokenManager';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 
 /**
  * At most this many connections are live at once. Spec §9 item 2 requires >= 3
@@ -76,10 +77,13 @@ export interface ServiceRecord {
   readonly session: Session;
   readonly custody: ProfileCustody;
   /**
-   * What the service says it supports (#87 §3.7). Self-Hosted#112 owns the producer;
-   * nothing sets it yet. Only an explicit `media: false` refuses capture.
+   * What the service says it supports (#87 §3.7). Populated by Self-Hosted#112
+   * from the validated service descriptor or legacy adapter.
+   * Only an explicit `media: false` refuses capture.
    */
   readonly capabilities?: { readonly media?: boolean };
+  /** Validated descriptor summary bound to this canonical origin (Self-Hosted#112). */
+  readonly descriptor?: ServiceDescriptorSnapshot | null;
 }
 
 export type ConnectionState = 'loading' | 'ready' | 'disposed';
@@ -231,6 +235,28 @@ export function unregisterService(id: ServiceId): boolean {
 
 export function getService(id: ServiceId): ServiceRecord | undefined {
   return services.get(id);
+}
+
+/**
+ * Attach a validated descriptor snapshot and its `capabilities.media` flag to
+ * an already-registered service without mutating identity, session, or custody
+ * (Self-Hosted#112).
+ */
+export function updateServiceDescriptor(
+  id: ServiceId,
+  descriptor: ServiceDescriptorSnapshot
+): boolean {
+  const service = services.get(id);
+  if (!service) return false;
+  services.set(
+    id,
+    Object.freeze({
+      ...service,
+      capabilities: Object.freeze({ media: descriptor.capabilities.media }),
+      descriptor: Object.freeze(descriptor),
+    })
+  );
+  return true;
 }
 
 /** `capabilities.media` of the live connection's service; `undefined` when not stated. */

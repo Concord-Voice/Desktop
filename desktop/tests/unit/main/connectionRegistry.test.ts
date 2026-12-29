@@ -41,6 +41,7 @@ import {
   serviceForOrigin,
   serviceMediaCapability,
   setForeground,
+  updateServiceDescriptor,
   type ConnectionRecord,
 } from '../../../src/main/connectionRegistry';
 
@@ -580,5 +581,53 @@ describe('serviceMediaCapability (#87, SH#112 seam)', () => {
     _setServiceCapabilitiesForTesting(rec.serviceId, { media: false });
     disposeConnection(rec.connectionId);
     expect(serviceMediaCapability(rec.connectionId)).toBeUndefined();
+  });
+
+  it('updateServiceDescriptor populates media capability and descriptor without mutating identity', () => {
+    const service = mustRegister(A);
+    const rec = mustOpen(service.serviceId);
+    const snapshot = {
+      source: 'descriptor' as const,
+      schemaVersion: 1 as const,
+      protocolVersion: 1,
+      service: {
+        id: '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071',
+        displayName: 'Home Voice',
+        version: '0.5.1',
+        instanceType: 'self-hosted' as const,
+      },
+      compatibility: {
+        protocolVersion: 1,
+        supportedProtocolVersions: [1],
+        minDesktopVersion: null,
+        minIpcContract: null,
+        minSpaVersion: null,
+      },
+      registration: { mode: 'open', emailVerificationRequired: true, mfaRequiredAtSignup: false },
+      capabilities: {
+        media: false,
+        gifsEnabled: false,
+        e2eeEnforcedEverywhere: true,
+        voiceTiersSupported: false,
+        entitlementMode: 'self-hosted-unlocked' as const,
+        chunkedAttachmentUpload: false,
+        mfaEnforcedDangerousActions: true,
+        purgeKeepsPinned: true,
+        expirationPinnedPolicySupported: true,
+        serverTagsSupported: true,
+        vanityInvitesSupported: true,
+        airspaceSupported: true,
+        linkPreviewPolicySync: true,
+      },
+      media: { signalingUrl: null },
+    };
+    expect(updateServiceDescriptor(service.serviceId, snapshot)).toBe(true);
+    expect(serviceMediaCapability(rec.connectionId)).toBe(false);
+    const updated = getService(service.serviceId)!;
+    expect(updated.serviceId).toBe(service.serviceId);
+    expect(updated.origin).toBe(service.origin);
+    expect(updated.session).toBe(service.session);
+    expect(updated.custody).toBe(service.custody);
+    expect(updated.descriptor).toEqual(snapshot);
   });
 });

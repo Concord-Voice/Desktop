@@ -631,7 +631,7 @@ describe('clientConfigService', () => {
 
       await clientConfigService.fetch();
 
-      expect(mockApiFetch).toHaveBeenCalledTimes(2);
+      expect(mockApiFetch).toHaveBeenCalledTimes(3);
       expect(useClientConfigStore.getState().activityHistoryCapability).toEqual({
         status: 'supported',
       });
@@ -689,17 +689,23 @@ describe('clientConfigService', () => {
     it('aborts stale config and capabilities and refreshes both after a server switch', async () => {
       const oldConfig = deferred<Response>();
       const oldCapabilities = deferred<Response>();
+      const oldDescriptor = deferred<Response>();
       const newConfig = deferred<Response>();
       const newCapabilities = deferred<Response>();
+      const newDescriptor = deferred<Response>();
       mockApiFetch
         .mockReturnValueOnce(oldConfig.promise)
         .mockReturnValueOnce(oldCapabilities.promise)
+        .mockReturnValueOnce(oldDescriptor.promise)
         .mockReturnValueOnce(newConfig.promise)
-        .mockReturnValueOnce(newCapabilities.promise);
+        .mockReturnValueOnce(newCapabilities.promise)
+        .mockReturnValueOnce(newDescriptor.promise);
 
       const oldFetch = clientConfigService.fetch();
       const oldConfigSignal = (mockApiFetch.mock.calls[0]?.[1] as RequestInit | undefined)?.signal;
       const oldCapabilitySignal = (mockApiFetch.mock.calls[1]?.[1] as RequestInit | undefined)
+        ?.signal;
+      const oldDescriptorSignal = (mockApiFetch.mock.calls[2]?.[1] as RequestInit | undefined)
         ?.signal;
       const oldRequestRevision = useClientConfigStore.getState().configRequestRevision;
 
@@ -717,6 +723,7 @@ describe('clientConfigService', () => {
 
       expect(oldConfigSignal?.aborted).toBe(true);
       expect(oldCapabilitySignal?.aborted).toBe(true);
+      expect(oldDescriptorSignal?.aborted).toBe(true);
       expect(useClientConfigStore.getState()).toMatchObject({
         minVersion: '',
         featureFlags: {},
@@ -728,15 +735,22 @@ describe('clientConfigService', () => {
         acceptedConfigRevision: 0,
       });
       expect(mockApiFetch).toHaveBeenNthCalledWith(
-        3,
+        4,
         '/api/v1/client/config?channel=stable',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
       expect(mockApiFetch).toHaveBeenNthCalledWith(
-        4,
+        5,
         '/api/v1/server/capabilities',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
+      expect(mockApiFetch).toHaveBeenNthCalledWith(
+        6,
+        '/api/v1/service/descriptor',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+      newDescriptor.resolve(jsonResponse({ error: 'not found' }, 404));
+      oldDescriptor.resolve(jsonResponse({ error: 'not found' }, 404));
 
       newConfig.resolve(
         jsonResponse({
@@ -781,6 +795,7 @@ describe('clientConfigService', () => {
       mockApiFetch
         .mockResolvedValueOnce({ ok: true, json: oldJson } as Response)
         .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(false)))
+        .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
         .mockResolvedValueOnce(
           jsonResponse({
             ...validConfig,
@@ -788,7 +803,8 @@ describe('clientConfigService', () => {
             spaUrl: 'https://new-spa.test',
           })
         )
-        .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(true)));
+        .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(true)))
+        .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404));
 
       const oldFetch = clientConfigService.fetch();
       await flushFetchPath();
@@ -988,7 +1004,7 @@ describe('clientConfigService', () => {
       clientConfigService.start();
       await vi.advanceTimersByTimeAsync(2_000);
       await flushFetchPath();
-      expect(mockApiFetch).toHaveBeenCalledTimes(2);
+      expect(mockApiFetch).toHaveBeenCalledTimes(3);
       expect(mockApiFetch).toHaveBeenNthCalledWith(
         1,
         '/api/v1/client/config?channel=stable',
@@ -999,11 +1015,16 @@ describe('clientConfigService', () => {
         '/api/v1/server/capabilities',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
+      expect(mockApiFetch).toHaveBeenNthCalledWith(
+        3,
+        '/api/v1/service/descriptor',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       await flushFetchPath();
-      expect(mockApiFetch).toHaveBeenCalledTimes(4);
+      expect(mockApiFetch).toHaveBeenCalledTimes(6);
       expect(mockSpaCheckForUpdate).toHaveBeenCalledTimes(2);
     });
   });
@@ -1529,7 +1550,9 @@ describe('captured renderer discovery channel', () => {
       });
       const paths = mockApiFetch.mock.calls
         .map(([path]) => path)
-        .filter((path) => path !== '/api/v1/server/capabilities');
+        .filter(
+          (path) => path !== '/api/v1/server/capabilities' && path !== '/api/v1/service/descriptor'
+        );
       expect(paths).toEqual([
         '/api/v1/client/config?channel=prerelease',
         '/api/v1/client/config?channel=prerelease',
@@ -1569,7 +1592,9 @@ describe('captured renderer discovery channel', () => {
       });
       const paths = mockApiFetch.mock.calls
         .map(([path]) => path)
-        .filter((path) => path !== '/api/v1/server/capabilities');
+        .filter(
+          (path) => path !== '/api/v1/server/capabilities' && path !== '/api/v1/service/descriptor'
+        );
       expect(paths).toEqual(['/api/v1/client/config', '/api/v1/client/config']);
       expect(mockSpaCheckForUpdate).not.toHaveBeenCalled();
       expect(mockSpaReloadLatest).not.toHaveBeenCalled();

@@ -8,8 +8,14 @@
 
 import { z } from 'zod';
 import { clientConfigPath, SPA_DISCOVERY_CHANNEL } from '../../../shared/clientConfigDiscovery';
+import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
+import {
+  parseServiceDescriptor,
+  SUPPORTED_PROTOCOL_VERSION,
+} from '../../../shared/serviceDescriptor';
 import type { UpdateChannel } from '../../../shared/updateChannel';
 import { apiFetch } from './apiClient';
+import { bootConnection } from './bootConnection';
 import {
   useClientConfigStore,
   mfaEnforcementCapabilityOf,
@@ -39,6 +45,7 @@ export class ClientConfigService {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private configAbortController: AbortController | null = null;
   private capabilityAbortController: AbortController | null = null;
+  private descriptorAbortController: AbortController | null = null;
   private runtimeServerGeneration = 0;
   private spaCheckPromise: Promise<boolean> | null = null;
   private lastSpaCheckAt = Number.NEGATIVE_INFINITY;
@@ -65,6 +72,10 @@ export class ClientConfigService {
 
   private checkAndApplySpaUpdate(): Promise<boolean> {
     if (this.discoveryChannel === 'pilot') return Promise.resolve(false);
+    const boot = bootConnection();
+    if (boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID) {
+      return Promise.resolve(false);
+    }
     const spaUpdate = globalThis.electron?.spaUpdate;
     if (!spaUpdate) return Promise.resolve(false);
 
@@ -121,11 +132,74 @@ export class ClientConfigService {
     return this.spaCheckPromise;
   }
 
-  /** Fetch config and capabilities independently so either endpoint may recover alone. */
+  /** Fetch config, capabilities, and service descriptor independently. */
   async fetch(): Promise<void> {
     const configFetch = this.fetchClientConfig();
     const capabilityFetch = this.refreshServerCapabilities();
-    await Promise.all([configFetch, capabilityFetch]);
+    const descriptorFetch = this.refreshServiceDescriptor();
+    await Promise.all([configFetch, capabilityFetch, descriptorFetch]);
+  }
+
+  async refreshServiceDescriptor(): Promise<void> {
+    this.descriptorAbortController?.abort();
+    const controller = new AbortController();
+    this.descriptorAbortController = controller;
+    const generation = this.runtimeServerGeneration;
+    try {
+      const res = await apiFetch('/api/v1/service/descriptor', {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (
+        this.descriptorAbortController !== controller ||
+        this.runtimeServerGeneration !== generation
+      )
+        return;
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        return;
+      }
+      if (!res.ok) return;
+      const parsed = parseServiceDescriptor(await res.json());
+      if (
+        this.descriptorAbortController !== controller ||
+        this.runtimeServerGeneration !== generation ||
+        !parsed.ok
+      )
+        return;
+      const descriptor = parsed.descriptor;
+      const store = useClientConfigStore.getState();
+      store.setServiceDescriptor(descriptor);
+      store.setCompatibilityFloors({
+        minIpcContract: descriptor.compatibility.minIpcContract ?? 0,
+        minSpaVersion: descriptor.compatibility.minSpaVersion ?? '',
+        protocolIncompatible: !descriptor.compatibility.supportedProtocolVersions.includes(
+          SUPPORTED_PROTOCOL_VERSION
+        ),
+      });
+      if (descriptor.compatibility.minDesktopVersion) {
+        const rev = store.beginConfigRequest();
+        const boot = bootConnection();
+        const isSelfHosted =
+          boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
+        store.setConfig(
+          {
+            minVersion: descriptor.compatibility.minDesktopVersion,
+            featureFlags: store.featureFlags,
+            mediaPlaneUrl: store.mediaPlaneUrl || descriptor.media.signalingUrl || '',
+            turn: store.turn,
+            spaUrl: isSelfHosted ? '' : store.spaUrl,
+            spaIpcContract: isSelfHosted ? 0 : store.spaIpcContract,
+          },
+          rev
+        );
+      }
+    } catch {
+      // Non-fatal: background poll never triggers updater or blocks other connections.
+    } finally {
+      if (this.descriptorAbortController === controller) {
+        this.descriptorAbortController = null;
+      }
+    }
   }
 
   private async fetchClientConfig(): Promise<void> {
@@ -162,9 +236,13 @@ export class ClientConfigService {
       // differs.
       const prevState = useClientConfigStore.getState();
       const prevSpaUrl = prevState.spaUrl;
-      const nextSpaUrl = this.discoveryChannel === 'pilot' ? '' : data.spaUrl || '';
+      const boot = bootConnection();
+      const isSelfHosted =
+        boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
+      const nextSpaUrl = this.discoveryChannel === 'pilot' || isSelfHosted ? '' : data.spaUrl || '';
       const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
-      const nextSpaIpcContract = this.discoveryChannel === 'pilot' ? 0 : data.spaIpcContract || 0;
+      const nextSpaIpcContract =
+        this.discoveryChannel === 'pilot' || isSelfHosted ? 0 : data.spaIpcContract || 0;
 
       const isFirstFetch = !prevState.lastFetchedAt;
       const changed =
@@ -269,6 +347,8 @@ export class ClientConfigService {
     this.configAbortController = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.descriptorAbortController?.abort();
+    this.descriptorAbortController = null;
     this.runtimeServerGeneration += 1;
     useClientConfigStore.getState().resetForRuntimeServer();
     return this.fetch();
@@ -334,6 +414,8 @@ export class ClientConfigService {
     this.configAbortController = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.descriptorAbortController?.abort();
+    this.descriptorAbortController = null;
     globalThis.removeEventListener?.('focus', this.focusListener);
     globalThis.document?.removeEventListener?.('visibilitychange', this.visibilityListener);
     this.lastSpaCheckAt = Number.NEGATIVE_INFINITY;

@@ -337,13 +337,12 @@ describe('ServerInput', () => {
   it('never renders main-authored copy for a code FAIL_COPY does not cover', async () => {
     mockProbeServer.mockResolvedValueOnce({
       status: 'error',
-      code: 'credentials_not_allowed',
+      code: 'some_unknown_main_code',
       message: 'Server URLs must not include usernames or passwords.',
     });
     render(<ServerInput onConnect={mockOnConnect} onBack={mockOnBack} />);
     fireEvent.change(screen.getByLabelText('Server URL'), {
-      // Synthetic userinfo in a test fixture, not a credential.
-      target: { value: 'https://someone:placeholder@concord.test' }, // pragma: allowlist secret
+      target: { value: 'https://concord.test' },
     });
     fireEvent.click(screen.getByText('Connect to Server'));
 
@@ -649,6 +648,78 @@ describe('ServerInput', () => {
 
     it.each(ALL_COPY)('carries no mechanism vocabulary: %s', (copy) => {
       expect(copy).not.toMatch(FORBIDDEN);
+    });
+  });
+
+  describe('Self-Hosted#112 port conflict, compatibility refusal, and identity mismatch', () => {
+    it('rejects conflicting URL and port inputs before calling probeServer', async () => {
+      render(<ServerInput onConnect={mockOnConnect} onBack={mockOnBack} />);
+      fireEvent.change(screen.getByLabelText('Server URL'), {
+        target: { value: 'https://voice.example.com:443' },
+      });
+      fireEvent.change(screen.getByLabelText(/Port \(optional/i), {
+        target: { value: '8443' },
+      });
+      fireEvent.click(screen.getByText('Connect to Server'));
+      expect(await screen.findByText(/different ports/i)).toBeInTheDocument();
+      expect(mockProbeServer).not.toHaveBeenCalled();
+    });
+
+    it('shows scoped refusal actions on incompatible status and handles unavailable future update', async () => {
+      let notAvailableCb: (() => void) | undefined;
+      const mockCheckForUpdates = vi.fn().mockResolvedValue(undefined);
+      (globalThis.electron as Record<string, unknown>).checkForUpdates = mockCheckForUpdates;
+      (globalThis.electron as Record<string, unknown>).onUpdateNotAvailable = vi.fn(
+        (cb: () => void) => {
+          notAvailableCb = cb;
+          return () => {};
+        }
+      );
+      mockProbeServer.mockResolvedValueOnce({
+        status: 'incompatible',
+        apiBase: 'https://future.example.com',
+        reasons: ['desktop_version_too_old', 'ipc_contract_too_old'],
+        required: { minDesktopVersion: '99.0.0', minIpcContract: 999 },
+      });
+      render(<ServerInput onConnect={mockOnConnect} onBack={mockOnBack} />);
+      fireEvent.change(screen.getByLabelText('Server URL'), {
+        target: { value: 'https://future.example.com' },
+      });
+      fireEvent.click(screen.getByText('Connect to Server'));
+      expect(await screen.findByText(/Check for Updates/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText(/Check for Updates/i));
+      expect(mockCheckForUpdates).toHaveBeenCalledTimes(1);
+      act(() => {
+        notAvailableCb?.();
+      });
+      expect(
+        await screen.findByText(/No newer official Concord Voice update/i)
+      ).toBeInTheDocument();
+      expect(mockOnConnect).not.toHaveBeenCalled();
+    });
+
+    it('offers opt-in replacement action on service_identity_mismatch', async () => {
+      mockProbeServer
+        .mockResolvedValueOnce({ status: 'error', code: 'service_identity_mismatch', message: '' })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          apiBase: 'https://changed.example.com',
+          clientConfig: {},
+          capabilities: {},
+        });
+      render(<ServerInput onConnect={mockOnConnect} onBack={mockOnBack} />);
+      fireEvent.change(screen.getByLabelText('Server URL'), {
+        target: { value: 'https://changed.example.com' },
+      });
+      fireEvent.click(screen.getByText('Connect to Server'));
+      const replaceBtn = await screen.findByText(/Review & Replace Server Approval/i);
+      fireEvent.click(replaceBtn);
+      await waitFor(() =>
+        expect(mockProbeServer).toHaveBeenLastCalledWith({
+          url: 'https://changed.example.com',
+          replaceIdentity: true,
+        })
+      );
     });
   });
 });

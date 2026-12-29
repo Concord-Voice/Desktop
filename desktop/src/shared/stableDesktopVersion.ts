@@ -21,3 +21,24 @@ export function isSupportedDesktopClientVersion(version: string): boolean {
     match?.[0] === version && isStableDesktopVersion(match[1]) && BigInt(match[2]) <= MAX_UINT64
   );
 }
+
+/** Compares two strict stable X.Y.Z versions numerically. */
+export function compareStableDesktopVersions(a: string, b: string): number | null {
+  if (!isStableDesktopVersion(a) || !isStableDesktopVersion(b)) return null;
+  const left = a.split('.').map(BigInt);
+  const right = b.split('.').map(BigInt);
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] < right[index]) return -1;
+    if (left[index] > right[index]) return 1;
+  }
+  return 0;
+}
+
+/** Compares admission compatibility only; never use this to order update releases. */
+export function compareDesktopClientVersionToStableFloor(
+  client: string,
+  floor: string
+): number | null {
+  if (!isSupportedDesktopClientVersion(client)) return null;
+  return compareStableDesktopVersions(client.split('-pilot.')[0], floor);
+}

@@ -100,6 +100,9 @@ import {
   commitSelfHostedApproval,
   isValidatedSelfHostedApiBase,
   loadApprovedSelfHostedOrigins,
+  ratchetApprovedServiceIdentity,
+  serviceIdForApiBase,
+  verifyApprovedServiceIdentity,
 } from './selfHostedProfile';
 import { isServerUserId } from '../shared/serverUserId';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
@@ -177,6 +180,7 @@ import {
   refOf,
   registerService,
   serviceMediaCapability,
+  updateServiceDescriptor,
   type RegisterServiceDeps,
   type ServiceRecord,
 } from './connectionRegistry';
@@ -197,6 +201,7 @@ import {
   installDevConnectionMenu,
   openConnectionView,
   initPersistedConnections,
+  disposeConnectionView,
   persistAddedConnections,
   restorePersistedConnections,
   saasPrimary,
@@ -2040,6 +2045,12 @@ app.whenReady().then(async () => {
     openConnectionView,
     activateConnection,
     probe: probeConnectionOrigin,
+    probeDescriptor: async (origin) => {
+      const res = await probeSelfHostedServer(origin);
+      if (res.status === 'ok') return { status: 'ok', descriptor: res.descriptor };
+      if (res.status === 'incompatible') return { status: 'incompatible' };
+      return { status: 'error' };
+    },
     ceremony: runConnectionCeremony,
     writeConnections: persistAddedConnections,
     serviceDeps: connectionServiceDeps,
@@ -3137,6 +3148,24 @@ registerIpc(
   { refusal: async () => probeRejected() }
 );
 
+function parseSelfHostedProbeInput(raw: unknown): {
+  url: string;
+  port?: string;
+  replaceIdentity?: boolean;
+} | null {
+  if (typeof raw === 'string') return { url: raw };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.url !== 'string') return null;
+  if (obj.port !== undefined && typeof obj.port !== 'string') return null;
+  if (obj.replaceIdentity !== undefined && typeof obj.replaceIdentity !== 'boolean') return null;
+  return {
+    url: obj.url,
+    port: obj.port,
+    replaceIdentity: obj.replaceIdentity,
+  };
+}
+
 /**
  * #86: a probe of the sender's OWN service returns as before. A successful probe of
  * any OTHER origin opens that origin in its own connection and activates it, so the
@@ -3149,7 +3178,10 @@ async function settleProbe(
 ): Promise<SelfHostedProbeResult> {
   if (result?.status !== 'ok') return result;
   const origin = new URL(apiBase).origin;
-  if (origin === sender.service.origin) return result;
+  if (origin === sender.service.origin) {
+    if (result.descriptor) updateServiceDescriptor(sender.service.serviceId, result.descriptor);
+    return result;
+  }
   if (!isSenderCurrent(sender)) return probeRejected();
   if (app.isPackaged) {
     const mediaOrigin = parseAdvertisedMediaOrigin(result.clientConfig);
@@ -3166,7 +3198,7 @@ async function settleProbe(
       if (!isForegroundSender(sender)) return probeRejected();
     }
   }
-  const opened = await openApprovedConnection(sender, origin);
+  const opened = await openApprovedConnection(sender, origin, result.descriptor);
   if (opened.status !== 'opened') {
     // Closed enum only: never the origin.
     console.warn(`[selfHosted:probeServer] not opened in a connection (${opened.reason})`);
@@ -3175,11 +3207,97 @@ async function settleProbe(
   return { status: 'opened-in-connection', serviceId: opened.serviceId };
 }
 
+async function replaceApprovedServiceIdentity(
+  sender: ConnectionSender,
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  result: Extract<SelfHostedProbeResult, { status: 'ok' }>
+): Promise<SelfHostedProbeResult> {
+  if (!isForegroundSender(sender)) return probeRejected();
+  const releaseModal = tryAcquireModal('self-hosted-approval');
+  if (!releaseModal) {
+    console.warn('[selfHosted:probeServer] refused — another ceremony is open');
+    return probeRejected();
+  }
+  let confirmed = false;
+  try {
+    if (!consumeCeremonyToken()) {
+      console.warn('[selfHosted:probeServer] refused — approval prompt budget exhausted');
+      return { status: 'error', code: 'too_many_prompts', message: '' };
+    }
+    const win = shellWindow();
+    if (!win) return probeRejected();
+    const observedLabel = result.descriptor?.service.id ?? 'unavailable (legacy/downgraded)';
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Cancel', 'Replace Approval'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Server Identity Changed',
+      message: `The server at ${apiBase} presented a different service identity.`,
+      detail: [
+        `Origin: ${apiBase}`,
+        `Resolved address(es): ${resolved.addresses.join(', ')}`,
+        `Previously approved ID: ${pinnedServiceId}`,
+        `Observed ID: ${observedLabel}`,
+        '',
+        'Replacing approval clears saved sign-in and session data for this server only. Other connections are not affected.',
+      ].join('\n'),
+    });
+    confirmed = response === 1;
+  } finally {
+    releaseModal();
+  }
+  if (!isForegroundSender(sender)) return probeRejected();
+  if (!confirmed) {
+    return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
+  }
+
+  const targetServiceId = serviceIdForApiBase(apiBase);
+  const existingCustody =
+    getService(targetServiceId)?.custody ??
+    connectionServiceDeps.makeCustody(targetServiceId, apiBase);
+  // Clear stored credentials for this origin only (even if no live view exists).
+  existingCustody.clearTokens();
+  // Dispose any live connection for this origin before committing the replacement.
+  for (const record of liveConnections()) {
+    if (record.serviceId === targetServiceId) {
+      disposeConnectionView(record.connectionId);
+    }
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+      allowIdentityReplacement: true,
+    })
+  ) {
+    return {
+      status: 'error',
+      code: 'approval_not_saved',
+      message: "Concord couldn't save your choice.",
+    };
+  }
+  if (apiBase === sender.service.origin && !isSenderCurrent(sender)) {
+    return {
+      status: 'ok',
+      apiBase,
+      clientConfig: result.clientConfig,
+      capabilities: result.capabilities,
+      descriptor: result.descriptor,
+    };
+  }
+  return settleProbe(sender, apiBase, result);
+}
+
 async function handleProbeSelfHostedServer(
-  url: unknown,
+  rawInput: unknown,
   sender: ConnectionSender
 ): Promise<SelfHostedProbeResult> {
-  if (typeof url !== 'string') {
+  const probeInput = parseSelfHostedProbeInput(rawInput);
+  if (!probeInput) {
     return {
       status: 'error',
       code: 'invalid_url',
@@ -3187,12 +3305,15 @@ async function handleProbeSelfHostedServer(
     };
   }
 
-  const normalized = normalizeSelfHostedUrl(url);
+  const normalized = normalizeSelfHostedUrl(probeInput);
   if (!normalized.ok) {
     return { status: 'error', code: normalized.code, message: normalized.message };
   }
 
   const parsed = new URL(normalized.apiBase);
+  const displayHost = normalized.hasExplicitPort
+    ? `${parsed.hostname}:${normalized.effectivePort}`
+    : parsed.hostname;
   const resolved: ResolveForDisplayResult = await resolveForDisplay(parsed.hostname);
   if (!resolved.ok) return unresolvedProbeResult(resolved);
 
@@ -3206,10 +3327,40 @@ async function handleProbeSelfHostedServer(
     approvalTier === null || (resolved.decision.tier === 'tier2' && approvalTier !== 'tier2');
 
   if (needsApproval) {
-    return probeWithApprovalCeremony(sender, normalized.apiBase, parsed.hostname, resolved);
+    return probeWithApprovalCeremony(
+      sender,
+      normalized.apiBase,
+      displayHost,
+      resolved,
+      probeInput.replaceIdentity === true
+    );
   }
 
-  return settleProbe(sender, normalized.apiBase, await probeSelfHostedServer(normalized.apiBase));
+  const result = await probeSelfHostedServer(normalized.apiBase);
+  if (result.status !== 'ok') return result;
+
+  const observedServiceId = result.descriptor?.service.id ?? null;
+  const identityCheck = verifyApprovedServiceIdentity(normalized.apiBase, observedServiceId);
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    ratchetApprovedServiceIdentity(
+      normalized.apiBase,
+      result.descriptor.service.id,
+      result.descriptor.service.displayName
+    );
+  } else if (identityCheck.status === 'mismatch') {
+    if (probeInput.replaceIdentity === true) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        normalized.apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+
+  return settleProbe(sender, normalized.apiBase, result);
 }
 
 /** The probe's answer for a name `resolveForDisplay` did not resolve to a dialable set. */
@@ -3237,7 +3388,8 @@ async function probeWithApprovalCeremony(
   sender: ConnectionSender,
   apiBase: string,
   host: string,
-  resolved: Extract<ResolveForDisplayResult, { ok: true }>
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  replaceIdentity = false
 ): Promise<SelfHostedProbeResult> {
   // The dialog speaks for the view the user is looking at: a hidden connection's
   // view never raises it (#86).
@@ -3271,8 +3423,8 @@ async function probeWithApprovalCeremony(
   } finally {
     releaseModal();
   }
-  // After every await: the view that asked must still be the one that is live.
-  if (!isSenderCurrent(sender)) return probeRejected();
+  // After every await: the view that asked must still be the foreground live one.
+  if (!isForegroundSender(sender)) return probeRejected();
   if (!approved) {
     return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
   }
@@ -3289,8 +3441,30 @@ async function probeWithApprovalCeremony(
     clearPendingApproval();
   }
   if (result?.status !== 'ok') return result;
-  if (!isSenderCurrent(sender)) return probeRejected();
-  if (!commitSelfHostedApproval(apiBase, resolved.address)) {
+  if (!isForegroundSender(sender)) return probeRejected();
+  // Anti-downgrade guard on public->tier2 re-approval: verify pinned identity before commit.
+  const identityCheck = verifyApprovedServiceIdentity(
+    apiBase,
+    result.descriptor?.service.id ?? null
+  );
+  if (identityCheck.status === 'mismatch') {
+    if (replaceIdentity) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+    })
+  ) {
     return {
       status: 'error',
       code: 'approval_not_saved',
@@ -3352,7 +3526,19 @@ async function runConnectionCeremony(
   } finally {
     clearPendingApproval();
   }
-  return result?.status === 'ok' ? { approved: true, address: probe.address } : { approved: false };
+  if (result?.status === 'ok') {
+    const identityCheck = verifyApprovedServiceIdentity(
+      probe.apiBase,
+      result.descriptor?.service.id ?? null
+    );
+    if (identityCheck.status === 'mismatch') {
+      return { approved: false, reason: 'service-identity-mismatch' };
+    }
+    return { approved: true, address: probe.address, descriptor: result.descriptor };
+  }
+  return result?.status === 'incompatible'
+    ? { approved: false, reason: 'incompatible' }
+    : { approved: false };
 }
 
 registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data: unknown) => {

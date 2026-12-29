@@ -167,6 +167,9 @@ function configureUpdateFeed(): void {
     url: UPDATE_ENDPOINT_URL,
     publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
   });
+  // electron-updater silently sets allowDowngrade=true whenever channel is set.
+  // Explicitly enforce no-downgrade after feed configuration (Self-Hosted#112).
+  autoUpdater.allowDowngrade = false;
   logPublisherVerificationPosture();
   requireLogger().info(`Feed URL set to ${UPDATE_ENDPOINT_URL}`);
 }
@@ -195,6 +198,8 @@ function ensureUpdaterReady(): void {
 
   // Read persisted preference (defaults to true for 0.x pre-release cycle)
   autoUpdater.allowPrerelease = readUpdatePrefs().allowPrerelease;
+  // Never permit downgrade from any channel or service response (Self-Hosted#112).
+  autoUpdater.allowDowngrade = false;
 
   // Windows-only runtime cert-chain verification. Defeats MITM scenarios
   // where an attacker obtains a CN-matching cert from a different CA —

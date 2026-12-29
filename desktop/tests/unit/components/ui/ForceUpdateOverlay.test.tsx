@@ -563,4 +563,51 @@ describe('ForceUpdateOverlay', () => {
     expect(screen.getByText(/Download manually/)).toBeInTheDocument();
     expect(screen.getByText('Update Required')).toBeInTheDocument();
   });
+
+  it('scopes refusal to self-hosted connection, skips auto-download, and offers immediate CVNet switch', async () => {
+    const activateMock = vi.fn().mockResolvedValue(true);
+    const downloadMock = vi.fn().mockResolvedValue(undefined);
+    let availableCb: (() => void) | undefined;
+    (globalThis.electron as Record<string, unknown>).connection = {
+      whoAmI: () => ({
+        connectionId: 'AAAAAAAAAAAAAAAAAAAAAA',
+        generation: 1,
+        serviceId: 'selfhost-0123456789abcdef',
+        kind: 'selfhost',
+        apiOrigin: 'https://self.example.com',
+      }),
+      activate: activateMock,
+    };
+    (globalThis.electron as Record<string, unknown>).downloadUpdate = downloadMock;
+    (globalThis.electron as Record<string, unknown>).onUpdateAvailable = vi.fn((cb: () => void) => {
+      availableCb = cb;
+      return () => {};
+    });
+
+    const { _resetBootConnectionForTesting } =
+      await import('../../../../src/renderer/services/system/bootConnection');
+    _resetBootConnectionForTesting();
+    try {
+      useClientConfigStore.setState({
+        minVersion: '',
+        minIpcContract: 999,
+        protocolIncompatible: true,
+        lastFetchedAt: Date.now(),
+      });
+      render(<ForceUpdateOverlay />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(screen.getByText('This Service Requires a Newer Concord Voice')).toBeInTheDocument();
+      const switchBtn = screen.getByText('Switch to Concord Voice');
+      fireEvent.click(switchBtn);
+      expect(activateMock).toHaveBeenCalledWith('saas');
+      act(() => {
+        availableCb?.();
+      });
+      expect(downloadMock).not.toHaveBeenCalled();
+    } finally {
+      _resetBootConnectionForTesting();
+    }
+  });
 });

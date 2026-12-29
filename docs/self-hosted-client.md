@@ -14,19 +14,23 @@ Existing phone factors remain visible when the authenticated status permits them
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
-- `/api/v1/client/config` and `/api/v1/server/capabilities` must both be reachable without authentication.
-- Non-localhost servers must use HTTPS.
+- `GET /api/v1/service/descriptor` (preferred, `schemaVersion: 1`, `protocolVersion: 1`), or legacy `/api/v1/client/config` and `/api/v1/server/capabilities`, must be reachable without authentication.
+- Non-localhost servers must use HTTPS (default port `443`).
 - The operating system or a public CA must trust the certificate.
 
 ## Connection Flow
 
 1. Choose **Self-Hosted** in the desktop connection selector.
-2. Enter the server origin, for example `https://concord.example.com`.
-3. The main process normalizes the origin and rejects credentials and unsafe
-   schemes. It then probes both public discovery endpoints with Electron
-   `net.fetch` and `credentials: 'omit'`.
-4. Only after a successful probe may the renderer route auth storage and runtime
-   API/WebSocket/media URLs to that origin.
+2. Enter the server address (domain, local-only name such as `voice.home.arpa` or `concord.local`, IPv4, or bracketed/bare IPv6) and an optional **Port** (defaults to `443`). If the address and port field specify different ports (including an explicit `:443` vs another port), discovery fails with a port-conflict error rather than picking one silently.
+3. The main process normalizes the endpoint and rejects credentials, unsafe schemes, overlong hostnames, and non-loopback HTTP. It probes `GET /api/v1/service/descriptor` via `guardedRequest` (no cookies, bounded body, same-origin redirects, dial-time SSRF guard). It falls back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on explicit HTTP `404`, `405`, or `501`.
+4. Only after a successful, compatible probe (and native approval for unapproved or tier-2 origins) may the renderer route auth storage and runtime API/WebSocket/media URLs to that origin.
+
+## Identity Pinning & Compatibility Refusal
+
+- **Origin-bound identity:** `serviceId` and `profiles/<sha256(origin)>/` remain derived solely from the canonical `URL.origin`. Self-advertised `instanceType: "saas"`, display name `"Concord Voice"`, or a reused `service.id` on another origin never inherits CVNet or another endpoint's authority.
+- **Anti-downgrade pinning (`self-hosted-approvals.json` v2):** Existing v1 approval records remain readable. Once an approved origin records a public `service.id` from `/api/v1/service/descriptor`, a later change (`uuid1 -> uuid2`) or disappearance (`uuid1 -> null` via legacy fallback) fails closed with `service_identity_mismatch`. An explicit **Review & Replace Server Approval** flow clears that origin's stored credentials and disposes its live view before saving the replacement approval, without affecting CVNet or other connections.
+- **Scoped compatibility floors:** Protocol version, minimum desktop version, minimum IPC contract (distinct from SaaS's `SPA_IPC_CONTRACT`), and minimum stable `X.Y.Z` SPA version are evaluated per service. Refusals affect only that service, never auto-download updates, offer an immediate **Switch to Concord Voice** exit on live self-hosted views, and handle unavailable future versions cleanly.
+- **Immutable updater:** `autoUpdater.allowDowngrade` is explicitly pinned to `false`, and `UPDATE_ENDPOINT_URL` / `HOSTED_SPA_ORIGIN` remain build-pinned constants. A self-hosted service can never redirect updates, change channels, disable signature checks, or select a remote SPA.
 
 SaaS remains the default. Self-hosted selection is session-scoped in the
 renderer. The client isolates the persisted refresh token, E2EE key material,

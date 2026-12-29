@@ -133,4 +133,46 @@ describe('selfHostedApprovals', () => {
     }
     expect(fs.readdirSync(dir)).toEqual([]);
   });
+
+  it('writes v2 records with advertisedServiceId and displayName while rejecting invalid metadata', () => {
+    const id = '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071';
+    expect(
+      appendApprovalRecord({
+        ...record('https://homelab.lan'),
+        advertisedServiceId: id,
+        displayName: 'Home Voice',
+      })
+    ).toBe(true);
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(dir, 'self-hosted-approvals.json'), 'utf8')
+    ) as {
+      version: number;
+      approvals: Array<{ advertisedServiceId?: string; displayName?: string }>;
+    };
+    expect(persisted.version).toBe(2);
+    expect(persisted.approvals[0].advertisedServiceId).toBe(id);
+    expect(persisted.approvals[0].displayName).toBe('Home Voice');
+
+    // Invalid UUID fails closed on read.
+    fs.writeFileSync(
+      path.join(dir, 'self-hosted-approvals.json'),
+      JSON.stringify({
+        version: 2,
+        approvals: [{ ...record('https://homelab.lan'), advertisedServiceId: 'not-a-uuid' }],
+      })
+    );
+    _resetApprovalsCacheForTesting();
+    expect(readApprovalsFile()).toEqual([]);
+
+    // Control / bidi chars in displayName fail closed on read.
+    fs.writeFileSync(
+      path.join(dir, 'self-hosted-approvals.json'),
+      JSON.stringify({
+        version: 2,
+        approvals: [{ ...record('https://homelab.lan'), displayName: 'bad\u202ename' }],
+      })
+    );
+    _resetApprovalsCacheForTesting();
+    expect(readApprovalsFile()).toEqual([]);
+  });
 });

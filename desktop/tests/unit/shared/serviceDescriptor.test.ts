@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseServiceDescriptor,
+  synthesizeLegacyServiceDescriptor,
+} from '../../../src/shared/serviceDescriptor';
+
+const VALID_DESCRIPTOR = {
+  schemaVersion: 1,
+  protocolVersion: 1,
+  service: {
+    id: '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071',
+    displayName: 'Home Voice',
+    version: '0.5.1',
+    instanceType: 'self-hosted',
+  },
+  compatibility: {
+    protocolVersion: 1,
+    supportedProtocolVersions: [1],
+    minDesktopVersion: '0.5.0',
+    minIpcContract: 43,
+    minSpaVersion: '0.5.0',
+  },
+  registration: {
+    mode: 'open',
+    emailVerificationRequired: true,
+    mfaRequiredAtSignup: false,
+  },
+  auth: {
+    mfaMethods: ['totp'],
+    passkeysSupported: false,
+    oauthProviders: [],
+  },
+  capabilities: {
+    media: true,
+    gifsEnabled: false,
+    e2eeEnforcedEverywhere: true,
+    voiceTiersSupported: false,
+    entitlementMode: 'self-hosted-unlocked',
+    chunkedAttachmentUpload: true,
+    mfaEnforcedDangerousActions: true,
+    purgeKeepsPinned: true,
+    expirationPinnedPolicySupported: true,
+    serverTagsSupported: true,
+    vanityInvitesSupported: true,
+    airspaceSupported: true,
+    linkPreviewPolicySync: true,
+  },
+  media: {
+    signalingUrl: 'https://media.example.com',
+    turn: { host: 'turn.example.com', realm: 'example.com' },
+  },
+};
+
+describe('serviceDescriptor', () => {
+  it('parses a valid v1 descriptor and strips prototype-pollution keys', () => {
+    const raw = JSON.parse(
+      JSON.stringify({ ...VALID_DESCRIPTOR, extraField: 'ignored' }).replace(
+        '{',
+        '{"__proto__":{"polluted":true},'
+      )
+    );
+    const result = parseServiceDescriptor(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.descriptor.source).toBe('descriptor');
+    expect(result.descriptor.service.id).toBe('8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071');
+    expect(result.descriptor.capabilities.media).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('rejects unsupported schemaVersion separately from malformed payloads', () => {
+    expect(parseServiceDescriptor({ ...VALID_DESCRIPTOR, schemaVersion: 2 })).toEqual({
+      ok: false,
+      reason: 'unsupported_descriptor',
+    });
+    expect(
+      parseServiceDescriptor({
+        ...VALID_DESCRIPTOR,
+        service: { ...VALID_DESCRIPTOR.service, id: 'not-a-uuid' },
+      })
+    ).toEqual({
+      ok: false,
+      reason: 'descriptor_invalid',
+    });
+    expect(parseServiceDescriptor(null)).toEqual({ ok: false, reason: 'descriptor_invalid' });
+    expect(parseServiceDescriptor([])).toEqual({ ok: false, reason: 'descriptor_invalid' });
+  });
+
+  it('synthesizes legacy descriptor without copying spaIpcContract into minIpcContract', () => {
+    const legacy = synthesizeLegacyServiceDescriptor(
+      { minVersion: '0.4.0', spaIpcContract: 19, featureFlags: { gifsEnabled: true } },
+      {
+        server: { name: 'Legacy', version: '0.4.1', instanceType: 'self-hosted' },
+        features: { entitlementMode: 'self-hosted-unlocked' },
+      },
+      true
+    );
+    expect(legacy.source).toBe('legacy-adapter');
+    expect(legacy.service.id).toBeNull();
+    expect(legacy.compatibility.minDesktopVersion).toBe('0.4.0');
+    expect(legacy.compatibility.minIpcContract).toBeNull();
+    expect(legacy.compatibility.minSpaVersion).toBeNull();
+    expect(legacy.capabilities.media).toBe(true);
+    expect(legacy.capabilities.gifsEnabled).toBe(true);
+  });
+});
