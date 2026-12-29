@@ -8,6 +8,7 @@
 // the claim — nothing is written to any store, localStorage, safeStorage, or disk.
 import { evaluateAge, type AgeSignal } from './evaluateAge';
 import { buildCanonicalBytes, validateAgeClaim, type AgeClaim } from './canonicalAgeClaim';
+import type { AgeClaimAssuranceMetadata } from '../../../../shared/sso';
 import { e2eeService } from '../../e2ee/e2eeService';
 import { apiFetch } from '../apiClient';
 import { useUserStore } from '../../../stores/auth/userStore';
@@ -40,6 +41,12 @@ export interface SubmitAgeClaimInput {
   signal: AgeSignal;
   /** Caller-supplied jurisdiction obligation (#1627 supplies a real value); default 0. */
   jurisdictionObligation?: 0 | 1 | 2;
+  /**
+   * Optional SSO age-assurance metadata (Desktop#50). Attached as a nested
+   * `assurance` object on the JSON body for Self-Hosted#61 forward-compat;
+   * omitted completely for DOB self-attestation. Canonical v1 bytes are unchanged.
+   */
+  assurance?: AgeClaimAssuranceMetadata;
 }
 
 const CLIENT_VERSION_CHARSET = /[^0-9A-Za-z.+-]/g;
@@ -148,8 +155,9 @@ export async function submitSignedAgeClaim(input: SubmitAgeClaimInput): Promise<
   }
 
   // Body carries the 8 signed-core fields MINUS user_id (server reconstructs it
-  // from the JWT) PLUS the base64 signature.
-  const body = {
+  // from the JWT), the base64 signature, and optional forward-compat `assurance`
+  // metadata (never included on DOB self-attestation).
+  const body: Record<string, unknown> = {
     canonical_version: claim.canonicalVersion,
     valid_age: claim.validAge,
     nsfw_auth: claim.nsfwAuth,
@@ -160,6 +168,16 @@ export async function submitSignedAgeClaim(input: SubmitAgeClaimInput): Promise<
     client_version: claim.clientVersion,
     signature: signatureB64,
   };
+  if (input.assurance) {
+    body.assurance = {
+      provider: input.assurance.provider,
+      assured_date: input.assurance.assuredDate,
+      sub_hash: input.assurance.subHash,
+      ...(input.assurance.parentalSupervision !== undefined
+        ? { parental_supervision: input.assurance.parentalSupervision }
+        : {}),
+    };
+  }
 
   let res: Response;
   try {

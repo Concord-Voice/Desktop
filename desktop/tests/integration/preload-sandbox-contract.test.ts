@@ -65,6 +65,9 @@ describe('preload sandbox contract (integration)', () => {
     expect(content).toContain('sso:completeMFA');
     // #2394
     expect(content).toContain('sso:abandonReservation');
+    // Desktop#50 (contract v43)
+    expect(content).toContain('sso:consumePendingAgeAssurance');
+    expect(content).toContain('consumePendingAgeAssurance');
   });
 
   it('bundles the UI zoom bridge behind its preload-side validator (#2367)', () => {

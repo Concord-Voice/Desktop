@@ -15,6 +15,7 @@ import type {
 } from '../main/ipcContract';
 import type { AppleSignInResult } from '../shared/appleSso';
 import type {
+  PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompleteRegistrationPayload,
@@ -821,6 +822,10 @@ contextBridge.exposeInMainWorld('electron', {
     // #2394: zero-argument by design — main resolves the target reservation
     // from its own state, so the renderer supplies no authority here.
     abandonReservation: (): Promise<boolean> => ipcRenderer.invoke('sso:abandonReservation'),
+    // Desktop#50 (contract v48): zero-argument single-use handoff of derived
+    // SSO age assurance from main after E2EE + user identity are ready.
+    consumePendingAgeAssurance: (): Promise<PendingSSOAgeAssurance | null> =>
+      ipcRenderer.invoke('sso:consumePendingAgeAssurance'),
   },
 
   // Window chrome control surface (#806): renderer pushes Client Behavior
@@ -1336,6 +1341,9 @@ export interface ElectronAPI {
     // path type-invisible, so a refactor could drop the guard without a
     // compile error.
     abandonReservation?: () => Promise<boolean>;
+    // Optional by design: a shell older than IPC contract v48 does not expose
+    // this channel; the renderer degrades cleanly to DOB attestation.
+    consumePendingAgeAssurance?: () => Promise<PendingSSOAgeAssurance | null>;
   };
 
   // Window chrome control surface (#806)
