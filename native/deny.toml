@@ -12,11 +12,7 @@ unused-allowed-license = "warn"
 allow = [
     "MIT",
     "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
-    "BSD-3-Clause",
-    "ISC",
     "Unicode-3.0",
-    "Zlib",
 ]
 
 [licenses.private]
@@ -25,9 +21,7 @@ ignore = true
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
-skip = [
-    { crate = "syn@2.0.119", reason = "zeroize_derive 1.5.0 pins syn 2 while dev-dependency serde_derive 1.0.230 uses syn 3" },
-]
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

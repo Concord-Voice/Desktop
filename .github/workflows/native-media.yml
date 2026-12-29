@@ -173,9 +173,10 @@ jobs:
             AR_PATH="${NDK_BIN}/llvm-ar"
             test -x "$CC_PATH"
             TARGET_ENV="$(echo "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
+            TARGET_UNDERSCORE="${TARGET//-/_}"
             export "CARGO_TARGET_${TARGET_ENV}_LINKER=${CC_PATH}"
-            export "CC_${TARGET}=${CC_PATH}"
-            export "AR_${TARGET}=${AR_PATH}"
+            export "CC_${TARGET_UNDERSCORE}=${CC_PATH}"
+            export "AR_${TARGET_UNDERSCORE}=${AR_PATH}"
           fi
           cargo build --manifest-path native/Cargo.toml -p concord-media-ffi \
             --release --locked --target "$TARGET"
@@ -240,7 +241,9 @@ jobs:
         shell: cmd
         run: |
           if not exist "native\target\x86_64-pc-windows-msvc\release\concord_media_ffi.lib" exit /b 1
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -no_logo
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_INSTALL=%%i"
+          if not defined VS_INSTALL exit /b 1
+          call "%VS_INSTALL%\Common7\Tools\VsDevCmd.bat" -arch=x64 -no_logo
           cl /nologo /std:c11 /W4 /WX /I native\concord-media-ffi\include native\concord-media-ffi\tests\c_abi_test.c /Fe:%TEMP%\c_abi_test.exe /link native\target\x86_64-pc-windows-msvc\release\concord_media_ffi.lib ws2_32.lib userenv.lib bcrypt.lib ntdll.lib
           if errorlevel 1 exit /b 1
           %TEMP%\c_abi_test.exe
