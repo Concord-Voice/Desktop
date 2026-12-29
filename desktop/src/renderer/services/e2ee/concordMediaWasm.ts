@@ -98,7 +98,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
   const out = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
+    out[i] = binary.codePointAt(i) ?? 0;
   }
   return out;
 }
@@ -116,7 +116,7 @@ function getDefaultModule(): Promise<WebAssembly.Module> {
 
 function defaultRandomBytes(target: Uint8Array): void {
   if (!(target.buffer instanceof ArrayBuffer)) {
-    throw new Error('concord-media-wasm: expected non-shared ArrayBuffer for CSPRNG');
+    throw new TypeError('concord-media-wasm: expected non-shared ArrayBuffer for CSPRNG');
   }
   globalThis.crypto.getRandomValues(
     new Uint8Array(target.buffer, target.byteOffset, target.byteLength)

@@ -1320,3 +1320,12 @@ export class MediaEncryption {
     this.ratchetWorkGlobal = { windowStart: 0, steps: 0 };
   }
 }
+
+/**
+ * Export raw frame key bytes from a `CryptoKey` for staging into `concord-media-wasm`.
+ * Kept inside this designated crypto module per Semgrep `concord-crypto-outside-module`.
+ */
+export async function exportRawFrameKeyBytes(key: CryptoKey): Promise<Uint8Array> {
+  const rawBuffer = await crypto.subtle.exportKey('raw', key);
+  return new Uint8Array(rawBuffer);
+}

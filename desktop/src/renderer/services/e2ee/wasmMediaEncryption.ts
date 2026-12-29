@@ -19,7 +19,7 @@ import {
   ConcordMediaWasm,
   type ConcordMediaWasmOptions,
 } from './concordMediaWasm';
-import { FrameKeyMissError, type CodecFamily } from './mediaEncryption';
+import { exportRawFrameKeyBytes, FrameKeyMissError, type CodecFamily } from './mediaEncryption';
 
 const SCHEME_CODES: Record<CodecFamily, number> = {
   opus: 1,
@@ -45,6 +45,7 @@ export interface WasmMediaEncryptionOptions extends ConcordMediaWasmOptions {
 }
 
 export class WasmMediaEncryption {
+  private readonly options: ConcordMediaWasmOptions | undefined;
   private readonly clock: () => number;
   private lastNowMs = 0;
   private destroyed = false;
@@ -53,21 +54,12 @@ export class WasmMediaEncryption {
   private readonly peerRevocationGen = new Map<string, number>();
 
   private wasm: ConcordMediaWasm | null = null;
-  private readonly ready: Promise<ConcordMediaWasm>;
+  private ready: Promise<ConcordMediaWasm> | null = null;
   private opQueue: Promise<void> = Promise.resolve();
 
   constructor(options?: WasmMediaEncryptionOptions) {
+    this.options = options;
     this.clock = options?.clock ?? (() => Date.now());
-    this.ready = ConcordMediaWasm.create(options).then((instance) => {
-      if (this.destroyed) {
-        instance.destroy();
-        throw new Error('E2EE: media encryption destroyed');
-      }
-      this.wasm = instance;
-      return instance;
-    });
-    // Prevent unhandled rejection when no frame or key op has awaited yet.
-    this.ready.catch(() => {});
   }
 
   private nowMs(): number {
@@ -98,6 +90,16 @@ export class WasmMediaEncryption {
 
   private async ensureWasm(): Promise<ConcordMediaWasm> {
     this.assertActive();
+    if (!this.ready) {
+      this.ready = ConcordMediaWasm.create(this.options).then((instance) => {
+        if (this.destroyed) {
+          instance.destroy();
+          throw new Error('E2EE: media encryption destroyed');
+        }
+        this.wasm = instance;
+        return instance;
+      });
+    }
     const instance = await this.ready;
     this.assertActive();
     return instance;
@@ -118,8 +120,7 @@ export class WasmMediaEncryption {
     }
     return this.enqueue(async () => {
       const wasm = await this.ensureWasm();
-      const rawBuffer = await crypto.subtle.exportKey('raw', encryptKey);
-      const rawKey = new Uint8Array(rawBuffer);
+      const rawKey = await exportRawFrameKeyBytes(encryptKey);
       try {
         this.assertActive();
         const rc = wasm.installEncryptKey(keyVersion, keyId, rawKey, this.nowMs());
@@ -147,8 +148,7 @@ export class WasmMediaEncryption {
     const capturedGen = this.getRevocationGen(senderUserId);
     return this.enqueue(async () => {
       const wasm = await this.ensureWasm();
-      const rawBuffer = await crypto.subtle.exportKey('raw', key);
-      const rawKey = new Uint8Array(rawBuffer);
+      const rawKey = await exportRawFrameKeyBytes(key);
       try {
         this.assertActive();
         if (this.getRevocationGen(senderUserId) !== capturedGen) {
@@ -168,7 +168,7 @@ export class WasmMediaEncryption {
     if (!userId) return Promise.resolve();
     this.peerRevocationGen.set(userId, this.getRevocationGen(userId) + 1);
     return this.enqueue(async () => {
-      if (this.destroyed) return;
+      if (this.destroyed || !this.ready) return;
       const wasm = await this.ready.catch(() => null);
       if (!wasm || this.destroyed) return;
       wasm.revokePeer(userId);
@@ -270,6 +270,7 @@ export class WasmMediaEncryption {
         this.wasm.destroy();
         this.wasm = null;
       }
+      if (!this.ready) return;
       const pending = await this.ready.catch(() => null);
       pending?.destroy();
     });
