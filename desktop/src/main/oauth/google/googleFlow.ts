@@ -306,6 +306,7 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       signal: abort.signal,
       now: deps.now,
     });
+    if (abort.signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
     return { kind: 'error', code: toErrorCode(err) };

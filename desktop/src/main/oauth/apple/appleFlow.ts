@@ -333,6 +333,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
       signal: abort.signal,
       now: deps.now,
     });
+    if (abort.signal.aborted) throw new AppleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
     return { kind: 'error', code: toErrorCode(err) };

@@ -192,13 +192,7 @@ describe('submitPendingSSOAgeAssurance', () => {
     expect(mockNuclearReset).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'unavailable',
-    'stale_key_version',
-    'invalid_signature',
-    'replayed_nonce',
-    'stale_timestamp',
-  ])(
+  it.each(['unavailable', 'stale_key_version', 'replayed_nonce', 'stale_timestamp'])(
     'retries once on transient/rotational code %s and succeeds on second attempt',
     async (code) => {
       mockConsume.mockResolvedValueOnce(makePending());
@@ -251,18 +245,21 @@ describe('submitPendingSSOAgeAssurance', () => {
     expect(mockNuclearReset).not.toHaveBeenCalled();
   });
 
-  it('degrades cleanly without retrying on non-disable 403 (setup_required)', async () => {
-    mockConsume.mockResolvedValueOnce(makePending());
-    mockSubmitSignedAgeClaim.mockResolvedValueOnce({ ok: false, code: 'setup_required' });
+  it.each(['setup_required', 'invalid_signature'])(
+    'degrades cleanly without retrying on %s',
+    async (code) => {
+      mockConsume.mockResolvedValueOnce(makePending());
+      mockSubmitSignedAgeClaim.mockResolvedValueOnce({ ok: false, code });
 
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+      await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
 
-    expect(mockSubmitSignedAgeClaim).toHaveBeenCalledTimes(1);
-    expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
-    expect(useAgeStatusStore.getState().fetched).toBe(false);
-    expect(useAuthStore.getState().loginNotice).toBeNull();
-    expect(mockNuclearReset).not.toHaveBeenCalled();
-  });
+      expect(mockSubmitSignedAgeClaim).toHaveBeenCalledTimes(1);
+      expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
+      expect(useAgeStatusStore.getState().fetched).toBe(false);
+      expect(useAuthStore.getState().loginNotice).toBeNull();
+      expect(mockNuclearReset).not.toHaveBeenCalled();
+    }
+  );
 
   it('aborts without submitting when ApiRequestContext becomes stale during consume()', async () => {
     mockConsume.mockImplementationOnce(async () => {

@@ -59,7 +59,6 @@ import {
 } from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
-import { submitPendingSSOAgeAssurance } from './services/system/ageClaim/ssoAgeAssuranceService';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
@@ -362,7 +361,10 @@ function AuthenticatedLayout() {
     }
     if (lastAssuranceAuthGenRef.current === authGeneration) return;
     lastAssuranceAuthGenRef.current = authGeneration;
-    void submitPendingSSOAgeAssurance();
+    if (typeof globalThis.electron?.sso?.consumePendingAgeAssurance !== 'function') return;
+    void import('./services/system/ageClaim/ssoAgeAssuranceService').then(
+      ({ submitPendingSSOAgeAssurance }) => submitPendingSSOAgeAssurance()
+    );
   }, [
     accessToken,
     emailVerified,

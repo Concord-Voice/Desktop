@@ -33,7 +33,7 @@ Raw provider signal types live exclusively in `desktop/src/main/oauth/ageAssuran
 
 Exhaustive band mapping (`desktop/src/main/oauth/ageAssurance/mapProviderSignal.ts`), delegating threshold checks to `shared/evaluateAge.ts`:
 - Malformed range (`lower < 0`, `upper < 0`, `lower > upper`, non-integer/`NaN`, or both null except Google `supervised_approval_denied`) → `{ status: 'unavailable', reason: 'invalid_signal' }`.
-- Google `ageRangeSource === 'supervised_approval_denied'` → `{ status: 'mapped', validAge: false, nsfwAuth: false, parentalSupervision: true }` (even when numeric bounds are null).
+- Google `ageRangeSource === 'supervised_approval_denied'` → evaluates `ageLower`/`ageUpper` with `parentalSupervision: true` (clamping `nsfwAuth = false`; underage only when bounds prove `< 16`, otherwise degrades cleanly to DOB attestation rather than risking false permanent disablement of a `16+` user).
 - Google `ageRangeSource === 'unknown'` → underage only if `upper !== null && upper < 16`; otherwise `{ status: 'unavailable', reason: 'ambiguous_signal' }`.
 - Provably underage (`upper !== null && upper < 16`, e.g., `0–12`, `13–15`) → `evaluateAge({ kind: 'ageBand', minAge: upper }, now)` → `{ validAge: false, nsfwAuth: false }`.
 - **Straddling `16` (`lower === null || (lower < 16 && (upper === null || upper >= 16))`, e.g., `13–17`) → `{ status: 'unavailable', reason: 'ambiguous_signal' }` (degrade to DOB attestation).** `valid_age=false` triggers irreversible account disablement on `Self-Hosted`; degrading prevents falsely disabling a valid 17-year-old while staying fail-closed on NSFW access (`'unverified'`).
@@ -84,7 +84,7 @@ Exhaustive band mapping (`desktop/src/main/oauth/ageAssurance/mapProviderSignal.
 
 ## 3. Acceptance Criteria
 
-- [ ] Band mapping: `16–17` → `validAge=true, nsfwAuth=false`; `18+` → both `true` (unless `parentalSupervision=true`, which clamps `nsfwAuth=false`); `0–12`/`13–15` → `validAge=false`; Google `supervised_approval_denied` → `validAge=false, parentalSupervision=true`; straddling `13–17` → `ambiguous_signal` (degrade to DOB).
+- [ ] Band mapping: `16–17` → `validAge=true, nsfwAuth=false`; `18+` → both `true` (unless `parentalSupervision=true`, which clamps `nsfwAuth=false`); `0–12`/`13–15` → `validAge=false`; Google `supervised_approval_denied` → evaluates bounds with `parentalSupervision=true` (underage only if bounds prove `< 16`); straddling `13–17` → `ambiguous_signal` (degrade to DOB).
 - [ ] Raw age token/band and OIDC `sub` are discarded immediately in main; never persisted, logged, or sent across IPC (asserted by test).
 - [ ] Provider unavailability (including production default adapters) degrades cleanly to DOB attestation without failing SSO login.
 - [ ] `assurance` metadata (`provider`, `assured_date`, `sub_hash`, optional `parental_supervision`) is sent on `PUT /api/v1/age/claim` without altering `age-claim/v1` canonical bytes.

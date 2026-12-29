@@ -983,4 +983,25 @@ describe('runAppleSignIn — age assurance (Desktop#50)', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('returns sso_cancelled if flow is cancelled while awaiting ageAssuranceAdapter', async () => {
+    const lo = makeLoopback();
+    deliverCallback(lo);
+    const { deps } = makeDeps(lo);
+    deps.ageAssuranceAdapter = {
+      fetchAgeSignal: vi.fn(async () => {
+        cancelActiveAppleFlow();
+        return {
+          status: 'available' as const,
+          signal: {
+            kind: 'apple_declared_age_range' as const,
+            lowerBound: 18,
+            upperBound: null,
+          },
+        };
+      }),
+    };
+
+    await expect(runAppleSignIn(deps)).resolves.toEqual({ kind: 'error', code: 'sso_cancelled' });
+  });
 });

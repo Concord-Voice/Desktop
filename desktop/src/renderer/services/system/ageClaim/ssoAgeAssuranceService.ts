@@ -20,7 +20,6 @@ export const AGE_REQUIREMENT_DISABLED_NOTICE =
 const RETRYABLE_CODES = new Set([
   'unavailable',
   'stale_key_version',
-  'invalid_signature',
   'replayed_nonce',
   'stale_timestamp',
 ]);

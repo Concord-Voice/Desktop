@@ -505,6 +505,29 @@ describe('runGoogleSignIn — age assurance (Desktop#50)', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('returns sso_cancelled if flow is cancelled while awaiting ageAssuranceAdapter', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo, {
+      ageAssuranceAdapter: {
+        fetchAgeSignal: vi.fn(async () => {
+          cancelActiveGoogleFlow();
+          return {
+            status: 'available' as const,
+            signal: {
+              kind: 'google_play_age_signals' as const,
+              ageLower: 18,
+              ageUpper: null,
+              ageRangeSource: 'verified' as const,
+            },
+          };
+        }),
+      },
+    });
+
+    await expect(runGoogleSignIn(deps)).resolves.toEqual({ kind: 'error', code: 'sso_cancelled' });
+  });
 });
 
 describe('runGoogleSignIn — origin-to-audience binding', () => {

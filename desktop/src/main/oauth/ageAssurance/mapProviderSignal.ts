@@ -72,13 +72,6 @@ function mapAppleSignal(signal: AppleDeclaredAgeRangeSignal, now: Date): MappedP
 
 function mapGoogleSignal(signal: GooglePlayAgeSignal, now: Date): MappedProviderAge {
   switch (signal.ageRangeSource) {
-    case 'supervised_approval_denied':
-      return {
-        status: 'mapped',
-        validAge: false,
-        nsfwAuth: false,
-        parentalSupervision: true,
-      };
     case 'unknown':
       if (!validateBounds(signal.ageLower, signal.ageUpper)) {
         return { status: 'unavailable', reason: 'invalid_signal' };
@@ -89,6 +82,7 @@ function mapGoogleSignal(signal: GooglePlayAgeSignal, now: Date): MappedProvider
       return { status: 'unavailable', reason: 'ambiguous_signal' };
     case 'supervised':
     case 'supervised_approval_pending':
+    case 'supervised_approval_denied':
       return evaluateBoundedRange(signal.ageLower, signal.ageUpper, true, now);
     case 'verified':
     case 'declared':

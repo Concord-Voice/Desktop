@@ -182,21 +182,38 @@ describe('mapProviderAgeSignal — Google Play Age Signals', () => {
     }
   );
 
-  it.each<[string, number | null, number | null]>([
-    ['null/null bounds', null, null],
-    ['13-15 bounds', 13, 15],
-    ['18+ bounds', 18, null],
+  it.each<[string, number | null, number | null, ReturnType<typeof mapProviderAgeSignal>]>([
+    [
+      '0-12 bounds',
+      0,
+      12,
+      { status: 'mapped', validAge: false, nsfwAuth: false, parentalSupervision: true },
+    ],
+    [
+      '13-15 bounds',
+      13,
+      15,
+      { status: 'mapped', validAge: false, nsfwAuth: false, parentalSupervision: true },
+    ],
+    [
+      '16-17 bounds',
+      16,
+      17,
+      { status: 'mapped', validAge: true, nsfwAuth: false, parentalSupervision: true },
+    ],
+    [
+      '18+ bounds',
+      18,
+      null,
+      { status: 'mapped', validAge: true, nsfwAuth: false, parentalSupervision: true },
+    ],
+    ['null/null bounds', null, null, { status: 'unavailable', reason: 'invalid_signal' }],
   ])(
-    'maps supervised_approval_denied (%s) to underage supervised',
-    (_label, ageLower, ageUpper) => {
+    'evaluates age bounds for supervised_approval_denied (%s) and clamps nsfwAuth',
+    (_label, ageLower, ageUpper, expected) => {
       expect(
         mapProviderAgeSignal(googleSignal(ageLower, ageUpper, 'supervised_approval_denied'), NOW)
-      ).toEqual({
-        status: 'mapped',
-        validAge: false,
-        nsfwAuth: false,
-        parentalSupervision: true,
-      });
+      ).toEqual(expected);
     }
   );
 
